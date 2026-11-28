@@ -6,7 +6,7 @@
 
 `terminal-emulator/` 与 `terminal-view/` 来自 [termux/termux-app](https://github.com/termux/termux-app)，源自 [Android Terminal Emulator](https://github.com/jackpal/Android-Terminal-Emulator)（Jack Palevich 等），采用 **Apache License 2.0**，全文见 [LICENSE-APACHE-2.0.txt](LICENSE-APACHE-2.0.txt)。
 
-本项目修改了会话传输、PTY JNI、鼠标与粘贴模式查询、终端通知、排版与滑动处理。具体修改见 [terminal-emulator/README.md](terminal-emulator/README.md) 与 [terminal-view/README.md](terminal-view/README.md)。
+本项目修改了会话传输、PTY JNI、鼠标与粘贴模式查询、终端通知、排版、滑动处理与滚屏文本查找。具体修改见 [terminal-emulator/README.md](terminal-emulator/README.md) 与 [terminal-view/README.md](terminal-view/README.md)。
 
 ## 随 APK 分发的字体
 
@@ -56,8 +56,11 @@
 | Go 运行时与 `golang.org/x/*` | BSD-3-Clause | 网络桥接 |
 | AndroidX / Jetpack Compose / Material3（含 AndroidX Browser） | Apache-2.0 | Android 界面与浏览器登录 |
 | Kotlin 标准库与协程 | Apache-2.0 | 语言运行时 |
+| [CodeMirror 6](https://codemirror.net/)（含 [Lezer](https://lezer.codemirror.net/)） | MIT | 内置文件查看与编辑 |
+| [marked](https://github.com/markedjs/marked) | MIT | Markdown 离线渲染 |
+| [DOMPurify](https://github.com/cure53/DOMPurify) | Apache-2.0（Apache-2.0 / MPL-2.0 双许可，按 Apache-2.0 使用） | HTML 净化 |
 
-Android 依赖版本见 `gradle/libs.versions.toml`；Go 依赖的选定版本见 `netbridge/go.mod`，校验值见 `netbridge/go.sum`。其他 Go 模块保留各自许可，例如 `github.com/tailscale/wireguard-go` 为 MIT、`gvisor.dev/gvisor` 为 Apache-2.0。
+Android 依赖版本见 `gradle/libs.versions.toml`；内置文件查看器前端依赖与校验值见 `webviewer/package.json` 与 `webviewer/package-lock.json`；Go 依赖的选定版本见 `netbridge/go.mod`，校验值见 `netbridge/go.sum`。其他 Go 模块保留各自许可，例如 `github.com/tailscale/wireguard-go` 为 MIT、`gvisor.dev/gvisor` 为 Apache-2.0。
 
 ## mosh native 与分发义务
 

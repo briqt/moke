@@ -78,7 +78,10 @@ object RemotePath {
     fun guessMime(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
         return when (ext) {
-            "txt", "log", "md", "yml", "yaml", "conf", "ini", "sh", "py", "kt", "java", "c", "h", "go", "rs" -> "text/plain"
+            "txt", "log", "md", "markdown", "yml", "yaml", "toml", "conf", "cfg", "ini", "env",
+            "sh", "bash", "zsh", "py", "kt", "kts", "java", "c", "cpp", "h", "hpp", "go", "rs",
+            "js", "mjs", "ts", "tsx", "jsx", "sql", "diff", "patch" -> "text/plain"
+            "css" -> "text/css"
             "json" -> "application/json"
             "xml" -> "text/xml"
             "html", "htm" -> "text/html"
@@ -88,6 +91,8 @@ object RemotePath {
             "jpg", "jpeg" -> "image/jpeg"
             "gif" -> "image/gif"
             "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
+            "ico" -> "image/x-icon"
             "svg" -> "image/svg+xml"
             "mp4" -> "video/mp4"
             "mp3" -> "audio/mpeg"

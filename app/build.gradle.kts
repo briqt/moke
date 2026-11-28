@@ -129,8 +129,8 @@ dependencies {
 
 tasks.matching { it.name == "preBuild" }.configureEach {
     doFirst {
-        // Verification only: never download fonts/tools or rebuild the Go artifact here.
-        for (script in listOf("scripts/verify-netbridge.sh", "scripts/verify-bundled-fonts.sh")) {
+        // Verification only: never download fonts/tools or rebuild the Go/webviewer artifacts here.
+        for (script in listOf("scripts/verify-netbridge.sh", "scripts/verify-bundled-fonts.sh", "scripts/verify-webviewer.sh")) {
             val process = try {
                 ProcessBuilder("bash", rootProject.file(script).absolutePath, "check")
                     .directory(rootProject.projectDir)

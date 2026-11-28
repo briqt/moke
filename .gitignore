@@ -24,3 +24,6 @@ app/libs/netbridge.aar
 app/libs/netbridge-artifacts/
 app/libs/netbridge.aar.fingerprint
 app/libs/netbridge-sources.jar
+
+# webviewer 构建期前端依赖（产物入库至 app/src/main/assets/viewer/）
+webviewer/node_modules/
