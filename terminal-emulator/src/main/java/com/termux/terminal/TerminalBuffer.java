@@ -197,7 +197,13 @@ public final class TerminalBuffer {
     }
 
     public void setLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = true;
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        r.mLineWrap = true;
+        r.mWideCharSkippedLastCol = false;
+    }
+
+    public void markWideCharSkippedLastCol(int row) {
+        mLines[externalToInternalRow(row)].mWideCharSkippedLastCol = true;
     }
 
     public boolean getLineWrap(int row) {
@@ -205,7 +211,9 @@ public final class TerminalBuffer {
     }
 
     public void clearLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = false;
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        r.mLineWrap = false;
+        r.mWideCharSkippedLastCol = false;
     }
 
     /** Resize, mapping the {column, row} cursor through any reflow. */
@@ -270,6 +278,7 @@ public final class TerminalBuffer {
             final int oldScreenFirstRow = mScreenFirstRow;
             final int oldScreenRows = mScreenRows;
             final int oldTotalRows = mTotalRows;
+            final int oldColumns = mColumns;
             mTotalRows = newTotalRows;
             mScreenRows = newRows;
             mActiveTranscriptRows = mScreenFirstRow = 0;
@@ -314,6 +323,19 @@ public final class TerminalBuffer {
                     char c = oldLine.mText[i];
                     int codePoint = Character.isHighSurrogate(c) ? Character.toCodePoint(c, oldLine.mText[++i]) : c;
                     int displayWidth = WcWidth.width(codePoint);
+                    // Skip the unwritten trailing cell left when a width-2 glyph wrapped at oldColumns - 1.
+                    if (displayWidth > 0 && oldLine.mLineWrap && oldLine.mWideCharSkippedLastCol && currentOldCol >= oldColumns - 1) {
+                        long outputRow = currentOutputExternalRow + mHistoryShift - shiftBeforeReflow;
+                        if (cursorAtThisRow && oldCursorColumn >= currentOldCol) {
+                            newCursorColumn = currentOutputExternalColumn;
+                            newCursorRow = outputRow;
+                        }
+                        if (anchorAtThisRow && oldAnchorColumn >= currentOldCol) {
+                            newAnchorColumn = currentOutputExternalColumn;
+                            newAnchorRow = outputRow;
+                        }
+                        break;
+                    }
                     // Retain trailing blanks through marked cells and all combining chars of the last copied cell.
                     if (displayWidth > 0 && !oldLine.mLineWrap && i >= lastNonSpaceIndex
                         && currentOldCol > requiredColumn) break;
@@ -321,6 +343,9 @@ public final class TerminalBuffer {
 
                     if (currentOutputExternalColumn + displayWidth > mColumns) {
                         setLineWrap(currentOutputExternalRow);
+                        if (currentOutputExternalColumn < mColumns) {
+                            markWideCharSkippedLastCol(currentOutputExternalRow);
+                        }
                         if (currentOutputExternalRow == mScreenRows - 1) scrollDownOneLine(0, mScreenRows, currentStyle);
                         else currentOutputExternalRow++;
                         currentOutputExternalColumn = 0;
@@ -449,9 +474,12 @@ public final class TerminalBuffer {
             throw new IllegalArgumentException(
                 "Illegal arguments! blockSet(" + sx + ", " + sy + ", " + w + ", " + h + ", " + val + ", " + mColumns + ", " + mScreenRows + ")");
         }
-        for (int y = 0; y < h; y++)
+        boolean clearsToRightEdge = (sx + w == mColumns) && (val == ' ');
+        for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++)
                 setChar(sx + x, sy + y, val, style);
+            if (clearsToRightEdge) clearLineWrap(sy + y);
+        }
     }
 
     public TerminalRow allocateFullLineIfNecessary(int row) {

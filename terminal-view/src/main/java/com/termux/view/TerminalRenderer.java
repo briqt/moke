@@ -93,9 +93,17 @@ public final class TerminalRenderer {
     /** Fractional history keeps the same viewport and remote/current-screen coordinates. */
     public final void render(TerminalEmulator emulator, Canvas canvas, int topRow, float fraction,
                              int selectionY1, int selectionY2, int selectionX1, int selectionX2) {
+        render(emulator, canvas, topRow, fraction, selectionY1, selectionY2, selectionX1, selectionX2, null);
+    }
+
+    public final void render(TerminalEmulator emulator, Canvas canvas, int topRow, float fraction,
+                             int selectionY1, int selectionY2, int selectionX1, int selectionX2,
+                             TerminalSearchHighlight searchHighlight) {
         boolean reverse = emulator.isReverseVideo();
         int endRow = Math.min(emulator.mRows, topRow + emulator.mRows + (fraction > 0 ? 1 : 0));
         TerminalBuffer screen = emulator.getScreen();
+        long historyShift = screen.getHistoryShift();
+        long historyGeneration = screen.getHistoryGeneration();
         int[] palette = emulator.mColors.mCurrentColors;
         if (reverse) canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
         int save = canvas.save();
@@ -115,20 +123,27 @@ public final class TerminalRenderer {
                 int cursorX = row == emulator.getCursorRow() && emulator.shouldCursorBeVisible()
                     ? emulator.getCursorCol() : -1;
                 TerminalRow line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
-                drawRow(canvas, line, emulator.mColumns, palette, bottom, cursorX,
-                    emulator.getCursorStyle(), sel1, sel2, reverse, pass == 0);
+                drawRow(canvas, screen, line, row, emulator.mColumns, palette, bottom, cursorX,
+                    emulator.getCursorStyle(), sel1, sel2, reverse, pass == 0,
+                    searchHighlight, historyShift, historyGeneration);
             }
         }
         canvas.restoreToCount(save);
     }
 
-    private void drawRow(Canvas canvas, TerminalRow row, int columns, int[] palette, float bottom,
+    private static final int SEARCH_MATCH_BG = 0x5CE8A92B;
+    private static final int SEARCH_FOCUSED_BG = 0xFFE8A92B;
+    private static final int SEARCH_FOCUSED_FG = 0xFF141516;
+
+    private void drawRow(Canvas canvas, TerminalBuffer screen, TerminalRow row, int externalRow, int columns, int[] palette, float bottom,
                          int cursorX, int cursorShape, int sel1, int sel2, boolean reverse,
-                         boolean backgrounds) {
+                         boolean backgrounds, TerminalSearchHighlight searchHighlight,
+                         long historyShift, long historyGeneration) {
         char[] text = row.mText;
         int used = row.getSpaceUsed();
         long lastStyle = 0;
         boolean lastCursor = false, lastSelected = false, lastOwnRun = false;
+        int lastSearch = TerminalSearchHighlight.CELL_NONE;
         int lastGraphic = -1;
         int startColumn = 0, startIndex = 0;
         int column = 0, index = 0;
@@ -139,6 +154,8 @@ public final class TerminalRenderer {
             long style = row.getStyle(column);
             boolean cursor = cursorX == column || (width == 2 && cursorX == column + 1);
             boolean selected = selected(column, sel1, sel2);
+            int search = searchHighlight == null ? TerminalSearchHighlight.CELL_NONE
+                : searchHighlight.cellState(screen, externalRow, column, historyShift, historyGeneration);
             boolean ownRun = false;
             int graphic = -1;
             if (!backgrounds) {
@@ -151,32 +168,36 @@ public final class TerminalRenderer {
                 }
             }
             if (column != 0 && (style != lastStyle || cursor != lastCursor || selected != lastSelected
-                || ownRun || lastOwnRun || graphic != lastGraphic)) {
-                drawRun(canvas, row, palette, bottom, startColumn, column - startColumn,
+                || search != lastSearch || ownRun || lastOwnRun || graphic != lastGraphic)) {
+                drawRun(canvas, screen, row, externalRow, palette, bottom, startColumn, column - startColumn,
                     startIndex, index - startIndex, lastStyle, lastCursor, cursorShape,
-                    lastSelected, cursorX, sel1, sel2, reverse, backgrounds, columns, lastGraphic);
+                    lastSelected, lastSearch, cursorX, sel1, sel2, reverse, backgrounds, columns, lastGraphic,
+                    searchHighlight, historyShift, historyGeneration);
                 startColumn = column;
                 startIndex = index;
             }
             lastStyle = style;
             lastCursor = cursor;
             lastSelected = selected;
+            lastSearch = search;
             lastOwnRun = ownRun;
             lastGraphic = graphic;
             column += width;
             index = next;
         }
         if (column > startColumn) {
-            drawRun(canvas, row, palette, bottom, startColumn, column - startColumn,
+            drawRun(canvas, screen, row, externalRow, palette, bottom, startColumn, column - startColumn,
                 startIndex, index - startIndex, lastStyle, lastCursor, cursorShape,
-                lastSelected, cursorX, sel1, sel2, reverse, backgrounds, columns, lastGraphic);
+                lastSelected, lastSearch, cursorX, sel1, sel2, reverse, backgrounds, columns, lastGraphic,
+                searchHighlight, historyShift, historyGeneration);
         }
     }
 
-    private void drawRun(Canvas canvas, TerminalRow row, int[] palette, float bottom,
+    private void drawRun(Canvas canvas, TerminalBuffer screen, TerminalRow row, int externalRow, int[] palette, float bottom,
                          int startColumn, int columns, int startIndex, int count, long style,
-                         boolean cursor, int cursorShape, boolean inSelection, int cursorX,
-                         int sel1, int sel2, boolean reverse, boolean backgrounds, int gridColumns, int graphicCodePoint) {
+                         boolean cursor, int cursorShape, boolean inSelection, int searchState, int cursorX,
+                         int sel1, int sel2, boolean reverse, boolean backgrounds, int gridColumns, int graphicCodePoint,
+                         TerminalSearchHighlight searchHighlight, long historyShift, long historyGeneration) {
         boolean invertCursor = cursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
         resolveStyle(style, palette, reverse || invertCursor || inSelection);
         float left = startColumn * mFontWidth;
@@ -185,6 +206,10 @@ public final class TerminalRenderer {
         if (backgrounds) {
             if (mBackColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
                 mBackgroundPaint.setColor(mBackColor);
+                canvas.drawRect(left, top, right, bottom, mBackgroundPaint);
+            }
+            if (searchState != TerminalSearchHighlight.CELL_NONE) {
+                mBackgroundPaint.setColor(searchState == TerminalSearchHighlight.CELL_FOCUSED ? SEARCH_FOCUSED_BG : SEARCH_MATCH_BG);
                 canvas.drawRect(left, top, right, bottom, mBackgroundPaint);
             }
             if (cursor) {
@@ -204,8 +229,9 @@ public final class TerminalRenderer {
         }
         if ((mEffect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) != 0) return;
         applyFontStyle(style);
-        int color = mForeColor;
-        if ((mEffect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0) {
+        int color = (searchState == TerminalSearchHighlight.CELL_FOCUSED && !invertCursor && !inSelection)
+            ? SEARCH_FOCUSED_FG : mForeColor;
+        if (searchState != TerminalSearchHighlight.CELL_FOCUSED && (mEffect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0) {
             int red = ((color >> 16) & 255) * 2 / 3;
             int green = ((color >> 8) & 255) * 2 / 3;
             int blue = (color & 255) * 2 / 3;
@@ -228,8 +254,12 @@ public final class TerminalRenderer {
                     int cp = Character.codePointAt(text, index, end);
                     int width = Math.max(1, WcWidth.width(cp));
                     int next = clusterEnd(text, index, end);
+                    boolean nextHighlighted = column + width < gridColumns && searchHighlight != null
+                        && searchHighlight.cellState(screen, externalRow, column + width, historyShift, historyGeneration)
+                        != TerminalSearchHighlight.CELL_NONE;
                     drawGlyph(canvas, row, index, next - index, column, width, baseline,
-                        style, cursorX, sel1, sel2, gridColumns, palette, reverse);
+                        style, cursorX, sel1, sel2, searchState != TerminalSearchHighlight.CELL_NONE || nextHighlighted,
+                        gridColumns, palette, reverse);
                     index = next;
                     column += width;
                 }
@@ -239,8 +269,8 @@ public final class TerminalRenderer {
     }
 
     private void drawGlyph(Canvas canvas, TerminalRow row, int index, int count, int column,
-                           int columns, float baseline, long style, int cursorX, int sel1, int sel2, int gridColumns,
-                           int[] palette, boolean reverse) {
+                           int columns, float baseline, long style, int cursorX, int sel1, int sel2,
+                           boolean searchConflict, int gridColumns, int[] palette, boolean reverse) {
         char[] text = row.mText;
         float advance = measure(text, index, count);
         bounds(text, index, count);
@@ -253,7 +283,7 @@ public final class TerminalRenderer {
         boolean nextBlank = column + columns < gridColumns && nextIndex < used
             && text[nextIndex] == ' ' && clusterEnd(text, nextIndex, used) == nextIndex + 1;
         boolean cursorConflict = cursorX == column || cursorX == column + columns;
-        boolean selectionConflict = selected(column, sel1, sel2) || selected(column + columns, sel1, sel2);
+        boolean selectionConflict = searchConflict || selected(column, sel1, sel2) || selected(column + columns, sel1, sel2);
         boolean compatibleStyle = nextBlank && compatibleBlank(style, row.getStyle(column + columns), palette, reverse);
         if (inkWidth > span && GlyphLayout.canBorrow(isBorrowableSymbol(codePoint, columns), columns,
             nextBlank, compatibleStyle, cursorConflict, selectionConflict)) available += mFontWidth;

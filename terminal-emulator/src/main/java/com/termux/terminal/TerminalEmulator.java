@@ -2651,7 +2651,9 @@ public final class TerminalEmulator {
 
         if (autoWrap) {
             if (cursorInLastColumn && ((mAboutToAutoWrap && displayWidth == 1) || displayWidth == 2)) {
+                boolean skippedLastCol = !mAboutToAutoWrap && displayWidth == 2 && mRightMargin == mColumns;
                 mScreen.setLineWrap(mCursorRow);
+                if (skippedLastCol) mScreen.markWideCharSkippedLastCol(mCursorRow);
                 mCursorCol = mLeftMargin;
                 if (mCursorRow + 1 < mBottomMargin) {
                     mCursorRow++;

@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.IdentityHashMap;
 
 import com.termux.terminal.TerminalBuffer;
+import com.termux.terminal.TerminalBufferSearch;
 import com.termux.terminal.TerminalScrollToken;
 
 import androidx.annotation.Nullable;
@@ -495,6 +496,7 @@ public final class TerminalView extends View {
         // Following/Reading is explicit. Normal output never turns Reading into Following.
         // In particular, the emulator scroll counter also counts non-history margin copies.
         mEmulator.clearScrollCounter();
+        scheduleMokeSearchRefresh();
 
         invalidate();
         if (mAccessibilityEnabled) setContentDescription(getText());
@@ -590,6 +592,142 @@ public final class TerminalView extends View {
     public Runnable mokeOnInputContextChanged;
     public java.util.function.IntConsumer mokeOnTopRowChanged;
     private int mokeNotifiedTopRow;
+
+    public interface MokeSearchListener {
+        void onSearchStateChanged(int currentOneBased, int total);
+    }
+
+    public MokeSearchListener mokeSearchListener;
+    private String mMokeSearchQuery = "";
+    private TerminalSearchHighlight mMokeSearchHighlight;
+    private boolean mMokeSearchRefreshPosted;
+    private final Runnable mMokeSearchRefreshRunnable = () -> {
+        mMokeSearchRefreshPosted = false;
+        if (!mMokeSearchQuery.isEmpty()) {
+            recomputeMokeSearch(false);
+            invalidate();
+        }
+    };
+
+    public void setMokeSearchQuery(@Nullable String query) {
+        String normalized = query == null ? "" : query;
+        if (normalized.equals(mMokeSearchQuery)) return;
+        mMokeSearchQuery = normalized;
+        removeCallbacks(mMokeSearchRefreshRunnable);
+        mMokeSearchRefreshPosted = false;
+        if (normalized.isEmpty()) {
+            mMokeSearchHighlight = null;
+            notifyMokeSearch(0, 0);
+            invalidate();
+            return;
+        }
+        recomputeMokeSearch(true);
+        invalidate();
+    }
+
+    public void clearMokeSearch() {
+        setMokeSearchQuery("");
+    }
+
+    public void findMokeSearchNext() {
+        stepMokeSearch(1);
+    }
+
+    public void findMokeSearchPrev() {
+        stepMokeSearch(-1);
+    }
+
+    private void stepMokeSearch(int delta) {
+        if (mMokeSearchQuery.isEmpty() || mEmulator == null) return;
+        TerminalBuffer screen = mEmulator.getScreen();
+        if (mMokeSearchHighlight == null || mMokeSearchHighlight.result.buffer != screen
+            || mMokeSearchHighlight.result.historyGeneration != screen.getHistoryGeneration()
+            || mMokeSearchHighlight.result.historyShift != screen.getHistoryShift()) {
+            recomputeMokeSearch(false);
+        }
+        if (mMokeSearchHighlight == null || mMokeSearchHighlight.result.matches.length == 0) return;
+        int total = mMokeSearchHighlight.result.matches.length;
+        int cur = mMokeSearchHighlight.focusedIndex;
+        int next = ((cur < 0 ? 0 : cur) + delta % total + total) % total;
+        mMokeSearchHighlight = new TerminalSearchHighlight(mMokeSearchHighlight.result, next);
+        scrollMokeMatchIntoView(mMokeSearchHighlight.result.matches[next]);
+        notifyMokeSearch(next + 1, total);
+        invalidate();
+    }
+
+    private void scheduleMokeSearchRefresh() {
+        if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted) return;
+        mMokeSearchRefreshPosted = true;
+        postDelayed(mMokeSearchRefreshRunnable, 60L);
+    }
+
+    private void recomputeMokeSearch(boolean selectLatestAndScroll) {
+        if (mMokeSearchQuery.isEmpty() || mEmulator == null) {
+            mMokeSearchHighlight = null;
+            notifyMokeSearch(0, 0);
+            return;
+        }
+        TerminalBuffer screen = mEmulator.getScreen();
+        TerminalSearchHighlight previous = mMokeSearchHighlight;
+        TerminalBufferSearch.Result res = TerminalBufferSearch.search(screen, mMokeSearchQuery);
+        int total = res.matches.length;
+        if (total == 0) {
+            mMokeSearchHighlight = new TerminalSearchHighlight(res, -1);
+            notifyMokeSearch(0, 0);
+            return;
+        }
+        int focused = total - 1;
+        if (!selectLatestAndScroll && previous != null && previous.focusedIndex >= 0
+            && previous.focusedIndex < previous.result.matches.length) {
+            TerminalBufferSearch.Match prevMatch = previous.result.matches[previous.focusedIndex];
+            if (previous.result.buffer == res.buffer && previous.result.historyGeneration == res.historyGeneration) {
+                long shiftDelta = res.historyShift - previous.result.historyShift;
+                long expectedRow = prevMatch.firstRow() - shiftDelta;
+                int expectedCol = prevMatch.firstCol();
+                int matchedIdx = -1;
+                for (int i = 0; i < total; i++) {
+                    if (res.matches[i].firstRow() == expectedRow && res.matches[i].firstCol() == expectedCol) {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+                focused = matchedIdx >= 0 ? matchedIdx : Math.min(previous.focusedIndex, total - 1);
+            } else {
+                focused = Math.min(previous.focusedIndex, total - 1);
+            }
+        }
+        mMokeSearchHighlight = new TerminalSearchHighlight(res, focused);
+        if (selectLatestAndScroll) {
+            scrollMokeMatchIntoView(res.matches[focused]);
+        }
+        notifyMokeSearch(focused + 1, total);
+    }
+
+    private void scrollMokeMatchIntoView(TerminalBufferSearch.Match match) {
+        if (mEmulator == null || mRenderer == null || match == null) return;
+        syncViewport();
+        float density = getResources() != null ? getResources().getDisplayMetrics().density : 2.75f;
+        int overlayPx = Math.round(62f * density);
+        int topReservedRows = Math.min(
+            Math.max(0, mEmulator.mRows / 3),
+            Math.max(1, (int) Math.ceil((double) overlayPx / Math.max(1, mRenderer.mFontLineSpacing)))
+        );
+        int visibleFirst = mTopRow + topReservedRows;
+        int visibleLast = mTopRow + mEmulator.mRows - 1;
+        if (match.firstRow() < visibleFirst || match.lastRow() > visibleLast) {
+            int desiredOffset = Math.max(topReservedRows, (mEmulator.mRows + topReservedRows) / 2);
+            int targetTop = match.firstRow() - desiredOffset;
+            mokeCancelScroll();
+            setTopRow(targetTop);
+            mokeNotifyTopRow();
+        }
+    }
+
+    private void notifyMokeSearch(int current, int total) {
+        if (mokeSearchListener != null) {
+            mokeSearchListener.onSearchStateChanged(current, total);
+        }
+    }
 
     public void setMokeScrollMode(int mode) {
         if (mode < MokeScroll.MODE_SMART || mode > MokeScroll.MODE_ARROWS) mode = MokeScroll.MODE_SMART;
@@ -1312,6 +1450,7 @@ public final class TerminalView extends View {
                 mTerminalCursorBlinkerRunnable.setEmulator(mEmulator);
 
             scrollTo(0, 0);
+            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
             invalidate();
         }
     }
@@ -1329,7 +1468,8 @@ public final class TerminalView extends View {
                 mTextSelectionCursorController.getSelectors(sel);
             }
 
-            mRenderer.render(mEmulator, canvas, mTopRow, (float) mViewport.fraction(), sel[0], sel[1], sel[2], sel[3]);
+            mRenderer.render(mEmulator, canvas, mTopRow, (float) mViewport.fraction(),
+                sel[0], sel[1], sel[2], sel[3], mMokeSearchHighlight);
 
             // render the text selection handles
             renderTextSelection();
@@ -1777,6 +1917,8 @@ public final class TerminalView extends View {
     protected void onDetachedFromWindow() {
         mBindingGeneration++;
         mokeCancelScroll();
+        removeCallbacks(mMokeSearchRefreshRunnable);
+        mMokeSearchRefreshPosted = false;
         removeCallbacks(mShowFloatingToolbar);
         forceStopTextSelection();
         super.onDetachedFromWindow();

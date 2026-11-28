@@ -45,6 +45,8 @@ public final class TerminalRow {
     private short mSpaceUsed;
     /** If this row has been line wrapped due to text output at the end of line. */
     boolean mLineWrap;
+    /** If line wrap occurred because a width-2 character could not fit in the single last column. */
+    boolean mWideCharSkippedLastCol;
     /** The style bits of each cell in the row. See {@link TextStyle}. */
     final long[] mStyle;
     /** If this row might contain chars with width != 1, used for deactivating fast path */
@@ -146,6 +148,8 @@ public final class TerminalRow {
         Arrays.fill(mStyle, style);
         mSpaceUsed = (short) mColumns;
         mHasNonOneWidthOrSurrogateChars = false;
+        mLineWrap = false;
+        mWideCharSkippedLastCol = false;
     }
 
     // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26
@@ -153,9 +157,11 @@ public final class TerminalRow {
         if (columnToSet  < 0 || columnToSet >= mStyle.length)
             throw new IllegalArgumentException("TerminalRow.setChar(): columnToSet=" + columnToSet + ", codePoint=" + codePoint + ", style=" + style);
 
-        mStyle[columnToSet] = style;
-
         final int newCodePointDisplayWidth = WcWidth.width(codePoint);
+        if (columnToSet == mColumns - 1 || (columnToSet == mColumns - 2 && newCodePointDisplayWidth == 2)) {
+            mWideCharSkippedLastCol = false;
+        }
+        mStyle[columnToSet] = style;
 
         // Fast path when we don't have any chars with width != 1
         if (!mHasNonOneWidthOrSurrogateChars) {
