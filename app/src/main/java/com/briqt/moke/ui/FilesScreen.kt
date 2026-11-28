@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,12 +32,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -60,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,9 +73,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.toClipEntry
@@ -77,8 +87,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.FilesSort
@@ -115,6 +127,11 @@ fun FilesScreen(
     onRefresh: () -> Unit,
     onGoto: suspend (String) -> Boolean,
     onMkdir: suspend (String) -> Boolean,
+    onRename: suspend (RemoteEntry, String) -> Boolean = { _, _ -> false },
+    onDelete: suspend (RemoteEntry) -> Boolean = { false },
+    onOpenFile: (RemoteEntry) -> Unit = {},
+    onOpenExternal: suspend (RemoteEntry) -> java.io.File? = { null },
+    listState: LazyListState = rememberLazyListState(),
     onSort: (FilesSort) -> Unit,
     onShowHidden: (Boolean) -> Unit,
     onUpload: (List<Uri>) -> Unit,
@@ -136,12 +153,16 @@ fun FilesScreen(
     },
     onBeforePickUpload: () -> Boolean = { true },
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
     var mkdirOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<RemoteEntry?>(null) }
+    var renameTarget by remember { mutableStateOf<RemoteEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<RemoteEntry?>(null) }
+    var sharingExternal by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var uploadFabTop by remember { mutableStateOf<Float?>(null) }
     var entriesBottom by remember { mutableStateOf(0f) }
@@ -292,6 +313,7 @@ fun FilesScreen(
                         modifier = Modifier.align(Alignment.Center),
                     )
                     else -> LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = tailPadding),
                     ) {
@@ -318,7 +340,7 @@ fun FilesScreen(
                                         if (e.isDir) R.string.files_folder_description else R.string.files_file_description,
                                         e.name,
                                     ),
-                                    onClick = { if (e.isDir) onNavigate(e.path) else selected = e },
+                                    onClick = { if (e.isDir) onNavigate(e.path) else onOpenFile(e) },
                                     onLongClick = { selected = e },
                                 )
                             }
@@ -334,8 +356,25 @@ fun FilesScreen(
         EntryActions(
             entry = e,
             canSendToTerminal = onSendToTerminal != null,
+            sharingExternal = sharingExternal,
             onDismiss = { selected = null },
+            onOpen = { selected = null; onOpenFile(e) },
             onDownload = { selected = null; onDownload(e) },
+            onOpenExternal = {
+                selected = null
+                if (!sharingExternal) {
+                    sharingExternal = true
+                    scope.launch {
+                        try {
+                            val cached = onOpenExternal(e) ?: return@launch
+                            openReadOnlyExternalFile(context, cached, e.name)
+                        } finally {
+                            sharingExternal = false
+                        }
+                    }
+                }
+            },
+            onRename = { selected = null; renameTarget = e },
             onCopyPath = {
                 selected = null
                 scope.launch { clipboard.setClipEntry(ClipData.newPlainText("path", e.path).toClipEntry()) }
@@ -344,6 +383,46 @@ fun FilesScreen(
                 selected = null
                 onSendToTerminal?.invoke(RemotePath.shellQuote(e.path))
             },
+            onDelete = { selected = null; deleteTarget = e },
+        )
+    }
+
+    renameTarget?.let { target ->
+        TextPrompt(
+            title = stringResource(R.string.files_rename_title),
+            label = stringResource(R.string.files_entry_name),
+            initial = target.name,
+            action = stringResource(R.string.action_rename),
+            invalidMessage = stringResource(R.string.files_entry_name_invalid),
+            validate = { raw -> validDirectoryName(raw) && com.briqt.moke.terminal.sftp.validUploadName(raw.trim()) },
+            selectAllOnOpen = true,
+            allowUnchangedNoOp = true,
+            onConfirm = { newName -> onRename(target, newName) },
+            onDismiss = { renameTarget = null },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        val titleRes = when {
+            target.isLink -> R.string.files_delete_symlink_title
+            target.isDir -> R.string.files_delete_folder_title
+            else -> R.string.files_delete_file_title
+        }
+        val msgRes = when {
+            target.isLink -> R.string.files_delete_symlink_confirm
+            target.isDir -> R.string.files_delete_folder_confirm
+            else -> R.string.files_delete_file_confirm
+        }
+        ConfirmDialog(
+            title = stringResource(titleRes),
+            message = stringResource(msgRes, target.name),
+            confirmLabel = stringResource(R.string.action_delete),
+            destructive = true,
+            onConfirm = {
+                deleteTarget = null
+                scope.launch { onDelete(target) }
+            },
+            onDismiss = { deleteTarget = null },
         )
     }
 
@@ -561,10 +640,15 @@ private fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: (
 private fun EntryActions(
     entry: RemoteEntry,
     canSendToTerminal: Boolean,
+    sharingExternal: Boolean,
     onDismiss: () -> Unit,
+    onOpen: () -> Unit,
     onDownload: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onRename: () -> Unit,
     onCopyPath: () -> Unit,
     onSendToTerminal: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -592,12 +676,26 @@ private fun EntryActions(
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             if (!entry.isDir) {
+                SheetAction(Icons.AutoMirrored.Filled.InsertDriveFile, stringResource(R.string.files_action_open), onOpen)
                 SheetAction(Icons.Filled.Download, stringResource(R.string.files_download), onDownload)
+                SheetAction(
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    label = stringResource(R.string.files_open_external),
+                    onClick = { if (!sharingExternal) onOpenExternal() },
+                )
             }
+            SheetAction(Icons.Filled.Edit, stringResource(R.string.action_rename), onRename)
             SheetAction(Icons.Filled.ContentCopy, stringResource(R.string.files_copy_path), onCopyPath)
             if (canSendToTerminal) {
                 SheetAction(Icons.Filled.Terminal, stringResource(R.string.files_send_to_terminal), onSendToTerminal)
             }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            SheetAction(
+                icon = Icons.Filled.Delete,
+                label = stringResource(R.string.action_delete),
+                onClick = onDelete,
+                tint = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }
@@ -607,13 +705,14 @@ private fun SheetAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 16.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = tint, modifier = Modifier.padding(start = 16.dp))
     }
 }
 
@@ -760,17 +859,37 @@ private fun TextPrompt(
     invalidMessage: String,
     validate: (String) -> Boolean,
     imeAction: ImeAction = ImeAction.Done,
+    selectAllOnOpen: Boolean = false,
+    allowUnchangedNoOp: Boolean = false,
     onConfirm: suspend (String) -> Boolean,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var fieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = initial,
+                selection = if (selectAllOnOpen) TextRange(0, initial.length) else TextRange(initial.length),
+            )
+        )
+    }
+    val text = fieldValue.text
     var submitted by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val error = if (submitted && !validate(text)) invalidMessage else if (failed) stringResource(R.string.form_action_failed) else null
+    LaunchedEffect(Unit) {
+        if (selectAllOnOpen) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     fun submit() {
         if (busy) return
+        if (allowUnchangedNoOp && text.trim() == initial) {
+            onDismiss()
+            return
+        }
         submitted = true
         if (!validate(text)) return
         busy = true
@@ -789,8 +908,8 @@ private fun TextPrompt(
         text = {
             OutlinedTextField(
                 colors = mokeTextFieldColors(),
-                value = text,
-                onValueChange = { text = it; failed = false },
+                value = fieldValue,
+                onValueChange = { fieldValue = it; failed = false },
                 enabled = !busy,
                 label = { Text(label) },
                 isError = error != null,
@@ -798,10 +917,14 @@ private fun TextPrompt(
                 keyboardOptions = KeyboardOptions(imeAction = imeAction),
                 keyboardActions = KeyboardActions(onAny = { submit() }),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         },
-        confirmButton = { TextButton(onClick = { submit() }, enabled = !busy) { Text(action) } },
+        confirmButton = {
+            TextButton(onClick = { submit() }, enabled = !busy) {
+                Text(if (busy) stringResource(R.string.action_working) else action)
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.action_cancel)) } },
     )
 }

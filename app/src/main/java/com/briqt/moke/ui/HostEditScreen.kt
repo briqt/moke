@@ -53,6 +53,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.briqt.moke.R
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.MAX_TAILNET_ENTRIES
@@ -61,6 +62,8 @@ import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.TelnetBackspace
+import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.usesKeyStore
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.selectTailnetDevice
@@ -97,6 +100,7 @@ fun HostEditScreen(
     // In-memory only: stable IDs survive recomposition, not process recreation or saved-state serialization.
     val base = remember(initial?.id) { initial ?: Host() }
     var label by remember(base.id) { mutableStateOf(base.label) }
+    var hostProtocol by remember(base.id) { mutableStateOf(base.hostProtocol) }
     var host by remember(base.id) { mutableStateOf(base.host) }
     var port by remember(base.id) { mutableStateOf(base.port.toString()) }
     var username by remember(base.id) { mutableStateOf(base.username) }
@@ -118,6 +122,9 @@ fun HostEditScreen(
     var forwardPorts by remember(base.id) { mutableStateOf(base.forwardPorts) }
     var group by remember(base.id) { mutableStateOf(base.group) }
     var persistence by remember(base.id) { mutableStateOf(base.persistence) }
+    var telnetCharset by remember(base.id) { mutableStateOf(base.telnetCharset) }
+    var telnetBackspace by remember(base.id) { mutableStateOf(base.telnetBackspace) }
+    val isTelnet = hostProtocol == HostProtocol.TELNET
     var submitted by remember(base.id) { mutableStateOf(false) }
     var submitting by remember(base.id) { mutableStateOf(false) }
     var failure by remember(base.id) { mutableStateOf<StoreFailure?>(null) }
@@ -140,19 +147,19 @@ fun HostEditScreen(
     val jumpHost = loadedHosts.firstOrNull { it.id == jumpHostId && it.id != base.id }
     val selectedNetwork = loadedNetworks.firstOrNull { it.id == networkId }
     val selectedKey = loadedKeys.firstOrNull { it.id == keyId }
-    val jumpMissing = hostStoreState is ListState.Ready && jumpHostId.isNotEmpty() && jumpHost == null
+    val jumpMissing = hostStoreState is ListState.Ready && jumpHostId.isNotEmpty() && (jumpHost == null || jumpHost.isTelnet)
     val networkMissing = networkState is ListState.Ready && networkId.isNotEmpty() && selectedNetwork == null && jumpHostId.isEmpty()
-    val keyMissing = keyState is ListState.Ready && keyId.isNotEmpty() && (selectedKey == null || selectedKey.privateKeyPem.isBlank())
-    val keepLegacyInline = authType == AuthType.KEY && keyId.isEmpty()
+    val keyMissing = !isTelnet && keyState is ListState.Ready && keyId.isNotEmpty() && (selectedKey == null || selectedKey.privateKeyPem.isBlank())
+    val keepLegacyInline = !isTelnet && authType == AuthType.KEY && keyId.isEmpty()
     val legacyPem = if (keepLegacyInline) base.privateKeyPem else ""
     val legacyPass = if (keepLegacyInline) base.passphrase else ""
-    val moshNoUdp = useMosh && jumpHostId.isEmpty() && selectedNetwork?.kind == NetworkKind.PROXY && !selectedNetwork.proxyType.carriesUdp
+    val moshNoUdp = !isTelnet && useMosh && jumpHostId.isEmpty() && selectedNetwork?.kind == NetworkKind.PROXY && !selectedNetwork.proxyType.carriesUdp
     val validPort = FormValidation.port(port)
-    val forwardInvalid = PortForwards.parsePorts(forwardPorts).invalid
+    val forwardInvalid = if (isTelnet) emptyList() else PortForwards.parsePorts(forwardPorts).invalid
     val hostError = if (!FormValidation.host(host)) stringResource(R.string.form_host_invalid) else null
     val portError = if (validPort == null) stringResource(R.string.form_port_invalid) else null
-    val usernameError = if (username.isBlank() || username.any { it.isISOControl() }) stringResource(R.string.form_username_invalid) else null
-    val keyError = when {
+    val usernameError = if (isTelnet) null else if (username.isBlank() || username.any { it.isISOControl() }) stringResource(R.string.form_username_invalid) else null
+    val keyError = if (isTelnet) null else when {
         authType == AuthType.KEY && keyState == ListState.Loading -> stringResource(R.string.keys_loading)
         authType == AuthType.KEY && keyState == ListState.Unreadable -> stringResource(R.string.keys_unreadable)
         authType == AuthType.KEY && keyMissing -> stringResource(R.string.key_missing_error)
@@ -162,7 +169,7 @@ fun HostEditScreen(
         else -> null
     }
     val showKeyDropdownError = keyError != null && keyState is ListState.Ready && (submitted || keyMissing)
-    val jumpNeedsKey = jumpHost != null && jumpHost.jumpHostId.isEmpty() && jumpHost.usesKeyStore()
+    val jumpNeedsKey = jumpHost != null && !jumpHost.isTelnet && jumpHost.jumpHostId.isEmpty() && jumpHost.usesKeyStore()
     val jumpKeyMissing = jumpNeedsKey && keyState is ListState.Ready &&
         (jumpHost.keyId.isBlank() || loadedKeys.none { it.id == jumpHost.keyId && it.privateKeyPem.isNotBlank() })
     val jumpError = when {
@@ -187,18 +194,46 @@ fun HostEditScreen(
         if (forwardInvalid.isNotEmpty()) stringResource(R.string.field_forward_ports_invalid, forwardInvalid.joinToString(", ")) else null)
     fun rawDraft(): List<Any?> {
         val draftKeyId = if (adoptedMigratedKeyId.isNotEmpty() && keyId == adoptedMigratedKeyId) base.keyId else keyId
-        return listOf(label, host, port, username, authType, password, draftKeyId, useMosh,
-            jumpHostId, networkId, startupCommand, loginCommand, forwardPorts, group, persistence)
+        return listOf(label, hostProtocol, host, port, username, authType, password, draftKeyId, useMosh,
+            jumpHostId, networkId, startupCommand, loginCommand, forwardPorts, group, persistence, telnetCharset, telnetBackspace)
     }
     val baseline = remember(base.id) { rawDraft() }
-    fun current(): Host = base.copy(
-        label = label.trim(), host = host.trim(), port = requireNotNull(validPort), username = username.trim(),
-        authType = authType, password = password, keyId = keyId, privateKeyPem = legacyPem, passphrase = legacyPass,
-        useMosh = useMosh, jumpHostId = jumpHostId, networkId = networkId, startupCommand = startupCommand.trim(),
-        loginCommand = loginCommand.trim(), forwardPorts = PortForwards.parsePorts(forwardPorts).ports.joinToString(", "),
-        group = group.trim(), persistence = persistence,
-        tmuxSessionName = if (persistence == SessionPersistence.TMUX) base.tmuxSessionName else "",
-    )
+    fun current(): Host = if (isTelnet) {
+        base.copy(
+            label = label.trim(),
+            hostProtocol = HostProtocol.TELNET,
+            host = host.trim(),
+            port = requireNotNull(validPort),
+            username = "",
+            authType = AuthType.PASSWORD,
+            password = "",
+            keyId = "",
+            privateKeyPem = "",
+            passphrase = "",
+            useMosh = false,
+            jumpHostId = jumpHostId,
+            networkId = networkId,
+            startupCommand = "",
+            loginCommand = loginCommand.trim(),
+            forwardPorts = "",
+            group = group.trim(),
+            persistence = SessionPersistence.NONE,
+            tmuxSessionName = "",
+            tmuxTargetStamp = "",
+            telnetCharset = telnetCharset,
+            telnetBackspace = telnetBackspace,
+        )
+    } else {
+        base.copy(
+            label = label.trim(), hostProtocol = HostProtocol.SSH, host = host.trim(), port = requireNotNull(validPort), username = username.trim(),
+            authType = authType, password = password, keyId = keyId, privateKeyPem = legacyPem, passphrase = legacyPass,
+            useMosh = useMosh, jumpHostId = jumpHostId, networkId = networkId, startupCommand = startupCommand.trim(),
+            loginCommand = loginCommand.trim(), forwardPorts = PortForwards.parsePorts(forwardPorts).ports.joinToString(", "),
+            group = group.trim(), persistence = persistence,
+            tmuxSessionName = if (persistence == SessionPersistence.TMUX) base.tmuxSessionName else "",
+            telnetCharset = telnetCharset, telnetBackspace = telnetBackspace,
+        )
+    }
     fun save() {
         if (submitting) return
         submitted = true
@@ -226,15 +261,16 @@ fun HostEditScreen(
             } finally { submitting = false }
         }
     }
-    val fingerprintTarget = if (validPort != null && FormValidation.host(host)) current() else null
+    val fingerprintTarget = if (!isTelnet && validPort != null && FormValidation.host(host)) current() else null
     val fingerprint = fingerprintTarget?.let(savedFingerprint)
     var confirmFingerprint by remember(base.id) { mutableStateOf<Host?>(null) }
     var fingerprintCleared by remember(fingerprintTarget?.host, fingerprintTarget?.port, fingerprintTarget?.fingerprintNamespace) { mutableStateOf(false) }
     val notLoggedIn = stringResource(R.string.net_state_not_logged_in)
     val errorColor = MaterialTheme.colorScheme.error
-    val jumpOptions = listOf(DropdownOption("", stringResource(R.string.jump_none))) + loadedHosts.filter { it.id != base.id }.map {
-        DropdownOption(it.id, it.displayName, "${it.username}@${it.host}:${it.port}")
-    }
+    val jumpOptions = listOf(DropdownOption("", stringResource(R.string.jump_none))) +
+        loadedHosts.filter { it.id != base.id && !it.isTelnet }.map {
+            DropdownOption(it.id, it.displayName, "${it.username}@${it.host}:${it.port}")
+        }
     val networkOptions = listOf(DropdownOption("", stringResource(R.string.network_direct), stringResource(R.string.network_direct_desc))) + loadedNetworks.sortedBy { it.kind }.map {
         DropdownOption(it.id, it.name, networkSubtitle(it), tags = if (it.kind == NetworkKind.TAILSCALE && networkLive.loggedIn[it.id] == false) listOf(BadgeSpec(notLoggedIn, errorColor)) else emptyList())
     }
@@ -277,12 +313,40 @@ fun HostEditScreen(
                     options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = Modifier.weight(1f),
                 )
             }
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !isTelnet,
+                    onClick = {
+                        if (isTelnet) {
+                            hostProtocol = HostProtocol.SSH
+                            if (port.trim() == "23") port = "22"
+                        }
+                    },
+                    enabled = !submitting,
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("SSH") }
+                SegmentedButton(
+                    selected = isTelnet,
+                    onClick = {
+                        if (!isTelnet) {
+                            hostProtocol = HostProtocol.TELNET
+                            if (port.trim() == "22") port = "23"
+                            choosingDevice = false
+                        }
+                    },
+                    enabled = !submitting,
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Telnet") }
+            }
+            if (isTelnet) {
+                InfoNote(stringResource(R.string.telnet_cleartext_hint))
+            }
             if (jumpOptions.size > 1 || jumpHostId.isNotEmpty()) {
                 Column(modifier = Modifier.editorTarget(targets[4])) {
                     RichDropdown(label = stringResource(R.string.field_jump_host), options = jumpOptions, selectedId = jumpHostId,
                         onSelect = { jumpHostId = it; choosingDevice = false }, enabled = !submitting && hostStoreState is ListState.Ready,
                         isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpError)
-                    if (useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
+                    if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
                 }
             }
             Column(modifier = Modifier.editorTarget(targets[5])) {
@@ -309,7 +373,7 @@ fun HostEditScreen(
                     }
                 }
             }
-            if (jumpHost != null) {
+            if (jumpHost != null && !jumpHost.isTelnet) {
                 val via = when {
                     jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
                     networkState == ListState.Loading -> stringResource(R.string.networks_loading)
@@ -325,93 +389,125 @@ fun HostEditScreen(
                 FormTextField(port, { port = it }, stringResource(R.string.field_port), error = portError, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = Modifier.width(96.dp).editorTarget(targets[1]))
             }
-            FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
-                enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[2]))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = authType == AuthType.PASSWORD, onClick = { authType = AuthType.PASSWORD; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.field_password)) })
-                FilterChip(selected = authType == AuthType.KEY, onClick = { authType = AuthType.KEY; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_key)) })
-                FilterChip(selected = authType == AuthType.TAILSCALE_SSH, onClick = { authType = AuthType.TAILSCALE_SSH; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_tailscale_ssh)) })
-            }
-            if (authType == AuthType.PASSWORD) {
-                FormTextField(password, { password = it; authenticationChosen = true }, stringResource(R.string.field_password), enabled = !submitting,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = { RevealToggle(showPassword) { showPassword = !showPassword } })
-            } else if (authType == AuthType.KEY) {
-                Column(modifier = Modifier.editorTarget(targets[3])) {
-                    RichDropdown(
-                        label = stringResource(R.string.field_private_key),
-                        options = keyOptions,
-                        selectedId = keyId,
-                        onSelect = { keyId = it; authenticationChosen = true },
-                        enabled = !submitting && keyState is ListState.Ready,
-                        isError = showKeyDropdownError,
-                        missingTitle = when {
-                            keyMissing -> stringResource(R.string.badge_key_deleted)
-                            else -> stringResource(R.string.key_select_placeholder)
-                        },
-                        supportingText = keyError.takeIf { showKeyDropdownError },
-                        footer = { dismiss ->
-                            if (keyOptions.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.key_new_generate_item)) },
-                                onClick = { dismiss(); creatingKeyMode = KeyCreateMode.GENERATE },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.key_new_import_item)) },
-                                onClick = { dismiss(); creatingKeyMode = KeyCreateMode.IMPORT },
-                            )
-                        },
-                    )
-                    if (keyState == ListState.Loading) InfoNote(stringResource(R.string.keys_loading))
-                    if (keyState == ListState.Unreadable) {
-                        InfoNote(stringResource(R.string.keys_unreadable), error = true)
-                        TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
-                    }
-                    if (selectedKey != null && selectedKey.publicKey.isNotBlank()) {
-                        TextButton(
-                            onClick = { copyPublicKey(context, selectedKey.publicKey) },
-                            enabled = !submitting,
-                            contentPadding = PaddingValues(horizontal = 0.dp),
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 6.dp))
+            if (!isTelnet) {
+                FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
+                    enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[2]))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = authType == AuthType.PASSWORD, onClick = { authType = AuthType.PASSWORD; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.field_password)) })
+                    FilterChip(selected = authType == AuthType.KEY, onClick = { authType = AuthType.KEY; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_key)) })
+                    FilterChip(selected = authType == AuthType.TAILSCALE_SSH, onClick = { authType = AuthType.TAILSCALE_SSH; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_tailscale_ssh)) })
+                }
+                if (authType == AuthType.PASSWORD) {
+                    FormTextField(password, { password = it; authenticationChosen = true }, stringResource(R.string.field_password), enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = { RevealToggle(showPassword) { showPassword = !showPassword } })
+                } else if (authType == AuthType.KEY) {
+                    Column(modifier = Modifier.editorTarget(targets[3])) {
+                        RichDropdown(
+                            label = stringResource(R.string.field_private_key),
+                            options = keyOptions,
+                            selectedId = keyId,
+                            onSelect = { keyId = it; authenticationChosen = true },
+                            enabled = !submitting && keyState is ListState.Ready,
+                            isError = showKeyDropdownError,
+                            missingTitle = when {
+                                keyMissing -> stringResource(R.string.badge_key_deleted)
+                                else -> stringResource(R.string.key_select_placeholder)
+                            },
+                            supportingText = keyError.takeIf { showKeyDropdownError },
+                            footer = { dismiss ->
+                                if (keyOptions.isNotEmpty()) androidx.compose.material3.HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.key_new_generate_item)) },
+                                    onClick = { dismiss(); creatingKeyMode = KeyCreateMode.GENERATE },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.key_new_import_item)) },
+                                    onClick = { dismiss(); creatingKeyMode = KeyCreateMode.IMPORT },
+                                )
+                            },
+                        )
+                        if (keyState == ListState.Loading) InfoNote(stringResource(R.string.keys_loading))
+                        if (keyState == ListState.Unreadable) {
+                            InfoNote(stringResource(R.string.keys_unreadable), error = true)
+                            TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
+                        }
+                        if (selectedKey != null && selectedKey.publicKey.isNotBlank()) {
+                            TextButton(
+                                onClick = { copyPublicKey(context, selectedKey.publicKey) },
+                                enabled = !submitting,
+                                contentPadding = PaddingValues(horizontal = 0.dp),
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(stringResource(R.string.key_copy_public), modifier = Modifier.padding(start = 6.dp))
+                            }
                         }
                     }
+                } else {
+                    Column(Modifier.editorTarget(targets[3])) {
+                        InfoNote(keyError ?: stringResource(R.string.tailnet_ssh_hint), error = keyError != null && submitted)
+                    }
                 }
-            } else {
-                Column(Modifier.editorTarget(targets[3])) {
-                    InfoNote(keyError ?: stringResource(R.string.tailnet_ssh_hint), error = keyError != null && submitted)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.label_protocol), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(selected = !useMosh, onClick = { useMosh = false }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("SSH") }
+                        SegmentedButton(selected = useMosh, onClick = { useMosh = true }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("mosh") }
+                    }
                 }
+                RichDropdown(label = stringResource(R.string.host_persistence), options = listOf(
+                    DropdownOption(SessionPersistence.NONE.name, stringResource(R.string.persistence_none)),
+                    DropdownOption(SessionPersistence.TMUX.name, stringResource(R.string.persistence_tmux))),
+                    selectedId = persistence.name, onSelect = { persistence = SessionPersistence.valueOf(it) }, enabled = !submitting)
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.label_protocol), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = !useMosh, onClick = { useMosh = false }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("SSH") }
-                    SegmentedButton(selected = useMosh, onClick = { useMosh = true }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("mosh") }
-                }
-            }
-            RichDropdown(label = stringResource(R.string.host_persistence), options = listOf(
-                DropdownOption(SessionPersistence.NONE.name, stringResource(R.string.persistence_none)),
-                DropdownOption(SessionPersistence.TMUX.name, stringResource(R.string.persistence_tmux))),
-                selectedId = persistence.name, onSelect = { persistence = SessionPersistence.valueOf(it) }, enabled = !submitting)
             // 不常用的放进「更多选项」：默认收起，填过内容或有待改的错误时自动展开。
-            var moreOpen by remember(base.id) { mutableStateOf(startupCommand.isNotBlank() || loginCommand.isNotBlank() || forwardPorts.isNotBlank()) }
+            var moreOpen by remember(base.id) {
+                mutableStateOf(
+                    startupCommand.isNotBlank() || loginCommand.isNotBlank() || forwardPorts.isNotBlank() ||
+                        telnetCharset != TelnetCharset.UTF_8 || telnetBackspace != TelnetBackspace.DEL
+                )
+            }
             val showMore = moreOpen || (submitted && errors[6] != null)
             TextButton(onClick = { moreOpen = !showMore }, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text(stringResource(R.string.host_more_options))
                 Icon(if (showMore) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             if (showMore) {
-                FormTextField(startupCommand, { startupCommand = it }, stringResource(R.string.field_startup_command),
-                    enabled = !submitting && persistence != SessionPersistence.TMUX,
-                    hint = stringResource(if (persistence == SessionPersistence.TMUX) R.string.startup_command_tmux_note else R.string.startup_command_hint))
-                FormTextField(loginCommand, { loginCommand = it }, stringResource(R.string.field_login_command), enabled = !submitting,
-                    hint = stringResource(R.string.login_command_hint), singleLine = false, maxLines = 6)
-                FormTextField(forwardPorts, { forwardPorts = it }, stringResource(R.string.field_forward_ports), enabled = !submitting,
-                    error = errors[6], submitted = submitted, hint = stringResource(R.string.field_forward_ports_hint), modifier = Modifier.editorTarget(targets[6]))
+                if (isTelnet) {
+                    RichDropdown(
+                        label = stringResource(R.string.field_telnet_charset),
+                        options = listOf(
+                            DropdownOption(TelnetCharset.UTF_8.name, stringResource(R.string.telnet_charset_utf8)),
+                            DropdownOption(TelnetCharset.GB18030.name, stringResource(R.string.telnet_charset_gb18030)),
+                        ),
+                        selectedId = telnetCharset.name,
+                        onSelect = { telnetCharset = TelnetCharset.valueOf(it) },
+                        enabled = !submitting,
+                    )
+                    RichDropdown(
+                        label = stringResource(R.string.field_telnet_backspace),
+                        options = listOf(
+                            DropdownOption(TelnetBackspace.DEL.name, stringResource(R.string.telnet_backspace_del), stringResource(R.string.telnet_backspace_del_desc)),
+                            DropdownOption(TelnetBackspace.CTRL_H.name, stringResource(R.string.telnet_backspace_ctrl_h), stringResource(R.string.telnet_backspace_ctrl_h_desc)),
+                        ),
+                        selectedId = telnetBackspace.name,
+                        onSelect = { telnetBackspace = TelnetBackspace.valueOf(it) },
+                        enabled = !submitting,
+                    )
+                    FormTextField(loginCommand, { loginCommand = it }, stringResource(R.string.field_login_command), enabled = !submitting,
+                        hint = stringResource(R.string.login_command_hint), singleLine = false, maxLines = 6)
+                } else {
+                    FormTextField(startupCommand, { startupCommand = it }, stringResource(R.string.field_startup_command),
+                        enabled = !submitting && persistence != SessionPersistence.TMUX,
+                        hint = stringResource(if (persistence == SessionPersistence.TMUX) R.string.startup_command_tmux_note else R.string.startup_command_hint))
+                    FormTextField(loginCommand, { loginCommand = it }, stringResource(R.string.field_login_command), enabled = !submitting,
+                        hint = stringResource(R.string.login_command_hint), singleLine = false, maxLines = 6)
+                    FormTextField(forwardPorts, { forwardPorts = it }, stringResource(R.string.field_forward_ports), enabled = !submitting,
+                        error = errors[6], submitted = submitted, hint = stringResource(R.string.field_forward_ports_hint), modifier = Modifier.editorTarget(targets[6]))
+                }
             }
-            if (host.isNotBlank()) {
+            if (!isTelnet && host.isNotBlank()) {
                 TextButton(onClick = { confirmFingerprint = fingerprintTarget }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
                     Text(stringResource(R.string.hostkey_clear))
                 }
@@ -436,17 +532,17 @@ fun HostEditScreen(
             load = loadDevices,
             onSelect = select@{ device ->
                 if (!choosingDevice || networkId != chosenNetwork.id || jumpHostId.isNotEmpty()) return@select
-                val draft = base.copy(label = label, host = host, port = validPort ?: base.port, username = username,
+                val draft = base.copy(label = label, hostProtocol = hostProtocol, host = host, port = validPort ?: base.port, username = username,
                     authType = authType, password = password, keyId = keyId, privateKeyPem = legacyPem, networkId = networkId)
                 val selected = selectTailnetDevice(draft, chosenNetwork.id, device, initial == null, automaticLabel, authenticationChosen)
                 val generated = label.isBlank() || label == automaticLabel
                 host = selected.host
                 label = selected.label
                 if (generated) automaticLabel = selected.label
-                if (initial == null && !authenticationChosen && draft.password.isEmpty() && draft.keyId.isBlank() && draft.privateKeyPem.isBlank() && device.tailscaleSsh) {
+                if (!isTelnet && initial == null && !authenticationChosen && draft.password.isEmpty() && draft.keyId.isBlank() && draft.privateKeyPem.isBlank() && device.tailscaleSsh) {
                     port = selected.port.toString()
                 }
-                authType = selected.authType
+                if (!isTelnet) authType = selected.authType
                 choosingDevice = false
             },
             onOpenNetwork = { choosingDevice = false; editingNetwork = chosenNetwork; creatingNetwork = chosenNetwork.kind },

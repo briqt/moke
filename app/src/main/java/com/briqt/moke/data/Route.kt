@@ -28,7 +28,7 @@ enum class UnreadableKind { HOSTS, NETWORKS, KEYS }
 
 /** Whether this host actively relies on [KeyStore] rather than password/Tailscale or unmigrated legacy inline PEM. */
 internal fun Host.usesKeyStore(): Boolean =
-    authType == AuthType.KEY && !(keyId.isBlank() && privateKeyPem.isNotBlank())
+    !isTelnet && authType == AuthType.KEY && !(keyId.isBlank() && privateKeyPem.isNotBlank())
 
 fun resolveRoute(
     hostId: String,
@@ -85,6 +85,8 @@ private fun resolveNetworkRoute(hostId: String, hosts: ListState<Host>, networks
     val jump = host.jumpHostId.takeIf { it.isNotBlank() }?.let { jumpId ->
         if (jumpId == host.id) return Route.Missing(MissingKind.JUMP_HOST)
         val j = all.firstOrNull { it.id == jumpId } ?: return Route.Missing(MissingKind.JUMP_HOST)
+        // Telnet 主机不能发起 direct-tcpip 转发，不可作为跳板机。
+        if (j.isTelnet) return Route.Missing(MissingKind.JUMP_HOST)
         // 只支持一级跳板：跳板机自己又设了跳板机，明确拒绝而不是静默忽略。
         if (j.jumpHostId.isNotBlank()) return Route.Missing(MissingKind.JUMP_CHAIN)
         j
@@ -115,7 +117,7 @@ fun hostsUsingKey(keyId: String, hosts: ListState<Host>): Int {
     return all.count { h ->
         val jump = h.jumpHostId.takeIf { it.isNotBlank() && it != h.id }
             ?.let { byId[it] }
-            ?.takeIf { it.jumpHostId.isBlank() }
+            ?.takeIf { !it.isTelnet && it.jumpHostId.isBlank() }
         usesKey(h) || (jump != null && usesKey(jump))
     }
 }

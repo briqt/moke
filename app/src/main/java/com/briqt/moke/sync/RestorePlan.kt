@@ -119,7 +119,7 @@ object RestorePlanner {
         return bundle.hosts.any { h ->
             val jump = h.jumpHostId.takeIf { it.isNotBlank() && it != h.id }
                 ?.let(hostsById::get)
-                ?.takeIf { it.jumpHostId.isBlank() }
+                ?.takeIf { !it.isTelnet && it.jumpHostId.isBlank() }
             needsFileKey(h) || (jump != null && needsFileKey(jump))
         }
     }
@@ -180,7 +180,7 @@ object RestorePlanner {
         val danglingKeys = finalHosts.count { h ->
             val jump = h.jumpHostId.takeIf { it.isNotBlank() && it != h.id }
                 ?.let(finalHostsById::get)
-                ?.takeIf { it.jumpHostId.isBlank() }
+                ?.takeIf { !it.isTelnet && it.jumpHostId.isBlank() }
             missingActiveKey(h) || (jump != null && missingActiveKey(jump))
         }
         val danglingNetworks = finalHosts.count { it.networkId.isNotBlank() && it.networkId !in finalNetworkIds }

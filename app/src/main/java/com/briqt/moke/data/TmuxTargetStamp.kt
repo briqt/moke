@@ -10,6 +10,7 @@ object TmuxTargetStamp {
 
     fun of(host: Host, jump: Host?, network: NetworkEntry?): String {
         val fields = mutableListOf(VERSION, address(host.host), host.port.toString(), host.username)
+        if (host.isTelnet) fields += "telnet"
         val jumpId = host.jumpHostId.takeIf { it.isNotBlank() }
         val actualJump = jump?.takeIf { it.id == jumpId }
         fields += jumpId.orEmpty()

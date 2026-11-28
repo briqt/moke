@@ -52,7 +52,7 @@ internal fun selectTailnetDevice(
     authenticationChosen: Boolean,
 ): Host {
     require(device.address.isNotBlank())
-    val suggestSsh = newHost && !authenticationChosen && draft.password.isEmpty() &&
+    val suggestSsh = !draft.isTelnet && newHost && !authenticationChosen && draft.password.isEmpty() &&
         draft.keyId.isBlank() && draft.privateKeyPem.isBlank() && device.tailscaleSsh
     return draft.copy(
         networkId = networkId,

@@ -655,4 +655,57 @@
     <string name="tmux_rename_title">重命名 tmux 会话</string>
     <string name="form_action_failed">操作失败，输入已保留。请重试。</string>
     <string name="extra_key_slot">第 %1$d 行，第 %2$d 个键：%3$s</string>
+
+    <!-- 文件重命名 / 删除 / 内置预览与编辑 -->
+    <string name="files_action_open">打开</string>
+    <string name="files_open_external">用其他应用打开</string>
+    <string name="files_open_external_failed">没有可以打开此文件的应用</string>
+    <string name="files_rename_title">重命名</string>
+    <string name="files_entry_name">名称</string>
+    <string name="files_entry_name_invalid">请输入有效名称，不含斜杠或换行，且不能为 . 或 ..。</string>
+    <string name="files_delete_file_title">删除文件？</string>
+    <string name="files_delete_file_confirm">删除「%1$s」？此操作无法恢复。</string>
+    <string name="files_delete_symlink_title">删除符号链接？</string>
+    <string name="files_delete_symlink_confirm">删除符号链接「%1$s」？原目标不会被删除，此操作无法恢复。</string>
+    <string name="files_delete_folder_title">删除文件夹？</string>
+    <string name="files_delete_folder_confirm">删除「%1$s」及其中的全部内容？此操作无法恢复。</string>
+    <string name="viewer_mode_preview">预览</string>
+    <string name="viewer_mode_source">源码</string>
+    <string name="viewer_mode_edit">编辑</string>
+    <string name="viewer_action_undo">撤销</string>
+    <string name="viewer_action_redo">重做</string>
+    <string name="viewer_action_find">页内查找</string>
+    <string name="viewer_wrap_lines">自动折行</string>
+    <string name="viewer_search_hint">页内查找</string>
+    <string name="viewer_search_prev">上一个</string>
+    <string name="viewer_search_next">下一个</string>
+    <string name="viewer_binary_message">二进制文件无法按文本预览。</string>
+    <string name="viewer_oversized_text_message">文件超过 2 MB，可只读查看末尾 512 KB，或下载完整文件。</string>
+    <string name="viewer_view_tail_512k">查看末尾 512 KB</string>
+    <string name="viewer_tail_banner">仅显示末尾 512 KB（只读）</string>
+    <string name="viewer_oversized_media_message">超过 %1$s 的文件无法直接预览，请下载后查看。</string>
+    <string name="viewer_lossy_readonly_notice">包含无法识别的字符编码 · 只读</string>
+    <string name="viewer_conflict_title">远端文件已变更</string>
+    <string name="viewer_conflict_message">此文件在打开后已被远端修改，是否覆盖远端内容？</string>
+    <string name="viewer_image_decode_failed">无法解析此图片。</string>
+    <string name="viewer_pdf_open_failed">无法打开此 PDF 文档。</string>
+
+    <!-- 终端本地滚屏文本查找 -->
+    <string name="terminal_find">查找</string>
+    <string name="terminal_search_hint">在终端中查找</string>
+    <string name="terminal_search_prev">上一处</string>
+    <string name="terminal_search_next">下一处</string>
+
+    <!-- Telnet -->
+    <string name="telnet_cleartext_hint">Telnet 为明文传输，建议配合内置 Tailscale 或跳板机在内网使用。</string>
+    <string name="telnet_connecting">[moke] 正在连接 %1$s（Telnet）…</string>
+    <string name="telnet_connection_lost">[Telnet 连接中断: %1$s]</string>
+    <string name="field_telnet_charset">字符编码</string>
+    <string name="telnet_charset_utf8">UTF-8</string>
+    <string name="telnet_charset_gb18030">GB18030 / GBK</string>
+    <string name="field_telnet_backspace">退格键</string>
+    <string name="telnet_backspace_del">标准（DEL）</string>
+    <string name="telnet_backspace_del_desc">发送 0x7F · 适合现代系统与设备</string>
+    <string name="telnet_backspace_ctrl_h">Ctrl+H（^H）</string>
+    <string name="telnet_backspace_ctrl_h_desc">发送 0x08 · 适合老旧交换机与串口终端</string>
 </resources>

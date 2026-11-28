@@ -5,6 +5,8 @@ import android.os.SystemClock
 import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.TelnetBackspace
+import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkException
@@ -77,6 +79,10 @@ class TermSession(
     internal fun markUserClosed() { closedByUser = true }
     val recovery = MutableStateFlow<NetworkRecovery?>(null)
     val loginNetwork = MutableStateFlow<NetworkEntry?>(null)
+    private val telnetCharsetState = MutableStateFlow(host.telnetCharset)
+    private val telnetBackspaceState = MutableStateFlow(host.telnetBackspace)
+    val telnetCharset: StateFlow<TelnetCharset> = telnetCharsetState.asStateFlow()
+    val telnetBackspace: StateFlow<TelnetBackspace> = telnetBackspaceState.asStateFlow()
     val forwards: PortForwards? = (transport as? ForwardCapable)?.let { PortForwards(it) }
     val tmuxCoordinator = TmuxCoordinator(
         scope = scopeKey,
@@ -104,6 +110,16 @@ class TermSession(
     fun setTitleOverrides(prefix: String?, title: String?) {
         setCustomPrefix(prefix)
         setCustomTitle(title)
+    }
+
+    fun setTelnetCharset(charset: TelnetCharset) {
+        telnetCharsetState.value = charset
+        (transport as? TelnetTransport)?.setCharset(charset)
+    }
+
+    fun setTelnetBackspace(backspace: TelnetBackspace) {
+        telnetBackspaceState.value = backspace
+        (transport as? TelnetTransport)?.setBackspace(backspace)
     }
 
     internal fun onDirectory(rawUri: String) {
@@ -209,9 +225,13 @@ class SessionManager(context: Context) {
                 it.loginNetwork.value = error.network.takeIf { error.needsLogin }
             }
         }
-        val observer = nonce.takeIf { host.useMosh || actualIntent != TmuxIntent.None || observeTmux }
+        val observer = nonce.takeIf { !host.isTelnet && (host.useMosh || actualIntent != TmuxIntent.None || observeTmux) }
         val transport = when {
             refusal != null -> RefusedTransport(refusal)
+            host.isTelnet -> TelnetTransport(
+                host = host, context = appContext, jumpHost = jumpHost, network = network,
+                onNetworkError = onNetworkError,
+            )
             host.useMosh -> MoshTransport(
                 host, appContext, jumpHost, command, network, onNetworkError,
                 observerNonce = observer, tmuxScripts = scripts,
@@ -245,7 +265,7 @@ class SessionManager(context: Context) {
             }
             override fun sessionEnded(exitCode: Int): String = TerminalSession.statusText.sessionEnded(exitCode)
         }
-        val autoPorts = PortForwards.parsePorts(host.forwardPorts).ports
+        val autoPorts = if (host.isTelnet) emptyList() else PortForwards.parsePorts(host.forwardPorts).ports
         val onUp: () -> Unit = {
             ts.dataReadyAtElapsedMs = SystemClock.elapsedRealtime()
             ts.dataReady.value = true
@@ -260,6 +280,7 @@ class SessionManager(context: Context) {
         when (transport) {
             is SshTransport -> transport.onEstablished = onUp
             is MoshTransport -> transport.onEstablished = onUp
+            is TelnetTransport -> transport.onEstablished = onUp
         }
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }

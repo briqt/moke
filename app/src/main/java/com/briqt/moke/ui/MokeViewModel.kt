@@ -378,11 +378,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun delete(host: Host) = viewModelScope.launch {
         val removed = sessions.tmuxMemoryMutex.withLock {
             val res = store.remove(host.id)
-            if (res is StoreResult.Saved) {
+            if (res is StoreResult.Saved && !host.isTelnet) {
                 // 同时忘记指纹：否则服务器换密钥后"删除重建连接"依然连不上（指纹按 host:port 存，与条目无关）。
                 val remaining = (store.state.first() as? ListState.Ready)?.items ?: hosts.value
                 if (remaining.none {
-                        it.id != host.id && it.host == host.host && it.port == host.port && it.fingerprintNamespace == host.fingerprintNamespace
+                        !it.isTelnet && it.id != host.id && it.host == host.host && it.port == host.port && it.fingerprintNamespace == host.fingerprintNamespace
                     }
                 ) {
                     knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
@@ -639,7 +639,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 选用它、且确实会经它跑 mosh 的主机数（不经跳板机）。 */
     fun moshHostsUsing(networkId: String): Int =
-        hosts.value.count { it.networkId == networkId && it.useMosh && it.jumpHostId.isBlank() }
+        hosts.value.count { !it.isTelnet && it.networkId == networkId && it.useMosh && it.jumpHostId.isBlank() }
 
     /** 正在经它连接的会话数（删除时会断开）。 */
     fun liveSessionsUsing(networkId: String): Int =
@@ -675,11 +675,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 该主机已记录的指纹（null=还没记录）。 */
     fun savedFingerprint(host: Host): String? =
-        knownHosts.stored(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
+        if (host.isTelnet) null else knownHosts.stored(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
 
     /** 显式忘记指纹：服务器换过密钥时的自救路径（编辑页动作）。 */
     fun clearFingerprint(host: Host) {
-        knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
+        if (!host.isTelnet) knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
     }
 
     /** 复制主机为新条目（label 加「副本」，新 id，清空最近连接时间与 tmux 绑定记忆）。 */
@@ -1117,6 +1117,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val filesController = FilesController(app, viewModelScope)
     val filesState: StateFlow<FilesUiState> = filesController.state
+    val fileViewerState: StateFlow<FileViewerUiState> = filesController.viewerState
 
     val downloadTreeUri: StateFlow<String> = settings.downloadTreeUri
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
@@ -1127,6 +1128,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 打开文件页；[from] 非空（从终端 ⋮ 进）时尝试以终端当前目录为起点。 */
     fun openFiles(host: Host, from: TermSession? = null) {
+        if (host.isTelnet) return
         invalidateUploadSelection()
         val route = routeOf(host.id)
         val ok = route as? Route.Ok
@@ -1167,6 +1169,31 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun filesGoto(path: String): Boolean { invalidateUploadSelection(); return filesController.goto(path) }
     suspend fun filesMkdir(name: String): Boolean { invalidateUploadSelection(); return filesController.mkdir(name) }
+    suspend fun filesRename(entry: com.briqt.moke.terminal.sftp.RemoteEntry, newName: String): Boolean {
+        invalidateUploadSelection()
+        return filesController.rename(entry, newName)
+    }
+    suspend fun filesDelete(entry: com.briqt.moke.terminal.sftp.RemoteEntry): Boolean {
+        invalidateUploadSelection()
+        return filesController.delete(entry)
+    }
+    fun openFileViewer(entry: com.briqt.moke.terminal.sftp.RemoteEntry) {
+        invalidateUploadSelection()
+        filesController.openViewer(entry)
+    }
+    fun closeFileViewer() = filesController.closeViewer()
+    fun retryFileViewer() = filesController.retryViewer()
+    fun loadFileViewerTail() = filesController.loadViewerTail()
+    fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
+    fun toggleFileViewerWrap() = filesController.toggleViewerWrap()
+    fun updateFileViewerEditorState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
+        filesController.updateViewerEditorState(dirty, canUndo, canRedo)
+    fun saveFileViewerText(content: String) = filesController.saveViewerText(content)
+    fun confirmFileViewerConflictOverwrite() = filesController.confirmViewerConflictOverwrite()
+    fun dismissFileViewerConflict() = filesController.dismissViewerConflict()
+    fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
+    suspend fun downloadFileForExternalApp(remotePath: String, fileName: String): java.io.File? =
+        filesController.downloadForExternalApp(remotePath, fileName)
     fun filesClearError() = filesController.clearError()
     fun setFilesSort(s: FilesSort) = viewModelScope.launch { settings.setFilesSort(s) }
     fun setFilesShowHidden(on: Boolean) = viewModelScope.launch { settings.setFilesShowHidden(on) }

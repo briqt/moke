@@ -5,6 +5,15 @@ import java.util.UUID
 
 enum class AuthType { PASSWORD, KEY, TAILSCALE_SSH }
 
+enum class HostProtocol { SSH, TELNET }
+
+enum class TelnetCharset(val charsetName: String) {
+    UTF_8("UTF-8"),
+    GB18030("GB18030"),
+}
+
+enum class TelnetBackspace { DEL, CTRL_H }
+
 /**
  * 会话持久化：连接这台主机时是否自动接入多路复用器。
  * [NONE] 使用普通登录壳；[TMUX] 选择或恢复已存在的会话，新建必须由用户明确发起。
@@ -15,6 +24,7 @@ enum class SessionPersistence { NONE, TMUX }
 data class Host(
     val id: String = UUID.randomUUID().toString(),
     val label: String = "",
+    val hostProtocol: HostProtocol = HostProtocol.SSH,
     val host: String = "",
     val port: Int = 22,
     val username: String = "",
@@ -53,15 +63,22 @@ data class Host(
     val forwardPorts: String = "",
     /** Route identity paired with [tmuxSessionName]; empty legacy stamps are never trusted implicitly. */
     val tmuxTargetStamp: String = "",
+    /** Telnet 字符编码（默认 UTF-8，老交换机可选 GB18030）。 */
+    val telnetCharset: TelnetCharset = TelnetCharset.UTF_8,
+    /** Telnet 退格键发送字节（默认 DEL 0x7F，老交换机可选 Ctrl+H 0x08）。 */
+    val telnetBackspace: TelnetBackspace = TelnetBackspace.DEL,
 ) {
+    val isTelnet: Boolean get() = hostProtocol == HostProtocol.TELNET
+
     /**
-     * 展示名：连接名优先，否则 `user@host`。
+     * 展示名：连接名优先，否则 `user@host`（Telnet 无保存用户名时直接取 `host`）。
      *
-     * 三者全空只可能来自损坏/手工构造的数据（编辑页要求主机与用户名非空），此时返回空串，
+     * 三者全空只可能来自损坏/手工构造的数据，此时返回空串，
      * 由 UI 用本地化的「未命名」兜底——数据层不该硬编码某种语言的文案。
      */
     val displayName: String get() = label.ifBlank {
         when {
+            isTelnet -> host
             host.isNotBlank() && username.isNotBlank() -> "$username@$host"
             host.isNotBlank() -> host
             else -> username
@@ -74,27 +91,33 @@ data class Host(
      * 用户设的启动命令让位——否则要么覆盖掉 tmux、要么两条命令抢同一个 exec 通道。
      */
     val effectiveStartupCommand: String
-        get() = if (persistence == SessionPersistence.TMUX) "" else startupCommand.trim()
+        get() = if (isTelnet || persistence == SessionPersistence.TMUX) "" else startupCommand.trim()
 
     /**
      * 这台主机指纹的命名空间：直接经某个网络到达时是该网络（见 `KnownHosts.idOf`）；
      * 直连或经跳板机（目标由跳板机解析）时为 null，沿用 `host:port`。
      */
-    val fingerprintNamespace: String? get() = networkId.takeIf { it.isNotBlank() && jumpHostId.isBlank() }
+    val fingerprintNamespace: String?
+        get() = if (isTelnet) null else networkId.takeIf { it.isNotBlank() && jumpHostId.isBlank() }
 
     /** 协议短名（连接列表徽标用）。 */
-    val protocol: String get() = if (useMosh) "mosh" else "SSH"
+    val protocol: String get() = when {
+        isTelnet -> "Telnet"
+        useMosh -> "mosh"
+        else -> "SSH"
+    }
 
     /** 可复制到剪贴板的连接命令。 */
-    val connectCommand: String get() = if (useMosh) {
-        "mosh ${username}@${host}" + (if (port != 22) " --ssh=\"ssh -p $port\"" else "")
-    } else {
-        "ssh " + (if (port != 22) "-p $port " else "") + "${username}@${host}"
+    val connectCommand: String get() = when {
+        isTelnet -> "telnet $host" + (if (port != 23) " $port" else "")
+        useMosh -> "mosh ${username}@${host}" + (if (port != 22) " --ssh=\"ssh -p $port\"" else "")
+        else -> "ssh " + (if (port != 22) "-p $port " else "") + "${username}@${host}"
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("label", label)
+        put("hostProtocol", hostProtocol.name)
         put("host", host)
         put("port", port)
         put("username", username)
@@ -114,34 +137,54 @@ data class Host(
         put("tmuxSessionName", tmuxSessionName)
         put("tmuxTargetStamp", tmuxTargetStamp)
         put("forwardPorts", forwardPorts)
+        put("telnetCharset", telnetCharset.name)
+        put("telnetBackspace", telnetBackspace.name)
     }
 
     companion object {
-        fun fromJson(o: JSONObject) = Host(
-            id = o.optString("id", UUID.randomUUID().toString()),
-            label = o.optString("label", ""),
-            host = o.optString("host", ""),
-            port = o.optInt("port", 22),
-            username = o.optString("username", ""),
-            authType = runCatching { AuthType.valueOf(o.optString("authType", "PASSWORD")) }
-                .getOrDefault(AuthType.PASSWORD),
-            password = o.optString("password", ""),
-            keyId = o.optString("keyId", ""),
-            privateKeyPem = o.optString("privateKeyPem", ""),
-            passphrase = o.optString("passphrase", ""),
-            useMosh = o.optBoolean("useMosh", false),
-            jumpHostId = o.optString("jumpHostId", ""),
-            networkId = o.optString("networkId", ""),
-            startupCommand = o.optString("startupCommand", ""),
-            loginCommand = o.optString("loginCommand", ""),
-            group = o.optString("group", ""),
-            lastConnectedAt = o.optLong("lastConnectedAt", 0L),
-            persistence = runCatching {
-                SessionPersistence.valueOf(o.optString("persistence", "NONE"))
-            }.getOrDefault(SessionPersistence.NONE),
-            tmuxSessionName = o.optString("tmuxSessionName", ""),
-            tmuxTargetStamp = o.optString("tmuxTargetStamp", ""),
-            forwardPorts = o.optString("forwardPorts", ""),
-        )
+        fun fromJson(o: JSONObject): Host {
+            val proto = runCatching { HostProtocol.valueOf(o.optString("hostProtocol", "SSH")) }
+                .getOrDefault(HostProtocol.SSH)
+            val isTelnetProto = proto == HostProtocol.TELNET
+            val defaultPort = if (isTelnetProto) 23 else 22
+            return Host(
+                id = o.optString("id", UUID.randomUUID().toString()),
+                label = o.optString("label", ""),
+                hostProtocol = proto,
+                host = o.optString("host", ""),
+                port = o.optInt("port", defaultPort),
+                username = if (isTelnetProto) "" else o.optString("username", ""),
+                authType = if (isTelnetProto) {
+                    AuthType.PASSWORD
+                } else {
+                    runCatching { AuthType.valueOf(o.optString("authType", "PASSWORD")) }
+                        .getOrDefault(AuthType.PASSWORD)
+                },
+                password = if (isTelnetProto) "" else o.optString("password", ""),
+                keyId = if (isTelnetProto) "" else o.optString("keyId", ""),
+                privateKeyPem = if (isTelnetProto) "" else o.optString("privateKeyPem", ""),
+                passphrase = if (isTelnetProto) "" else o.optString("passphrase", ""),
+                useMosh = if (isTelnetProto) false else o.optBoolean("useMosh", false),
+                jumpHostId = o.optString("jumpHostId", ""),
+                networkId = o.optString("networkId", ""),
+                startupCommand = if (isTelnetProto) "" else o.optString("startupCommand", ""),
+                loginCommand = o.optString("loginCommand", ""),
+                group = o.optString("group", ""),
+                lastConnectedAt = o.optLong("lastConnectedAt", 0L),
+                persistence = if (isTelnetProto) {
+                    SessionPersistence.NONE
+                } else {
+                    runCatching { SessionPersistence.valueOf(o.optString("persistence", "NONE")) }
+                        .getOrDefault(SessionPersistence.NONE)
+                },
+                tmuxSessionName = if (isTelnetProto) "" else o.optString("tmuxSessionName", ""),
+                tmuxTargetStamp = if (isTelnetProto) "" else o.optString("tmuxTargetStamp", ""),
+                forwardPorts = if (isTelnetProto) "" else o.optString("forwardPorts", ""),
+                telnetCharset = runCatching { TelnetCharset.valueOf(o.optString("telnetCharset", "UTF_8")) }
+                    .getOrDefault(TelnetCharset.UTF_8),
+                telnetBackspace = runCatching { TelnetBackspace.valueOf(o.optString("telnetBackspace", "DEL")) }
+                    .getOrDefault(TelnetBackspace.DEL),
+            )
+        }
     }
 }

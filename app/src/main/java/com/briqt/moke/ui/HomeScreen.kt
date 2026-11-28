@@ -501,7 +501,7 @@ private fun ConnectionsContent(
         when {
             h.jumpHostId.isNotBlank() && hostsState == ListState.Loading -> BadgeSpec(loadingHosts, neutral)
             h.jumpHostId.isNotBlank() && hostsState == ListState.Unreadable -> BadgeSpec(unreadableHosts, errorColor)
-            h.jumpHostId.isNotBlank() && jump == null -> BadgeSpec(deletedJump, errorColor)
+            h.jumpHostId.isNotBlank() && (jump == null || jump.isTelnet) -> BadgeSpec(deletedJump, errorColor)
             (jumpNeedsKey || hostNeedsKey) && keyState == ListState.Unreadable -> BadgeSpec(unreadableKeys, errorColor)
             jump != null && jumpNeedsKey && keyState is ListState.Ready && (jump.keyId.isBlank() || keysById[jump.keyId]?.privateKeyPem.isNullOrBlank()) -> BadgeSpec(deletedKey, errorColor)
             hostNeedsKey && keyState is ListState.Ready && (h.keyId.isBlank() || keysById[h.keyId]?.privateKeyPem.isNullOrBlank()) -> BadgeSpec(deletedKey, errorColor)
@@ -788,11 +788,12 @@ private fun HostCard(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    // 副标题一行说清「怎么连」：地址 · 分组 · mosh（SSH 是默认，不标）· 网络（本地可知的问题用错误色）。
+    // 副标题一行说清「怎么连」：地址 · 分组 · 协议（SSH 是默认，不标；标 mosh 或 Telnet）· 网络（本地可知的问题用错误色）。
     val subtitle = androidx.compose.ui.text.buildAnnotatedString {
-        append("${host.username}@${host.host}:${host.port}")
+        if (!host.isTelnet && host.username.isNotBlank()) append("${host.username}@")
+        append("${host.host}:${host.port}")
         if (host.group.isNotBlank() && showGroup) append(" · ${host.group}")
-        if (host.useMosh) append(" · mosh")
+        if (host.isTelnet) append(" · Telnet") else if (host.useMosh) append(" · mosh")
         routeBadge?.let { route ->
             append(" · ")
             pushStyle(androidx.compose.ui.text.SpanStyle(color = route.color)); append(route.text); pop()
@@ -817,12 +818,14 @@ private fun HostCard(
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = { onMenu(false); onEdit() },
                     )
-                    // 文件：不开会话也能进（主入口仍是终端 ⋮，那里还能带上终端当前目录）。
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.files_open)) },
-                        leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                        onClick = { onMenu(false); onFiles() },
-                    )
+                    if (!host.isTelnet) {
+                        // 文件：不开会话也能进（主入口仍是终端 ⋮，那里还能带上终端当前目录）。
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.files_open)) },
+                            leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                            onClick = { onMenu(false); onFiles() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_duplicate)) },
                         leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
@@ -849,13 +852,17 @@ private fun HostCard(
     }
 }
 
-/** 协议徽标：mosh 用正文墨色、SSH 用说明字色（不上彩色，彩色只留给状态）。背景块紧贴文字（去字体额外行距，收紧内边距），供连接列表 / 会话列表 / 终端顶栏共用。 */
+/** 协议徽标：mosh / Telnet 用正文墨色、SSH 用说明字色（不上彩色，彩色只留给状态）。背景块紧贴文字（去字体额外行距，收紧内边距），供连接列表 / 会话列表 / 终端顶栏共用。 */
 @Composable
-fun ProtocolBadge(mosh: Boolean) {
-    val color = if (mosh) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+fun ProtocolBadge(mosh: Boolean) = ProtocolBadge(if (mosh) "mosh" else "SSH")
+
+@Composable
+fun ProtocolBadge(protocol: String) {
+    val emphasized = protocol != "SSH"
+    val color = if (emphasized) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(color = color.copy(alpha = MokeDimens.badgeAlpha), shape = MokeShapes.pill) {
         Text(
-            if (mosh) "mosh" else "SSH",
+            protocol,
             color = color,
             fontSize = 10.sp,
             lineHeight = 10.sp,
@@ -1066,10 +1073,10 @@ private fun SessionCard(
     val title by ts.displayTitle.collectAsState()
     val alive by ts.alive.collectAsState()
     val ended = stringResource(R.string.session_ended_short)
-    // 副标题：连接名 · mosh（SSH 是默认，不标）· 已结束。
+    // 副标题：连接名 · mosh/Telnet（SSH 是默认，不标）· 已结束。
     val subtitle = androidx.compose.ui.text.AnnotatedString(buildString {
         append(ts.host.displayName)
-        if (ts.host.useMosh) append(" · mosh")
+        if (ts.host.isTelnet) append(" · Telnet") else if (ts.host.useMosh) append(" · mosh")
         if (!alive) append(" · ").append(ended)
     })
     // 行上只留最常用的「关闭」；修改标题、复制会话收进长按菜单（单击仍是进入会话）。

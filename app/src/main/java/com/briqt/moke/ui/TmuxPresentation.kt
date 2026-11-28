@@ -68,7 +68,8 @@ internal fun tmuxTargetLabel(protocol: String, username: String, host: String, p
     if (username.isNotBlank()) { append(username); append('@') }
     val address = if (':' in host && !host.startsWith('[')) "[$host]" else host
     append(address)
-    if (port != 22) { append(':'); append(port) }
+    val defaultPort = if (protocol == "Telnet") 23 else 22
+    if (port != defaultPort) { append(':'); append(port) }
     if (viaJump.isNotBlank()) { append(" · "); append(viaJump) }
 }
 
