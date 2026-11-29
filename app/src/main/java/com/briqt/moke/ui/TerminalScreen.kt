@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardAlt
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -1010,6 +1011,13 @@ private fun TerminalTopBar(
                 }
             }
             if (!isTelnet) {
+                IconButton(onClick = onOpenFiles) {
+                    Icon(
+                        Icons.Filled.Folder,
+                        contentDescription = stringResource(R.string.files_open),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 // Keep discovery/retry and the known list count stable. Read feedback belongs to the
                 // sheet, and the count is never proof of this terminal's current attachment.
                 IconButton(onClick = onOpenTmux) {
@@ -1024,7 +1032,7 @@ private fun TerminalTopBar(
                     }
                 }
             }
-            // 右上角折叠菜单：底部快捷键显隐 · 字号 ±0.5 · 恢复默认字号。
+            // 右上角折叠菜单：会话工具 · 视图与输入 · 关闭连接（三组两分隔线，交互原则 P5）。
             var menuOpen by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
@@ -1037,19 +1045,12 @@ private fun TerminalTopBar(
                     offset = androidx.compose.ui.unit.DpOffset(x = 8.dp, y = 0.dp),
                 ) {
                     // 菜单文字统一 bodyMedium、图标 20dp，避免偏大。
-                    // 会话标题：自定义标题（覆盖动态标题）。
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.session_set_title), style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onSetTitle() },
+                        text = { Text(stringResource(R.string.terminal_find), style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        onClick = { menuOpen = false; onOpenSearch() },
                     )
                     if (!isTelnet) {
-                        // 文件：主入口在这里——从会话进才拿得到"终端当前目录"，也才谈得上把路径发回终端。
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.files_open), style = MaterialTheme.typography.bodyMedium) },
-                            leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                            onClick = { menuOpen = false; onOpenFiles() },
-                        )
                         // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_port_forward), style = MaterialTheme.typography.bodyMedium) },
@@ -1057,18 +1058,35 @@ private fun TerminalTopBar(
                             onClick = { menuOpen = false; onOpenForwards() },
                         )
                     }
+                    // 会话标题：自定义标题（覆盖动态标题）。
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_find), style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onOpenSearch() },
+                        text = { Text(stringResource(R.string.session_set_title), style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        onClick = { menuOpen = false; onSetTitle() },
                     )
                     HorizontalDivider()
-                    // 字号步进（点 ± 不关闭菜单，便于连续调整）。
+                    // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。
                     Row(
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(start = 12.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.font_size), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                        Icon(
+                            Icons.Filled.FormatSize,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            stringResource(R.string.font_size),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 12.dp).weight(1f),
+                        )
                         IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                         }
@@ -1076,7 +1094,6 @@ private fun TerminalTopBar(
                         IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                         }
-                        // 恢复默认并进同一行：⋮ 保持在 8 项以内（交互原则 P5），给「端口转发」腾位置。
                         IconButton(
                             onClick = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
                             enabled = fontSizeSp != TerminalController.DEFAULT_FONT_SIZE_SP,
@@ -1085,7 +1102,6 @@ private fun TerminalTopBar(
                             Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
                         }
                     }
-                    HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.terminal_input), style = MaterialTheme.typography.bodyMedium) },
                         leadingIcon = { Icon(Icons.Filled.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },

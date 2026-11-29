@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
 import androidx.core.content.res.ResourcesCompat
@@ -129,12 +130,29 @@ class FontRepository(private val context: Context) {
      * （maple 回退达 20MB），进页/换字体会反复调用，不缓存则造成明显内存抖动。
      */
     fun resolveTypeface(primaryId: String?, fallbackId: String?): Typeface {
-        val localExists: (String) -> Boolean = { fileFor(it).isFile }
-        val primary = FontCatalog.primaryId(primaryId, localExists)
-        val fallback = FontCatalog.fallbackId(fallbackId, localExists)
+        val primary = effectivePrimaryId(primaryId)
+        val fallback = effectiveFallbackId(fallbackId)
         val cacheKey = "$primary|$fallback"
         typefaceCache[cacheKey]?.let { return it }
         return resolveTypefaceUncached(primary, fallback).also { typefaceCache[cacheKey] = it }
+    }
+
+    fun effectivePrimaryId(primaryId: String?): String =
+        FontCatalog.primaryId(primaryId) { fileFor(it).isFile }
+
+    fun effectiveFallbackId(fallbackId: String?): String =
+        FontCatalog.fallbackId(fallbackId) { fileFor(it).isFile }
+
+    /** Opens a raw TTF/OTF stream for the bundled or locally installed font [id] (used by the built-in file viewer). */
+    @SuppressLint("ResourceType")
+    fun openFontStream(id: String?): java.io.InputStream? {
+        if (id == null || !isSafeFontId(id)) return null
+        if (id == FontCatalog.DEFAULT_ID) {
+            return runCatching { context.resources.openRawResource(R.font.jetbrains_mono) }.getOrNull()
+        }
+        val f = fileFor(id)
+        if (f.parentFile != fontsDir) return null
+        return if (f.isFile) runCatching { f.inputStream() }.getOrNull() else null
     }
 
     private fun resolveTypefaceUncached(primaryId: String?, fallbackId: String?): Typeface {
@@ -229,3 +247,9 @@ class FontRepository(private val context: Context) {
         private val typefaceCache = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
     }
 }
+
+internal fun isSafeFontId(id: String): Boolean =
+    id.isNotBlank() &&
+        id != "." &&
+        id != ".." &&
+        id.none { it == '/' || it == '\\' || it == '\u0000' || it.isISOControl() }

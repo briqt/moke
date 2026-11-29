@@ -638,6 +638,125 @@ object TmuxRemote {
         return path
     }
 
+    /** Read the active shell/foreground working directory of a witnessed non-tmux Linux terminal. */
+    fun shellCwd(scripts: TmuxScripts, nonce: String): String {
+        require(noncePattern.matches(nonce)) { "Invalid owner nonce" }
+        val unavailable = "printf '${P}SHELL_CWD_BEGIN\\n${P}UNAVAILABLE\\n${P}SHELL_CWD_END|0\\n'; exit 0"
+        val runProbe = shell(scripts.probe, nonce)
+        return shell("""
+            export LC_ALL=C
+            moke_platform=${'$'}(uname -s 2>/dev/null) || moke_platform=
+            [ "${'$'}moke_platform" = Linux ] || { $unavailable; }
+            moke_before=${'$'}($runProbe)
+            case "${'$'}moke_before" in WITNESS\|*) :;; *) $unavailable;; esac
+            moke_rest=${'$'}{moke_before#WITNESS|}
+            moke_w_pid=${'$'}{moke_rest%%|*}; moke_rem=${'$'}{moke_rest#*|}
+            moke_w_uid=${'$'}{moke_rem%%|*}; moke_rem=${'$'}{moke_rem#*|}
+            moke_w_ticks=${'$'}{moke_rem%%|*}; moke_w_tty=${'$'}{moke_rem#*|}
+            case "${'$'}moke_w_pid" in ''|*[!0-9]*) $unavailable;; esac
+            case "${'$'}moke_w_uid" in ''|*[!0-9]*) $unavailable;; esac
+            [ "${'$'}moke_w_pid" -gt 1 ] && [ "${'$'}moke_w_uid" = "${'$'}(id -u)" ] || { $unavailable; }
+            IFS= read -r moke_ostat < "/proc/${'$'}moke_w_pid/stat" 2>/dev/null || { $unavailable; }
+            moke_otail=${'$'}{moke_ostat##*) }
+            set -- ${'$'}moke_otail
+            [ "${'$'}#" -ge 20 ] || { $unavailable; }
+            moke_owner_tty_nr=${'$'}5
+            moke_owner_tpgid=${'$'}6
+            moke_proc_cwd() {
+                moke_cpid=${'$'}1
+                case "${'$'}moke_cpid" in ''|*[!0-9]*) return 1;; esac
+                [ "${'$'}moke_cpid" -gt 1 ] || return 1
+                [ "${'$'}(stat -c %u -- "/proc/${'$'}moke_cpid" 2>/dev/null)" = "${'$'}moke_w_uid" ] || return 1
+                IFS= read -r moke_cstat < "/proc/${'$'}moke_cpid/stat" 2>/dev/null || return 1
+                moke_ctail=${'$'}{moke_cstat##*) }
+                set -- ${'$'}moke_ctail
+                [ "${'$'}#" -ge 20 ] || return 1
+                case "${'$'}1" in Z|X|x) return 1;; esac
+                [ "${'$'}5" = "${'$'}moke_owner_tty_nr" ] || return 1
+                moke_resolved=${'$'}(readlink -f -- "/proc/${'$'}moke_cpid/cwd" 2>/dev/null) || return 1
+                case "${'$'}moke_resolved" in /*) printf '%s\n' "${'$'}moke_resolved"; return 0;; esac
+                return 1
+            }
+            moke_cwd=
+            if [ "${'$'}moke_owner_tpgid" != "${'$'}moke_w_pid" ]; then
+                moke_cwd=${'$'}(moke_proc_cwd "${'$'}moke_owner_tpgid") || moke_cwd=
+            fi
+            if [ -z "${'$'}moke_cwd" ] && [ -r "/proc/${'$'}moke_w_pid/task/${'$'}moke_w_pid/children" ]; then
+                IFS= read -r moke_children < "/proc/${'$'}moke_w_pid/task/${'$'}moke_w_pid/children" 2>/dev/null || moke_children=
+                for moke_child in ${'$'}moke_children; do
+                    if [ -r "/proc/${'$'}moke_child/task/${'$'}moke_child/children" ]; then
+                        IFS= read -r moke_grandchildren < "/proc/${'$'}moke_child/task/${'$'}moke_child/children" 2>/dev/null || moke_grandchildren=
+                        for moke_grand in ${'$'}moke_grandchildren; do
+                            moke_cwd=${'$'}(moke_proc_cwd "${'$'}moke_grand") && [ -n "${'$'}moke_cwd" ] && break
+                            moke_cwd=
+                        done
+                    fi
+                    [ -n "${'$'}moke_cwd" ] && break
+                    moke_cwd=${'$'}(moke_proc_cwd "${'$'}moke_child") && [ -n "${'$'}moke_cwd" ] && break
+                    moke_cwd=
+                done
+            fi
+            if [ -z "${'$'}moke_cwd" ]; then
+                for moke_sfile in /proc/[0-9]*/stat; do
+                    [ -r "${'$'}moke_sfile" ] || continue
+                    moke_cand=${'$'}{moke_sfile#/proc/}
+                    moke_cand=${'$'}{moke_cand%/stat}
+                    case "${'$'}moke_cand" in ''|*[!0-9]*) continue;; esac
+                    [ "${'$'}moke_cand" != "${'$'}moke_w_pid" ] || continue
+                    IFS= read -r moke_sline < "${'$'}moke_sfile" 2>/dev/null || continue
+                    moke_stail=${'$'}{moke_sline##*) }
+                    set -- ${'$'}moke_stail
+                    [ "${'$'}#" -ge 20 ] && [ "${'$'}2" = "${'$'}moke_w_pid" ] && [ "${'$'}5" = "${'$'}moke_owner_tty_nr" ] || continue
+                    moke_cwd=${'$'}(moke_proc_cwd "${'$'}moke_cand") && [ -n "${'$'}moke_cwd" ] && break
+                    moke_cwd=
+                done
+            fi
+            if [ -z "${'$'}moke_cwd" ]; then
+                moke_cwd=${'$'}(moke_proc_cwd "${'$'}moke_w_pid") || moke_cwd=
+            fi
+            [ -n "${'$'}moke_cwd" ] || { $unavailable; }
+            moke_after=${'$'}($runProbe)
+            [ "${'$'}moke_after" = "${'$'}moke_before" ] || { $unavailable; }
+            printf '${P}SHELL_CWD_BEGIN\n${P}OWNER|%s|%s\n${P}PATH|%s\n${P}SHELL_CWD_END|0\n' ${q(nonce)} "${'$'}moke_rest" "${'$'}moke_cwd"
+        """.trimIndent())
+    }
+
+    fun parseShellCwd(output: String, expectedNonce: String, expectedOwner: TmuxOwnerProof? = null): String? {
+        if (!noncePattern.matches(expectedNonce)) return null
+        val rows = frame(output, "SHELL_CWD_BEGIN", "SHELL_CWD_END|0") ?: return null
+        var owner: TmuxOwnerProof? = null
+        var path: String? = null
+        for (row in rows) {
+            when {
+                row == "UNAVAILABLE" -> return null
+                row.startsWith("OWNER|") -> {
+                    if (owner != null) return null
+                    val p = row.removePrefix("OWNER|").split('|', limit = 5)
+                    if (p.size != 5 || !noncePattern.matches(p[0]) || !ttyPattern.matches(p[4])) return null
+                    val started = positive(p[3]) ?: return null
+                    if (!tmuxBirthMatchesTty(started, p[4])) return null
+                    owner = TmuxOwnerProof(
+                        nonce = p[0],
+                        pid = positive(p[1])?.takeIf { it > 1 } ?: return null,
+                        uid = uint(p[2]) ?: return null,
+                        startedTicks = started,
+                        tty = p[4],
+                    )
+                }
+                row.startsWith("PATH|") -> {
+                    val value = row.removePrefix("PATH|")
+                    if (path != null || !safeSessionText(value, SESSION_PATH_LIMIT) || !value.startsWith('/')) return null
+                    path = value
+                }
+                else -> return null
+            }
+        }
+        val actualOwner = owner ?: return null
+        if (actualOwner.nonce != expectedNonce) return null
+        if (expectedOwner != null && actualOwner != expectedOwner) return null
+        return path
+    }
+
     private val attachFailure = """
         moke_attach_failure() {
             printf '\nmoke: tmux attach failed; the following terminal is an ordinary shell.\n' || exit 1

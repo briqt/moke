@@ -1,11 +1,17 @@
 package com.briqt.moke.terminal.sftp
 
 import android.content.Context
+import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.localized
 import com.briqt.moke.terminal.SshConnector
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
+import com.briqt.moke.terminal.TmuxOwnerProof
+import com.briqt.moke.terminal.TmuxRemote
+import com.briqt.moke.terminal.TmuxScripts
+import com.briqt.moke.terminal.execTmuxChannel
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.RenameFlags
@@ -24,6 +30,12 @@ import java.util.UUID
 
 /** An explicit approval failure needs a user retry, not a second hidden authentication. */
 internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean = failure !is TailscaleSshAuthException
+
+/** True when an SFTP status error came from a live server response rather than a broken transport. */
+internal fun isLiveServerSftpStatus(t: Throwable): Boolean =
+    t is SFTPException &&
+        t.statusCode != StatusCode.NO_CONNECTION &&
+        !t.statusCode.name.startsWith("CONNEC")
 
 /** 远端目录里的一项。[mtime] 是 epoch 秒（SFTP 协议口径）。 */
 data class RemoteEntry(
@@ -106,6 +118,23 @@ class SftpSession(
         }
     }
 
+    /** Ensures the underlying SSH + SFTP session is connected once without retrying failed handshakes. */
+    fun ensureConnected() {
+        client()
+    }
+
+    /** Probes the witnessed non-tmux shell working directory over the already-open SSH connection. */
+    internal fun probeWitnessedShellCwd(
+        scripts: TmuxScripts,
+        nonce: String,
+        expectedOwner: TmuxOwnerProof?,
+    ): String? {
+        client()
+        val ssh = conn?.client ?: return null
+        val output = runCatching { execTmuxChannel(ssh, TmuxRemote.shellCwd(scripts, nonce)) }.getOrNull() ?: return null
+        return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
+    }
+
     /**
      * 浏览类操作的执行包装：连接已死时**重连一次再试**。
      *
@@ -113,11 +142,6 @@ class SftpSession(
      * 让用户对着"Software caused connection abort"点刷新是把实现细节甩给用户。
      * 只重试一次、且只对浏览类操作——传输有自己的断点与重试语义，不能在这里偷偷重来。
      */
-    private fun isLiveServerSftpStatus(t: Throwable): Boolean =
-        t is SFTPException &&
-            t.statusCode != StatusCode.NO_CONNECTION &&
-            !t.statusCode.name.startsWith("CONNEC")
-
     private fun <T> withReconnect(block: (SFTPClient) -> T): T = try {
         block(client())
     } catch (t: Throwable) {
@@ -165,6 +189,25 @@ class SftpSession(
     }
 
     fun mkdir(path: String) = withReconnect { it.mkdir(path) }
+
+    /** Creates an empty 0-byte file exclusively (`WRITE | CREAT | EXCL`), failing if any entry/symlink exists. */
+    fun createEmptyFile(dirPath: String, rawName: String): RemoteFileSnapshot {
+        val cleaned = rawName.trim()
+        require(isValidEntryName(rawName) && validUploadName(cleaned)) { "Invalid entry name" }
+        val active = try {
+            val s = client()
+            s.lstat(dirPath)
+            s
+        } catch (t: Throwable) {
+            if (closed || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
+            resetConnection()
+            val s = client()
+            s.lstat(dirPath)
+            s
+        }
+        val existsMsg = appContext.localized(R.string.files_create_exists)
+        return performCreateEmptyFile(createFileOps(active), dirPath, cleaned, existsMsg)
+    }
 
     /** Renames an entry without `OVERWRITE` so an existing target fails instead of silently replacing it. */
     fun renameEntry(parentDir: String, currentName: String, newName: String): String =
@@ -417,6 +460,22 @@ class SftpSession(
             permissionsMask = targetAttrs.mode.permissionsMask,
             permissions = permissionsOf(targetAttrs.mode, isLinkOverride = isSymlink),
         )
+    }
+
+    private fun createFileOps(s: SFTPClient): SftpCreateFileOps = object : SftpCreateFileOps {
+        override fun lstatExists(path: String): Boolean = try {
+            s.lstat(path)
+            true
+        } catch (e: SFTPException) {
+            if (e.statusCode == StatusCode.NO_SUCH_FILE) false else throw e
+        }
+
+        override fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>) {
+            s.open(path, modes).close()
+        }
+
+        override fun statSnapshot(path: String): RemoteFileSnapshot =
+            readSnapshotFromClient(s, path)
     }
 
     private fun mutationOps(s: SFTPClient): SftpMutationOps = object : SftpMutationOps {

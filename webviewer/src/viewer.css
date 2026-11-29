@@ -1,9 +1,13 @@
 @font-face {
   font-family: 'MokeMono';
-  src: url('https://viewer.moke.invalid/fonts/mono.ttf') format('truetype');
+  src: url('https://viewer.moke.invalid/fonts/mono.ttf');
   font-weight: 400 700;
   font-style: normal;
   font-display: block;
+}
+
+:root {
+  --moke-code-font: 'MokeMono', ui-monospace, monospace;
 }
 
 :root,
@@ -24,11 +28,11 @@ html[data-theme="dark"] {
   --moke-match-active-bg: rgba(217, 83, 44, 0.36);
   --moke-ok: #72C48F;
   --moke-danger: #F07892;
-  --moke-syn-keyword: #D6B88C;
-  --moke-syn-string: #72C48F;
-  --moke-syn-number: #D89B7B;
-  --moke-syn-type: #9EC2D6;
-  --moke-syn-func: #C9C3E6;
+  --moke-default-syn-keyword: #D6B88C;
+  --moke-default-syn-string: #72C48F;
+  --moke-default-syn-number: #D89B7B;
+  --moke-default-syn-type: #9EC2D6;
+  --moke-default-syn-func: #C9C3E6;
   color-scheme: dark;
 }
 
@@ -49,11 +53,11 @@ html[data-theme="light"] {
   --moke-match-active-bg: rgba(188, 61, 23, 0.28);
   --moke-ok: #2A7449;
   --moke-danger: #A8244D;
-  --moke-syn-keyword: #7A4B16;
-  --moke-syn-string: #2A7449;
-  --moke-syn-number: #8F3E19;
-  --moke-syn-type: #1F5B78;
-  --moke-syn-func: #4E3B7A;
+  --moke-default-syn-keyword: #7A4B16;
+  --moke-default-syn-string: #2A7449;
+  --moke-default-syn-number: #8F3E19;
+  --moke-default-syn-type: #1F5B78;
+  --moke-default-syn-func: #4E3B7A;
   color-scheme: light;
 }
 
@@ -92,10 +96,10 @@ html, body {
 /* CodeMirror 6 layout & palette */
 #editor-root .cm-editor {
   height: 100%;
-  background-color: var(--moke-bg);
-  color: var(--moke-ink);
-  font-family: 'MokeMono', ui-monospace, monospace;
-  font-size: 13.5px;
+  background-color: var(--moke-code-bg, var(--moke-bg));
+  color: var(--moke-code-ink, var(--moke-ink));
+  font-family: var(--moke-code-font);
+  font-size: 13px;
 }
 
 #editor-root .cm-editor.cm-focused {
@@ -104,14 +108,14 @@ html, body {
 
 #editor-root .cm-scroller {
   overflow: auto;
-  font-family: 'MokeMono', ui-monospace, monospace;
-  line-height: 1.55;
+  font-family: var(--moke-code-font);
+  line-height: 1.45;
   -webkit-overflow-scrolling: touch;
 }
 
 #editor-root .cm-content {
   caret-color: var(--moke-seal);
-  padding: 8px 0 32px 0;
+  padding: 6px 0 32px 0;
 }
 
 body[data-editable="true"] #editor-root .cm-content {
@@ -119,21 +123,22 @@ body[data-editable="true"] #editor-root .cm-content {
 }
 
 #editor-root .cm-line {
-  padding: 0 12px 0 10px;
+  padding: 0 8px 0 4px;
 }
 
 #editor-root .cm-gutters {
-  background-color: var(--moke-surface);
-  color: var(--moke-muted);
-  border-right: 1px solid var(--moke-hairline);
-  font-family: 'MokeMono', ui-monospace, monospace;
-  font-size: 12px;
+  background-color: transparent;
+  color: var(--moke-code-gutter, var(--moke-outline));
+  border-right: none;
+  font-family: var(--moke-code-font);
+  font-size: 11px;
   user-select: none;
 }
 
 #editor-root .cm-lineNumbers .cm-gutterElement {
-  padding: 0 8px 0 10px;
-  min-width: 36px;
+  padding: 0 6px 0 6px;
+  min-width: 18px;
+  text-align: right;
 }
 
 #editor-root .cm-activeLine {
@@ -141,7 +146,7 @@ body[data-editable="true"] #editor-root .cm-content {
 }
 
 body[data-editable="true"] #editor-root .cm-activeLine {
-  background-color: var(--moke-active-line);
+  background-color: var(--moke-code-active-line, var(--moke-active-line));
 }
 
 #editor-root .cm-activeLineGutter {
@@ -149,8 +154,9 @@ body[data-editable="true"] #editor-root .cm-activeLine {
 }
 
 body[data-editable="true"] #editor-root .cm-activeLineGutter {
-  background-color: var(--moke-lifted);
-  color: var(--moke-ink);
+  background-color: transparent;
+  color: var(--moke-code-ink, var(--moke-ink));
+  font-weight: 600;
 }
 
 #editor-root .cm-cursor,
@@ -165,12 +171,12 @@ body[data-editable="true"] #editor-root .cm-activeLineGutter {
 }
 
 #editor-root .cm-matchingBracket {
-  background-color: var(--moke-lifted);
-  outline: 1px solid var(--moke-outline);
+  background-color: var(--moke-code-lifted, var(--moke-lifted));
+  outline: 1px solid var(--moke-code-outline, var(--moke-outline));
 }
 
 #editor-root .cm-searchMatch {
-  background-color: var(--moke-match-bg);
+  background-color: var(--moke-code-match-bg, var(--moke-match-bg));
   border-radius: 2px;
 }
 
@@ -283,7 +289,7 @@ body[data-editable="true"] #editor-root .cm-activeLineGutter {
 }
 
 .markdown-body code {
-  font-family: 'MokeMono', ui-monospace, monospace;
+  font-family: var(--moke-code-font);
   font-size: 0.88em;
   background-color: var(--moke-control);
   padding: 0.15em 0.38em;
@@ -291,19 +297,21 @@ body[data-editable="true"] #editor-root .cm-activeLineGutter {
 }
 
 .markdown-body pre {
-  background-color: var(--moke-surface);
-  border: 1px solid var(--moke-hairline);
+  background-color: var(--moke-code-pre-bg, var(--moke-surface));
+  color: var(--moke-code-ink, var(--moke-ink));
+  border: 1px solid var(--moke-code-hairline, var(--moke-hairline));
   border-radius: 8px;
   padding: 12px 14px;
   overflow-x: auto;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .markdown-body pre code {
   background: none;
+  color: inherit;
   padding: 0;
   border-radius: 0;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .markdown-body .table-wrap {
@@ -339,30 +347,30 @@ body[data-editable="true"] #editor-root .cm-activeLineGutter {
 
 /* Syntax tokens (shared between CodeMirror and Markdown code blocks via classHighlighter) */
 .tok-keyword, .tok-operatorKeyword, .tok-modifier, .tok-controlKeyword, .tok-moduleKeyword {
-  color: var(--moke-syn-keyword);
+  color: var(--moke-syn-keyword, var(--moke-default-syn-keyword));
   font-weight: 600;
 }
 .tok-string, .tok-string2, .tok-character {
-  color: var(--moke-syn-string);
+  color: var(--moke-syn-string, var(--moke-default-syn-string));
 }
 .tok-number, .tok-bool, .tok-null, .tok-atom {
-  color: var(--moke-syn-number);
+  color: var(--moke-syn-number, var(--moke-default-syn-number));
 }
 .tok-comment, .tok-lineComment, .tok-blockComment, .tok-docComment {
-  color: var(--moke-muted);
+  color: var(--moke-code-comment, var(--moke-muted));
   font-style: italic;
 }
-.tok-typeName, .tok-className, .tok-namespace, .tok-tagName {
-  color: var(--moke-syn-type);
+.tok-typeName, .tok-className, .tok-namespace, .tok-tagName, .tok-labelName, .tok-variableName2 {
+  color: var(--moke-syn-type, var(--moke-default-syn-type));
 }
-.tok-propertyName, .tok-attributeName, .tok-variableName.tok-definition, .tok-function {
-  color: var(--moke-syn-func);
+.tok-propertyName, .tok-attributeName, .tok-variableName.tok-definition, .tok-function, .tok-meta, .tok-macroName {
+  color: var(--moke-syn-func, var(--moke-default-syn-func));
 }
 .tok-inserted {
-  color: var(--moke-ok);
+  color: var(--moke-syn-inserted, var(--moke-ok));
 }
 .tok-deleted, .tok-invalid {
-  color: var(--moke-danger);
+  color: var(--moke-syn-deleted, var(--moke-danger));
 }
 .tok-heading {
   font-weight: 700;

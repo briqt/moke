@@ -180,6 +180,7 @@ fun HomeScreen(
     onConnectHost: (Host) -> Unit,
     onReorderHosts: (List<Host>) -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenSessionFiles: (TermSession) -> Unit = {},
     onCloseSession: (String) -> Unit,
     onCloseEndedSessions: () -> Unit,
     onDuplicateSession: (String) -> Unit,
@@ -374,7 +375,7 @@ fun HomeScreen(
         ) { currentTab ->
             when (currentTab) {
                 HomeTab.Connections -> ConnectionsContent(padding, (hostsState as? ListState.Ready)?.items ?: hosts, hostGroupOrder, hostCollapsedGroups, onToggleHostGroupCollapse, onReorderHostGroups, onReorderHosts, onEditHost, onOpenHostFiles, onDuplicateHost, { pendingDeleteHost = it }, connect, networks, networkLive, hostsState, networkState, keys, keyState, onRetryReads, addHostFabTop.takeIf { showAddHostFab })
-                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionGroupBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, closeRequest, onDuplicateSession, onReorderSessions, onCloseEndedSessions)
+                HomeTab.Sessions -> SessionsContent(padding, sessions, sessionGroupBy, sessionSortBy, onSessionGroupBy, onSessionSortBy, sessionGroupOrder, sessionCollapsedGroups, onToggleSessionGroupCollapse, onReorderSessionGroups, onOpenSession, onOpenSessionFiles, closeRequest, onDuplicateSession, onReorderSessions, onCloseEndedSessions)
                 HomeTab.Settings -> SettingsMenuContent(
                     padding, keyboardMode, updateInfo, onOpenAppearance, onOpenTerminalSettings, onOpenAbout,
                     networks, networkLive, onOpenNetworks, networkState, keys, keyState, onOpenKeys, onOpenSync, syncSubtitle,
@@ -819,7 +820,7 @@ private fun HostCard(
                         onClick = { onMenu(false); onEdit() },
                     )
                     if (!host.isTelnet) {
-                        // 文件：不开会话也能进（主入口仍是终端 ⋮，那里还能带上终端当前目录）。
+                        // 文件：无存活会话也能独立进入；若存在同目标存活会话则默认定位到其当前目录。
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.files_open)) },
                             leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
@@ -897,6 +898,7 @@ private fun SessionsContent(
     onToggleCollapse: (String) -> Unit,
     onReorderGroups: (List<String>) -> Unit,
     onOpen: (String) -> Unit,
+    onOpenFiles: (TermSession) -> Unit,
     onClose: (String) -> Unit,
     onDuplicate: (String) -> Unit,
     onReorder: (List<String>) -> Unit,
@@ -963,7 +965,7 @@ private fun SessionsContent(
                     onItemHold = { menuFor = it.id },
                 ) { ts, dragging, handle ->
                     CenteredItem {
-                        SessionCard(ts, onOpen = { onOpen(ts.id) }, onClose = { onClose(ts.id) }, onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
+                        SessionCard(ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) }, onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
                             menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null }, dragHandle = handle, dragging = dragging)
                     }
                 }
@@ -977,7 +979,7 @@ private fun SessionsContent(
                     itemsIndexed(sorted, key = { _, it -> it.id }) { index, ts ->
                         CenteredItem {
                             CompositionLocalProvider(LocalRowPosition provides RowPosition(index, sorted.size)) {
-                                SessionCard(ts, onOpen = { onOpen(ts.id) }, onClose = { onClose(ts.id) },
+                                SessionCard(ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) },
                                     onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
                                     menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null })
                             }
@@ -1024,7 +1026,7 @@ private fun SessionsContent(
                 // 手动排序时组内卡片可拖（接 handle）；创建/更新时间排序时按比较器排、卡片不可拖。
                 CenteredItem {
                     SessionCard(
-                        ts, onOpen = { onOpen(ts.id) }, onClose = { onClose(ts.id) }, onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
+                        ts, onOpen = { onOpen(ts.id) }, onOpenFiles = { onOpenFiles(ts) }, onClose = { onClose(ts.id) }, onDuplicate = { onDuplicate(ts.id) }, onTitle = { editingTitleId = ts.id },
                         menuOpen = menuFor == ts.id, onMenu = { menuFor = if (it) ts.id else null },
                         dragHandle = if (manual) handle else null, dragging = dragging,
                     )
@@ -1062,6 +1064,7 @@ private fun sessionComparator(sortBy: SortBy): Comparator<TermSession> = when (s
 private fun SessionCard(
     ts: TermSession,
     onOpen: () -> Unit,
+    onOpenFiles: () -> Unit,
     onClose: () -> Unit,
     onDuplicate: () -> Unit,
     onTitle: () -> Unit,
@@ -1079,7 +1082,7 @@ private fun SessionCard(
         if (ts.host.isTelnet) append(" · Telnet") else if (ts.host.useMosh) append(" · mosh")
         if (!alive) append(" · ").append(ended)
     })
-    // 行上只留最常用的「关闭」；修改标题、复制会话收进长按菜单（单击仍是进入会话）。
+    // 行上只留最常用的「关闭」；修改标题、文件、复制会话收进长按菜单（单击仍是进入会话）。
     Box {
         ListRow(
             icon = Icons.Filled.Terminal,
@@ -1102,6 +1105,13 @@ private fun SessionCard(
                 leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                 onClick = { onMenu(false); onTitle() },
             )
+            if (!ts.host.isTelnet) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.files_open)) },
+                    leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                    onClick = { onMenu(false); onOpenFiles() },
+                )
+            }
             // 复制：用同一主机再开一个独立会话（新连接，非克隆 live 状态）；沿用标题并加不重复标记。
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.duplicate_session)) },

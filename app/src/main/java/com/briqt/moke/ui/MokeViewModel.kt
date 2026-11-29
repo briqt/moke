@@ -1126,13 +1126,28 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val filesSort: StateFlow<FilesSort> = settings.filesSort
         .stateIn(viewModelScope, SharingStarted.Eagerly, FilesSort.NAME)
 
-    /** 打开文件页；[from] 非空（从终端 ⋮ 进）时尝试以终端当前目录为起点。 */
+    /** 打开文件页；[from] 非空时尝试以该会话当前目录为起点。 */
     fun openFiles(host: Host, from: TermSession? = null) {
         if (host.isTelnet) return
         invalidateUploadSelection()
         val route = routeOf(host.id)
         val ok = route as? Route.Ok
-        filesController.open(ok?.host ?: host, ok?.jump, ok?.network, from, route.refusalText(getApplication()), route.recovery)
+        val epoch = sessions.networkEpoch(ok?.network?.id)
+        filesController.open(ok?.host ?: host, ok?.jump, ok?.network, from, route.refusalText(getApplication()), route.recovery, epoch)
+    }
+
+    /** 从连接列表打开文件页：自动从同目标存活会话选取最近活动目录提示，不绑定终端回写入口。 */
+    fun openHostFiles(host: Host) {
+        if (host.isTelnet) return
+        invalidateUploadSelection()
+        val route = routeOf(host.id)
+        val ok = route as? Route.Ok
+        val epoch = sessions.networkEpoch(ok?.network?.id)
+        val cwdFrom = if (ok != null) {
+            val stamp = com.briqt.moke.data.TmuxTargetStamp.of(ok.host, ok.jump, ok.network)
+            selectHostCwdSession(sessions.sessions.value, stamp, epoch)
+        } else null
+        filesController.open(ok?.host ?: host, ok?.jump, ok?.network, cwdFrom, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
     private fun invalidateUploadSelection() {
@@ -1154,7 +1169,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (filesState.value !== before) return@launch
         if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
         val ok = route as? Route.Ok
-        filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery)
+        val epoch = sessions.networkEpoch(ok?.network?.id)
+        filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
     suspend fun filesResumeForRecovery(hostId: String) {
@@ -1164,11 +1180,16 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         currentCoroutineContext().ensureActive()
         if (filesState.value !== before) return
         val ok = route as? Route.Ok
-        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery)
+        val epoch = sessions.networkEpoch(ok?.network?.id)
+        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
     suspend fun filesGoto(path: String): Boolean { invalidateUploadSelection(); return filesController.goto(path) }
     suspend fun filesMkdir(name: String): Boolean { invalidateUploadSelection(); return filesController.mkdir(name) }
+    suspend fun filesCreateFile(name: String): Boolean {
+        invalidateUploadSelection()
+        return filesController.createFile(name)
+    }
     suspend fun filesRename(entry: com.briqt.moke.terminal.sftp.RemoteEntry, newName: String): Boolean {
         invalidateUploadSelection()
         return filesController.rename(entry, newName)
@@ -1183,6 +1204,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun closeFileViewer() = filesController.closeViewer()
     fun retryFileViewer() = filesController.retryViewer()
+    fun refreshFileViewer() = filesController.refreshViewer()
     fun loadFileViewerTail() = filesController.loadViewerTail()
     fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
     fun toggleFileViewerWrap() = filesController.toggleViewerWrap()
@@ -1285,7 +1307,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 把远端路径写进终端输入行（已 shell 转义），省掉在手机上手打长路径。 */
     fun sendToTerminal(sessionId: String, text: String) {
-        sessions.get(sessionId)?.session?.write(text)
+        val ts = sessions.get(sessionId) ?: return
+        if (!ts.alive.value || !ts.dataReady.value || ts.tmuxState.value.targetChanged) return
+        ts.session.write(text)
     }
 
     private fun ensureTransferService() {

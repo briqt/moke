@@ -181,12 +181,9 @@ class TransferManager internal constructor(
 
     init {
         scope.launch {
-            // 恢复上次的任务表：上次还在跑的（RUNNING/QUEUED）说明进程被杀了，标成「已中断」等用户决定，
-            // 不自动重开——自动重传可能在计费网络上偷跑流量。
-            val restored = backingStore.load().map {
-                if (it.active) it.copy(state = TransferState.FAILED, error = strings.interrupted())
-                else it
-            }
+            // 仅恢复未完成/已中断的下载任务：上传在进程重启后无 SAF 读写与覆盖授权，历史已完成/已取消也不跨启动残留。
+            val loaded = backingStore.load()
+            val restored = restorePersistedTransfers(loaded, strings.interrupted())
             if (restored.isNotEmpty()) {
                 synchronized(stateLock) {
                     val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
@@ -194,6 +191,9 @@ class TransferManager internal constructor(
                     nonConflicting.forEach { generations[it.id] = 1L }
                     _tasks.value = nonConflicting + _tasks.value
                 }
+            }
+            if (restored.size != loaded.size) {
+                persist()
             }
         }
     }
@@ -757,5 +757,17 @@ class TransferManager internal constructor(
     companion object {
         /** 默认下载子目录（系统「下载」之下）。 */
         const val DEFAULT_SUBDIR = "Moke"
+    }
+}
+
+internal fun restorePersistedTransfers(
+    loaded: List<TransferTask>,
+    interruptedMessage: String,
+): List<TransferTask> = loaded.mapNotNull { task ->
+    if (task.direction != TransferDirection.DOWNLOAD) return@mapNotNull null
+    when {
+        task.active -> task.copy(state = TransferState.FAILED, error = interruptedMessage)
+        task.state == TransferState.FAILED -> task
+        else -> null
     }
 }

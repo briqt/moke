@@ -1,9 +1,50 @@
 package com.briqt.moke.terminal.sftp
 
 import java.io.IOException
+import java.util.EnumSet
 import net.schmizz.sshj.sftp.FileMode
+import net.schmizz.sshj.sftp.OpenMode
+import net.schmizz.sshj.sftp.Response.StatusCode
+import net.schmizz.sshj.sftp.SFTPException
 
 internal const val MAX_DELETE_DEPTH = 64
+
+internal class SftpEntryExistsException(message: String) : IOException(message)
+
+internal fun createEmptyFileOpenModes(): EnumSet<OpenMode> =
+    EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+
+internal interface SftpCreateFileOps {
+    fun lstatExists(path: String): Boolean
+    fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>)
+    fun statSnapshot(path: String): RemoteFileSnapshot
+}
+
+internal fun performCreateEmptyFile(
+    ops: SftpCreateFileOps,
+    dirPath: String,
+    rawName: String,
+    existsMessage: String,
+): RemoteFileSnapshot {
+    require(isValidEntryName(rawName)) { "Invalid entry name" }
+    val cleaned = rawName.trim()
+    require(validUploadName(cleaned)) { "Invalid entry name" }
+    val targetPath = RemotePath.join(dirPath, cleaned)
+    if (ops.lstatExists(targetPath)) {
+        throw SftpEntryExistsException(existsMessage)
+    }
+    try {
+        ops.createExclusiveEmpty(targetPath, createEmptyFileOpenModes())
+    } catch (e: SFTPException) {
+        if (e.statusCode == StatusCode.FILE_ALREADY_EXISTS ||
+            (e.statusCode == StatusCode.FAILURE && runCatching { ops.lstatExists(targetPath) }.getOrDefault(false))
+        ) {
+            throw SftpEntryExistsException(existsMessage)
+        }
+        throw e
+    }
+    return ops.statSnapshot(targetPath)
+}
 
 internal data class RawDirEntry(
     val name: String,

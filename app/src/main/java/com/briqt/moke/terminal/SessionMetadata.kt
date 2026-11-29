@@ -111,10 +111,13 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
     private val lock = Any()
     private val state = MutableStateFlow<SessionDirectory?>(null)
     val directory: StateFlow<SessionDirectory?> = state.asStateFlow()
+    private val fileHintState = MutableStateFlow<String?>(null)
+    val oscFileHint: StateFlow<String?> = fileHintState.asStateFlow()
     private var ended = false
     private var targetChanged = false
     private var tmux = TmuxUiState()
     private var osc: SessionDirectory? = null
+    private var oscHint: String? = null
     private var context: DirectoryContext? = null
 
     // Names and read generations are metadata, not a change of the observed object.
@@ -133,7 +136,13 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
         val owner = binding?.owner ?: (observed.presence as? TmuxPresence.Shell)?.owner?.takeIf { verified }
         val next = owner?.let { DirectoryContext(it, binding?.server, binding?.session?.id,
             binding?.session?.created, binding?.client, pane?.pane?.id) }
-        if (context != null && context != next) osc = null
+        if (context != null && context != next) {
+            osc = null
+            oscHint = null
+        }
+        if (targetChanged || observed.currentBinding != null) {
+            oscHint = null
+        }
         context = next
         tmux = observed
         publish()
@@ -141,7 +150,9 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
 
     fun onDirectory(rawUri: String) = synchronized(lock) {
         if (ended || targetChanged) return@synchronized
-        osc = OscDirectoryReport.parse(rawUri)?.let(target::reported)
+        val parsed = OscDirectoryReport.parse(rawUri)
+        osc = parsed?.let(target::reported)
+        oscHint = if (tmux.currentBinding != null) null else parsed?.path
         publish()
     }
 
@@ -150,7 +161,9 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
     private fun endLocked() {
         ended = true
         osc = null
+        oscHint = null
         state.value = null
+        fileHintState.value = null
     }
 
     private fun publish() {
@@ -159,6 +172,10 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
             tmux.currentBinding != null -> tmux.currentPane?.takeIf { it.binding.scope == scope }
                 ?.pane?.path?.let(target::authenticated)
             else -> osc
+        }
+        fileHintState.value = when {
+            ended || targetChanged || tmux.currentBinding != null -> null
+            else -> oscHint
         }
     }
 }

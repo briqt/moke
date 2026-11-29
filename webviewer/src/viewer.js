@@ -42,14 +42,109 @@ import { cpp } from "@codemirror/lang-cpp";
 import { java } from "@codemirror/lang-java";
 
 import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { diff } from "@codemirror/legacy-modes/mode/diff";
 import { kotlin } from "@codemirror/legacy-modes/mode/clike";
+import { nginx } from "@codemirror/legacy-modes/mode/nginx";
+import { lua } from "@codemirror/legacy-modes/mode/lua";
+import { cmake } from "@codemirror/legacy-modes/mode/cmake";
+import { protobuf } from "@codemirror/legacy-modes/mode/protobuf";
+import { ruby } from "@codemirror/legacy-modes/mode/ruby";
+import { perl } from "@codemirror/legacy-modes/mode/perl";
 
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+
+const BATCH_KEYWORDS = new Set([
+  "echo", "off", "on", "set", "setlocal", "endlocal", "if", "else", "not",
+  "exist", "defined", "errorlevel", "cmdextversion", "equ", "neq", "lss",
+  "leq", "gtr", "geq", "for", "in", "do", "goto", "call", "exit", "pause",
+  "shift", "start", "cd", "chdir", "pushd", "popd", "md", "mkdir", "rd",
+  "rmdir", "del", "erase", "copy", "xcopy", "robocopy", "move", "ren",
+  "rename", "type", "find", "findstr", "cls", "title", "ver", "timeout",
+  "where", "taskkill", "tasklist", "sc", "net", "reg", "powershell", "cmd",
+]);
+const BATCH_ATOMS = new Set(["nul", "con", "prn", "aux", "eof"]);
+
+const dosBatch = {
+  name: "batch",
+  startState() {
+    return { sol: true, afterSet: false };
+  },
+  token(stream, state) {
+    if (stream.sol()) {
+      state.sol = true;
+      state.afterSet = false;
+    }
+    if (stream.eatSpace()) return null;
+    const atLineStart = state.sol;
+    state.sol = false;
+
+    if (atLineStart) {
+      if (stream.match(/^::.*/)) return "comment";
+      if (stream.match(/^rem(?=\s|$).*/i)) return "comment";
+      if (stream.peek() === ":") {
+        stream.next();
+        stream.eatWhile(/[\w.-]/);
+        return "labelName";
+      }
+      if (stream.eat("@")) {
+        state.sol = true;
+        return "meta";
+      }
+    }
+    if (stream.match(/^rem(?=\s|$)/i)) {
+      stream.skipToEnd();
+      return "comment";
+    }
+    const ch = stream.peek();
+    if (ch === '"') {
+      stream.next();
+      while (!stream.eol()) {
+        if (stream.next() === '"') break;
+      }
+      return "string";
+    }
+    if (ch === "%") {
+      if (stream.match(/^%%?~?[a-zA-Z]*[0-9*]/)) return "variable-2";
+      if (stream.match(/^%[^%\s]+%/)) return "variable-2";
+      if (stream.match(/^%%[a-zA-Z]/)) return "variable-2";
+      stream.next();
+      return "operator";
+    }
+    if (ch === "!" && stream.match(/^![A-Za-z_][\w.]*!/)) {
+      return "variable-2";
+    }
+    if (ch === "/" && stream.match(/^\/[A-Za-z0-9?][\w:-]*/)) {
+      return "attribute";
+    }
+    if (state.afterSet && /[A-Za-z_]/.test(ch || "")) {
+      stream.eatWhile(/[\w.]/);
+      state.afterSet = false;
+      if (stream.peek() === "=") return "def";
+      return null;
+    }
+    if (/\d/.test(ch || "") && stream.match(/^(?:0x[\da-fA-F]+|\d+)\b/)) {
+      return "number";
+    }
+    if (/[A-Za-z_]/.test(ch || "")) {
+      stream.eatWhile(/[\w.-]/);
+      const word = stream.current().toLowerCase();
+      if (word === "set") {
+        state.afterSet = true;
+        return "keyword";
+      }
+      if (BATCH_KEYWORDS.has(word)) return "keyword";
+      if (BATCH_ATOMS.has(word)) return "atom";
+      return null;
+    }
+    stream.next();
+    return null;
+  },
+};
 
 (() => {
   const MAX_SEARCH_MATCHES = 10000;
@@ -166,6 +261,37 @@ import DOMPurify from "dompurify";
       case "shell":
       case "console":
         return streamLang(shell);
+      case "bat":
+      case "cmd":
+      case "btm":
+      case "batch":
+      case "dosbatch":
+        return streamLang(dosBatch);
+      case "ps1":
+      case "psm1":
+      case "psd1":
+      case "powershell":
+      case "pwsh":
+        return streamLang(powerShell);
+      case "nginx":
+      case "nginxconf":
+        return streamLang(nginx);
+      case "lua":
+        return streamLang(lua);
+      case "cmake":
+        return streamLang(cmake);
+      case "proto":
+      case "protobuf":
+        return streamLang(protobuf);
+      case "rb":
+      case "rake":
+      case "gemspec":
+      case "ruby":
+        return streamLang(ruby);
+      case "pl":
+      case "pm":
+      case "perl":
+        return streamLang(perl);
       case "toml":
         return streamLang(toml);
       case "ini":
@@ -187,7 +313,9 @@ import DOMPurify from "dompurify";
   }
 
   function resolveLanguageExtension(filename) {
-    const base = (filename || "").split("/").pop() || "";
+    const raw = filename || "";
+    const lowerPath = raw.toLowerCase();
+    const base = raw.split("/").pop() || "";
     const lower = base.toLowerCase();
 
     if (
@@ -197,6 +325,25 @@ import DOMPurify from "dompurify";
       lower.startsWith("containerfile.")
     ) {
       const ext = streamLang(dockerFile);
+      return ext ? [ext] : [];
+    }
+    if (
+      lower === "nginx.conf" ||
+      lower === "mime.types" ||
+      lower.endsWith(".nginx") ||
+      lower.endsWith(".nginx.conf") ||
+      lower.endsWith(".vhost") ||
+      lowerPath.includes("/nginx/")
+    ) {
+      const ext = streamLang(nginx);
+      return ext ? [ext] : [];
+    }
+    if (lower === "cmakelists.txt") {
+      const ext = streamLang(cmake);
+      return ext ? [ext] : [];
+    }
+    if (lower === "gemfile" || lower === "rakefile" || lower === "vagrantfile") {
+      const ext = streamLang(ruby);
       return ext ? [ext] : [];
     }
     if (
@@ -422,9 +569,90 @@ import DOMPurify from "dompurify";
     });
   }
 
+  let appliedFontKey = "";
+
+  const CODE_PALETTE_PROPS = [
+    ["--moke-code-bg", "bg"],
+    ["--moke-code-pre-bg", "preBg"],
+    ["--moke-code-ink", "fg"],
+    ["--moke-code-gutter", "gutter"],
+    ["--moke-code-comment", "comment"],
+    ["--moke-code-active-line", "activeLine"],
+    ["--moke-code-lifted", "lifted"],
+    ["--moke-code-hairline", "hairline"],
+    ["--moke-code-outline", "outline"],
+    ["--moke-code-match-bg", "matchBg"],
+    ["--moke-syn-keyword", "keyword"],
+    ["--moke-syn-string", "string"],
+    ["--moke-syn-number", "number"],
+    ["--moke-syn-type", "type"],
+    ["--moke-syn-func", "func"],
+    ["--moke-syn-inserted", "inserted"],
+    ["--moke-syn-deleted", "deleted"],
+  ];
+
   function applyTheme(theme) {
     const normalized = theme === "light" ? "light" : "dark";
     document.documentElement.dataset.theme = normalized;
+  }
+
+  function applyFonts(primaryFontId, fallbackFontId) {
+    const primary = typeof primaryFontId === "string" && primaryFontId ? primaryFontId : "jetbrains_mono";
+    const fallback = typeof fallbackFontId === "string" ? fallbackFontId : "";
+    const key = `${primary}|${fallback}`;
+    if (key === appliedFontKey) return;
+    appliedFontKey = key;
+
+    let styleEl = document.getElementById("moke-dynamic-fonts");
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "moke-dynamic-fonts";
+      document.head.appendChild(styleEl);
+    }
+    const pVer = encodeURIComponent(primary);
+    let cssText = `@font-face { font-family: 'MokePrimary'; src: url('https://viewer.moke.invalid/fonts/primary.ttf?v=${pVer}'); font-weight: 100 900; font-style: normal; font-display: swap; }\n`;
+    const stack = ["'MokePrimary'"];
+    if (fallback) {
+      const fVer = encodeURIComponent(fallback);
+      cssText += `@font-face { font-family: 'MokeFallback'; src: url('https://viewer.moke.invalid/fonts/fallback.ttf?v=${fVer}'); font-weight: 100 900; font-style: normal; font-display: swap; }\n`;
+      stack.push("'MokeFallback'");
+    }
+    stack.push("'MokeMono'", "ui-monospace", "monospace");
+    styleEl.textContent = cssText;
+    document.documentElement.style.setProperty("--moke-code-font", stack.join(", "));
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (view) view.requestMeasure();
+      });
+    }
+  }
+
+  function applyCodePalette(palette) {
+    const rootStyle = document.documentElement.style;
+    if (palette && typeof palette === "object") {
+      for (const [cssVar, field] of CODE_PALETTE_PROPS) {
+        const val = palette[field];
+        if (typeof val === "string" && val) {
+          rootStyle.setProperty(cssVar, val);
+        } else {
+          rootStyle.removeProperty(cssVar);
+        }
+      }
+    } else {
+      for (const [cssVar] of CODE_PALETTE_PROPS) {
+        rootStyle.removeProperty(cssVar);
+      }
+    }
+  }
+
+  function applyAppearance(appearance, fallbackTheme) {
+    if (appearance && typeof appearance === "object") {
+      applyTheme(appearance.theme || fallbackTheme || "dark");
+      applyFonts(appearance.primaryFontId, appearance.fallbackFontId);
+      applyCodePalette(appearance.palette || null);
+    } else if (fallbackTheme) {
+      applyTheme(fallbackTheme);
+    }
   }
 
   function applyPaneVisibility(mode) {
@@ -596,7 +824,7 @@ import DOMPurify from "dompurify";
   window.MokeViewer = {
     init(token, options = {}) {
       bridgeToken = token || "";
-      applyTheme(options.theme || "dark");
+      applyAppearance(options.appearance, options.theme || "dark");
       currentFilename = options.filename || "";
       currentWrap = options.wrap !== false;
       editableAllowed = options.editable !== false;
@@ -623,7 +851,9 @@ import DOMPurify from "dompurify";
 
     reloadDocument(options = {}) {
       if (!bridgeToken) return;
-      if (options.theme) applyTheme(options.theme);
+      if (options.appearance || options.theme) {
+        applyAppearance(options.appearance, options.theme);
+      }
       if (typeof options.filename === "string") currentFilename = options.filename;
       if (typeof options.wrap === "boolean") currentWrap = options.wrap;
       if (typeof options.editable === "boolean") editableAllowed = options.editable;
@@ -740,6 +970,13 @@ import DOMPurify from "dompurify";
 
     setTheme(theme) {
       applyTheme(theme);
+    },
+
+    setAppearance(appearance) {
+      applyAppearance(appearance, appearance && appearance.theme);
+      if (view) {
+        view.requestMeasure();
+      }
     },
 
     setSearch(query) {

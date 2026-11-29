@@ -29,17 +29,16 @@ class TransferStore(private val context: Context) {
     }.getOrDefault(emptyList())
 
     suspend fun save(list: List<TransferTask>) {
-        // 已完成的只留最近若干条：这是"最近传了什么"的回执，不是历史归档。
-        val trimmed = list.filter { it.active || it.state == TransferState.FAILED } +
-            list.filter { !it.active && it.state != TransferState.FAILED }
-                .sortedByDescending { it.createdAt }
-                .take(KEEP_FINISHED)
+        // 仅持久化未完成（含中断/失败可断点续传）的下载任务；已完结记录与重启后失去 SAF 授权的上传不落盘。
+        val trimmed = filterPersistableTransfers(list)
         val arr = JSONArray()
         trimmed.forEach { arr.put(it.toJson()) }
         context.transferDataStore.edit { it[key] = arr.toString() }
     }
-
-    companion object {
-        const val KEEP_FINISHED = 20
-    }
 }
+
+internal fun filterPersistableTransfers(list: List<TransferTask>): List<TransferTask> =
+    list.filter {
+        it.direction == TransferDirection.DOWNLOAD &&
+            (it.active || it.state == TransferState.FAILED)
+    }

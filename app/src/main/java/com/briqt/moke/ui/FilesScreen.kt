@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import android.content.ClipData
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -32,7 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -42,10 +45,16 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +76,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +92,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -91,6 +102,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.FilesSort
@@ -100,20 +112,22 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.TransferState
 import com.briqt.moke.terminal.sftp.TransferTask
+import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import androidx.compose.material3.FloatingActionButtonDefaults
 
 /**
- * 远端文件页：面包屑 + 列表 + 传输队列条。
+ * 远端文件页：面包屑 + 按需本地筛选 + 列表 + 传输回执条。
  *
- * 它永远从属于某台主机（从终端 ⋮ 或连接列表 ⋮ 进），不是一个全局分区——见
- * `设计/文件传输-SFTP.md` §5.1。[onSendToTerminal] 为空表示不是从会话进来的，隐藏"发到终端"。
+ * 从属于某台主机（由终端顶栏、会话菜单或主机菜单进入），不是全局分区。
+ * [onSendToTerminal] 非空表示关联了当前可写入的存活会话，展示"把路径发到终端"。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +140,7 @@ fun FilesScreen(
     onUp: () -> Unit,
     onRefresh: () -> Unit,
     onGoto: suspend (String) -> Boolean,
+    onCreateFile: suspend (String) -> Boolean = { false },
     onMkdir: suspend (String) -> Boolean,
     onRename: suspend (RemoteEntry, String) -> Boolean = { _, _ -> false },
     onDelete: suspend (RemoteEntry) -> Boolean = { false },
@@ -152,11 +167,14 @@ fun FilesScreen(
         recovery.network?.takeIf { recovery.kind == RecoveryKind.LOGIN_NETWORK }?.let(onLoginNetwork)
     },
     onBeforePickUpload: () -> Boolean = { true },
+    transferBarVisit: TransferBarVisitState = rememberTransferBarVisitState(state.host?.id ?: Unit, tasks),
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
+    var newFileOpen by remember { mutableStateOf(false) }
     var mkdirOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<RemoteEntry?>(null) }
@@ -164,6 +182,8 @@ fun FilesScreen(
     var deleteTarget by remember { mutableStateOf<RemoteEntry?>(null) }
     var sharingExternal by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var filterOpen by remember(state.path) { mutableStateOf(false) }
+    var filterQuery by remember(state.path) { mutableStateOf("") }
     var uploadFabTop by remember { mutableStateOf<Float?>(null) }
     var entriesBottom by remember { mutableStateOf(0f) }
     val density = LocalDensity.current
@@ -172,14 +192,48 @@ fun FilesScreen(
         with(density) { (entriesBottom - top).coerceAtLeast(0f).toDp() } + 12.dp
     } ?: 0.dp else 0.dp
 
+    BackHandler(enabled = filterOpen) {
+        keyboard?.hide()
+        filterOpen = false
+        filterQuery = ""
+    }
+
+    LaunchedEffect(tasks.isEmpty()) {
+        if (tasks.isEmpty()) showQueue = false
+    }
+
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> onUpload(uris) }
 
-    val visible = remember(state.entries, sort, showHidden) {
-        sortEntries(state.entries, sort, showHidden)
+    val trimmedFilter = filterQuery.trim()
+    val visible = remember(state.entries, sort, showHidden, trimmedFilter) {
+        filterAndSortEntries(state.entries, sort, showHidden, trimmedFilter)
     }
     val activeTasks = tasks.filter { it.active }
+    val recentDoneVisibleIds = remember(tasks, transferBarVisit.initialDoneIds, transferBarVisit.expiredDoneIds) {
+        tasks.asSequence()
+            .filter {
+                it.state == TransferState.DONE &&
+                    it.id !in transferBarVisit.initialDoneIds &&
+                    it.id !in transferBarVisit.expiredDoneIds
+            }
+            .map { it.id }
+            .toSet()
+    }
+    val barTask = selectTransferBarTask(
+        tasks = tasks,
+        currentHostId = state.host?.id,
+        initialDoneIds = transferBarVisit.initialDoneIds,
+        recentDoneVisibleIds = recentDoneVisibleIds,
+        dismissedBarIds = transferBarVisit.dismissedBarIds,
+    )
+
+    fun clearPromptErrorOnDismiss() {
+        if (state.path.isNotBlank() && state.recovery == null && state.loginNetwork == null && state.error.isNotBlank()) {
+            onClearError()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -205,11 +259,25 @@ fun FilesScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { keyboard?.hide(); onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (filterOpen) {
+                                keyboard?.hide()
+                                filterOpen = false
+                                filterQuery = ""
+                            } else {
+                                filterOpen = true
+                            }
+                        },
+                        enabled = state.browsingActive && state.path.isNotBlank(),
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.files_filter_action))
+                    }
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.files_refresh))
                     }
@@ -219,32 +287,46 @@ fun FilesScreen(
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.files_new_file)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.NoteAdd, null, Modifier.size(20.dp)) },
+                                enabled = state.canUpload,
+                                onClick = { menuOpen = false; newFileOpen = true },
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_new_folder)) },
                                 leadingIcon = { Icon(Icons.Filled.CreateNewFolder, null, Modifier.size(20.dp)) },
+                                enabled = state.canUpload,
                                 onClick = { menuOpen = false; mkdirOpen = true },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_goto)) },
+                                leadingIcon = { Icon(Icons.Filled.FolderOpen, null, Modifier.size(20.dp)) },
+                                enabled = state.browsingActive && !state.loading,
                                 onClick = { menuOpen = false; gotoOpen = true },
                             )
                             if (state.terminalPath.isNotBlank()) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.files_from_terminal)) },
                                     leadingIcon = { Icon(Icons.Filled.Terminal, null, Modifier.size(20.dp)) },
+                                    enabled = state.browsingActive && !state.loading,
                                     onClick = { menuOpen = false; onNavigate(state.terminalPath) },
                                 )
                             }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_show_hidden)) },
-                                trailingIcon = { if (showHidden) Icon(Icons.Filled.Close, null, Modifier.size(16.dp)) },
+                                leadingIcon = { Icon(Icons.Filled.Visibility, null, Modifier.size(20.dp)) },
+                                trailingIcon = if (showHidden) {
+                                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                } else null,
                                 onClick = { menuOpen = false; onShowHidden(!showHidden) },
                             )
+                            HorizontalDivider()
                             listOf(
-                                FilesSort.NAME to R.string.files_sort_name,
-                                FilesSort.TIME to R.string.files_sort_time,
-                                FilesSort.SIZE to R.string.files_sort_size,
-                            ).forEach { (s, label) ->
+                                Triple(FilesSort.NAME, R.string.files_sort_name, Icons.Filled.SortByAlpha),
+                                Triple(FilesSort.TIME, R.string.files_sort_time, Icons.Filled.Schedule),
+                                Triple(FilesSort.SIZE, R.string.files_sort_size, Icons.AutoMirrored.Filled.Sort),
+                            ).forEach { (s, label, icon) ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -252,6 +334,7 @@ fun FilesScreen(
                                             fontWeight = if (s == sort) FontWeight.SemiBold else FontWeight.Normal,
                                         )
                                     },
+                                    leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
                                     trailingIcon = if (s == sort) {
                                         { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                                     } else null,
@@ -259,8 +342,16 @@ fun FilesScreen(
                                 )
                             }
                             HorizontalDivider()
+                            if (tasks.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.files_transfers)) },
+                                    leadingIcon = { Icon(Icons.Filled.SwapVert, null, Modifier.size(20.dp)) },
+                                    onClick = { menuOpen = false; showQueue = true },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.files_change_download_dir)) },
+                                leadingIcon = { Icon(Icons.Filled.Download, null, Modifier.size(20.dp)) },
                                 onClick = { menuOpen = false; onPickDownloadDir() },
                             )
                         }
@@ -271,11 +362,14 @@ fun FilesScreen(
         },
         // 队列条走 bottomBar：放在内容 Column 末尾会被上传 FAB 压住右半边（真机实测「已完成」被挡）。
         bottomBar = {
-            if (tasks.isNotEmpty()) {
+            if (barTask != null) {
                 TransferBar(
-                    tasks = tasks,
+                    task = barTask,
                     activeCount = activeTasks.size,
                     onExpand = { showQueue = true },
+                    onDismiss = if (activeTasks.isEmpty()) {
+                        { transferBarVisit.dismiss(tasks.filter { !it.active }.map { it.id }) }
+                    } else null,
                 )
             }
         },
@@ -297,6 +391,21 @@ fun FilesScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             Crumbs(path = state.path, onNavigate = onNavigate)
             HorizontalDivider()
+            if (filterOpen) {
+                FilesFilterBar(
+                    query = filterQuery,
+                    onQueryChange = { filterQuery = it },
+                    onClearOrClose = {
+                        if (filterQuery.isNotEmpty()) {
+                            filterQuery = ""
+                        } else {
+                            keyboard?.hide()
+                            filterOpen = false
+                        }
+                    },
+                )
+                HorizontalDivider()
+            }
 
             if (state.error.isNotBlank()) {
                 val recovery = state.recovery ?: state.loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
@@ -306,18 +415,25 @@ fun FilesScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { entriesBottom = it.boundsInRoot().bottom }) {
                 when {
                     state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    visible.isEmpty() && state.path.isNotBlank() && state.error.isBlank() -> Text(
-                        stringResource(if (state.entries.isEmpty()) R.string.files_empty else R.string.files_only_hidden),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    visible.isEmpty() && state.path.isNotBlank() && state.error.isBlank() -> {
+                        val emptyRes = when {
+                            trimmedFilter.isNotEmpty() -> R.string.files_filter_empty
+                            state.entries.isEmpty() -> R.string.files_empty
+                            else -> R.string.files_only_hidden
+                        }
+                        Text(
+                            stringResource(emptyRes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
                     else -> LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = tailPadding),
                     ) {
-                        if (state.path != RemotePath.ROOT && state.path.isNotBlank()) {
+                        if (trimmedFilter.isEmpty() && state.path != RemotePath.ROOT && state.path.isNotBlank()) {
                             item {
                                 CenteredItem {
                                     EntryRow(
@@ -397,8 +513,9 @@ fun FilesScreen(
             validate = { raw -> validDirectoryName(raw) && com.briqt.moke.terminal.sftp.validUploadName(raw.trim()) },
             selectAllOnOpen = true,
             allowUnchangedNoOp = true,
+            remoteError = state.error,
             onConfirm = { newName -> onRename(target, newName) },
-            onDismiss = { renameTarget = null },
+            onDismiss = { renameTarget = null; clearPromptErrorOnDismiss() },
         )
     }
 
@@ -426,6 +543,20 @@ fun FilesScreen(
         )
     }
 
+    if (newFileOpen) {
+        TextPrompt(
+            title = stringResource(R.string.files_new_file),
+            label = stringResource(R.string.files_file_name),
+            initial = "",
+            action = stringResource(R.string.action_create),
+            invalidMessage = stringResource(R.string.files_file_name_invalid),
+            validate = ::isValidEntryName,
+            remoteError = state.error,
+            onConfirm = onCreateFile,
+            onDismiss = { newFileOpen = false; clearPromptErrorOnDismiss() },
+        )
+    }
+
     if (mkdirOpen) {
         TextPrompt(
             title = stringResource(R.string.files_new_folder),
@@ -434,8 +565,9 @@ fun FilesScreen(
             action = stringResource(R.string.action_create),
             invalidMessage = stringResource(R.string.files_folder_name_invalid),
             validate = ::validDirectoryName,
+            remoteError = state.error,
             onConfirm = onMkdir,
-            onDismiss = { mkdirOpen = false },
+            onDismiss = { mkdirOpen = false; clearPromptErrorOnDismiss() },
         )
     }
 
@@ -448,8 +580,9 @@ fun FilesScreen(
             invalidMessage = stringResource(R.string.files_path_invalid),
             validate = ::validRemotePath,
             imeAction = ImeAction.Go,
+            remoteError = state.error,
             onConfirm = onGoto,
-            onDismiss = { gotoOpen = false },
+            onDismiss = { gotoOpen = false; clearPromptErrorOnDismiss() },
         )
     }
 
@@ -477,7 +610,10 @@ fun FilesScreen(
     if (showQueue && tasks.isNotEmpty()) {
         TransferQueueSheet(
             tasks = tasks,
-            onResume = onTaskResume,
+            onResume = { id ->
+                transferBarVisit.clearDismissedAndExpired(id)
+                onTaskResume(id)
+            },
             onCancel = onTaskCancel,
             onRemove = onTaskRemove,
             onClearFinished = {
@@ -489,15 +625,185 @@ fun FilesScreen(
     }
 }
 
-/** 目录优先，同类内按所选维度。与 [FilesController.sorted] 同一口径，UI 侧本地排序避免多一次往返。 */
-private fun sortEntries(entries: List<RemoteEntry>, sort: FilesSort, showHidden: Boolean): List<RemoteEntry> {
+@androidx.compose.runtime.Stable
+class TransferBarVisitState(
+    val initialDoneIds: Set<String>,
+) {
+    var expiredDoneIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var dismissedBarIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun dismiss(ids: Collection<String>) {
+        if (ids.isNotEmpty()) dismissedBarIds = dismissedBarIds + ids
+    }
+
+    fun expireDone(id: String) {
+        expiredDoneIds = expiredDoneIds + id
+    }
+
+    fun clearDismissedAndExpired(ids: Collection<String>) {
+        if (ids.isNotEmpty()) {
+            val target = ids.toSet()
+            dismissedBarIds = dismissedBarIds - target
+            expiredDoneIds = expiredDoneIds - target
+        }
+    }
+
+    fun clearDismissedAndExpired(id: String) {
+        dismissedBarIds = dismissedBarIds - id
+        expiredDoneIds = expiredDoneIds - id
+    }
+}
+
+@Composable
+fun rememberTransferBarVisitState(
+    visitKey: Any?,
+    tasks: List<TransferTask>,
+): TransferBarVisitState {
+    val state = remember(visitKey) {
+        TransferBarVisitState(
+            initialDoneIds = if (visitKey == null) emptySet()
+            else tasks.filter { it.state == TransferState.DONE }.map { it.id }.toSet(),
+        )
+    }
+    if (visitKey != null) {
+        val activeTaskIds = remember(tasks) { tasks.filter { it.active }.map { it.id }.toSet() }
+        LaunchedEffect(visitKey, activeTaskIds) {
+            if (activeTaskIds.isNotEmpty()) {
+                state.clearDismissedAndExpired(activeTaskIds)
+            }
+        }
+        val recentDoneIds = remember(tasks, state.initialDoneIds, state.expiredDoneIds) {
+            tasks.asSequence()
+                .filter {
+                    it.state == TransferState.DONE &&
+                        it.id !in state.initialDoneIds &&
+                        it.id !in state.expiredDoneIds
+                }
+                .map { it.id }
+                .toSet()
+        }
+        recentDoneIds.forEach { doneId ->
+            key(visitKey, doneId) {
+                LaunchedEffect(visitKey, doneId) {
+                    delay(3_000)
+                    state.expireDone(doneId)
+                }
+            }
+        }
+    }
+    return state
+}
+
+/** 目录优先，同类内按所选维度；可选纯本地文件名不区分大小写筛选。 */
+internal fun filterAndSortEntries(
+    entries: List<RemoteEntry>,
+    sort: FilesSort,
+    showHidden: Boolean,
+    filterQuery: String = "",
+): List<RemoteEntry> {
     val visible = if (showHidden) entries else entries.filterNot { it.name.startsWith(".") }
+    val trimmed = filterQuery.trim()
+    val filtered = if (trimmed.isEmpty()) visible else visible.filter { it.name.contains(trimmed, ignoreCase = true) }
     val cmp = when (sort) {
         FilesSort.NAME -> compareBy<RemoteEntry> { it.name.lowercase() }
         FilesSort.TIME -> compareByDescending { it.mtime }
         FilesSort.SIZE -> compareByDescending { it.size }
     }
-    return visible.sortedWith(compareByDescending<RemoteEntry> { it.isDir }.then(cmp))
+    return filtered.sortedWith(compareByDescending<RemoteEntry> { it.isDir }.then(cmp))
+}
+
+/**
+ * Picks the representative task to show on [TransferBar], or `null` when the bar should be hidden:
+ * - Active (`RUNNING` -> `QUEUED`) tasks always show;
+ * - Undismissed `FAILED` tasks belonging to [currentHostId] show (never leaking foreign-host failures);
+ * - Fresh `DONE` tasks finished during this visit ([recentDoneVisibleIds] minus [initialDoneIds] and [dismissedBarIds])
+ *   show for their 3-second receipt window; stale `DONE` and `CANCELLED` tasks never show.
+ */
+internal fun selectTransferBarTask(
+    tasks: List<TransferTask>,
+    currentHostId: String?,
+    initialDoneIds: Set<String>,
+    recentDoneVisibleIds: Set<String>,
+    dismissedBarIds: Set<String>,
+): TransferTask? {
+    val running = tasks.firstOrNull { it.state == TransferState.RUNNING }
+    if (running != null) return running
+    val active = tasks.firstOrNull { it.active }
+    if (active != null) return active
+    val hostFailed = if (!currentHostId.isNullOrBlank()) {
+        tasks.asReversed().filter {
+            it.state == TransferState.FAILED &&
+                it.hostId == currentHostId &&
+                it.id !in dismissedBarIds
+        }.maxByOrNull { it.createdAt }
+    } else null
+    val freshDone = tasks.asReversed().filter {
+        it.state == TransferState.DONE &&
+            it.id !in initialDoneIds &&
+            it.id in recentDoneVisibleIds &&
+            it.id !in dismissedBarIds
+    }.maxByOrNull { it.createdAt }
+    return when {
+        freshDone != null && hostFailed != null -> {
+            if (freshDone.createdAt >= hostFailed.createdAt) freshDone else hostFailed
+        }
+        freshDone != null -> freshDone
+        else -> hostFailed
+    }
+}
+
+@Composable
+private fun FilesFilterBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClearOrClose: () -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        CenteredItem {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.files_filter_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    colors = mokeTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .focusRequester(focusRequester),
+                )
+                IconButton(onClick = onClearOrClose, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = stringResource(
+                            if (query.isNotEmpty()) R.string.composer_clear else R.string.action_close
+                        ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -717,13 +1023,12 @@ private fun SheetAction(
 }
 
 @Composable
-private fun TransferBar(tasks: List<TransferTask>, activeCount: Int, onExpand: () -> Unit) {
-    // 没有进行中的任务时展示**最近**那一条，而不是列表里第一条（最早的）：
-    // 先下载再上传时，上传完成后条上还挂着刚才那次下载的「已完成」，看着像上传没发生。
-    val running = tasks.firstOrNull { it.state == TransferState.RUNNING }
-        ?: tasks.firstOrNull { it.active }
-        ?: tasks.maxByOrNull { it.createdAt }
-        ?: tasks.first()
+private fun TransferBar(
+    task: TransferTask,
+    activeCount: Int,
+    onExpand: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
+) {
     Surface(
         onClick = onExpand,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -731,37 +1036,51 @@ private fun TransferBar(tasks: List<TransferTask>, activeCount: Int, onExpand: (
     ) {
         CenteredItem(modifier = Modifier.navigationBarsPadding()) {
             Column(
-                modifier = Modifier.sizeIn(minHeight = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .sizeIn(minHeight = 48.dp)
+                    .padding(start = 16.dp, end = if (onDismiss != null) 4.dp else 16.dp, top = 4.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        if (running.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) Icons.Filled.Upload
+                        if (task.direction == com.briqt.moke.terminal.sftp.TransferDirection.UPLOAD) Icons.Filled.Upload
                         else Icons.Filled.Download,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        running.name,
+                        task.name,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                     )
                     Text(
-                        if (activeCount > 1) "$activeCount" else stateLabel(running),
+                        if (activeCount > 1) "$activeCount" else stateLabel(task),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (task.state == TransferState.FAILED) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (onDismiss != null) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.action_close),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 }
-                val fraction = running.fraction
-                if (running.active) {
+                val fraction = task.fraction
+                if (task.active) {
                     if (fraction != null) {
                         LinearProgressIndicator(
                             progress = { fraction },
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
                         )
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp))
                     }
                 }
             }
@@ -798,7 +1117,13 @@ private fun TransferQueueSheet(
                 items(tasks, key = { it.id }) { t ->
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(t.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                            Text(
+                                t.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             when {
                                 t.active -> TextButton(onClick = { onCancel(t.id) }) {
                                     Text(stringResource(R.string.files_transfer_cancel))
@@ -806,8 +1131,13 @@ private fun TransferQueueSheet(
                                 t.state == TransferState.DONE -> TextButton(onClick = { onRemove(t.id) }) {
                                     Text(stringResource(R.string.files_transfer_remove))
                                 }
-                                else -> TextButton(onClick = { onResume(t.id) }) {
-                                    Text(stringResource(R.string.files_transfer_resume))
+                                else -> {
+                                    TextButton(onClick = { onResume(t.id) }) {
+                                        Text(stringResource(R.string.files_transfer_resume))
+                                    }
+                                    TextButton(onClick = { onRemove(t.id) }) {
+                                        Text(stringResource(R.string.files_transfer_remove))
+                                    }
                                 }
                             }
                         }
@@ -861,6 +1191,7 @@ private fun TextPrompt(
     imeAction: ImeAction = ImeAction.Done,
     selectAllOnOpen: Boolean = false,
     allowUnchangedNoOp: Boolean = false,
+    remoteError: String? = null,
     onConfirm: suspend (String) -> Boolean,
     onDismiss: () -> Unit,
 ) {
@@ -878,11 +1209,13 @@ private fun TextPrompt(
     var busy by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val error = if (submitted && !validate(text)) invalidMessage else if (failed) stringResource(R.string.form_action_failed) else null
+    val error = when {
+        submitted && !validate(text) -> invalidMessage
+        failed -> remoteError?.takeIf { it.isNotBlank() } ?: stringResource(R.string.form_action_failed)
+        else -> null
+    }
     LaunchedEffect(Unit) {
-        if (selectAllOnOpen) {
-            runCatching { focusRequester.requestFocus() }
-        }
+        runCatching { focusRequester.requestFocus() }
     }
     fun submit() {
         if (busy) return

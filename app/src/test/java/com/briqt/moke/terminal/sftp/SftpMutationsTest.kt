@@ -1,7 +1,9 @@
 package com.briqt.moke.terminal.sftp
 
 import java.io.IOException
+import java.util.EnumSet
 import net.schmizz.sshj.sftp.FileMode
+import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.Response.StatusCode
 import net.schmizz.sshj.sftp.SFTPException
 import org.junit.Assert.assertEquals
@@ -179,5 +181,86 @@ class SftpMutationsTest {
         assertThrows(IllegalArgumentException::class.java) {
             performRename(renameOps, "/tmp", "../escape", "clean.txt")
         }
+    }
+
+    private class FakeCreateFileOps(
+        val existingEntries: MutableSet<String> = mutableSetOf(),
+        val raceOnOpen: Boolean = false,
+    ) : SftpCreateFileOps {
+        val log = mutableListOf<String>()
+        var lastModes: EnumSet<OpenMode>? = null
+
+        override fun lstatExists(path: String): Boolean {
+            log += "lstat:$path"
+            return path in existingEntries
+        }
+
+        override fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>) {
+            log += "open:$path"
+            lastModes = EnumSet.copyOf(modes)
+            if (raceOnOpen) {
+                existingEntries += path
+                throw SFTPException(StatusCode.FAILURE, "Failure")
+            }
+            if (path in existingEntries) {
+                throw SFTPException(StatusCode.FILE_ALREADY_EXISTS, "File exists")
+            }
+            existingEntries += path
+        }
+
+        override fun statSnapshot(path: String): RemoteFileSnapshot {
+            log += "stat:$path"
+            return RemoteFileSnapshot(
+                path = path,
+                name = RemotePath.name(path),
+                size = 0L,
+                mtime = 1_700_000_000L,
+                isDir = false,
+                isSymlink = false,
+                permissionsMask = 0b110_100_100,
+                permissions = "-rw-r--r--",
+            )
+        }
+    }
+
+    @Test
+    fun `createEmptyFile uses WRITE CREAT EXCL without TRUNC and validates names`() {
+        val modes = createEmptyFileOpenModes()
+        assertEquals(EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL), modes)
+        assertFalse(OpenMode.TRUNC in modes)
+
+        val ops = FakeCreateFileOps()
+        for (bad in listOf("", "   ", ".", "..", "sub/file.txt", "/etc/hosts", "a\nb", "a\rb", "a\u0000b")) {
+            assertThrows("Expected IllegalArgumentException for '$bad'", IllegalArgumentException::class.java) {
+                performCreateEmptyFile(ops, "/srv/app", bad, "exists")
+            }
+        }
+        assertTrue(ops.log.isEmpty())
+
+        val created = performCreateEmptyFile(ops, "/srv/app", "  config.yaml  ", "exists")
+        assertEquals("/srv/app/config.yaml", created.path)
+        assertEquals("config.yaml", created.name)
+        assertEquals(0L, created.size)
+        assertEquals(EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL), ops.lastModes)
+        assertEquals(
+            listOf("lstat:/srv/app/config.yaml", "open:/srv/app/config.yaml", "stat:/srv/app/config.yaml"),
+            ops.log,
+        )
+    }
+
+    @Test
+    fun `createEmptyFile rejects existing file or broken symlink before opening and maps open race`() {
+        val existingOps = FakeCreateFileOps(existingEntries = mutableSetOf("/srv/app/broken-link"))
+        val conflict = assertThrows(SftpEntryExistsException::class.java) {
+            performCreateEmptyFile(existingOps, "/srv/app", "broken-link", "Already exists")
+        }
+        assertEquals("Already exists", conflict.message)
+        assertEquals(listOf("lstat:/srv/app/broken-link"), existingOps.log)
+
+        val racingOps = FakeCreateFileOps(raceOnOpen = true)
+        val raceConflict = assertThrows(SftpEntryExistsException::class.java) {
+            performCreateEmptyFile(racingOps, "/srv/app", "race.txt", "Already exists")
+        }
+        assertEquals("Already exists", raceConflict.message)
     }
 }

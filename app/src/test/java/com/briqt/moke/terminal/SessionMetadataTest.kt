@@ -165,6 +165,77 @@ class SessionMetadataTest {
         assertNull(fresh.directory.value)
         fresh.update(attached(), true)
         assertNull(fresh.directory.value)
+        assertNull(fresh.oscFileHint.value)
         assertEquals("/old", old.directory.value!!.path)
+        assertEquals("/old", old.oscFileHint.value)
+    }
+
+    @Test fun `oscFileHint accepts empty localhost and foreign hosts while directory keeps strict grouping`() {
+        val metadata = SessionMetadata(scope, target)
+
+        metadata.onDirectory("file:///var/log/nginx")
+        assertNull(metadata.directory.value)
+        assertEquals("/var/log/nginx", metadata.oscFileHint.value)
+
+        metadata.onDirectory("file:/srv/www")
+        assertNull(metadata.directory.value)
+        assertEquals("/srv/www", metadata.oscFileHint.value)
+
+        metadata.onDirectory("file://localhost/home/user/%E6%96%87%E6%A1%A3")
+        assertNull(metadata.directory.value)
+        assertEquals("/home/user/文档", metadata.oscFileHint.value)
+
+        metadata.onDirectory("file://other-box.local/opt/app")
+        assertEquals("other-box.local", metadata.directory.value!!.targetLabel)
+        assertEquals("/opt/app", metadata.oscFileHint.value)
+
+        metadata.onDirectory("file://$host/srv/prod")
+        assertEquals(label, metadata.directory.value!!.targetLabel)
+        assertEquals("/srv/prod", metadata.oscFileHint.value)
+
+        // Invalid URI clears both directory and oscFileHint.
+        metadata.onDirectory("file://$host/%FF")
+        assertNull(metadata.directory.value)
+        assertNull(metadata.oscFileHint.value)
+    }
+
+    @Test fun `oscFileHint clears on tmux attachment context change targetChanged and end`() {
+        val metadata = SessionMetadata(scope, target)
+        metadata.onDirectory("file:///tmp/plain-shell")
+        assertEquals("/tmp/plain-shell", metadata.oscFileHint.value)
+
+        // Attaching to tmux clears oscFileHint and suppresses OSC 7 reports while attached.
+        val first = attached()
+        metadata.update(first, true)
+        assertNull(metadata.oscFileHint.value)
+        metadata.onDirectory("file:///tmp/inside-tmux")
+        assertNull(metadata.oscFileHint.value)
+
+        // Detaching back to witnessed shell changes DirectoryContext; old OSC hint stays null until new report.
+        metadata.update(first.copy(presence = TmuxPresence.Shell(owner)), true)
+        assertNull(metadata.oscFileHint.value)
+        metadata.onDirectory("file://localhost/tmp/after-detach")
+        assertEquals("/tmp/after-detach", metadata.oscFileHint.value)
+
+        // Changing shell owner birth invalidates context and clears oscFileHint.
+        metadata.update(first.copy(presence = TmuxPresence.Shell(owner.copy(startedTicks = 777))), true)
+        assertNull(metadata.oscFileHint.value)
+
+        // targetChanged clears oscFileHint permanently.
+        metadata.onDirectory("file:///tmp/before-target-change")
+        assertEquals("/tmp/before-target-change", metadata.oscFileHint.value)
+        metadata.update(first.copy(presence = TmuxPresence.Pending, targetChanged = true), true)
+        assertNull(metadata.oscFileHint.value)
+        metadata.onDirectory("file:///tmp/late")
+        assertNull(metadata.oscFileHint.value)
+
+        // end() clears oscFileHint permanently.
+        val second = SessionMetadata(scope, target)
+        second.onDirectory("file:///srv/active")
+        assertEquals("/srv/active", second.oscFileHint.value)
+        second.end()
+        assertNull(second.oscFileHint.value)
+        second.onDirectory("file:///srv/after-end")
+        assertNull(second.oscFileHint.value)
     }
 }

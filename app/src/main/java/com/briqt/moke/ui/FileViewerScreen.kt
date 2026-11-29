@@ -75,6 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.terminal.FontCatalog
+import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
@@ -86,6 +88,7 @@ import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.mokeTextFieldColors
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
@@ -94,7 +97,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun FileViewerScreen(
     state: FileViewerUiState,
+    primaryFontId: String = FontCatalog.DEFAULT_ID,
+    fallbackFontId: String = "",
+    schemeId: String = TerminalThemes.DEFAULT_ID,
+    openFontStream: (String) -> InputStream? = { null },
     onRetry: () -> Unit,
+    onRefresh: () -> Unit = onRetry,
     onLoadTail: () -> Unit,
     onSetDocMode: (DocViewMode) -> Unit,
     onToggleWrap: () -> Unit,
@@ -135,7 +143,7 @@ fun FileViewerScreen(
         content is RemoteFileContent.TailText
 
     fun requestModeSwitch(target: DocViewMode) {
-        if (state.saving || target == state.docMode) return
+        if (state.saving || state.refreshing || state.loading || target == state.docMode) return
         if (isEditing && state.dirty) {
             pendingDiscardTarget = DiscardTarget.SwitchMode(target)
         } else {
@@ -168,7 +176,7 @@ fun FileViewerScreen(
     }
 
     fun triggerOpenExternal(remotePath: String, fileName: String) {
-        if (state.sharingExternal) return
+        if (state.sharingExternal || state.loading || state.refreshing || state.saving) return
         scope.launch {
             val cached = onDownloadExternal(remotePath, fileName) ?: return@launch
             openReadOnlyExternalFile(context, cached, fileName)
@@ -269,6 +277,7 @@ fun FileViewerScreen(
                                 onClick = {
                                     requestModeSwitch(if (showingPreview) DocViewMode.SOURCE else DocViewMode.PREVIEW)
                                 },
+                                enabled = !state.loading && !state.refreshing,
                             ) {
                                 Icon(
                                     if (showingPreview) Icons.Filled.Code else Icons.Filled.Visibility,
@@ -284,12 +293,15 @@ fun FileViewerScreen(
                             }
                         }
                         if (content is RemoteFileContent.TailText) {
-                            IconButton(onClick = onLoadTail, enabled = !state.loading) {
+                            IconButton(onClick = onLoadTail, enabled = !state.loading && !state.refreshing) {
                                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
                             }
                         }
                         if (content is RemoteFileContent.Text && content.decoded.canEdit) {
-                            IconButton(onClick = { requestModeSwitch(DocViewMode.EDIT) }) {
+                            IconButton(
+                                onClick = { requestModeSwitch(DocViewMode.EDIT) },
+                                enabled = !state.loading && !state.refreshing,
+                            ) {
                                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.viewer_mode_edit))
                             }
                         }
@@ -299,6 +311,15 @@ fun FileViewerScreen(
                                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
                                 }
                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    if (content !is RemoteFileContent.TailText) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.action_refresh)) },
+                                            leadingIcon = { Icon(Icons.Filled.Refresh, null, Modifier.size(20.dp)) },
+                                            enabled = !state.loading && !state.refreshing && !state.saving,
+                                            onClick = { menuOpen = false; onRefresh() },
+                                        )
+                                        HorizontalDivider()
+                                    }
                                     if (supportsWrap) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.viewer_wrap_lines)) },
@@ -318,7 +339,7 @@ fun FileViewerScreen(
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.files_open_external)) },
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(20.dp)) },
-                                        enabled = !state.sharingExternal,
+                                        enabled = !state.sharingExternal && !state.loading && !state.refreshing && !state.saving,
                                         onClick = {
                                             menuOpen = false
                                             triggerOpenExternal(content.snapshot.path, content.snapshot.name)
@@ -410,7 +431,7 @@ fun FileViewerScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    state.loading && content == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     state.error.isNotBlank() && content == null -> ViewerErrorState(
                         error = state.error,
                         recovery = state.recovery,
@@ -444,6 +465,10 @@ fun FileViewerScreen(
                                 editableAllowed = content.decoded.canEdit,
                                 wrapLines = state.wrapLines,
                                 darkTheme = darkTheme,
+                                primaryFontId = primaryFontId,
+                                fallbackFontId = fallbackFontId,
+                                schemeId = schemeId,
+                                openFontStream = openFontStream,
                                 searchQuery = if (searchOpen) searchQuery else "",
                                 onEditorState = onEditorState,
                                 onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
@@ -463,6 +488,10 @@ fun FileViewerScreen(
                             editableAllowed = false,
                             wrapLines = state.wrapLines,
                             darkTheme = darkTheme,
+                            primaryFontId = primaryFontId,
+                            fallbackFontId = fallbackFontId,
+                            schemeId = schemeId,
+                            openFontStream = openFontStream,
                             searchQuery = if (searchOpen) searchQuery else "",
                             onEditorState = { _, _, _ -> },
                             onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
@@ -481,6 +510,7 @@ fun FileViewerScreen(
                     content is RemoteFileContent.SvgImage -> {
                         UntrustedSvgPreviewWebView(
                             svgBytes = content.svgBytes,
+                            documentRevision = state.documentRevision,
                             darkTheme = darkTheme,
                             modifier = Modifier.fillMaxSize(),
                         )

@@ -297,8 +297,15 @@
     <string name="files_folder_description">Folder: %1$s</string>
     <string name="files_file_description">File: %1$s</string>
     <string name="files_parent">Parent folder</string>
+    <string name="files_new_file">New file</string>
+    <string name="files_file_name">File name</string>
+    <string name="files_file_name_invalid">Enter a file name without slashes or line breaks. Don\'t use . or ..</string>
+    <string name="files_create_exists">A file or folder with this name already exists</string>
     <string name="files_new_folder">New folder</string>
     <string name="files_folder_name">Folder name</string>
+    <string name="files_filter_action">Filter</string>
+    <string name="files_filter_hint">Filter current folder</string>
+    <string name="files_filter_empty">No matching files</string>
     <string name="files_show_hidden">Show hidden files</string>
     <string name="files_sort_name">Sort by name</string>
     <string name="files_sort_time">Sort by time</string>
