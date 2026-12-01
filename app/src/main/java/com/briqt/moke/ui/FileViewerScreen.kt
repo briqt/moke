@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -284,7 +283,7 @@ fun FileViewerScreen(
                             IconButton(onClick = { menuOpen = true }, enabled = !state.saving) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
                             }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.viewer_action_find)) },
                                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(20.dp)) },
@@ -351,7 +350,7 @@ fun FileViewerScreen(
                                 IconButton(onClick = { menuOpen = true }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
                                 }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     if (content !is RemoteFileContent.TailText) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_refresh)) },

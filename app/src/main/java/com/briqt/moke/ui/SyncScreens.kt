@@ -34,9 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -566,12 +563,12 @@ private fun RestoreForm(
     if (autoNetworks) InfoNote(stringResource(R.string.sync_auto_networks))
 
     SectionTitle(stringResource(R.string.sync_mode))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        SegmentedButton(selected = mode == RestoreMode.MERGE, onClick = { mode = RestoreMode.MERGE }, enabled = !applying,
-            shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text(stringResource(R.string.sync_mode_merge)) }
-        SegmentedButton(selected = mode == RestoreMode.REPLACE, onClick = { mode = RestoreMode.REPLACE }, enabled = !applying,
-            shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text(stringResource(R.string.sync_mode_replace)) }
-    }
+    MokeSegmentedChoices(
+        options = listOf(stringResource(R.string.sync_mode_merge), stringResource(R.string.sync_mode_replace)),
+        selectedIndex = if (mode == RestoreMode.REPLACE) 1 else 0,
+        onSelect = { mode = if (it == 1) RestoreMode.REPLACE else RestoreMode.MERGE },
+        enabled = !applying,
+    )
     Text(stringResource(if (mode == RestoreMode.MERGE) R.string.sync_mode_merge_hint else R.string.sync_mode_replace_hint),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
 

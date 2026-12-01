@@ -722,4 +722,6 @@
     <string name="telnet_backspace_del_desc">发送 0x7F · 适合现代系统与设备</string>
     <string name="telnet_backspace_ctrl_h">Ctrl+H（^H）</string>
     <string name="telnet_backspace_ctrl_h_desc">发送 0x08 · 适合老旧交换机与串口终端</string>
+    <string name="host_section_target">基本与路由</string>
+    <string name="host_section_auth">身份与会话</string>
 </resources>

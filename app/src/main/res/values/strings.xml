@@ -733,4 +733,6 @@
     <string name="telnet_backspace_del_desc">Sends 0x7F · Default for modern devices</string>
     <string name="telnet_backspace_ctrl_h">Ctrl+H (^H)</string>
     <string name="telnet_backspace_ctrl_h_desc">Sends 0x08 · For legacy switches and VTYs</string>
+    <string name="host_section_target">Target &amp; routing</string>
+    <string name="host_section_auth">Authentication &amp; session</string>
 </resources>

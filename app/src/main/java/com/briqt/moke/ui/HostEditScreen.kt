@@ -2,7 +2,6 @@ package com.briqt.moke.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -21,13 +20,9 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -305,6 +300,7 @@ fun HostEditScreen(
                 failure?.let { InfoNote(stringResource(R.string.store_save_failed) + "\n" + stringResource(storeFailureMessage(it)), error = true) }
                 if (hostStoreState == ListState.Unreadable) InfoNote(stringResource(R.string.hosts_unreadable_title), error = true)
             }
+            FormSectionHeader(stringResource(R.string.host_section_target))
             // 名称与分组都短，并排放一行（同类表单的通行做法），省出一整行。
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormTextField(label, { label = it }, stringResource(R.string.field_name), enabled = !submitting, modifier = Modifier.weight(1f))
@@ -313,31 +309,21 @@ fun HostEditScreen(
                     options = loadedHosts.mapNotNull { it.group.trim().ifEmpty { null } }.distinct().sorted(), modifier = Modifier.weight(1f),
                 )
             }
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = !isTelnet,
-                    onClick = {
-                        if (isTelnet) {
-                            hostProtocol = HostProtocol.SSH
-                            if (port.trim() == "23") port = "22"
-                        }
-                    },
-                    enabled = !submitting,
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                ) { Text("SSH") }
-                SegmentedButton(
-                    selected = isTelnet,
-                    onClick = {
-                        if (!isTelnet) {
-                            hostProtocol = HostProtocol.TELNET
-                            if (port.trim() == "22") port = "23"
-                            choosingDevice = false
-                        }
-                    },
-                    enabled = !submitting,
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                ) { Text("Telnet") }
-            }
+            MokeSegmentedChoices(
+                options = listOf("SSH", "Telnet"),
+                selectedIndex = if (isTelnet) 1 else 0,
+                onSelect = { index ->
+                    if (index == 0 && isTelnet) {
+                        hostProtocol = HostProtocol.SSH
+                        if (port.trim() == "23") port = "22"
+                    } else if (index == 1 && !isTelnet) {
+                        hostProtocol = HostProtocol.TELNET
+                        if (port.trim() == "22") port = "23"
+                        choosingDevice = false
+                    }
+                },
+                enabled = !submitting,
+            )
             if (isTelnet) {
                 InfoNote(stringResource(R.string.telnet_cleartext_hint))
             }
@@ -390,13 +376,20 @@ fun HostEditScreen(
                     enabled = !submitting, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), modifier = Modifier.width(96.dp).editorTarget(targets[1]))
             }
             if (!isTelnet) {
+                FormSectionHeader(stringResource(R.string.host_section_auth))
                 FormTextField(username, { username = it }, stringResource(R.string.field_username), error = usernameError, submitted = submitted,
                     enabled = !submitting, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.editorTarget(targets[2]))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = authType == AuthType.PASSWORD, onClick = { authType = AuthType.PASSWORD; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.field_password)) })
-                    FilterChip(selected = authType == AuthType.KEY, onClick = { authType = AuthType.KEY; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_key)) })
-                    FilterChip(selected = authType == AuthType.TAILSCALE_SSH, onClick = { authType = AuthType.TAILSCALE_SSH; authenticationChosen = true }, enabled = !submitting, label = { Text(stringResource(R.string.auth_tailscale_ssh)) })
-                }
+                val authOptions = listOf(AuthType.PASSWORD, AuthType.KEY, AuthType.TAILSCALE_SSH)
+                MokeSegmentedChoices(
+                    options = listOf(
+                        stringResource(R.string.field_password),
+                        stringResource(R.string.auth_key),
+                        stringResource(R.string.auth_tailscale_ssh),
+                    ),
+                    selectedIndex = authOptions.indexOf(authType).coerceAtLeast(0),
+                    onSelect = { authType = authOptions[it]; authenticationChosen = true },
+                    enabled = !submitting,
+                )
                 if (authType == AuthType.PASSWORD) {
                     FormTextField(password, { password = it; authenticationChosen = true }, stringResource(R.string.field_password), enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
@@ -451,10 +444,12 @@ fun HostEditScreen(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.label_protocol), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(selected = !useMosh, onClick = { useMosh = false }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("SSH") }
-                        SegmentedButton(selected = useMosh, onClick = { useMosh = true }, enabled = !submitting, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("mosh") }
-                    }
+                    MokeSegmentedChoices(
+                        options = listOf("SSH", "mosh"),
+                        selectedIndex = if (useMosh) 1 else 0,
+                        onSelect = { useMosh = it == 1 },
+                        enabled = !submitting,
+                    )
                 }
                 RichDropdown(label = stringResource(R.string.host_persistence), options = listOf(
                     DropdownOption(SessionPersistence.NONE.name, stringResource(R.string.persistence_none)),

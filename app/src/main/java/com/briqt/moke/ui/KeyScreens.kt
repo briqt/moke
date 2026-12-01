@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -43,9 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -140,15 +136,15 @@ fun KeysScreen(
                             IconButton(onClick = { addMenu = true }) {
                                 Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_add))
                             }
-                            DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                            MokeDropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.key_action_generate)) },
-                                    leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.GENERATE) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.key_action_import)) },
-                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                     onClick = { addMenu = false; onAdd(KeyCreateMode.IMPORT) },
                                 )
                             }
@@ -223,14 +219,14 @@ fun KeysScreen(
                                             }
                                         },
                                     )
-                                    DropdownMenu(
+                                    MokeDropdownMenu(
                                         expanded = menuFor == entry.id,
                                         onDismissRequest = { menuFor = null },
                                     ) {
                                         if (entry.publicKey.isNotBlank()) {
                                             DropdownMenuItem(
                                                 text = { Text(stringResource(R.string.key_copy_public)) },
-                                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                 onClick = {
                                                     menuFor = null
                                                     copyPublicKey(context, entry.publicKey)
@@ -239,7 +235,7 @@ fun KeysScreen(
                                         }
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.host_edit)) },
-                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                             onClick = {
                                                 menuFor = null
                                                 onOpen(entry)
@@ -248,7 +244,7 @@ fun KeysScreen(
                                         HorizontalDivider()
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                                             onClick = {
                                                 menuFor = null
                                                 pendingDelete = entry
@@ -719,24 +715,16 @@ fun KeyEditScreen(
                         Text(stringResource(R.string.key_cancel_replace))
                     }
                 }
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = replaceMode == KeyCreateMode.IMPORT,
-                        onClick = { replaceMode = KeyCreateMode.IMPORT; parseError = null; fileError = null },
-                        enabled = !submitting,
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    ) {
-                        Text(stringResource(R.string.key_action_import))
-                    }
-                    SegmentedButton(
-                        selected = replaceMode == KeyCreateMode.GENERATE,
-                        onClick = { replaceMode = KeyCreateMode.GENERATE; parseError = null; fileError = null },
-                        enabled = !submitting,
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    ) {
-                        Text(stringResource(R.string.key_action_generate))
-                    }
-                }
+                MokeSegmentedChoices(
+                    options = listOf(stringResource(R.string.key_action_import), stringResource(R.string.key_action_generate)),
+                    selectedIndex = if (replaceMode == KeyCreateMode.GENERATE) 1 else 0,
+                    onSelect = {
+                        replaceMode = if (it == 1) KeyCreateMode.GENERATE else KeyCreateMode.IMPORT
+                        parseError = null
+                        fileError = null
+                    },
+                    enabled = !submitting,
+                )
             }
 
             when (activeMode) {
@@ -748,18 +736,12 @@ fun KeyEditScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            KeyGenAlgorithm.entries.forEachIndexed { idx, alg ->
-                                SegmentedButton(
-                                    selected = algorithm == alg,
-                                    onClick = { algorithm = alg },
-                                    enabled = !submitting,
-                                    shape = SegmentedButtonDefaults.itemShape(idx, KeyGenAlgorithm.entries.size),
-                                ) {
-                                    Text(alg.defaultName)
-                                }
-                            }
-                        }
+                        MokeSegmentedChoices(
+                            options = KeyGenAlgorithm.entries.map { it.defaultName },
+                            selectedIndex = KeyGenAlgorithm.entries.indexOf(algorithm).coerceAtLeast(0),
+                            onSelect = { algorithm = KeyGenAlgorithm.entries[it] },
+                            enabled = !submitting,
+                        )
                     }
                     FormTextField(
                         value = passphrase,

@@ -476,17 +476,17 @@ fun NetworkEditScreen(
     }
 }
 
-/** Wrapping choices keep long translations and large fonts usable on narrow screens. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Unified segmented choices for 2–4 option network settings. */
 @Composable
 private fun LabeledChoices(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit, enabled: Boolean = true) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEachIndexed { index, text ->
-                androidx.compose.material3.FilterChip(selected = selected == index, onClick = { onSelect(index) }, enabled = enabled, label = { Text(text) })
-            }
-        }
+        MokeSegmentedChoices(
+            options = options,
+            selectedIndex = selected,
+            onSelect = onSelect,
+            enabled = enabled,
+        )
     }
 }
 

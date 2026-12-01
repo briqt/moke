@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
+import com.briqt.moke.ui.theme.mokeMenuBorder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -63,6 +64,7 @@ internal fun TmuxRowDropdownMenu(
                     color = MenuDefaults.containerColor,
                     tonalElevation = MenuDefaults.TonalElevation,
                     shadowElevation = MenuDefaults.ShadowElevation,
+                    border = mokeMenuBorder(),
                 ) {
                     Column(
                         modifier = Modifier.padding(vertical = 8.dp).width(IntrinsicSize.Max).verticalScroll(scrollState),

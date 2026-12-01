@@ -45,42 +45,54 @@ internal fun TerminalInputDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.terminal_input)) },
+        title = { Text(stringResource(R.string.terminal_input), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TextButton(onClick = onKeyboard, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.show_keyboard))
-                }
-                TextButton(onClick = onKeyboardMode, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.keyboard_mode))
-                        Text(stringResource(keyboardModeLabel(keyboardMode)), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                TextButton(onClick = onSwipeMode, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.scroll_mode))
-                        Text(stringResource(scrollModeLabel(swipeMode)), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                InputOptionRow(title = stringResource(R.string.show_keyboard), onClick = onKeyboard)
+                InputOptionRow(
+                    title = stringResource(R.string.keyboard_mode),
+                    subtitle = stringResource(keyboardModeLabel(keyboardMode)),
+                    onClick = onKeyboardMode,
+                )
+                InputOptionRow(
+                    title = stringResource(R.string.scroll_mode),
+                    subtitle = stringResource(scrollModeLabel(swipeMode)),
+                    onClick = onSwipeMode,
+                )
                 if (isTelnet) {
-                    TextButton(onClick = onTelnetCharset, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.field_telnet_charset))
-                            Text(stringResource(telnetCharsetLabel(telnetCharset)), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    TextButton(onClick = onTelnetBackspace, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.field_telnet_backspace))
-                            Text(stringResource(telnetBackspaceLabel(telnetBackspace)), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    InputOptionRow(
+                        title = stringResource(R.string.field_telnet_charset),
+                        subtitle = stringResource(telnetCharsetLabel(telnetCharset)),
+                        onClick = onTelnetCharset,
+                    )
+                    InputOptionRow(
+                        title = stringResource(R.string.field_telnet_backspace),
+                        subtitle = stringResource(telnetBackspaceLabel(telnetBackspace)),
+                        onClick = onTelnetBackspace,
+                    )
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
     )
+}
+
+@Composable
+private fun InputOptionRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(MokeShapes.control)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        if (subtitle != null) {
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 internal fun telnetCharsetLabel(c: TelnetCharset): Int = when (c) {

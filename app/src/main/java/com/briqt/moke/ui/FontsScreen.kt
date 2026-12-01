@@ -265,12 +265,21 @@ private fun FontCard(
                             selected = isPrimary,
                             onClick = onSetPrimary,
                             label = { Text(stringResource(R.string.role_primary)) },
-                            colors = FilterChipDefaults.filterChipColors(),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isPrimary,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            ),
                         )
                         FilterChip(
                             selected = isFallback,
                             onClick = onSetFallback,
                             label = { Text(stringResource(R.string.role_fallback)) },
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isFallback,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            ),
                         )
                         Box(Modifier.weight(1f))
                         if (!spec.bundled) {

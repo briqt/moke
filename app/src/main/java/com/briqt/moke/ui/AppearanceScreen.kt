@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -213,10 +212,10 @@ fun AppearanceScreen(
                         IconButton(onClick = { overflowOpen = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
                         }
-                        DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                        MokeDropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.reset_default)) },
-                                leadingIcon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 onClick = {
                                     overflowOpen = false
                                     confirmReset = true
@@ -241,13 +240,16 @@ fun AppearanceScreen(
                 ) {
                 // 「界面」= 应用自身的明暗与取色；与下方「配色」（终端调色板）分成两个分区，避免混淆。
                 SectionHeader(stringResource(R.string.section_ui))
-                var themeDialog by remember { mutableStateOf(false) }
+                val themeOptions = com.briqt.moke.data.ThemeMode.entries.map {
+                    DropdownOption(it.name, stringResource(themeModeLabel(it)))
+                }
                 SettingsGroup {
-                    NavRow(
-                        Icons.Filled.Contrast,
-                        stringResource(R.string.menu_theme),
-                        stringResource(themeModeLabel(themeMode)),
-                        onClick = { themeDialog = true },
+                    DropdownSettingRow(
+                        icon = Icons.Filled.Contrast,
+                        title = stringResource(R.string.menu_theme),
+                        options = themeOptions,
+                        selectedId = themeMode.name,
+                        onSelect = { onThemeMode(com.briqt.moke.data.ThemeMode.valueOf(it)) },
                     )
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                         SwitchRow(
@@ -257,13 +259,6 @@ fun AppearanceScreen(
                             onCheckedChange = onDynamicColor,
                         )
                     }
-                }
-                if (themeDialog) {
-                    ThemeModeDialog(
-                        current = themeMode,
-                        onPick = { onThemeMode(it); themeDialog = false },
-                        onDismiss = { themeDialog = false },
-                    )
                 }
 
                 SectionHeader(stringResource(R.string.section_font))

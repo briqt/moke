@@ -9,14 +9,15 @@ import androidx.compose.ui.graphics.Color
 
 // ---------------- 深色 ----------------
 
-val InkBg = Color(0xFF0C0D0E)            // 页面底
-val InkSurface = Color(0xFF161718)       // 栏、卡片
-val InkSurfaceLow = Color(0xFF121314)
-val InkDialog = Color(0xFF1D1E1F)        // 弹窗、菜单、底部弹层
-val InkControl = Color(0xFF272829)       // 控件底、输入框底、按键
-val InkLifted = Color(0xFF323334)        // 选中块、导航指示条
-val InkHairline = Color(0xFF2C2D2E)      // 卡片细线、分隔线
-val InkOutline = Color(0xFF73726C)       // 描边（输入框、按下态）
+val InkBg = Color(0xFF0C0D0E)            // 页面底（surfaceContainerLowest）
+val InkSurface = Color(0xFF161718)       // 栏、分段卡片、静态输入框底（surface）
+val InkSurfaceLow = Color(0xFF1F2023)    // 底部抽屉（surfaceContainerLow，高于静态卡片）
+val InkMenu = Color(0xFF212225)          // 弹出菜单（surfaceContainer）
+val InkDialog = Color(0xFF222326)        // 对话框、拖拽浮起行、悬浮条（surfaceContainerHigh）
+val InkControl = Color(0xFF2A2B2F)       // 控件槽底、未选中开关轨道、按键（surfaceContainerHighest）
+val InkLifted = Color(0xFF333438)        // 选中胶囊、导航指示条
+val InkHairline = Color(0xFF2E2F33)      // 细线、菜单微护边、未聚焦输入框描边
+val InkOutline = Color(0xFF73726C)       // 强描边（单次修饰键等）
 val InkMuted = Color(0xFFA6A59F)         // 说明字
 val InkText = Color(0xFFECEAE4)          // 正文，也是主色
 
@@ -29,16 +30,16 @@ val InkOnDangerContainer = Color(0xFFFFD9E0)
 
 // ---------------- 浅色 ----------------
 
-val PaperBg = Color(0xFFF2F1EC)
-val PaperSurface = Color(0xFFFCFBF8)
-val PaperSurfaceLow = Color(0xFFF7F6F2)
-val PaperDialog = Color(0xFFFCFBF8)
-val PaperControl = Color(0xFFE6E4DD)
-val PaperLifted = Color(0xFFDAD8D0)
-val PaperHairline = Color(0xFFDEDCD5)
-val PaperOutline = Color(0xFF86857F)
-val PaperMuted = Color(0xFF55544E)
-val PaperText = Color(0xFF17181A)
+val PaperBg = Color(0xFFF2F1EC)          // 宣纸页面底（background / surfaceContainerLowest）
+val PaperSurface = Color(0xFFFAF9F5)     // 栏、分段卡片、静态输入框底（surface）
+val PaperSurfaceLow = Color(0xFFFFFFFF)  // 底部抽屉（surfaceContainerLow，纯白浮层）
+val PaperDialog = Color(0xFFFFFFFF)      // 弹出菜单、对话框、悬浮条（纯白浮层，与卡片拉开阶梯）
+val PaperControl = Color(0xFFE6E4DD)     // 控件槽底、未选中开关轨道、按键
+val PaperLifted = Color(0xFFDAD8D0)      // 选中胶囊、导航指示条
+val PaperHairline = Color(0xFFDFDDD5)    // 细线、菜单微护边、未聚焦输入框描边
+val PaperOutline = Color(0xFF86857F)     // 强描边
+val PaperMuted = Color(0xFF55544E)       // 说明字
+val PaperText = Color(0xFF17181A)        // 正文，也是主色
 
 val PaperSeal = Color(0xFFBC3D17)
 val PaperOk = Color(0xFF2A7449)

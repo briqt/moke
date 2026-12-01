@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -1039,28 +1038,27 @@ private fun TerminalTopBar(
                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // offset 把菜单右缘推到贴近屏幕右侧（抵消锚点内边距造成的缝隙）。
-                DropdownMenu(
+                MokeDropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     offset = androidx.compose.ui.unit.DpOffset(x = 8.dp, y = 0.dp),
                 ) {
-                    // 菜单文字统一 bodyMedium、图标 20dp，避免偏大。
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_find), style = MaterialTheme.typography.bodyMedium) },
+                        text = { Text(stringResource(R.string.terminal_find)) },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { menuOpen = false; onOpenSearch() },
                     )
                     if (!isTelnet) {
                         // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_port_forward), style = MaterialTheme.typography.bodyMedium) },
+                            text = { Text(stringResource(R.string.menu_port_forward)) },
                             leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
                             onClick = { menuOpen = false; onOpenForwards() },
                         )
                     }
                     // 会话标题：自定义标题（覆盖动态标题）。
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.session_set_title), style = MaterialTheme.typography.bodyMedium) },
+                        text = { Text(stringResource(R.string.session_set_title)) },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { menuOpen = false; onSetTitle() },
                     )
@@ -1081,7 +1079,7 @@ private fun TerminalTopBar(
                         )
                         Text(
                             stringResource(R.string.font_size),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1103,13 +1101,13 @@ private fun TerminalTopBar(
                         }
                     }
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_input), style = MaterialTheme.typography.bodyMedium) },
+                        text = { Text(stringResource(R.string.terminal_input)) },
                         leadingIcon = { Icon(Icons.Filled.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = { menuOpen = false; onInput() },
                     )
                     // 显示 / 隐藏底部快捷键条（双箭头表意“底部工具条上/下”）。
                     DropdownMenuItem(
-                        text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys), style = MaterialTheme.typography.bodyMedium) },
+                        text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys)) },
                         leadingIcon = {
                             Icon(
                                 if (extraKeysVisible) Icons.Filled.KeyboardDoubleArrowDown else Icons.Filled.KeyboardDoubleArrowUp,
@@ -1122,7 +1120,7 @@ private fun TerminalTopBar(
                     HorizontalDivider()
                     // The shared close layer separates disconnecting from ending the verified remote session.
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.close_connection), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) },
+                        text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
                         onClick = { menuOpen = false; onClose() },
                     )

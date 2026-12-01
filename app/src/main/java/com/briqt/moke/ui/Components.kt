@@ -46,7 +46,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.DpOffset
+import com.briqt.moke.ui.theme.mokeFieldBorderColor
+import com.briqt.moke.ui.theme.mokeMenuBorder
+import com.briqt.moke.ui.theme.mokeSwitchColors
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -345,30 +355,81 @@ fun themeModeLabel(m: ThemeMode): Int = when (m) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
-/** 明暗主题选择弹窗：跟随系统 / 浅色 / 深色。 */
+/** 统一弹出菜单：继承主题浮层底色与 12dp 圆角，并附 1dp 细护边，消除深浅色下菜单与卡片同色粘连。 */
 @Composable
-fun ThemeModeDialog(current: ThemeMode, onPick: (ThemeMode) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.menu_theme), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column {
-                ThemeMode.entries.forEach { m ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(MokeShapes.control).clickable { onPick(m) }.padding(vertical = 8.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = current == m, onClick = { onPick(m) })
-                        Text(stringResource(themeModeLabel(m)), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) } },
+fun MokeDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset(0.dp, 0.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    androidx.compose.material3.DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        offset = offset,
+        shape = MenuDefaults.shape,
+        containerColor = MenuDefaults.containerColor,
+        border = mokeMenuBorder(),
+        content = content,
     )
 }
 
-/** 开关行：与 [NavRow] 同款外壳，右侧是 Switch（整行可点即切换）。 */
+/**
+ * 表单内 2～4 项单选切换条：基于官方 [SingleChoiceSegmentedButtonRow] 与 [SegmentedButton]，
+ * 统一 12dp 外圆角、卡片底色与柔和细线描边，不画位移勾号图标，保持标签严格居中对齐。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MokeSegmentedChoices(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val baseShape = RoundedCornerShape(12.dp)
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+        options.forEachIndexed { index, text ->
+            SegmentedButton(
+                selected = selectedIndex == index,
+                onClick = { onSelect(index) },
+                enabled = enabled,
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = baseShape),
+                icon = {},
+                border = SegmentedButtonDefaults.borderStroke(
+                    color = mokeFieldBorderColor(),
+                ),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
+                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    disabledActiveContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    disabledActiveContentColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.38f),
+                    disabledInactiveContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                    disabledInactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                ),
+            ) {
+                Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** 配置表单分组小标题（与设置页分组头字阶一致，贴合表单水平节奏）。 */
+@Composable
+fun FormSectionHeader(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 4.dp, top = 6.dp),
+    )
+}
+
+/** 开关行：与 [NavRow] 同款外壳，右侧是无粗框色阶 Switch（整行可点即切换）。 */
 @Composable
 fun SwitchRow(
     icon: ImageVector,
@@ -382,7 +443,7 @@ fun SwitchRow(
         SettingsRowText(title, subtitle)
         // 整行就是触控区，Switch 不再另撑 48dp 最小触控高度——否则开关行比箭头行高一截。
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Switch(checked = checked, onCheckedChange = onCheckedChange, colors = mokeSwitchColors())
         }
     }
 }
@@ -586,11 +647,22 @@ fun DropdownSettingRow(
                 )
                 Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 options.forEach { opt ->
+                    val isSelected = opt.id == selectedId
                     androidx.compose.material3.DropdownMenuItem(
-                        text = { OptionRow(opt) },
+                        text = { OptionRow(opt, selected = isSelected) },
+                        trailingIcon = if (isSelected && opt.status == null) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        } else null,
                         onClick = { onSelect(opt.id); open = false },
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .clip(MokeShapes.control)
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                                else Color.Transparent,
+                            ),
                     )
                 }
             }

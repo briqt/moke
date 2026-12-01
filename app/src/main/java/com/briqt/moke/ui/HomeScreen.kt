@@ -62,10 +62,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -645,7 +643,7 @@ private fun SessionListMenu(
         IconButton(onClick = { open = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        MokeDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSectionLabel(stringResource(R.string.group_menu_hint))
             listOf(GroupBy.PROJECT, GroupBy.HOST, GroupBy.CONNECTION, GroupBy.NONE).forEach { option ->
                 CheckedMenuItem(stringResource(option.labelRes), option == groupBy) { open = false; onGroupBy(option) }
@@ -672,11 +670,18 @@ private fun MenuSectionLabel(text: String) {
 @Composable
 private fun CheckedMenuItem(text: String, checked: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
-        text = { Text(text) },
+        text = { Text(text, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal) },
         onClick = onClick,
         trailingIcon = if (checked) {
             { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
         } else null,
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .clip(MokeShapes.control)
+            .background(
+                if (checked) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                else Color.Transparent,
+            ),
     )
 }
 
@@ -781,7 +786,7 @@ private fun HostCard(
                 IconButton(onClick = { onMenu(true) }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
+                MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.host_edit)) },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
@@ -1034,7 +1039,7 @@ private fun SessionCard(
             IconButton(onClick = { onMenu(true) }) {
                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
+            MokeDropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.session_set_title)) },
                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
