@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 版本下载与更新说明 / Releases and changelog
+    url: https://github.com/briqt/moke/releases
+    about: 反馈前可先确认最新版本是否已解决 / Check whether the latest release already addresses it

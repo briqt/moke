@@ -8,6 +8,7 @@ Bug reports, suggestions and pull requests are welcome.
 
 - **Bug reports**: Include steps to reproduce, expected and actual behavior, Android version, and relevant server or proxy capabilities.
 - **Pull requests**: Keep each PR focused on one issue. Describe the motivation, implementation and validation. Add or update tests for behavior changes, and run the relevant checks below.
+- **Labels**: Issues are classified as `bug`, `enhancement` or `question`. When a change ships in a pre-release, its issue is labeled `released-in-rc` and stays open until the stable release or until the reporter confirms the fix. Requests that will not be pursued are closed as *not planned*.
 
 Do not include passwords, private keys, tokens or other sensitive information in code, logs or screenshots.
 
