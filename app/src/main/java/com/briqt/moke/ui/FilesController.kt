@@ -111,6 +111,11 @@ data class FileViewerUiState(
     val savedAtLeastOnce: Boolean = false,
     val documentRevision: Int = 0,
     val savedCount: Int = 0,
+    /** The user confirmed loading a file between the soft and hard preview limit; refresh/retry keep it. */
+    val previewConfirmed: Boolean = false,
+    /** Streaming progress while loading; negative when unknown. */
+    val loadedBytes: Long = -1L,
+    val totalBytes: Long = -1L,
 )
 
 /** One independent SFTP connection per open page. Transfers own separate connections. */
@@ -362,8 +367,60 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         if (!cur.active || cur.path.isBlank()) return
         viewerJob?.cancel()
         cleanupViewerContent(cur.content)
-        _viewerState.update { it.copy(loading = true, refreshing = false, error = "", saveError = "", recovery = null, content = null) }
+        _viewerState.update {
+            it.copy(loading = true, refreshing = false, error = "", saveError = "", recovery = null, content = null,
+                loadedBytes = -1L, totalBytes = -1L)
+        }
         loadViewerCurrentPath()
+    }
+
+    /** Confirms loading a file between the soft and hard limit and loads it with progress. */
+    fun continueLargePreview() {
+        val cur = _viewerState.value
+        if (!cur.active || cur.path.isBlank() || cur.content !is RemoteFileContent.ConfirmLargePreview) return
+        viewerJob?.cancel()
+        _viewerState.update {
+            it.copy(previewConfirmed = true, loading = true, refreshing = false, error = "", saveError = "",
+                recovery = null, content = null, loadedBytes = -1L, totalBytes = it.content?.snapshot?.size ?: -1L)
+        }
+        loadViewerCurrentPath()
+    }
+
+    /**
+     * Stops a confirmed large load and returns to the confirmation card (re-inspected, no body read).
+     * Returns false when there is nothing to fall back to; the caller then leaves the viewer.
+     */
+    fun cancelLargePreview(): Boolean {
+        val cur = _viewerState.value
+        if (!cur.active || !cur.loading || !cur.previewConfirmed) return false
+        viewerJob?.cancel()
+        _viewerState.update {
+            it.copy(previewConfirmed = false, loading = true, refreshing = false, error = "", recovery = null,
+                content = null, loadedBytes = -1L, totalBytes = -1L)
+        }
+        loadViewerCurrentPath()
+        return true
+    }
+
+    private val loadGeneration = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** Throttled progress reporter bound to one load; stale loads never write into a newer view. */
+    private fun progressReporter(): (Long, Long) -> Unit {
+        val generation = loadGeneration.incrementAndGet()
+        var lastEmit = 0L
+        var finalSent = false
+        return { done, total ->
+            val now = android.os.SystemClock.uptimeMillis()
+            // Throttled to ~10 updates/s; the completed state is reported once even inside the window.
+            val final = total > 0 && done >= total && !finalSent
+            if (loadGeneration.get() == generation && (now - lastEmit >= 100L || final)) {
+                lastEmit = now
+                if (final) finalSent = true
+                _viewerState.update {
+                    if (it.loading || it.refreshing) it.copy(loadedBytes = done, totalBytes = total) else it
+                }
+            }
+        }
     }
 
     /** Lossless in-place reload: keeps existing viewer content mounted and preserves current view mode. */
@@ -394,7 +451,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             }
             return
         }
-        _viewerState.update { it.copy(refreshing = true, error = "", saveError = "", recovery = null) }
+        _viewerState.update { it.copy(refreshing = true, error = "", saveError = "", recovery = null, loadedBytes = -1L, totalBytes = -1L) }
+        val confirmed = cur.previewConfirmed
+        val progress = progressReporter()
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             val unownedLoaded = AtomicReference<RemoteFileContent?>(null)
@@ -403,7 +462,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val loaded = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, appContext.cacheDir) { !ioScope.isActive }
+                        s.inspectAndRead(targetPath, appContext.cacheDir, { !ioScope.isActive }, confirmed, progress)
                             .also { unownedLoaded.set(it) }
                     }
                 }
@@ -472,6 +531,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     private fun loadViewerCurrentPath() {
         val targetPath = _viewerState.value.path
+        val confirmed = _viewerState.value.previewConfirmed
         job?.cancel()
         job = null
         val ticket = work.begin()
@@ -486,6 +546,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             }
             return
         }
+        val progress = progressReporter()
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             val unownedLoaded = AtomicReference<RemoteFileContent?>(null)
@@ -494,17 +555,12 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val loaded = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, appContext.cacheDir) { !ioScope.isActive }
+                        s.inspectAndRead(targetPath, appContext.cacheDir, { !ioScope.isActive }, confirmed, progress)
                             .also { unownedLoaded.set(it) }
                     }
                 }
                 val committed = work.commit(ticket) {
-                    val initialMode = when {
-                        loaded is RemoteFileContent.Text &&
-                            (loaded.format == ViewerFormat.MARKDOWN || loaded.format == ViewerFormat.HTML) ->
-                            DocViewMode.PREVIEW
-                        else -> DocViewMode.SOURCE
-                    }
+                    val initialMode = defaultDocMode(loaded)
                     _viewerState.update { prev ->
                         if (prev.content !== loaded) {
                             oldToCleanup = prev.content
@@ -807,6 +863,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         when (content) {
             is RemoteFileContent.BitmapImage -> runCatching { content.localCacheFile.delete() }
             is RemoteFileContent.PdfDocument -> runCatching { content.localCacheFile.delete() }
+            is RemoteFileContent.SvgImage -> runCatching { content.localCacheFile.delete() }
+            is RemoteFileContent.LargeText -> runCatching { content.localCacheFile.delete() }
             else -> Unit
         }
     }
@@ -1096,19 +1154,24 @@ internal fun resolveRefreshedDocMode(
     previousMode: DocViewMode,
     loaded: RemoteFileContent,
 ): DocViewMode {
-    if (previousMode != DocViewMode.EDIT &&
-        previousContent is RemoteFileContent.Text &&
-        loaded is RemoteFileContent.Text &&
-        previousContent.format == loaded.format
-    ) {
+    if (previousMode != DocViewMode.EDIT && sameDocumentKind(previousContent, loaded)) {
         return previousMode
     }
-    return when {
-        loaded is RemoteFileContent.Text &&
-            (loaded.format == ViewerFormat.MARKDOWN || loaded.format == ViewerFormat.HTML) ->
-            DocViewMode.PREVIEW
-        else -> DocViewMode.SOURCE
-    }
+    return defaultDocMode(loaded)
+}
+
+private fun sameDocumentKind(previous: RemoteFileContent?, loaded: RemoteFileContent): Boolean = when {
+    previous is RemoteFileContent.Text && loaded is RemoteFileContent.Text -> previous.format == loaded.format
+    previous is RemoteFileContent.LargeText && loaded is RemoteFileContent.LargeText -> previous.format == loaded.format
+    else -> false
+}
+
+/** Rendered previews open first for documents that have one; everything else opens as source. */
+internal fun defaultDocMode(content: RemoteFileContent): DocViewMode = when {
+    content is RemoteFileContent.Text &&
+        (content.format == ViewerFormat.MARKDOWN || content.format == ViewerFormat.HTML) -> DocViewMode.PREVIEW
+    content is RemoteFileContent.LargeText && content.format == ViewerFormat.HTML -> DocViewMode.PREVIEW
+    else -> DocViewMode.SOURCE
 }
 
 /** A directory hint may cross connections only within the exact source route and witnessed object. */

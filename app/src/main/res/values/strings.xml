@@ -24,7 +24,6 @@
     <string name="add_host">Add host</string>
     <string name="empty_hosts_title">No hosts yet</string>
     <string name="empty_hosts_hint">Tap + to add your first host</string>
-    <string name="sort_label">Sort</string>
     <string name="ungrouped">Ungrouped</string>
     <string name="drag_to_reorder">Drag to reorder</string>
     <string name="group_collapse">Collapse group</string>
@@ -112,6 +111,7 @@
     <string name="sessions_clear_ended">Clear ended (%1$d)</string>
     <string name="session_ended_short">ended</string>
     <string name="close_session">Close session</string>
+    <string name="sessions_sorted_manually">Switched to manual order</string>
     <string name="duplicate_session">Duplicate session</string>
     <string name="session_set_title">Set title</string>
     <string name="session_title_hint">Title</string>
@@ -124,7 +124,6 @@
     <string name="session_title_fields_hint">Leave empty to use automatic values. Each field is independent.</string>
 
     <!-- 排序方式 -->
-    <string name="sort_group">Group</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>
     <string name="sort_created">Created</string>
@@ -698,7 +697,15 @@
     <string name="viewer_search_prev">Previous match</string>
     <string name="viewer_search_next">Next match</string>
     <string name="viewer_binary_message">Binary file cannot be previewed as text.</string>
-    <string name="viewer_oversized_text_message">This file is larger than 2 MB. View the latest 512 KB in read-only mode, or download the full file.</string>
+    <string name="viewer_oversized_text_message">This file is larger than %1$s. View the last 512 KB read-only, or download the full file.</string>
+    <string name="viewer_confirm_large_message">This file is %1$s. Previewing it downloads the whole file.</string>
+    <string name="viewer_continue_preview">Preview anyway</string>
+    <string name="viewer_loading_progress">Loaded %1$s of %2$s (%3$d%%)</string>
+    <string name="viewer_large_readonly_notice">Large file · Read-only</string>
+    <string name="viewer_large_markdown_notice">Large file · Read-only, showing source</string>
+    <string name="viewer_render_gone_message">Preview stopped. The file may be too large, or the page failed.</string>
+    <string name="viewer_jump_top">Go to top</string>
+    <string name="viewer_jump_bottom">Go to bottom</string>
     <string name="viewer_view_tail_512k">View last 512 KB</string>
     <string name="viewer_tail_banner">Showing last 512 KB (read-only)</string>
     <string name="viewer_oversized_media_message">Files larger than %1$s cannot be previewed directly. Download the file to view it.</string>

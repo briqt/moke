@@ -214,7 +214,7 @@ fun TerminalScreen(
     var showNewTmux by remember(ts.id) { mutableStateOf(false) }
     fun requestClose() {
         keyboard?.hide()
-        if (requiresSessionCloseChoice(tmuxState, confirmClose, observeCurrent)) {
+        if (requiresSessionCloseChoice(tmuxState, confirmClose, observeCurrent, alive)) {
             closeTarget = freezeSessionCloseTarget(tmuxState, title, tmuxTargetLabel, observeCurrent)
         } else onClose()
     }

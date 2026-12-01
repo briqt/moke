@@ -49,6 +49,8 @@ fun <T> ReorderableColumn(
 ) {
     val listState = rememberLazyListState()
     val hold by rememberUpdatedState(onItemHold)
+    // The gesture coroutine outlives recompositions; always call the latest callback.
+    val reorder by rememberUpdatedState(onReorder)
     var travel by remember { mutableFloatStateOf(0f) }
     var working by remember { mutableStateOf(items) }
     var draggingKey by remember { mutableStateOf<Any?>(null) }
@@ -76,7 +78,7 @@ fun <T> ReorderableColumn(
                         onDragEnd = {
                             draggingKey = null
                             accumulated = 0f
-                            if (travel < viewConfiguration.touchSlop) hold(item) else onReorder(working)
+                            if (travel < viewConfiguration.touchSlop) hold(item) else reorder(working)
                         },
                         onDragCancel = { draggingKey = null; accumulated = 0f },
                         onDrag = { change, amount ->

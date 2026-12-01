@@ -5,11 +5,29 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,13 +39,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import com.briqt.moke.R
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
+import com.briqt.moke.ui.theme.mokeTextFieldColors
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -37,13 +61,11 @@ import org.json.JSONObject
 internal const val TRUSTED_VIEWER_ORIGIN = "https://viewer.moke.invalid"
 private const val TRUSTED_VIEWER_URL = "$TRUSTED_VIEWER_ORIGIN/viewer.html"
 internal const val TRUSTED_VIEWER_CSP =
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'"
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'"
 
 internal const val UNTRUSTED_SANDBOX_ORIGIN = "https://sandbox.moke.invalid"
 private const val UNTRUSTED_HTML_URL = "$UNTRUSTED_SANDBOX_ORIGIN/index.html"
 private const val UNTRUSTED_SVG_URL = "$UNTRUSTED_SANDBOX_ORIGIN/preview.html"
-internal const val UNTRUSTED_HTML_CSP =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 internal const val UNTRUSTED_SVG_CSP =
     "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
 
@@ -56,6 +78,7 @@ internal class TrustedViewerHandle {
     fun redo() = eval("window.MokeViewer && window.MokeViewer.redo();")
     fun findNext() = eval("window.MokeViewer && window.MokeViewer.findNext();")
     fun findPrev() = eval("window.MokeViewer && window.MokeViewer.findPrev();")
+    fun scrollToEdge(toEnd: Boolean) = eval("window.MokeViewer && window.MokeViewer.scrollToEdge($toEnd);")
 
     fun discardEdits(targetJsMode: String) {
         eval("window.MokeViewer && window.MokeViewer.discardEdits(${JSONObject.quote(targetJsMode)});")
@@ -72,6 +95,10 @@ internal class UntrustedSearchHandle {
     internal var webView: WebView? = null
     fun findNext() { webView?.findNext(true) }
     fun findPrev() { webView?.findNext(false) }
+    fun scrollToEdge(toEnd: Boolean) {
+        val wv = webView ?: return
+        if (toEnd) wv.pageDown(true) else wv.pageUp(true)
+    }
 }
 
 internal class ViewerBridge(
@@ -81,6 +108,7 @@ internal class ViewerBridge(
     private val onSearchStateChanged: (current: Int, total: Int) -> Unit,
     private val onSaveSubmitted: (content: String) -> Unit,
     private val onExternalLink: (url: String) -> Unit,
+    private val onDocumentFailed: () -> Unit = {},
 ) {
     private val expectedTokenBytes = token.toByteArray(Charsets.UTF_8)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -121,6 +149,12 @@ internal class ViewerBridge(
     }
 
     @JavascriptInterface
+    fun onDocumentLoadFailed(callToken: String?) {
+        if (!valid(callToken)) return
+        mainHandler.post { if (!disposed) onDocumentFailed() }
+    }
+
+    @JavascriptInterface
     fun onLinkClicked(callToken: String?, url: String?) {
         if (!valid(callToken) || url.isNullOrBlank()) return
         val scheme = runCatching { url.toUri().scheme?.lowercase() }.getOrNull()
@@ -136,6 +170,16 @@ private fun registerViewerBridge(webView: WebView, bridge: ViewerBridge) {
 @SuppressLint("ResourceType")
 private fun openBundledMonoFont(context: Context): java.io.InputStream =
     context.resources.openRawResource(R.font.jetbrains_mono)
+
+/** A 204 answer to a navigation aborts it, so the current document stays. */
+private fun stayOnDocumentResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain",
+    "UTF-8",
+    204,
+    "No Content",
+    mapOf("Cache-Control" to "no-store"),
+    ByteArrayInputStream(ByteArray(0)),
+)
 
 private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
     "text/plain",
@@ -282,6 +326,8 @@ private fun buildInitOptionsJson(
     jsMode: String,
     wrapLines: Boolean,
     editableAllowed: Boolean,
+    docUrl: String?,
+    docEncoding: String,
 ): String = JSONObject()
     .put("theme", appearance.optString("theme", "dark"))
     .put("appearance", appearance)
@@ -289,7 +335,16 @@ private fun buildInitOptionsJson(
     .put("mode", jsMode)
     .put("wrap", wrapLines)
     .put("editable", editableAllowed)
+    .apply {
+        if (docUrl != null) {
+            put("docUrl", docUrl)
+            put("docEncoding", docEncoding)
+        }
+    }
     .toString()
+
+private fun largeDocumentUrl(token: String, revision: Int): String =
+    "$TRUSTED_VIEWER_ORIGIN/doc?t=${android.net.Uri.encode(token)}&rev=$revision"
 
 private fun viewerCanvasBackgroundColor(darkTheme: Boolean, jsMode: String, schemeId: String): Int {
     if (jsMode != "markdown") {
@@ -329,10 +384,20 @@ internal fun TrustedCodeViewerWebView(
     onEditorState: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
     onSearchState: (current: Int, total: Int) -> Unit,
     onSubmitSave: (String) -> Unit,
+    onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Large read-only text: fetched by the page from `/doc` and decoded in the renderer process. */
+    documentFile: File? = null,
+    documentEncoding: String = "utf-8",
+    /** The page could not fetch or decode the large document. */
+    onDocumentLoadFailed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val latestDocumentFile by rememberUpdatedState(documentFile)
+    val latestDocumentEncoding by rememberUpdatedState(documentEncoding)
+    val currentDocFailedCb by rememberUpdatedState(onDocumentLoadFailed)
+    val currentRenderGoneCb by rememberUpdatedState(onRenderProcessGone)
     val currentEditorStateCb by rememberUpdatedState(onEditorState)
     val currentSearchStateCb by rememberUpdatedState(onSearchState)
     val currentSubmitSaveCb by rememberUpdatedState(onSubmitSave)
@@ -360,6 +425,7 @@ internal fun TrustedCodeViewerWebView(
             onSearchStateChanged = { cur, total -> currentSearchStateCb(cur, total) },
             onSaveSubmitted = { content -> currentSubmitSaveCb(content) },
             onExternalLink = { url -> openWebUrl(context, url) },
+            onDocumentFailed = { currentDocFailedCb() },
         )
     }
     bridge.documentText = documentText
@@ -452,6 +518,26 @@ internal fun TrustedCodeViewerWebView(
                                     stream,
                                 )
                             }
+                            "/doc" -> {
+                                val file = latestDocumentFile
+                                val supplied = url.getQueryParameter("t")
+                                val authorized = supplied != null && MessageDigest.isEqual(
+                                    bridgeToken.toByteArray(Charsets.UTF_8),
+                                    supplied.toByteArray(Charsets.UTF_8),
+                                )
+                                if (file == null || !authorized || bridge.disposed) {
+                                    forbiddenResponse()
+                                } else {
+                                    WebResourceResponse(
+                                        "application/octet-stream",
+                                        null,
+                                        200,
+                                        "OK",
+                                        corsHeaders,
+                                        FileInputStream(file),
+                                    )
+                                }
+                            }
                             "/fonts/fallback.ttf" -> {
                                 val fbId = latestFallbackFontId
                                 val stream = if (fbId.isNotBlank()) latestOpenFontStream(fbId) else null
@@ -487,6 +573,14 @@ internal fun TrustedCodeViewerWebView(
                     return true
                 }
 
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    // Never let a renderer crash or OOM kill take the app and its live sessions down.
+                    handle.pageReady = false
+                    handle.webView = null
+                    currentRenderGoneCb()
+                    return true
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (url != TRUSTED_VIEWER_URL) return
                     bridge.documentText = latestDocText
@@ -504,6 +598,8 @@ internal fun TrustedCodeViewerWebView(
                         jsMode = initMode,
                         wrapLines = initWrap,
                         editableAllowed = latestEditable,
+                        docUrl = latestDocumentFile?.let { largeDocumentUrl(bridgeToken, latestDocumentRevision) },
+                        docEncoding = latestDocumentEncoding,
                     )
                     handle.pageReady = true
                     initializedRevision = latestDocumentRevision
@@ -559,7 +655,11 @@ internal fun TrustedCodeViewerWebView(
         bridge.documentText = documentText
         webView.setBackgroundColor(viewerCanvasBackgroundColor(darkTheme, jsMode, schemeId))
         val appearance = buildAppearanceJson(darkTheme, primaryFontId, fallbackFontId, schemeId)
-        val opts = buildInitOptionsJson(appearance, fileName, jsMode, wrapLines, editableAllowed)
+        val opts = buildInitOptionsJson(
+            appearance, fileName, jsMode, wrapLines, editableAllowed,
+            docUrl = documentFile?.let { largeDocumentUrl(bridgeToken, documentRevision) },
+            docEncoding = documentEncoding,
+        )
         handle.eval("window.MokeViewer && window.MokeViewer.reloadDocument($opts);")
     }
 
@@ -604,32 +704,137 @@ internal fun TrustedCodeViewerWebView(
     )
 }
 
+internal enum class SandboxRequestKind { DOCUMENT, NETWORK, FORBIDDEN }
+
+private const val SANDBOX_HOST = "sandbox.moke.invalid"
+
 /**
- * Untrusted static HTML preview sandbox.
+ * Classifies a request made by the untrusted HTML preview. Only the document itself is served from
+ * the sandbox origin; other http(s) requests go to the network like a desktop browser, except
+ * loopback targets, which could reach this app's local proxy leases and port forwards.
+ */
+internal fun classifyUntrustedHtmlRequest(scheme: String?, host: String?, path: String?): SandboxRequestKind {
+    val s = scheme?.lowercase() ?: return SandboxRequestKind.FORBIDDEN
+    val h = host?.lowercase()?.trimEnd('.').orEmpty()
+    if (h == SANDBOX_HOST || h.endsWith(".moke.invalid")) {
+        return if (s == "https" && h == SANDBOX_HOST && path == "/index.html") {
+            SandboxRequestKind.DOCUMENT
+        } else SandboxRequestKind.FORBIDDEN
+    }
+    if (s != "http" && s != "https") return SandboxRequestKind.FORBIDDEN
+    if (h.isEmpty() || isLoopbackHost(h)) return SandboxRequestKind.FORBIDDEN
+    return SandboxRequestKind.NETWORK
+}
+
+/** Loopback or unspecified host names and literals (Chromium hands over canonical hosts). Never queries DNS. */
+internal fun isLoopbackHost(rawHost: String): Boolean {
+    val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+    if (host.isEmpty()) return false
+    if (host == "localhost" || host.endsWith(".localhost")) return true
+    val octets = host.split('.')
+    if (octets.size == 4 && octets.all { o -> o.isNotEmpty() && o.length <= 3 && o.all(Char::isDigit) && o.toInt() <= 255 }) {
+        val first = octets[0].toInt()
+        return first == 127 || first == 0
+    }
+    if (':' in host) {
+        // A ':'-containing name is only ever parsed as an IPv6 literal, never resolved.
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        return addr.isLoopbackAddress || addr.isAnyLocalAddress
+    }
+    return false
+}
+
+/** Best effort against names that resolve to loopback (e.g. wildcard DNS services). */
+private fun resolvesToLoopback(host: String): Boolean {
+    val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+    return addrs.any { it.isLoopbackAddress || it.isAnyLocalAddress }
+}
+
+private fun clearSandboxWebState() {
+    runCatching { WebStorage.getInstance().deleteOrigin(UNTRUSTED_SANDBOX_ORIGIN) }
+    runCatching {
+        val cookies = CookieManager.getInstance()
+        cookies.getCookie(UNTRUSTED_SANDBOX_ORIGIN)?.split(';')?.forEach { pair ->
+            val name = pair.substringBefore('=').trim()
+            if (name.isNotEmpty()) cookies.setCookie(UNTRUSTED_SANDBOX_ORIGIN, "$name=; Max-Age=0")
+        }
+        cookies.flush()
+    }
+}
+
+/** A page-initiated `alert` / `confirm` / `prompt` waiting for the user. */
+internal class JsDialogRequest(
+    val message: String,
+    val kind: Kind,
+    val defaultValue: String,
+    private val result: JsResult,
+) {
+    enum class Kind { ALERT, CONFIRM, PROMPT }
+
+    private var settled = false
+
+    fun confirm(value: String) {
+        if (settled) return
+        settled = true
+        if (result is JsPromptResult) result.confirm(value) else result.confirm()
+    }
+
+    fun cancel() {
+        if (settled) return
+        settled = true
+        result.cancel()
+    }
+}
+
+/** Dialogs a single page load may open before further ones are silently dismissed. */
+private const val MAX_JS_DIALOGS_PER_PAGE = 3
+
+/**
+ * Full-featured preview of untrusted HTML, like opening the file in a desktop browser.
  *
  * Security invariants:
- * - NO `addJavascriptInterface` bridge is ever attached.
- * - `javaScriptEnabled = false`, `allowFileAccess = false`, `allowContentAccess = false`.
- * - Isolated origin `https://sandbox.moke.invalid/`, blocking all external network/subresource loads.
+ * - NO `addJavascriptInterface` bridge is ever attached; no file or content access.
+ * - Isolated origin `https://sandbox.moke.invalid/`; storage and cookies of that origin are cleared on dispose.
+ * - JavaScript and external http(s) sub-resources are allowed; loopback targets are refused.
+ * - Top-level navigation never leaves the document: user-gesture http(s) links open externally,
+ *   gesture-less redirects are dropped.
+ * - A renderer crash or OOM kill is reported through [onRenderProcessGone] and never kills the app.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun UntrustedHtmlPreviewWebView(
     searchHandle: UntrustedSearchHandle,
-    htmlContent: String,
-    documentRevision: Int,
-    darkTheme: Boolean,
+    documentKey: Any,
+    charsetName: String,
+    openDocument: () -> InputStream,
     searchQuery: String,
     onSearchState: (current: Int, total: Int) -> Unit,
+    onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val currentSearchCb by rememberUpdatedState(onSearchState)
-    val htmlBytesHolder = remember { arrayOf(htmlContent.toByteArray(Charsets.UTF_8)) }
-    htmlBytesHolder[0] = htmlContent.toByteArray(Charsets.UTF_8)
+    val currentRenderGoneCb by rememberUpdatedState(onRenderProcessGone)
+    val latestOpenDocument by rememberUpdatedState(openDocument)
+    val latestCharset by rememberUpdatedState(charsetName)
 
     var pageLoaded by remember { mutableStateOf(false) }
+    var jsDialog by remember { mutableStateOf<JsDialogRequest?>(null) }
+    val dialogsThisPage = remember { intArrayOf(0) }
+
+    fun offerDialog(request: JsDialogRequest): Boolean {
+        if (jsDialog != null || dialogsThisPage[0] >= MAX_JS_DIALOGS_PER_PAGE) {
+            request.cancel()
+        } else {
+            dialogsThisPage[0]++
+            jsDialog = request
+        }
+        return true
+    }
 
     val webView = remember {
+        // Also clear at creation: a killed process never ran the dispose-time cleanup.
+        clearSandboxWebState()
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -638,59 +843,107 @@ internal fun UntrustedHtmlPreviewWebView(
             // Standard HTML documents expect a light browser canvas by default unless they style html/body themselves.
             setBackgroundColor(0xFFFCFBF8.toInt())
             settings.apply {
-                javaScriptEnabled = false
+                javaScriptEnabled = true
+                domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
-                domStorageEnabled = false
-                cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                // Like opening a local file in a desktop browser: http: scripts and styles load too.
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                setGeolocationEnabled(false)
+                mediaPlaybackRequiresUserGesture = true
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
             }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
                 if (isDoneCounting) {
                     currentSearchCb(if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0, numberOfMatches)
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean =
+                    offerDialog(JsDialogRequest(message.orEmpty(), JsDialogRequest.Kind.ALERT, "", result))
+
+                override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean =
+                    offerDialog(JsDialogRequest(message.orEmpty(), JsDialogRequest.Kind.CONFIRM, "", result))
+
+                override fun onJsPrompt(
+                    view: WebView,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult,
+                ): Boolean = offerDialog(
+                    JsDialogRequest(message.orEmpty(), JsDialogRequest.Kind.PROMPT, defaultValue.orEmpty(), result),
+                )
+
+                override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                    result.confirm()
+                    return true
                 }
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest,
-                ): WebResourceResponse {
+                ): WebResourceResponse? {
                     val url = request.url
-                    if (url.scheme == "https" && url.host == "sandbox.moke.invalid" && url.path == "/index.html") {
-                        return WebResourceResponse(
-                            "text/html",
-                            "UTF-8",
-                            200,
-                            "OK",
-                            mapOf(
-                                "Cache-Control" to "no-store",
-                                "Content-Security-Policy" to UNTRUSTED_HTML_CSP,
-                                "X-DNS-Prefetch-Control" to "off",
-                            ),
-                            ByteArrayInputStream(htmlBytesHolder[0]),
-                        )
+                    val kind = classifyUntrustedHtmlRequest(url.scheme, url.host, url.path)
+                    // Navigations shouldOverrideUrlLoading never sees (form POSTs) must not replace the document.
+                    if (request.isForMainFrame && kind != SandboxRequestKind.DOCUMENT) return stayOnDocumentResponse()
+                    return when (kind) {
+                        SandboxRequestKind.DOCUMENT -> try {
+                            WebResourceResponse(
+                                "text/html",
+                                latestCharset,
+                                200,
+                                "OK",
+                                mapOf("Cache-Control" to "no-store"),
+                                latestOpenDocument(),
+                            )
+                        } catch (_: Throwable) {
+                            forbiddenResponse()
+                        }
+                        SandboxRequestKind.NETWORK ->
+                            if (resolvesToLoopback(url.host.orEmpty())) forbiddenResponse() else null
+                        SandboxRequestKind.FORBIDDEN -> forbiddenResponse()
                     }
-                    return forbiddenResponse()
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url
                     val scheme = uri?.scheme?.lowercase()
-                    val isSandboxSelf = scheme == "https" && uri.host.equals("sandbox.moke.invalid", ignoreCase = true)
-                    if (!isSandboxSelf && request.isForMainFrame && request.hasGesture() &&
-                        (scheme == "http" || scheme == "https")
-                    ) {
+                    if (!request.isForMainFrame) {
+                        // Embedded frames (players, widgets) load like in a browser; their requests are still filtered above.
+                        return scheme !in setOf("http", "https", "about", "data", "blob")
+                    }
+                    val isSandboxSelf = scheme == "https" && uri.host.equals(SANDBOX_HOST, ignoreCase = true)
+                    if (isSandboxSelf && uri.path == "/index.html") return false
+                    if (!isSandboxSelf && request.hasGesture() && (scheme == "http" || scheme == "https")) {
                         openWebUrl(context, uri.toString())
                     }
                     return true
+                }
+
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    // The dialog budget is per page load, including the page reloading itself.
+                    if (url == UNTRUSTED_HTML_URL) dialogsThisPage[0] = 0
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (url == UNTRUSTED_HTML_URL) {
                         pageLoaded = true
                     }
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    searchHandle.webView = null
+                    currentRenderGoneCb()
+                    return true
                 }
             }
             searchHandle.webView = this
@@ -701,6 +954,7 @@ internal fun UntrustedHtmlPreviewWebView(
         searchHandle.webView = webView
         onDispose {
             searchHandle.webView = null
+            jsDialog?.cancel()
             runCatching {
                 webView.setFindListener(null)
                 (webView.parent as? ViewGroup)?.removeView(webView)
@@ -708,11 +962,14 @@ internal fun UntrustedHtmlPreviewWebView(
                 webView.loadUrl("about:blank")
                 webView.destroy()
             }
+            clearSandboxWebState()
         }
     }
 
-    LaunchedEffect(documentRevision, htmlContent) {
-        htmlBytesHolder[0] = htmlContent.toByteArray(Charsets.UTF_8)
+    LaunchedEffect(documentKey) {
+        jsDialog?.cancel()
+        jsDialog = null
+        dialogsThisPage[0] = 0
         pageLoaded = false
         webView.loadUrl(UNTRUSTED_HTML_URL)
     }
@@ -728,22 +985,61 @@ internal fun UntrustedHtmlPreviewWebView(
     }
 
     AndroidView(factory = { webView }, modifier = modifier)
+
+    jsDialog?.let { request ->
+        PageScriptDialog(request = request, onDone = { jsDialog = null })
+    }
+}
+
+@Composable
+private fun PageScriptDialog(request: JsDialogRequest, onDone: () -> Unit) {
+    var value by remember(request) { mutableStateOf(request.defaultValue) }
+    AlertDialog(
+        onDismissRequest = { request.cancel(); onDone() },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    request.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                )
+                if (request.kind == JsDialogRequest.Kind.PROMPT) {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        singleLine = true,
+                        colors = mokeTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { request.confirm(value); onDone() }) {
+                Text(stringResource(R.string.action_ok))
+            }
+        },
+        dismissButton = if (request.kind == JsDialogRequest.Kind.ALERT) null else {
+            { TextButton(onClick = { request.cancel(); onDone() }) { Text(stringResource(R.string.action_cancel)) } }
+        },
+    )
 }
 
 /**
  * Untrusted SVG image preview sandbox (`javaScriptEnabled = false`, NO bridge, rendered via `<img>`
- * with pinch-to-zoom).
+ * with pinch-to-zoom). The SVG is read from its private cache file, never held in the Java heap.
  */
 @Composable
 internal fun UntrustedSvgPreviewWebView(
-    svgBytes: ByteArray,
-    documentRevision: Int = 0,
+    svgFile: File,
+    documentRevision: Int,
     darkTheme: Boolean,
+    onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val svgHolder = remember { arrayOf(svgBytes) }
-    svgHolder[0] = svgBytes
+    val latestSvgFile by rememberUpdatedState(svgFile)
+    val currentRenderGoneCb by rememberUpdatedState(onRenderProcessGone)
     val bgHex = if (darkTheme) "#0C0D0E" else "#F2F1EC"
     val wrapperHtml = remember(bgHex, documentRevision) {
         """
@@ -782,7 +1078,7 @@ internal fun UntrustedSvgPreviewWebView(
                 allowFileAccess = false
                 allowContentAccess = false
                 domStorageEnabled = false
-                cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
@@ -795,39 +1091,48 @@ internal fun UntrustedSvgPreviewWebView(
                     request: WebResourceRequest,
                 ): WebResourceResponse {
                     val url = request.url
-                    if (url.scheme != "https" || url.host != "sandbox.moke.invalid") {
+                    if (url.scheme != "https" || url.host != SANDBOX_HOST) {
                         return forbiddenResponse()
                     }
-                    return when (url.path) {
-                        "/preview.html" -> WebResourceResponse(
-                            "text/html",
-                            "UTF-8",
-                            200,
-                            "OK",
-                            mapOf(
-                                "Cache-Control" to "no-store",
-                                "Content-Security-Policy" to UNTRUSTED_SVG_CSP,
-                                "X-DNS-Prefetch-Control" to "off",
-                            ),
-                            ByteArrayInputStream(wrapperHolder[0]),
-                        )
-                        "/image.svg" -> WebResourceResponse(
-                            "image/svg+xml",
-                            null,
-                            200,
-                            "OK",
-                            mapOf(
-                                "Cache-Control" to "no-store",
-                                "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
-                                "X-DNS-Prefetch-Control" to "off",
-                            ),
-                            ByteArrayInputStream(svgHolder[0]),
-                        )
-                        else -> forbiddenResponse()
+                    return try {
+                        when (url.path) {
+                            "/preview.html" -> WebResourceResponse(
+                                "text/html",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                mapOf(
+                                    "Cache-Control" to "no-store",
+                                    "Content-Security-Policy" to UNTRUSTED_SVG_CSP,
+                                    "X-DNS-Prefetch-Control" to "off",
+                                ),
+                                ByteArrayInputStream(wrapperHolder[0]),
+                            )
+                            "/image.svg" -> WebResourceResponse(
+                                "image/svg+xml",
+                                null,
+                                200,
+                                "OK",
+                                mapOf(
+                                    "Cache-Control" to "no-store",
+                                    "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+                                    "X-DNS-Prefetch-Control" to "off",
+                                ),
+                                FileInputStream(latestSvgFile),
+                            )
+                            else -> forbiddenResponse()
+                        }
+                    } catch (_: Throwable) {
+                        forbiddenResponse()
                     }
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    currentRenderGoneCb()
+                    return true
+                }
             }
         }
     }
@@ -843,8 +1148,7 @@ internal fun UntrustedSvgPreviewWebView(
         }
     }
 
-    LaunchedEffect(documentRevision, svgBytes, darkTheme) {
-        svgHolder[0] = svgBytes
+    LaunchedEffect(documentRevision, svgFile, darkTheme) {
         wrapperHolder[0] = wrapperHtml
         webView.setBackgroundColor(if (darkTheme) 0xFF0C0D0E.toInt() else 0xFFF2F1EC.toInt())
         webView.loadUrl(UNTRUSTED_SVG_URL)

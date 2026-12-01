@@ -127,6 +127,16 @@ class TmuxPresentationTest {
         assertTrue(requiresSessionCloseChoice(plain.copy(lastBinding = binding(a)), false))
     }
 
+    @Test fun `an ended session closes directly unless a remote tmux decision is still pending`() {
+        val attached = ready()
+        val plain = attached.copy(presence = TmuxPresence.Shell(owner))
+        assertFalse(requiresSessionCloseChoice(plain, confirmClose = true, alive = false))
+        assertFalse(requiresSessionCloseChoice(TmuxUiState(), confirmClose = true, observeCurrent = true, alive = false))
+        assertFalse(requiresSessionCloseChoice(attached.copy(presence = TmuxPresence.Unknown()), false, true, alive = false))
+        assertTrue(requiresSessionCloseChoice(plain.copy(lastBinding = binding(a)), false, alive = false))
+        assertTrue(requiresSessionCloseChoice(attached, false, alive = false))
+    }
+
     private fun unobservedSshState(): TmuxUiState {
         val state = ready()
         // Ordinary persistence=NONE SSH has no observer; discovery may verify the list but has no owner.

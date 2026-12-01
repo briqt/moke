@@ -269,6 +269,15 @@ class FilesCwdResolutionTest {
         assertEquals(DocViewMode.PREVIEW, resolveRefreshedDocMode(mdContent, DocViewMode.PREVIEW, nextMdContent))
         assertEquals(DocViewMode.SOURCE, resolveRefreshedDocMode(mdContent, DocViewMode.PREVIEW, RemoteFileContent.Binary(snap)))
 
+        // Large read-only text: HTML opens as the rendered page, everything else (Markdown included) as source.
+        val big = java.io.File("unused")
+        val largeHtml = RemoteFileContent.LargeText(snap, ViewerFormat.HTML, big, TextCharset.UTF_8, LineEnding.LF)
+        val largeMd = RemoteFileContent.LargeText(snap, ViewerFormat.MARKDOWN, big, TextCharset.UTF_8, LineEnding.LF)
+        assertEquals(DocViewMode.PREVIEW, defaultDocMode(largeHtml))
+        assertEquals(DocViewMode.SOURCE, defaultDocMode(largeMd))
+        assertEquals(DocViewMode.SOURCE, resolveRefreshedDocMode(largeHtml, DocViewMode.SOURCE, largeHtml.copy()))
+        assertEquals(DocViewMode.PREVIEW, resolveRefreshedDocMode(mdContent, DocViewMode.SOURCE, largeHtml))
+
         val entries = listOf(
             RemoteEntry(".env", "/app/.env", isDir = false, isLink = false, size = 12, mtime = 2, permissions = "-rw-------"),
             RemoteEntry("src", "/app/src", isDir = true, isLink = false, size = 0, mtime = 3, permissions = "drwxr-xr-x"),

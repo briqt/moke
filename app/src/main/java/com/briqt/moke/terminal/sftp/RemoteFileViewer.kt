@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -66,6 +67,7 @@ sealed interface RemoteFileContent {
 
     data class OversizedText(
         override val snapshot: RemoteFileSnapshot,
+        val limitBytes: Long = RemoteFileLimits.TEXT_HARD_BYTES,
     ) : RemoteFileContent
 
     data class Binary(
@@ -78,6 +80,24 @@ sealed interface RemoteFileContent {
         val limitBytes: Long,
     ) : RemoteFileContent
 
+    /** Between the soft and hard limit: nothing beyond the probe has been read until the user confirms. */
+    data class ConfirmLargePreview(
+        override val snapshot: RemoteFileSnapshot,
+        val format: ViewerFormat,
+        val softLimitBytes: Long,
+    ) : RemoteFileContent {
+        val isText: Boolean get() = format.isTextual
+    }
+
+    /** Read-only text streamed to a private cache file; decoded inside the WebView renderer process. */
+    data class LargeText(
+        override val snapshot: RemoteFileSnapshot,
+        val format: ViewerFormat,
+        val localCacheFile: File,
+        val charset: TextCharset,
+        val lineEnding: LineEnding,
+    ) : RemoteFileContent
+
     data class BitmapImage(
         override val snapshot: RemoteFileSnapshot,
         val localCacheFile: File,
@@ -85,7 +105,7 @@ sealed interface RemoteFileContent {
 
     data class SvgImage(
         override val snapshot: RemoteFileSnapshot,
-        val svgBytes: ByteArray,
+        val localCacheFile: File,
     ) : RemoteFileContent
 
     data class PdfDocument(
@@ -112,13 +132,54 @@ internal interface SftpSaveOps {
     fun rm(path: String)
 }
 
+/** Preview limits use decimal MB, the unit the file list shows, so "10 MB" means what the user sees. */
 object RemoteFileLimits {
+    private const val MB = 1000L * 1000
     const val PROBE_BYTES = 8 * 1024
-    const val MAX_TEXT_BYTES = 2L * 1024 * 1024
+    /** Text up to this size is held in memory and may be edited; larger text is streamed to disk read-only. */
+    const val EDITABLE_TEXT_BYTES = 5 * MB
+    const val TEXT_SOFT_BYTES = 10 * MB
+    const val TEXT_HARD_BYTES = 50 * MB
+    const val IMAGE_SOFT_BYTES = 10 * MB
+    const val IMAGE_HARD_BYTES = 100 * MB
+    const val PDF_SOFT_BYTES = 20 * MB
+    const val PDF_HARD_BYTES = 200 * MB
     const val TAIL_READ_BYTES = 512 * 1024
-    const val MAX_IMAGE_BYTES = 20L * 1024 * 1024
-    const val MAX_PDF_BYTES = 50L * 1024 * 1024
 }
+
+/** Soft limit: preview opens without asking. Hard limit: no built-in whole-file preview. */
+data class PreviewLimits(val softBytes: Long, val hardBytes: Long)
+
+enum class PreviewGate { DIRECT, CONFIRM, TOO_LARGE }
+
+val ViewerFormat.isTextual: Boolean
+    get() = this == ViewerFormat.CODE_OR_TEXT || this == ViewerFormat.MARKDOWN || this == ViewerFormat.HTML
+
+fun previewLimitsFor(format: ViewerFormat): PreviewLimits = when (format) {
+    ViewerFormat.BITMAP_IMAGE, ViewerFormat.SVG ->
+        PreviewLimits(RemoteFileLimits.IMAGE_SOFT_BYTES, RemoteFileLimits.IMAGE_HARD_BYTES)
+    ViewerFormat.PDF -> PreviewLimits(RemoteFileLimits.PDF_SOFT_BYTES, RemoteFileLimits.PDF_HARD_BYTES)
+    ViewerFormat.CODE_OR_TEXT, ViewerFormat.MARKDOWN, ViewerFormat.HTML ->
+        PreviewLimits(RemoteFileLimits.TEXT_SOFT_BYTES, RemoteFileLimits.TEXT_HARD_BYTES)
+}
+
+fun previewGate(format: ViewerFormat, sizeBytes: Long, confirmed: Boolean): PreviewGate {
+    val limits = previewLimitsFor(format)
+    return when {
+        sizeBytes > limits.hardBytes -> PreviewGate.TOO_LARGE
+        sizeBytes > limits.softBytes && !confirmed -> PreviewGate.CONFIRM
+        else -> PreviewGate.DIRECT
+    }
+}
+
+/** WHATWG encoding label used by the in-WebView `TextDecoder` and the HTTP response charset. */
+val TextCharset.webLabel: String
+    get() = when (this) {
+        TextCharset.UTF_8, TextCharset.LOSSY_UTF8 -> "utf-8"
+        TextCharset.UTF_16LE -> "utf-16le"
+        TextCharset.UTF_16BE -> "utf-16be"
+        TextCharset.GB18030 -> "gb18030"
+    }
 
 fun classifyViewerFormat(fileName: String): ViewerFormat {
     val ext = fileName.substringAfterLast('.', "").lowercase()
@@ -270,6 +331,82 @@ object TextCodec {
 
         val replaced = lossyUtf8Decode(bytes, 0, bytes.size)
         return DecodedText(normalizeToLf(replaced), TextCharset.LOSSY_UTF8, hasBom = false, lineEnding = detectDominantLineEnding(replaced))
+    }
+
+    /**
+     * Detects a file's text encoding with bounded memory: BOM first, then streaming strict UTF-8,
+     * then streaming strict GB18030, else lossy UTF-8 (read-only). Never loads the whole file.
+     */
+    fun detectFileEncoding(file: File, cancelled: () -> Boolean = { false }): TextCharset {
+        val head = ByteArray(4)
+        val headLen = FileInputStream(file).use { input ->
+            var n = 0
+            while (n < head.size) {
+                val r = input.read(head, n, head.size - n)
+                if (r <= 0) break
+                n += r
+            }
+            n
+        }
+        val prefix = head.copyOf(headLen)
+        if (hasUtf8Bom(prefix)) {
+            return if (streamValidates(file, Charsets.UTF_8, 3, cancelled)) TextCharset.UTF_8 else TextCharset.LOSSY_UTF8
+        }
+        if (hasUtf16LeBom(prefix) && streamValidates(file, Charsets.UTF_16LE, 2, cancelled)) return TextCharset.UTF_16LE
+        if (hasUtf16BeBom(prefix) && streamValidates(file, Charsets.UTF_16BE, 2, cancelled)) return TextCharset.UTF_16BE
+        if (streamValidates(file, Charsets.UTF_8, 0, cancelled)) return TextCharset.UTF_8
+        val gb = GB18030_CHARSET
+        if (gb != null && streamValidates(file, gb, 0, cancelled)) return TextCharset.GB18030
+        return TextCharset.LOSSY_UTF8
+    }
+
+    /** Dominant line ending of the first [sampleBytes] only; used for display metadata. */
+    fun sampleLineEnding(file: File, charset: TextCharset, sampleBytes: Int = 64 * 1024): LineEnding {
+        val buf = ByteArray(sampleBytes)
+        val n = FileInputStream(file).use { input ->
+            var read = 0
+            while (read < buf.size) {
+                val r = input.read(buf, read, buf.size - read)
+                if (r <= 0) break
+                read += r
+            }
+            read
+        }
+        val javaCharset = when (charset) {
+            TextCharset.UTF_16LE -> Charsets.UTF_16LE
+            TextCharset.UTF_16BE -> Charsets.UTF_16BE
+            TextCharset.GB18030 -> GB18030_CHARSET ?: Charsets.UTF_8
+            else -> Charsets.UTF_8
+        }
+        return detectDominantLineEnding(String(buf, 0, n, javaCharset))
+    }
+
+    private fun streamValidates(file: File, charset: Charset, skip: Long, cancelled: () -> Boolean): Boolean {
+        val decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val input = ByteBuffer.allocate(64 * 1024)
+        val output = java.nio.CharBuffer.allocate(64 * 1024)
+        FileInputStream(file).channel.use { channel ->
+            channel.position(skip)
+            while (true) {
+                if (cancelled()) throw IOException("Cancelled")
+                val read = channel.read(input)
+                val eof = read < 0
+                input.flip()
+                while (true) {
+                    val result = decoder.decode(input, output, eof)
+                    if (result.isError) return false
+                    output.clear()
+                    if (result.isUnderflow) break
+                }
+                input.compact()
+                if (eof) break
+            }
+            output.clear()
+            if (decoder.flush(output).isError) return false
+        }
+        return true
     }
 
     fun encodeText(

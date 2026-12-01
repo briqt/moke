@@ -24,7 +24,6 @@
     <string name="add_host">添加主机</string>
     <string name="empty_hosts_title">还没有主机</string>
     <string name="empty_hosts_hint">点右下角的 + 添加第一台主机</string>
-    <string name="sort_label">排序</string>
     <string name="ungrouped">未分组</string>
     <string name="drag_to_reorder">拖动排序</string>
     <string name="group_collapse">折叠分组</string>
@@ -106,6 +105,7 @@
     <string name="sessions_clear_ended">清理已结束 (%1$d)</string>
     <string name="session_ended_short">已结束</string>
     <string name="close_session">关闭会话</string>
+    <string name="sessions_sorted_manually">已切换为手动排序</string>
     <string name="duplicate_session">复制会话</string>
     <string name="session_set_title">修改标题</string>
     <string name="session_title_hint">标题</string>
@@ -118,7 +118,6 @@
     <string name="session_title_fields_hint">留空使用自动值；填写只固定对应字段。</string>
 
     <!-- 排序方式 -->
-    <string name="sort_group">分组</string>
     <string name="sort_name">名称</string>
     <string name="sort_recent">最近</string>
     <string name="sort_created">创建时间</string>
@@ -687,7 +686,15 @@
     <string name="viewer_search_prev">上一个</string>
     <string name="viewer_search_next">下一个</string>
     <string name="viewer_binary_message">二进制文件无法按文本预览。</string>
-    <string name="viewer_oversized_text_message">文件超过 2 MB，可只读查看末尾 512 KB，或下载完整文件。</string>
+    <string name="viewer_oversized_text_message">文件超过 %1$s，可只读查看末尾 512 KB，或下载完整文件。</string>
+    <string name="viewer_confirm_large_message">文件大小 %1$s，预览需要下载完整文件。</string>
+    <string name="viewer_continue_preview">继续预览</string>
+    <string name="viewer_loading_progress">已加载 %1$s / %2$s（%3$d%%）</string>
+    <string name="viewer_large_readonly_notice">文件较大 · 只读</string>
+    <string name="viewer_large_markdown_notice">文件较大 · 只读，仅显示源码</string>
+    <string name="viewer_render_gone_message">预览已中止，可能是文件过大或页面出错。</string>
+    <string name="viewer_jump_top">跳到开头</string>
+    <string name="viewer_jump_bottom">跳到末尾</string>
     <string name="viewer_view_tail_512k">查看末尾 512 KB</string>
     <string name="viewer_tail_banner">仅显示末尾 512 KB（只读）</string>
     <string name="viewer_oversized_media_message">超过 %1$s 的文件无法直接预览，请下载后查看。</string>

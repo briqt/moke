@@ -232,89 +232,104 @@ class SftpSession(
         readSnapshotFromClient(s, path)
     }
 
+    /**
+     * Inspects and loads a file for the built-in viewer under the soft/hard preview limits.
+     * [confirmed] lets a file between the soft and hard limit load; [onProgress] receives
+     * `(loadedBytes, totalBytes)` from the IO thread and must be cheap.
+     */
     fun inspectAndRead(
         path: String,
         cacheDir: File,
         cancelled: () -> Boolean = { false },
+        confirmed: Boolean = false,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): RemoteFileContent {
         val snapshot = inspectSnapshot(path)
         if (snapshot.isDir) throw IOException("Target is a directory")
-        return when (val format = classifyViewerFormat(snapshot.name)) {
-            ViewerFormat.BITMAP_IMAGE -> {
-                if (snapshot.size > RemoteFileLimits.MAX_IMAGE_BYTES) {
-                    RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_IMAGE_BYTES)
-                } else {
-                    val dir = File(cacheDir, "viewer_cache").apply { mkdirs() }
-                    val dest = File(dir, "${UUID.randomUUID()}.img")
-                    val written = streamToFile(path, dest, RemoteFileLimits.MAX_IMAGE_BYTES, cancelled)
-                    if (written == null) {
-                        RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_IMAGE_BYTES)
-                    } else {
-                        RemoteFileContent.BitmapImage(snapshot.copy(size = written), dest)
-                    }
-                }
+        val format = classifyViewerFormat(snapshot.name)
+        val limits = previewLimitsFor(format)
+        val total = snapshot.size
+        if (!format.isTextual) {
+            when (previewGate(format, snapshot.size, confirmed)) {
+                PreviewGate.TOO_LARGE -> return RemoteFileContent.OversizedMedia(snapshot, format, limits.hardBytes)
+                PreviewGate.CONFIRM -> return RemoteFileContent.ConfirmLargePreview(snapshot, format, limits.softBytes)
+                PreviewGate.DIRECT -> Unit
             }
-            ViewerFormat.SVG -> {
-                if (snapshot.size > RemoteFileLimits.MAX_IMAGE_BYTES) {
-                    RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_IMAGE_BYTES)
-                } else {
-                    val bytes = readBoundedBytes(path, 0L, RemoteFileLimits.MAX_IMAGE_BYTES, cancelled)
-                        ?: return RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_IMAGE_BYTES)
-                    RemoteFileContent.SvgImage(snapshot.copy(size = bytes.size.toLong()), bytes)
-                }
+            val sub = if (format == ViewerFormat.PDF) "pdf_viewer" else "viewer_cache"
+            val dir = File(cacheDir, sub).apply { mkdirs() }
+            val ext = when (format) {
+                ViewerFormat.PDF -> "pdf"
+                ViewerFormat.SVG -> "svg"
+                else -> "img"
             }
-            ViewerFormat.PDF -> {
-                if (snapshot.size > RemoteFileLimits.MAX_PDF_BYTES) {
-                    RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_PDF_BYTES)
-                } else {
-                    val dir = File(cacheDir, "pdf_viewer").apply { mkdirs() }
-                    val dest = File(dir, "${UUID.randomUUID()}.pdf")
-                    val written = streamToFile(path, dest, RemoteFileLimits.MAX_PDF_BYTES, cancelled)
-                    if (written == null) {
-                        RemoteFileContent.OversizedMedia(snapshot, format, RemoteFileLimits.MAX_PDF_BYTES)
-                    } else {
-                        RemoteFileContent.PdfDocument(snapshot.copy(size = written), dest)
-                    }
-                }
+            val dest = File(dir, "${UUID.randomUUID()}.$ext")
+            val written = streamToFile(path, dest, limits.hardBytes, cancelled) { onProgress(it, total) }
+                ?: return RemoteFileContent.OversizedMedia(snapshot, format, limits.hardBytes)
+            val sized = snapshot.copy(size = written)
+            return when (format) {
+                ViewerFormat.PDF -> RemoteFileContent.PdfDocument(sized, dest)
+                ViewerFormat.SVG -> RemoteFileContent.SvgImage(sized, dest)
+                else -> RemoteFileContent.BitmapImage(sized, dest)
             }
-            ViewerFormat.CODE_OR_TEXT, ViewerFormat.MARKDOWN, ViewerFormat.HTML -> {
-                withReconnect { s ->
-                    s.open(path, EnumSet.of(OpenMode.READ)).use { remoteFile ->
-                        val probeBuf = ByteArray(RemoteFileLimits.PROBE_BYTES)
-                        var probeRead = 0
-                        while (probeRead < probeBuf.size) {
-                            if (cancelled()) throw IOException("Cancelled")
-                            val n = remoteFile.read(probeRead.toLong(), probeBuf, probeRead, probeBuf.size - probeRead)
-                            if (n <= 0) break
-                            probeRead += n
-                        }
-                        val probe = if (probeRead == probeBuf.size) probeBuf else probeBuf.copyOf(probeRead)
-                        if (TextCodec.isBinaryProbe(probe)) {
-                            return@withReconnect RemoteFileContent.Binary(snapshot)
-                        }
-                        if (snapshot.size > RemoteFileLimits.MAX_TEXT_BYTES) {
-                            return@withReconnect RemoteFileContent.OversizedText(snapshot)
-                        }
-                        val out = ByteArrayOutputStream(snapshot.size.toInt().coerceIn(probe.size, RemoteFileLimits.MAX_TEXT_BYTES.toInt()))
-                        out.write(probe)
-                        val buf = ByteArray(BUFFER)
-                        var pos = probe.size.toLong()
-                        while (true) {
-                            if (cancelled()) throw IOException("Cancelled")
-                            val n = remoteFile.read(pos, buf, 0, buf.size)
-                            if (n <= 0) break
-                            pos += n
-                            if (pos > RemoteFileLimits.MAX_TEXT_BYTES) {
-                                return@withReconnect RemoteFileContent.OversizedText(snapshot.copy(size = pos))
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        val fullBytes = out.toByteArray()
-                        val decoded = TextCodec.decodeText(fullBytes)
-                        RemoteFileContent.Text(snapshot.copy(size = fullBytes.size.toLong()), format, decoded)
-                    }
+        }
+
+        // Textual formats: probe for binary content first, then gate, then load in memory or on disk.
+        val inMemory: RemoteFileContent? = withReconnect { s ->
+            s.open(path, EnumSet.of(OpenMode.READ)).use { remoteFile ->
+                val probeBuf = ByteArray(RemoteFileLimits.PROBE_BYTES)
+                var probeRead = 0
+                while (probeRead < probeBuf.size) {
+                    if (cancelled()) throw IOException("Cancelled")
+                    val n = remoteFile.read(probeRead.toLong(), probeBuf, probeRead, probeBuf.size - probeRead)
+                    if (n <= 0) break
+                    probeRead += n
                 }
+                val probe = if (probeRead == probeBuf.size) probeBuf else probeBuf.copyOf(probeRead)
+                if (TextCodec.isBinaryProbe(probe)) {
+                    return@withReconnect RemoteFileContent.Binary(snapshot)
+                }
+                when (previewGate(format, snapshot.size, confirmed)) {
+                    PreviewGate.TOO_LARGE -> return@withReconnect RemoteFileContent.OversizedText(snapshot, limits.hardBytes)
+                    PreviewGate.CONFIRM -> return@withReconnect RemoteFileContent.ConfirmLargePreview(snapshot, format, limits.softBytes)
+                    PreviewGate.DIRECT -> Unit
+                }
+                if (snapshot.size > RemoteFileLimits.EDITABLE_TEXT_BYTES) return@withReconnect null
+                val cap = RemoteFileLimits.EDITABLE_TEXT_BYTES.toInt()
+                val out = ByteArrayOutputStream(snapshot.size.toInt().coerceIn(probe.size, cap))
+                out.write(probe)
+                val buf = ByteArray(BUFFER)
+                var pos = probe.size.toLong()
+                onProgress(pos, total)
+                while (true) {
+                    if (cancelled()) throw IOException("Cancelled")
+                    val n = remoteFile.read(pos, buf, 0, buf.size)
+                    if (n <= 0) break
+                    pos += n
+                    // Grew past the editable size while reading: switch to the disk-backed read-only path.
+                    if (pos > RemoteFileLimits.EDITABLE_TEXT_BYTES) return@withReconnect null
+                    out.write(buf, 0, n)
+                    onProgress(pos, total)
+                }
+                val fullBytes = out.toByteArray()
+                val decoded = TextCodec.decodeText(fullBytes)
+                RemoteFileContent.Text(snapshot.copy(size = fullBytes.size.toLong()), format, decoded)
             }
+        }
+        if (inMemory != null) return inMemory
+
+        val dir = File(cacheDir, "viewer_cache").apply { mkdirs() }
+        val dest = File(dir, "${UUID.randomUUID()}.txt")
+        val written = streamToFile(path, dest, limits.hardBytes, cancelled) { onProgress(it, total) }
+            ?: return RemoteFileContent.OversizedText(snapshot, limits.hardBytes)
+        return try {
+            if (cancelled()) throw IOException("Cancelled")
+            val charset = TextCodec.detectFileEncoding(dest, cancelled)
+            if (cancelled()) throw IOException("Cancelled")
+            val lineEnding = TextCodec.sampleLineEnding(dest, charset)
+            RemoteFileContent.LargeText(snapshot.copy(size = written), format, dest, charset, lineEnding)
+        } catch (t: Throwable) {
+            dest.delete()
+            throw t
         }
     }
 
@@ -396,6 +411,7 @@ class SftpSession(
         destFile: File,
         maxBytes: Long,
         cancelled: () -> Boolean,
+        onProgress: (Long) -> Unit = {},
     ): Long? {
         try {
             return withReconnect { s ->
@@ -403,6 +419,7 @@ class SftpSession(
                     FileOutputStream(destFile).use { out ->
                         val buf = ByteArray(BUFFER)
                         var pos = 0L
+                        onProgress(0L)
                         while (true) {
                             if (cancelled()) throw IOException("Cancelled")
                             val n = remoteFile.read(pos, buf, 0, buf.size)
@@ -410,6 +427,7 @@ class SftpSession(
                             pos += n
                             if (pos > maxBytes) return@withReconnect null
                             out.write(buf, 0, n)
+                            onProgress(pos)
                         }
                         out.flush()
                         pos
@@ -421,28 +439,6 @@ class SftpSession(
         } catch (t: Throwable) {
             destFile.delete()
             throw t
-        }
-    }
-
-    private fun readBoundedBytes(
-        remotePath: String,
-        offset: Long,
-        maxBytes: Long,
-        cancelled: () -> Boolean,
-    ): ByteArray? = withReconnect { s ->
-        s.open(remotePath, EnumSet.of(OpenMode.READ)).use { remoteFile ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(BUFFER)
-            var pos = offset
-            while (true) {
-                if (cancelled()) throw IOException("Cancelled")
-                val n = remoteFile.read(pos, buf, 0, buf.size)
-                if (n <= 0) break
-                pos += n
-                if (pos - offset > maxBytes) return@withReconnect null
-                out.write(buf, 0, n)
-            }
-            out.toByteArray()
         }
     }
 

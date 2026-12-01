@@ -164,6 +164,8 @@ const dosBatch = {
   let currentFilename = "";
   let currentWrap = true;
   let editableAllowed = true;
+  // Increments on every (re)load so a slow large-document fetch never overwrites a newer document.
+  let loadSeq = 0;
 
   // Search state
   let searchQueryText = "";
@@ -539,6 +541,67 @@ const dosBatch = {
     ];
   }
 
+  /**
+   * Large read-only documents are fetched from the same origin and decoded here, inside the
+   * renderer process, so the host never holds the whole text. Small documents use the bridge.
+   */
+  async function fetchDocument(options) {
+    const res = await fetch(options.docUrl, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = await res.arrayBuffer();
+    return new TextDecoder(options.docEncoding || "utf-8").decode(buf);
+  }
+
+  function readBridgeDocument() {
+    const b = bridge();
+    return b && bridgeToken ? String(b.readDocument(bridgeToken) ?? "") : "";
+  }
+
+  function mountDocument(docText) {
+    const state = createEditorState(docText, currentFilename, currentMode === "edit", currentWrap);
+    cleanDoc = state.doc;
+    if (view) {
+      view.setState(state);
+    } else {
+      view = new EditorView({ state, parent: editorRoot });
+    }
+    if (currentMode === "markdown") {
+      renderMarkdown(docText);
+    }
+    applyPaneVisibility(currentMode);
+    reportEditorState();
+    if (searchQueryText) {
+      window.MokeViewer.setSearch(searchQueryText);
+    }
+  }
+
+  function loadDocument(options) {
+    const seq = ++loadSeq;
+    if (!options.docUrl) {
+      mountDocument(readBridgeDocument());
+      return;
+    }
+    fetchDocument(options).then(
+      (text) => {
+        if (seq === loadSeq) mountDocument(text);
+      },
+      () => {
+        // Never present a failed load as an empty file: the host shows an error card instead.
+        if (seq !== loadSeq) return;
+        const b = bridge();
+        if (b && bridgeToken) b.onDocumentLoadFailed(bridgeToken);
+      }
+    );
+  }
+
+  function applyOptions(options) {
+    if (typeof options.filename === "string") currentFilename = options.filename;
+    if (typeof options.wrap === "boolean") currentWrap = options.wrap;
+    if (typeof options.editable === "boolean") editableAllowed = options.editable;
+    if (options.mode) currentMode = options.mode;
+    if (currentMode === "edit" && !editableAllowed) currentMode = "code";
+  }
+
   function createEditorState(docText, filename, isEditable, wrap) {
     return EditorState.create({
       doc: docText,
@@ -825,28 +888,16 @@ const dosBatch = {
     init(token, options = {}) {
       bridgeToken = token || "";
       applyAppearance(options.appearance, options.theme || "dark");
-      currentFilename = options.filename || "";
-      currentWrap = options.wrap !== false;
-      editableAllowed = options.editable !== false;
-      currentMode = options.mode || "code";
-      if (currentMode === "edit" && !editableAllowed) {
-        currentMode = "code";
-      }
-
-      const b = bridge();
-      const docText = b && bridgeToken ? String(b.readDocument(bridgeToken) ?? "") : "";
-      const state = createEditorState(docText, currentFilename, currentMode === "edit", currentWrap);
-      cleanDoc = state.doc;
-
+      currentFilename = "";
+      currentWrap = true;
+      editableAllowed = true;
+      currentMode = "code";
+      applyOptions(options);
       if (view) {
         view.destroy();
+        view = null;
       }
-      view = new EditorView({ state, parent: editorRoot });
-      if (currentMode === "markdown") {
-        renderMarkdown(docText);
-      }
-      applyPaneVisibility(currentMode);
-      reportEditorState();
+      loadDocument(options);
     },
 
     reloadDocument(options = {}) {
@@ -854,34 +905,17 @@ const dosBatch = {
       if (options.appearance || options.theme) {
         applyAppearance(options.appearance, options.theme);
       }
-      if (typeof options.filename === "string") currentFilename = options.filename;
-      if (typeof options.wrap === "boolean") currentWrap = options.wrap;
-      if (typeof options.editable === "boolean") editableAllowed = options.editable;
-      if (options.mode) currentMode = options.mode;
-      if (currentMode === "edit" && !editableAllowed) currentMode = "code";
-
-      const b = bridge();
-      const docText = b ? String(b.readDocument(bridgeToken) ?? "") : "";
-      const nextState = createEditorState(docText, currentFilename, currentMode === "edit", currentWrap);
-      cleanDoc = nextState.doc;
-      if (view) {
-        view.setState(nextState);
-      } else {
-        view = new EditorView({ state: nextState, parent: editorRoot });
-      }
-      if (currentMode === "markdown") {
-        renderMarkdown(docText);
-      }
-      applyPaneVisibility(currentMode);
-      reportEditorState();
-      if (searchQueryText) {
-        this.setSearch(searchQueryText);
-      }
+      applyOptions(options);
+      loadDocument(options);
     },
 
     setMode(mode) {
-      if (!view) return;
       const target = mode === "edit" && !editableAllowed ? "code" : mode;
+      if (!view) {
+        // Still loading: the mode is applied when the document mounts.
+        currentMode = target;
+        return;
+      }
       if (target === currentMode) return;
       const prevMode = currentMode;
       currentMode = target;
@@ -1004,6 +1038,21 @@ const dosBatch = {
 
     findPrev() {
       stepSearch(-1);
+    },
+
+    scrollToEdge(toEnd) {
+      if (currentMode === "markdown") {
+        const top = toEnd ? document.documentElement.scrollHeight : 0;
+        window.scrollTo(0, top);
+        markdownRoot.scrollTop = toEnd ? markdownRoot.scrollHeight : 0;
+        return;
+      }
+      if (!view) return;
+      const pos = toEnd ? view.state.doc.length : 0;
+      view.dispatch({
+        selection: EditorSelection.cursor(pos),
+        effects: EditorView.scrollIntoView(pos, { y: toEnd ? "end" : "start" }),
+      });
     },
   };
 })();

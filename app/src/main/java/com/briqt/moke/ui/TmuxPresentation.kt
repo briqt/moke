@@ -138,9 +138,21 @@ internal fun freezeSessionCloseTarget(
     )
 }
 
-internal fun requiresSessionCloseChoice(state: TmuxUiState, confirmClose: Boolean, observeCurrent: Boolean = true): Boolean =
+/**
+ * Whether closing needs the close dialog. An ended session is only a local card: it closes directly
+ * unless a remote tmux decision is still pending for it.
+ */
+internal fun requiresSessionCloseChoice(
+    state: TmuxUiState,
+    confirmClose: Boolean,
+    observeCurrent: Boolean = true,
+    alive: Boolean = true,
+): Boolean = if (!alive) {
+    hasTmuxCloseContext(state)
+} else {
     confirmClose || hasTmuxCloseContext(state) ||
         (observeCurrent && (state.presence is TmuxPresence.Pending || state.presence is TmuxPresence.Unknown))
+}
 
 internal fun sessionClosePresentationState(
     state: TmuxUiState,

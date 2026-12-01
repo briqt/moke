@@ -1205,6 +1205,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun closeFileViewer() = filesController.closeViewer()
     fun retryFileViewer() = filesController.retryViewer()
     fun refreshFileViewer() = filesController.refreshViewer()
+    fun continueFileViewerPreview() = filesController.continueLargePreview()
+    fun cancelFileViewerLargePreview(): Boolean = filesController.cancelLargePreview()
     fun loadFileViewerTail() = filesController.loadViewerTail()
     fun setFileViewerDocMode(mode: DocViewMode) = filesController.setViewerDocMode(mode)
     fun toggleFileViewerWrap() = filesController.toggleViewerWrap()

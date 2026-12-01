@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +46,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -83,11 +86,14 @@ import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.ViewerFormat
+import com.briqt.moke.terminal.sftp.webLabel
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
 import com.briqt.moke.ui.theme.mokeTextFieldColors
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -103,6 +109,9 @@ fun FileViewerScreen(
     openFontStream: (String) -> InputStream? = { null },
     onRetry: () -> Unit,
     onRefresh: () -> Unit = onRetry,
+    onContinuePreview: () -> Unit = {},
+    /** Returns false when no confirmation card exists to fall back to; the screen then closes. */
+    onCancelLargePreview: () -> Boolean = { false },
     onLoadTail: () -> Unit,
     onSetDocMode: (DocViewMode) -> Unit,
     onToggleWrap: () -> Unit,
@@ -133,14 +142,47 @@ fun FileViewerScreen(
     var pendingDiscardTarget by remember { mutableStateOf<DiscardTarget?>(null) }
 
     val content = state.content
+    // A crashed WebView renderer (or a large document that failed to load) is replaced by a fallback
+    // card until the content is loaded again; documentRevision changes on every reload, even of equal content.
+    var rendererGone by remember(content, state.documentRevision) { mutableStateOf(false) }
     val isEditing = content is RemoteFileContent.Text && state.docMode == DocViewMode.EDIT
-    val isUntrustedHtmlPreview = content is RemoteFileContent.Text &&
-        content.format == ViewerFormat.HTML &&
-        state.docMode == DocViewMode.PREVIEW
+    // Unsaved edits lived in the dead renderer: leave edit mode instead of offering Save/Undo that do nothing.
+    LaunchedEffect(rendererGone) {
+        if (rendererGone && isEditing) {
+            onEditorState(false, false, false)
+            onSetDocMode(state.modeBeforeEdit)
+        }
+    }
+    val contentFormat = when (content) {
+        is RemoteFileContent.Text -> content.format
+        is RemoteFileContent.LargeText -> content.format
+        else -> null
+    }
+    val isUntrustedHtmlPreview = contentFormat == ViewerFormat.HTML && state.docMode == DocViewMode.PREVIEW
+    val hasPreviewToggle = (content is RemoteFileContent.Text &&
+        (content.format == ViewerFormat.MARKDOWN || content.format == ViewerFormat.HTML)) ||
+        (content is RemoteFileContent.LargeText && content.format == ViewerFormat.HTML)
 
-    val supportsSearch = content is RemoteFileContent.Text || content is RemoteFileContent.TailText
-    val supportsWrap = (content is RemoteFileContent.Text && state.docMode != DocViewMode.PREVIEW) ||
-        content is RemoteFileContent.TailText
+    val isTextual = content is RemoteFileContent.Text || content is RemoteFileContent.TailText ||
+        content is RemoteFileContent.LargeText
+    val supportsSearch = isTextual && !rendererGone
+    val supportsWrap = !rendererGone && (
+        ((content is RemoteFileContent.Text || content is RemoteFileContent.LargeText) &&
+            state.docMode != DocViewMode.PREVIEW) ||
+            content is RemoteFileContent.TailText
+        )
+    val supportsJump = isTextual && !rendererGone
+
+    fun jumpTo(toEnd: Boolean) {
+        if (isUntrustedHtmlPreview) untrustedSearchHandle.scrollToEdge(toEnd) else trustedHandle.scrollToEdge(toEnd)
+    }
+
+    fun cancelLoading() {
+        if (!onCancelLargePreview()) {
+            keyboard?.hide()
+            onBack()
+        }
+    }
 
     fun requestModeSwitch(target: DocViewMode) {
         if (state.saving || state.refreshing || state.loading || target == state.docMode) return
@@ -248,6 +290,7 @@ fun FileViewerScreen(
                                     leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(20.dp)) },
                                     onClick = { menuOpen = false; searchOpen = true },
                                 )
+                                JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.viewer_wrap_lines)) },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.WrapText, null, Modifier.size(20.dp)) },
@@ -269,9 +312,7 @@ fun FileViewerScreen(
                             Text(stringResource(if (state.saving) R.string.action_saving else R.string.action_save))
                         }
                     } else {
-                        if (content is RemoteFileContent.Text &&
-                            (content.format == ViewerFormat.MARKDOWN || content.format == ViewerFormat.HTML)
-                        ) {
+                        if (hasPreviewToggle && !rendererGone) {
                             val showingPreview = state.docMode == DocViewMode.PREVIEW
                             IconButton(
                                 onClick = {
@@ -318,6 +359,10 @@ fun FileViewerScreen(
                                             enabled = !state.loading && !state.refreshing && !state.saving,
                                             onClick = { menuOpen = false; onRefresh() },
                                         )
+                                        HorizontalDivider()
+                                    }
+                                    if (supportsJump) {
+                                        JumpMenuItems(onJump = { toEnd -> menuOpen = false; jumpTo(toEnd) })
                                         HorizontalDivider()
                                     }
                                     if (supportsWrap) {
@@ -393,6 +438,16 @@ fun FileViewerScreen(
 
             if (content is RemoteFileContent.Text && !content.decoded.canEdit) {
                 ViewerNoticeBanner(text = stringResource(R.string.viewer_lossy_readonly_notice))
+            } else if (content is RemoteFileContent.LargeText) {
+                ViewerNoticeBanner(
+                    text = stringResource(
+                        when {
+                            content.charset == TextCharset.LOSSY_UTF8 -> R.string.viewer_lossy_readonly_notice
+                            content.format == ViewerFormat.MARKDOWN -> R.string.viewer_large_markdown_notice
+                            else -> R.string.viewer_large_readonly_notice
+                        }
+                    ),
+                )
             } else if (content is RemoteFileContent.TailText) {
                 ViewerNoticeBanner(
                     text = stringResource(R.string.viewer_tail_banner),
@@ -431,22 +486,50 @@ fun FileViewerScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    state.loading && content == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    state.loading && content == null -> ViewerLoadingState(
+                        loadedBytes = state.loadedBytes,
+                        totalBytes = state.totalBytes,
+                        onCancel = ::cancelLoading,
+                    )
                     state.error.isNotBlank() && content == null -> ViewerErrorState(
                         error = state.error,
                         recovery = state.recovery,
                         onRetry = onRetry,
                         onRecover = onRecover,
                     )
+                    rendererGone && content != null -> {
+                        // A page that crashes its renderer would crash again on retry: offer its source instead.
+                        val canShowSource = hasPreviewToggle && state.docMode == DocViewMode.PREVIEW
+                        val download = InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) }
+                        FileMetadataInfoCard(
+                            snapshot = content.snapshot,
+                            message = stringResource(R.string.viewer_render_gone_message),
+                            primary = InfoAction(stringResource(R.string.action_retry), onClick = onRetry),
+                            secondary = if (canShowSource) {
+                                InfoAction(stringResource(R.string.viewer_mode_source)) {
+                                    rendererGone = false
+                                    onSetDocMode(DocViewMode.SOURCE)
+                                }
+                            } else download,
+                            others = listOfNotNull(
+                                if (canShowSource) download else null,
+                                InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
+                                    triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                                },
+                            ),
+                        )
+                    }
                     content is RemoteFileContent.Text -> {
                         if (isUntrustedHtmlPreview) {
+                            val html = content.decoded.text
                             UntrustedHtmlPreviewWebView(
                                 searchHandle = untrustedSearchHandle,
-                                htmlContent = content.decoded.text,
-                                documentRevision = state.documentRevision,
-                                darkTheme = darkTheme,
+                                documentKey = Pair(state.documentRevision, html),
+                                charsetName = "utf-8",
+                                openDocument = { ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)) },
                                 searchQuery = if (searchOpen) searchQuery else "",
                                 onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
+                                onRenderProcessGone = { rendererGone = true },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -474,6 +557,47 @@ fun FileViewerScreen(
                                 onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
                                 onSubmitSave = onSave,
                                 modifier = Modifier.fillMaxSize(),
+                                onRenderProcessGone = { rendererGone = true },
+                            )
+                        }
+                    }
+                    content is RemoteFileContent.LargeText -> {
+                        val file = content.localCacheFile
+                        if (isUntrustedHtmlPreview) {
+                            UntrustedHtmlPreviewWebView(
+                                searchHandle = untrustedSearchHandle,
+                                documentKey = Pair(state.documentRevision, file.path),
+                                charsetName = content.charset.webLabel,
+                                openDocument = { FileInputStream(file) },
+                                searchQuery = if (searchOpen) searchQuery else "",
+                                onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
+                                onRenderProcessGone = { rendererGone = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            TrustedCodeViewerWebView(
+                                handle = trustedHandle,
+                                documentText = "",
+                                documentRevision = state.documentRevision,
+                                savedCount = 0,
+                                fileName = content.snapshot.name,
+                                jsMode = "code",
+                                editableAllowed = false,
+                                wrapLines = state.wrapLines,
+                                darkTheme = darkTheme,
+                                primaryFontId = primaryFontId,
+                                fallbackFontId = fallbackFontId,
+                                schemeId = schemeId,
+                                openFontStream = openFontStream,
+                                searchQuery = if (searchOpen) searchQuery else "",
+                                onEditorState = { _, _, _ -> },
+                                onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
+                                onSubmitSave = {},
+                                modifier = Modifier.fillMaxSize(),
+                                documentFile = file,
+                                documentEncoding = content.charset.webLabel,
+                                onRenderProcessGone = { rendererGone = true },
+                                onDocumentLoadFailed = { rendererGone = true },
                             )
                         }
                     }
@@ -497,6 +621,7 @@ fun FileViewerScreen(
                             onSearchState = { cur, tot -> searchCurrent = cur; searchTotal = tot },
                             onSubmitSave = {},
                             modifier = Modifier.fillMaxSize(),
+                            onRenderProcessGone = { rendererGone = true },
                         )
                     }
                     content is RemoteFileContent.BitmapImage -> {
@@ -509,9 +634,10 @@ fun FileViewerScreen(
                     }
                     content is RemoteFileContent.SvgImage -> {
                         UntrustedSvgPreviewWebView(
-                            svgBytes = content.svgBytes,
+                            svgFile = content.localCacheFile,
                             documentRevision = state.documentRevision,
                             darkTheme = darkTheme,
+                            onRenderProcessGone = { rendererGone = true },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -523,44 +649,60 @@ fun FileViewerScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    content is RemoteFileContent.Binary -> {
-                        FileMetadataInfoCard(
-                            snapshot = content.snapshot,
-                            message = stringResource(R.string.viewer_binary_message),
-                            primaryLabel = stringResource(R.string.files_download),
-                            onPrimary = { onDownload(content.snapshot) },
-                            secondaryLabel = stringResource(R.string.files_open_external),
-                            onSecondary = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
-                            sharingExternal = state.sharingExternal,
-                        )
-                    }
-                    content is RemoteFileContent.OversizedText -> {
-                        FileMetadataInfoCard(
-                            snapshot = content.snapshot,
-                            message = stringResource(R.string.viewer_oversized_text_message),
-                            primaryLabel = stringResource(R.string.viewer_view_tail_512k),
-                            onPrimary = onLoadTail,
-                            secondaryLabel = stringResource(R.string.files_download),
-                            onSecondary = { onDownload(content.snapshot) },
-                            tertiaryLabel = stringResource(R.string.files_open_external),
-                            onTertiary = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
-                            sharingExternal = state.sharingExternal,
-                        )
-                    }
-                    content is RemoteFileContent.OversizedMedia -> {
-                        FileMetadataInfoCard(
-                            snapshot = content.snapshot,
-                            message = stringResource(
-                                R.string.viewer_oversized_media_message,
-                                RemotePath.formatSize(content.limitBytes),
-                            ),
-                            primaryLabel = stringResource(R.string.files_download),
-                            onPrimary = { onDownload(content.snapshot) },
-                            secondaryLabel = stringResource(R.string.files_open_external),
-                            onSecondary = { triggerOpenExternal(content.snapshot.path, content.snapshot.name) },
-                            sharingExternal = state.sharingExternal,
-                        )
-                    }
+                    content is RemoteFileContent.Binary -> FileMetadataInfoCard(
+                        snapshot = content.snapshot,
+                        message = stringResource(R.string.viewer_binary_message),
+                        primary = InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) },
+                        secondary = InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
+                            triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                        },
+                    )
+                    content is RemoteFileContent.ConfirmLargePreview -> FileMetadataInfoCard(
+                        snapshot = content.snapshot,
+                        message = stringResource(
+                            R.string.viewer_confirm_large_message,
+                            RemotePath.formatSize(content.snapshot.size),
+                        ),
+                        primary = InfoAction(stringResource(R.string.viewer_continue_preview), onClick = onContinuePreview),
+                        secondary = if (content.isText) {
+                            InfoAction(stringResource(R.string.viewer_view_tail_512k), onClick = onLoadTail)
+                        } else {
+                            InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) }
+                        },
+                        others = listOfNotNull(
+                            if (content.isText) {
+                                InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) }
+                            } else null,
+                            InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
+                                triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                            },
+                        ),
+                    )
+                    content is RemoteFileContent.OversizedText -> FileMetadataInfoCard(
+                        snapshot = content.snapshot,
+                        message = stringResource(
+                            R.string.viewer_oversized_text_message,
+                            formatLimit(content.limitBytes),
+                        ),
+                        primary = InfoAction(stringResource(R.string.viewer_view_tail_512k), onClick = onLoadTail),
+                        secondary = InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) },
+                        others = listOf(
+                            InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
+                                triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                            },
+                        ),
+                    )
+                    content is RemoteFileContent.OversizedMedia -> FileMetadataInfoCard(
+                        snapshot = content.snapshot,
+                        message = stringResource(
+                            R.string.viewer_oversized_media_message,
+                            formatLimit(content.limitBytes),
+                        ),
+                        primary = InfoAction(stringResource(R.string.files_download)) { onDownload(content.snapshot) },
+                        secondary = InfoAction(stringResource(R.string.files_open_external), enabled = !state.sharingExternal) {
+                            triggerOpenExternal(content.snapshot.path, content.snapshot.name)
+                        },
+                    )
                 }
             }
         }
@@ -622,6 +764,11 @@ private fun viewerSubtitle(content: RemoteFileContent?): String {
             if (content.decoded.lineEnding == LineEnding.CRLF) {
                 parts += "CRLF"
             }
+            parts.joinToString(" · ")
+        }
+        is RemoteFileContent.LargeText -> {
+            val parts = mutableListOf(RemotePath.formatSize(content.snapshot.size), content.charset.displayName)
+            if (content.lineEnding == LineEnding.CRLF) parts += "CRLF"
             parts.joinToString(" · ")
         }
         is RemoteFileContent.TailText -> RemotePath.formatSize(content.snapshot.size)
@@ -762,17 +909,67 @@ private fun ViewerErrorState(
     }
 }
 
+internal class InfoAction(val label: String, val enabled: Boolean = true, val onClick: () -> Unit)
+
+@Composable
+private fun JumpMenuItems(onJump: (toEnd: Boolean) -> Unit) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.viewer_jump_top)) },
+        leadingIcon = { Icon(Icons.Filled.VerticalAlignTop, null, Modifier.size(20.dp)) },
+        onClick = { onJump(false) },
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.viewer_jump_bottom)) },
+        leadingIcon = { Icon(Icons.Filled.VerticalAlignBottom, null, Modifier.size(20.dp)) },
+        onClick = { onJump(true) },
+    )
+}
+
+/** Indeterminate spinner for quick loads; byte progress with an explicit cancel for large ones. */
+@Composable
+private fun ViewerLoadingState(loadedBytes: Long, totalBytes: Long, onCancel: () -> Unit) {
+    val showProgress = totalBytes >= LARGE_LOAD_PROGRESS_BYTES && loadedBytes >= 0
+    if (!showProgress) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val fraction = (loadedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat()
+    CenteredScrollColumn(maxWidth = 360.dp) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            Text(
+                stringResource(
+                    R.string.viewer_loading_progress,
+                    RemotePath.formatSize(loadedBytes),
+                    RemotePath.formatSize(totalBytes),
+                    (fraction * 100).toInt(),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MokeMono,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+        }
+    }
+}
+
+private const val LARGE_LOAD_PROGRESS_BYTES = 1000L * 1000
+
+/** Limits are whole decimal MB: show "50 MB", not "50.0 MB". */
+private fun formatLimit(bytes: Long): String = RemotePath.formatSize(bytes).replace(".0 ", " ")
+
 @Composable
 private fun FileMetadataInfoCard(
     snapshot: RemoteFileSnapshot,
     message: String,
-    primaryLabel: String,
-    onPrimary: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
-    tertiaryLabel: String? = null,
-    onTertiary: (() -> Unit)? = null,
-    sharingExternal: Boolean = false,
+    primary: InfoAction,
+    secondary: InfoAction? = null,
+    others: List<InfoAction> = emptyList(),
 ) {
     val timeText = if (snapshot.mtime > 0) {
         SimpleDateFormat("yyyy-MM-dd HH:mm", LocalLocale.current.platformLocale)
@@ -824,27 +1021,28 @@ private fun FileMetadataInfoCard(
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                 )
                 Button(
-                    onClick = onPrimary,
+                    onClick = primary.onClick,
+                    enabled = primary.enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                 ) {
-                    Text(primaryLabel)
+                    Text(primary.label)
                 }
-                if (secondaryLabel != null && onSecondary != null) {
+                if (secondary != null) {
                     FilledTonalButton(
-                        onClick = onSecondary,
-                        enabled = !sharingExternal,
+                        onClick = secondary.onClick,
+                        enabled = secondary.enabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     ) {
-                        Text(secondaryLabel)
+                        Text(secondary.label)
                     }
                 }
-                if (tertiaryLabel != null && onTertiary != null) {
+                others.forEach { action ->
                     TextButton(
-                        onClick = onTertiary,
-                        enabled = !sharingExternal,
+                        onClick = action.onClick,
+                        enabled = action.enabled,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(tertiaryLabel)
+                        Text(action.label)
                     }
                 }
             }
