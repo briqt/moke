@@ -164,7 +164,12 @@ class TerminalController(
      * `onCreateInputConnection` 读取一处，无其它副作用。
      */
     override fun isTerminalViewSelected(): Boolean = keyboardMode != KeyboardMode.IME
-    override fun copyModeChanged(copyMode: Boolean) {}
+    /** 终端文本选区开启/结束时通知界面，确保 Android 16+ 预测性返回手势优先取消选区而不直接退出会话。 */
+    var onCopyModeChanged: ((Boolean) -> Unit)? = null
+
+    override fun copyModeChanged(copyMode: Boolean) {
+        onCopyModeChanged?.invoke(copyMode)
+    }
     override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
         // 退格、回车、方向这类键由 TerminalView 直接编码，不经过 onCodePoint，一次性修饰就不会被用掉：
         // 按了 Ctrl 再退格，Ctrl 会一直亮着、作用到下一个字上。TerminalView 在本方法返回后同步读取修饰，

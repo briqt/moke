@@ -8,12 +8,16 @@ val netbridgeAar = file("libs/netbridge.aar")
 
 android {
     namespace = "com.briqt.moke"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.briqt.moke"
         minSdk = 30
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 81
         versionName = "0.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

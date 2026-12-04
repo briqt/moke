@@ -244,6 +244,7 @@ fun TerminalScreen(
     var searchQuery by remember(ts.id) { mutableStateOf("") }
     var searchCurrent by remember(ts.id) { mutableIntStateOf(0) }
     var searchTotal by remember(ts.id) { mutableIntStateOf(0) }
+    var selectingText by remember(ts.id) { mutableStateOf(false) }
     // 顶栏 ⋮ 里的「修改标题」弹窗开关。
     var showTitleDialog by remember(ts.id) { mutableStateOf(false) }
     // 文本段草稿：提升到此，关闭 sheet 保留、发送后清空。
@@ -334,6 +335,8 @@ fun TerminalScreen(
         // 键上不亮、下一次输入却被加上修饰。进页面时以界面状态为准。
         syncMods(controller, mods)
         controller.onLinkTapped = { url -> tappedLink = url; linkTapAt = android.os.SystemClock.elapsedRealtime() }
+        selectingText = view.isSelectingText
+        controller.onCopyModeChanged = { active -> selectingText = active }
         // 终端底色必须由 View 自己铺：vendored TerminalRenderer 只在"单元格背景 ≠ 调色板默认背景"时
         // 才画矩形，默认背景那片区域完全不画 → 露出的是 View/窗口背景。此前应用恒深色才碰巧看着对，
         // 一旦浅色主题（或选了 Nord 这类非纯黑方案）就会串色。
@@ -353,6 +356,7 @@ fun TerminalScreen(
                 controller.onModifiersConsumed = null
                 controller.onLinkTapped = null
                 controller.onKeyboardRequest = null
+                controller.onCopyModeChanged = null
             }
             view.mokeCancelScroll()
             view.clearMokeSearch()
@@ -485,8 +489,12 @@ fun TerminalScreen(
         view.setMokeSearchQuery(if (searchOpen) searchQuery else "")
     }
     // 返回键先收起浮在终端上的东西，再离开终端页。
-    BackHandler(enabled = tappedLink != null || panelOpen || searchOpen) {
+    BackHandler(enabled = selectingText || tappedLink != null || panelOpen || searchOpen) {
         when {
+            selectingText -> {
+                view.dismissTextSelectionMode()
+                selectingText = view.isSelectingText
+            }
             tappedLink != null -> tappedLink = null
             panelOpen -> panelOpen = false
             searchOpen -> closeSearch()

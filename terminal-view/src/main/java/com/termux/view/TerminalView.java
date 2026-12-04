@@ -1888,6 +1888,11 @@ public final class TerminalView extends View {
         }
     }
 
+    /** Explicit Back dismissal: bypass the 300ms initial-touch guard so a single Back gesture exits selection. */
+    public void dismissTextSelectionMode() {
+        forceStopTextSelection();
+    }
+
     private void forceStopTextSelection() {
         if (mTextSelectionCursorController != null && mTextSelectionCursorController.hide(true)) {
             mClient.copyModeChanged(false);

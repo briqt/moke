@@ -24,10 +24,10 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
     "@lezer/highlight": "^1.2.1",
-    "dompurify": "^3.2.6",
+    "dompurify": "^3.5.1",
     "marked": "^15.0.12"
   },
   "devDependencies": {
-    "esbuild": "^0.25.5"
+    "esbuild": "^0.28.2"
   }
 }

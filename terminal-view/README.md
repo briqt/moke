@@ -13,7 +13,8 @@
 - `TerminalView`：
   - 新增 `setFontSpacing(lineSpacingMul, letterSpacingEm)`，重建渲染器并重算行列；
   - 全屏程序内的滑动处理：按应用层选择的模式决定滚本地历史、发滚轮事件或发方向键；滚屏位置变化与"无处可滚"回调；`mokeScrollToBottom()` 跳回最新输出；
-  - 本地滚屏文本查找与上下处跳转接口。
+  - 本地滚屏文本查找与上下处跳转接口；
+  - 新增 `dismissTextSelectionMode()` 供预测性返回手势显式立即收起文本选区。
 - 新增 `MokeScroll.java`：上述滑动决策的纯函数实现（无 Android 依赖，由单元测试覆盖）。
 - `TextSelectionCursorController`：去掉文本选择工具条中的 "More…" 项（本项目未注册上下文菜单，该项无作用）。
 
