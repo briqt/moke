@@ -166,10 +166,52 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
         assertEquals("RSA 2048", parsedEnc.algorithmLabel)
         assertEquals(HostKeyFingerprint.of(pair.public), parsedEnc.fingerprint)
         assertTrue(parsedEnc.publicKey.endsWith(" imported"))
+
+        // Proc-Type encrypted ECDSA P-256 (including optional leading `EC PARAMETERS` block) and DSA keys.
+        val ecGen = KeyPairGenerator.getInstance("EC", BouncyCastleProvider.PROVIDER_NAME).apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"), SecureRandom())
+        }
+        val ecPair = ecGen.generateKeyPair()
+        val encEcPem = StringWriter().also { out ->
+            val enc = JcePEMEncryptorBuilder("AES-128-CBC")
+                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                .build("ec-pem-pass".toCharArray())
+            JcaPEMWriter(out).use {
+                it.writeObject(
+                    org.bouncycastle.util.io.pem.PemObject(
+                        "EC PARAMETERS",
+                        org.bouncycastle.asn1.sec.SECNamedCurves.getOID("secp256r1").encoded,
+                    )
+                )
+                it.writeObject(ecPair, enc)
+            }
+        }.toString()
+        assertTrue(encEcPem.contains("BEGIN EC PARAMETERS"))
+        assertTrue(encEcPem.contains("Proc-Type: 4,ENCRYPTED"))
+        assertEquals(
+            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
+            SshKeys.inspectPrivateKey(encEcPem, "wrong-ec"),
+        )
+        val parsedEcProc = (SshKeys.inspectPrivateKey(encEcPem, "ec-pem-pass") as KeyParseResult.Ok).key
+        assertEquals("ECDSA P-256", parsedEcProc.algorithmLabel)
+        assertEquals(HostKeyFingerprint.of(ecPair.public), parsedEcProc.fingerprint)
+
+        val dsaPair = KeyPairGenerator.getInstance("DSA", BouncyCastleProvider.PROVIDER_NAME)
+            .apply { initialize(1024, SecureRandom()) }
+            .generateKeyPair()
+        val encDsaPem = StringWriter().also { out ->
+            val enc = JcePEMEncryptorBuilder("DES-EDE3-CBC")
+                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                .build("dsa-pass".toCharArray())
+            JcaPEMWriter(out).use { it.writeObject(dsaPair, enc) }
+        }.toString()
+        val parsedDsaProc = (SshKeys.inspectPrivateKey(encDsaPem, "dsa-pass") as KeyParseResult.Ok).key
+        assertEquals("DSA 1024", parsedDsaProc.algorithmLabel)
+        assertEquals(HostKeyFingerprint.of(dsaPair.public), parsedDsaProc.fingerprint)
     }
 
     @Test
-    fun `import PKCS8 plain and PBES1 PBES2 encrypted keys and reject unsupported PKCS8 Ed25519`() {
+    fun `import PKCS8 plain and PBES1 PBES2 encrypted keys including Ed25519`() {
         // 1. OpenSSL / ssh-keygen ECDSA P-256 PKCS#8 (PBES2 encrypted + decrypted plain PKCS#8).
         assertEquals(
             KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
@@ -220,16 +262,17 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
         assertEquals("RSA 2048", parsedRsaEnc.algorithmLabel)
         assertEquals(HostKeyFingerprint.of(rsaPair.public), parsedRsaEnc.fingerprint)
 
-        // 3. PKCS#8 Ed25519 is unsupported by sshj 0.41's PKCS8KeyFile: verify clear classification.
+        // 3. PKCS#8 Ed25519 (plain & PBES2 encrypted) converts cleanly in memory and can sign SSH payloads.
         val edGen = KeyPairGenerator.getInstance("Ed25519", BouncyCastleProvider.PROVIDER_NAME)
         val edPair = edGen.generateKeyPair()
         val plainEdPkcs8 = StringWriter().also { out ->
             JcaPEMWriter(out).use { it.writeObject(JcaPKCS8Generator(edPair.private, null)) }
         }.toString()
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(plainEdPkcs8),
-        )
+        val parsedEdPlain = (SshKeys.inspectPrivateKey(plainEdPkcs8, commentOverride = "p8-ed") as KeyParseResult.Ok).key
+        assertEquals("Ed25519", parsedEdPlain.algorithmLabel)
+        assertTrue(parsedEdPlain.publicKey.startsWith("ssh-ed25519 "))
+        assertTrue(parsedEdPlain.publicKey.endsWith(" p8-ed"))
+
         val encEdPkcs8 = StringWriter().also { out ->
             val encryptor = JceOpenSSLPKCS8EncryptorBuilder(ASN1ObjectIdentifier(JceOpenSSLPKCS8EncryptorBuilder.AES_256_CBC))
                 .setProvider(BouncyCastleProvider.PROVIDER_NAME)
@@ -245,9 +288,53 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
             KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
             SshKeys.inspectPrivateKey(encEdPkcs8, "wrong"),
         )
+        val parsedEdEnc = (SshKeys.inspectPrivateKey(encEdPkcs8, "ed-pass") as KeyParseResult.Ok).key
+        assertEquals("Ed25519", parsedEdEnc.algorithmLabel)
+        assertEquals(parsedEdPlain.fingerprint, parsedEdEnc.fingerprint)
+
+        val kp = SshKeys.loadKeyProvider(encEdPkcs8.trim(), "ed-pass")!!
+        val payload = "moke-pkcs8-ed25519-auth".toByteArray(Charsets.UTF_8)
+        val signer = com.hierynomus.sshj.signature.SignatureEdDSA.Factory().create()
+        signer.initSign(kp.private)
+        signer.update(payload, 0, payload.size)
+        val sig = signer.encode(signer.sign())
+        val verifier = com.hierynomus.sshj.signature.SignatureEdDSA.Factory().create()
+        verifier.initVerify(kp.public)
+        verifier.update(payload, 0, payload.size)
+        assertTrue(verifier.verify(net.schmizz.sshj.common.Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(sig).compactData))
+    }
+
+    @Test
+    fun `Proc-Type encrypted wrong passphrases never misclassify as INVALID_KEY on padding collision`() {
+        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom(ByteArray(32) { 7 })) }
+        val pair = kpg.generateKeyPair()
+        val encPem = StringWriter().also { out ->
+            val enc = JcePEMEncryptorBuilder("AES-128-CBC")
+                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                .build("actual-pass".toCharArray())
+            JcaPEMWriter(out).use { it.writeObject(pair, enc) }
+        }.toString()
+
+        // Across 1,500 wrong passphrases (~6 expected 1/256 PKCS#7 padding collisions), every failure must be WRONG_PASSPHRASE.
+        for (i in 0 until 1500) {
+            assertEquals(
+                "Iteration $i misclassified wrong passphrase",
+                KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
+                SshKeys.inspectPrivateKey(encPem, "wrong-candidate-$i"),
+            )
+        }
+
+        // Malformed Proc-Type envelopes with missing DEK-Info or broken Base64 still classify as INVALID_KEY.
+        val missingDek = """
+            -----BEGIN RSA PRIVATE KEY-----
+            Proc-Type: 4,ENCRYPTED
+
+            QUJDRA==
+            -----END RSA PRIVATE KEY-----
+        """.trimIndent()
         assertEquals(
             KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(encEdPkcs8, "ed-pass"),
+            SshKeys.inspectPrivateKey(missingDek, "any-pass"),
         )
     }
 

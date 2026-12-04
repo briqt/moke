@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.data.normalizeKeyPem
 import com.hierynomus.sshj.common.KeyDecryptionFailedException
 import com.hierynomus.sshj.transport.cipher.BlockCiphers
+import com.hierynomus.sshj.userauth.keyprovider.OpenSSHKeyV1KeyFile
 import com.hierynomus.sshj.userauth.keyprovider.bcrypt.BCrypt
 import java.io.IOException
 import java.io.StringReader
@@ -25,12 +26,22 @@ import net.schmizz.sshj.userauth.keyprovider.KeyFormat
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import net.schmizz.sshj.userauth.keyprovider.KeyProviderUtil
 import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
+import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
+import org.bouncycastle.asn1.sec.ECPrivateKey
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.util.PrivateKeyFactory
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.openssl.PEMEncryptedKeyPair
+import org.bouncycastle.openssl.PEMParser
+import org.bouncycastle.openssl.jcajce.JcePEMDecryptorProviderBuilder
 import org.bouncycastle.util.encoders.Base64
+import org.bouncycastle.util.io.pem.PemObject
+import org.bouncycastle.util.io.pem.PemWriter
 
 enum class KeyGenAlgorithm(val defaultName: String) {
     ED25519("Ed25519"),
@@ -66,6 +77,7 @@ sealed interface KeyParseResult {
 object SshKeys {
     private const val OPENSSH_BEGIN = "-----BEGIN OPENSSH PRIVATE KEY-----"
     private const val OPENSSH_END = "-----END OPENSSH PRIVATE KEY-----"
+    private const val PLAIN_PKCS8_BEGIN = "-----BEGIN PRIVATE KEY-----"
     private val OPENSSH_MAGIC = "openssh-key-v1\u0000".toByteArray(Charsets.US_ASCII)
     private const val BCRYPT_ROUNDS = 16
     private const val MAX_KEY_PEM_LENGTH = 256 * 1024
@@ -78,6 +90,7 @@ object SshKeys {
     private const val MAX_ARGON2_PASSES = 64
     private const val MAX_ARGON2_PARALLELISM = 8
     private val PROC_TYPE_ENCRYPTED = Regex("Proc-Type:\\s*4\\s*,\\s*ENCRYPTED", RegexOption.IGNORE_CASE)
+    private val DEK_INFO_HEADER = Regex("^DEK-Info:\\s*([A-Z0-9-]+)\\s*,\\s*([0-9A-Fa-f]+)\\s*$", RegexOption.IGNORE_CASE)
     private val COMMENT_CONTROL_CHARS = Regex("[\\p{Cntrl}\\u0085\\u2028\\u2029]+")
 
     /** Generate a standard `openssh-key-v1` key pair and verify round-trip loading through `sshj`. */
@@ -193,6 +206,10 @@ object SshKeys {
         comment.replace(COMMENT_CONTROL_CHARS, " ").trim()
 
     internal fun loadKeyProvider(normalizedPem: String, passphrase: String): KeyProvider? {
+        ensureProvider()
+        if (normalizedPem.isEmpty() || normalizedPem.length > MAX_KEY_PEM_LENGTH || !hasSafeKdfParameters(normalizedPem)) {
+            return null
+        }
         if (EncryptedPkcs8.matches(normalizedPem)) {
             val passChars = passphrase.toCharArray()
             val plain = try {
@@ -200,7 +217,16 @@ object SshKeys {
             } finally {
                 passChars.fill('\u0000')
             }
-            return PKCS8KeyFile().apply { init(StringReader(plain)) }
+            return loadPlainPkcs8(plain)
+        }
+        if (PROC_TYPE_ENCRYPTED.containsMatchIn(normalizedPem)) {
+            val plain = decryptProcTypeToPkcs8Pem(normalizedPem, passphrase)
+            return loadPlainPkcs8(plain)
+        }
+        if (normalizedPem.contains(PLAIN_PKCS8_BEGIN)) {
+            convertPlainPkcs8Ed25519ToOpenSsh(normalizedPem)?.let { openSshPem ->
+                return OpenSSHKeyV1KeyFile().apply { init(openSshPem, null) }
+            }
         }
         val format = KeyProviderUtil.detectKeyFileFormat(normalizedPem, false)
         if (format == null || format == KeyFormat.Unknown) return null
@@ -208,6 +234,99 @@ object SshKeys {
             ?: return null
         provider.init(normalizedPem, null, keyPasswordFinder(passphrase))
         return provider
+    }
+
+    /**
+     * Decrypt legacy `Proc-Type: 4,ENCRYPTED` PEM keys with BouncyCastle's length-bounded ASN.1
+     * parser rather than `sshj`'s `EncryptedPEMKeyReader` + `BERDecoder`: on the ~1/256 chance
+     * that a wrong passphrase satisfies PKCS#7 padding, `BERDecoder` can read a random multi-GB
+     * BER length and throw `OutOfMemoryError`, or misclassify the parse error as `INVALID_KEY`.
+     */
+    private fun decryptProcTypeToPkcs8Pem(normalizedPem: String, passphrase: String): String {
+        if (!hasValidProcTypeEnvelope(normalizedPem)) {
+            throw IOException("Invalid Proc-Type encrypted PEM envelope")
+        }
+        if (passphrase.isEmpty()) {
+            throw KeyDecryptionFailedException("Passphrase required")
+        }
+        val encrypted = try {
+            PEMParser(StringReader(normalizedPem)).use { parser ->
+                generateSequence { parser.readObject() }
+                    .filterIsInstance<PEMEncryptedKeyPair>()
+                    .firstOrNull()
+            }
+        } catch (e: Exception) {
+            throw IOException("Invalid Proc-Type encrypted PEM", e)
+        } ?: throw IOException("Not a Proc-Type encrypted key pair")
+
+        val passChars = passphrase.toCharArray()
+        val keyPair = try {
+            val provider = Security.getProvider(BouncyCastleProvider.PROVIDER_NAME)
+                ?.takeIf { it is BouncyCastleProvider } ?: BouncyCastleProvider()
+            encrypted.decryptKeyPair(JcePEMDecryptorProviderBuilder().setProvider(provider).build(passChars))
+        } catch (e: Exception) {
+            throw KeyDecryptionFailedException("Proc-Type key decryption failed", e)
+        } finally {
+            passChars.fill('\u0000')
+        }
+        val rawInfo = keyPair.privateKeyInfo
+            ?: throw KeyDecryptionFailedException("Decrypted Proc-Type key missing PrivateKeyInfo")
+        // `PKCS8KeyFile.getPkcs8KeyPair` expects EC PrivateKeyInfo inner SEC1 `ECPrivateKey` without `[0] parameters`
+        // (the curve OID is already carried in `PrivateKeyInfo.privateKeyAlgorithm`).
+        val normalizedInfo = try {
+            if (rawInfo.privateKeyAlgorithm?.algorithm == X9ObjectIdentifiers.id_ecPublicKey) {
+                val ec = ECPrivateKey.getInstance(rawInfo.parsePrivateKey())
+                PrivateKeyInfo(rawInfo.privateKeyAlgorithm, ECPrivateKey(ec.privateKey, null, ec.publicKey))
+            } else {
+                rawInfo
+            }
+        } catch (e: Exception) {
+            throw KeyDecryptionFailedException("Decrypted Proc-Type EC key malformed", e)
+        }
+        val encoded = normalizedInfo.encoded
+        return try {
+            java.io.StringWriter().also { out ->
+                PemWriter(out).use { it.writeObject(PemObject("PRIVATE KEY", encoded)) }
+            }.toString()
+        } finally {
+            encoded.fill(0)
+        }
+    }
+
+    private fun loadPlainPkcs8(plainPkcs8Pem: String): KeyProvider {
+        convertPlainPkcs8Ed25519ToOpenSsh(plainPkcs8Pem)?.let { openSshPem ->
+            return OpenSSHKeyV1KeyFile().apply { init(openSshPem, null) }
+        }
+        return PKCS8KeyFile().apply { init(StringReader(plainPkcs8Pem)) }
+    }
+
+    /**
+     * `sshj`'s `PKCS8KeyFile` only parses RSA, ECDSA, and DSA PKCS#8 keys. When the PKCS#8
+     * `PrivateKeyInfo` carries an Ed25519 OID (`1.3.101.112`), convert its 32-byte seed into
+     * an in-memory `openssh-key-v1` structure so `OpenSSHKeyV1KeyFile` can load and sign with it.
+     */
+    private fun convertPlainPkcs8Ed25519ToOpenSsh(plainPkcs8Pem: String): String? {
+        val parsed = try {
+            PEMParser(StringReader(plainPkcs8Pem)).use { it.readObject() }
+        } catch (_: Exception) {
+            return null
+        }
+        val info = parsed as? PrivateKeyInfo ?: return null
+        if (info.privateKeyAlgorithm?.algorithm != EdECObjectIdentifiers.id_Ed25519) {
+            return null
+        }
+        val edPriv = try {
+            PrivateKeyFactory.createKey(info) as? Ed25519PrivateKeyParameters
+        } catch (e: Exception) {
+            throw IOException("Invalid PKCS#8 Ed25519 private key", e)
+        } ?: throw IOException("Invalid PKCS#8 Ed25519 private key")
+        val seed32 = edPriv.encoded
+        val pub32 = edPriv.generatePublicKey().encoded
+        return try {
+            encodeEd25519OpenSsh(seed32, pub32, passphrase = "", comment = "", random = SecureRandom())
+        } finally {
+            seed32.fill(0)
+        }
     }
 
     internal fun isEncryptedPrivateKey(pem: String): Boolean {
@@ -272,6 +391,20 @@ object SshKeys {
         val pair = gen.generateKeyPair()
         val seed32 = (pair.private as Ed25519PrivateKeyParameters).encoded
         val pub32 = (pair.public as Ed25519PublicKeyParameters).encoded
+        return try {
+            encodeEd25519OpenSsh(seed32, pub32, passphrase, comment, random)
+        } finally {
+            seed32.fill(0)
+        }
+    }
+
+    private fun encodeEd25519OpenSsh(
+        seed32: ByteArray,
+        pub32: ByteArray,
+        passphrase: String,
+        comment: String,
+        random: SecureRandom,
+    ): String {
         val seedAndPub = ByteArray(64)
         try {
             System.arraycopy(seed32, 0, seedAndPub, 0, 32)
@@ -286,7 +419,6 @@ object SshKeys {
                 inner.putBytes(seedAndPub)
             }
         } finally {
-            seed32.fill(0)
             seedAndPub.fill(0)
         }
     }
@@ -425,7 +557,11 @@ object SshKeys {
         }
     }
 
-    private fun classifyException(e: Exception, encrypted: Boolean, hasPassphrase: Boolean): KeyParseError {
+    private fun classifyException(
+        e: Exception,
+        encrypted: Boolean,
+        hasPassphrase: Boolean,
+    ): KeyParseError {
         var cur: Throwable? = e
         val visited = HashSet<Throwable>()
         while (cur != null && visited.add(cur)) {
@@ -445,6 +581,47 @@ object SshKeys {
             cur = cur.cause
         }
         return KeyParseError.INVALID_KEY
+    }
+
+    private fun hasValidProcTypeEnvelope(normalizedPem: String): Boolean {
+        val lines = normalizedPem.lines()
+        val beginIdx = lines.indexOfFirst { it.startsWith("-----BEGIN ") && it.endsWith(" PRIVATE KEY-----") }
+        val endIdx = lines.indexOfLast { it.startsWith("-----END ") && it.endsWith(" PRIVATE KEY-----") }
+        if (beginIdx < 0 || endIdx <= beginIdx + 2) return false
+        var dekCipher: String? = null
+        var dekIvHex: String? = null
+        var bodyStart = -1
+        for (i in (beginIdx + 1) until endIdx) {
+            val line = lines[i].trim()
+            if (line.isEmpty()) {
+                bodyStart = i + 1
+                break
+            }
+            DEK_INFO_HEADER.matchEntire(line)?.let { m ->
+                dekCipher = m.groupValues[1].uppercase(java.util.Locale.ROOT)
+                dekIvHex = m.groupValues[2]
+            }
+        }
+        val cipher = dekCipher ?: return false
+        val ivHex = dekIvHex ?: return false
+        val blockBytes = when (cipher) {
+            "AES-128-CBC", "AES-192-CBC", "AES-256-CBC" -> 16
+            "DES-EDE3-CBC", "DES-CBC" -> 8
+            else -> return false
+        }
+        if (ivHex.length != blockBytes * 2 || bodyStart < 0 || bodyStart >= endIdx) return false
+        val b64 = buildString {
+            for (i in bodyStart until endIdx) append(lines[i].filterNot(Char::isWhitespace))
+        }
+        if (b64.isEmpty()) return false
+        return try {
+            val raw = Base64.decode(b64)
+            val ok = raw.isNotEmpty() && raw.size % blockBytes == 0
+            raw.fill(0)
+            ok
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun extractEmbeddedComment(pem: String, passphrase: String): String {

@@ -35,7 +35,7 @@
     <string name="key_passphrase_optional">Key passphrase (optional)</string>
     <string name="field_key_passphrase">Key passphrase</string>
     <string name="key_import_file">Import from file</string>
-    <string name="key_private_pem_hint">OpenSSH, PEM (RSA / ECDSA) or PPK (.ppk)</string>
+    <string name="key_private_pem_hint">OpenSSH, PEM / PKCS#8 or PPK (.ppk)</string>
     <string name="form_private_key_invalid">Unrecognized or unsupported private key.</string>
     <string name="form_key_passphrase_required">This key is encrypted. Enter its passphrase.</string>
     <string name="form_key_passphrase_wrong">Incorrect passphrase, or the key is corrupted.</string>

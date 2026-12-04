@@ -13,11 +13,9 @@ import net.schmizz.keepalive.KeepAliveProvider
 import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.direct.DirectConnection
-import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
 import net.schmizz.sshj.userauth.password.PasswordFinder
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.IOException
-import java.io.StringReader
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -52,6 +50,7 @@ class SshConnector(
         dialHost: String? = null,
     ): SSHClient {
         val config = DefaultConfig().apply {
+            keyExchangeFactories = listOf(MlKem768X25519Sha256.Factory()) + keyExchangeFactories
             if (heartbeat) keepAliveProvider = KeepAliveProvider.HEARTBEAT
         }
         val client = if (network == null) SSHClient(config) else object : SSHClient(config) {
@@ -147,20 +146,9 @@ class SshConnector(
             AuthType.PASSWORD -> client.authPassword(h.username, h.password)
             AuthType.KEY -> {
                 val normalizedPem = com.briqt.moke.data.normalizeKeyPem(h.privateKeyPem)
-                if (EncryptedPkcs8.matches(normalizedPem)) {
-                    // 加口令的 PKCS#8 不走 sshj 自己的解密（Android 上会空指针），见 EncryptedPkcs8。
-                    val passChars = h.passphrase.toCharArray()
-                    val plain = try {
-                        EncryptedPkcs8.decryptToPem(normalizedPem, passChars)
-                    } finally {
-                        passChars.fill('\u0000')
-                    }
-                    val kp = PKCS8KeyFile().apply { init(StringReader(plain)) }
-                    client.authPublickey(h.username, kp)
-                } else {
-                    val kp = client.loadKeys(normalizedPem, null, keyPasswordFinder(h.passphrase))
-                    client.authPublickey(h.username, kp)
-                }
+                val kp = SshKeys.loadKeyProvider(normalizedPem, h.passphrase)
+                    ?: throw IOException("Unsupported private key format")
+                client.authPublickey(h.username, kp)
             }
         }
     }

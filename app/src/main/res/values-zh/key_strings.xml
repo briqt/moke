@@ -33,7 +33,7 @@
     <string name="key_passphrase_optional">私钥口令（可选）</string>
     <string name="field_key_passphrase">私钥口令</string>
     <string name="key_import_file">从文件导入</string>
-    <string name="key_private_pem_hint">支持 OpenSSH、PEM（RSA / ECDSA）或 PPK（.ppk）</string>
+    <string name="key_private_pem_hint">支持 OpenSSH、PEM / PKCS#8 或 PPK（.ppk）</string>
     <string name="form_private_key_invalid">无法识别或暂不支持此私钥格式。</string>
     <string name="form_key_passphrase_required">此私钥受口令保护，请填写口令。</string>
     <string name="form_key_passphrase_wrong">私钥口令不正确，或文件已损坏。</string>
