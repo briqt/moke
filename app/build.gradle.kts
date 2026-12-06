@@ -20,8 +20,8 @@ android {
         applicationId = "com.briqt.moke"
         minSdk = 30
         targetSdk = 36
-        versionCode = 82
-        versionName = "0.2.6-rc.1"
+        versionCode = 83
+        versionName = "0.2.6-rc.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         // mosh native 仅打包 arm64-v8a（scripts/build-mosh-native.sh）。
