@@ -77,7 +77,10 @@ class TelnetTransport(
         cellHeightPixels: Int,
     ) {
         if (!resources.start()) {
-            if (closed && !resources.started) resources.finish { session.onTransportFinished(0) }
+            if (closed && !resources.started) {
+                engine.close()
+                resources.finish { session.onTransportFinished(0) }
+            }
             return
         }
         windowSize.initialize(TerminalWindowSize(columns, rows, cellWidthPixels, cellHeightPixels))
@@ -218,6 +221,7 @@ class TelnetTransport(
             } finally {
                 resources.stop().invoke()
                 stopAuxiliaryWork()
+                engine.close()
                 out = null
                 rawSocket = null
                 pendingJumpClient = null
@@ -301,6 +305,9 @@ class TelnetTransport(
         if (!closeRequested.compareAndSet(false, true)) return
         val cleanup = resources.stop()
         stopAuxiliaryWork()
+        if (!resources.started) {
+            engine.close()
+        }
         val sock = rawSocket
         val pendingJump = pendingJumpClient
         val tunnel = jumpTunnel

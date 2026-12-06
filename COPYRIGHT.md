@@ -1,6 +1,6 @@
 # 版权与许可说明
 
-moke 的产品层代码（主要为 `app/` 模块）版权归 briqt 所有，以 **GNU General Public License v3.0 或更高版本**（GPL-3.0-or-later）发布。完整许可文本见 [LICENSE](LICENSE)。
+moke 的产品层与核心模块代码（`app/` 与 `core/`）版权归 briqt 所有，以 **GNU General Public License v3.0 或更高版本**（GPL-3.0-or-later）发布。完整许可文本见 [LICENSE](LICENSE)。
 
 ```
 Copyright (C) 2026 briqt

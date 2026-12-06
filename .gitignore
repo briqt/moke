@@ -24,6 +24,13 @@ app/libs/netbridge.aar
 app/libs/netbridge-artifacts/
 app/libs/netbridge.aar.fingerprint
 app/libs/netbridge-sources.jar
+app/libs/.netbridge-publish.*
+
+# rust-core（Rust + UniFFI）产物：由 scripts/build-rust-core.sh 生成（不入库）
+core/target/
+app/libs/rust-core
+app/libs/rust-core-artifacts/
+app/libs/.rust-core-publish.*
 
 # webviewer 构建期前端依赖（产物入库至 app/src/main/assets/viewer/）
 webviewer/node_modules/

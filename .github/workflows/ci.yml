@@ -45,6 +45,37 @@ jobs:
       - name: Install NDK r30
         run: sdkmanager --install "ndk;30.0.16248370"
 
+      # core（Rust）：版本与交叉编译目标取 core/rust-toolchain.toml，依赖由 core/Cargo.lock 锁定。
+      - name: Set up Rust
+        working-directory: core
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-linux-android
+          rustup component add clippy
+
+      - name: Rust cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            build/rust-target/
+          key: rust-${{ runner.os }}-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock') }}
+          restore-keys: |
+            rust-${{ runner.os }}-
+
+      - name: Rust tests & clippy
+        working-directory: core
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/build/rust-target
+        run: |
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build Rust core
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-rust-core.sh
+
       - name: Build netbridge AAR
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
 

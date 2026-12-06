@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# 构建 core/（Rust 通用内核 + UniFFI Kotlin 绑定 + 本机单测动态库）→ app/libs/rust-core（不入库）。
+#
+# 版本全部锁定：Rust 编译器与目标取 core/rust-toolchain.toml（本机不符即失败，不静默下载），
+# 依赖取 core/Cargo.lock（--locked），NDK 锁定 30.0.16248370，同时校验第三方依赖许可证不含传染性
+# GPL/LGPL 且产物满足 16 KB 页大小对齐与路径脱敏。
+set -euo pipefail
+
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CORE_DIR="$REPO_ROOT/core"
+OUT="$REPO_ROOT/app/libs/rust-core"
+WORK="$REPO_ROOT/build/rust-target"
+VERIFY="$REPO_ROOT/scripts/verify-rust-core.sh"
+NDK_VERSION="30.0.16248370"
+
+if [ -d "$HOME/.cargo/bin" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+# Reusing already verified artifacts needs no compiler or NDK invocation.
+if bash "$VERIFY" check >/dev/null 2>&1; then
+  bash "$VERIFY" check
+  exit 0
+fi
+
+inputs="$(bash "$VERIFY" fingerprint)"
+
+want="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$CORE_DIR/rust-toolchain.toml")"
+[ -n "$want" ] || { echo "无法从 core/rust-toolchain.toml 读取锁定版本"; exit 1; }
+export RUSTUP_AUTO_INSTALL=0
+unset RUSTUP_TOOLCHAIN
+have="$(cd "$CORE_DIR" && rustc -V 2>/dev/null | awk '{print $2}' || true)"
+[ "$have" = "$want" ] || { echo "需要 rustc $want，当前为 ${have:-未安装}"; exit 1; }
+
+target_libdir="$(cd "$CORE_DIR" && rustc --print target-libdir --target aarch64-linux-android 2>/dev/null || true)"
+[ -n "$target_libdir" ] && [ -d "$target_libdir" ] || {
+  echo "缺少 Rust 交叉目标标准库 aarch64-linux-android（rustup target add aarch64-linux-android）"
+  exit 1
+}
+
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}"
+[ -n "$NDK" ] || NDK="${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/$NDK_VERSION"
+[ -d "$NDK" ] || { echo "找不到 NDK $NDK_VERSION，请设置 ANDROID_NDK_HOME"; exit 1; }
+grep -Fxq "Pkg.Revision = $NDK_VERSION" "$NDK/source.properties" || { echo "NDK 版本不是 $NDK_VERSION：$NDK"; exit 1; }
+
+case "$(uname -s)" in
+  Linux)
+    HOST_TAG="linux-x86_64"
+    HOST_LIB_NAME="libmoke_core.so"
+    ;;
+  Darwin)
+    HOST_TAG="darwin-x86_64"
+    HOST_LIB_NAME="libmoke_core.dylib"
+    ;;
+  *)
+    echo "不支持的构建宿主系统：$(uname -s)"
+    exit 1
+    ;;
+esac
+
+TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+CLANG="$TC/bin/aarch64-linux-android30-clang"
+READELF="$TC/bin/llvm-readelf"
+STRIP="$TC/bin/llvm-strip"
+[ -x "$CLANG" ] || { echo "找不到 NDK 编译器：$CLANG"; exit 1; }
+
+echo "==> 校验 core 第三方依赖许可证（禁止仅传染性 GPL / AGPL / LGPL 依赖）"
+META_JSON="$(mktemp "${TMPDIR:-/tmp}/moke-cargo-meta.XXXXXX.json")"
+STAGE=""
+LINK_DIR=""
+complete=false
+cleanup() {
+  rm -f -- "$META_JSON"
+  if [ "$complete" = false ] && [ -n "$STAGE" ]; then rm -rf -- "$STAGE"; fi
+  if [ -n "$LINK_DIR" ]; then rm -rf -- "$LINK_DIR"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+(cd "$CORE_DIR" && cargo metadata --format-version 1 --locked > "$META_JSON")
+python3 - "$META_JSON" <<'PY'
+import json, re, sys
+
+ALLOWED_LICENSES = {
+    "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC",
+    "MPL-2.0", "Unicode-3.0", "Unicode-DFS-2016", "Unlicense",
+    "Zlib", "CC0-1.0", "BSL-1.0",
+}
+ALLOWED_EXCEPTIONS = {"LLVM-exception"}
+
+def eval_spdx(expr: str) -> bool:
+    tokens = re.findall(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.\-+]+", expr)
+    pos = 0
+
+    def parse_or() -> bool:
+        nonlocal pos
+        val = parse_and()
+        while pos < len(tokens) and tokens[pos] == "OR":
+            pos += 1
+            rhs = parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and() -> bool:
+        nonlocal pos
+        val = parse_atom()
+        while pos < len(tokens) and tokens[pos] == "AND":
+            pos += 1
+            rhs = parse_atom()
+            val = val and rhs
+        return val
+
+    def parse_atom() -> bool:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError("unexpected end")
+        tok = tokens[pos]
+        if tok == "(":
+            pos += 1
+            val = parse_or()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise ValueError("unclosed '('")
+            pos += 1
+            return val
+        pos += 1
+        ok = tok in ALLOWED_LICENSES
+        if pos < len(tokens) and tokens[pos] == "WITH":
+            pos += 1
+            if pos >= len(tokens):
+                raise ValueError("dangling WITH")
+            exc = tokens[pos]
+            pos += 1
+            ok = ok and (exc in ALLOWED_EXCEPTIONS)
+        return ok
+
+    # Handle legacy slash separator such as "MIT/Apache-2.0"
+    normalized = re.sub(r"(?<=[A-Za-z0-9])/(?=[A-Za-z0-9])", " OR ", expr)
+    tokens = re.findall(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.\-+]+", normalized)
+    if not tokens:
+        return False
+    res = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"trailing tokens: {tokens[pos:]}")
+    return res
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    meta = json.load(f)
+
+pkgs = {p["id"]: p for p in meta["packages"]}
+resolve = {n["id"]: n["deps"] for n in meta["resolve"]["nodes"]}
+root = next(pid for pid, p in pkgs.items() if p["name"] == "moke-ffi")
+
+seen, stack = set(), [root]
+while stack:
+    cur = stack.pop()
+    if cur in seen:
+        continue
+    seen.add(cur)
+    for d in resolve[cur]:
+        if any(k.get("kind") in (None, "build") for k in d.get("dep_kinds", [{"kind": None}])):
+            stack.append(d["pkg"])
+
+bad = []
+for pid in sorted(seen):
+    p = pkgs[pid]
+    if p.get("source") is None:
+        continue
+    lic = (p.get("license") or "").strip()
+    if not lic:
+        bad.append(f"{p['name']}@{p['version']}: missing license metadata")
+        continue
+    try:
+        allowed = eval_spdx(lic)
+    except ValueError as err:
+        bad.append(f"{p['name']}@{p['version']}: invalid SPDX '{lic}' ({err})")
+        continue
+    if not allowed:
+        bad.append(f"{p['name']}@{p['version']}: disallowed license '{lic}'")
+
+if bad:
+    for item in bad:
+        print(f"ERROR: {item}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+mkdir -p "$WORK" "$(dirname "$OUT")/rust-core-artifacts"
+STAGE="$(mktemp -d "$(dirname "$OUT")/rust-core-artifacts/gen.XXXXXXXX")"
+mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/host" "$STAGE/kotlin"
+
+export CARGO_TARGET_DIR="$WORK"
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+SEP=$'\x1f'
+COMMON_REMAP="--remap-path-prefix=${REPO_ROOT}=.${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup"
+
+echo "==> 构建本机测试动态库（rustc $want，$HOST_LIB_NAME）"
+(
+  cd "$CORE_DIR"
+  export CARGO_ENCODED_RUSTFLAGS="$COMMON_REMAP"
+  cargo build -p moke-ffi --release --locked
+)
+cp -f "$WORK/release/$HOST_LIB_NAME" "$STAGE/host/$HOST_LIB_NAME"
+
+echo "==> 构建 Android arm64-v8a 动态库（NDK $NDK_VERSION，API 30，16 KB 页对齐）"
+(
+  cd "$CORE_DIR"
+  export CC_aarch64_linux_android="$CLANG"
+  export AR_aarch64_linux_android="$TC/bin/llvm-ar"
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
+  export CARGO_ENCODED_RUSTFLAGS="-C${SEP}link-arg=-Wl,-z,max-page-size=16384${SEP}-C${SEP}link-arg=-Wl,--build-id=none${SEP}${COMMON_REMAP}"
+  cargo build -p moke-ffi --target aarch64-linux-android --release --locked
+)
+ANDROID_RAW_SO="$WORK/aarch64-linux-android/release/libmoke_core.so"
+ANDROID_SO="$STAGE/jniLibs/arm64-v8a/libmoke_core.so"
+cp -f "$ANDROID_RAW_SO" "$ANDROID_SO"
+
+echo "==> 生成 UniFFI Kotlin 强类型绑定"
+(
+  cd "$CORE_DIR"
+  cargo run -p moke-bindgen --locked -- generate \
+    --library "$ANDROID_RAW_SO" \
+    --language kotlin \
+    --out-dir "$STAGE/kotlin" \
+    --no-format
+)
+
+"$STRIP" --strip-unneeded "$ANDROID_SO"
+if command -v strip >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
+  strip --strip-unneeded "$STAGE/host/$HOST_LIB_NAME"
+fi
+
+# 校验所有 PT_LOAD 段对齐 >= 16 KB (0x4000)，且至少存在一个 LOAD 段（兼容 mawk / BSD 环境）
+"$READELF" -lW "$ANDROID_SO" | python3 -c '
+import sys
+loads = []
+for line in sys.stdin:
+    parts = line.split()
+    if parts and parts[0] == "LOAD":
+        loads.append((line.rstrip(), int(parts[-1], 0)))
+if not loads:
+    print("ERROR: no PT_LOAD segments found in libmoke_core.so", file=sys.stderr)
+    sys.exit(1)
+bad = [raw for raw, align in loads if align < 16384]
+if bad:
+    print("ERROR: libmoke_core.so PT_LOAD alignment < 16 KB:", file=sys.stderr)
+    for raw in bad:
+        print(raw, file=sys.stderr)
+    sys.exit(1)
+'
+
+bash "$VERIFY" record "$STAGE" "$inputs"
+
+complete=true
+LINK_DIR="$(mktemp -d "$(dirname "$OUT")/.rust-core-publish.XXXXXXXX")"
+ln -s "rust-core-artifacts/$(basename "$STAGE")" "$LINK_DIR/rust-core"
+if [ "$(uname -s)" = "Darwin" ]; then
+  mv -fh "$LINK_DIR/rust-core" "$OUT"
+else
+  mv -fT -- "$LINK_DIR/rust-core" "$OUT"
+fi
+bash "$VERIFY" check
+echo "==> 完成：$OUT（Android .so $(du -h "$ANDROID_SO" | cut -f1)）"

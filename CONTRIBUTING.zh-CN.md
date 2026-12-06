@@ -14,10 +14,11 @@
 
 ## 构建条件
 
-以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Git、curl、tar 与 unzip。
+以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Python 3、Git、curl、tar 与 unzip。
 
 - **JDK 25**，与 CI 一致；使用仓库自带的 Gradle wrapper。Gradle、Android Gradle Plugin 与 Kotlin 版本锁定在 `gradle/wrapper/gradle-wrapper.properties` 和 `gradle/libs.versions.toml`。
 - **Android SDK 平台 37.2**、锁定的 Android Gradle Plugin 所需的 Build-Tools，以及 **NDK r30（`30.0.16248370`）**。应用支持 Android 11 及以上，仅打包 `arm64-v8a`。
+- **Rust**：安装 `core/rust-toolchain.toml` 指定的准确版本并添加 `aarch64-linux-android` 目标；Rust 依赖由 `core/Cargo.toml`、`core/Cargo.lock` 锁定。
 - **Go**：安装 `netbridge/go.mod` 指定的准确版本：优先 `toolchain`，未声明时使用 `go` 行。网络构建脚本发现本机版本不符会报错，不会自动下载工具链。Go 依赖与 gomobile/gobind 由 `netbridge/go.mod`、`netbridge/go.sum` 锁定。
 
 设置 SDK、NDK 路径；若尚无 `local.properties`，创建并填写 SDK 路径：
@@ -28,19 +29,21 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 # local.properties: sdk.dir=/path/to/Android/sdk
 ```
 
-两个 native 构建脚本均接受 `ANDROID_NDK_HOME` 或 `ANDROID_NDK`，前者优先。
+三个 native 构建脚本均接受 `ANDROID_NDK_HOME` 或 `ANDROID_NDK`，前者优先。
 
-## 网络桥接与 Debug 构建
+## 核心模块、网络桥接与 Debug 构建
 
-每次应用构建都需要 Go 网络桥接产物：
+每次应用构建都需要 Rust 核心模块与 Go 网络桥接产物：
 
 ```bash
+bash scripts/build-rust-core.sh
+bash scripts/verify-rust-core.sh check
 bash scripts/build-netbridge.sh
 bash scripts/verify-netbridge.sh check
 ./gradlew assembleDebug
 ```
 
-脚本生成 `app/libs/netbridge.aar` 及其内容指纹。已验证且与当前输入一致的产物会直接复用，否则按锁定输入重新构建。Gradle 构建前核对生产 Go 源码、依赖锁、构建参数与 AAR 摘要；产物缺失、陈旧或损坏时，须重新运行构建脚本，Gradle 不会自动重建。不要只复制 AAR 而遗漏生成的指纹，也不要手工修改指纹。
+上述脚本分别生成 `app/libs/rust-core` 与 `app/libs/netbridge.aar` 及其内容指纹。已验证且与当前输入一致的产物会直接复用，否则按锁定输入重新构建。Gradle 构建前核对生产源码、依赖锁、构建参数与产物摘要；产物缺失、陈旧或损坏时，须重新运行对应构建脚本，Gradle 不会自动重建。不要只复制产物而遗漏生成的指纹，也不要手工修改指纹。
 
 Debug APK 位于 `app/build/outputs/apk/debug/`。Debug 可以不准备 mosh native，此时 mosh 不可用。主字体与符号兜底资源已入库；中文默认使用系统字体，也可在字体管理中下载或导入其他字体。
 
@@ -62,7 +65,9 @@ APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不�
 
 ```bash
 ./gradlew testDebugUnitTest lintDebug
+(cd core && cargo test --workspace --locked)
 (cd netbridge && go test -race -count=1 ./...)
+bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
 ```
 
@@ -72,7 +77,7 @@ bash scripts/test-verify-netbridge.sh
 (cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
 ```
 
-CI 执行 Go race 测试、网络桥接与 Debug 构建、随包字体校验、JVM 测试和 Android Lint。发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
+CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接及 Debug 构建、随包字体校验、JVM 测试和 Android Lint。发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
 
 ## 代码约定
 

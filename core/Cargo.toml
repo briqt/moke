@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/moke-telnet",
+    "crates/moke-ffi",
+    "crates/moke-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+encoding_rs = "0.8.44"
+moke-telnet = { path = "crates/moke-telnet" }
+uniffi = "0.33.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Keep symbols during Cargo build so uniffi-bindgen can inspect UNIFFI_META_*
+# symbols before build-rust-core.sh strips the packaged shared libraries.
+# Keep unwind enabled so UniFFI's FFI boundary catches unexpected panics and
+# surfaces them as host exceptions instead of aborting active SSH sessions.
+panic = "unwind"

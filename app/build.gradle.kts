@@ -5,6 +5,8 @@ plugins {
 
 // 网络（tailnet / 代理 / mosh 中继）的 Go 部分：scripts/build-netbridge.sh 生成，不入库。
 val netbridgeAar = file("libs/netbridge.aar")
+// 通用核心引擎（Rust + UniFFI）：scripts/build-rust-core.sh 生成，不入库。
+val rustCoreDir = file("libs/rust-core")
 
 android {
     namespace = "com.briqt.moke"
@@ -69,6 +71,24 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            jniLibs.directories.add("libs/rust-core/jniLibs")
+            kotlin.directories.add("libs/rust-core/kotlin")
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            val hostLibDir = rustCoreDir.resolve("host")
+            it.inputs.dir(hostLibDir)
+                .withPropertyName("rustCoreHostLibs")
+                .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+            it.jvmArgs("--enable-native-access=ALL-UNNAMED")
+            it.systemProperty("jna.library.path", hostLibDir.absolutePath)
+        }
+    }
+
     packaging {
         dex {
             // minSdk ≥ 28 时 AGP 默认不压缩 dex（面向应用商店按需压缩下载）；moke 直接分发 APK，
@@ -115,6 +135,7 @@ dependencies {
     implementation(libs.androidx.browser)
 
     implementation(files(netbridgeAar))
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 
     // SSH 传输（引导 + 交互）
     implementation(libs.sshj)
@@ -126,6 +147,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
+    testImplementation(libs.jna)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
@@ -134,7 +156,12 @@ dependencies {
 tasks.matching { it.name == "preBuild" }.configureEach {
     doFirst {
         // Verification only: never download fonts/tools or rebuild the Go/webviewer artifacts here.
-        for (script in listOf("scripts/verify-netbridge.sh", "scripts/verify-bundled-fonts.sh", "scripts/verify-webviewer.sh")) {
+        for (script in listOf(
+            "scripts/verify-netbridge.sh",
+            "scripts/verify-rust-core.sh",
+            "scripts/verify-bundled-fonts.sh",
+            "scripts/verify-webviewer.sh",
+        )) {
             val process = try {
                 ProcessBuilder("bash", rootProject.file(script).absolutePath, "check")
                     .directory(rootProject.projectDir)

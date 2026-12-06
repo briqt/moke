@@ -44,6 +44,29 @@ jobs:
       - name: Install NDK r30
         run: sdkmanager --install "ndk;30.0.16248370"
 
+      # core（Rust）：版本与交叉编译目标取 core/rust-toolchain.toml，依赖由 core/Cargo.lock 锁定。
+      - name: Set up Rust
+        working-directory: core
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-linux-android
+
+      - name: Rust cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            build/rust-target/
+          key: rust-release-${{ runner.os }}-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock') }}
+          restore-keys: |
+            rust-release-${{ runner.os }}-
+            rust-${{ runner.os }}-
+
+      - name: Build Rust core
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-rust-core.sh
+
       # netbridge（Go）：版本取 netbridge/go.mod（优先 toolchain，否则 go 行）；gomobile 由 go.mod 的 tool 依赖锁定。
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -84,6 +107,8 @@ jobs:
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libmosh-client.so" || { echo "❌ $APK 缺 libmosh-client.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libtermux.so" || { echo "❌ $APK 缺 libtermux.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libgojni.so" || { echo "❌ $APK 缺 libgojni.so"; exit 1; }
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libmoke_core.so" || { echo "❌ $APK 缺 libmoke_core.so"; exit 1; }
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libjnidispatch.so" || { echo "❌ $APK 缺 libjnidispatch.so"; exit 1; }
           echo "✅ native 库已打包"
 
       - name: Verify bundled fonts

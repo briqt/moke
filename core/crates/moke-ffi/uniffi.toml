@@ -1,0 +1,9 @@
+[bindings.kotlin]
+package_name = "com.briqt.moke.core.uniffi"
+cdylib_name = "moke_core"
+android = true
+android_cleaner = true
+
+[bindings.swift]
+module_name = "MokeCore"
+cdylib_name = "moke_core"
