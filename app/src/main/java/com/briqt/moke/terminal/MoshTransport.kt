@@ -12,7 +12,10 @@ import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
-import com.termux.terminal.JNI
+import com.briqt.moke.core.uniffi.ptyCloseFd
+import com.briqt.moke.core.uniffi.ptySetWindowSize
+import com.briqt.moke.core.uniffi.ptySpawnSubprocess
+import com.briqt.moke.core.uniffi.ptyWaitFor
 import com.termux.terminal.TerminalScrollToken
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
@@ -32,7 +35,7 @@ import kotlin.concurrent.withLock
 /**
  * mosh 传输（总纲 §5.5 的落地）：
  *  1. sshj 连上并执行 `mosh-server new`，解析 `MOSH CONNECT <udp_port> <base64_key>`（见 {@link MoshBootstrap}）。
- *  2. 通过 {@link JNI#createSubprocess}（forkpty，Apache-2.0）在**独立子进程**里以 PTY 运行随包的
+ *  2. 通过 Rust `moke-pty`（`libmoke_core.so` 异步信号安全 PTY 启动器）在**独立子进程**里以 PTY 运行随包的
  *     native `libmosh-client.so`（GPLv3，独立可执行文件，仅经 PTY/管道 IPC 交互，不与本应用代码链接）。
  *  3. PTY 主设备 fd 双向桥接到 {@link TerminalSession}；窗口尺寸经 ioctl(TIOCSWINSZ) 传递。
  *
@@ -90,9 +93,9 @@ class MoshTransport(
     private val server = MoshServerProcess(::killOrphanServer)
     private val bootstrapOperation = MoshBootstrapOperation<SshConnector.Connected>()
     private val nativeOps = object : MoshProcessOps {
-        override fun waitFor(pid: Int) = JNI.waitFor(pid)
+        override fun waitFor(pid: Int) = ptyWaitFor(pid)
         override fun kill(pid: Int) = android.system.Os.kill(pid, android.system.OsConstants.SIGKILL)
-        override fun closeFd(fd: Int) = JNI.close(fd)
+        override fun closeFd(fd: Int) = ptyCloseFd(fd)
     }
 
     /** 经网络时 mosh 的 UDP 中继（占网络的一份租约）；会话结束时归还，只归还一次。 */
@@ -108,10 +111,10 @@ class MoshTransport(
         Thread({
             try {
                 // 0) 先确认随包 native 组件在位——缺失时给出可读提示并结束，
-                //    绝不放行到 JNI（否则 System.loadLibrary 抛 UnsatisfiedLinkError 会使 app 闪退）。
+                //    绝不放行到原生桥接（避免缺库导致异常）。
                 val moshBin = File("$nativeLibDir/libmosh-client.so")
-                val termuxBin = File("$nativeLibDir/libtermux.so")
-                if (!moshBin.exists() || !termuxBin.exists()) {
+                val coreBin = File("$nativeLibDir/libmoke_core.so")
+                if (!moshBin.exists() || !coreBin.exists()) {
                     feed(session, "\r\n" + appContext.localized(R.string.mosh_unavailable) + "\r\n")
                     failConnect(session, null)
                     return@Thread
@@ -172,17 +175,21 @@ class MoshTransport(
                 )
                 // 引导期间会话已被关掉：不再起客户端（否则本地子进程与中继都没人收），由下方收掉远端。
                 check(!closed) { "session closed during bootstrap" }
-                val pidArr = IntArray(1)
                 val size = windowSize.current()
-                val fd = JNI.createSubprocess(
-                    bin, appContext.filesDir.absolutePath,
-                    arrayOf("mosh-client", clientHost, clientPort.toString()),
-                    env, pidArr, size.rows, size.columns, size.cellWidthPixels, size.cellHeightPixels,
+                val spawned = ptySpawnSubprocess(
+                    cmd = bin,
+                    cwd = appContext.filesDir.absolutePath,
+                    args = listOf("mosh-client", clientHost, clientPort.toString()),
+                    envVars = env.toList(),
+                    rows = size.rows,
+                    columns = size.columns,
+                    cellWidth = size.cellWidthPixels,
+                    cellHeight = size.cellHeightPixels,
                 )
                 // Positive pid ownership starts here, BEFORE adoptFd, streams, callbacks or closed checks.
                 // Even if close won while native create was running, own() kills/closes the late child;
                 // the already-running unique waiter still reaps it and reports completion.
-                val process = MoshChildProcess.start(pidArr[0], fd, nativeOps, server::cleanup) { code ->
+                val process = MoshChildProcess.start(spawned.pid, spawned.masterFd, nativeOps, server::cleanup) { code ->
                     runCatching {
                         if (code == 0 && resources.established) server.disarm() else server.cleanup()
                     }
@@ -196,7 +203,9 @@ class MoshTransport(
                 out = FileOutputStream(descriptor.fileDescriptor)
                 windowSize.attach { size ->
                     if (!closed) process.withFd { fd ->
-                        JNI.setPtyWindowSize(fd, size.rows, size.columns, size.cellWidthPixels, size.cellHeightPixels)
+                        runCatching {
+                            ptySetWindowSize(fd, size.rows, size.columns, size.cellWidthPixels, size.cellHeightPixels)
+                        }
                     }
                 }
                 if (!resources.establish { onEstablished?.invoke() }) {
@@ -549,6 +558,6 @@ internal object MoshPty {
     fun isClosed(error: Throwable): Boolean =
         generateSequence(error as Throwable?) { it.cause }.any { cause ->
             val message = cause.message.orEmpty().uppercase()
-            message.contains("EIO") || message.contains("I/O ERROR")
+            message.contains("EIO") || message.contains("I/O ERROR") || message.contains("INPUT/OUTPUT ERROR")
         }
 }

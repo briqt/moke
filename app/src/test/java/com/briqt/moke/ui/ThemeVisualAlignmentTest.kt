@@ -60,4 +60,13 @@ class ThemeVisualAlignmentTest {
             assertFalse("$name should use MokeSegmentedChoices instead of FilterChip", text.contains("FilterChip("))
         }
     }
+
+    @Test
+    fun `notification dot delegates to Material3 6dp Badge so BadgedBox anchors at top-right corner`() {
+        val components = File(uiDir, "Components.kt").readText()
+        val home = File(uiDir, "HomeScreen.kt").readText()
+        assertTrue("Dot() must delegate to Material 3 Badge()", components.contains("Badge("))
+        assertFalse("Dot() must not expose custom >6dp size parameter that breaks BadgedBox offset", components.contains("Dot(size"))
+        assertFalse("HomeScreen BadgedBox must not pass >6dp Dot size", home.contains("Dot(size"))
+    }
 }

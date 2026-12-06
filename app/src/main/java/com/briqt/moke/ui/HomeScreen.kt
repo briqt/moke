@@ -453,11 +453,11 @@ private data class NavSpec(val tab: HomeTab, val icon: ImageVector, val label: S
 @Composable
 private fun NavIcon(spec: NavSpec) {
     when {
-        // 计数用中性小方块；「有新版」用朱砂小印（M3 Badge 默认是 error 色，那语义是"出错/警告"）。
+        // 计数用中性小方块；「有新版」用 M3 官方 6dp 朱砂圆点（宽度须 <= 6dp 以锚定图标右上角外缘）。
         spec.count != null -> BadgedBox(badge = { CountBadge(spec.count.toString()) }) {
             Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))
         }
-        spec.dot -> BadgedBox(badge = { Dot(size = 7.dp) }) {
+        spec.dot -> BadgedBox(badge = { Dot() }) {
             Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))
         }
         else -> Icon(spec.icon, contentDescription = spec.label, modifier = Modifier.size(24.dp))

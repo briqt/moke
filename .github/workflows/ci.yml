@@ -85,6 +85,9 @@ jobs:
       - name: Verify bundled fonts
         run: bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Verify 16 KB ELF alignment
+        run: bash scripts/verify-elf-alignment.sh apk app/build/outputs/apk/debug/app-debug.apk
+
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 

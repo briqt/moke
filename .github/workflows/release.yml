@@ -100,16 +100,16 @@ jobs:
           MOKE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
-      # 守卫：确保 mosh native 库已打进 APK，避免再次发出「选 mosh 即崩」的包。
-      - name: Verify native libs packaged
+      # 守卫：确保全部原生库已打进 APK 且满足 16 KB (0x4000) 页对齐。
+      - name: Verify native libs packaged & 16 KB aligned
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libmosh-client.so" || { echo "❌ $APK 缺 libmosh-client.so"; exit 1; }
-          unzip -l "$APK" | grep -q "lib/arm64-v8a/libtermux.so" || { echo "❌ $APK 缺 libtermux.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libgojni.so" || { echo "❌ $APK 缺 libgojni.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libmoke_core.so" || { echo "❌ $APK 缺 libmoke_core.so"; exit 1; }
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libjnidispatch.so" || { echo "❌ $APK 缺 libjnidispatch.so"; exit 1; }
-          echo "✅ native 库已打包"
+          bash scripts/verify-elf-alignment.sh apk "$APK"
+          echo "✅ native 库已打包并通过 16 KB 页对齐校验"
 
       - name: Verify bundled fonts
         run: bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk

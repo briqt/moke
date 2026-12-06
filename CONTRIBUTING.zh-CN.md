@@ -55,7 +55,7 @@ bash scripts/build-mosh-native.sh arm64-v8a
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 ```
 
-mosh 脚本从仓库的 PTY JNI 构建 `libtermux.so`，从 mosh 1.4.0 源码及锁定的 rjyo/mosh-android 预编译库构建 `libmosh-client.so`，输出到 `app/src/main/jniLibs/arm64-v8a/`。修改 JNI 或 native 构建输入后须重建；二进制不入库。
+mosh 脚本从 mosh 1.4.0 源码及锁定的 rjyo/mosh-android 预编译库构建 16 KB 页对齐的 `libmosh-client.so`，输出到 `app/src/main/jniLibs/arm64-v8a/`。修改 mosh native 构建输入后须重建；二进制不入库。
 
 APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不符的字体。Release APK 位于 `app/build/outputs/apk/release/`。发布签名通过 `MOKE_KEYSTORE`、`MOKE_KEYSTORE_PASSWORD`、`MOKE_KEY_ALIAS`、`MOKE_KEY_PASSWORD` 配置；本地未配置签名时会使用 debug 密钥，不能替代固定签名的公开发布包。
 

@@ -4,8 +4,7 @@
 
 ## 本项目的修改
 
-- `TerminalSession.java` 与新增的 `TerminalTransport.java`：会话改为传输无关，不再自行启动本地 shell；远端输出经 `ByteQueue` 与主线程 `Handler` 进入模拟器。保留视图所需的会话 API，分别上报连接失败与会话结束，状态文案由应用层提供。
-- `JNI.java` 与 `src/main/jni/termux.c`：公开 PTY JNI，供应用以独立子进程运行 mosh；`waitFor` 在 `waitpid` 被信号打断时重试，其他等待错误向 Java 抛出异常。
+- `TerminalSession.java` 与新增的 `TerminalTransport.java`：会话改为传输无关，不再自行启动本地 shell，并移除本地 PTY JNI（子进程 PTY 由顶层 `core/` Rust 内核承载）；远端输出经 `ByteQueue` 与主线程 `Handler` 进入模拟器。保留视图所需的会话 API，分别上报连接失败与会话结束，状态文案由应用层提供。
 - `TerminalEmulator.java`、`TerminalRow.java`、`TerminalBuffer.java`：识别 DECSET 1003 鼠标跟踪状态，提供 `isBracketedPasteMode()` 查询，解析 OSC 9 / OSC 777 通知，并在行折行与重排时跟踪宽字符跳格状态及缓冲区代数。
 - 新增 `TerminalBufferSearch.java`：跨软折行逻辑行的大小写不敏感子串查找与宽字符列区间映射（无 Android 依赖，由单元测试覆盖）。
 - `TerminalOutput.java`、`TerminalSessionClient.java` 与 `TerminalSession.java`：传递终端通知回调，由应用层决定是否提醒用户。

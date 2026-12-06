@@ -9,6 +9,7 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.sftp.TransferManager
 import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,14 +61,19 @@ class MokeApplication : Application() {
      */
     private fun mirrorHostKeyPolicy() {
         val settings = SettingsStore(this)
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+                Log.w("moke", "Background settings observer failed", t)
+            },
+        )
+        scope.launch {
             settings.autoTrustNewHostKey.collect { HostKeyPrompt.autoTrust = it }
         }
         // 终端提醒同理：回调来自终端（可能没有界面），读进程作用域的镜像。
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        scope.launch {
             settings.terminalAlerts.collect { com.briqt.moke.terminal.TerminalAlerts.enabled = it }
         }
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        scope.launch {
             settings.backgroundWakeLock.collect { com.briqt.moke.terminal.BackgroundKeepalive.wakeLockEnabled = it }
         }
     }

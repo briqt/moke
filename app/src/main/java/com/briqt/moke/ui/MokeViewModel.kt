@@ -251,14 +251,27 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val appVersion: String =
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0" }.getOrDefault("0")
 
+    private inline fun launchStartupTask(
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+        crossinline block: suspend () -> Unit,
+    ) = viewModelScope.launch(dispatcher) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            android.util.Log.w("moke", "Startup background task failed", t)
+        }
+    }
+
     /**
      * 启动时静默查一次更新：不打扰、失败静默丢弃；6 小时内不重复查（避免每次冷启都打网络）。
      * 查到的 tag 落库，UI 只以小圆点提示。
      */
-    private fun checkUpdateSilently() = viewModelScope.launch(Dispatchers.IO) {
+    private fun checkUpdateSilently() = launchStartupTask {
         val last = settings.lastUpdateCheckAt.first()
         val now = System.currentTimeMillis()
-        if (now - last < 6 * 60 * 60 * 1000L) return@launch
+        if (now - last < 6 * 60 * 60 * 1000L) return@launchStartupTask
         val includeRc = settings.includePrerelease.first()
         when (val r = UpdateChecker.check(appVersion, getApplication(), includeRc)) {
             is UpdateStatus.Available -> settings.recordUpdateCheck(now, r.latest, r.url)
@@ -268,7 +281,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 修复 rc.1 可能把运行态 `tmux attach-session -t '$N'` 污染进保存连接的问题。 */
-    private fun repairLegacyTmuxLoginCommands() = viewModelScope.launch(Dispatchers.IO) {
+    private fun repairLegacyTmuxLoginCommands() = launchStartupTask {
         store.updateAll { current ->
             current.map { host ->
                 if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
@@ -280,12 +293,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      * 升级后只做一次：清掉已经失效的跳板引用（旧版对它们静默直连，清掉后行为不变）。
      * 之后删除跳板机按新规则拒连。主机库解不开时不动，下次启动再试。
      */
-    private fun clearDanglingJumpsOnce() = viewModelScope.launch(Dispatchers.IO) {
-        if (settings.danglingJumpsCleared.first()) return@launch
+    private fun clearDanglingJumpsOnce() = launchStartupTask {
+        if (settings.danglingJumpsCleared.first()) return@launchStartupTask
         if (store.updateAll { clearDanglingJumps(it) }) settings.setDanglingJumpsCleared()
     }
 
-    private fun migrateInlineKeys() = viewModelScope.launch(Dispatchers.IO) {
+    private fun migrateInlineKeys() = launchStartupTask {
         migrateInlineKeysIfNeeded(store, keyStore, sessions.tmuxMemoryMutex)
     }
 
@@ -1419,7 +1432,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // 放在类末尾：init 里要用到上面声明的 settings / appVersion，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
-        viewModelScope.launch { settings.repairUnavailableFontSelections() }
+        launchStartupTask { settings.repairUnavailableFontSelections() }
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
             tmuxTracking.keys.filterNot { it in ids }.toList().forEach { tmuxTracking.remove(it)?.cancel() }

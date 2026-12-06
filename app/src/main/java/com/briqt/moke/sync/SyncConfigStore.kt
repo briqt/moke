@@ -2,8 +2,10 @@ package com.briqt.moke.sync
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.briqt.moke.data.CredentialCrypto
@@ -12,7 +14,10 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
-private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_sync")
+private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "moke_sync",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** 本机保存的同步设置：WebDAV 服务与同步密码。只在本机，不进备份文件。 */
 data class SyncSettings(val webDav: WebDavConfig, val syncPassword: String)

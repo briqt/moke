@@ -10,5 +10,7 @@ name = "moke_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+moke-pty = { workspace = true }
+moke-sync = { workspace = true }
 moke-telnet = { workspace = true }
 uniffi = { workspace = true }

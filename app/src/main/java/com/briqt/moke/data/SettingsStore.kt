@@ -2,32 +2,44 @@ package com.briqt.moke.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_settings")
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "moke_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** 用户上传的本地字体记录（文件存于 filesDir/fonts/<id>.ttf）。 */
 data class UserFont(val id: String, val name: String)
 
 /** 应用设置持久化：配色方案 + 终端主字体/回退字体。 */
-class SettingsStore(
-    private val context: Context,
-    private val preferencesStore: DataStore<Preferences> = context.settingsDataStore,
+class SettingsStore internal constructor(
+    private val fontsRoot: File,
+    private val preferencesStore: DataStore<Preferences>,
 ) {
+    constructor(
+        context: Context,
+        preferencesStore: DataStore<Preferences> = context.settingsDataStore,
+    ) : this(context.filesDir, preferencesStore)
 
     private val colorSchemeKey = stringPreferencesKey("color_scheme_id")
     // 配色随明暗联动：开关 + 浅色模式专用方案（深色模式沿用 colorSchemeKey，保持老数据语义不变）。
@@ -105,109 +117,119 @@ class SettingsStore(
             if (v != null && v in MIN_SPACING..MAX_SPACING) v else DEFAULT_SPACING
     }
 
+    private val safeData: Flow<Preferences> = preferencesStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
     /** 终端配色（关闭联动时的唯一选择；开启联动后作为「深色模式用」那一套）。 */
-    val colorSchemeId: Flow<String> = preferencesStore.data.map { prefs ->
+    val colorSchemeId: Flow<String> = safeData.map { prefs ->
         prefs[colorSchemeKey] ?: TerminalThemes.DEFAULT_ID
     }
 
     /** 浅色模式专用终端配色（仅在联动开启时生效）。 */
-    val lightColorSchemeId: Flow<String> = preferencesStore.data.map { prefs ->
+    val lightColorSchemeId: Flow<String> = safeData.map { prefs ->
         prefs[lightColorSchemeKey] ?: TerminalThemes.DEFAULT_LIGHT_ID
     }
 
     /** 终端配色是否随应用明暗自动切换（默认关，老用户行为不变）。 */
-    val schemeFollowsTheme: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val schemeFollowsTheme: Flow<Boolean> = safeData.map { prefs ->
         // 默认联动：界面跟随系统明暗，终端也跟着走（手机浅色进来就是浅色终端）。用户显式关过的保留 false。
         prefs[schemeFollowsThemeKey] ?: true
     }
 
-    private fun localFontExists(id: String): Boolean = File(context.filesDir, "fonts/$id.ttf").isFile
+    private fun localFontExists(id: String): Boolean = File(fontsRoot, "fonts/$id.ttf").isFile
 
     /** 主字体 id；失效旧选择在迁移完成前也只暴露应用默认值。 */
-    val primaryFontId: Flow<String> = preferencesStore.data.map { prefs ->
+    val primaryFontId: Flow<String> = safeData.map { prefs ->
         FontCatalog.primaryId(prefs[primaryFontKey], ::localFontExists)
     }
 
     /** 空串表示系统回退；不存在的旧字体不能继续显示为有效选择。 */
-    val fallbackFontId: Flow<String> = preferencesStore.data.map { prefs ->
+    val fallbackFontId: Flow<String> = safeData.map { prefs ->
         FontCatalog.fallbackId(prefs[fallbackFontKey], ::localFontExists)
     }
 
     /** 只修正失效的显式字体选择，不触碰本地文件、其他偏好或尚未设置的默认键。 */
-    suspend fun repairUnavailableFontSelections(): Preferences = preferencesStore.edit { prefs ->
-        prefs[primaryFontKey]?.let { stored ->
-            val effective = FontCatalog.primaryId(stored, ::localFontExists)
-            if (stored != effective) prefs[primaryFontKey] = effective
+    suspend fun repairUnavailableFontSelections(): Preferences = try {
+        preferencesStore.edit { prefs ->
+            prefs[primaryFontKey]?.let { stored ->
+                val effective = FontCatalog.primaryId(stored, ::localFontExists)
+                if (stored != effective) prefs[primaryFontKey] = effective
+            }
+            prefs[fallbackFontKey]?.let { stored ->
+                val effective = FontCatalog.fallbackId(stored, ::localFontExists)
+                if (stored != effective) prefs[fallbackFontKey] = effective
+            }
         }
-        prefs[fallbackFontKey]?.let { stored ->
-            val effective = FontCatalog.fallbackId(stored, ::localFontExists)
-            if (stored != effective) prefs[fallbackFontKey] = effective
-        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: IOException) {
+        emptyPreferences()
     }
 
     /** 终端字号（sp，Float 支持 0.5 步进）。新键缺失时迁移旧 Int 键。 */
-    val fontSizeSp: Flow<Float> = preferencesStore.data.map { prefs ->
+    val fontSizeSp: Flow<Float> = safeData.map { prefs ->
         val v = prefs[fontSizeKey] ?: prefs[fontSizeKeyInt]?.toFloat() ?: DEFAULT_FONT_SIZE_SP
         snapFontSize(v)
     }
 
     /** 光标样式：0=方块 1=下划线 2=竖线。 */
-    val cursorStyle: Flow<Int> = preferencesStore.data.map { prefs ->
+    val cursorStyle: Flow<Int> = safeData.map { prefs ->
         (prefs[cursorStyleKey] ?: 0).coerceIn(0, 2)
     }
 
     /** 光标是否闪烁。 */
-    val cursorBlink: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val cursorBlink: Flow<Boolean> = safeData.map { prefs ->
         prefs[cursorBlinkKey] ?: true
     }
 
     /** 终端底部附加键是否显示（默认显示）。 */
-    val extraKeysVisible: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val extraKeysVisible: Flow<Boolean> = safeData.map { prefs ->
         prefs[extraKeysVisibleKey] ?: true
     }
 
     /** 底部快捷键布局。空字符串表示默认两排。 */
-    val extraKeysLayout: Flow<String> = preferencesStore.data.map { prefs ->
+    val extraKeysLayout: Flow<String> = safeData.map { prefs ->
         prefs[extraKeysLayoutKey] ?: ""
     }
 
     /** 应用明暗主题（默认跟随系统）。 */
-    val themeMode: Flow<ThemeMode> = preferencesStore.data.map { prefs ->
+    val themeMode: Flow<ThemeMode> = safeData.map { prefs ->
         ThemeMode.fromName(prefs[themeModeKey], ThemeMode.SYSTEM)
     }
 
     /** 是否使用系统壁纸动态取色（Android 12+ 才生效；默认关，保留墨客品牌色）。 */
-    val dynamicColor: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val dynamicColor: Flow<Boolean> = safeData.map { prefs ->
         prefs[dynamicColorKey] ?: false
     }
 
     /** 终端软键盘模式（默认字符模式，与历史行为一致）。 */
-    val keyboardMode: Flow<KeyboardMode> = preferencesStore.data.map { prefs ->
+    val keyboardMode: Flow<KeyboardMode> = safeData.map { prefs ->
         KeyboardMode.fromName(prefs[keyboardModeKey], KeyboardMode.SECURE)
     }
 
     /** 旧记录的读取兼容，不作为当前连接的滑动设置。 */
-    val scrollMode: Flow<ScrollMode> = preferencesStore.data.map { prefs ->
+    val scrollMode: Flow<ScrollMode> = safeData.map { prefs ->
         ScrollMode.fromName(prefs[scrollModeKey], ScrollMode.SMART)
     }
 
     /** 附加 tmux 后是否下发滚动绑定（默认开；关掉则完全不动远端 tmux 配置）。 */
-    val tmuxScrollSetup: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val tmuxScrollSetup: Flow<Boolean> = safeData.map { prefs ->
         prefs[tmuxScrollSetupKey] ?: true
     }
 
     /** 关闭会话前是否二次确认（默认开）。 */
-    val confirmCloseSession: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val confirmCloseSession: Flow<Boolean> = safeData.map { prefs ->
         prefs[confirmCloseKey] ?: true
     }
 
     /** 终端页保持屏幕常亮（默认开——与历史行为一致；关掉更省电）。 */
-    val keepScreenOn: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val keepScreenOn: Flow<Boolean> = safeData.map { prefs ->
         prefs[keepScreenOnKey] ?: true
     }
 
     /** 退到后台后持有唤醒锁（默认关；开启会增加耗电）。 */
-    val backgroundWakeLock: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val backgroundWakeLock: Flow<Boolean> = safeData.map { prefs ->
         prefs[backgroundWakeLockKey] ?: DEFAULT_BACKGROUND_WAKE_LOCK
     }
 
@@ -218,41 +240,41 @@ class SettingsStore(
      * 后面每次校验都只会确认那把假密钥。所以默认要让用户看一眼指纹再点信任；打开这个开关
      * 就回到静默记录（省事，但首连被劫持不会有任何提示）。
      */
-    val autoTrustNewHostKey: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val autoTrustNewHostKey: Flow<Boolean> = safeData.map { prefs ->
         prefs[autoTrustNewHostKeyKey] ?: false
     }
 
     /** 上次静默检查更新的时间（毫秒；0=从未）。 */
-    val lastUpdateCheckAt: Flow<Long> = preferencesStore.data.map { prefs ->
+    val lastUpdateCheckAt: Flow<Long> = safeData.map { prefs ->
         prefs[lastUpdateCheckKey] ?: 0L
     }
 
     /** 静默检查发现的最新版本 tag（空=无新版；跨启动保留，用于小圆点）。 */
-    val latestSeenTag: Flow<String> = preferencesStore.data.map { prefs ->
+    val latestSeenTag: Flow<String> = safeData.map { prefs ->
         prefs[latestSeenTagKey] ?: ""
     }
 
     /** 与 latestSeenTag 配对的发布页地址（rc 指向 rc 页，正式版指向正式版页；空=无记录）。 */
-    val latestSeenUrl: Flow<String> = preferencesStore.data.map { prefs ->
+    val latestSeenUrl: Flow<String> = safeData.map { prefs ->
         prefs[latestSeenUrlKey] ?: ""
     }
 
     /** 是否把预发布版算进"有更新"（默认关：正式用户不该被 rc 打扰）。 */
-    val includePrerelease: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val includePrerelease: Flow<Boolean> = safeData.map { prefs ->
         prefs[includePrereleaseKey] ?: false
     }
 
     /** 下载目录（SAF 目录树 URI 字符串；空=未选）。 */
-    val downloadTreeUri: Flow<String> = preferencesStore.data.map { prefs ->
+    val downloadTreeUri: Flow<String> = safeData.map { prefs ->
         prefs[downloadTreeKey] ?: ""
     }
 
-    val filesShowHidden: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val filesShowHidden: Flow<Boolean> = safeData.map { prefs ->
         prefs[filesShowHiddenKey] ?: false
     }
 
     /** 存量失效跳板引用是否已一次性清理（见 `clearDanglingJumps`）。 */
-    val danglingJumpsCleared: Flow<Boolean> = preferencesStore.data.map { prefs ->
+    val danglingJumpsCleared: Flow<Boolean> = safeData.map { prefs ->
         prefs[danglingJumpsClearedKey] ?: false
     }
 
@@ -260,7 +282,7 @@ class SettingsStore(
         preferencesStore.edit { it[danglingJumpsClearedKey] = true }
     }
 
-    val filesSort: Flow<FilesSort> = preferencesStore.data.map { prefs ->
+    val filesSort: Flow<FilesSort> = safeData.map { prefs ->
         runCatching { FilesSort.valueOf(prefs[filesSortKey] ?: FilesSort.NAME.name) }
             .getOrDefault(FilesSort.NAME)
     }
@@ -278,29 +300,29 @@ class SettingsStore(
     }
 
     /** 连接页分组显示顺序（组名列表；空=按主机首次出现序）。 */
-    val hostGroupOrder: Flow<List<String>> = preferencesStore.data.map { prefs ->
+    val hostGroupOrder: Flow<List<String>> = safeData.map { prefs ->
         decodeStringList(prefs[hostGroupOrderKey])
     }
     /** 连接页已折叠的分组（组名集合）。 */
-    val hostCollapsedGroups: Flow<Set<String>> = preferencesStore.data.map { prefs ->
+    val hostCollapsedGroups: Flow<Set<String>> = safeData.map { prefs ->
         decodeStringList(prefs[hostCollapsedGroupsKey]).toSet()
     }
     /** 会话页分组维度（默认按项目）。 */
-    val sessionGroupBy: Flow<GroupBy> = preferencesStore.data.map { prefs ->
+    val sessionGroupBy: Flow<GroupBy> = safeData.map { prefs ->
         GroupBy.fromName(prefs[sessionGroupByKey], GroupBy.PROJECT)
     }
     /** 会话页排序维度（默认按创建时间）。 */
-    val sessionSortBy: Flow<SortBy> = preferencesStore.data.map { prefs ->
+    val sessionSortBy: Flow<SortBy> = safeData.map { prefs ->
         SortBy.fromName(prefs[sessionSortByKey], SortBy.CREATED)
     }
 
     /** 行距倍数（1.0=字体自然行距）。 */
-    val lineSpacing: Flow<Float> = preferencesStore.data.map { prefs ->
+    val lineSpacing: Flow<Float> = safeData.map { prefs ->
         sanitizeSpacing(prefs[lineSpacingKey])
     }
 
     /** 字间距倍数（1.0=正常）。 */
-    val letterSpacing: Flow<Float> = preferencesStore.data.map { prefs ->
+    val letterSpacing: Flow<Float> = safeData.map { prefs ->
         sanitizeSpacing(prefs[letterSpacingKey])
     }
 
@@ -398,7 +420,7 @@ class SettingsStore(
     }
 
     /** 响铃与通知提醒：默认关闭（通用终端能力，按需开启）。 */
-    val terminalAlerts: Flow<Boolean> = preferencesStore.data.map { prefs -> prefs[terminalAlertsKey] ?: false }
+    val terminalAlerts: Flow<Boolean> = safeData.map { prefs -> prefs[terminalAlertsKey] ?: false }
 
     suspend fun setTerminalAlerts(on: Boolean) {
         preferencesStore.edit { it[terminalAlertsKey] = on }
@@ -456,7 +478,7 @@ class SettingsStore(
 
     /** 本机已设置过的可同步偏好（没设过的不导出，恢复时据此回到默认）。 */
     suspend fun exportSyncable(): Map<String, com.briqt.moke.sync.PrefValue> {
-        val prefs = preferencesStore.data.first()
+        val prefs = safeData.first()
         val out = mutableMapOf<String, com.briqt.moke.sync.PrefValue>()
         syncableStrings.forEach { k -> prefs[k]?.let { out[k.name] = com.briqt.moke.sync.PrefValue.S(it) } }
         syncableBooleans.forEach { k -> prefs[k]?.let { out[k.name] = com.briqt.moke.sync.PrefValue.B(it) } }
@@ -512,7 +534,7 @@ class SettingsStore(
     }
 
     /** 用户上传字体清单。 */
-    val userFonts: Flow<List<UserFont>> = preferencesStore.data.map { prefs ->
+    val userFonts: Flow<List<UserFont>> = safeData.map { prefs ->
         parseUserFonts(prefs[userFontsKey])
     }
 

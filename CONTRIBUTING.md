@@ -55,7 +55,7 @@ bash scripts/build-mosh-native.sh arm64-v8a
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
 ```
 
-The mosh script builds `libtermux.so` from this repository's PTY JNI and `libmosh-client.so` from mosh 1.4.0 sources plus the pinned rjyo/mosh-android prebuilt libraries. Outputs are placed in `app/src/main/jniLibs/arm64-v8a/`. Rebuild them after changing the JNI or native build inputs; the binaries are not tracked in Git.
+The mosh script builds `libmosh-client.so` (16 KB page-aligned) from mosh 1.4.0 sources plus the pinned rjyo/mosh-android prebuilt libraries and places it in `app/src/main/jniLibs/arm64-v8a/`. Rebuild it after changing the mosh native build inputs; the binary is not tracked in Git.
 
 The font verifier checks packaged font contents and rejects missing, extra or mismatched resources. The release APK is written to `app/build/outputs/apk/release/`. Configure `MOKE_KEYSTORE`, `MOKE_KEYSTORE_PASSWORD`, `MOKE_KEY_ALIAS` and `MOKE_KEY_PASSWORD` for release signing. Without signing configuration, a local release build uses the debug key and is not a replacement for the published stable-signature APK.
 

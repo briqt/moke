@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
@@ -200,7 +201,7 @@ fun NavRow(
     subtitle: String = "",
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** 行尾点一方朱砂小印（用于"远端有更新"这类无打扰提示）。 */
+    /** 行尾点一枚 6dp 朱砂圆点（用于"远端有更新"、"网络待登录"等无打扰提示）。 */
     showDot: Boolean = false,
 ) {
     SettingsRowShell(onClick = onClick, modifier = modifier) {
@@ -466,13 +467,12 @@ fun InfoNote(text: String, modifier: Modifier = Modifier, error: Boolean = false
     }
 }
 
-/** 朱砂小印：静默提示"有新内容"（当前用于新版本），不占位、不打扰。与启动图标的印同形：实心方块、小圆角。 */
+/** 朱砂提示圆点：直接采用 M3 官方 6dp 无字 Badge（确保在 BadgedBox 内命中右上角 6dp 标准圆点锚位，不触发大胶囊内缩）。 */
 @Composable
-fun Dot(modifier: Modifier = Modifier, size: Dp = 8.dp) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .background(MaterialTheme.extra.sealFill, MokeShapes.seal)
+fun Dot(modifier: Modifier = Modifier) {
+    Badge(
+        modifier = modifier,
+        containerColor = MaterialTheme.extra.sealFill,
     )
 }
 

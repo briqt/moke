@@ -64,4 +64,13 @@ class SyncCryptoTest {
         val blob = SyncCrypto.encrypt(plain, "pw", fast).also { it[8] = (SyncCrypto.FORMAT + 1).toByte() }
         expect(SyncCrypto.Failure.NEWER_FORMAT) { SyncCrypto.decrypt(blob, "pw") }
     }
+
+    @Test
+    fun `兼容解密历史版本 BouncyCastle 生成的真实备份字节`() {
+        val hex =
+            "4d4f4b4553594e430101000000400000000201100102030405060708090a0b0c0d0e0f100c1112131415161718191a1b1cd0113c1379153d9ed0f7b32e694f8bb2cb553c05e4598e9d12a928d83ab326c27680"
+        val vector = ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        assertEquals(SyncCrypto.KdfParams(memoryKiB = 64, iterations = 2, parallelism = 1), SyncCrypto.inspect(vector))
+        assertArrayEquals("{\"v\":1,\"hosts\":[]}".toByteArray(), SyncCrypto.decrypt(vector, "correct-horse-密码"))
+    }
 }

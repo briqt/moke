@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/moke-pty",
+    "crates/moke-sync",
     "crates/moke-telnet",
     "crates/moke-ffi",
     "crates/moke-bindgen",
@@ -13,9 +15,16 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = "0.10.3"
+argon2 = "0.5.3"
 encoding_rs = "0.8.44"
+getrandom = "0.2.15"
+libc = "0.2.172"
+moke-pty = { path = "crates/moke-pty" }
+moke-sync = { path = "crates/moke-sync" }
 moke-telnet = { path = "crates/moke-telnet" }
 uniffi = "0.33.0"
+zeroize = "1.8.1"
 
 [profile.release]
 opt-level = 3

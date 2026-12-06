@@ -159,6 +159,7 @@ tasks.matching { it.name == "preBuild" }.configureEach {
         for (script in listOf(
             "scripts/verify-netbridge.sh",
             "scripts/verify-rust-core.sh",
+            "scripts/verify-elf-alignment.sh",
             "scripts/verify-bundled-fonts.sh",
             "scripts/verify-webviewer.sh",
         )) {
