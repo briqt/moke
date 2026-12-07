@@ -97,6 +97,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = SettingsStore(app)
     val fonts = FontRepository(app)
 
+    /** 本机版本号（versionName）：必须在所有依赖它的 StateFlow（如 [updateInfo]）之前完成初始化。 */
+    private val appVersion: String =
+        runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0" }.getOrDefault("0")
+
     /** 取本地化字符串（随**应用内**语言，而非系统语言——ViewModel 手里只有 Application context）。 */
     private fun str(id: Int, vararg args: Any): String = getApplication<Application>().localized(id, *args)
 
@@ -241,15 +245,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      * 静默检查更新的结果：非空 = 远端有更新（值为 tag，如 v0.1.16），UI 据此点一个主题色小圆点。
      * 跨启动保留（存在 DataStore），所以离线打开也还看得见上次发现的新版。
      */
-    val updateInfo: StateFlow<UpdateInfo?> = combine(settings.latestSeenTag, settings.latestSeenUrl) { tag, url ->
-        tag.takeIf { it.isNotBlank() && UpdateChecker.isNewer(it.removePrefix("v"), appVersion) }
-            ?.let { UpdateInfo(it, url) }
-    }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    /** 本机版本号（versionName）。 */
-    private val appVersion: String =
-        runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0" }.getOrDefault("0")
+    val updateInfo: StateFlow<UpdateInfo?> = observeUpdateInfo(settings, viewModelScope, appVersion)
 
     private inline fun launchStartupTask(
         dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
@@ -1113,20 +1109,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 文件（SFTP） ----------
 
     /** 传输队列：Application 作用域，退后台/关屏由 [MokeTransferService] 保活。 */
-    val transfers = (app as MokeApplication).transfers.also { mgr ->
-        // 记住的下载目录失效（被删/撤授权）时忘掉它，之后回到默认落点。
-        mgr.onTreeUnusable = { viewModelScope.launch { settings.setDownloadTreeUri("") } }
-        // 上传成功后刷新正在看的那个目录：列表是一次性拉取的快照，不刷新就看不到刚传上去的文件，
-        // 只能理解成"传失败了"。只在同主机同目录时刷新，避免把用户已经翻走的位置拽回来。
-        mgr.onUploadDone = { hostId, dir ->
-            viewModelScope.launch {
-                val st = filesState.value
-                if (st.host?.id == hostId && st.path == dir && filesController.canAutoRefresh && pendingUploadTarget == null && _uploadConflict.value == null) {
-                    refreshFiles(auto = true)
-                }
-            }
-        }
-    }
+    val transfers = (app as MokeApplication).transfers
 
     private val filesController = FilesController(app, viewModelScope)
     val filesState: StateFlow<FilesUiState> = filesController.state
@@ -1430,8 +1413,20 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (fallbackFontId.value == id) settings.setFallbackFont("")
     }
 
-    // 放在类末尾：init 里要用到上面声明的 settings / appVersion，Kotlin 按声明顺序初始化，提前放会 NPE。
+    // 放在类末尾：init 里要用到上面声明的 settings / appVersion / filesController，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
+        // 记住的下载目录失效（被删/撤授权）时忘掉它，之后回到默认落点。
+        transfers.onTreeUnusable = { viewModelScope.launch { settings.setDownloadTreeUri("") } }
+        // 上传成功后刷新正在看的那个目录：列表是一次性拉取的快照，不刷新就看不到刚传上去的文件，
+        // 只能理解成"传失败了"。只在同主机同目录时刷新，避免把用户已经翻走的位置拽回来。
+        transfers.onUploadDone = { hostId, dir ->
+            viewModelScope.launch {
+                val st = filesState.value
+                if (st.host?.id == hostId && st.path == dir && filesController.canAutoRefresh && pendingUploadTarget == null && _uploadConflict.value == null) {
+                    refreshFiles(auto = true)
+                }
+            }
+        }
         launchStartupTask { settings.repairUnavailableFontSelections() }
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
@@ -1446,3 +1441,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 }
+
+internal fun observeUpdateInfo(
+    settings: SettingsStore,
+    scope: kotlinx.coroutines.CoroutineScope,
+    currentVersion: String?,
+): StateFlow<UpdateInfo?> = combine(settings.latestSeenTag, settings.latestSeenUrl) { tag, url ->
+    tag.takeIf { it.isNotBlank() && UpdateChecker.isNewer(it.removePrefix("v").removePrefix("V"), currentVersion) }
+        ?.let { UpdateInfo(it, url) }
+}.stateIn(scope, SharingStarted.Eagerly, null)

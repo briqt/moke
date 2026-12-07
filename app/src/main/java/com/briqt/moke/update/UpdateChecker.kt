@@ -112,7 +112,9 @@ object UpdateChecker {
         )
     }
 
-    /** SemVer 优先级比较：a > b 返回 true；正式版高于相同核心版本的预发布版。 */
-    fun isNewer(a: String, b: String): Boolean =
-        runCatching { semverIsNewer(a, b) }.getOrDefault(false)
+    /** SemVer 优先级比较：a > b 返回 true；正式版高于相同核心版本的预发布版。任一为空或格式无效一律返回 false。 */
+    fun isNewer(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        return runCatching { semverIsNewer(a, b) }.getOrDefault(false)
+    }
 }
