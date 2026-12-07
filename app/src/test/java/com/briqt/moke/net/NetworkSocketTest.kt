@@ -3,6 +3,7 @@ package com.briqt.moke.net
 import java.net.InetAddress
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkSocketTest {
@@ -34,5 +35,10 @@ class NetworkSocketTest {
         assertEquals(4, target[3].toInt())
         assertArrayEquals(InetAddress.getByName("2001:db8::1").address, target.copyOfRange(4, 20))
         assertEquals(22, target.size)
+    }
+
+    @Test
+    fun handshakeTimeoutExceedsGoDialTimeout() {
+        assertTrue(NetworkSocket.HANDSHAKE_TIMEOUT_MS > 30_000)
     }
 }

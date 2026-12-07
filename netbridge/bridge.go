@@ -658,7 +658,7 @@ func replyFor(code codes.Code) byte {
 	switch code {
 	case codes.NotInTailnet:
 		return socks.RepNotAllowed
-	case codes.NameNotFound, codes.TargetUnreachable:
+	case codes.NameNotFound, codes.TargetUnreachable, codes.PeerCapMismatch:
 		return socks.RepHostUnreachable
 	case codes.TargetRefused:
 		return socks.RepConnectionRefused

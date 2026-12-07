@@ -508,6 +508,7 @@
     <string name="net_err_not_ready">“%1$s” cannot reach its control server right now.</string>
     <string name="net_err_not_in_tailnet">The host is not in “%1$s”.</string>
     <string name="net_err_name_not_found">No device with this name in “%1$s”.</string>
+    <string name="net_err_peer_cap_mismatch">The control server for “%1$s” reported an incompatible capability version, so Tailscale nodes older than 1.106 cannot complete the handshake. Update the control server or update Tailscale on the host to 1.106 or later.</string>
     <string name="net_err_target_unreachable">The host cannot be reached (it may be offline).</string>
     <string name="net_err_target_refused">The host refused the connection.</string>
     <string name="net_err_timeout">The connection timed out.</string>

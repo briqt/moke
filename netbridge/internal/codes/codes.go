@@ -43,6 +43,7 @@ const (
 
 	TargetRefused     Code = "TARGET_REFUSED"
 	TargetUnreachable Code = "TARGET_UNREACHABLE"
+	PeerCapMismatch   Code = "PEER_CAP_MISMATCH"
 	Timeout           Code = "TIMEOUT"
 	Internal          Code = "INTERNAL"
 )

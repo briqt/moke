@@ -26,6 +26,7 @@ class NetworkRecoveryTest {
             "NOT_IN_TAILNET" to RecoveryKind.EDIT_HOST,
             "NAME_NOT_FOUND" to RecoveryKind.EDIT_HOST,
             "TIMEOUT" to RecoveryKind.RETRY,
+            "PEER_CAP_MISMATCH" to RecoveryKind.RETRY,
             "TARGET_UNREACHABLE" to RecoveryKind.RETRY,
             "PROXY_UNREACHABLE" to RecoveryKind.RETRY,
             "NOT_READY" to RecoveryKind.RETRY,

@@ -11,12 +11,16 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/briqt/moke/netbridge/internal/codes"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/tsdial"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -66,16 +70,20 @@ func (s stateStore) WriteState(id ipn.StateKey, bs []byte) error {
 }
 
 type Node struct {
-	server      *tsnet.Server
-	startFailed bool
+	server        *tsnet.Server
+	customControl bool
+	startFailed   bool
 }
 
 func New(c Config, store Store) *Node {
-	return &Node{server: &tsnet.Server{
-		Dir: c.Dir, Store: stateStore{store}, Hostname: c.Hostname, ControlURL: c.ControlURL, AuthKey: c.AuthKey,
-		// Both callbacks can carry login URLs and keys; keep them silent.
-		Logf: logger.Discard, UserLogf: logger.Discard,
-	}}
+	return &Node{
+		customControl: strings.TrimSpace(c.ControlURL) != "",
+		server: &tsnet.Server{
+			Dir: c.Dir, Store: stateStore{store}, Hostname: c.Hostname, ControlURL: c.ControlURL, AuthKey: c.AuthKey,
+			// Both callbacks can carry login URLs and keys; keep them silent.
+			Logf: logger.Discard, UserLogf: logger.Discard,
+		},
+	}
 }
 
 func (n *Node) Start() error {
@@ -266,33 +274,127 @@ func (n *Node) planOnce(ctx context.Context, target, network string) (netip.Addr
 	return ap, st, d, err
 }
 
+const (
+	// First Tailscale capability version introducing ML-KEM-768 hybrid WireGuard handshakes (1.106+).
+	hybridHandshakeMinCap tailcfg.CapabilityVersion = 152
+	mismatchDialTimeout                             = 5 * time.Second
+)
+
 // Dial opens a TCP connection to target ("host:port") inside this tailnet only.
 func (n *Node) Dial(ctx context.Context, target string) (net.Conn, error) {
 	ap, st, d, err := n.plan(ctx, target, "tcp")
 	if err != nil {
 		return nil, err
 	}
-	return dialPlannedTCP(ctx, ap, st, d)
+	capMismatch := n.customControl && !offline(st, ap.Addr()) && n.peerHasHybridCapMismatch(ctx, ap.Addr())
+	return dialPlannedTCPWithCapCheck(ctx, ap, st, d, capMismatch, mismatchDialTimeout)
 }
 
 // dialPlannedTCP carries out an already-admitted literal target.
 func dialPlannedTCP(ctx context.Context, ap netip.AddrPort, st *ipnstate.Status, d *tsdial.Dialer) (net.Conn, error) {
+	return dialPlannedTCPWithCapCheck(ctx, ap, st, d, false, 0)
+}
+
+func dialPlannedTCPWithCapCheck(
+	ctx context.Context,
+	ap netip.AddrPort,
+	st *ipnstate.Status,
+	d *tsdial.Dialer,
+	capMismatch bool,
+	capTimeout time.Duration,
+) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, codes.Of(err, codes.TargetUnreachable)
 	}
 	if d.NetstackDialTCP == nil {
 		return nil, codes.New(codes.NotReady, "node has no userspace TCP dialer yet")
 	}
+	dialCtx := ctx
+	var cancel context.CancelFunc
+	if capMismatch && capTimeout > 0 {
+		dialCtx, cancel = context.WithTimeout(ctx, capTimeout)
+		defer cancel()
+	}
 	// UserDial re-evaluates routing and can fall back to an OS socket if the
 	// admitted route disappeared. Pin the final dial to tsnet's netstack instead.
-	conn, err := d.NetstackDialTCP(ctx, ap)
+	conn, err := d.NetstackDialTCP(dialCtx, ap)
 	if err != nil {
 		if offline(st, ap.Addr()) {
 			return nil, codes.New(codes.TargetUnreachable, "peer is offline")
 		}
-		return nil, codes.Of(err, codes.TargetUnreachable)
+		classified := codes.Of(err, codes.TargetUnreachable)
+		if capMismatch && ctx.Err() == nil && classified.Code == codes.Timeout {
+			return nil, codes.New(codes.PeerCapMismatch, "control server reported hybrid handshake capability for a pre-1.106 peer")
+		}
+		return nil, classified
 	}
 	return conn, nil
+}
+
+func (n *Node) peerHasHybridCapMismatch(ctx context.Context, ip netip.Addr) bool {
+	client, err := n.server.LocalClient()
+	if err != nil {
+		return false
+	}
+	whoisCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	res, err := client.WhoIs(whoisCtx, ip.String())
+	if err != nil || res == nil {
+		return false
+	}
+	return hasHybridCapMismatch(n.customControl, res.Node)
+}
+
+// hasHybridCapMismatch detects when a custom control server stamps hybrid handshake
+// capability (Cap >= 152) onto an older peer (<= 1.104) whose WireGuard responder
+// drops 1348-byte hybrid initiation packets.
+func hasHybridCapMismatch(customControl bool, node *tailcfg.Node) bool {
+	if !customControl || node == nil || !node.Hostinfo.Valid() {
+		return false
+	}
+	if node.Cap < hybridHandshakeMinCap {
+		return false
+	}
+	if _, disabled := node.CapMap[nodecap.DisableHybridHandshakes]; disabled {
+		return false
+	}
+	for _, capName := range node.Capabilities {
+		if capName == nodecap.DisableHybridHandshakes {
+			return false
+		}
+	}
+	return ipnVersionPreHybrid(node.Hostinfo.IPNVersion())
+}
+
+// ipnVersionPreHybrid reports whether version is a known pre-1.105 Tailscale release
+// ("0.x" or "1.1".."1.104"), none of which ever implemented CapVer 152.
+func ipnVersionPreHybrid(version string) bool {
+	core := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if i := strings.IndexAny(core, "-+"); i >= 0 {
+		core = core[:i]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := parseDigits(parts[0])
+	minor, err2 := parseDigits(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major == 0 || (major == 1 && minor >= 1 && minor <= 104)
+}
+
+func parseDigits(s string) (int, error) {
+	if s == "" || len(s) > 6 {
+		return 0, errors.New("invalid digits")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, errors.New("non-digit")
+		}
+	}
+	return strconv.Atoi(s)
 }
 
 // ResolveUDP resolves target once for a UDP relay, under the same rules as Dial.

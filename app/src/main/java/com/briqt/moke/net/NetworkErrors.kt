@@ -17,6 +17,7 @@ fun NetworkException.describe(context: Context): String {
         "NOT_READY" -> R.string.net_err_not_ready
         "NOT_IN_TAILNET" -> R.string.net_err_not_in_tailnet
         "NAME_NOT_FOUND" -> R.string.net_err_name_not_found
+        "PEER_CAP_MISMATCH" -> R.string.net_err_peer_cap_mismatch
         "TARGET_UNREACHABLE" -> return context.localized(R.string.net_err_target_unreachable)
         "TARGET_REFUSED" -> return context.localized(R.string.net_err_target_refused)
         "TIMEOUT" -> return context.localized(R.string.net_err_timeout)

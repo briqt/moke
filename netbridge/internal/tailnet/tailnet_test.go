@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/tsdial"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/key"
 )
 
@@ -249,4 +252,123 @@ func TestStateStoreAdapter(t *testing.T) {
 	if _, err := s.ReadState("k"); err == nil {
 		t.Fatal("unknown encoding accepted")
 	}
+}
+
+func TestIPNVersionPreHybrid(t *testing.T) {
+	pre := []string{
+		"1.96.4-t8cf541dfd-g62bc84ce7",
+		"1.98.4-t9e69045b2-ged3a62f14",
+		"1.102.4-t3caf7d9e7-g084ee3b64",
+		"1.104.2-tc3430f0d2-g598b63867",
+		"1.104.5-ERR-BuildInfo",
+		"v1.80.0",
+		"1.2.0+distro1",
+		"0.99.1",
+	}
+	for _, v := range pre {
+		if !ipnVersionPreHybrid(v) {
+			t.Errorf("ipnVersionPreHybrid(%q) = false, want true", v)
+		}
+	}
+
+	notPre := []string{
+		"",
+		"dev",
+		"date.20261201",
+		"1.0.0",
+		"1.105.1-t1234",
+		"1.106.0",
+		"1.106.4-ERR-BuildInfo",
+		"1.106.4-t88274021a-g0d21e28df",
+		"1.108.2",
+		"2.0.0",
+	}
+	for _, v := range notPre {
+		if ipnVersionPreHybrid(v) {
+			t.Errorf("ipnVersionPreHybrid(%q) = true, want false", v)
+		}
+	}
+}
+
+func TestHasHybridCapMismatch(t *testing.T) {
+	mkNode := func(capVer tailcfg.CapabilityVersion, ver string, capMap tailcfg.NodeCapMap) *tailcfg.Node {
+		return &tailcfg.Node{
+			Cap:      capVer,
+			Hostinfo: (&tailcfg.Hostinfo{IPNVersion: ver}).View(),
+			CapMap:   capMap,
+		}
+	}
+
+	if hasHybridCapMismatch(true, nil) {
+		t.Fatal("nil node must be false")
+	}
+	if hasHybridCapMismatch(true, &tailcfg.Node{Cap: 152}) {
+		t.Fatal("zero HostinfoView must not panic or match")
+	}
+	if hasHybridCapMismatch(false, mkNode(152, "1.104.2", nil)) {
+		t.Fatal("official control server must never trigger custom-control mismatch")
+	}
+	if hasHybridCapMismatch(true, mkNode(148, "1.104.2", nil)) {
+		t.Fatal("accurate Cap=148 must not trigger mismatch")
+	}
+	if hasHybridCapMismatch(true, mkNode(152, "1.106.4-ERR-BuildInfo", nil)) {
+		t.Fatal("genuine 1.106.4 peer must not trigger mismatch")
+	}
+	if hasHybridCapMismatch(true, mkNode(152, "1.104.2", tailcfg.NodeCapMap{nodecap.DisableHybridHandshakes: nil})) {
+		t.Fatal("peer with DisableHybridHandshakes must not trigger mismatch")
+	}
+	if !hasHybridCapMismatch(true, mkNode(152, "1.104.2-tc3430f0d2", nil)) {
+		t.Fatal("expected mismatch for custom control Cap=152 on 1.104.2 peer")
+	}
+}
+
+func TestDialPlannedTCPWithCapCheck(t *testing.T) {
+	ap := netip.MustParseAddrPort("100.64.0.2:22")
+	st := status()
+
+	t.Run("fast_fails_with_peer_cap_mismatch_on_handshake_timeout", func(t *testing.T) {
+		outerCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		d := &tsdial.Dialer{
+			NetstackDialTCP: func(dialCtx context.Context, _ netip.AddrPort) (net.Conn, error) {
+				<-dialCtx.Done()
+				return nil, dialCtx.Err()
+			},
+		}
+		start := time.Now()
+		conn, err := dialPlannedTCPWithCapCheck(outerCtx, ap, st, d, true, 40*time.Millisecond)
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected error")
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("did not bound dial timeout: took %v", elapsed)
+		}
+		if got := codes.Of(err, codes.Internal).Code; got != codes.PeerCapMismatch {
+			t.Fatalf("code = %s, want %s (%v)", got, codes.PeerCapMismatch, err)
+		}
+	})
+
+	t.Run("preserves_existing_session_success_and_port_refused", func(t *testing.T) {
+		left, right := net.Pipe()
+		defer left.Close()
+		defer right.Close()
+		okDialer := &tsdial.Dialer{
+			NetstackDialTCP: func(context.Context, netip.AddrPort) (net.Conn, error) { return left, nil },
+		}
+		conn, err := dialPlannedTCPWithCapCheck(context.Background(), ap, st, okDialer, true, 40*time.Millisecond)
+		if err != nil || conn != left {
+			t.Fatalf("existing session failed: %v", err)
+		}
+
+		refusedDialer := &tsdial.Dialer{
+			NetstackDialTCP: func(context.Context, netip.AddrPort) (net.Conn, error) {
+				return nil, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
+			},
+		}
+		_, err = dialPlannedTCPWithCapCheck(context.Background(), ap, st, refusedDialer, true, 40*time.Millisecond)
+		if got := codes.Of(err, codes.Internal).Code; got != codes.TargetRefused {
+			t.Fatalf("code = %s, want %s", got, codes.TargetRefused)
+		}
+	})
 }

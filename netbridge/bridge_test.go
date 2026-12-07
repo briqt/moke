@@ -969,3 +969,21 @@ func TestTailnetUDPRelayReopensEndedNodeSocket(t *testing.T) {
 		t.Fatalf("leases after close: %d", tb.leaseCount("home"))
 	}
 }
+
+func TestTailnetDialSurfacesPeerCapMismatch(t *testing.T) {
+	tb := newTestBridge(t)
+	tb.startFake(t, "home", &fakeNode{state: "Running", dial: func(context.Context, string) (net.Conn, error) {
+		return nil, codes.New(codes.PeerCapMismatch, "control server reported hybrid handshake capability for a pre-1.106 peer")
+	}})
+	info, err := tb.openDial("home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := dialVia(t, info, "100.64.0.2:22"); err == nil {
+		conn.Close()
+		t.Fatal("expected dial failure")
+	}
+	if e := tb.dialErrorOf(info.Username); e == nil || e.Code != codes.PeerCapMismatch {
+		t.Fatalf("dialErrorOf = %+v, want %s", e, codes.PeerCapMismatch)
+	}
+}

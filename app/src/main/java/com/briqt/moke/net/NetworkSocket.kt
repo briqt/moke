@@ -80,7 +80,9 @@ class NetworkSocket(private val manager: NetworkManager, private val network: Ne
     }
 
     companion object {
-        private const val HANDSHAKE_TIMEOUT_MS = 30_000
+        // Must exceed netbridge/internal/socks Server.DialTimeout (30s) so Go's
+        // classified SOCKS5 error reply arrives before the Java socket times out.
+        internal const val HANDSHAKE_TIMEOUT_MS = 35_000
         private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
         /**

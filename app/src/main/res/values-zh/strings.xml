@@ -502,6 +502,7 @@
     <string name="net_err_not_ready">「%1$s」暂时连不上控制服务器。</string>
     <string name="net_err_not_in_tailnet">目标不在「%1$s」中。</string>
     <string name="net_err_name_not_found">「%1$s」中没有这个名字的设备。</string>
+    <string name="net_err_peer_cap_mismatch">「%1$s」的控制服务器下发了不兼容的能力版本，旧版 Tailscale 节点（低于 1.106）无法完成握手。请升级控制服务器，或将目标节点 Tailscale 升至 1.106 以上。</string>
     <string name="net_err_target_unreachable">目标不可达（对端可能离线）。</string>
     <string name="net_err_target_refused">目标拒绝了连接。</string>
     <string name="net_err_timeout">连接超时。</string>
