@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.6-rc.4]
+
+### 修复
+- 修复存在新版本提示记录时启动应用闪退的问题（[#10](https://github.com/briqt/moke/issues/10)）。
+
+### 安装要求
+- Android 11+、arm64-v8a。
+- 使用 mosh 或 tmux 时，远端需安装相应程序。
+
 ## [0.2.6-rc.3]
 
 ### 优化与变更
