@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">Crash reports</string>
+    <string name="diag_detail_title">Report details</string>
+    <string name="diag_subtitle_empty">No records</string>
+    <string name="diag_subtitle_count">%1$d recent</string>
+    <string name="diag_empty_title">No crash reports</string>
+    <string name="diag_empty_body">If Moke exits unexpectedly, a sanitized report is saved locally here. Nothing is sent automatically.</string>
+    <string name="diag_privacy_note">Hosts, addresses, credentials, and terminal content are stripped and never sent automatically. Sending generates a Report ID that auto-fills when opening a GitHub Issue.</string>
+    <string name="diag_privacy_note_offline">Hosts, addresses, credentials, and terminal content are stripped and stored only on this device. You can copy the report or open a GitHub Issue.</string>
+    <string name="diag_crash_title">Moke closed unexpectedly</string>
+    <string name="diag_crash_subtitle">Hosts, addresses, keys, and terminal content are stripped below; nothing is sent automatically. Tap “Send crash report” to submit anonymously (tapping “GitHub Issue” afterward pre-fills the Report ID), or review later in Settings → About → Crash reports.</string>
+    <string name="diag_crash_subtitle_offline">Hosts, addresses, keys, and terminal content are stripped below and stored only on this device. Copy the report or tap “GitHub Issue” to submit feedback, or review later in Settings → About → Crash reports.</string>
+    <string name="diag_report_missing">No diagnostic report data available.</string>
+    <string name="diag_send_report">Send crash report</string>
+    <string name="diag_sending">Sending…</string>
+    <string name="diag_sent">Sent</string>
+    <string name="diag_send_retry">Retry sending</string>
+    <string name="diag_report_id_card">Report ID: %1$s (tap to copy; auto-filled in GitHub Issue)</string>
+    <string name="diag_id_copied">Report ID copied</string>
+    <string name="diag_send_rate_limited">Too many reports recently. Please try again later.</string>
+    <string name="diag_send_failed">Upload failed (%1$s). You can copy the report or open a GitHub Issue.</string>
+    <string name="diag_copy">Copy</string>
+    <string name="diag_copied">Report copied</string>
+    <string name="diag_github_issue">GitHub Issue</string>
+    <string name="diag_restart">Restart</string>
+    <string name="diag_clear_all">Clear</string>
+    <string name="diag_clear_confirm_title">Clear all crash reports?</string>
+    <string name="diag_clear_confirm_body">All locally stored crash reports on this device will be permanently removed.</string>
+    <string name="diag_exit_prompt_title">Previous session ended unexpectedly</string>
+    <string name="diag_exit_prompt_body">A sanitized diagnostic report was saved locally (nothing was sent automatically). Tap “Review report” to inspect and send it or open a GitHub Issue; if dismissed, it remains available under Settings → About → Crash reports.</string>
+    <string name="diag_exit_prompt_view">Review report</string>
+    <string name="diag_exit_prompt_dismiss">Dismiss</string>
+    <string name="diag_kind_uncaught">Crash</string>
+    <string name="diag_kind_oom">Out of memory</string>
+    <string name="diag_kind_native">Native crash</string>
+    <string name="diag_kind_anr">Not responding</string>
+    <string name="diag_kind_lmk">System killed</string>
+</resources>

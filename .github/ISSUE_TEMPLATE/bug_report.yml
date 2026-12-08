@@ -1,0 +1,76 @@
+name: Bug 反馈 / Bug report
+description: 报告一个问题，尤其欢迎真机反馈 / Report a problem — real-device reports especially welcome
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        中文或英文都可以。/ Chinese or English is fine.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象 / What happened
+      placeholder: 发生了什么现象或报错？/ Describe what happened or the error message.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 / Expected
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: Release tag 或 commit / Release tag or commit
+      placeholder: v0.2.6
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统 / Device & OS
+      placeholder: Model · Android 16 · OEM OS
+    validations:
+      required: false
+
+  - type: input
+    id: connection
+    attributes:
+      label: 连接与远端环境（可选） / Connection & server (optional)
+      description: 与连接相关时填写：SSH（密码 / 私钥）/ mosh / Telnet、跳板机、代理或组网、远端发行版与 tmux / Fill in if connection-related
+    validations:
+      required: false
+
+  - type: input
+    id: crash-id
+    attributes:
+      label: 崩溃报告编号（可选） / Crash Report ID (optional)
+      description: 若已在应用崩溃页或「设置 → 关于 → 崩溃记录」点击「发送崩溃报告」，在此保留或填写生成的编号即可关联完整脱敏堆栈（下方无需重复粘贴长日志） / Optional ID returned after tapping "Send crash report" in-app
+      placeholder: e.g. a11e2e00_8f3c2d1e9b0a4c7d6e5f
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图（可选） / Logs or screenshots (optional)
+      description: 请勿粘贴私钥、口令或敏感地址；应用内导出的崩溃摘要已自动脱敏 / Do not paste private keys, passwords, or sensitive addresses
+    validations:
+      required: false

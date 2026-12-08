@@ -44,6 +44,16 @@
             </intent-filter>
         </activity>
 
+        <!-- 独立崩溃救援进程：零 ViewModel / DataStore / 原生库依赖，主进程启动期崩溃也可稳定展示脱敏报告。 -->
+        <activity
+            android:name=".diag.CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:taskAffinity="${applicationId}.crash"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/Theme.Moke" />
+
         <service
             android:name=".terminal.MokeSessionService"
             android:exported="false"

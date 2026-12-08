@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diag_title">崩溃记录</string>
+    <string name="diag_detail_title">报告详情</string>
+    <string name="diag_subtitle_empty">无记录</string>
+    <string name="diag_subtitle_count">最近 %1$d 条</string>
+    <string name="diag_empty_title">暂无崩溃记录</string>
+    <string name="diag_empty_body">应用异常退出时会自动在本机保存脱敏诊断报告，不会在后台自动上传。</string>
+    <string name="diag_privacy_note">报告已自动移除主机、地址、凭据与终端内容，不会自动上传。点击发送可生成报告编号，随后点「GitHub 反馈」将自动填入该编号。</string>
+    <string name="diag_privacy_note_offline">报告已自动移除主机、地址、凭据与终端内容，仅保存在本机；可复制报告或点击「GitHub 反馈」提交。</string>
+    <string name="diag_crash_title">墨客意外退出</string>
+    <string name="diag_crash_subtitle">以下脱敏报告已移除主机、地址、密钥与终端内容，不会自动上传。可点击「发送崩溃报告」匿名提交（发送后再点「GitHub 反馈」会自动填入报告编号），也可稍后在「设置 → 关于 → 崩溃记录」处理。</string>
+    <string name="diag_crash_subtitle_offline">以下脱敏报告已移除主机、地址、密钥与终端内容，仅保存在本机。可复制报告或点击「GitHub 反馈」提交，也可稍后在「设置 → 关于 → 崩溃记录」查看。</string>
+    <string name="diag_report_missing">未读取到崩溃报告内容。</string>
+    <string name="diag_send_report">发送崩溃报告</string>
+    <string name="diag_sending">正在发送…</string>
+    <string name="diag_sent">已发送</string>
+    <string name="diag_send_retry">重新发送</string>
+    <string name="diag_report_id_card">报告编号：%1$s（点击复制，点「GitHub 反馈」将自动填入）</string>
+    <string name="diag_id_copied">已复制报告编号</string>
+    <string name="diag_send_rate_limited">提交过于频繁，请稍后再试。</string>
+    <string name="diag_send_failed">发送失败（%1$s），可复制报告或点击「GitHub 反馈」提交。</string>
+    <string name="diag_copy">复制</string>
+    <string name="diag_copied">已复制报告</string>
+    <string name="diag_github_issue">GitHub 反馈</string>
+    <string name="diag_restart">重新启动</string>
+    <string name="diag_clear_all">清空</string>
+    <string name="diag_clear_confirm_title">清空全部崩溃记录？</string>
+    <string name="diag_clear_confirm_body">将永久删除本机保存的所有崩溃诊断记录。</string>
+    <string name="diag_exit_prompt_title">上次运行发生意外中断</string>
+    <string name="diag_exit_prompt_body">已在本机保存脱敏诊断报告（未自动上传）。点击「查看报告」可审阅详情并匿名发送或前往 GitHub 反馈；忽略后仍可在「设置 → 关于 → 崩溃记录」中找到。</string>
+    <string name="diag_exit_prompt_view">查看报告</string>
+    <string name="diag_exit_prompt_dismiss">忽略</string>
+    <string name="diag_kind_uncaught">应用崩溃</string>
+    <string name="diag_kind_oom">内存不足</string>
+    <string name="diag_kind_native">原生崩溃</string>
+    <string name="diag_kind_anr">无响应</string>
+    <string name="diag_kind_lmk">系统回收</string>
+</resources>

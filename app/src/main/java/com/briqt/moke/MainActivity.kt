@@ -62,6 +62,15 @@ class MainActivity : ComponentActivity() {
                 kotlinx.coroutines.delay(400)
                 applySystemBars(dark)
             }
+            // 稳定存活过冷却窗口后清零防连崩计数，避免偶发旧崩溃影响后续救援页展示。
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(com.briqt.moke.diag.CrashLoopGuard.STABLE_RESET_DELAY_MS)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.briqt.moke.diag.CrashLoopGuard(
+                        java.io.File(filesDir, com.briqt.moke.diag.CrashStorage.DIR_NAME),
+                    ).reset()
+                }
+            }
             MokeTheme(darkTheme = dark, dynamicColor = dynamicColor) {
                 MokeApp(vm)
             }

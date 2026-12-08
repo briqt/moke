@@ -67,6 +67,7 @@ sealed interface Screen {
     data object ExtraKeysSettings : Screen
     data object Fonts : Screen
     data object About : Screen
+    data class Diagnostics(val initialReportId: String? = null, val back: Screen = About) : Screen
 
     /** 设置 → 网络（tailnet 与代理）。 */
     data object Networks : Screen
@@ -156,6 +157,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val tmuxSheetRequest by vm.tmuxSheet.collectAsState()
     val includePrerelease by vm.includePrerelease.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
+    val crashReports by vm.crashReports.collectAsState()
+    val pendingExitPrompt by vm.pendingExitPrompt.collectAsState()
     val openSessionsRequest by vm.openSessionsRequest.collectAsState()
     val filesStateTop by vm.filesState.collectAsState()
     val fileViewerState by vm.fileViewerState.collectAsState()
@@ -177,6 +180,33 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val context = LocalContext.current
     val sessionConnectFailed by rememberUpdatedState(stringResource(R.string.session_connect_failed))
     val navigationVisit = remember(screen, homeTab) { Any() }
+    LaunchedEffect(screen, homeTab) {
+        val crumb = when (screen) {
+            is Screen.Home -> when (homeTab) {
+                HomeTab.Connections -> com.briqt.moke.diag.Breadcrumb.HOME_CONNECTIONS
+                HomeTab.Sessions -> com.briqt.moke.diag.Breadcrumb.HOME_SESSIONS
+                HomeTab.Settings -> com.briqt.moke.diag.Breadcrumb.HOME_SETTINGS
+            }
+            is Screen.Edit -> com.briqt.moke.diag.Breadcrumb.HOST_EDIT
+            is Screen.Terminal -> com.briqt.moke.diag.Breadcrumb.TERMINAL
+            is Screen.Appearance -> com.briqt.moke.diag.Breadcrumb.APPEARANCE
+            is Screen.TerminalSettings -> com.briqt.moke.diag.Breadcrumb.TERMINAL_SETTINGS
+            is Screen.ExtraKeysSettings -> com.briqt.moke.diag.Breadcrumb.EXTRA_KEYS_SETTINGS
+            is Screen.Fonts -> com.briqt.moke.diag.Breadcrumb.FONTS
+            is Screen.About -> com.briqt.moke.diag.Breadcrumb.ABOUT
+            is Screen.Diagnostics -> com.briqt.moke.diag.Breadcrumb.DIAGNOSTICS
+            is Screen.Networks -> com.briqt.moke.diag.Breadcrumb.NETWORKS
+            is Screen.NetworkEdit -> com.briqt.moke.diag.Breadcrumb.NETWORK_EDIT
+            is Screen.Keys -> com.briqt.moke.diag.Breadcrumb.KEYS
+            is Screen.KeyEdit -> com.briqt.moke.diag.Breadcrumb.KEY_EDIT
+            is Screen.Sync -> com.briqt.moke.diag.Breadcrumb.SYNC
+            is Screen.SyncSetup -> com.briqt.moke.diag.Breadcrumb.SYNC_SETUP
+            is Screen.SyncBackup -> com.briqt.moke.diag.Breadcrumb.SYNC_BACKUP
+            is Screen.Files -> com.briqt.moke.diag.Breadcrumb.FILES
+            is Screen.FileViewer -> com.briqt.moke.diag.Breadcrumb.FILE_VIEWER
+        }
+        com.briqt.moke.diag.CrashBreadcrumbs.record(crumb, context.applicationContext)
+    }
     val activeNavigationVisit by rememberUpdatedState(navigationVisit)
     var pendingConnections by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -355,6 +385,9 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             is Screen.Appearance -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.TerminalSettings -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.About -> { screen = Screen.Home; homeTab = HomeTab.Settings }
+            is Screen.Diagnostics -> {
+                returnTo((screen as Screen.Diagnostics).back)
+            }
             is Screen.Networks -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.Keys -> { screen = Screen.Home; homeTab = HomeTab.Settings }
             is Screen.Sync -> { screen = Screen.Home; homeTab = HomeTab.Settings }
@@ -952,8 +985,45 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             updateInfo = updateInfo,
             includePrerelease = includePrerelease,
             onIncludePrerelease = { vm.setIncludePrerelease(it) },
+            crashReportCount = crashReports.size,
+            onOpenDiagnostics = { screen = Screen.Diagnostics(back = Screen.About) },
             onBack = { screen = Screen.Home; homeTab = HomeTab.Settings },
         )
+
+        is Screen.Diagnostics -> DiagnosticsScreen(
+            reports = crashReports,
+            initialReportId = s.initialReportId,
+            onRefresh = { vm.refreshCrashReports() },
+            onUpload = { id -> vm.uploadCrashReport(id) },
+            onClearAll = { vm.clearCrashReports() },
+            onBack = { returnTo(s.back) },
+        )
+    }
+
+    if (screen is Screen.Home && hostKeyRequest == null && hostKeyChange == null && sshAuthRequests.isEmpty()) {
+        pendingExitPrompt?.let { report ->
+            AlertDialog(
+                onDismissRequest = { vm.dismissExitPrompt() },
+                title = { Text(stringResource(R.string.diag_exit_prompt_title)) },
+                text = { Text(stringResource(R.string.diag_exit_prompt_body)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val id = report.reportId
+                            vm.dismissExitPrompt()
+                            screen = Screen.Diagnostics(initialReportId = id, back = screen)
+                        },
+                    ) {
+                        Text(stringResource(R.string.diag_exit_prompt_view))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissExitPrompt() }) {
+                        Text(stringResource(R.string.diag_exit_prompt_dismiss))
+                    }
+                },
+            )
+        }
     }
 
     if (hostKeyRequest == null && hostKeyChange == null) {

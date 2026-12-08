@@ -128,16 +128,31 @@ class MokeViewModelInitOrderTest {
             // Pre-warm DataStore cache just like MokeApplication.mirrorHostKeyPolicy() does before MokeViewModel.<init>().
             assertEquals("v0.2.6-rc.4", settings.latestSeenTag.first())
 
-            val flowOlder = observeUpdateInfo(settings, vmScope, currentVersion = "0.2.6-rc.3")
+            val flowOlder = observeUpdateInfo(
+                settings,
+                vmScope,
+                currentVersion = "0.2.6-rc.3",
+                computeDispatcher = Dispatchers.Unconfined,
+            )
             assertEquals(
                 UpdateInfo("v0.2.6-rc.4", "https://github.com/briqt/moke/releases/tag/v0.2.6-rc.4"),
                 flowOlder.value,
             )
 
-            val flowCurrent = observeUpdateInfo(settings, vmScope, currentVersion = "0.2.6-rc.4")
+            val flowCurrent = observeUpdateInfo(
+                settings,
+                vmScope,
+                currentVersion = "0.2.6-rc.4",
+                computeDispatcher = Dispatchers.Unconfined,
+            )
             assertNull(flowCurrent.value)
 
-            val flowNullVersion = observeUpdateInfo(settings, vmScope, currentVersion = null)
+            val flowNullVersion = observeUpdateInfo(
+                settings,
+                vmScope,
+                currentVersion = null,
+                computeDispatcher = Dispatchers.Unconfined,
+            )
             assertNull(flowNullVersion.value)
         } finally {
             vmScope.cancel()

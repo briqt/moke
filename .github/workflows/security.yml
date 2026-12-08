@@ -1,0 +1,47 @@
+name: Security Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每周一 UTC 04:00 定时巡检 Rust 与 Go 依赖已知漏洞（不阻塞日常紧急热修提交）。
+    - cron: '0 4 * * 1'
+  push:
+    branches: [ main ]
+    paths:
+      - 'core/Cargo.toml'
+      - 'core/Cargo.lock'
+      - 'netbridge/go.mod'
+      - 'netbridge/go.sum'
+      - '.github/workflows/security.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Audit core/Cargo.lock
+        run: cargo audit --file core/Cargo.lock
+
+  go-vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: netbridge/go.mod
+          cache-dependency-path: netbridge/go.sum
+      - name: Run govulncheck
+        working-directory: netbridge
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.RateReview
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +70,8 @@ fun AboutScreen(
     updateInfo: UpdateInfo? = null,
     includePrerelease: Boolean = false,
     onIncludePrerelease: (Boolean) -> Unit = {},
+    crashReportCount: Int = 0,
+    onOpenDiagnostics: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -84,6 +88,14 @@ fun AboutScreen(
             updateInfo?.let { UpdateStatus.Available(it.tag, it.url.ifBlank { "${UpdateChecker.REPO_URL}/releases/latest" }) }
                 ?: UpdateStatus.Idle
         )
+    }
+    LaunchedEffect(updateInfo) {
+        if (update is UpdateStatus.Idle && updateInfo != null) {
+            update = UpdateStatus.Available(
+                updateInfo.tag,
+                updateInfo.url.ifBlank { "${UpdateChecker.REPO_URL}/releases/latest" },
+            )
+        }
     }
 
     Scaffold(
@@ -158,6 +170,17 @@ fun AboutScreen(
                         // 口径变了，界面上已有的结论就不再成立——回到未检查态，别让旧结果留着骗人。
                         update = UpdateStatus.Idle
                     },
+                )
+
+                NavRow(
+                    Icons.Filled.BugReport,
+                    stringResource(R.string.diag_title),
+                    if (crashReportCount > 0) {
+                        stringResource(R.string.diag_subtitle_count, crashReportCount)
+                    } else {
+                        stringResource(R.string.diag_subtitle_empty)
+                    },
+                    onClick = onOpenDiagnostics,
                 )
 
                 NavRow(

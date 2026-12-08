@@ -98,7 +98,18 @@ jobs:
           MOKE_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           MOKE_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           MOKE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          MOKE_CRASH_REPORT_URL: ${{ secrets.MOKE_CRASH_REPORT_URL }}
+          MOKE_CRASH_REPORT_TOKEN: ${{ secrets.MOKE_CRASH_REPORT_TOKEN }}
         run: ./gradlew assembleRelease --stacktrace
+
+      # 仅作为 Workflow Artifact 留存供离线 Native Tombstone 符号化，绝不附到公开 Release 资产。
+      - name: Archive unstripped Rust symbols (workflow artifact only)
+        uses: actions/upload-artifact@v7
+        with:
+          name: moke-${{ github.ref_name }}-symbols
+          path: build/rust-target/aarch64-linux-android/release/libmoke_core.so
+          if-no-files-found: error
+          retention-days: 90
 
       # 守卫：确保全部原生库已打进 APK 且满足 16 KB (0x4000) 页对齐。
       - name: Verify native libs packaged & 16 KB aligned

@@ -64,9 +64,14 @@ import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.FontRepository
 import com.briqt.moke.terminal.FontSpec
 import com.briqt.moke.terminal.TerminalThemes
+import com.briqt.moke.diag.CrashReport
+import com.briqt.moke.diag.CrashStorage
+import com.briqt.moke.diag.CrashUploader
+import com.briqt.moke.diag.ExitInfoCollector
 import com.briqt.moke.update.UpdateChecker
 import com.briqt.moke.update.UpdateInfo
 import com.briqt.moke.update.UpdateStatus
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -83,13 +88,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -100,6 +108,63 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 本机版本号（versionName）：必须在所有依赖它的 StateFlow（如 [updateInfo]）之前完成初始化。 */
     private val appVersion: String =
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0" }.getOrDefault("0")
+
+    private val crashStorage = CrashStorage(File(app.filesDir, CrashStorage.DIR_NAME))
+    private val crashStorageMutex = Mutex()
+    private val _crashReports = MutableStateFlow<List<CrashReport>>(emptyList())
+    val crashReports: StateFlow<List<CrashReport>> = _crashReports.asStateFlow()
+    private val _pendingExitPrompt = MutableStateFlow<CrashReport?>(null)
+    val pendingExitPrompt: StateFlow<CrashReport?> = _pendingExitPrompt.asStateFlow()
+
+    fun refreshCrashReports() = launchStartupTask {
+        _crashReports.value = crashStorageMutex.withLock { crashStorage.list() }
+    }
+
+    fun dismissExitPrompt() {
+        val current = _pendingExitPrompt.value ?: return
+        _pendingExitPrompt.value = null
+        launchStartupTask {
+            val updated = crashStorageMutex.withLock {
+                crashStorage.markPrompted(current.reportId)
+                crashStorage.list()
+            }
+            _crashReports.value = updated
+        }
+    }
+
+    suspend fun uploadCrashReport(reportId: String): CrashUploader.UploadResult = withContext(Dispatchers.IO) {
+        val report = crashStorageMutex.withLock { crashStorage.get(reportId) }
+            ?: return@withContext CrashUploader.UploadResult.NetworkError("Report missing")
+        val result = CrashUploader.upload(report)
+        if (result is CrashUploader.UploadResult.Success) {
+            val updated = crashStorageMutex.withLock {
+                crashStorage.markUploaded(reportId, result.eventId)
+                crashStorage.list()
+            }
+            _crashReports.value = updated
+        }
+        result
+    }
+
+    fun clearCrashReports() = launchStartupTask {
+        crashStorageMutex.withLock { crashStorage.clearAll() }
+        _pendingExitPrompt.value = null
+        _crashReports.value = emptyList()
+    }
+
+    private fun collectExitDiagnostics() = launchStartupTask {
+        val (newlyHarvested, all) = crashStorageMutex.withLock {
+            val harvested = ExitInfoCollector.collect(getApplication())
+            harvested to crashStorage.list()
+        }
+        _crashReports.value = all
+        val survivingIds = all.mapTo(hashSetOf()) { it.reportId }
+        val promptTarget = newlyHarvested.firstOrNull { !it.prompted && it.reportId in survivingIds }
+            ?: all.firstOrNull { !it.prompted && (it.kind == com.briqt.moke.diag.CrashKind.NATIVE_CRASH || it.kind == com.briqt.moke.diag.CrashKind.ANR) }
+        if (promptTarget != null) {
+            _pendingExitPrompt.value = promptTarget
+        }
+    }
 
     /** 取本地化字符串（随**应用内**语言，而非系统语言——ViewModel 手里只有 Application context）。 */
     private fun str(id: Int, vararg args: Any): String = getApplication<Application>().localized(id, *args)
@@ -1437,6 +1502,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         repairLegacyTmuxLoginCommands()
         clearDanglingJumpsOnce()
         migrateInlineKeys()
+        collectExitDiagnostics()
         checkUpdateSilently()
     }
 
@@ -1446,7 +1512,13 @@ internal fun observeUpdateInfo(
     settings: SettingsStore,
     scope: kotlinx.coroutines.CoroutineScope,
     currentVersion: String?,
+    computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): StateFlow<UpdateInfo?> = combine(settings.latestSeenTag, settings.latestSeenUrl) { tag, url ->
-    tag.takeIf { it.isNotBlank() && UpdateChecker.isNewer(it.removePrefix("v").removePrefix("V"), currentVersion) }
-        ?.let { UpdateInfo(it, url) }
-}.stateIn(scope, SharingStarted.Eagerly, null)
+    tag to url
+}
+    .map { (tag, url) ->
+        tag.takeIf { it.isNotBlank() && UpdateChecker.isNewer(it.removePrefix("v").removePrefix("V"), currentVersion) }
+            ?.let { UpdateInfo(it, url) }
+    }
+    .flowOn(computeDispatcher)
+    .stateIn(scope, SharingStarted.Eagerly, null)

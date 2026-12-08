@@ -1,10 +1,13 @@
 package com.briqt.moke
 
 import android.app.Application
-import android.os.Debug
+import android.os.StrictMode
 import android.util.Log
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.diag.Breadcrumb
+import com.briqt.moke.diag.CrashBreadcrumbs
+import com.briqt.moke.diag.CrashHandler
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.sftp.TransferManager
@@ -39,7 +42,15 @@ class MokeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        installOomHprofDumper()
+        // 独立崩溃救援进程（:crash）绝不触碰 DataStore / Keystore / BouncyCastle / 原生库，
+        // 彻底杜绝多进程 DataStore 锁冲突或因主进程启动缺陷引起连环崩溃。
+        if (isCrashProcess()) return
+
+        CrashHandler.install(this)
+        CrashBreadcrumbs.record(Breadcrumb.APP_CREATE, this)
+        if (BuildConfig.DEBUG) {
+            installDebugStrictMode()
+        }
         installTerminalStatusText()
         mirrorHostKeyPolicy()
         cleanLegacyTempKeys()
@@ -50,6 +61,27 @@ class MokeApplication : Application() {
         } catch (t: Throwable) {
             // 极少数系统禁止替换；保底不崩，连接时再由 sshj 报错。
         }
+    }
+
+    internal fun isCrashProcess(): Boolean =
+        runCatching { getProcessName() }.getOrDefault("").endsWith(":crash")
+
+    private fun installDebugStrictMode() {
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build(),
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectActivityLeaks()
+                .penaltyLog()
+                .build(),
+        )
     }
 
     /**
@@ -107,33 +139,6 @@ class MokeApplication : Application() {
                 exitCode < 0 -> localized(R.string.term_session_ended_signal, -exitCode)
                 else -> localized(R.string.term_session_ended)
             }
-        }
-    }
-
-    /**
-     * 进程发生 OOM 时把堆快照写到 app 外部文件目录（`Android/data/<pkg>/files/moke-oom.hprof`），
-     * 用于事后定位"到底谁把堆吃满了"。**正式包同样启用**：内存类问题只在真实使用中暴露，
-     * 缺了这份快照就只能靠猜。只在崩溃那一刻写一次，正常运行零开销。
-     * 包住既有的默认 handler（链式委托保证与其它异常处理器互不吞掉）。
-     * 路径预先算好，避免 OOM 时再分配字符串失败。
-     */
-    private fun installOomHprofDumper() {
-        val dir = getExternalFilesDir(null) ?: filesDir
-        val hprofPath = File(dir, "moke-oom.hprof").absolutePath
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            var t: Throwable? = throwable
-            var isOom = false
-            while (t != null) { if (t is OutOfMemoryError) { isOom = true; break }; t = t.cause }
-            if (isOom) {
-                try {
-                    Debug.dumpHprofData(hprofPath)
-                    Log.e("moke", "OOM! heap dump written to $hprofPath")
-                } catch (e: Throwable) {
-                    Log.e("moke", "OOM heap dump failed", e)
-                }
-            }
-            previous?.uncaughtException(thread, throwable)
         }
     }
 }

@@ -19,6 +19,7 @@ junit = "4.13.2"
 # 单测里用真的 org.json：Android 打包的那份在 JVM 单测中只是抛异常的桩，
 # 而任务表/主机表的 JSON 往返正是最该被钉住的部分。
 orgJson = "20260814"
+robolectric = "4.18.1"
 androidxJunit = "1.3.0"
 espresso = "3.7.0"
 
@@ -45,6 +46,7 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxJunit" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 

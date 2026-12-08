@@ -30,6 +30,9 @@ zeroize = "1.8.1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+# Retain DWARF line tables in unstripped build artifacts for offline tombstone symbolication;
+# build-rust-core.sh strips packaged shared libraries so APK size is unaffected.
+debug = "line-tables-only"
 # Keep symbols during Cargo build so uniffi-bindgen can inspect UNIFFI_META_*
 # symbols before build-rust-core.sh strips the packaged shared libraries.
 # Keep unwind enabled so UniFFI's FFI boundary catches unexpected panics and

@@ -26,6 +26,17 @@ android {
         vectorDrawables { useSupportLibrary = true }
         // mosh native 仅打包 arm64-v8a（scripts/build-mosh-native.sh）。
         ndk { abiFilters += "arm64-v8a" }
+
+        // 可选崩溃上报端点：默认留空（源码自编译零外联），仅由官方构建期环境变量注入。
+        fun escapedBuildConfig(name: String): String =
+            (System.getenv(name) ?: "")
+                .replace("\r", "")
+                .replace("\n", "")
+                .trim()
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+        buildConfigField("String", "CRASH_REPORT_URL", "\"${escapedBuildConfig("MOKE_CRASH_REPORT_URL")}\"")
+        buildConfigField("String", "CRASH_REPORT_TOKEN", "\"${escapedBuildConfig("MOKE_CRASH_REPORT_TOKEN")}\"")
     }
 
     signingConfigs {
@@ -79,13 +90,27 @@ android {
     }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             val hostLibDir = rustCoreDir.resolve("host")
             it.inputs.dir(hostLibDir)
                 .withPropertyName("rustCoreHostLibs")
                 .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
-            it.jvmArgs("--enable-native-access=ALL-UNNAMED")
+            it.jvmArgs(
+                "--enable-native-access=ALL-UNNAMED",
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.io=ALL-UNNAMED",
+                "--add-opens=java.base/java.net=ALL-UNNAMED",
+                "--add-opens=java.base/java.security=ALL-UNNAMED",
+                "--add-opens=java.base/java.text=ALL-UNNAMED",
+                "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
+            )
             it.systemProperty("jna.library.path", hostLibDir.absolutePath)
+            for (prop in listOf("http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort", "http.nonProxyHosts", "https.nonProxyHosts")) {
+                System.getProperty(prop)?.takeIf { v -> v.isNotBlank() }?.let { v -> it.systemProperty(prop, v) }
+            }
         }
     }
 
@@ -148,6 +173,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     testImplementation(libs.jna)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
