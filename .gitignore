@@ -1,6 +1,7 @@
 .*
 !.gitignore
 !.github
+!webviewer/.npmrc
 
 build/
 /local.properties

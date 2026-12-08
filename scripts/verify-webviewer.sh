@@ -23,6 +23,7 @@ inputs_fingerprint() {
   (
     cd "$REPO_ROOT"
     printf '%s\0' \
+      webviewer/.npmrc \
       webviewer/package.json \
       webviewer/package-lock.json \
       webviewer/build.mjs \

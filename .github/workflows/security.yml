@@ -3,7 +3,7 @@ name: Security Audit
 on:
   workflow_dispatch:
   schedule:
-    # 每周一 UTC 04:00 定时巡检 Rust 与 Go 依赖已知漏洞（不阻塞日常紧急热修提交）。
+    # 每周一 UTC 04:00 定时巡检 Rust、Go 与前端依赖已知漏洞（不阻塞日常紧急热修提交）。
     - cron: '0 4 * * 1'
   push:
     branches: [ main ]
@@ -12,6 +12,8 @@ on:
       - 'core/Cargo.lock'
       - 'netbridge/go.mod'
       - 'netbridge/go.sum'
+      - 'webviewer/package.json'
+      - 'webviewer/package-lock.json'
       - '.github/workflows/security.yml'
 
 permissions:
@@ -25,23 +27,41 @@ jobs:
   rust-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install cargo-audit
-        uses: taiki-e/install-action@cargo-audit
+        uses: taiki-e/install-action@079104ed6fd218b24e5c27bd0b68b06901c350af # cargo-audit
       - name: Audit core/Cargo.lock
         run: cargo audit --file core/Cargo.lock
 
   go-vulncheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: netbridge/go.mod
           cache-dependency-path: netbridge/go.sum
       - name: Run govulncheck
         working-directory: netbridge
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$(go env GOPATH)/bin/govulncheck" ./...
+
+  webviewer-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+      - name: Audit webviewer/package-lock.json
+        working-directory: webviewer
+        run: npm audit --audit-level=moderate

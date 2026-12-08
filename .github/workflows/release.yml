@@ -6,24 +6,28 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '25'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
       - name: Gradle cache
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -52,7 +56,7 @@ jobs:
           rustup target add aarch64-linux-android
 
       - name: Rust cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry/index/
@@ -69,7 +73,7 @@ jobs:
 
       # netbridge（Go）：版本取 netbridge/go.mod（优先 toolchain，否则 go 行）；gomobile 由 go.mod 的 tool 依赖锁定。
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: netbridge/go.mod
           cache-dependency-path: netbridge/go.sum
@@ -104,7 +108,7 @@ jobs:
 
       # 仅作为 Workflow Artifact 留存供离线 Native Tombstone 符号化，绝不附到公开 Release 资产。
       - name: Archive unstripped Rust symbols (workflow artifact only)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: moke-${{ github.ref_name }}-symbols
           path: build/rust-target/aarch64-linux-android/release/libmoke_core.so
@@ -131,6 +135,11 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "dist/moke-${{ github.ref_name }}.apk"
           ls -lh dist/
 
+      - name: Attest APK build provenance (SLSA)
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/moke-*.apk
+
       - name: Extract changelog section
         id: changelog
         run: |
@@ -146,7 +155,7 @@ jobs:
           echo "--- 提取结果 ---"; cat /tmp/section.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: moke ${{ github.ref_name }}
           # SemVer 后缀（如 -rc.1）只发布为 GitHub Pre-release，且绝不占用 Latest。

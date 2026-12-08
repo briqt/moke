@@ -13,7 +13,9 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ABIS=("$@"); [ ${#ABIS[@]} -eq 0 ] && ABIS=(arm64-v8a)
 API=30
 MOSH_TAG="mosh-1.4.0"
+MOSH_COMMIT="bc73a26316ede2a79259d859f8ee309b32412420"
 RJYO_URL="https://github.com/rjyo/mosh-android/releases/download/v1.0.0/mosh-android-libs-v1.0.0.tar.gz"
+RJYO_SHA256="8a6c88d9d7646d796db0a7f58571564d59b8dcdc7836b0dbf679318a23141005"
 
 # 定位 NDK
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}"
@@ -29,17 +31,40 @@ RJYO="$WORK/rjyo/android-libs"
 MOSH="$WORK/mosh-src"
 mkdir -p "$WORK"
 
-# 1) rjyo 预编译静态库 + 头文件
-if [ ! -d "$RJYO" ]; then
+# 1) rjyo 预编译静态库 + 头文件（强制 SHA-256 完整性校验并每次从已校验归档干净解压，防缓存目录残留或篡改）
+verify_rjyo_tarball() {
+  local actual
+  actual="$(sha256sum < "$1")"
+  actual="${actual%% *}"
+  [ "$actual" = "$RJYO_SHA256" ] || {
+    echo "❌ rjyo.tar.gz SHA-256 校验失败！期望 $RJYO_SHA256，实际 $actual" >&2
+    rm -rf "$1" "$WORK/rjyo"
+    exit 1
+  }
+}
+if [ ! -f "$WORK/rjyo.tar.gz" ]; then
   echo "==> 下载 rjyo/mosh-android 预编译库"
   curl -fsSL "$RJYO_URL" -o "$WORK/rjyo.tar.gz"
-  mkdir -p "$WORK/rjyo"; tar xzf "$WORK/rjyo.tar.gz" -C "$WORK/rjyo"
 fi
-# 2) mosh 源码（前端）
-if [ ! -d "$MOSH" ]; then
-  echo "==> 克隆 mosh $MOSH_TAG"
+verify_rjyo_tarball "$WORK/rjyo.tar.gz"
+rm -rf "$WORK/rjyo"
+mkdir -p "$WORK/rjyo"
+tar xzf "$WORK/rjyo.tar.gz" -C "$WORK/rjyo"
+
+# 2) mosh 源码（前端，强制锁定不可变 Git Commit SHA 并硬重置工作树，防可变 Tag 劫持或缓存目录污染）
+if [ ! -d "$MOSH/.git" ]; then
+  echo "==> 克隆 mosh $MOSH_TAG ($MOSH_COMMIT)"
+  rm -rf "$MOSH"
   git clone --depth 1 --branch "$MOSH_TAG" https://github.com/mobile-shell/mosh.git "$MOSH"
 fi
+ACTUAL_MOSH_COMMIT="$(git -C "$MOSH" rev-parse HEAD 2>/dev/null || true)"
+[ "$ACTUAL_MOSH_COMMIT" = "$MOSH_COMMIT" ] || {
+  echo "❌ mosh 源码 Commit 校验失败！期望 $MOSH_COMMIT，实际 $ACTUAL_MOSH_COMMIT" >&2
+  rm -rf "$MOSH"
+  exit 1
+}
+git -C "$MOSH" reset --hard "$MOSH_COMMIT" >/dev/null
+git -C "$MOSH" clean -fdx >/dev/null
 
 # 3) 用 rjyo 打过 Android 补丁的头覆盖到 mosh 源码树对应位置 + 补 config/version/pb.h
 INC="$RJYO/include"

@@ -16,9 +16,9 @@ command -v node >/dev/null 2>&1 || { echo "node is required to build webviewer" 
 command -v npm >/dev/null 2>&1 || { echo "npm is required to build webviewer" >&2; exit 1; }
 
 if [ ! -f "$MODULE/package-lock.json" ]; then
-  (cd "$MODULE" && npm install --no-audit --no-fund)
+  (cd "$MODULE" && npm install --ignore-scripts --no-audit --no-fund)
 elif [ ! -d "$MODULE/node_modules" ]; then
-  (cd "$MODULE" && npm ci --no-audit --no-fund)
+  (cd "$MODULE" && npm ci --ignore-scripts --no-audit --no-fund)
 fi
 
 inputs="$(bash "$VERIFY" fingerprint)"
