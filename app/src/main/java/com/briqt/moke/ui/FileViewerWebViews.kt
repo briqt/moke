@@ -101,7 +101,7 @@ internal class UntrustedSearchHandle {
     }
 }
 
-internal class ViewerBridge(
+class ViewerBridge(
     token: String,
     initialDocument: String,
     private val onEditorStateChanged: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,

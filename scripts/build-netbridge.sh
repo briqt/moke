@@ -3,7 +3,7 @@
 #
 # 版本全部锁定：Go 优先取 go.mod 的 toolchain，缺省时取 go 行（本机版本不符即失败，不自动下载），
 # gomobile/gobind 取 go.mod 的 tool 依赖；-trimpath 与空 buildid 使产物可复现。
-# 依赖：上述 Go、Android NDK r30、Android SDK（ANDROID_HOME）、Bash、GNU coreutils。
+# 依赖：上述 Go、Android NDK r30、Android SDK（ANDROID_HOME）、Bash、Python 3 和 GNU coreutils。
 # 用法：ANDROID_NDK_HOME=/path/to/ndk bash scripts/build-netbridge.sh
 set -euo pipefail
 
@@ -34,7 +34,7 @@ NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK:-}}"
 [ -d "$NDK" ] || { echo "找不到 NDK $NDK_VERSION，请设置 ANDROID_NDK_HOME"; exit 1; }
 grep -Fxq "Pkg.Revision = $NDK_VERSION" "$NDK/source.properties" || { echo "NDK 版本不是 $NDK_VERSION：$NDK"; exit 1; }
 
-export GOTOOLCHAIN=local GOFLAGS="-trimpath -buildvcs=false" CGO_ENABLED=1 ANDROID_NDK_HOME="$NDK"
+export GOTOOLCHAIN=local GOWORK=off GOFLAGS="-trimpath -buildvcs=false" CGO_ENABLED=1 ANDROID_NDK_HOME="$NDK"
 mkdir -p "$WORK/bin" "$(dirname "$OUT")/netbridge-artifacts"
 STAGE="$(mktemp -d "$(dirname "$OUT")/netbridge-artifacts/aar.XXXXXXXX")"
 LINK_DIR=""
@@ -48,6 +48,86 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Audit the Android build graph and host binding tools from the pinned local module cache.
+case "$(uname -s)" in
+  Linux) host_tag=linux-x86_64 ;;
+  Darwin) host_tag=darwin-x86_64 ;;
+  *) echo "Unsupported NDK host" >&2; exit 1 ;;
+esac
+cc="$NDK/toolchains/llvm/prebuilt/$host_tag/bin/aarch64-linux-android30-clang"
+[ -x "$cc" ] || { echo "Missing Android arm64 compiler: $cc" >&2; exit 1; }
+(
+  cd "$MODULE"
+  export GOPROXY=off GONOPROXY=none GOSUMDB=off GOVCS="*:off"
+  format='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}'
+  list_deps() {
+    go list -mod=readonly -deps -f "$format" "$@" || {
+      echo 'Offline dependency enumeration failed. Populate the cache with: (cd netbridge && go mod download)' >&2
+      return 1
+    }
+  }
+  GOOS=android GOARCH=arm64 CC="$cc" list_deps .
+  list_deps golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+) > "$STAGE/modules.tsv"
+
+cache_dir="$(cd "$MODULE" && go env GOMODCACHE)"
+python3 - "$STAGE/modules.tsv" "$cache_dir" <<'PY_LICENSE'
+from pathlib import Path
+import os
+import re
+import sys
+
+allowed = re.compile(
+    r"Apache License,? (?:Version )?2\.0|Permission is hereby granted,? free of charge|"
+    r"Redistribution and use in source and binary forms|Permission to use, copy, modify, and|"
+    r"Mozilla Public License,? (?:Version |v\. )?2\.0|"
+    r"This is free and unencumbered software released into the public domain|SPDX-License-Identifier: Unlicense\b", re.I)
+mpl_title = re.compile(r"\bMozilla Public License,? (?:Version |v\. )?2\.0\b", re.I)
+mpl_secondary = re.compile(
+    r'1\.12\. ["“]Secondary License["”] means either the GNU General Public License, Version 2\.0, '
+    r'the GNU Lesser General Public License, Version 2\.1, the GNU Affero General Public License, '
+    r'Version 3\.0, or any later versions of those licenses\.', re.I)
+copyleft = re.compile(
+    r"\bGNU (?:Affero |Lesser |Library )?General Public License\b|"
+    r"\b(?:AGPL|LGPL|GPL)(?:-[123]|\s*(?:v(?:ersion)?\s*)?[23])(?:\.\d+)?\b|\b(?:AGPL|LGPL)\b", re.I)
+# A negative comparison in a permissive notice does not grant a second license.
+negative_reference = re.compile(r"\b(?:not (?:licensed|distributed) under|unlike) (?:the )?(?:" + copyleft.pattern + r")", re.I)
+
+def walk_error(error):
+    raise error
+
+cache = Path(sys.argv[2]).resolve()
+modules = sorted(set(Path(sys.argv[1]).read_text().splitlines()) - {""})
+for row in modules:
+    module, version, directory = row.split("\t")
+    root = Path(directory)
+    if not version or not root.is_absolute() or not root.is_dir() or not root.resolve().is_relative_to(cache):
+        sys.exit(f"Missing cached dependency: {module}@{version}")
+    approved = False
+    for parent, dirs, files in os.walk(root, onerror=walk_error):
+        dirs.sort()
+        parts = Path(parent).relative_to(root).parts
+        collections = ("licenses", "licences")
+        in_collection = any(part.lower() in collections for part in parts)
+        for name in sorted(files):
+            if not in_collection and not name.lower().startswith(("license", "licence", "copying", "unlicense")):
+                continue
+            path = Path(parent, name)
+            content = " ".join(path.read_text(encoding="utf-8", errors="replace").split())
+            if mpl_title.search(content):
+                # MPL 2.0 defines these names without granting any secondary license here.
+                content = mpl_secondary.sub("", content, count=1)
+            if copyleft.search(negative_reference.sub("", content)):
+                sys.exit(f"Disallowed license: {module}@{version} ({path.relative_to(root)})")
+            module_license = not parts or parts[0].lower() in collections
+            if module_license and path.suffix.lower() != ".go" and allowed.search(content):
+                approved = True
+    if not approved:
+        sys.exit(f"Missing or unrecognized root license: {module}@{version}")
+print(f"License check passed for {len(modules)} Go modules")
+PY_LICENSE
+rm "$STAGE/modules.tsv"
 
 (cd "$MODULE" && GOBIN="$WORK/bin" go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind)
 

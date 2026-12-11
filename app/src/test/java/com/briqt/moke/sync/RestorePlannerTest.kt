@@ -264,4 +264,48 @@ class RestorePlannerTest {
         assertEquals(77L, out.single().lastConnectedAt)
         assertEquals("x", out.single().label)
     }
+
+    @Test
+    fun `host layout changes independently of entity edits`() {
+        val hosts = listOf(Host(id = "a"), Host(id = "b"))
+        val file = bundle(hosts = hosts, order = listOf("first", "second"))
+        val before = local(hosts = hosts, order = file.hostGroupOrder)
+        val variants = listOf(
+            file.copy(hostGroupOrder = file.hostGroupOrder.reversed()),
+            file.copy(hostCollapsedGroups = listOf("first")),
+            file.copy(hosts = hosts.reversed()),
+        )
+        for (variant in variants) {
+            val preview = plan(variant, before, RestoreMode.REPLACE, setOf(RestoreCategory.HOSTS))
+            assertTrue(preview.hosts!!.diff.isEmpty)
+            assertTrue(preview.hosts.layoutChanged)
+            assertTrue(preview.hasChanges)
+        }
+    }
+
+    @Test
+    fun `applying fingerprints preserves newly trusted unrelated hosts in both modes`() {
+        val before = local(known = mapOf("old" to "one"))
+        for (mode in RestoreMode.entries) {
+            val fp = plan(bundle(known = mapOf("imported" to "two")), before, mode).fingerprints!!
+            val result = com.briqt.moke.core.uniffi.reconcileFingerprints(
+                before.knownHosts + ("later" to "three"), fp.upserts, fp.removedKeys.toList(),
+            )
+            assertEquals("three", result["later"])
+            assertEquals("two", result["imported"])
+            assertEquals(mode == RestoreMode.MERGE, "old" in result)
+            assertEquals(if (mode == RestoreMode.REPLACE) setOf("old") else emptySet<String>(), fp.removedKeys)
+        }
+    }
+
+    @Test
+    fun `colliding fingerprint namespaces preserve backup entry order`() {
+        val mine = tailnet("a", "Home")
+        val theirs = mine.copy(id = "z")
+        for (entries in listOf(listOf("z/server" to "first", "a/server" to "second"),
+                listOf("a/server" to "first", "z/server" to "second"))) {
+            val p = plan(bundle(networks = listOf(theirs), known = entries.toMap()), local(networks = listOf(mine)), RestoreMode.MERGE)
+            assertEquals(mapOf("a/server" to "second"), p.fingerprints!!.result)
+        }
+    }
 }

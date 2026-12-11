@@ -15,10 +15,29 @@ printf 'package fixture\n// production one\n' > "$FIXTURE/netbridge/bridge.go"
 printf 'package fixture\n// test one\n' > "$FIXTURE/netbridge/bridge_test.go"
 printf 'Pkg.Revision = 30.0.16248370\n' > "$FIXTURE/ndk/source.properties"
 
+ndk_bin="$FIXTURE/ndk/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
+mkdir -p "$ndk_bin" "$FIXTURE/module-cache/dep" "$FIXTURE/module-cache/tool"
+touch "$ndk_bin/aarch64-linux-android30-clang"
+chmod +x "$ndk_bin/aarch64-linux-android30-clang"
+export TEST_MODULE="$FIXTURE/module-cache/dep"
+printf 'Permission is hereby granted, free of charge. Not licensed under the GNU General Public License.\n' > "$TEST_MODULE/LICENSE"
+cp "$TEST_MODULE/LICENSE" "$TEST_MODULE/../tool/COPYING"
 cat > "$FIXTURE/tools/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "$*" = 'env GOVERSION' ]; then printf 'go1.27.2\n'; exit 0; fi
+if [ "$*" = 'env GOMODCACHE' ]; then dirname "$TEST_MODULE"; exit 0; fi
+if [ "$1" = list ]; then
+  [ "$GOPROXY" = off ] && [ "$2" = -mod=readonly ] || exit 98
+  if [ "${TEST_COLD_LIST:-}" = "${!#}" ]; then exit 37; fi
+  if [ "${!#}" = . ]; then
+    [ "$GOOS" = android ] && [ "$GOARCH" = arm64 ] && [ "$CGO_ENABLED" = 1 ] && [ -x "$CC" ] || exit 98
+    printf 'example.org/dep\tv1.0.0\t%s\n' "$TEST_MODULE"
+  else
+    printf 'example.org/tool\tv1.0.0\t%s\n' "$(dirname "$TEST_MODULE")/tool"
+  fi
+  exit 0
+fi
 [ "$1" = install ] || exit 99
 mkdir -p "$GOBIN"
 cp "$TEST_TOOLS/gomobile" "$GOBIN/gomobile"
@@ -99,7 +118,55 @@ printf 'package fixture\n// production two\n' > "$FIXTURE/netbridge/bridge.go"
 touch -r "$FIXTURE/input.saved" "$FIXTURE/netbridge/bridge.go"
 reject 'Go source content with preserved mtime'
 
+# A rejected dependency must never reach bind or disturb a previously published AAR.
+license_failure() {
+  if bash "$BUILD" > "$FIXTURE/license.log" 2>&1; then fail "accepted $1"; fi
+  grep -q "$2" "$FIXTURE/license.log" || fail "missing license failure for $1"
+  cmp -s "$AAR" "$FIXTURE/previous.aar" || fail 'license rejection changed the previous AAR'
+  [ ! -e "$TEST_BIND_LOG" ] || fail 'license rejection reached bind'
+  printf 'PASS: rejected %s before binding\n' "$1"
+}
+mv "$TEST_MODULE/LICENSE" "$FIXTURE/approved-license"
+license_failure 'missing license' 'Missing or unrecognized root license'
+printf 'Unrecognized terms\n' > "$TEST_MODULE/LICENSE"
+license_failure 'unknown license' 'Missing or unrecognized root license'
+printf 'GNU GENERAL PUBLIC LICENSE\nVersion 3\n' > "$TEST_MODULE/LICENSE"
+license_failure 'GPL dependency' 'Disallowed license'
+mv "$FIXTURE/approved-license" "$TEST_MODULE/LICENSE"
+mkdir "$TEST_MODULE/sub"
+printf 'SPDX-License-Identifier: LGPL-2.1-only\n' > "$TEST_MODULE/sub/cOpYiNg.txt"
+license_failure 'nested copyleft license' 'Disallowed license'
+rm "$TEST_MODULE/sub/cOpYiNg.txt"
+printf 'GNU Affero General Public License\n' > "$TEST_MODULE/../tool/COPYING"
+license_failure 'copyleft binding tool dependency' 'Disallowed license: example.org/tool'
+cp "$TEST_MODULE/LICENSE" "$TEST_MODULE/../tool/COPYING"
+
+for pkg in . golang.org/x/mobile/cmd/gobind; do
+  if TEST_COLD_LIST="$pkg" bash "$BUILD" > "$FIXTURE/cold.log" 2>&1; then fail 'cold cache reached bind'; fi
+  grep -Fq '(cd netbridge && go mod download)' "$FIXTURE/cold.log" || fail 'missing cold cache guidance'
+  [ ! -e "$TEST_BIND_LOG" ] || fail 'offline listing failure reached bind'
+done
+printf 'PASS: offline cache failures explain how to populate the cache\n'
+
+# A full MPL grant permits its standard definition, but not a separate copyleft grant.
+mv "$TEST_MODULE/LICENSE" "$FIXTURE/approved-license"
+cp "$SOURCE_ROOT/scripts/fixtures/licenses/MPL-2.0.txt" "$TEST_MODULE/LICENCE"
+printf '\nAlso licensed under the GNU General Public License.\n' >> "$TEST_MODULE/LICENCE"
+license_failure 'MPL with an additional GPL grant' 'Disallowed license'
+cp "$SOURCE_ROOT/scripts/fixtures/licenses/MPL-2.0.txt" "$TEST_MODULE/LICENCE"
+for dir in LICENSES licences; do
+  mkdir -p "$TEST_MODULE/$dir"
+  for grant in 'GPL 3' 'LGPL v2.1' 'AGPL version 3'; do
+    printf '%s\n' "$grant" > "$TEST_MODULE/$dir/terms.txt"
+    license_failure "$dir/$grant" 'Disallowed license'
+  done
+  rm "$TEST_MODULE/$dir/terms.txt"
+done
+
 if TEST_BIND_MODE=fail bash "$BUILD" > "$FIXTURE/build.log" 2>&1; then fail 'failed bind succeeded'; fi
+[ -s "$TEST_BIND_LOG" ] || fail 'standard MPL-2.0 in LICENCE did not reach bind'
+printf 'PASS: accepted standard MPL-2.0 in LICENCE\n'
+mv "$TEST_MODULE/LICENCE" "$TEST_MODULE/LICENSES/MPL-2.0.txt"
 cmp -s "$AAR" "$FIXTURE/previous.aar" || fail 'failed build replaced or deleted the previous AAR'
 printf 'PASS: failed build preserves previous AAR\n'
 

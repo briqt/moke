@@ -6,3 +6,4 @@
 pub mod backup_name;
 pub mod crypto;
 pub mod semver;
+pub mod restore_plan;

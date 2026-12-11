@@ -95,13 +95,4 @@ internal class EditorTarget {
 internal fun Modifier.editorTarget(target: EditorTarget): Modifier =
     bringIntoViewRequester(target.bring).focusRequester(target.focus)
 
-fun storeFailureMessage(reason: StoreFailure): Int = when (reason) {
-    StoreFailure.UNREADABLE -> R.string.store_failure_unreadable
-    StoreFailure.ENCRYPTION -> R.string.store_failure_encryption
-    StoreFailure.IO -> R.string.store_failure_io
-    StoreFailure.MISSING -> R.string.store_failure_missing
-    StoreFailure.CONFLICT -> R.string.store_failure_conflict
-    StoreFailure.DUPLICATE_NAME -> R.string.store_failure_duplicate_name
-    StoreFailure.TAILNET_LIMIT -> R.string.store_failure_tailnet_limit
-    StoreFailure.INVALID -> R.string.store_failure_invalid
-}
+fun storeFailureMessage(reason: StoreFailure): Int = com.briqt.moke.data.storeFailureMessage(reason)

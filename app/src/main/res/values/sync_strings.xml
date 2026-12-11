@@ -78,6 +78,7 @@
     <string name="sync_preview">Changes</string>
     <!-- 一句里有三个计数，不适合拆成复数资源；英文用「2 added」这种不变形写法。 -->
     <string name="sync_preview_counts" tools:ignore="PluralsCandidate">%1$s: %2$d added · %3$d updated · %4$d removed</string>
+    <string name="sync_preview_host_layout">Host order or group layout will change.</string>
     <string name="sync_preview_unchanged">%1$s: no changes</string>
     <string name="sync_preview_settings">Preferences: restored from the backup. Items not set there return to their defaults.</string>
     <string name="sync_preview_added">Will add: %1$s</string>

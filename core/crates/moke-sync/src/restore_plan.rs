@@ -1,0 +1,1030 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Configuration restore planning and reconciliation against the current stored state.
+
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreHostProtocol {
+    Ssh,
+    Telnet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreAuthType {
+    Password,
+    Key,
+    TailscaleSsh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreSessionPersistence {
+    None,
+    Tmux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreTelnetCharset {
+    Utf8,
+    Gb18030,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreTelnetBackspace {
+    Del,
+    CtrlH,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreNetworkKind {
+    Proxy,
+    Tailscale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreProxyType {
+    Socks5,
+    Socks4,
+    Http,
+    Https,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreHost {
+    pub id: String,
+    pub label: String,
+    pub host_protocol: RestoreHostProtocol,
+    pub host: String,
+    pub port: i32,
+    pub username: String,
+    pub auth_type: RestoreAuthType,
+    pub password: String,
+    pub key_id: String,
+    pub private_key_pem: String,
+    pub passphrase: String,
+    pub use_mosh: bool,
+    pub jump_host_id: String,
+    pub network_id: String,
+    pub startup_command: String,
+    pub login_command: String,
+    pub group: String,
+    pub last_connected_at: i64,
+    pub persistence: RestoreSessionPersistence,
+    pub tmux_session_name: String,
+    pub forward_ports: String,
+    pub tmux_target_stamp: String,
+    pub telnet_charset: RestoreTelnetCharset,
+    pub telnet_backspace: RestoreTelnetBackspace,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreNetwork {
+    pub id: String,
+    pub name: String,
+    pub kind: RestoreNetworkKind,
+    pub revision: i32,
+    pub control_url: String,
+    pub device_name: String,
+    pub proxy_type: RestoreProxyType,
+    pub proxy_host: String,
+    pub proxy_port: i32,
+    pub username: String,
+    pub password: String,
+    pub extra_ca_pem: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreKey {
+    pub id: String,
+    pub name: String,
+    pub private_key_pem: String,
+    pub passphrase: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub algorithm_label: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreFingerprint {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreSnapshot {
+    pub hosts: Vec<RestoreHost>,
+    pub networks: Vec<RestoreNetwork>,
+    pub keys: Vec<RestoreKey>,
+    pub fingerprints: Vec<RestoreFingerprint>,
+    pub group_order: Vec<String>,
+    pub collapsed_groups: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreOptions {
+    pub replace: bool,
+    pub hosts: bool,
+    pub networks: bool,
+    pub keys: bool,
+    pub fingerprints: bool,
+    pub default_device_name: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreHostPlan {
+    pub result: Vec<RestoreHost>,
+    pub added: Vec<RestoreHost>,
+    pub updated: Vec<RestoreHost>,
+    pub removed: Vec<RestoreHost>,
+    pub group_order: Vec<String>,
+    pub collapsed_groups: Vec<String>,
+    pub layout_changed: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreKeyPlan {
+    pub result: Vec<RestoreKey>,
+    pub added: Vec<RestoreKey>,
+    pub updated: Vec<RestoreKey>,
+    pub removed: Vec<RestoreKey>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreNetworkPlan {
+    pub result: Vec<RestoreNetwork>,
+    pub added: Vec<RestoreNetwork>,
+    pub updated: Vec<RestoreNetwork>,
+    pub removed: Vec<RestoreNetwork>,
+    pub identity_reset: Vec<RestoreNetwork>,
+    pub skipped: Vec<RestoreNetwork>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreFingerprintPlan {
+    pub result: HashMap<String, String>,
+    pub upserts: HashMap<String, String>,
+    pub added: i32,
+    pub updated: i32,
+    pub removed_keys: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoreChanges {
+    pub hosts: Option<RestoreHostPlan>,
+    pub keys: Option<RestoreKeyPlan>,
+    pub networks: Option<RestoreNetworkPlan>,
+    pub fingerprints: Option<RestoreFingerprintPlan>,
+    pub dangling_keys: i32,
+    pub dangling_networks: i32,
+}
+
+const MAX_TAILNET_ENTRIES: usize = 8;
+type Mapping = HashMap<String, String>;
+
+fn equivalent_mapping<T>(
+    file: &[T],
+    local: &[T],
+    id: impl Fn(&T) -> &str,
+    equivalent: impl Fn(&T, &T) -> bool,
+) -> Mapping {
+    let file_ids: HashSet<_> = file.iter().map(&id).collect();
+    let mut taken: HashSet<_> = local
+        .iter()
+        .map(&id)
+        .filter(|key| file_ids.contains(key))
+        .collect();
+    let mut mapping: Mapping = taken
+        .iter()
+        .map(|&key| (key.to_owned(), key.to_owned()))
+        .collect();
+    for item in file {
+        if mapping.contains_key(id(item)) {
+            continue;
+        }
+        if let Some(target) = local
+            .iter()
+            .find(|v| !taken.contains(id(v)) && equivalent(item, v))
+        {
+            taken.insert(id(target));
+            mapping.insert(id(item).to_owned(), id(target).to_owned());
+        }
+    }
+    mapping
+}
+
+fn normalize_pem(pem: &str) -> String {
+    pem.strip_prefix('\u{feff}')
+        .unwrap_or(pem)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned()
+}
+
+pub fn restore_key_mapping(file: &[RestoreKey], local: &[RestoreKey]) -> Mapping {
+    equivalent_mapping(
+        file,
+        local,
+        |k| &k.id,
+        |a, b| {
+            a.passphrase == b.passphrase
+                && normalize_pem(&a.private_key_pem) == normalize_pem(&b.private_key_pem)
+        },
+    )
+}
+
+pub fn restore_network_mapping(file: &[RestoreNetwork], local: &[RestoreNetwork]) -> Mapping {
+    equivalent_mapping(
+        file,
+        local,
+        |n| &n.id,
+        |a, b| {
+            a.kind == b.kind
+                && same_name(a.name.trim(), b.name.trim())
+                && match a.kind {
+                    RestoreNetworkKind::Tailscale => a.control_url == b.control_url,
+                    RestoreNetworkKind::Proxy => {
+                        a.proxy_type == b.proxy_type
+                            && a.proxy_host == b.proxy_host
+                            && a.proxy_port == b.proxy_port
+                    }
+                }
+        },
+    )
+}
+
+// Match the simple, locale-independent case folding used for key and network identity.
+fn same_name(a: &str, b: &str) -> bool {
+    fn fold(c: char) -> char {
+        let mut upper = c.to_uppercase();
+        let first = upper.next().unwrap_or(c);
+        let single = if upper.next().is_none() { first } else { c };
+        single.to_lowercase().next().unwrap_or(single)
+    }
+    a.chars().map(fold).eq(b.chars().map(fold))
+}
+
+fn mapped<'a>(id: &'a str, mapping: &'a Mapping) -> &'a str {
+    mapping.get(id).map_or(id, String::as_str)
+}
+
+fn uses_key(h: &RestoreHost) -> bool {
+    h.host_protocol != RestoreHostProtocol::Telnet
+        && h.auth_type == RestoreAuthType::Key
+        && (!h.key_id.trim().is_empty() || h.private_key_pem.trim().is_empty())
+}
+
+fn host_or_jump(
+    h: &RestoreHost,
+    hosts: &HashMap<&str, &RestoreHost>,
+    check: impl Fn(&RestoreHost) -> bool,
+) -> bool {
+    check(h)
+        || (!h.jump_host_id.trim().is_empty()
+            && h.jump_host_id != h.id
+            && hosts.get(h.jump_host_id.as_str()).is_some_and(|j| {
+                j.host_protocol != RestoreHostProtocol::Telnet
+                    && j.jump_host_id.trim().is_empty()
+                    && check(j)
+            }))
+}
+
+fn key_ids(keys: &[RestoreKey]) -> HashSet<&str> {
+    keys.iter()
+        .filter(|k| !k.private_key_pem.trim().is_empty())
+        .map(|k| k.id.as_str())
+        .collect()
+}
+
+pub fn restore_keys_required(file: &RestoreSnapshot, local: &RestoreSnapshot) -> bool {
+    let mapping = restore_key_mapping(&file.keys, &local.keys);
+    let local_ids = key_ids(&local.keys);
+    let file_ids = key_ids(&file.keys);
+    let hosts = local
+        .hosts
+        .iter()
+        .chain(&file.hosts)
+        .map(|h| (h.id.as_str(), h))
+        .collect();
+    file.hosts.iter().any(|host| {
+        host_or_jump(host, &hosts, |h| {
+            uses_key(h)
+                && !h.key_id.trim().is_empty()
+                && file_ids.contains(h.key_id.as_str())
+                && !local_ids.contains(mapped(&h.key_id, &mapping))
+        })
+    })
+}
+
+pub fn restore_networks_required(file: &RestoreSnapshot, local: &RestoreSnapshot) -> bool {
+    let mapping = restore_network_mapping(&file.networks, &local.networks);
+    let local_ids: HashSet<_> = local.networks.iter().map(|n| n.id.as_str()).collect();
+    let file_ids: HashSet<_> = file.networks.iter().map(|n| n.id.as_str()).collect();
+    file.hosts.iter().any(|h| {
+        !h.network_id.trim().is_empty()
+            && file_ids.contains(h.network_id.as_str())
+            && !local_ids.contains(mapped(&h.network_id, &mapping))
+    })
+}
+
+fn unique_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_owned();
+    }
+    for i in 2.. {
+        let candidate = format!("{base} ({i})");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn unique_key_name(key: &RestoreKey, pool: &[RestoreKey]) -> String {
+    let base = key.name.trim();
+    unique_name(if base.is_empty() { "SSH" } else { base }, |s| {
+        pool.iter()
+            .any(|k| k.id != key.id && same_name(k.name.trim(), s))
+    })
+}
+
+fn upsert<T>(list: &mut Vec<T>, value: T, id: impl Fn(&T) -> &str) {
+    if let Some(i) = list.iter().position(|item| id(item) == id(&value)) {
+        list[i] = value;
+    } else {
+        list.push(value);
+    }
+}
+
+fn removed<T: Clone>(local: &[T], result: &[T], id: impl Fn(&T) -> &str) -> Vec<T> {
+    let kept: HashSet<_> = result.iter().map(&id).collect();
+    local
+        .iter()
+        .filter(|v| !kept.contains(id(v)))
+        .cloned()
+        .collect()
+}
+
+pub fn same_synced_host(a: &RestoreHost, b: &RestoreHost) -> bool {
+    let mut comparable = a.clone();
+    comparable.last_connected_at = b.last_connected_at;
+    comparable
+        .tmux_session_name
+        .clone_from(&b.tmux_session_name);
+    comparable
+        .tmux_target_stamp
+        .clone_from(&b.tmux_target_stamp);
+    &comparable == b
+}
+
+pub fn same_synced_key(a: &RestoreKey, b: &RestoreKey) -> bool {
+    a.id == b.id
+        && a.name == b.name
+        && a.passphrase == b.passphrase
+        && a.public_key == b.public_key
+        && a.fingerprint == b.fingerprint
+        && a.algorithm_label == b.algorithm_label
+        && normalize_pem(&a.private_key_pem) == normalize_pem(&b.private_key_pem)
+}
+
+pub fn same_synced_network(a: &RestoreNetwork, b: &RestoreNetwork) -> bool {
+    if a.kind != b.kind {
+        return false;
+    }
+    if a.kind == RestoreNetworkKind::Tailscale {
+        return a.id == b.id && a.name == b.name && a.control_url == b.control_url;
+    }
+    let mut comparable = a.clone();
+    comparable.revision = b.revision;
+    &comparable == b
+}
+
+fn plan_keys(
+    file: &[RestoreKey],
+    local: &[RestoreKey],
+    mapping: &Mapping,
+    replace: bool,
+) -> RestoreKeyPlan {
+    let mapped_ids: HashSet<_> = mapping.values().collect();
+    let mut pool: Vec<_> = local
+        .iter()
+        .filter(|k| !replace && !mapped_ids.contains(&k.id))
+        .cloned()
+        .collect();
+    let mut result = if replace { vec![] } else { local.to_vec() };
+    let mut added = vec![];
+    let mut updated = vec![];
+    for k in file {
+        let target = local.iter().find(|v| Some(&v.id) == mapping.get(&k.id));
+        let mut next = k.clone();
+        next.private_key_pem = normalize_pem(&k.private_key_pem);
+        if let Some(old) = target {
+            next.id.clone_from(&old.id);
+            next.created_at = old.created_at;
+        }
+        next.name = unique_key_name(&next, &pool);
+        pool.push(next.clone());
+        match target {
+            None => added.push(next.clone()),
+            Some(old) if !same_synced_key(old, &next) => updated.push(next.clone()),
+            Some(_) => {}
+        }
+        if target.is_some() {
+            upsert(&mut result, next, |v| &v.id);
+        } else {
+            result.push(next);
+        }
+    }
+    RestoreKeyPlan {
+        removed: removed(local, &result, |v| &v.id),
+        result,
+        added,
+        updated,
+    }
+}
+
+fn unique_network_name(network: &RestoreNetwork, occupied: &[RestoreNetwork]) -> String {
+    unique_name(network.name.trim(), |name| {
+        occupied
+            .iter()
+            .any(|v| v.kind == network.kind && v.id != network.id && same_name(v.name.trim(), name))
+    })
+}
+
+fn plan_networks(
+    file: &[RestoreNetwork],
+    local: &[RestoreNetwork],
+    mapping: &Mapping,
+    opts: &RestoreOptions,
+) -> RestoreNetworkPlan {
+    let mut result = if opts.replace { vec![] } else { local.to_vec() };
+    let (mut added, mut updated, mut identity_reset, mut skipped) =
+        (vec![], vec![], vec![], vec![]);
+    for n in file {
+        let tailnet = n.kind == RestoreNetworkKind::Tailscale;
+        let target = local.iter().find(|v| Some(&v.id) == mapping.get(&n.id));
+        let mut next = n.clone();
+        if let Some(old) = target {
+            if tailnet {
+                next = old.clone();
+                next.name.clone_from(&n.name);
+                next.control_url.clone_from(&n.control_url);
+                if old.control_url != n.control_url {
+                    identity_reset.push(old.clone());
+                }
+            } else {
+                next.id.clone_from(&old.id);
+                next.revision = old.revision;
+            }
+            if !same_synced_network(old, &next) {
+                updated.push(next.clone());
+            }
+        } else {
+            if tailnet && result.iter().filter(|v| v.kind == n.kind).count() >= MAX_TAILNET_ENTRIES
+            {
+                skipped.push(n.clone());
+                continue;
+            }
+            next.name = unique_network_name(n, &result);
+            next.revision = 1;
+            if tailnet {
+                next.device_name.clone_from(&opts.default_device_name);
+            }
+            added.push(next.clone());
+        }
+        if target.is_some() {
+            upsert(&mut result, next, |v| &v.id);
+        } else {
+            result.push(next);
+        }
+    }
+    RestoreNetworkPlan {
+        removed: removed(local, &result, |n| &n.id),
+        result,
+        added,
+        updated,
+        identity_reset,
+        skipped,
+    }
+}
+
+fn update_host_memory(host: &mut RestoreHost, old: Option<&RestoreHost>) {
+    host.last_connected_at = old.map_or(0, |h| h.last_connected_at);
+    let same = old.filter(|v| {
+        v.persistence == RestoreSessionPersistence::Tmux
+            && host.persistence == v.persistence
+            && host.id == v.id
+            && host.host == v.host
+            && host.port == v.port
+            && host.username == v.username
+            && host.jump_host_id == v.jump_host_id
+            && (!host.jump_host_id.trim().is_empty() || host.network_id == v.network_id)
+    });
+    host.tmux_session_name = same
+        .map(|h| h.tmux_session_name.clone())
+        .unwrap_or_default();
+    host.tmux_target_stamp = same
+        .map(|h| h.tmux_target_stamp.clone())
+        .unwrap_or_default();
+}
+
+fn plan_hosts(
+    file: &RestoreSnapshot,
+    local: &RestoreSnapshot,
+    keys: &Mapping,
+    networks: &Mapping,
+    replace: bool,
+) -> RestoreHostPlan {
+    let mut result = if replace { vec![] } else { local.hosts.clone() };
+    let (mut added, mut updated) = (vec![], vec![]);
+    for h in &file.hosts {
+        let old = local.hosts.iter().find(|v| v.id == h.id);
+        let mut next = h.clone();
+        if !h.key_id.trim().is_empty() {
+            next.key_id = mapped(&h.key_id, keys).to_owned();
+        }
+        if !h.network_id.trim().is_empty() {
+            next.network_id = mapped(&h.network_id, networks).to_owned();
+        }
+        update_host_memory(&mut next, old);
+        if let Some(v) = old {
+            if !same_synced_host(v, &next) {
+                updated.push(next.clone());
+            }
+        } else {
+            added.push(next.clone());
+        }
+        if old.is_some() {
+            upsert(&mut result, next, |v| &v.id);
+        } else {
+            result.push(next);
+        }
+    }
+    let (group_order, collapsed_groups) = if replace {
+        (file.group_order.clone(), file.collapsed_groups.clone())
+    } else {
+        let mut order = local.group_order.clone();
+        order.extend(
+            file.group_order
+                .iter()
+                .filter(|g| !local.group_order.contains(g))
+                .cloned(),
+        );
+        (order, local.collapsed_groups.clone())
+    };
+    let layout_changed = group_order != local.group_order
+        || collapsed_groups.iter().collect::<HashSet<_>>()
+            != local.collapsed_groups.iter().collect()
+        || result
+            .iter()
+            .map(|h| &h.id)
+            .ne(local.hosts.iter().map(|h| &h.id));
+    RestoreHostPlan {
+        removed: removed(&local.hosts, &result, |h| &h.id),
+        result,
+        added,
+        updated,
+        group_order,
+        collapsed_groups,
+        layout_changed,
+    }
+}
+
+pub fn restore_remap_key(key: &str, mapping: &Mapping) -> String {
+    if let Some((id, path)) = key.split_once('/')
+        && !id.is_empty()
+        && let Some(target) = mapping.get(id)
+    {
+        return format!("{target}/{path}");
+    }
+    key.to_owned()
+}
+
+fn plan_fingerprints(
+    file: &[RestoreFingerprint],
+    local: &Mapping,
+    networks: &Mapping,
+    replace: bool,
+) -> RestoreFingerprintPlan {
+    let remapped: Mapping = file
+        .iter()
+        .map(|f| (restore_remap_key(&f.key, networks), f.value.clone()))
+        .collect();
+    let mut removed_keys: Vec<_> = local
+        .keys()
+        .filter(|k| replace && !remapped.contains_key(*k))
+        .cloned()
+        .collect();
+    removed_keys.sort_unstable();
+    let added = remapped.keys().filter(|k| !local.contains_key(*k)).count() as i32;
+    let updated = remapped
+        .iter()
+        .filter(|(k, v)| local.get(*k).is_some_and(|old| old != *v))
+        .count() as i32;
+    let result = reconcile_fingerprints(local, &remapped, &removed_keys);
+    RestoreFingerprintPlan {
+        result,
+        upserts: remapped,
+        added,
+        updated,
+        removed_keys,
+    }
+}
+
+pub fn restore_plan(
+    file: &RestoreSnapshot,
+    local: &RestoreSnapshot,
+    opts: &RestoreOptions,
+) -> RestoreChanges {
+    let km = restore_key_mapping(&file.keys, &local.keys);
+    let nm = restore_network_mapping(&file.networks, &local.networks);
+    let keys = opts
+        .keys
+        .then(|| plan_keys(&file.keys, &local.keys, &km, opts.replace));
+    let networks = opts
+        .networks
+        .then(|| plan_networks(&file.networks, &local.networks, &nm, opts));
+    let hosts = opts
+        .hosts
+        .then(|| plan_hosts(file, local, &km, &nm, opts.replace));
+    let fingerprints = opts.fingerprints.then(|| {
+        let local = local
+            .fingerprints
+            .iter()
+            .map(|f| (f.key.clone(), f.value.clone()))
+            .collect();
+        plan_fingerprints(&file.fingerprints, &local, &nm, opts.replace)
+    });
+    let final_keys = key_ids(keys.as_ref().map_or(&local.keys, |p| &p.result));
+    let final_networks: HashSet<_> = networks
+        .as_ref()
+        .map_or(&local.networks, |p| &p.result)
+        .iter()
+        .map(|n| &n.id)
+        .collect();
+    let final_hosts = hosts.as_ref().map_or(&local.hosts, |p| &p.result);
+    let by_id = final_hosts.iter().map(|h| (h.id.as_str(), h)).collect();
+    let dangling_keys = final_hosts
+        .iter()
+        .filter(|h| {
+            host_or_jump(h, &by_id, |v| {
+                uses_key(v)
+                    && (v.key_id.trim().is_empty() || !final_keys.contains(v.key_id.as_str()))
+            })
+        })
+        .count() as i32;
+    let dangling_networks = final_hosts
+        .iter()
+        .filter(|h| !h.network_id.trim().is_empty() && !final_networks.contains(&h.network_id))
+        .count() as i32;
+    RestoreChanges {
+        hosts,
+        keys,
+        networks,
+        fingerprints,
+        dangling_keys,
+        dangling_networks,
+    }
+}
+
+pub fn reconcile_keys(
+    current: &[RestoreKey],
+    planned: &[RestoreKey],
+    removed_ids: &[String],
+) -> Vec<RestoreKey> {
+    let mut result = vec![];
+    for k in planned.iter().chain(
+        current
+            .iter()
+            .filter(|c| !planned.iter().any(|v| v.id == c.id) && !removed_ids.contains(&c.id)),
+    ) {
+        let mut next = k.clone();
+        if let Some(old) = current.iter().find(|v| v.id == k.id) {
+            next.created_at = old.created_at;
+        }
+        next.name = unique_key_name(&next, &result);
+        result.push(next);
+    }
+    result
+}
+
+pub fn reconcile_hosts(
+    current: &[RestoreHost],
+    planned: &[RestoreHost],
+    removed_ids: &[String],
+) -> Vec<RestoreHost> {
+    let mut result = planned.to_vec();
+    for h in &mut result {
+        if let Some(old) = current.iter().find(|v| v.id == h.id) {
+            update_host_memory(h, Some(old));
+        }
+    }
+    result.extend(
+        current
+            .iter()
+            .filter(|v| !removed_ids.contains(&v.id) && !planned.iter().any(|h| h.id == v.id))
+            .cloned(),
+    );
+    result
+}
+
+fn merge_network(current: &RestoreNetwork, planned: &RestoreNetwork) -> RestoreNetwork {
+    if planned.kind == RestoreNetworkKind::Tailscale {
+        let mut next = current.clone();
+        next.name.clone_from(&planned.name);
+        next.control_url.clone_from(&planned.control_url);
+        next
+    } else {
+        let changed = current.proxy_type != planned.proxy_type
+            || current.proxy_host != planned.proxy_host
+            || current.proxy_port != planned.proxy_port
+            || current.username != planned.username
+            || current.password != planned.password
+            || current.extra_ca_pem != planned.extra_ca_pem;
+        let mut next = planned.clone();
+        next.revision = current.revision.wrapping_add(i32::from(changed));
+        next
+    }
+}
+
+// Keep local identities and their capacity before admitting new entries, then restore display order.
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+enum NetworkPriority {
+    KeepLocal,
+    UpdateExisting,
+    Add,
+}
+
+pub fn reconcile_networks(
+    current: &[RestoreNetwork],
+    planned: &[RestoreNetwork],
+    removed_ids: &[String],
+    failed_reset_ids: &[String],
+    failed_remove_ids: &[String],
+) -> Option<Vec<RestoreNetwork>> {
+    let local: HashMap<_, _> = current.iter().map(|n| (&n.id, n)).collect();
+    let planned_ids: HashSet<_> = planned.iter().map(|n| &n.id).collect();
+    if local.len() != current.len() || planned_ids.len() != planned.len() {
+        return None;
+    }
+
+    let cleanup_failed =
+        |id: &String| failed_reset_ids.contains(id) || failed_remove_ids.contains(id);
+    let mut candidates = Vec::new();
+    for p in planned {
+        let entry = match local.get(&p.id).copied() {
+            Some(c) if cleanup_failed(&p.id) => (NetworkPriority::KeepLocal, c.clone()),
+            None if cleanup_failed(&p.id) => continue,
+            Some(c) => {
+                if c.kind != p.kind {
+                    return None;
+                }
+                let priority = if same_name(c.name.trim(), p.name.trim()) {
+                    NetworkPriority::KeepLocal
+                } else {
+                    NetworkPriority::UpdateExisting
+                };
+                (priority, merge_network(c, p))
+            }
+            None => (NetworkPriority::Add, p.clone()),
+        };
+        candidates.push(entry);
+    }
+    for c in current {
+        if !planned_ids.contains(&c.id) && (!removed_ids.contains(&c.id) || cleanup_failed(&c.id)) {
+            candidates.push((NetworkPriority::KeepLocal, c.clone()));
+        }
+    }
+    let order: HashMap<_, _> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, (_, entry))| (entry.id.clone(), index))
+        .collect();
+    candidates.sort_by_key(|(priority, _)| *priority);
+    let mut tailnets = 0;
+    let mut result = Vec::new();
+    for (priority, mut entry) in candidates {
+        if entry.kind == RestoreNetworkKind::Tailscale {
+            if tailnets == MAX_TAILNET_ENTRIES {
+                if priority == NetworkPriority::Add {
+                    continue;
+                }
+                return None;
+            }
+            tailnets += 1;
+        }
+        let name = unique_network_name(&entry, &result);
+        if priority == NetworkPriority::KeepLocal {
+            // Existing protected records can only be kept together when their names are valid.
+            if name != entry.name.trim() {
+                return None;
+            }
+        } else {
+            entry.name = name;
+        }
+        result.push(entry);
+    }
+    result.sort_by_key(|entry| order[&entry.id]);
+    Some(result)
+}
+
+pub fn reconcile_fingerprints(
+    current: &Mapping,
+    planned: &Mapping,
+    removed_keys: &[String],
+) -> Mapping {
+    let mut result = current.clone();
+    for key in removed_keys {
+        result.remove(key);
+    }
+    result.extend(planned.clone());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot() -> RestoreSnapshot {
+        RestoreSnapshot {
+            hosts: vec![],
+            keys: vec![],
+            networks: vec![],
+            fingerprints: vec![],
+            group_order: vec![],
+            collapsed_groups: vec![],
+        }
+    }
+
+    #[test]
+    fn layout_changes_without_any_entity_edits() {
+        let mut file = snapshot();
+        file.group_order.push("work".into());
+        let plan = plan_hosts(&file, &snapshot(), &Mapping::new(), &Mapping::new(), false);
+        assert!(plan.layout_changed);
+        assert!(plan.added.is_empty() && plan.updated.is_empty() && plan.removed.is_empty());
+    }
+
+    #[test]
+    fn confirmed_removals_do_not_include_later_fingerprints() {
+        let local = Mapping::from([("old".into(), "one".into())]);
+        let mut current = local.clone();
+        current.insert("late".into(), "two".into());
+        for replace in [false, true] {
+            let plan = plan_fingerprints(&[], &local, &Mapping::new(), replace);
+            let result = reconcile_fingerprints(&current, &plan.upserts, &plan.removed_keys);
+            assert_eq!(result.contains_key("old"), !replace);
+            assert_eq!(result["late"], "two");
+        }
+    }
+
+    #[test]
+    fn fingerprint_upserts_only_include_remapped_backup_entries() {
+        let preview = Mapping::from([
+            ("updated".into(), "old".into()),
+            ("forgotten".into(), "old".into()),
+        ]);
+        let file = [RestoreFingerprint {
+            key: "remote/server".into(),
+            value: "trusted".into(),
+        }];
+        let mapping = Mapping::from([("remote".into(), "local".into())]);
+        let plan = plan_fingerprints(&file, &preview, &mapping, false);
+        assert_eq!(plan.result.len(), 3);
+        assert_eq!(
+            plan.upserts,
+            Mapping::from([("local/server".into(), "trusted".into())])
+        );
+        let current = Mapping::from([("updated".into(), "new".into())]);
+        let after = reconcile_fingerprints(&current, &plan.upserts, &plan.removed_keys);
+        assert_eq!(after["updated"], "new");
+        assert!(!after.contains_key("forgotten"));
+    }
+
+    fn tailnet(id: &str, name: &str) -> RestoreNetwork {
+        RestoreNetwork {
+            id: id.into(),
+            name: name.into(),
+            kind: RestoreNetworkKind::Tailscale,
+            revision: 1,
+            control_url: id.into(),
+            device_name: String::new(),
+            proxy_type: RestoreProxyType::Socks5,
+            proxy_host: String::new(),
+            proxy_port: 1080,
+            username: String::new(),
+            password: String::new(),
+            extra_ca_pem: String::new(),
+        }
+    }
+
+    #[test]
+    fn reserved_networks_win_name_collisions_without_changing_display_order() {
+        let remove = tailnet("remove", "Σ");
+        let reset = tailnet("reset", "Σ (2)");
+        let late = tailnet("late", "Σ (3)");
+        let imported = tailnet("imported", "ς");
+        let edited = tailnet("edited", "existing");
+        let current = [remove.clone(), reset.clone(), edited.clone(), late.clone()];
+        let planned = [
+            imported.clone(),
+            tailnet("reset", "other"),
+            tailnet("edited", "ς"),
+        ];
+        let result = reconcile_networks(
+            &current,
+            &planned,
+            std::slice::from_ref(&remove.id),
+            std::slice::from_ref(&reset.id),
+            std::slice::from_ref(&remove.id),
+        )
+        .unwrap();
+        assert_eq!(
+            result.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["ς (5)", "Σ (2)", "ς (4)", "Σ", "Σ (3)"]
+        );
+        assert_eq!(result[1], reset);
+        assert_eq!(result[3], remove);
+        assert_eq!(result[4], late);
+        let opts = RestoreOptions {
+            replace: false,
+            hosts: false,
+            networks: true,
+            keys: false,
+            fingerprints: false,
+            default_device_name: String::new(),
+        };
+        let preview = plan_networks(&[imported], &current, &Mapping::new(), &opts);
+        assert_eq!(preview.added[0].name, "ς (4)");
+    }
+
+    #[test]
+    fn local_tailnets_reserve_capacity_before_new_entries() {
+        let current: Vec<_> = (0..8)
+            .map(|i| tailnet(&i.to_string(), &format!("group{i}")))
+            .collect();
+        let mut planned = vec![tailnet("new", "new")];
+        planned.extend_from_slice(&current[..6]);
+        planned[1].name = "renamed".into();
+        let removed = [current[6].id.clone()];
+        // The deletion failed; the eighth entry was added locally after preview.
+        let result = reconcile_networks(&current, &planned, &removed, &[], &removed).unwrap();
+        assert_eq!(result.len(), 8);
+        assert_eq!(result[0].name, "renamed");
+        assert!(current.iter().all(|c| result.iter().any(|n| n.id == c.id)));
+
+        // Successful deletion frees exactly one slot.
+        let result = reconcile_networks(&current, &planned, &removed, &[], &[]).unwrap();
+        assert_eq!(result.len(), 8);
+        assert_eq!(result[0].id, "new");
+        assert!(result.contains(&current[7]));
+    }
+
+    #[test]
+    fn conflicting_protected_legacy_records_abort_the_write() {
+        assert!(
+            reconcile_networks(
+                &[tailnet("a", "same"), tailnet("b", "Same")],
+                &[],
+                &[],
+                &[],
+                &[]
+            )
+            .is_none()
+        );
+        let too_many: Vec<_> = (0..9)
+            .map(|i| tailnet(&i.to_string(), &i.to_string()))
+            .collect();
+        assert!(reconcile_networks(&too_many, &[], &[], &[], &[]).is_none());
+    }
+
+    #[test]
+    fn normalized_keys_keep_local_identity_and_creation_time() {
+        let original = RestoreKey {
+            id: "local".into(),
+            name: "Original".into(),
+            private_key_pem: "\u{feff} key\r\n".into(),
+            passphrase: "pass".into(),
+            public_key: String::new(),
+            fingerprint: String::new(),
+            algorithm_label: String::new(),
+            created_at: 3,
+        };
+        let file = [RestoreKey {
+            id: "file".into(),
+            name: "New".into(),
+            private_key_pem: "key".into(),
+            created_at: 77,
+            ..original.clone()
+        }];
+        let local = [original];
+        let mapping = restore_key_mapping(&file, &local);
+        let plan = plan_keys(&file, &local, &mapping, false);
+        assert_eq!(plan.updated.len(), 1);
+        assert_eq!(plan.result[0].created_at, 3);
+        assert_eq!(plan.result[0].id, "local");
+        assert_eq!(plan.result[0].private_key_pem, "key");
+    }
+}

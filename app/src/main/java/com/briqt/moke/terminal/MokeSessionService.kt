@@ -24,7 +24,6 @@ import com.briqt.moke.LocaleManager
 import com.briqt.moke.MainActivity
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
-import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.localized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +90,7 @@ class MokeSessionService : Service() {
             }
             .launchIn(scope)
 
-        SettingsStore(this).backgroundWakeLock
+        (application as MokeApplication).settingsStore.backgroundWakeLock
             .distinctUntilChanged()
             .onEach { enabled ->
                 BackgroundKeepalive.wakeLockEnabled = enabled

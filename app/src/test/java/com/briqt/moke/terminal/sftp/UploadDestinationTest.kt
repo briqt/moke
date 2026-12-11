@@ -70,4 +70,27 @@ class UploadDestinationTest {
         for (name in listOf("", ".", "..", "../config", "/etc/config", "dir/file", "bad\u0000name")) assertFalse(name, validUploadName(name))
         for (name in listOf("file.txt", " name with spaces ", "back\\slash.txt")) assertTrue(name, validUploadName(name))
     }
+
+    @Test fun `all connection identities survive JSON including an empty control URL`() {
+        val jump = host.copy(id = "jump", host = "gateway")
+        val networks = listOf(null, NetworkEntry(kind = NetworkKind.TAILSCALE, controlUrl = ""),
+            NetworkEntry(kind = NetworkKind.TAILSCALE)) + com.briqt.moke.data.ProxyType.entries.map { NetworkEntry(proxyType = it) }
+        for (network in networks) for (firstHop in listOf(null, jump)) {
+            val source = UploadDestination.from(host.copy(password = "secret"), firstHop, network)
+            val json = source.toJson()
+            assertFalse(json.toString().contains("secret"))
+            assertEquals(network?.kind == NetworkKind.TAILSCALE, json.has("controlUrl"))
+            assertEquals(source, UploadDestination.fromJson(org.json.JSONObject(json.toString())))
+        }
+    }
+
+    @Test fun `malformed identities cannot authorize a transfer`() {
+        val source = UploadDestination.from(host, null, null)
+        for (key in listOf("host", "port", "username")) {
+            assertNull(UploadDestination.fromJson(source.toJson().apply { remove(key) }))
+        }
+        for (key in listOf("networkKind", "proxyType")) {
+            assertNull(UploadDestination.fromJson(source.toJson().put(key, "UNKNOWN")))
+        }
+    }
 }

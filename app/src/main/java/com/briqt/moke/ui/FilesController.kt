@@ -136,6 +136,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val recovery: NetworkRecovery?,
         val networkEpoch: Long = 0L,
     ) {
+        val destination = UploadDestination.from(host, jump, network)
         val targetStamp: String = TmuxTargetStamp.of(host, jump, network)
     }
     private var configuration: Configuration? = null
@@ -916,6 +917,11 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun clearError() = _state.update { it.copy(error = "", loginNetwork = null, recovery = null) }
 
+    fun captureDownloadTarget(): UploadDestination? {
+        val config = configuration ?: return null
+        return config.destination.takeIf { config.refusal == null && work.isAttached() && _state.value.host?.id == config.host.id }
+    }
+
     /** Capture before launching the document picker; returning null grants no upload permission. */
     fun captureUploadTarget(): UploadTarget? {
         val ticket = work.snapshot() ?: return null
@@ -925,7 +931,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             val config = configuration
             if (state.canUpload && config != null && config.refusal == null && state.host?.id == config.host.id) {
                 target = UploadTarget(config.host, config.jump, config.network, state.path,
-                    UploadDestination.from(config.host, config.jump, config.network), ticket)
+                    config.destination, ticket)
             }
         }
         return target

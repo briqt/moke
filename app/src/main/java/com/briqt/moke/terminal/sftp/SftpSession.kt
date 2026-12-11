@@ -188,44 +188,32 @@ class SftpSession(
         withReconnect { it.statExistence(target) }
     }
 
-    fun mkdir(path: String) = withReconnect { it.mkdir(path) }
+    private fun <T> mutateAfter(precheck: (SFTPClient) -> Unit, mutate: (SFTPClient) -> T): T =
+        runMutationWithPrecheck(::client, { closed }, ::resetConnection, precheck, mutate)
+
+    fun mkdir(path: String) {
+        val parent = if (path.startsWith("/")) RemotePath.parent(path) else "."
+        mutateAfter({ it.lstat(parent) }) { it.mkdir(path) }
+    }
 
     /** Creates an empty 0-byte file exclusively (`WRITE | CREAT | EXCL`), failing if any entry/symlink exists. */
     fun createEmptyFile(dirPath: String, rawName: String): RemoteFileSnapshot {
         val cleaned = rawName.trim()
         require(isValidEntryName(rawName) && validUploadName(cleaned)) { "Invalid entry name" }
-        val active = try {
-            val s = client()
-            s.lstat(dirPath)
-            s
-        } catch (t: Throwable) {
-            if (closed || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
-            resetConnection()
-            val s = client()
-            s.lstat(dirPath)
-            s
-        }
         val existsMsg = appContext.localized(R.string.files_create_exists)
-        return performCreateEmptyFile(createFileOps(active), dirPath, cleaned, existsMsg)
+        return mutateAfter({ it.lstat(dirPath) }) { performCreateEmptyFile(createFileOps(it), dirPath, cleaned, existsMsg) }
     }
 
     /** Renames an entry without `OVERWRITE` so an existing target fails instead of silently replacing it. */
-    fun renameEntry(parentDir: String, currentName: String, newName: String): String =
-        withReconnect { s -> performRename(mutationOps(s), parentDir, currentName, newName) }
+    fun renameEntry(parentDir: String, currentName: String, newName: String): String {
+        val (oldPath, newPath) = renamePaths(parentDir, currentName, newName)
+        if (oldPath == newPath) return newPath
+        return mutateAfter({ it.lstat(oldPath) }) { performRename(mutationOps(it), parentDir, currentName, newName) }
+    }
 
     /** Deletes a file, symlink (never following symlinks), or directory tree post-order. */
     fun deleteEntry(path: String, isDir: Boolean, isLink: Boolean) {
-        val active = try {
-            val s = client()
-            // Probe connection liveness once before non-idempotent recursive delete.
-            s.lstat(path)
-            s
-        } catch (t: Throwable) {
-            if (closed || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
-            resetConnection()
-            client()
-        }
-        performDelete(mutationOps(active), path, isDir = isDir, isLink = isLink)
+        mutateAfter({ it.lstat(path) }) { performDelete(mutationOps(it), path, isDir, isLink) }
     }
 
     fun inspectSnapshot(path: String): RemoteFileSnapshot = withReconnect { s ->
@@ -372,16 +360,9 @@ class SftpSession(
             hasBom = decodedMeta.hasBom,
             lineEnding = decodedMeta.lineEnding,
         )
-        val active = try {
-            val s = client()
-            s.statExistence(snapshot.path)
-            s
-        } catch (t: Throwable) {
-            if (closed || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
-            resetConnection()
-            client()
+        return mutateAfter({ it.statExistence(snapshot.path) }) {
+            saveRemoteFile(saveOps(it), snapshot, bytes, forceOverwrite)
         }
-        return saveRemoteFile(saveOps(active), snapshot, bytes, forceOverwrite)
     }
 
     /** Downloads a remote file to a private local file (used for read-only external app viewing). */

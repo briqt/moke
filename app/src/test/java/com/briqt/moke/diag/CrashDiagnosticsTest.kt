@@ -575,4 +575,121 @@ class CrashDiagnosticsTest {
         }
         fun toByteArray(): ByteArray = out.toByteArray()
     }
+
+    private fun storedReport(index: Int) = CrashReport(
+        reportId = "r$index", appVersion = "1", versionCode = 1, buildType = "test",
+        osVersion = "1", androidSdk = 30, deviceModel = "test", abi = "arm64-v8a",
+        kind = CrashKind.UNCAUGHT, createdAt = CrashReport.formatUtcIso(index.toLong()),
+        timestampMs = index.toLong(), fingerprint = "f$index", summary = "report",
+        breadcrumbs = emptyList(), stackTrace = "",
+    )
+
+    @Test
+    fun `independent markers preserve immutable bodies and legacy inline flags`() {
+        val dir = Files.createTempDirectory("reports").toFile()
+        try {
+            val main = CrashStorage(dir)
+            val rescue = CrashStorage(dir)
+            val report = storedReport(1)
+            val body = requireNotNull(main.save(report))
+            val original = body.readBytes()
+            val timestamp = body.lastModified()
+            main.markPrompted(report.reportId)
+            rescue.markUploaded(report.reportId, "receipt")
+            main.markUploaded(report.reportId)
+            rescue.save(report.copy(summary = "changed"))
+            assertTrue(original.contentEquals(body.readBytes()))
+            assertEquals(timestamp, body.lastModified())
+            assertTrue(dir.resolve("report_1_r1.prompted").isFile)
+            assertTrue(dir.resolve("report_1_r1.uploaded").isFile)
+            assertEquals("receipt", main.get(report.reportId)!!.uploadedId)
+            assertTrue(rescue.list().single().prompted)
+
+            val legacy = storedReport(2).copy(uploaded = true, uploadedId = "previous", prompted = true)
+            dir.resolve("report_2_r2.json").writeText(legacy.toDiskJson())
+            assertEquals("previous", main.get("r2")!!.uploadedId)
+            assertTrue(main.get("r2")!!.prompted)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `corrupt markers do not hide the report or the other valid marker`() {
+        val dir = Files.createTempDirectory("reports").toFile()
+        try {
+            val storage = CrashStorage(dir)
+            val report = storedReport(1).copy(kind = CrashKind.LMK, prompted = true)
+            requireNotNull(storage.save(report))
+            assertTrue(dir.resolve("report_1_r1.prompted").isFile)
+            dir.resolve("report_1_r1.uploaded").writeText("{")
+            assertTrue(storage.list().single().prompted)
+            dir.resolve("report_1_r1.prompted").writeText("{")
+            assertEquals(report.reportId, storage.list().single().reportId)
+            assertFalse(storage.get(report.reportId)!!.uploaded)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `receipt ids are filtered and bounded at save update and read`() {
+        val dir = Files.createTempDirectory("reports").toFile()
+        try {
+            val storage = CrashStorage(dir)
+            val report = storedReport(1).copy(uploaded = true, uploadedId = "!saved/id")
+            requireNotNull(storage.save(report))
+            val marker = dir.resolve("report_1_r1.uploaded")
+            assertEquals("savedid", JSONObject(marker.readText()).getString("uploadedId"))
+            storage.markUploaded("r1", "%new+id")
+            assertEquals("newid", JSONObject(marker.readText()).getString("uploadedId"))
+            val damaged = "!H_-" + "x:".repeat(80)
+            marker.writeText(JSONObject().put("uploaded", true).put("uploadedId", damaged).toString())
+            val expected = "H_-" + "x".repeat(61)
+            assertEquals(expected, storage.get("r1")!!.uploadedId)
+            assertEquals(expected, storage.list().single().uploadedId)
+            storage.markUploaded("r1", "!!!")
+            assertEquals(expected, JSONObject(marker.readText()).getString("uploadedId"))
+            marker.writeText(JSONObject().put("uploaded", true).put("uploadedId", "!!!").toString())
+            assertNull(storage.get("r1")!!.uploadedId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `clear tolerates an inaccessible report directory`() {
+        val file = Files.createTempFile("reports", ".tmp").toFile()
+        try {
+            CrashStorage(file).clearAll()
+            assertTrue(file.isFile)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `eviction and clearing remove report artifacts while preserving diagnostic counters`() {
+        val dir = Files.createTempDirectory("reports").toFile()
+        try {
+            val storage = CrashStorage(dir)
+            storage.writeExitCursor(123)
+            dir.resolve("loop_guard.txt").writeText("guard")
+            for (i in 1..6) {
+                requireNotNull(storage.save(storedReport(i).copy(uploaded = true, uploadedId = "receipt", prompted = true)))
+            }
+            assertTrue(dir.list().orEmpty().none { it.startsWith("report_1_") })
+            dir.resolve("report_0_orphan.uploaded").writeText("{}")
+            storage.save(storedReport(7))
+            assertFalse(dir.resolve("report_0_orphan.uploaded").exists())
+            dir.resolve("report_0_orphan.prompted").writeText("{}")
+            dir.resolve(".report_stale.tmp").writeText("partial")
+            storage.clearAll()
+            assertTrue(dir.list().orEmpty().none { it.startsWith("report_") || it.startsWith(".report_") })
+            assertEquals(123L, storage.readExitCursor())
+            assertEquals("guard", dir.resolve("loop_guard.txt").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

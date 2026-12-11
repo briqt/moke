@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import com.briqt.moke.LocaleManager
+import com.briqt.moke.core.uniffi.RestoreHost
+import com.briqt.moke.core.uniffi.RestoreKey
+import com.briqt.moke.core.uniffi.RestoreNetwork
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
@@ -12,12 +15,9 @@ import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkStore
-import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
-import com.briqt.moke.data.proxyConnectionChanged
-import com.briqt.moke.data.sameTmuxTarget
-import com.briqt.moke.data.uniqueKeyName
 import com.briqt.moke.terminal.KnownHosts
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -168,6 +168,8 @@ class SyncController(
     fun plan(bundle: SyncBundle, local: LocalState, categories: Set<RestoreCategory>, mode: RestoreMode): RestorePlan =
         RestorePlanner.plan(bundle, local, categories, mode, ops.defaultDeviceName())
 
+    private fun StoreResult<Unit>.cleanupFailed(): Boolean = this is StoreResult.Failed && reason != StoreFailure.MISSING
+
     /**
      * 按计划写回。顺序：网络（先做身份重置与删除）→ 密钥 → 主机 → 指纹 → 偏好。每类在自己的事务里写，
      * 写入时以存储里的**当前值**为准对齐运行态字段（预览之后可能有连接刷新了最近连接时间、tmux 记忆）。
@@ -175,12 +177,19 @@ class SyncController(
     suspend fun apply(plan: RestorePlan, bundle: SyncBundle): ApplyResult {
         val failed = mutableSetOf<RestoreCategory>()
         plan.networks?.let { np ->
-            var ok = true
-            np.identityReset.forEach { if (ops.resetTailnetIdentity(it) is StoreResult.Failed) ok = false }
-            np.diff.removed.forEach { if (ops.deleteNetwork(it) is StoreResult.Failed) ok = false }
+            val failedResetIds = np.identityReset.filter { ops.resetTailnetIdentity(it).cleanupFailed() }.map { it.id }.toSet()
+            val failedRemoveIds = np.diff.removed.filter { ops.deleteNetwork(it).cleanupFailed() }.map { it.id }.toSet()
             val removedIds = np.diff.removed.map { it.id }.toSet()
-            val written = ops.withStoreLock { networkStore.update { current -> reconcileNetworks(current, np.result, removedIds) } }
-            if (!ok || !written) failed += RestoreCategory.NETWORKS
+            var skipped = false
+            val written = ops.withStoreLock {
+                networkStore.update { current ->
+                    val next = reconcileNetworks(current, np.result, removedIds, failedResetIds, failedRemoveIds)
+                    val kept = next.mapTo(HashSet()) { it.id }
+                    skipped = np.result.any { it.id !in kept }
+                    next
+                }
+            }
+            if (!written || skipped || failedResetIds.isNotEmpty() || failedRemoveIds.isNotEmpty()) failed += RestoreCategory.NETWORKS
         }
         plan.keys?.let { kp ->
             val removedIds = kp.diff.removed.map { it.id }.toSet()
@@ -195,13 +204,26 @@ class SyncController(
         plan.hosts?.let { hp ->
             val removedIds = hp.diff.removed.map { it.id }.toSet()
             val written = ops.withStoreLock { hostStore.updateAll { current -> reconcileHosts(current, hp.result, removedIds) } }
-            if (written) {
-                settingsStore.setHostGroupOrder(hp.groupOrder)
-                settingsStore.setHostCollapsedGroups(hp.collapsedGroups.toSet())
-            } else failed += RestoreCategory.HOSTS
+            if (!written) {
+                failed += RestoreCategory.HOSTS
+                return@let
+            }
+            try {
+                when (plan.mode) {
+                    RestoreMode.MERGE -> settingsStore.mergeHostGroupOrder(bundle.hostGroupOrder)
+                    RestoreMode.REPLACE -> {
+                        settingsStore.setHostGroupOrder(hp.groupOrder)
+                        settingsStore.setHostCollapsedGroups(hp.collapsedGroups.toSet())
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed += RestoreCategory.HOSTS
+            }
         }
         plan.fingerprints?.let { fp ->
-            if (!knownHosts.replaceAll(fp.result)) failed += RestoreCategory.FINGERPRINTS
+            if (!knownHosts.reconcile(fp.upserts, fp.removedKeys)) failed += RestoreCategory.FINGERPRINTS
         }
         var languageChanged = false
         if (plan.settings) {
@@ -255,55 +277,20 @@ class SyncController(
     }
 
     companion object {
-        internal fun reconcileKeys(current: List<KeyEntry>, planned: List<KeyEntry>, removedIds: Set<String>): List<KeyEntry> {
-            val byId = current.associateBy { it.id }
-            val plannedIds = planned.map { it.id }.toSet()
-            val out = mutableListOf<KeyEntry>()
-            for (p in planned) {
-                val c = byId[p.id]
-                val merged = p.copy(
-                    name = uniqueKeyName(p.name, out, ignoreId = p.id),
-                    createdAt = c?.createdAt ?: p.createdAt,
-                )
-                out += merged
-            }
-            for (c in current) {
-                if (c.id !in plannedIds && c.id !in removedIds) {
-                    out += c.copy(name = uniqueKeyName(c.name, out, ignoreId = c.id))
-                }
-            }
-            return out
-        }
+        internal fun reconcileKeys(current: List<KeyEntry>, planned: List<KeyEntry>, removedIds: Set<String>): List<KeyEntry> =
+            com.briqt.moke.core.uniffi.reconcileKeys(current.map(KeyEntry::toCore), planned.map(KeyEntry::toCore), removedIds.toList())
+                .map(RestoreKey::toApp)
 
-        /**
-         * 计划里的网络列表对齐到存储当前值：tailnet 保留本机的版本号与设备名，代理连接参数变了才升版本；
-         * 本机在预览之后新建的条目保留，计划里移除的不再写回。
-         */
-        internal fun reconcileNetworks(current: List<NetworkEntry>, planned: List<NetworkEntry>, removedIds: Set<String>): List<NetworkEntry> {
-            val byId = current.associateBy { it.id }
-            val plannedIds = planned.map { it.id }.toSet()
-            return planned.map { p ->
-                val c = byId[p.id] ?: return@map p
-                when (p.kind) {
-                    NetworkKind.TAILSCALE -> c.copy(name = p.name, controlUrl = p.controlUrl)
-                    NetworkKind.PROXY -> p.copy(revision = c.revision + if (c.kind == p.kind && proxyConnectionChanged(c, p)) 1 else 0)
-                }
-            } + current.filter { it.id !in plannedIds && it.id !in removedIds }
-        }
+        internal fun reconcileNetworks(
+            current: List<NetworkEntry>, planned: List<NetworkEntry>, removedIds: Set<String>,
+            failedResetIds: Set<String> = emptySet(), failedRemoveIds: Set<String> = emptySet(),
+        ): List<NetworkEntry> = com.briqt.moke.core.uniffi.reconcileNetworks(
+            current.map(NetworkEntry::toCore), planned.map(NetworkEntry::toCore),
+            removedIds.toList(), failedResetIds.toList(), failedRemoveIds.toList(),
+        ).map(RestoreNetwork::toApp)
 
-        /** 同上：主机的最近连接时间以当前值为准，tmux 记忆只在目标未变时保留。 */
-        internal fun reconcileHosts(current: List<Host>, planned: List<Host>, removedIds: Set<String>): List<Host> {
-            val byId = current.associateBy { it.id }
-            val plannedIds = planned.map { it.id }.toSet()
-            return planned.map { p ->
-                val c = byId[p.id] ?: return@map p
-                val keepTmux = c.persistence == SessionPersistence.TMUX && p.persistence == SessionPersistence.TMUX && sameTmuxTarget(c, p)
-                p.copy(
-                    lastConnectedAt = c.lastConnectedAt,
-                    tmuxSessionName = if (keepTmux) c.tmuxSessionName else "",
-                    tmuxTargetStamp = if (keepTmux) c.tmuxTargetStamp else "",
-                )
-            } + current.filter { it.id !in plannedIds && it.id !in removedIds }
-        }
+        internal fun reconcileHosts(current: List<Host>, planned: List<Host>, removedIds: Set<String>): List<Host> =
+            com.briqt.moke.core.uniffi.reconcileHosts(current.map(Host::toCore), planned.map(Host::toCore), removedIds.toList())
+                .map(RestoreHost::toApp)
     }
 }

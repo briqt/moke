@@ -263,4 +263,52 @@ class SftpMutationsTest {
         }
         assertEquals("Already exists", raceConflict.message)
     }
+
+    @Test
+    fun `a dead precheck opens a fresh client and checks again before writing`() {
+        for (operation in listOf("mkdir", "rename")) {
+            val calls = mutableListOf<String>()
+            var generation = 0
+            runMutationWithPrecheck({ generation }, { false }, { generation++ }, { client ->
+                calls += "lstat-$client"
+                if (client == 0) throw IOException("closed")
+            }) { client -> calls += "$operation-$client" }
+            assertEquals(listOf("lstat-0", "lstat-1", "$operation-1"), calls)
+        }
+    }
+
+    @Test
+    fun `lost mutation replies never repeat the request`() {
+        for (operation in listOf("mkdir", "rename")) {
+            var writes = 0
+            var resets = 0
+            val lost = IOException("lost response to $operation")
+            val error = assertThrows(IOException::class.java) {
+                runMutationWithPrecheck({ Unit }, { false }, { resets++ }, {}) {
+                    writes++
+                    throw lost
+                }
+            }
+            assertSame(lost, error)
+            assertEquals(1, writes)
+            assertEquals(0, resets)
+        }
+    }
+
+    @Test
+    fun `server status and authentication errors stop at precheck`() {
+        val failures = listOf(
+            SFTPException(StatusCode.NO_SUCH_FILE, "missing"),
+            SFTPException(StatusCode.PERMISSION_DENIED, "denied"),
+            com.briqt.moke.terminal.TailscaleSshAuthException(com.briqt.moke.terminal.TailscaleSshAuthFailureKind.entries.first(), "denied"),
+        )
+        for (failure in failures) {
+            val thrown = assertThrows(Exception::class.java) {
+                runMutationWithPrecheck({ Unit }, { false }, { error("unexpected reconnect") }, { throw failure }) {
+                    error("unexpected mutation")
+                }
+            }
+            assertSame(failure, thrown)
+        }
+    }
 }

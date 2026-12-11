@@ -1,0 +1,113 @@
+package com.briqt.moke.terminal
+
+import android.app.Application
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostStore
+import com.briqt.moke.data.KeyStore
+import com.briqt.moke.data.NetworkStore
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.SessionPersistence
+import com.briqt.moke.data.SettingsStore
+import java.nio.file.Files
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class SessionTmuxTrackerTest {
+    private val server = TmuxServerId(31, 42, "/tmp/socket", "boot", 14, 3, 7)
+
+    private fun observed(scope: TmuxScope, created: Long): TmuxUiState {
+        val row = TmuxSession("\$1", "work", 1, 1, created)
+        val owner = TmuxOwnerProof("a".repeat(32), 2, 1, 3, "/dev/pts/2")
+        val binding = TmuxBinding(scope, owner, TmuxClientId(4, 5, owner.tty), row.ref(server))
+        val observation = TmuxObservation(TmuxProbeKind.READY, owner, server, listOf(row))
+        return TmuxUiState(sessions = listOf(row), snapshot = TmuxSnapshot(scope, 1, observation, verified = true),
+            presence = TmuxPresence.Attached(binding))
+    }
+
+    @Test
+    fun `reattaching to the same witnessed instance does not replay scroll setup`() = runBlocking {
+        val scope = TmuxScope("target", "connection")
+        val attempts = mutableListOf<TmuxSessionRef>()
+        val tracker = SessionTmuxTracker(scope) { _, binding -> attempts += binding.session }
+        val first = observed(scope, 100)
+        val second = observed(scope, 101)
+        val state = MutableStateFlow(first)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { state.collect { tracker.observe(it, true) } }
+        try {
+            repeat(2) {
+                val view = launch(start = CoroutineStart.UNDISPATCHED) { state.collect {} }
+                state.value = first.copy(message = "refresh $it")
+                yield()
+                view.cancelAndJoin()
+            }
+            state.value = second
+            yield()
+        } finally {
+            job.cancelAndJoin()
+        }
+        assertEquals(listOf(100L, 101L), attempts.map { it.created })
+    }
+
+    @Test
+    fun `registered session remembers the witnessed target and observes route edits without a view model`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dir = Files.createTempDirectory("session-store").toFile()
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        fun preferences(name: String) = PreferenceDataStoreFactory.create(scope = io) { dir.resolve("$name.preferences_pb") }
+        val hosts = HostStore(preferences("hosts"), { it }, { it })
+        val settings = SettingsStore(dir, preferences("settings"))
+        val manager = SessionManager(app, hosts, NetworkStore(preferences("networks"), { it }, { it }),
+            KeyStore(preferences("keys"), { it }, { it }), settings, Mutex())
+        val host = Host(id = "host", host = "host.example", persistence = SessionPersistence.TMUX)
+        try {
+            assertTrue(hosts.updateAll { listOf(host) })
+            settings.setTmuxScrollSetup(false)
+            val session = manager.open(host, rememberEpoch = manager.nextTmuxChoice(host.id), ephemeral = true)
+            try {
+                session.tmuxState.value = observed(session.scopeKey, 100)
+                withTimeout(5_000) {
+                    while ((manager.storedRouteOf(host.id) as Route.Ok).host.tmuxTargetStamp != session.scopeKey.targetStamp) {
+                        shadowOf(app.mainLooper).idle()
+                        delay(10)
+                    }
+                }
+                assertEquals("work", (manager.storedRouteOf(host.id) as Route.Ok).host.tmuxSessionName)
+                hosts.updateAll { listOf(host.copy(port = 2222)) }
+                withTimeout(5_000) {
+                    while (!session.tmuxState.value.targetChanged) {
+                        shadowOf(app.mainLooper).idle()
+                        delay(10)
+                    }
+                }
+            } finally {
+                manager.close(session.id)
+                shadowOf(app.mainLooper).idle()
+            }
+        } finally {
+            io.cancel()
+            dir.deleteRecursively()
+        }
+    }
+}

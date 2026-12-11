@@ -26,9 +26,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +72,8 @@ internal class TransferAttempt(
     }
 }
 
+data class UploadCompletion(val hostId: String, val remoteDir: String)
+
 /**
  * 传输队列：**串行**执行，一次一个文件。
  *
@@ -81,19 +88,22 @@ class TransferManager internal constructor(
     private val backingStore: BackingStore,
     private val routeResolver: suspend (String) -> Route,
     private val strings: Strings,
+    internal val onTreeUnusable: () -> Unit = {},
     private val customExecutor: AttemptExecutor? = null,
 ) {
 
-    constructor(context: Context, hostStore: HostStore, keyStore: KeyStore = KeyStore(context.applicationContext)) : this(
+    constructor(
+        context: Context, hostStore: HostStore, networkStore: NetworkStore, keyStore: KeyStore,
+        onTreeUnusable: () -> Unit = {},
+    ) : this(
         appContext = context.applicationContext,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         backingStore = StoreAdapter(TransferStore(context.applicationContext)),
         routeResolver = { hostId ->
-            val networkStore = NetworkStore(context.applicationContext)
             resolveRoute(hostId, hostStore.state.first(), networkStore.state.first(), keyStore.state.first())
         },
         strings = ContextStrings(context.applicationContext),
-        customExecutor = null,
+        onTreeUnusable = onTreeUnusable,
     )
 
     internal interface BackingStore {
@@ -106,6 +116,8 @@ class TransferManager internal constructor(
         fun hostGone(): String
         fun routeRefusal(route: Route): String
         fun destinationUnverified(): String
+        fun downloadDestinationChanged(): String
+        fun downloadDestinationUnverified(): String
         fun destinationChanged(): String
         fun remoteMissing(): String
         fun localUnwritable(): String
@@ -144,6 +156,8 @@ class TransferManager internal constructor(
         override fun hostGone(): String = context.localized(R.string.transfer_host_gone)
         override fun routeRefusal(route: Route): String = route.refusalText(context).orEmpty()
         override fun destinationUnverified(): String = context.localized(R.string.transfer_destination_unverified)
+        override fun downloadDestinationChanged(): String = context.localized(R.string.transfer_download_destination_changed)
+        override fun downloadDestinationUnverified(): String = context.localized(R.string.transfer_download_destination_unverified)
         override fun destinationChanged(): String = context.localized(R.string.transfer_destination_changed)
         override fun remoteMissing(): String = context.localized(R.string.transfer_remote_missing)
         override fun localUnwritable(): String = context.localized(R.string.transfer_local_unwritable)
@@ -168,6 +182,8 @@ class TransferManager internal constructor(
      * without side effects inside CAS lambdas. Lock order: `pumpLock` -> `stateLock`; never perform I/O inside either.
      */
     private val stateLock = Any()
+    private var mutationSeq = 0L
+    private val persistWakeup = Channel<Unit>(Channel.CONFLATED)
     private val generations = HashMap<String, Long>()
     private val activeAttempts = HashMap<String, TransferAttempt>()
 
@@ -184,16 +200,20 @@ class TransferManager internal constructor(
             // 仅恢复未完成/已中断的下载任务：上传在进程重启后无 SAF 读写与覆盖授权，历史已完成/已取消也不跨启动残留。
             val loaded = backingStore.load()
             val restored = restorePersistedTransfers(loaded, strings.interrupted())
-            if (restored.isNotEmpty()) {
-                synchronized(stateLock) {
-                    val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
-                    val nonConflicting = restored.filterNot { it.id in existingIds }
-                    nonConflicting.forEach { generations[it.id] = 1L }
-                    _tasks.value = nonConflicting + _tasks.value
-                }
+            synchronized(stateLock) {
+                val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
+                val nonConflicting = restored.filterNot { it.id in existingIds }
+                nonConflicting.forEach { generations[it.id] = 1L }
+                _tasks.value = nonConflicting + _tasks.value
+                if (mutationSeq > 0L || restored.size != loaded.size) persist()
             }
-            if (restored.size != loaded.size) {
-                persist()
+            var savedSeq = 0L
+            for (signal in persistWakeup) {
+                val (targetSeq, snapshot) = synchronized(stateLock) { mutationSeq to _tasks.value }
+                if (targetSeq > savedSeq) {
+                    backingStore.save(snapshot)
+                    savedSeq = targetSeq
+                }
             }
         }
     }
@@ -231,13 +251,14 @@ class TransferManager internal constructor(
      * 下载远端文件。[treeUri] 为空表示用默认落点（系统「下载」下的 `Moke` 子目录），
      * 非空则落到用户自己选的目录树。目标文档在真正开始传时才创建。
      */
-    fun enqueueDownload(host: Host, entry: RemoteEntry, treeUri: Uri?) {
+    fun enqueueDownload(host: Host, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination) {
         addAll(
             listOf(
                 TransferTask(
                     hostId = host.id,
                     hostLabel = host.displayName,
                     direction = TransferDirection.DOWNLOAD,
+                    destination = destination,
                     remotePath = entry.path,
                     name = entry.name,
                     treeUri = treeUri?.toString().orEmpty(),
@@ -453,7 +474,7 @@ class TransferManager internal constructor(
             true
         }
         if (changed) {
-            uploadCompleted?.let { onUploadDone?.invoke(it.hostId, RemotePath.parent(it.remotePath)) }
+            uploadCompleted?.let { _uploadCompletions.tryEmit(UploadCompletion(it.hostId, RemotePath.parent(it.remotePath))) }
             persist()
         }
     }
@@ -502,6 +523,11 @@ class TransferManager internal constructor(
                 return
             }
 
+            if (initialTask.direction == TransferDirection.DOWNLOAD && !uploadDestinationMatches(initialTask.destination, route)) {
+                val reason = if (initialTask.destination == null) strings.downloadDestinationUnverified() else strings.downloadDestinationChanged()
+                failBeforeRunning(attempt, reason)
+                return
+            }
             val permission = uploadPermissions[initialTask.id]
             if (initialTask.direction == TransferDirection.UPLOAD && !uploadDestinationMatches(permission?.destination, route)) {
                 val reason = if (permission == null) strings.destinationUnverified() else strings.destinationChanged()
@@ -590,6 +616,7 @@ class TransferManager internal constructor(
         callbacks.updateTask {
             it.copy(done = startAt, total = remote.size, remoteSize = remote.size, remoteMtime = remote.mtime)
         }
+        persist()
         return out.use { sink ->
             session.download(
                 remote = task.remotePath,
@@ -660,7 +687,8 @@ class TransferManager internal constructor(
     }
 
     /** 上传成功回调（hostId, 远端目录）：上层据此刷新正在看的那个目录。 */
-    var onUploadDone: ((String, String) -> Unit)? = null
+    private val _uploadCompletions = MutableSharedFlow<UploadCompletion>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val uploadCompletions: SharedFlow<UploadCompletion> = _uploadCompletions.asSharedFlow()
 
     // ---------- 小工具 ----------
 
@@ -675,8 +703,10 @@ class TransferManager internal constructor(
     }
 
     private fun persist() {
-        val snapshot = synchronized(stateLock) { _tasks.value }
-        scope.launch { backingStore.save(snapshot) }
+        synchronized(stateLock) {
+            mutationSeq++
+            persistWakeup.trySend(Unit)
+        }
     }
 
     /**
@@ -688,13 +718,10 @@ class TransferManager internal constructor(
     private fun createTarget(task: TransferTask): Uri {
         val tree = task.treeUri.takeIf { it.isNotBlank() } ?: return createInDownloads(task.name)
         return runCatching { createInTree(Uri.parse(tree), task.name) }.getOrElse {
-            onTreeUnusable?.invoke()
+            onTreeUnusable()
             createInDownloads(task.name)
         }
     }
-
-    /** 用户选的下载目录已不可用时回调（上层据此清掉记住的目录）。 */
-    var onTreeUnusable: (() -> Unit)? = null
 
     private fun createInTree(tree: Uri, name: String): Uri {
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))

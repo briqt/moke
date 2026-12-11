@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal
 
 import android.content.Context
+import com.briqt.moke.core.uniffi.reconcileFingerprints
 
 /**
  * 已知主机指纹存储（TOFU）。用 SharedPreferences（同步 API，数据量小，适合在连接线程读写）。
@@ -14,7 +15,7 @@ class KnownHosts(context: Context) {
 
     fun stored(id: String): String? = prefs.getString(id, null)
 
-    fun store(id: String, fingerprint: String) {
+    fun store(id: String, fingerprint: String) = synchronized(lock) {
         prefs.edit().putString(id, fingerprint).apply()
     }
 
@@ -25,7 +26,7 @@ class KnownHosts(context: Context) {
      * **不会**清除它，用户会卡在「主机密钥已变更」上（社区实报）。所以删除连接与编辑页的
      * 显式动作都要走这里。
      */
-    fun forget(id: String) {
+    fun forget(id: String) = synchronized(lock) {
         prefs.edit().remove(id).apply()
     }
 
@@ -33,13 +34,19 @@ class KnownHosts(context: Context) {
     fun all(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
 
     /** 整体写成 [entries]（同步恢复用；合并与否由调用方算好）。同步提交，返回是否落盘。 */
-    fun replaceAll(entries: Map<String, String>): Boolean {
+    fun replaceAll(entries: Map<String, String>): Boolean = synchronized(lock) {
         val editor = prefs.edit().clear()
         entries.forEach { (k, v) -> editor.putString(k, v) }
-        return editor.commit()
+        editor.commit()
+    }
+
+    fun reconcile(planned: Map<String, String>, removedKeys: Set<String>): Boolean = synchronized(lock) {
+        replaceAll(reconcileFingerprints(all(), planned, removedKeys.toList()))
     }
 
     companion object {
+        private val lock = Any()
+
         fun idOf(host: String, port: Int) = "$host:$port"
 
         /**

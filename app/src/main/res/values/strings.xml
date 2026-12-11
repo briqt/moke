@@ -621,6 +621,8 @@
     <string name="files_upload_name_invalid">The file name is invalid. The file wasn\'t uploaded.</string>
     <string name="files_upload_location_changed">The upload location or connection settings changed. Select the files again.</string>
     <string name="files_upload_duplicate_name">Selected files have the same name. Upload them separately or rename them.</string>
+    <string name="transfer_download_destination_changed">Connection settings changed. Start a new download.</string>
+    <string name="transfer_download_destination_unverified">The original download source can no longer be verified. Download the file again from Files.</string>
     <string name="transfer_destination_changed">Connection settings changed. Start a new upload.</string>
     <string name="transfer_destination_unverified">The original upload destination can no longer be verified. Select the files again from Files.</string>
     <string name="transfer_overwrite_required">A file with this name exists remotely. Upload it again from Files and confirm replacement.</string>

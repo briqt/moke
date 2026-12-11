@@ -81,6 +81,10 @@ jobs:
       - name: Build Rust core
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-rust-core.sh
 
+      - name: Download pinned Go modules
+        working-directory: netbridge
+        run: go mod download
+
       - name: Build netbridge AAR
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
 

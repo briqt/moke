@@ -361,6 +361,13 @@ class SettingsStore internal constructor(
     suspend fun setHostGroupOrder(order: List<String>) {
         preferencesStore.edit { it[hostGroupOrderKey] = encodeStringList(order) }
     }
+    internal suspend fun mergeHostGroupOrder(incoming: List<String>) {
+        preferencesStore.edit { prefs ->
+            val current = decodeStringList(prefs[hostGroupOrderKey])
+            prefs[hostGroupOrderKey] = encodeStringList(current + incoming.filterNot { it in current })
+        }
+    }
+
     suspend fun setHostCollapsedGroups(collapsed: Set<String>) {
         preferencesStore.edit { it[hostCollapsedGroupsKey] = encodeStringList(collapsed.toList()) }
     }

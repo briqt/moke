@@ -5,10 +5,11 @@ import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.Route
+import org.json.JSONObject
 import java.util.EnumSet
 import net.schmizz.sshj.sftp.OpenMode
 
-/** Non-secret destination identity captured by an upload's check, not the current visible page. */
+/** Connection identity captured when a file transfer is requested. */
 @ConsistentCopyVisibility
 data class UploadDestination private constructor(
     private val host: String,
@@ -25,7 +26,43 @@ data class UploadDestination private constructor(
     private val proxyType: ProxyType?,
     private val controlUrl: String?,
 ) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("host", host)
+        put("port", port)
+        put("username", username)
+        jumpHost?.let { put("jumpHost", it) }
+        jumpPort?.let { put("jumpPort", it) }
+        jumpUsername?.let { put("jumpUsername", it) }
+        networkId?.let { put("networkId", it) }
+        networkKind?.let { put("networkKind", it.name) }
+        networkRevision?.let { put("networkRevision", it) }
+        proxyHost?.let { put("proxyHost", it) }
+        proxyPort?.let { put("proxyPort", it) }
+        proxyType?.let { put("proxyType", it.name) }
+        controlUrl?.let { put("controlUrl", it) }
+    }
+
     companion object {
+        fun fromJson(o: JSONObject): UploadDestination? = runCatching {
+            fun string(key: String): String? = if (o.has(key) && !o.isNull(key)) o.getString(key) else null
+            fun int(key: String): Int? = if (o.has(key) && !o.isNull(key)) o.getInt(key) else null
+            UploadDestination(
+                host = requireNotNull(string("host")),
+                port = requireNotNull(int("port")),
+                username = requireNotNull(string("username")),
+                jumpHost = string("jumpHost"),
+                jumpPort = int("jumpPort"),
+                jumpUsername = string("jumpUsername"),
+                networkId = string("networkId"),
+                networkKind = string("networkKind")?.let(NetworkKind::valueOf),
+                networkRevision = int("networkRevision"),
+                proxyHost = string("proxyHost"),
+                proxyPort = int("proxyPort"),
+                proxyType = string("proxyType")?.let(ProxyType::valueOf),
+                controlUrl = string("controlUrl"),
+            )
+        }.getOrNull()
+
         fun from(host: Host, jumpHost: Host?, network: NetworkEntry?): UploadDestination = UploadDestination(
             host.host, host.port, host.username, jumpHost?.host, jumpHost?.port, jumpHost?.username,
             network?.id, network?.kind, network?.revision,

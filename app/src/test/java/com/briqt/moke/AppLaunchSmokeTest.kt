@@ -27,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -153,6 +154,67 @@ class AppLaunchSmokeTest {
         val missingText = collectAllText(missingController.get().window.decorView as ViewGroup)
         assertFalse(missingText.contains("Simulated startup crash"))
         missingController.pause().stop().destroy()
+    }
+
+    @Test
+    fun `application graph survives activity destruction and stops delivering upload events to its view model`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val vm = ViewModelProvider(activity.get())[MokeViewModel::class.java]
+        fun field(owner: Any, name: String): Any = owner.javaClass.getDeclaredField(name).run {
+            isAccessible = true
+            checkNotNull(get(owner))
+        }
+        assertSame(app.sessions, vm.sessions)
+        assertSame(app.transfers, vm.transfers)
+        assertSame(app.storeMutex, app.sessions.tmuxMemoryMutex)
+        assertSame(app.storeMutex, field(vm, "storeMutex"))
+        for ((name, value) in mapOf("store" to app.hostStore, "settings" to app.settingsStore,
+            "keyStore" to app.keyStore, "networkStore" to app.networkStore,
+            "syncConfigStore" to app.syncConfigStore, "knownHosts" to app.knownHosts)) {
+            assertSame(value, field(vm, name))
+        }
+        val route = field(app.transfers, "routeResolver")
+        for ((name, value) in mapOf("hostStore" to app.hostStore, "networkStore" to app.networkStore, "keyStore" to app.keyStore)) {
+            assertSame(value, field(app.sessions, name))
+            assertTrue(route.javaClass.declaredFields.any {
+                it.isAccessible = true
+                it.get(route) === value
+            })
+        }
+        val events = field(app.transfers, "_uploadCompletions") as kotlinx.coroutines.flow.MutableSharedFlow<*>
+        Shadows.shadowOf(app.mainLooper).idle()
+        assertEquals(1, events.subscriptionCount.value)
+        activity.pause().stop().destroy()
+        Shadows.shadowOf(app.mainLooper).idle()
+        assertEquals(0, events.subscriptionCount.value)
+        app.settingsStore.setDownloadTreeUri("content://downloads/tree")
+        app.transfers.onTreeUnusable()
+        kotlinx.coroutines.withTimeout(5_000) { app.settingsStore.downloadTreeUri.first { it.isEmpty() } }
+    }
+
+    @Test
+    fun `closed sessions release their tmux opening locks`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val vm = ViewModelProvider(activity.get())[MokeViewModel::class.java]
+        val locks = vm.javaClass.getDeclaredField("tmuxOpening").run {
+            isAccessible = true
+            get(vm) as Map<*, *>
+        }
+        val source = vm.sessions.open(com.briqt.moke.data.Host(id = "retired"), ephemeral = true)
+        try {
+            assertNull(vm.tmuxNew(source, "work"))
+            assertTrue(source.id in locks)
+            vm.sessions.close(source.id)
+            Shadows.shadowOf(app.mainLooper).idle()
+            assertFalse(source.id in locks)
+            assertNull(vm.tmuxNew(source, "work"))
+            assertFalse(source.id in locks)
+        } finally {
+            vm.sessions.close(source.id)
+            activity.pause().stop().destroy()
+        }
     }
 
     private fun collectAllText(root: ViewGroup): String = buildString {

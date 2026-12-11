@@ -4,10 +4,20 @@ import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.R
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostStore
+import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkStore
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.SessionPersistence
+import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.data.StoreFailure
+import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.data.resolveRoute
+import com.briqt.moke.data.storeFailureMessage
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkRecovery
@@ -24,15 +34,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** The connection and scrollback outlive their currently attached Android view. */
@@ -149,14 +164,28 @@ class TermSession(
 }
 
 /** Application-owned terminal connections, with no name/ID based guesses about their tmux client. */
-class SessionManager(context: Context) {
+class SessionManager(
+    context: Context,
+    private val hostStore: HostStore,
+    private val networkStore: NetworkStore,
+    private val keyStore: KeyStore,
+    settingsStore: SettingsStore,
+    private val storeMutex: Mutex,
+) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val scripts by lazy { TmuxScripts.load(appContext) }
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private val networkEpochs = ConcurrentHashMap<String, AtomicLong>()
     private val choiceTickets = TmuxChoiceTickets()
-    val tmuxMemoryMutex = Mutex()
+    val tmuxMemoryMutex: Mutex get() = storeMutex
+    private val trackerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val tmuxJobs = ConcurrentHashMap<String, Job>()
+    // Decode one snapshot for all live sessions. A later session starts with fresh store values.
+    private val configurations = combine(hostStore.state, networkStore.state, keyStore.state, ::Triple)
+        .shareIn(trackerScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
+    private val scrollSetup = settingsStore.tmuxScrollSetup
+        .shareIn(trackerScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
 
@@ -286,6 +315,7 @@ class SessionManager(context: Context) {
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
         _sessions.update { it + ts }
+        trackTmux(ts)
         if (ts.keepAliveEligible) {
             MokeSessionService.ensureRunning(appContext)
         }
@@ -294,6 +324,79 @@ class SessionManager(context: Context) {
             .onEach { ts.refreshAutomaticTitle(); refreshDisplayTitles() }.launchIn(scope)
         refreshDisplayTitles()
         return ts
+    }
+
+    internal fun routeMatches(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.matches(
+        ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
+    )
+
+    internal fun updateTmuxRoute(ts: TermSession, route: Route) {
+        val matches = routeMatches(ts, route)
+        ts.tmuxState.update { old ->
+            val observesTarget = ts.host.useMosh || ts.host.persistence == SessionPersistence.TMUX ||
+                ts.tmuxIntent != TmuxIntent.None || old.snapshot != null || old.lastBinding != null
+            old.copy(
+                targetChanged = old.targetChanged || (!matches && observesTarget && ts.transport !is RefusedTransport),
+                canStartNewConnection = matches && !old.targetChanged && get(ts.id) === ts,
+            )
+        }
+    }
+
+    internal suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
+        resolveRoute(hostId, hostStore.state.first(), networkStore.state.first(), keyStore.state.first())
+    }
+
+    private fun trackTmux(ts: TermSession) {
+        tmuxJobs[ts.id] = trackerScope.launch {
+            val tracker = SessionTmuxTracker(ts.scopeKey) { state, binding -> setupScroll(ts, state, binding) }
+            val routeFlow = configurations.map { (hosts, networks, keys) -> resolveRoute(ts.host.id, hosts, networks, keys) }
+            combine(ts.tmuxState, routeFlow, scrollSetup, ::Triple).collect { (state, route, setup) ->
+                if (get(ts.id) !== ts) return@collect
+                updateTmuxRoute(ts, route)
+                val binding = tracker.observe(state, setup) ?: return@collect
+                rememberTmux(ts, binding)
+            }
+        }
+    }
+
+    private suspend fun setupScroll(ts: TermSession, state: TmuxUiState, binding: TmuxBinding) {
+        val selection = state.snapshot?.selection(state.sessions.singleOrNull {
+            it.id == binding.session.id && it.created == binding.session.created
+        } ?: return)?.copy(expectedClient = binding.client)
+        if (selection != null && ts.tmuxCoordinator.validateSelection(selection, requireCurrent = true)) {
+            val result = withContext(Dispatchers.IO) {
+                val connection = ts.transport as? TmuxConnection
+                if (connection == null) null else runCatching {
+                    connection.execTmuxOperation(TmuxRemote.guardPeer(
+                        ts.scripts, connection.tmuxNonce, connection.tmuxOwnerRequired, binding.server.bootId,
+                        TmuxRemote.scrollSetup(binding.session),
+                    ))?.let(TmuxRemote::parseOperation)
+                }.getOrNull()
+            }
+            if (result?.ok != true && get(ts.id) === ts) {
+                val message = appContext.localized(when (result?.code) {
+                    TmuxOperationCode.STALE -> R.string.tmux_session_changed
+                    TmuxOperationCode.FAILED -> R.string.tmux_action_failed
+                    else -> R.string.tmux_result_unknown
+                })
+                ts.tmuxState.update { if (it.currentBinding == binding) it.copy(message = message) else it }
+            }
+        }
+    }
+
+    private suspend fun rememberTmux(ts: TermSession, binding: TmuxBinding) {
+        storeMutex.withLock {
+            val latest = storedRouteOf(ts.host.id)
+            if (!isCurrentTmuxChoice(ts) || get(ts.id) !== ts ||
+                ts.tmuxState.value.currentBinding != binding || !routeMatches(ts, latest) ||
+                ts.host.persistence != SessionPersistence.TMUX) return@withLock
+            val saved = (latest as Route.Ok).host
+            if (saved.tmuxSessionName == binding.session.name && saved.tmuxTargetStamp == ts.scopeKey.targetStamp) return@withLock
+            val result = hostStore.rememberTmux(ts.host, binding.session.name, ts.scopeKey.targetStamp)
+            if (result is StoreResult.Failed && result.reason !in setOf(StoreFailure.CONFLICT, StoreFailure.MISSING)) {
+                ts.tmuxState.update { it.copy(message = appContext.localized(storeFailureMessage(result.reason))) }
+            }
+        }
     }
 
     /** A candidate is not returned to the UI until its coordinator freshly validates its client. */
@@ -380,6 +483,7 @@ class SessionManager(context: Context) {
         session.markUserClosed()
         session.endMetadata()
         session.tmuxCoordinator.close()
+        tmuxJobs.remove(id)?.cancel()
         titleJobs.remove(id)?.cancel()
         session.forwards?.let { scope.launch(Dispatchers.IO) { it.stopAll() } }
         session.controller.onAlert = null
@@ -387,6 +491,24 @@ class SessionManager(context: Context) {
         runCatching { session.session.finishIfRunning() }
         _sessions.update { list -> list.filterNot { it.id == id } }
         refreshDisplayTitles()
+    }
+}
+
+/** One scroll setup attempt per witnessed instance, including attempts with a missing reply. */
+internal class SessionTmuxTracker(
+    private val scope: TmuxScope,
+    private val setupScroll: suspend (TmuxUiState, TmuxBinding) -> Unit,
+) {
+    private var scrollTarget: TmuxSessionRef? = null
+
+    suspend fun observe(state: TmuxUiState, setup: Boolean): TmuxBinding? {
+        val binding = state.currentBinding ?: return null
+        if (binding.scope != scope || state.snapshot?.verified != true) return null
+        if (setup && scrollTarget?.sameInstance(binding.session) != true) {
+            scrollTarget = binding.session
+            setupScroll(state, binding)
+        }
+        return binding
     }
 }
 

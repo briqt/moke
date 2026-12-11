@@ -14,35 +14,24 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.MokeTransferService
 import com.briqt.moke.terminal.TermSession
-import com.briqt.moke.terminal.RefusedTransport
-import com.briqt.moke.terminal.Tmux
 import com.briqt.moke.terminal.TmuxPhase
-import com.briqt.moke.terminal.TmuxOperationCode
-import com.briqt.moke.terminal.TmuxConnection
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxLaunchPolicy
 import com.briqt.moke.terminal.TmuxPresence
-import com.briqt.moke.terminal.TmuxRemote
 import com.briqt.moke.terminal.TmuxSelection
 import com.briqt.moke.terminal.TmuxSessionRef
-import com.briqt.moke.terminal.sameInstance
 import com.briqt.moke.terminal.selectionFor
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.SortBy
-import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
-import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.ListState
-import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
-import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.Route
-import com.briqt.moke.data.clearDanglingJumps
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.ThemeMode
@@ -101,8 +90,16 @@ import java.io.File
 
 class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val store = HostStore(app)
-    private val settings = SettingsStore(app)
+    private val application = app as MokeApplication
+    private val storeMutex = application.storeMutex
+    private val store = application.hostStore
+    private val settings = application.settingsStore
+    private val networkStore = application.networkStore
+    private val keyStore = application.keyStore
+    private val syncConfigStore = application.syncConfigStore
+    private val knownHosts = application.knownHosts
+    val sessions = application.sessions
+    val transfers = application.transfers
     val fonts = FontRepository(app)
 
     /** 本机版本号（versionName）：必须在所有依赖它的 StateFlow（如 [updateInfo]）之前完成初始化。 */
@@ -169,9 +166,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 取本地化字符串（随**应用内**语言，而非系统语言——ViewModel 手里只有 Application context）。 */
     private fun str(id: Int, vararg args: Any): String = getApplication<Application>().localized(id, *args)
 
-    /** 多会话管理器：Application 作用域单例，跨导航/Activity 存活，配合前台服务后台保活。 */
-    val sessions = (app as MokeApplication).sessions
-
     /**
      * 待处理的"回到会话"请求（点后台保活通知时由 MainActivity 发出）。存成状态而不是一次性事件：
      * 冷启动时请求先于界面组合到达，事件会丢；界面处理完调 [consumeOpenSessions] 清掉，避免重建时重跳。
@@ -190,10 +184,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val hosts: StateFlow<List<Host>> = hostsState
         .map { (it as? ListState.Ready)?.items.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    private val networkStore = NetworkStore(app)
     val networksState: StateFlow<ListState<NetworkEntry>> = networkStore.state
         .stateIn(viewModelScope, SharingStarted.Eagerly, ListState.Loading)
-    private val keyStore = KeyStore(app)
     val keysState: StateFlow<ListState<KeyEntry>> = keyStore.state
         .stateIn(viewModelScope, SharingStarted.Eagerly, ListState.Loading)
     val keys: StateFlow<List<KeyEntry>> = keysState
@@ -341,33 +333,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 修复 rc.1 可能把运行态 `tmux attach-session -t '$N'` 污染进保存连接的问题。 */
-    private fun repairLegacyTmuxLoginCommands() = launchStartupTask {
-        store.updateAll { current ->
-            current.map { host ->
-                if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
-            }.takeIf { it != current }
-        }
-    }
-
-    /**
-     * 升级后只做一次：清掉已经失效的跳板引用（旧版对它们静默直连，清掉后行为不变）。
-     * 之后删除跳板机按新规则拒连。主机库解不开时不动，下次启动再试。
-     */
-    private fun clearDanglingJumpsOnce() = launchStartupTask {
-        if (settings.danglingJumpsCleared.first()) return@launchStartupTask
-        if (store.updateAll { clearDanglingJumps(it) }) settings.setDanglingJumpsCleared()
-    }
-
-    private fun migrateInlineKeys() = launchStartupTask {
-        migrateInlineKeysIfNeeded(store, keyStore, sessions.tmuxMemoryMutex)
-    }
-
-    suspend fun saveKey(entry: KeyEntry, editing: Boolean): StoreResult<KeyEntry> = sessions.tmuxMemoryMutex.withLock {
+    suspend fun saveKey(entry: KeyEntry, editing: Boolean): StoreResult<KeyEntry> = storeMutex.withLock {
         keyStore.commit(entry, editing)
     }
 
-    suspend fun deleteKey(entry: KeyEntry): StoreResult<Unit> = sessions.tmuxMemoryMutex.withLock {
+    suspend fun deleteKey(entry: KeyEntry): StoreResult<Unit> = storeMutex.withLock {
         keyStore.remove(entry.id)
     }
 
@@ -434,7 +404,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val importSuccess: StateFlow<String?> = _importSuccess.asStateFlow()
     fun clearImportSuccess() { _importSuccess.value = null }
 
-    suspend fun saveHost(host: Host, editing: Boolean): StoreResult<Host> = sessions.tmuxMemoryMutex.withLock {
+    suspend fun saveHost(host: Host, editing: Boolean): StoreResult<Host> = storeMutex.withLock {
         val committed = store.commit(host, editing)
         if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
             migrateInlineKeysLocked(store, keyStore)
@@ -450,7 +420,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(host: Host) = viewModelScope.launch {
-        val removed = sessions.tmuxMemoryMutex.withLock {
+        val removed = storeMutex.withLock {
             val res = store.remove(host.id)
             if (res is StoreResult.Saved && !host.isTelnet) {
                 // 同时忘记指纹：否则服务器换密钥后"删除重建连接"依然连不上（指纹按 host:port 存，与条目无关）。
@@ -469,11 +439,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val knownHosts by lazy { KnownHosts(getApplication()) }
 
     // ---------- 网络（tailnet / 代理） ----------
 
-    private val networkManager get() = getApplication<MokeApplication>().networks
+    private val networkManager get() = application.networks
 
     /** 已保存的网络（读不出来或还在读时为空；那两种情况由 [networksState] 区分）。 */
     val networks: StateFlow<List<NetworkEntry>> = networksState
@@ -549,7 +518,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         networkStore.refresh()
         keyStore.refresh()
         store.refresh()
-        migrateInlineKeys()
+        launchStartupTask { migrateInlineKeysIfNeeded(store, keyStore, storeMutex) }
         refreshNetworksOnce()
     }
 
@@ -590,7 +559,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun saveNetwork(entry: NetworkEntry, editing: Boolean): StoreResult<NetworkEntry> {
         val old = networks.value.firstOrNull { it.id == entry.id }
-        val result = sessions.tmuxMemoryMutex.withLock { networkStore.commit(entry, editing) }
+        val result = storeMutex.withLock { networkStore.commit(entry, editing) }
         if (result is StoreResult.Saved) {
             if (old != null && result.value.revision != old.revision && networkManager.leases(old) > 0) {
                 _networkNotice.value = str(R.string.network_saved_sessions_unaffected)
@@ -611,7 +580,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Durable revision + preference invalidation precede any replacement of a tailnet identity. */
     private suspend fun prepareTmuxNetworkIdentity(entry: NetworkEntry): StoreResult<NetworkEntry> =
-        sessions.tmuxMemoryMutex.withLock {
+        storeMutex.withLock {
             val state = networkStore.state.first()
             if (state !is ListState.Ready) return@withLock StoreResult.Failed(StoreFailure.UNREADABLE)
             val current = state.items.singleOrNull { it.id == entry.id }
@@ -645,7 +614,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         when (val prepared = prepareTmuxNetworkIdentity(entry)) {
             is StoreResult.Failed -> prepared
             is StoreResult.Saved -> {
-                when (val removed = sessions.tmuxMemoryMutex.withLock { networkStore.remove(entry.id) }) {
+                when (val removed = storeMutex.withLock { networkStore.remove(entry.id) }) {
                     is StoreResult.Failed -> removed
                     is StoreResult.Saved -> {
                         closeSessionsUsing(entry.id)
@@ -660,10 +629,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     val sync: com.briqt.moke.sync.SyncController by lazy {
         com.briqt.moke.sync.SyncController(
-            getApplication(), com.briqt.moke.sync.SyncConfigStore(getApplication()), store, keyStore, networkStore, settings, knownHosts,
+            getApplication(), syncConfigStore, store, keyStore, networkStore, settings, knownHosts,
             object : com.briqt.moke.sync.SyncController.Ops {
-                override suspend fun <T> withStoreLock(block: suspend () -> T): T = sessions.tmuxMemoryMutex.withLock { block() }
-                override suspend fun deleteNetwork(entry: NetworkEntry) = this@MokeViewModel.deleteNetwork(entry)
+                override suspend fun <T> withStoreLock(block: suspend () -> T): T = storeMutex.withLock { block() }
+                // Restore commits the removal after the runtime cleanup succeeds.
+                override suspend fun deleteNetwork(entry: NetworkEntry) = logoutTailnet(entry)
                 override suspend fun resetTailnetIdentity(entry: NetworkEntry) = logoutTailnet(entry)
                 override suspend fun hasLoggedIn(entry: NetworkEntry): Boolean = withContext(Dispatchers.IO) { networkManager.hasLoggedIn(entry) }
                 override fun refreshNetworks() { refreshNetworksOnce() }
@@ -758,7 +728,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 复制主机为新条目（label 加「副本」，新 id，清空最近连接时间与 tmux 绑定记忆）。 */
     fun duplicate(host: Host) = viewModelScope.launch {
-        val result = sessions.tmuxMemoryMutex.withLock {
+        val result = storeMutex.withLock {
             val source = (store.state.first() as? ListState.Ready)?.items?.firstOrNull { it.id == host.id } ?: host
             val copy = source.copy(
                 id = java.util.UUID.randomUUID().toString(),
@@ -799,7 +769,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 手动拖动重排：持久化新的连接顺序（组内拖动 / 无分组平铺拖动均走此处）。 */
     fun reorderHosts(newOrder: List<Host>) = viewModelScope.launch {
-        if (!runCatching { store.reorder(newOrder.map { it.id }) }.getOrDefault(false)) {
+        if (!runCatching { storeMutex.withLock { store.reorder(newOrder.map { it.id }) } }.getOrDefault(false)) {
             _networkNotice.value = str(R.string.store_failure_io)
         }
     }
@@ -808,7 +778,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun reorderSessions(orderedIds: List<String>) = sessions.reorder(orderedIds)
 
     // ---------- tmux：管理动作永远使用来源连接；新连接另行校验最新持久化 Route。 ----------
-    private val tmuxTracking = mutableMapOf<String, kotlinx.coroutines.Job>()
+    private val sheetEndJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
     private val tmuxOpening = mutableMapOf<String, kotlinx.coroutines.sync.Mutex>()
     private val tmuxSheets = TmuxSheetController()
     internal val tmuxSheet: StateFlow<TmuxSheetRequest?> = tmuxSheets.request
@@ -839,105 +809,28 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshTmux(ts: TermSession) = viewModelScope.launch {
         if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return@launch
-        updateTmuxRoute(ts, storedRouteOf(ts.host.id))
+        sessions.updateTmuxRoute(ts, sessions.storedRouteOf(ts.host.id))
         ts.tmuxCoordinator.refresh()
         ts.negotiatedTerm.value = ts.tmuxState.value.snapshot?.observation?.term
     }
 
-    private fun routeMatches(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.matches(
-        ts.scopeKey, route, sessions.networkEpoch((route as? Route.Ok)?.network?.id),
-    )
-
-    private fun updateTmuxRoute(ts: TermSession, route: Route) {
-        val matches = routeMatches(ts, route)
-        ts.tmuxState.update { old ->
-            val observesTarget = ts.host.useMosh || ts.host.persistence == SessionPersistence.TMUX ||
-                ts.tmuxIntent != TmuxIntent.None || old.snapshot != null || old.lastBinding != null
-            old.copy(
-                targetChanged = old.targetChanged || (!matches && observesTarget && ts.transport !is RefusedTransport),
-                canStartNewConnection = matches && !old.targetChanged && sessions.get(ts.id) === ts,
-            )
-        }
-    }
-
     /** A newly edited target must never inherit an old list, even when its host ID is unchanged. */
     private suspend fun routeForTmuxOpen(ts: TermSession): Route.Ok? {
-        val route = storedRouteOf(ts.host.id)
-        updateTmuxRoute(ts, route)
-        if (route !is Route.Ok || !routeMatches(ts, route) || ts.tmuxState.value.targetChanged) {
+        val route = sessions.storedRouteOf(ts.host.id)
+        sessions.updateTmuxRoute(ts, route)
+        if (route !is Route.Ok || !sessions.routeMatches(ts, route) || ts.tmuxState.value.targetChanged) {
             ts.tmuxState.update { it.copy(message = route.refusalText(getApplication()) ?: str(R.string.tmux_target_changed)) }
             return null
         }
         return route
     }
 
-    private fun trackTmux(ts: TermSession) {
-        if (tmuxTracking[ts.id]?.isActive == true) return
-        tmuxTracking[ts.id] = viewModelScope.launch {
-            var scrollTarget: TmuxSessionRef? = null
-            var dataEnded = false
-            val routeFlow = combine(store.state, networkStore.state, keyStore.state) { hosts, networks, keys ->
-                resolveRoute(ts.host.id, hosts, networks, keys)
-            }
-            combine(ts.tmuxState, routeFlow, ts.alive, ts.connectFailed) { state, route, _, _ ->
-                state to route
-            }.collect { (state, route) ->
-                if (sessions.get(ts.id) !== ts) return@collect
-                if (!dataEnded && (!ts.alive.value || ts.connectFailed.value)) {
-                    dataEnded = true
-                    tmuxSheets.dataEnded(ts.scopeKey)
-                }
-                updateTmuxRoute(ts, route)
-                val binding = state.currentBinding ?: return@collect
-                if (binding.scope != ts.scopeKey || state.snapshot?.verified != true) return@collect
-                if (tmuxScrollSetup.value && scrollTarget?.sameInstance(binding.session) != true) {
-                    // One attempt per witnessed object, never a replay after a missing ACK.
-                    scrollTarget = binding.session
-                    val selection = state.snapshot.selection(state.sessions.singleOrNull {
-                        it.id == binding.session.id && it.created == binding.session.created
-                    } ?: return@collect)?.copy(expectedClient = binding.client)
-                    if (selection != null && ts.tmuxCoordinator.validateSelection(selection, requireCurrent = true)) {
-                        val result = withContext(Dispatchers.IO) {
-                            val connection = ts.transport as? TmuxConnection
-                            if (connection == null) null else runCatching {
-                                connection.execTmuxOperation(TmuxRemote.guardPeer(
-                                    ts.scripts, connection.tmuxNonce, connection.tmuxOwnerRequired, binding.server.bootId,
-                                    TmuxRemote.scrollSetup(binding.session),
-                                ))?.let(TmuxRemote::parseOperation)
-                            }.getOrNull()
-                        }
-                        if (result?.ok != true && sessions.get(ts.id) === ts) {
-                            val message = str(when (result?.code) {
-                                TmuxOperationCode.STALE -> R.string.tmux_session_changed
-                                TmuxOperationCode.FAILED -> R.string.tmux_action_failed
-                                else -> R.string.tmux_result_unknown
-                            })
-                            ts.tmuxState.update { if (it.currentBinding == binding) it.copy(message = message) else it }
-                        }
-                    }
-                }
-                sessions.tmuxMemoryMutex.withLock {
-                    val latest = storedRouteOf(ts.host.id)
-                    if (!sessions.isCurrentTmuxChoice(ts) || sessions.get(ts.id) !== ts ||
-                        ts.tmuxState.value.currentBinding != binding || !routeMatches(ts, latest) ||
-                        ts.host.persistence != SessionPersistence.TMUX) return@withLock
-                    val saved = (latest as Route.Ok).host
-                    if (saved.tmuxSessionName == binding.session.name && saved.tmuxTargetStamp == ts.scopeKey.targetStamp) return@withLock
-                    val result = store.rememberTmux(ts.host, binding.session.name, ts.scopeKey.targetStamp)
-                    if (result is StoreResult.Failed && result.reason !in setOf(StoreFailure.CONFLICT, StoreFailure.MISSING)) {
-                        ts.tmuxState.update { it.copy(message = str(storeFailureMessage(result.reason))) }
-                    }
-                }
-            }
-        }
-    }
-
     suspend fun tmuxRename(ts: TermSession, selection: TmuxSelection, name: String): Boolean {
         if (sessions.get(ts.id) !== ts || !ts.tmuxCoordinator.rename(selection, name)) return false
         sessions.renamed(ts.scopeKey.targetStamp, selection.session, name)
         // A non-current row may be the saved preference, but must not replace a newer selection.
-        sessions.tmuxMemoryMutex.withLock {
-            if (sessions.isCurrentTmuxChoice(ts) && routeMatches(ts, storedRouteOf(ts.host.id))) store.update(ts.host.id) { host ->
+        storeMutex.withLock {
+            if (sessions.isCurrentTmuxChoice(ts) && sessions.routeMatches(ts, sessions.storedRouteOf(ts.host.id))) store.update(ts.host.id) { host ->
                 if (host.tmuxTargetStamp == ts.scopeKey.targetStamp && host.tmuxSessionName == selection.session.name)
                     host.copy(tmuxSessionName = name) else host
             }
@@ -958,6 +851,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun <T> withTmuxOpening(ts: TermSession, action: suspend () -> T?): T? {
+        if (sessions.get(ts.id) !== ts) return null
         val lock = tmuxOpening.getOrPut(ts.id) { kotlinx.coroutines.sync.Mutex() }
         if (!lock.tryLock()) return null
         try { return action() } finally { lock.unlock() }
@@ -975,7 +869,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 val selection = row?.let { state.selectionFor(it) }
                 if (candidate != null && selection != null &&
                     candidate.tmuxCoordinator.validateSelection(selection, requireCurrent = true)) {
-                    val accepted = sessions.tmuxMemoryMutex.withLock {
+                    val accepted = storeMutex.withLock {
                         if (sessions.get(source.id) !== source || sessions.get(candidate.id) !== candidate ||
                             routeForTmuxOpen(source) == null) false else {
                             sessions.claimTmuxChoice(candidate, epoch)
@@ -991,18 +885,18 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private suspend fun openTmuxTarget(source: TermSession, route: Route.Ok, target: TmuxSessionRef,
-        epoch: Long, detachOthers: Boolean = false): TermSession? = sessions.tmuxMemoryMutex.withLock {
+        epoch: Long, detachOthers: Boolean = false): TermSession? = storeMutex.withLock {
         if (sessions.get(source.id) !== source || routeForTmuxOpen(source) == null) return@withLock null
         sessions.openTmux(
             source, target, route.jump, route.network, detachOthers = detachOthers,
             host = route.host, rememberEpoch = epoch,
-        ).also { trackTmux(it) }
+        )
     }
 
     private suspend fun rememberCurrentTmux(ts: TermSession) {
         val binding = ts.tmuxState.value.currentBinding ?: return
-        sessions.tmuxMemoryMutex.withLock {
-            if (sessions.get(ts.id) === ts && sessions.isCurrentTmuxChoice(ts) && routeMatches(ts, storedRouteOf(ts.host.id)) &&
+        storeMutex.withLock {
+            if (sessions.get(ts.id) === ts && sessions.isCurrentTmuxChoice(ts) && sessions.routeMatches(ts, sessions.storedRouteOf(ts.host.id)) &&
                 ts.tmuxState.value.snapshot?.verified == true && ts.tmuxState.value.currentBinding == binding &&
                 ts.host.persistence == SessionPersistence.TMUX) {
                 store.rememberTmux(ts.host, binding.session.name, ts.scopeKey.targetStamp)
@@ -1018,7 +912,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val ended = !source.alive.value || sourceState.restoreMissing || sourceState.presence is TmuxPresence.Ended
         var temporary: TermSession? = null
         try {
-            val creator = if (!ended) source else sessions.tmuxMemoryMutex.withLock {
+            val creator = if (!ended) source else storeMutex.withLock {
                 if (sessions.get(source.id) !== source || routeForTmuxOpen(source) == null) return@withTmuxOpening null
                 sessions.open(
                     host = route.host.copy(persistence = SessionPersistence.NONE, loginCommand = "", forwardPorts = ""),
@@ -1062,10 +956,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun reconnectSession(source: TermSession): String {
         tmuxSheets.invalidate(source.scopeKey)
         val epoch = sessions.nextTmuxChoice(source.host.id)
-        return sessions.tmuxMemoryMutex.withLock {
-            val route = storedRouteOf(source.host.id)
+        return storeMutex.withLock {
+            val route = sessions.storedRouteOf(source.host.id)
             val ok = route as? Route.Ok
-            if (ok != null && !routeMatches(source, ok)) return@withLock openSessionLocked(ok.host, epoch)
+            if (ok != null && !sessions.routeMatches(source, ok)) return@withLock openSessionLocked(ok.host, epoch)
             touchHost(source.host)
             val intent = source.tmuxCoordinator.reconnectIntent()
             val picker = intent == TmuxIntent.None && ok?.host?.persistence == SessionPersistence.TMUX
@@ -1079,7 +973,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 it.recovery.value = route.recovery
                 it.setTitleOverrides(source.customPrefix.value, source.customTitle.value)
             }
-            trackTmux(session)
             if (picker) tmuxSheets.prepareSelection(session.scopeKey)
             session.id
         }
@@ -1092,11 +985,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun openSession(host: Host): String {
         val epoch = sessions.nextTmuxChoice(host.id)
-        return sessions.tmuxMemoryMutex.withLock { openSessionLocked(host, epoch) }
+        return storeMutex.withLock { openSessionLocked(host, epoch) }
     }
 
     private suspend fun openSessionLocked(host: Host, epoch: Long): String {
-        val route = storedRouteOf(host.id)
+        val route = sessions.storedRouteOf(host.id)
         val ok = route as? Route.Ok
         val current = ok?.host ?: host
         touchHost(current)
@@ -1109,7 +1002,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             tmuxIntent = intent,
             rememberEpoch = epoch, observeTmux = picker,
         ).also { it.recovery.value = route.recovery }
-        trackTmux(ts)
         if (picker) tmuxSheets.prepareSelection(ts.scopeKey)
         return ts.id
     }
@@ -1137,16 +1029,15 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return id
     }
 
-    suspend fun duplicateSession(id: String): String? = sessions.tmuxMemoryMutex.withLock {
+    suspend fun duplicateSession(id: String): String? = storeMutex.withLock {
         val source = sessions.get(id) ?: return@withLock null
-        val route = storedRouteOf(source.host.id)
+        val route = sessions.storedRouteOf(source.host.id)
         val ok = route as? Route.Ok
         touchHost(source.host)
         val ts = sessions.open(
             host = ok?.host ?: source.host, jumpHost = ok?.jump, network = ok?.network,
-            refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { routeMatches(it, route) },
+            refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, route) },
         ).also { it.recovery.value = route.recovery }
-        trackTmux(ts)
         ts.id
     }
 
@@ -1156,13 +1047,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun routeOf(hostId: String): Route = resolveRoute(hostId, hostsState.value, networksState.value, keysState.value)
 
-    private suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
-        resolveRoute(hostId, store.state.first(), networkStore.state.first(), keyStore.state.first())
-    }
-
     fun closeSession(id: String) {
         sessions.get(id)?.let { tmuxSheets.invalidate(it.scopeKey) }
-        tmuxTracking.remove(id)?.cancel()
+        sheetEndJobs.remove(id)?.cancel()
         sessions.close(id)
     }
 
@@ -1172,9 +1059,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- 文件（SFTP） ----------
-
-    /** 传输队列：Application 作用域，退后台/关屏由 [MokeTransferService] 保活。 */
-    val transfers = (app as MokeApplication).transfers
 
     private val filesController = FilesController(app, viewModelScope)
     val filesState: StateFlow<FilesUiState> = filesController.state
@@ -1226,7 +1110,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val host = before.host ?: return@launch
         if (auto && !filesController.canAutoRefresh) return@launch
         val target = if (auto) filesController.captureUploadTarget() else null
-        val route = storedRouteOf(host.id)
+        val route = sessions.storedRouteOf(host.id)
         if (filesState.value !== before) return@launch
         if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
         val ok = route as? Route.Ok
@@ -1237,7 +1121,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun filesResumeForRecovery(hostId: String) {
         val before = filesState.value
         val host = before.host?.takeIf { it.id == hostId } ?: return
-        val route = storedRouteOf(hostId)
+        val route = sessions.storedRouteOf(hostId)
         currentCoroutineContext().ensureActive()
         if (filesState.value !== before) return
         val ok = route as? Route.Ok
@@ -1330,7 +1214,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun startUpload(uris: List<android.net.Uri>, inspection: UploadInspection, confirmed: Boolean) {
         val target = inspection.target
-        val route = storedRouteOf(target.host.id)
+        val route = sessions.storedRouteOf(target.host.id)
         if (!filesController.isUploadTargetCurrent(target) || route !is Route.Ok || !target.destination.matches(route)) {
             _networkNotice.value = str(R.string.files_upload_location_changed)
             return
@@ -1355,7 +1239,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** [treeUri] 为 null=用默认落点（下载/Moke）。 */
     fun download(entry: com.briqt.moke.terminal.sftp.RemoteEntry, treeUri: android.net.Uri?) {
         val host = filesState.value.host ?: return
-        transfers.enqueueDownload(host, entry, treeUri)
+        val destination = filesController.captureDownloadTarget() ?: return
+        transfers.enqueueDownload(host, entry, treeUri, destination)
         ensureTransferService()
     }
 
@@ -1480,28 +1365,25 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // 放在类末尾：init 里要用到上面声明的 settings / appVersion / filesController，Kotlin 按声明顺序初始化，提前放会 NPE。
     init {
-        // 记住的下载目录失效（被删/撤授权）时忘掉它，之后回到默认落点。
-        transfers.onTreeUnusable = { viewModelScope.launch { settings.setDownloadTreeUri("") } }
-        // 上传成功后刷新正在看的那个目录：列表是一次性拉取的快照，不刷新就看不到刚传上去的文件，
-        // 只能理解成"传失败了"。只在同主机同目录时刷新，避免把用户已经翻走的位置拽回来。
-        transfers.onUploadDone = { hostId, dir ->
-            viewModelScope.launch {
-                val st = filesState.value
-                if (st.host?.id == hostId && st.path == dir && filesController.canAutoRefresh && pendingUploadTarget == null && _uploadConflict.value == null) {
-                    refreshFiles(auto = true)
-                }
-            }
-        }
-        launchStartupTask { settings.repairUnavailableFontSelections() }
+        transfers.uploadCompletions.onEach { (hostId, dir) ->
+            val state = filesState.value
+            if (state.host?.id == hostId && state.path == dir && filesController.canAutoRefresh &&
+                pendingUploadTarget == null && _uploadConflict.value == null) refreshFiles(auto = true)
+        }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
-            tmuxTracking.keys.filterNot { it in ids }.toList().forEach { tmuxTracking.remove(it)?.cancel() }
+            tmuxOpening.keys.retainAll(ids)
+            sheetEndJobs.keys.filterNot { it in ids }.forEach { sheetEndJobs.remove(it)?.cancel() }
             tmuxSheets.retainSources(current.map { it.scopeKey }.toSet())
-            current.forEach(::trackTmux)
+            for (ts in current) {
+                sheetEndJobs.getOrPut(ts.id) {
+                    viewModelScope.launch {
+                        combine(ts.alive, ts.connectFailed) { alive, failed -> !alive || failed }.first { it }
+                        tmuxSheets.dataEnded(ts.scopeKey)
+                    }
+                }
+            }
         }.launchIn(viewModelScope)
-        repairLegacyTmuxLoginCommands()
-        clearDanglingJumpsOnce()
-        migrateInlineKeys()
         collectExitDiagnostics()
         checkUpdateSilently()
     }

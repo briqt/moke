@@ -46,6 +46,7 @@ data class TransferTask(
     /** 本地目标是否支持追加写（部分 DocumentsProvider 不支持 "wa"）；false=只能整传。 */
     val appendSupported: Boolean = true,
     val createdAt: Long = 0L,
+    val destination: UploadDestination? = null,
 ) {
     val finished: Boolean get() = state == TransferState.DONE
     val active: Boolean get() = state == TransferState.QUEUED || state == TransferState.RUNNING
@@ -53,6 +54,7 @@ data class TransferTask(
     val fraction: Float? get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
 
     fun toJson(): JSONObject = JSONObject().apply {
+        destination?.let { put("destination", it.toJson()) }
         put("id", id)
         put("hostId", hostId)
         put("hostLabel", hostLabel)
@@ -73,6 +75,7 @@ data class TransferTask(
 
     companion object {
         fun fromJson(o: JSONObject) = TransferTask(
+            destination = o.optJSONObject("destination")?.let(UploadDestination::fromJson),
             id = o.optString("id", UUID.randomUUID().toString()),
             hostId = o.optString("hostId", ""),
             hostLabel = o.optString("hostLabel", ""),

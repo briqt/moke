@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +42,8 @@ class TransferManagerTest {
         override fun hostGone(): String = "host_gone"
         override fun routeRefusal(route: Route): String = "refused"
         override fun destinationUnverified(): String = "unverified"
+        override fun downloadDestinationChanged() = "download_changed"
+        override fun downloadDestinationUnverified() = "download_unverified"
         override fun destinationChanged(): String = "changed"
         override fun remoteMissing(): String = "missing"
         override fun localUnwritable(): String = "unwritable"
@@ -155,6 +158,7 @@ class TransferManagerTest {
                 hostId = host.id,
                 hostLabel = host.displayName,
                 direction = TransferDirection.DOWNLOAD,
+                destination = UploadDestination.from(host, null, null),
                 remotePath = "/srv/data.bin",
                 name = "data.bin",
                 total = 100L,
@@ -213,6 +217,7 @@ class TransferManagerTest {
                 hostId = host.id,
                 hostLabel = host.displayName,
                 direction = TransferDirection.DOWNLOAD,
+                destination = UploadDestination.from(host, null, null),
                 remotePath = "/srv/large.iso",
                 name = "large.iso",
                 total = 4_000_000L,
@@ -477,5 +482,102 @@ class TransferManagerTest {
                 dismissedBarIds = visit.dismissedBarIds,
             )?.id,
         )
+    }
+
+    private fun checkpoint() = TransferTask(
+        hostId = host.id, hostLabel = host.displayName, direction = TransferDirection.DOWNLOAD,
+        remotePath = "/file", name = "file", done = 45, total = 100, remoteSize = 100, remoteMtime = 12,
+        localUri = "content://downloads/1", destination = UploadDestination.from(host, null, null),
+        state = TransferState.RUNNING,
+    )
+
+    @Test
+    fun `retry verifies a restored download source before running the executor`() = runBlocking {
+        val changed = listOf(
+            okRoute.copy(host = host.copy(host = "other")),
+            okRoute.copy(host = host.copy(port = 2222)),
+            okRoute.copy(host = host.copy(username = "other")),
+            okRoute.copy(network = com.briqt.moke.data.NetworkEntry()),
+        )
+        val task = checkpoint()
+        for ((route, saved, expected) in changed.map { Triple(it, task, "download_changed") } + listOf(
+            Triple(okRoute, task.copy(destination = null), "download_unverified"),
+            Triple(okRoute, task, ""),
+        )) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val executed = AtomicInteger()
+                val store = object : TransferManager.BackingStore {
+                    override suspend fun load() = listOf(TransferTask.fromJson(saved.toJson()))
+                    override suspend fun save(list: List<TransferTask>) {}
+                }
+                val manager = TransferManager(null, scope, store, { route }, TestStrings) { resumed, _, _, _ ->
+                    executed.incrementAndGet()
+                    assertEquals(45L, resumed.done)
+                    assertEquals(saved.localUri, resumed.localUri)
+                    assertTrue(TransferTask.canResume(resumed, RemoteStat(100, 12, false)))
+                    resumed.total to null
+                }
+                withTimeout(3_000) { manager.tasks.first { it.singleOrNull()?.state == TransferState.FAILED } }
+                manager.retry(saved.id)
+                val final = withTimeout(3_000) {
+                    manager.tasks.first { list -> list.single().let { it.finished || it.error == expected && it.state == TransferState.FAILED } }.single()
+                }
+                assertEquals(expected, final.error)
+                assertEquals(if (expected.isEmpty()) 1 else 0, executed.get())
+                if (expected.isEmpty()) assertEquals(100L, final.done)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `load merges early tasks and one writer drains changes made during a blocked save`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val loaded = checkpoint()
+        val early = loaded.copy(id = "early", state = TransferState.QUEUED)
+        val allowLoad = CompletableDeferred<Unit>()
+        val firstSave = CompletableDeferred<List<TransferTask>>()
+        val releaseSave = CompletableDeferred<Unit>()
+        val releaseExecutor = CompletableDeferred<Unit>()
+        val finalSave = CompletableDeferred<List<TransferTask>>()
+        val concurrent = AtomicInteger()
+        val peak = AtomicInteger()
+        val store = object : TransferManager.BackingStore {
+            override suspend fun load(): List<TransferTask> {
+                allowLoad.await()
+                return listOf(loaded)
+            }
+            override suspend fun save(list: List<TransferTask>) {
+                peak.accumulateAndGet(concurrent.incrementAndGet(), ::maxOf)
+                try {
+                    if (firstSave.complete(list)) releaseSave.await()
+                    if (list.none { it.id == loaded.id } && list.singleOrNull()?.finished == true) finalSave.complete(list)
+                } finally {
+                    concurrent.decrementAndGet()
+                }
+            }
+        }
+        try {
+            val manager = TransferManager(null, scope, store, { okRoute }, TestStrings) { task, _, _, _ ->
+                releaseExecutor.await()
+                task.total to null
+            }
+            manager.enqueueTasksForTest(listOf(early))
+            assertFalse(firstSave.isCompleted)
+            allowLoad.complete(Unit)
+            assertEquals(setOf(loaded.id, early.id), withTimeout(3_000) { firstSave.await() }.map { it.id }.toSet())
+            manager.remove(loaded.id)
+            releaseExecutor.complete(Unit)
+            withTimeout(3_000) { manager.tasks.first { it.singleOrNull()?.finished == true } }
+            releaseSave.complete(Unit)
+            val latest = withTimeout(3_000) { finalSave.await() }
+            assertEquals(manager.tasks.value, latest)
+            assertTrue(filterPersistableTransfers(latest).isEmpty())
+            assertEquals(1, peak.get())
+        } finally {
+            scope.cancel()
+        }
     }
 }

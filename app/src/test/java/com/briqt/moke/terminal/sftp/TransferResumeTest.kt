@@ -101,4 +101,14 @@ class TransferResumeTest {
         assertTrue(back.localUri == "content://x/y" && back.treeUri == "content://tree")
         assertTrue(back.state == TransferState.FAILED && back.error == "boom")
     }
+
+    @Test
+    fun `legacy and bound download checkpoints both decode`() {
+        val legacy = download(12, 100, 42)
+        val identity = UploadDestination.from(com.briqt.moke.data.Host(id = "source"), null, null)
+        val json = legacy.copy(destination = identity).toJson()
+        org.junit.Assert.assertEquals(identity, TransferTask.fromJson(json).destination)
+        json.remove("destination")
+        org.junit.Assert.assertEquals(legacy, TransferTask.fromJson(json))
+    }
 }

@@ -75,6 +75,7 @@
     <string name="sync_auto_networks">已同时勾选「网络」：有主机用到了这个备份里的网络。</string>
     <string name="sync_preview">将要发生的变化</string>
     <string name="sync_preview_counts">%1$s：新增 %2$d · 更新 %3$d · 移除 %4$d</string>
+    <string name="sync_preview_host_layout">将更新主机顺序或分组布局。</string>
     <string name="sync_preview_unchanged">%1$s：没有变化</string>
     <string name="sync_preview_settings">偏好设置：按备份恢复，备份里没设过的项回到默认。</string>
     <string name="sync_preview_added">将新增：%1$s</string>

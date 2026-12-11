@@ -610,6 +610,8 @@
     <string name="files_upload_name_invalid">文件名无效，无法上传。</string>
     <string name="files_upload_location_changed">上传位置或连接配置已更改，请重新选择文件。</string>
     <string name="files_upload_duplicate_name">所选文件重名，请分开上传或修改名称。</string>
+    <string name="transfer_download_destination_changed">连接配置已更改，请重新开始下载。</string>
+    <string name="transfer_download_destination_unverified">无法确认原下载来源，请从文件页重新下载。</string>
     <string name="transfer_destination_changed">连接配置已更改，请重新开始上传。</string>
     <string name="transfer_destination_unverified">无法确认原上传目标，请从文件页重新选择文件。</string>
     <string name="transfer_overwrite_required">远端已有同名文件。请从文件页重新上传并确认覆盖。</string>

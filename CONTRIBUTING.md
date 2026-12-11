@@ -38,6 +38,7 @@ Every app build requires the Rust core engine and the Go network bridge:
 ```bash
 bash scripts/build-rust-core.sh
 bash scripts/verify-rust-core.sh check
+(cd netbridge && go mod download)
 bash scripts/build-netbridge.sh
 bash scripts/verify-netbridge.sh check
 ./gradlew assembleDebug

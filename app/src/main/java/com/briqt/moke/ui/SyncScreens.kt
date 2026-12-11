@@ -656,7 +656,9 @@ private fun PlanPreview(plan: RestorePlan) {
         if (np.skipped.isNotEmpty()) lines += stringResource(R.string.sync_preview_skipped, names(np.skipped.map { it.name })) to true
     }
     plan.hosts?.let { hp ->
-        lines += counts(R.string.sync_cat_hosts, hp.diff.added.size, hp.diff.updated.size, hp.diff.removed.size) to false
+        val summary = if (hp.diff.isEmpty && hp.layoutChanged) stringResource(R.string.sync_preview_host_layout)
+            else counts(R.string.sync_cat_hosts, hp.diff.added.size, hp.diff.updated.size, hp.diff.removed.size)
+        lines += summary to false
         if (hp.diff.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(hp.diff.added.map { it.displayName })) to false
         if (hp.diff.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(hp.diff.removed.map { it.displayName })) to true
     }

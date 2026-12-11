@@ -4,22 +4,32 @@ import android.app.Application
 import android.os.StrictMode
 import android.util.Log
 import com.briqt.moke.data.HostStore
+import com.briqt.moke.data.KeyStore
+import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.data.clearDanglingJumps
+import com.briqt.moke.data.migrateInlineKeysIfNeeded
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashBreadcrumbs
 import com.briqt.moke.diag.CrashHandler
+import com.briqt.moke.sync.SyncConfigStore
 import com.briqt.moke.terminal.HostKeyPrompt
+import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.SessionManager
+import com.briqt.moke.terminal.Tmux
 import com.briqt.moke.terminal.sftp.TransferManager
 import com.termux.terminal.TerminalSession
+import java.io.File
+import java.security.Security
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.bouncycastle.jce.provider.BouncyCastleProvider
-import java.io.File
-import java.security.Security
 
 /**
  * Android 自带的是精简版 BouncyCastle（注册名 "BC"，缺 X25519 等算法），
@@ -31,11 +41,24 @@ import java.security.Security
  */
 class MokeApplication : Application() {
 
-    /** 全应用唯一的会话管理器。 */
-    val sessions: SessionManager by lazy { SessionManager(this) }
-
-    /** 全应用唯一的传输队列（与会话同理：不能随 Activity/ViewModel 销毁而中断）。 */
-    val transfers: TransferManager by lazy { TransferManager(this, HostStore(this)) }
+    private val appScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+            Log.w("moke", "Background application task failed", t)
+        })
+    }
+    val storeMutex by lazy { Mutex() }
+    val hostStore by lazy { HostStore(this) }
+    val networkStore by lazy { NetworkStore(this) }
+    val keyStore by lazy { KeyStore(this) }
+    val settingsStore by lazy { SettingsStore(this) }
+    val syncConfigStore by lazy { SyncConfigStore(this) }
+    val knownHosts by lazy { KnownHosts(this) }
+    val sessions by lazy { SessionManager(this, hostStore, networkStore, keyStore, settingsStore, storeMutex) }
+    val transfers by lazy {
+        TransferManager(this, hostStore, networkStore, keyStore, onTreeUnusable = {
+            appScope.launch(Dispatchers.IO) { settingsStore.setDownloadTreeUri("") }
+        })
+    }
 
     /** 网络（tailnet / 代理）运行时：第一次有连接走网络时才加载 Go。 */
     val networks: com.briqt.moke.net.NetworkManager by lazy { com.briqt.moke.net.NetworkManager(this) }
@@ -61,6 +84,8 @@ class MokeApplication : Application() {
         } catch (t: Throwable) {
             // 极少数系统禁止替换；保底不崩，连接时再由 sshj 报错。
         }
+        // Legacy key migration may use JCA during its first read.
+        maintainStores()
     }
 
     internal fun isCrashProcess(): Boolean =
@@ -92,27 +117,38 @@ class MokeApplication : Application() {
      * 维护这个开关的镜像；默认 false（先问），拿不到值时的失败方向是"问"，而不是"静默信任"。
      */
     private fun mirrorHostKeyPolicy() {
-        val settings = SettingsStore(this)
-        val scope = CoroutineScope(
-            SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
-                Log.w("moke", "Background settings observer failed", t)
-            },
-        )
-        scope.launch {
-            settings.autoTrustNewHostKey.collect { HostKeyPrompt.autoTrust = it }
+        appScope.launch {
+            settingsStore.autoTrustNewHostKey.collect { HostKeyPrompt.autoTrust = it }
         }
         // 终端提醒同理：回调来自终端（可能没有界面），读进程作用域的镜像。
-        scope.launch {
-            settings.terminalAlerts.collect { com.briqt.moke.terminal.TerminalAlerts.enabled = it }
+        appScope.launch {
+            settingsStore.terminalAlerts.collect { com.briqt.moke.terminal.TerminalAlerts.enabled = it }
         }
-        scope.launch {
-            settings.backgroundWakeLock.collect { com.briqt.moke.terminal.BackgroundKeepalive.wakeLockEnabled = it }
+        appScope.launch {
+            settingsStore.backgroundWakeLock.collect { com.briqt.moke.terminal.BackgroundKeepalive.wakeLockEnabled = it }
+        }
+    }
+
+    private fun maintainStores() {
+        appScope.launch(Dispatchers.IO) { settingsStore.repairUnavailableFontSelections() }
+        appScope.launch(Dispatchers.IO) {
+            storeMutex.withLock {
+                hostStore.updateAll { current ->
+                    current.map { host ->
+                        if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
+                    }.takeIf { it != current }
+                }
+                if (!settingsStore.danglingJumpsCleared.first() && hostStore.updateAll(::clearDanglingJumps)) {
+                    settingsStore.setDanglingJumpsCleared()
+                }
+            }
+            migrateInlineKeysIfNeeded(hostStore, keyStore, storeMutex)
         }
     }
 
     private fun cleanLegacyTempKeys() {
         val dir = cacheDir
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        appScope.launch(Dispatchers.IO) {
             try {
                 dir.listFiles { f -> f.isFile && f.name.startsWith("moke_key_") && f.name.endsWith(".pem") }
                     ?.forEach { f -> try { f.delete() } catch (_: Exception) {} }

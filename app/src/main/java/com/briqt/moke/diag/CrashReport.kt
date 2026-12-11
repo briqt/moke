@@ -98,10 +98,13 @@ data class CrashReport(
         return if (pretty) wireObj.toString(2) else wireObj.toString()
     }
 
+    internal fun immutableDiskJson(): String = JSONObject(toWireJson(pretty = false))
+        .put("_timestampMs", timestampMs)
+        .toString()
+
     /** 本机持久化 JSON（在协议字段外附加本地状态字段）。 */
     fun toDiskJson(): String {
-        val root = JSONObject(toWireJson(pretty = false))
-        root.put("_timestampMs", timestampMs)
+        val root = JSONObject(immutableDiskJson())
         root.put("_uploaded", uploaded)
         if (!uploadedId.isNullOrBlank()) {
             root.put("_uploadedId", uploadedId)
@@ -126,10 +129,7 @@ data class CrashReport(
         val cleanTrace = CrashSanitizer.sanitize(stackTrace, maxChars = 4096)
         val cleanCrumbs = CrashSanitizer.sanitizeBreadcrumbs(breadcrumbs)
         val cleanFp = fingerprint.filter { it.isLetterOrDigit() }.take(32)
-        val effectiveId = (overrideUploadedId ?: uploadedId).orEmpty()
-            .trim()
-            .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
-            .take(64)
+        val effectiveId = sanitizeUploadedId(overrideUploadedId ?: uploadedId).orEmpty()
 
         val title = "[bug] Crash (${kind.wire}): ${cleanSummary.take(72)}"
         val whatHappened = "Crash (${kind.wire}, fingerprint `$cleanFp`): $cleanSummary"
@@ -303,10 +303,7 @@ data class CrashReport(
                 exitInfo = exitInfo,
                 stackTrace = o.optString("stackTrace", ""),
                 uploaded = o.optBoolean("_uploaded", false),
-                uploadedId = o.optString("_uploadedId", "")
-                    .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
-                    .take(64)
-                    .ifBlank { null },
+                uploadedId = sanitizeUploadedId(o.opt("_uploadedId") as? String),
                 prompted = o.optBoolean("_prompted", false),
             )
         }.getOrNull()
@@ -323,3 +320,6 @@ data class CrashReport(
         }
     }
 }
+
+internal fun sanitizeUploadedId(raw: String?): String? =
+    raw?.filter { it.isLetterOrDigit() || it == '_' || it == '-' }?.take(64)?.ifBlank { null }

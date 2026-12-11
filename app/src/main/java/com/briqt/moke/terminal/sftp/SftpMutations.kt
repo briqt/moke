@@ -7,6 +7,23 @@ import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.Response.StatusCode
 import net.schmizz.sshj.sftp.SFTPException
 
+internal fun <C, T> runMutationWithPrecheck(
+    client: () -> C,
+    isClosed: () -> Boolean,
+    resetConnection: () -> Unit,
+    precheckReadOnly: (C) -> Unit,
+    mutateOnce: (C) -> T,
+): T {
+    val active = try {
+        client().also(precheckReadOnly)
+    } catch (t: Exception) {
+        if (isClosed() || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
+        resetConnection()
+        client().also(precheckReadOnly)
+    }
+    return mutateOnce(active)
+}
+
 internal const val MAX_DELETE_DEPTH = 64
 
 internal class SftpEntryExistsException(message: String) : IOException(message)
@@ -84,16 +101,19 @@ internal fun validateEntryRename(currentName: String, rawNewName: String): Renam
     return if (cleaned == currentName) RenameValidation.NoOp else RenameValidation.Valid(cleaned)
 }
 
+internal fun renamePaths(parentDir: String, currentName: String, newName: String): Pair<String, String> {
+    require(isSafeWireEntryName(currentName)) { "Invalid current entry name" }
+    require(isValidEntryName(newName) && newName == newName.trim()) { "Invalid entry name" }
+    return RemotePath.join(parentDir, currentName) to RemotePath.join(parentDir, newName)
+}
+
 internal fun performRename(
     ops: SftpMutationOps,
     parentDir: String,
     currentName: String,
     newName: String,
 ): String {
-    require(isSafeWireEntryName(currentName)) { "Invalid current entry name" }
-    require(isValidEntryName(newName) && newName == newName.trim()) { "Invalid entry name" }
-    val oldPath = RemotePath.join(parentDir, currentName)
-    val newPath = RemotePath.join(parentDir, newName)
+    val (oldPath, newPath) = renamePaths(parentDir, currentName, newName)
     if (oldPath == newPath) return newPath
     ops.renameNoOverwrite(oldPath, newPath)
     return newPath

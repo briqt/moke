@@ -112,15 +112,9 @@ data class SyncBundle(
         }
 
         /** 只比较会同步的部分：用于判断「有没有变」（Android 自带的 org.json 没有 similar）。 */
-        fun sameSyncedHost(a: Host, b: Host): Boolean = syncedHost(a) == syncedHost(b)
-        fun sameSyncedKey(a: KeyEntry, b: KeyEntry): Boolean = syncedKey(a) == syncedKey(b)
-        fun sameSyncedNetwork(a: NetworkEntry, b: NetworkEntry): Boolean = syncedNetwork(a) == syncedNetwork(b)
-
-        private fun syncedHost(h: Host) = h.copy(lastConnectedAt = 0L, tmuxSessionName = "", tmuxTargetStamp = "")
-        private fun syncedKey(e: KeyEntry) = e.copy(privateKeyPem = normalizeKeyPem(e.privateKeyPem), createdAt = 0L)
-        private fun syncedNetwork(e: NetworkEntry) =
-            if (e.kind == NetworkKind.TAILSCALE) NetworkEntry(id = e.id, name = e.name, kind = e.kind, controlUrl = e.controlUrl)
-            else e.copy(revision = 1)
+        fun sameSyncedHost(a: Host, b: Host): Boolean = com.briqt.moke.core.uniffi.sameSyncedHost(a.toCore(), b.toCore())
+        fun sameSyncedKey(a: KeyEntry, b: KeyEntry): Boolean = com.briqt.moke.core.uniffi.sameSyncedKey(a.toCore(), b.toCore())
+        fun sameSyncedNetwork(a: NetworkEntry, b: NetworkEntry): Boolean = com.briqt.moke.core.uniffi.sameSyncedNetwork(a.toCore(), b.toCore())
 
         /** @throws NewerFormatException 文件来自更新的版本、本版本读不懂。 */
         fun decode(bytes: ByteArray): SyncBundle {
@@ -182,7 +176,10 @@ data class SyncBundle(
 
         private fun importNetwork(o: JSONObject): NetworkEntry? {
             if (o.optString("id").isBlank() || o.optString("name").isBlank()) return null
-            return syncedNetwork(NetworkEntry.fromJson(o))
+            val entry = NetworkEntry.fromJson(o)
+            return if (entry.kind == NetworkKind.TAILSCALE) {
+                NetworkEntry(id = entry.id, name = entry.name, kind = entry.kind, controlUrl = entry.controlUrl)
+            } else entry.copy(revision = 1)
         }
 
         private fun prefValue(o: JSONObject): PrefValue? = runCatching {
