@@ -470,6 +470,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> openNetworkRecovery(recovery, Screen.Home)
                     RecoveryKind.EDIT_HOST -> editHost(resolveRecoveryHost(host, recovery))
                     RecoveryKind.RETRY -> vm.retryNetworkReads()
+                    RecoveryKind.USE_SSH -> Unit
                 }
             },
         )
@@ -606,14 +607,15 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         TerminalAlerts.cancel(appContext, s.sessionId)
                         onDispose { if (TerminalAlerts.visibleSessionId == s.sessionId) TerminalAlerts.visibleSessionId = null }
                     }
-                    val reconnect = {
+                    val reconnectWith = { useSsh: Boolean ->
                         launchSessionRequest("session:${ts.id}", s) {
                             vm.retryNetworkReads()
-                            val newId = vm.reconnectSession(ts)
+                            val newId = vm.reconnectSession(ts, useSsh)
                             if (newId.isNotBlank() && newId != ts.id) vm.closeSession(ts.id)
                             newId
                         }
                     }
+                    val reconnect = { reconnectWith(false) }
                     val editFailedHost = {
                         if (screen === s) {
                             vm.closeSession(ts.id)
@@ -655,6 +657,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                                     editHost(target)
                                 }
                                 RecoveryKind.RETRY -> reconnect()
+                                RecoveryKind.USE_SSH -> reconnectWith(true)
                             }
                         },
                         onFontSize = { vm.setFontSize(it) },
@@ -823,6 +826,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> openNetworkRecovery(recovery, s)
                                 RecoveryKind.EDIT_HOST -> filesState.host?.let { editHost(resolveRecoveryHost(it, recovery), s) }
                                 RecoveryKind.RETRY -> { vm.retryNetworkReads(); vm.filesRefresh() }
+                                RecoveryKind.USE_SSH -> Unit
                             }
                         } finally { recovering = false }
                     }
@@ -941,6 +945,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                                     vm.retryNetworkReads()
                                     screen = parentFiles
                                 }
+                                RecoveryKind.USE_SSH -> Unit
                             }
                         } finally {
                             recovering = false

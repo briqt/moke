@@ -111,4 +111,36 @@ class SessionTmuxTrackerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `ssh fallback for a mosh host keeps the saved route and carries over to the next session`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dir = Files.createTempDirectory("session-store").toFile()
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        fun preferences(name: String) = PreferenceDataStoreFactory.create(scope = io) { dir.resolve("$name.preferences_pb") }
+        val hosts = HostStore(preferences("hosts"), { it }, { it })
+        val manager = SessionManager(app, hosts, NetworkStore(preferences("networks"), { it }, { it }),
+            KeyStore(preferences("keys"), { it }, { it }), SettingsStore(dir, preferences("settings")), Mutex())
+        val host = Host(id = "host", host = "host.example", useMosh = true)
+        try {
+            assertTrue(hosts.updateAll { listOf(host) })
+            val mosh = manager.open(host.summary(), ephemeral = true)
+            val ssh = manager.open(host.summary(), ephemeral = true, sshInsteadOfMosh = true)
+            val next = manager.openTmux(ssh, TmuxSessionRef(TmuxServerId(42, 1, "/tmp/tmux-1/default", "01234567-89ab-cdef-0123-456789abcdef", 1, 1, 1), "\$1", 1, "work"))
+            try {
+                assertTrue(mosh.transport is MoshTransport && mosh.usesMosh)
+                assertTrue(ssh.transport is SshTransport && !ssh.usesMosh && ssh.sshInsteadOfMosh)
+                // Authentication and tmux identity bind to the saved settings, which still say mosh.
+                assertTrue(ssh.host.useMosh)
+                assertTrue(manager.routeMatches(ssh, manager.storedRouteOf(host.id)))
+                assertTrue(next.transport is SshTransport && next.sshInsteadOfMosh)
+            } finally {
+                listOf(mosh, ssh, next).forEach { manager.close(it.id) }
+                shadowOf(app.mainLooper).idle()
+            }
+        } finally {
+            io.cancel()
+            dir.deleteRecursively()
+        }
+    }
 }

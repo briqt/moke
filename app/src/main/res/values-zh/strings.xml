@@ -11,6 +11,7 @@
     <string name="action_cancel">取消</string>
     <string name="action_save">保存</string>
     <string name="action_retry">重试</string>
+    <string name="action_use_ssh">改用 SSH 连接</string>
     <string name="action_refresh">刷新</string>
     <string name="action_ok">确定</string>
     <string name="action_close">关闭</string>

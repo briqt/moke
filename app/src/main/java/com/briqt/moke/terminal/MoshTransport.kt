@@ -11,6 +11,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkRecovery
@@ -279,7 +280,7 @@ class MoshTransport internal constructor(
                     return@Thread
                 }
                 if (!wasClosed) {
-                    e.networkRecovery()?.let(onRecovery)
+                    (if (e is MoshServerMissing) NetworkRecovery(RecoveryKind.USE_SSH) else e.networkRecovery())?.let(onRecovery)
                     failConnect(session, e.connectFailureText(appContext))
                 } else {
                     finish(session, 1)
@@ -291,6 +292,7 @@ class MoshTransport internal constructor(
     /** 经网络引导时实际拨的地址（tailnet 内已解析的 IP，与中继同一个）；null = 按主机名。 */
     @Volatile private var bootstrapDialHost: String? = null
 
+    private class MoshServerMissing(message: String) : IllegalStateException(message)
     private class BootstrapOutput(val stdout: String, val stderr: String, val nonce: String?)
     private class BootstrapCommand(val command: String, val nonce: String?)
 
@@ -314,7 +316,7 @@ class MoshTransport internal constructor(
                     val stderr = readTmuxResult(cmd.errorStream) ?: error("invalid mosh bootstrap diagnostics")
                     when (val failure = MoshBootstrap.classify(cmd.exitStatus, stderr)) {
                         null -> Unit
-                        MoshBootstrap.Failure.ServerMissing -> error(appContext.localized(R.string.mosh_server_missing))
+                        MoshBootstrap.Failure.ServerMissing -> throw MoshServerMissing(appContext.localized(R.string.mosh_server_missing))
                         is MoshBootstrap.Failure.Exited -> error(
                             appContext.localized(
                                 R.string.mosh_bootstrap_unparsed,
