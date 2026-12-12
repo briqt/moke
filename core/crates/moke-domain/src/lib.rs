@@ -4,10 +4,12 @@
 mod attachment;
 mod identity;
 mod route;
+mod tmux_probe;
 
 pub use attachment::*;
 pub use identity::*;
 pub use route::*;
+pub use tmux_probe::*;
 
 // The persisted identifiers use Char.isWhitespace (including non-breaking spaces).
 fn whitespace(c: char) -> bool {

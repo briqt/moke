@@ -137,8 +137,8 @@ class SftpSession(
         expectedOwner: TmuxOwnerProof?,
     ): String? {
         client()
-        val ssh = conn?.client ?: return null
-        val output = runCatching { execTmuxChannel(ssh, TmuxRemote.shellCwd(scripts, nonce)) }.getOrNull() ?: return null
+        val exec = conn?.exec ?: return null
+        val output = runCatching { execTmuxChannel(exec, TmuxRemote.shellCwd(scripts, nonce)) }.getOrNull() ?: return null
         return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
     }
 

@@ -17,16 +17,16 @@ class TmuxControlOperationTest {
     @Test fun `result accepts exact byte boundary including multibyte UTF8`() {
         val text = "墨".repeat(4096)
         val bytes = text.toByteArray(Charsets.UTF_8)
-        assertEquals(text, readTmuxResult(ByteArrayInputStream(bytes), bytes.size))
-        assertNull(readTmuxResult(ByteArrayInputStream(bytes), bytes.size - 1))
-        assertEquals("", readTmuxResult(ByteArrayInputStream(byteArrayOf()), 0))
-        assertNull(readTmuxResult(ByteArrayInputStream(byteArrayOf(1)), 0))
+        assertEquals(text, readBoundedUtf8(ByteArrayInputStream(bytes), bytes.size))
+        assertNull(readBoundedUtf8(ByteArrayInputStream(bytes), bytes.size - 1))
+        assertEquals("", readBoundedUtf8(ByteArrayInputStream(byteArrayOf()), 0))
+        assertNull(readBoundedUtf8(ByteArrayInputStream(byteArrayOf(1)), 0))
     }
 
     @Test fun `default result limit refuses one excess byte rather than returning a truncated frame`() {
         val exact = ByteArray(262_144) { 'a'.code.toByte() }
-        assertEquals(exact.size, readTmuxResult(ByteArrayInputStream(exact))?.length)
-        assertNull(readTmuxResult(ByteArrayInputStream(exact + 'b'.code.toByte())))
+        assertEquals(exact.size, readBoundedUtf8(ByteArrayInputStream(exact))?.length)
+        assertNull(readBoundedUtf8(ByteArrayInputStream(exact + 'b'.code.toByte())))
     }
 
     @Test fun `result refuses malformed truncated overlong surrogate and out of range UTF8`() {
@@ -36,7 +36,7 @@ class TmuxControlOperationTest {
             byteArrayOf(0xc0.toByte(), 0xaf.toByte()),
             byteArrayOf(0xed.toByte(), 0xa0.toByte(), 0x80.toByte()),
             byteArrayOf(0xf4.toByte(), 0x90.toByte(), 0x80.toByte(), 0x80.toByte()),
-        )) assertNull(readTmuxResult(ByteArrayInputStream(bytes)))
+        )) assertNull(readBoundedUtf8(ByteArrayInputStream(bytes)))
     }
 
     @Test fun `capability distinguishes unsupported from malformed truncated conflicting and failed probes`() {
@@ -149,7 +149,7 @@ class TmuxControlOperationTest {
 
     @Test fun `short channel closes session and command on success without replay`() {
         val fixture = ChannelFixture()
-        assertEquals("ACK\n", execTmuxChannel(fixture.client, "operation"))
+        assertEquals("ACK\n", execTmuxChannel(fixture.client.execChannels(), "operation"))
         assertEquals(1, fixture.execs)
         assertEquals(1, fixture.commandsClosed)
         assertEquals(1, fixture.sessionsClosed)
@@ -163,7 +163,7 @@ class TmuxControlOperationTest {
                 else -> "ACK\n".toByteArray()
             }
             val fixture = ChannelFixture(failure, bytes)
-            assertNull(failure, runCatching { execTmuxChannel(fixture.client, "operation") }.getOrNull())
+            assertNull(failure, runCatching { execTmuxChannel(fixture.client.execChannels(), "operation") }.getOrNull())
             assertEquals(failure, 1, fixture.execs)
             assertEquals(failure, if (failure == "exec") 0 else 1, fixture.commandsClosed)
             assertEquals(failure, 1, fixture.sessionsClosed)
@@ -173,7 +173,7 @@ class TmuxControlOperationTest {
     @Test fun `capability command error or missing exit status is not supported`() {
         for (failure in listOf("exec", "join", "timeout", "status", "missing-status")) {
             val fixture = ChannelFixture(failure, supported.toByteArray())
-            assertEquals(failure, TmuxObserverCapability.Failure, supportsTmuxObserver(fixture.client))
+            assertEquals(failure, TmuxObserverCapability.Failure, supportsTmuxObserver(fixture.client.execChannels()))
             assertEquals(1, fixture.sessionsClosed)
         }
     }

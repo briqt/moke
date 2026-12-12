@@ -158,6 +158,9 @@ class SshConnector internal constructor(
 
     /** 一次连接的全部句柄。[close] 幂等，顺序固定为先目标后跳板。 */
     class Connected(val client: SSHClient, val jump: SSHClient?) : AutoCloseable {
+        /** Short commands go through this narrow interface rather than the backend client. */
+        internal val exec: SshExec get() = client.execChannels()
+
         private val closed = AtomicBoolean()
         private val socketsClosed = AtomicBoolean()
 

@@ -136,7 +136,7 @@ class SshTransport internal constructor(
                         selectedStartup = sshTmuxStartup(
                             startupCommand, effectiveStartup, observerNonce, tmuxScripts,
                             observeDefaultShell = observeDefaultShell,
-                        ) { supportsTmuxObserver(conn.client) }
+                        ) { supportsTmuxObserver(conn.exec) }
                         conn.client.startSession()
                     },
                     closeSession = { it.close() },
@@ -266,7 +266,7 @@ class SshTransport internal constructor(
     override fun exec(command: String): String? {
         val client = ssh ?: return null
         if (closed) return null
-        return runCatching { execTmuxChannel(client, command) }.getOrNull()
+        return runCatching { execTmuxChannel(client.execChannels(), command) }.getOrNull()
     }
 
     private fun stopAuxiliaryWork() {
