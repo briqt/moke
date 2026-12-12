@@ -70,6 +70,15 @@ import com.briqt.moke.terminal.selectionFor
 import kotlinx.coroutines.launch
 import com.briqt.moke.ui.theme.extra
 
+/** The sheet already displays the coordinator's message above the status row. */
+@androidx.annotation.StringRes
+internal fun tmuxPanelFallback(state: TmuxUiState): Int? = when {
+    state.message != null -> null
+    state.phase == TmuxPhase.NOT_INSTALLED -> R.string.tmux_not_installed
+    state.phase == TmuxPhase.ERROR -> R.string.tmux_control_unavailable
+    else -> null
+}
+
 @Composable
 fun TmuxPanel(
     state: TmuxUiState,
@@ -214,11 +223,11 @@ internal fun TmuxSessionSheet(
                     TmuxPhase.IDLE, TmuxPhase.CHECKING -> item("checking") {
                         TmuxStatusText(stringResource(R.string.tmux_checking), loading = true)
                     }
-                    TmuxPhase.NOT_INSTALLED -> item("not-installed") {
-                        TmuxStatusText(stringResource(R.string.tmux_not_installed))
+                    TmuxPhase.NOT_INSTALLED -> tmuxPanelFallback(state)?.let { label ->
+                        item("not-installed") { TmuxStatusText(stringResource(label)) }
                     }
                     TmuxPhase.ERROR -> item("error") {
-                        if (state.message == null) TmuxStatusText(stringResource(R.string.tmux_control_unavailable))
+                        tmuxPanelFallback(state)?.let { TmuxStatusText(stringResource(it)) }
                         if (onRefresh != null && canRefreshTmuxObservation(state)) {
                             TextButton(onClick = onRefresh, enabled = !state.busy && !opening && !state.refreshing, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(stringResource(R.string.tmux_retry))

@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.R
 import com.briqt.moke.terminal.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,6 +24,15 @@ class TmuxPresentationTest {
             TmuxObservation(TmuxProbeKind.READY, owner, server, listOf(a, b)), verified = true)
         return TmuxUiState(TmuxPhase.READY, listOf(a, b), snapshot = snapshot,
             presence = TmuxPresence.Attached(binding(row)))
+    }
+
+    @Test fun `missing tmux is shown once even when the coordinator supplies the message`() {
+        val missing = TmuxUiState(phase = TmuxPhase.NOT_INSTALLED, message = "Not installed")
+        assertNull(tmuxPanelFallback(missing))
+        assertEquals(R.string.tmux_not_installed, tmuxPanelFallback(missing.copy(message = null)))
+        val unavailable = missing.copy(phase = TmuxPhase.ERROR)
+        assertNull(tmuxPanelFallback(unavailable))
+        assertEquals(R.string.tmux_control_unavailable, tmuxPanelFallback(unavailable.copy(message = null)))
     }
 
     @Test fun `only the current binding marks a row current after A to B`() {
