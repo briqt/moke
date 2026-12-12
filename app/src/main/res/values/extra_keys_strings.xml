@@ -3,12 +3,12 @@
     <string name="key_with_secondary">%1$s, swipe up for %2$s</string>
     <string name="extra_keys_summary_format">2 × %1$d · %2$s</string>
 
-    <string name="extra_keys_preview_title">Live preview</string>
     <string name="extra_keys_preview_idle">Tap, hold, or swipe up to test</string>
     <string name="extra_keys_preview_swipe">Swipe: %1$s</string>
     <string name="extra_keys_mod_off">%1$s, off</string>
 
-    <string name="extra_keys_section_slots">Key slots</string>
+    <string name="extra_keys_mode_edit">Edit</string>
+    <string name="extra_keys_mode_try">Try</string>
     <string name="extra_keys_slots_hint">Tap a slot to edit; touch and hold to drag and swap</string>
     <string name="extra_keys_section_layout">Layout &amp; appearance</string>
 
