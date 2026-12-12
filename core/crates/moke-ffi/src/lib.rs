@@ -13,6 +13,7 @@ mod sync;
 mod telnet;
 mod text;
 mod tmux_probe;
+mod transfer_plan;
 
 pub use attachment::*;
 pub use host_form::*;
@@ -24,5 +25,6 @@ pub use sync::*;
 pub use telnet::*;
 pub use text::*;
 pub use tmux_probe::*;
+pub use transfer_plan::*;
 
 uniffi::setup_scaffolding!("moke_core");

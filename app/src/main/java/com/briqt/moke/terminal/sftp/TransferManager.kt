@@ -9,6 +9,8 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.DownloadWrite
+import com.briqt.moke.core.uniffi.UploadWrite
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
@@ -21,6 +23,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.refusalText
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -612,28 +615,17 @@ class TransferManager internal constructor(
 
         // 断点以**本地实际落盘长度**为准，不信任上次记的 done（进度是节流写的，可能落后）。
         val existing = localLength(target)
-        var startAt = if (TransferTask.canResume(current.copy(done = existing), remote)) existing else 0L
-        var out = if (startAt > 0L) {
-            runCatching { resolver.openOutputStream(target, "wa") }.getOrNull().also {
-                if (it == null) {
-                    // 该 provider 不支持追加写：记下来，本任务及以后都按整传处理。
-                    callbacks.updateTask { t -> t.copy(appendSupported = false) }
-                    startAt = 0L
-                }
-            }
-        } else {
-            null
-        }
-        // 不能续就必须截断，否则新内容会写在旧内容之上，拼出一个看着正常的坏文件。
-        // 新建的那一次用默认模式（"w"）创建文件与目录；只有在本地已有残留字节时才需要显式截断。
-        if (out == null) {
-            out = if (existing == 0L) {
-                resolver.openOutputStream(target)
-            } else {
-                runCatching { resolver.openOutputStream(target, "wt") }.getOrNull()
+        val (startAt, out) = openDownloadTarget(
+            current, remote, existing,
+            onAppendUnsupported = { callbacks.updateTask { it.copy(appendSupported = false) } },
+        ) { write ->
+            when (write) {
+                DownloadWrite.APPEND -> runCatching { resolver.openOutputStream(target, "wa") }.getOrNull()
+                DownloadWrite.TRUNCATE -> runCatching { resolver.openOutputStream(target, "wt") }.getOrNull()
                     ?: resolver.openOutputStream(target)
-            } ?: throw IllegalStateException(strings.localUnwritable())
-        }
+                DownloadWrite.CREATE -> resolver.openOutputStream(target)
+            }
+        } ?: throw IllegalStateException(strings.localUnwritable())
 
         callbacks.updateTask {
             it.copy(done = startAt, total = remote.size, remoteSize = remote.size, remoteMtime = remote.mtime)
@@ -659,11 +651,9 @@ class TransferManager internal constructor(
         val source = Uri.parse(task.localUri)
         val localSize = queryNameSize(source).second
         val remote = session.stat(task.remotePath)
-        val resume = TransferTask.canResumeUpload(task, remote?.size ?: 0L, localSize)
-        val offset = if (resume) task.done else 0L
-        if (offset == 0L && remote != null && !allowOverwrite) {
-            throw IllegalStateException(strings.overwriteRequired())
-        }
+        val plan = task.uploadPlan(localSize, remote?.size, allowOverwrite)
+        val write = plan.write ?: throw IllegalStateException(strings.overwriteRequired())
+        val offset = plan.offset
         if (callbacks.isAborted) return offset
         callbacks.updateTask { it.copy(done = offset, total = localSize) }
         val input = resolver.openInputStream(source)
@@ -677,12 +667,12 @@ class TransferManager internal constructor(
                     offset = offset,
                     onProgress = callbacks::reportProgress,
                     cancelled = { callbacks.isAborted },
-                    allowOverwrite = allowOverwrite,
+                    allowOverwrite = write == UploadWrite.REPLACE,
                 )
             }
         } catch (t: SFTPException) {
             // EXCL closes the check/open race. A newly appeared file still requires explicit consent.
-            if (offset == 0L && !allowOverwrite && runCatching { session.stat(task.remotePath) != null }.getOrDefault(false)) {
+            if (write == UploadWrite.EXCLUSIVE && runCatching { session.stat(task.remotePath) != null }.getOrDefault(false)) {
                 throw IllegalStateException(strings.overwriteRequired(), t)
             }
             throw t
@@ -809,14 +799,18 @@ class TransferManager internal constructor(
     }
 }
 
-internal fun restorePersistedTransfers(
-    loaded: List<TransferTask>,
-    interruptedMessage: String,
-): List<TransferTask> = loaded.mapNotNull { task ->
-    if (task.direction != TransferDirection.DOWNLOAD) return@mapNotNull null
-    when {
-        task.active -> task.copy(state = TransferState.FAILED, error = interruptedMessage)
-        task.state == TransferState.FAILED -> task
-        else -> null
-    }
+/** Replan only if the provider refused append, before any remote data is read. */
+internal fun openDownloadTarget(
+    task: TransferTask,
+    remote: RemoteStat,
+    localLength: Long,
+    onAppendUnsupported: () -> Unit,
+    open: (DownloadWrite) -> OutputStream?,
+): Pair<Long, OutputStream>? {
+    val plan = task.downloadPlan(remote, localLength)
+    open(plan.write)?.let { return plan.offset to it }
+    if (plan.write != DownloadWrite.APPEND) return null
+    onAppendUnsupported()
+    val fallback = task.copy(appendSupported = false).downloadPlan(remote, localLength)
+    return open(fallback.write)?.let { fallback.offset to it }
 }

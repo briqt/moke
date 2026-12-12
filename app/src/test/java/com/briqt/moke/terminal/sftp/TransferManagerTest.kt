@@ -502,6 +502,41 @@ class TransferManagerTest {
         )
     }
 
+    @Test fun uploadRequiresCurrentPermissionAndExplicitReplacement() = runBlocking {
+        val destination = UploadDestination.from(okRoute.host, null, null)
+        val changed = UploadDestination.from(okRoute.host.copy(port = 23), null, null)
+        for ((permission, overwrite, expected) in listOf(
+            Triple(null, false, "unverified"),
+            Triple(changed, true, "changed"),
+            Triple(destination, false, "overwrite"),
+            Triple(destination, true, ""),
+        )) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val calls = AtomicInteger()
+                val writes = AtomicInteger()
+                val manager = TransferManager(null, scope, MemoryStore(), { okRoute }, TestStrings) { task, _, allowed, _ ->
+                    calls.incrementAndGet()
+                    val plan = task.uploadPlan(100, 50, allowed)
+                    if (plan.write == null) throw IOException(TestStrings.overwriteRequired())
+                    writes.incrementAndGet()
+                    100L to null
+                }
+                // Even a serialized destination cannot grant an upload permission.
+                val task = checkpoint().copy(direction = TransferDirection.UPLOAD, state = TransferState.QUEUED)
+                manager.enqueueTasksForTest(listOf(task), permission, overwrite)
+                val final = withTimeout(3_000) { manager.tasks.first {
+                    it.singleOrNull()?.let { row -> row.finished || row.state == TransferState.FAILED } == true
+                }.single() }
+                assertEquals(expected, final.error)
+                assertEquals(if (permission == destination) 1 else 0, calls.get())
+                assertEquals(if (expected.isEmpty()) 1 else 0, writes.get())
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
     private fun checkpoint() = TransferTask(
         hostId = host.id, hostLabel = host.displayName, direction = TransferDirection.DOWNLOAD,
         remotePath = "/file", name = "file", done = 45, total = 100, remoteSize = 100, remoteMtime = 12,

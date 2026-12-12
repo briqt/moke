@@ -8,6 +8,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.briqt.moke.core.uniffi.CheckpointState
+import com.briqt.moke.core.uniffi.CheckpointTask
+import com.briqt.moke.core.uniffi.StoredDownload
+import com.briqt.moke.core.uniffi.transferCheckpoints
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -54,8 +58,18 @@ class TransferStore internal constructor(private val dataStore: DataStore<Prefer
     }
 }
 
+private fun checkpoints(tasks: List<TransferTask>): List<StoredDownload> =
+    transferCheckpoints(tasks.map {
+        CheckpointTask(it.direction == TransferDirection.DOWNLOAD, CheckpointState.valueOf(it.state.name))
+    })
+
 internal fun filterPersistableTransfers(list: List<TransferTask>): List<TransferTask> =
-    list.filter {
-        it.direction == TransferDirection.DOWNLOAD &&
-            (it.active || it.state == TransferState.FAILED)
-    }
+    checkpoints(list).map { list[it.index.toInt()] }
+
+internal fun restorePersistedTransfers(
+    loaded: List<TransferTask>,
+    interruptedMessage: String,
+): List<TransferTask> = checkpoints(loaded).map { row ->
+    val task = loaded[row.index.toInt()]
+    if (row.interrupted) task.copy(state = TransferState.FAILED, error = interruptedMessage) else task
+}
