@@ -68,23 +68,13 @@ data class Host(
     /** Telnet 退格键发送字节（默认 DEL 0x7F，老交换机可选 Ctrl+H 0x08）。 */
     val telnetBackspace: TelnetBackspace = TelnetBackspace.DEL,
 ) {
+    override fun toString(): String = "Host(id=$id)"
+
     val isTelnet: Boolean get() = hostProtocol == HostProtocol.TELNET
-
-    /**
-     * 展示名：连接名优先，否则 `user@host`（Telnet 无保存用户名时直接取 `host`）。
-     *
-     * 三者全空只可能来自损坏/手工构造的数据，此时返回空串，
-     * 由 UI 用本地化的「未命名」兜底——数据层不该硬编码某种语言的文案。
-     */
-    val displayName: String get() = label.ifBlank {
-        when {
-            isTelnet -> host
-            host.isNotBlank() && username.isNotBlank() -> "$username@$host"
-            host.isNotBlank() -> host
-            else -> username
-        }
-    }
-
+    val displayName: String get() = summary().displayName
+    val fingerprintNamespace: String? get() = summary().fingerprintNamespace
+    val protocol: String get() = summary().protocol
+    val connectCommand: String get() = summary().connectCommand
     /**
      * 本次连接实际要用的协议级启动命令（空=默认 login shell）。
      * 会话持久化=tmux 时这个位置由运行态附加意图占用，
@@ -92,27 +82,6 @@ data class Host(
      */
     val effectiveStartupCommand: String
         get() = if (isTelnet || persistence == SessionPersistence.TMUX) "" else startupCommand.trim()
-
-    /**
-     * 这台主机指纹的命名空间：直接经某个网络到达时是该网络（见 `KnownHosts.idOf`）；
-     * 直连或经跳板机（目标由跳板机解析）时为 null，沿用 `host:port`。
-     */
-    val fingerprintNamespace: String?
-        get() = if (isTelnet) null else networkId.takeIf { it.isNotBlank() && jumpHostId.isBlank() }
-
-    /** 协议短名（连接列表徽标用）。 */
-    val protocol: String get() = when {
-        isTelnet -> "Telnet"
-        useMosh -> "mosh"
-        else -> "SSH"
-    }
-
-    /** 可复制到剪贴板的连接命令。 */
-    val connectCommand: String get() = when {
-        isTelnet -> "telnet $host" + (if (port != 23) " $port" else "")
-        useMosh -> "mosh ${username}@${host}" + (if (port != 22) " --ssh=\"ssh -p $port\"" else "")
-        else -> "ssh " + (if (port != 22) "-p $port " else "") + "${username}@${host}"
-    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)

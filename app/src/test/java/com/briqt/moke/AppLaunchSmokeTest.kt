@@ -10,12 +10,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.data.summary
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashActivity
 import com.briqt.moke.diag.CrashKind
 import com.briqt.moke.diag.CrashReport
 import com.briqt.moke.diag.CrashStorage
 import com.briqt.moke.ui.MokeViewModel
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,7 +37,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import java.io.File
 
 /**
  * JVM 应用启动与存量态冒烟测试（Robolectric + Android API 36）。
@@ -202,7 +203,7 @@ class AppLaunchSmokeTest {
             isAccessible = true
             get(vm) as Map<*, *>
         }
-        val source = vm.sessions.open(com.briqt.moke.data.Host(id = "retired"), ephemeral = true)
+        val source = vm.sessions.open(com.briqt.moke.data.Host(id = "retired").summary(), ephemeral = true)
         try {
             assertNull(vm.tmuxNew(source, "work"))
             assertTrue(source.id in locks)

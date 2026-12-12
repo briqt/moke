@@ -9,13 +9,14 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.briqt.moke.R
-import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.Route
-import com.briqt.moke.data.resolveRoute
+import com.briqt.moke.data.summaries
+import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.refusalText
@@ -72,6 +73,13 @@ internal class TransferAttempt(
     }
 }
 
+internal sealed interface EnqueueResult {
+    data object Added : EnqueueResult
+    data object InvalidNames : EnqueueResult
+    data object TargetChanged : EnqueueResult
+    data class Refused(val route: Route) : EnqueueResult
+}
+
 data class UploadCompletion(val hostId: String, val remoteDir: String)
 
 /**
@@ -100,7 +108,7 @@ class TransferManager internal constructor(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         backingStore = StoreAdapter(TransferStore(context.applicationContext)),
         routeResolver = { hostId ->
-            resolveRoute(hostId, hostStore.state.first(), networkStore.state.first(), keyStore.state.first())
+            resolveRouteSummaries(hostId, hostStore.summaries.first(), networkStore.summaries.first(), keyStore.summaries.first())
         },
         strings = ContextStrings(context.applicationContext),
         onTreeUnusable = onTreeUnusable,
@@ -221,15 +229,18 @@ class TransferManager internal constructor(
     // ---------- 入队 ----------
 
     /** 上传本地文档（SAF URI）到远端目录。 */
-    suspend fun enqueueUpload(
-        host: Host, uris: List<Uri>, remoteDir: String,
+    internal suspend fun enqueueUpload(
+        host: HostSummary, uris: List<Uri>, remoteDir: String,
         names: List<String>? = null, destination: UploadDestination,
         overwriteNames: Set<String> = emptySet(),
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (names != null && names.size != uris.size) return@withContext false
+    ): EnqueueResult = withContext(Dispatchers.IO) {
+        if (names != null && names.size != uris.size) return@withContext EnqueueResult.InvalidNames
+        enqueueRefusal(host.id, destination)?.let { return@withContext it }
         val metadata = uris.map { queryNameSize(it) }
         val checkedNames = names ?: metadata.map { it.first }
-        if (checkedNames.any { !validUploadName(it) } || checkedNames.distinct().size != checkedNames.size) return@withContext false
+        if (checkedNames.any { !validUploadName(it) } || checkedNames.distinct().size != checkedNames.size) return@withContext EnqueueResult.InvalidNames
+        // Content providers may suspend the request while the destination is edited.
+        enqueueRefusal(host.id, destination)?.let { return@withContext it }
         val added = uris.mapIndexed { index, uri ->
             val name = checkedNames[index]
             TransferTask(
@@ -244,14 +255,24 @@ class TransferManager internal constructor(
             ).also { uploadPermissions[it.id] = UploadPermission(destination, name in overwriteNames) }
         }
         addAll(added)
-        true
+        EnqueueResult.Added
     }
 
     /**
      * 下载远端文件。[treeUri] 为空表示用默认落点（系统「下载」下的 `Moke` 子目录），
      * 非空则落到用户自己选的目录树。目标文档在真正开始传时才创建。
      */
-    fun enqueueDownload(host: Host, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination) {
+    private suspend fun enqueueRefusal(hostId: String, destination: UploadDestination): EnqueueResult? {
+        val route = routeResolver(hostId)
+        return when {
+            route !is Route.Ok -> EnqueueResult.Refused(route)
+            !destination.matches(route) -> EnqueueResult.TargetChanged
+            else -> null
+        }
+    }
+
+    internal suspend fun enqueueDownload(host: HostSummary, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination): EnqueueResult {
+        enqueueRefusal(host.id, destination)?.let { return it }
         addAll(
             listOf(
                 TransferTask(
@@ -269,6 +290,7 @@ class TransferManager internal constructor(
                 )
             )
         )
+        return EnqueueResult.Added
     }
 
     internal fun enqueueTasksForTest(list: List<TransferTask>, uploadDestination: UploadDestination? = null, allowOverwrite: Boolean = false) {

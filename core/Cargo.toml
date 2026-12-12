@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/moke-domain",
     "crates/moke-pty",
     "crates/moke-sync",
     "crates/moke-telnet",
@@ -20,6 +21,7 @@ argon2 = "0.5.3"
 encoding_rs = "0.8.44"
 getrandom = "0.2.15"
 libc = "0.2.172"
+moke-domain = { path = "crates/moke-domain" }
 moke-pty = { path = "crates/moke-pty" }
 moke-sync = { path = "crates/moke-sync" }
 moke-telnet = { path = "crates/moke-telnet" }

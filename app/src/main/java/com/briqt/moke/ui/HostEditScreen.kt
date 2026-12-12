@@ -48,11 +48,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.briqt.moke.R
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.HostProtocol
-import com.briqt.moke.data.KeyEntry
+import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.MAX_TAILNET_ENTRIES
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
@@ -74,21 +76,21 @@ import kotlinx.coroutines.launch
 @Composable
 fun HostEditScreen(
     initial: Host?,
-    allHosts: List<Host>,
+    allHosts: List<HostSummary>,
     onSave: suspend (Host) -> StoreResult<Host>,
     onCancel: () -> Unit,
     savedFingerprint: (Host) -> String? = { null },
     onClearFingerprint: (Host) -> Unit = {},
-    networks: List<NetworkEntry> = emptyList(),
+    networks: List<NetworkSummary> = emptyList(),
     networkLive: MokeViewModel.NetworkLive = MokeViewModel.NetworkLive(),
-    networkEditor: @Composable (kind: NetworkKind, initial: NetworkEntry?, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
-    keys: List<KeyEntry> = emptyList(),
-    keyState: ListState<KeyEntry> = ListState.Ready(keys),
-    keyEditor: @Composable (initial: KeyEntry?, mode: KeyCreateMode, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
-    loadDevices: suspend (NetworkEntry) -> List<TailnetDevice> = { emptyList() },
+    networkEditor: @Composable (kind: NetworkKind, initial: NetworkSummary?, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
+    keys: List<KeySummary> = emptyList(),
+    keyState: ListState<KeySummary> = ListState.Ready(keys),
+    keyEditor: @Composable (initial: KeySummary?, mode: KeyCreateMode, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
+    loadDevices: suspend (NetworkSummary) -> List<TailnetDevice> = { emptyList() },
     onSaved: () -> Unit = {},
-    networkState: ListState<NetworkEntry> = ListState.Ready(networks),
-    hostStoreState: ListState<Host> = ListState.Ready(allHosts),
+    networkState: ListState<NetworkSummary> = ListState.Ready(networks),
+    hostStoreState: ListState<HostSummary> = ListState.Ready(allHosts),
     onRetryNetworks: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -108,7 +110,7 @@ fun HostEditScreen(
     var jumpHostId by remember(base.id) { mutableStateOf(base.jumpHostId) }
     var networkId by remember(base.id) { mutableStateOf(base.networkId) }
     var creatingNetwork by remember(base.id) { mutableStateOf<NetworkKind?>(null) }
-    var editingNetwork by remember(base.id) { mutableStateOf<NetworkEntry?>(null) }
+    var editingNetwork by remember(base.id) { mutableStateOf<NetworkSummary?>(null) }
     var choosingDevice by remember(base.id) { mutableStateOf(false) }
     var automaticLabel by remember(base.id) { mutableStateOf<String?>(null) }
     var authenticationChosen by remember(base.id) { mutableStateOf(false) }
@@ -144,8 +146,11 @@ fun HostEditScreen(
     val selectedKey = loadedKeys.firstOrNull { it.id == keyId }
     val jumpMissing = hostStoreState is ListState.Ready && jumpHostId.isNotEmpty() && (jumpHost == null || jumpHost.isTelnet)
     val networkMissing = networkState is ListState.Ready && networkId.isNotEmpty() && selectedNetwork == null && jumpHostId.isEmpty()
-    val keyMissing = !isTelnet && keyState is ListState.Ready && keyId.isNotEmpty() && (selectedKey == null || selectedKey.privateKeyPem.isBlank())
-    val keepLegacyInline = !isTelnet && authType == AuthType.KEY && keyId.isEmpty()
+    val keyMissing = !isTelnet && keyState is ListState.Ready && keyId.isNotEmpty() && (selectedKey == null || !selectedKey.available)
+    val keepLegacyInline = !isTelnet && (
+        (!authenticationChosen && keyId == base.keyId && authType == base.authType) ||
+            (authType == AuthType.KEY && keyId.isEmpty())
+    )
     val legacyPem = if (keepLegacyInline) base.privateKeyPem else ""
     val legacyPass = if (keepLegacyInline) base.passphrase else ""
     val moshNoUdp = !isTelnet && useMosh && jumpHostId.isEmpty() && selectedNetwork?.kind == NetworkKind.PROXY && !selectedNetwork.proxyType.carriesUdp
@@ -166,7 +171,7 @@ fun HostEditScreen(
     val showKeyDropdownError = keyError != null && keyState is ListState.Ready && (submitted || keyMissing)
     val jumpNeedsKey = jumpHost != null && !jumpHost.isTelnet && jumpHost.jumpHostId.isEmpty() && jumpHost.usesKeyStore()
     val jumpKeyMissing = jumpNeedsKey && keyState is ListState.Ready &&
-        (jumpHost.keyId.isBlank() || loadedKeys.none { it.id == jumpHost.keyId && it.privateKeyPem.isNotBlank() })
+        (jumpHost.keyId.isBlank() || loadedKeys.none { it.id == jumpHost.keyId && it.available })
     val jumpError = when {
         jumpHostId.isNotEmpty() && hostStoreState == ListState.Loading -> stringResource(R.string.route_loading)
         jumpHostId.isNotEmpty() && hostStoreState == ListState.Unreadable -> stringResource(R.string.hosts_unreadable_title)

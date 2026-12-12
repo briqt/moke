@@ -38,10 +38,11 @@ val NetworkException.needsLogin: Boolean get() = recovery?.kind == RecoveryKind.
 
 /** 连接失败的统一说法：网络错误说人话，其余沿用原消息。 */
 fun Throwable.connectFailureText(context: Context): String =
-    networkException()?.describe(context) ?: message ?: javaClass.simpleName
+    routeUnavailable()?.let { it.refusal?.refusalText(context) ?: context.localized(R.string.route_changed) } ?: networkException()?.describe(context) ?: message ?: javaClass.simpleName
 
 /** 不能连的路由为什么不能连。 */
 fun Route.refusalText(context: Context): String? = when (this) {
+    is Route.InvalidNetwork -> context.localized(R.string.control_url_invalid)
     is Route.Ok -> null
     Route.Loading -> context.localized(R.string.route_loading)
     is Route.Unreadable -> context.localized(when (what) {

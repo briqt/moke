@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.data.summary
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -105,7 +106,7 @@ class TransferResumeTest {
     @Test
     fun `legacy and bound download checkpoints both decode`() {
         val legacy = download(12, 100, 42)
-        val identity = UploadDestination.from(com.briqt.moke.data.Host(id = "source"), null, null)
+        val identity = UploadDestination.from(com.briqt.moke.data.Host(id = "source").summary(), null, null)
         val json = legacy.copy(destination = identity).toJson()
         org.junit.Assert.assertEquals(identity, TransferTask.fromJson(json).destination)
         json.remove("destination")

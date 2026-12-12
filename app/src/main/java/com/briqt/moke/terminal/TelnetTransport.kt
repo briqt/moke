@@ -3,15 +3,17 @@ package com.briqt.moke.terminal
 import android.content.Context
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.ConnectionAccess
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.localized
-import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.NetworkSocket
 import com.briqt.moke.net.connectFailureText
-import com.briqt.moke.net.networkException
+import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.TerminalScrollToken
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
@@ -30,15 +32,19 @@ import net.schmizz.sshj.SSHClient
  * - 不存储或自动注入密码，连接建立后由用户在终端内交互输入；
  * - 内置 RFC 854/1073/1091 选项协商、NVT `CR LF` 换行、流式 `UTF-8 / GB18030` 转码与 `DEL / ^H` 退格兼容。
  */
-class TelnetTransport(
-    private val host: Host,
+class TelnetTransport internal constructor(
+    private val host: HostSummary,
     context: Context,
-    private val jumpHost: Host? = null,
-    private val network: NetworkEntry? = null,
-    private val onNetworkError: (NetworkException) -> Unit = {},
+    private val jumpHost: HostSummary? = null,
+    private val network: NetworkSummary? = null,
+    private val onRecovery: (NetworkRecovery) -> Unit = {},
+    private val suppressLogin: Boolean = false,
+    private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
+    expectedEpoch: Long? = null,
 ) : TerminalTransport {
 
     private val appContext = context.applicationContext
+    private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     private val resources = TransportResources()
     internal val authenticationOwner = TailscaleSshAuth.Owner()
     private val closed get() = resources.closed
@@ -88,6 +94,7 @@ class TelnetTransport(
 
         Thread({
             try {
+                val commands = access.commands(binding)
                 val target = if (host.port != 23) "${host.host}:${host.port}" else host.host
                 feed(session, "\r\n" + appContext.localized(R.string.telnet_connecting, target) + "\r\n")
                 if (jumpHost != null) {
@@ -100,15 +107,12 @@ class TelnetTransport(
                 val input: InputStream
                 val output: OutputStream
                 if (jumpHost != null) {
-                    val connector = SshConnector(appContext) { msg ->
+                    val connector = SshConnector(appContext, access) { msg ->
                         feed(session, "\r\n" + msg + "\r\n")
                     }
                     val tunnel = resources.own(
                         connector.openDirectTunnel(
-                            targetHost = host.host,
-                            targetPort = host.port,
-                            jumpHost = jumpHost,
-                            network = network,
+                            binding = binding,
                             heartbeat = true,
                             authOwner = authenticationOwner,
                             onJumpCreated = { jc ->
@@ -128,7 +132,7 @@ class TelnetTransport(
                 } else {
                     val socket = resources.own(
                         (if (network != null) {
-                            NetworkSocket((appContext as MokeApplication).networks, network)
+                            NetworkSocket((appContext as MokeApplication).networks, network) { access.check(binding) }
                         } else {
                             Socket()
                         }).also { rawSocket = it }
@@ -168,7 +172,7 @@ class TelnetTransport(
 
                 if (!resources.establish { onEstablished?.invoke() }) return@Thread
 
-                val loginCmd = host.loginCommand
+                val loginCmd = if (suppressLogin) "" else commands.login
                 val lastOut = AtomicLong(0L)
                 if (loginCmd.isNotBlank()) {
                     loginThread = Thread({
@@ -211,7 +215,7 @@ class TelnetTransport(
                     if (closeRequested.get()) {
                         session.onTransportFinished(0)
                     } else if (!established) {
-                        t.networkException()?.let(onNetworkError)
+                        t.networkRecovery()?.let(onRecovery)
                         session.onTransportConnectFailed(t.connectFailureText(appContext))
                     } else {
                         feed(session, "\r\n" + appContext.localized(R.string.telnet_connection_lost, t.message ?: "") + "\r\n")

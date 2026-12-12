@@ -18,24 +18,24 @@ class RouteTest {
         vararg hosts: Host,
         networks: ListState<NetworkEntry> = nets,
         keys: ListState<KeyEntry> = readyKeys,
-    ) = resolveRoute(id, ListState.Ready(hosts.toList()), networks, keys)
+    ) = resolveRouteSummaries(id, ListState.Ready(hosts.map { it.summary() }), networks.project { it.summary() }, keys.project { it.summary() })
 
     @Test fun `direct host has no jump and no network`() {
         val h = Host(id = "a")
-        assertEquals(Route.Ok(h, null, null), route("a", h))
+        assertEquals(Route.Ok(h.summary(), null, null), route("a", h))
     }
 
     @Test fun `host network is the first hop`() {
         val h = Host(id = "a", networkId = "tail")
-        assertEquals(Route.Ok(h, null, tail), route("a", h))
+        assertEquals(Route.Ok(h.summary(), null, tail.summary()), route("a", h))
     }
 
     @Test fun `with a jump host its own network is used and the target's is ignored`() {
         val j = Host(id = "j", networkId = "socks")
         val h = Host(id = "a", jumpHostId = "j", networkId = "tail")
-        assertEquals(Route.Ok(h, j, socks), route("a", h, j))
+        assertEquals(Route.Ok(h.summary(), j.summary(), socks.summary()), route("a", h, j))
         val plainJump = Host(id = "j")
-        assertEquals(Route.Ok(h, plainJump, null), route("a", h, plainJump))
+        assertEquals(Route.Ok(h.summary(), plainJump.summary(), null), route("a", h, plainJump))
     }
 
     @Test fun `missing references refuse instead of connecting directly`() {
@@ -55,22 +55,22 @@ class RouteTest {
 
     @Test fun `loading waits and unreadable is not reported as deleted`() {
         val h = Host(id = "a", networkId = "tail")
-        assertEquals(Route.Loading, resolveRoute("a", ListState.Loading, nets))
-        assertEquals(Route.Unreadable(UnreadableKind.HOSTS), resolveRoute("a", ListState.Unreadable, nets))
+        assertEquals(Route.Loading, resolveRouteSummaries("a", ListState.Loading, nets.project { it.summary() }))
+        assertEquals(Route.Unreadable(UnreadableKind.HOSTS), resolveRouteSummaries("a", ListState.Unreadable, nets.project { it.summary() }))
         assertEquals(Route.Loading, route("a", h, networks = ListState.Loading))
         assertEquals(Route.Unreadable(UnreadableKind.NETWORKS), route("a", h, networks = ListState.Unreadable))
         // 不用网络的主机不必等网络列表。
         val direct = Host(id = "b")
-        assertEquals(Route.Ok(direct, null, null), route("b", direct, networks = ListState.Loading))
+        assertEquals(Route.Ok(direct.summary(), null, null), route("b", direct, networks = ListState.Loading))
     }
 
-    @Test fun `key references hydrate onto host and jump and refuse when missing or unreadable`() {
+    @Test fun `key references remain on host and jump and refuse when missing or unreadable`() {
         val j = Host(id = "j", authType = AuthType.KEY, keyId = "k-j")
         val h = Host(id = "a", authType = AuthType.KEY, keyId = "k-a", jumpHostId = "j")
         assertEquals(
             Route.Ok(
-                host = h.copy(privateKeyPem = "PEM-A", passphrase = "pw-a"),
-                jump = j.copy(privateKeyPem = "PEM-J", passphrase = ""),
+                host = h.summary(),
+                jump = j.summary(),
                 network = null,
             ),
             route("a", h, j),
@@ -98,9 +98,9 @@ class RouteTest {
         assertEquals(Route.Loading, route("a", h, j, keys = ListState.Loading))
         assertEquals(Route.Unreadable(UnreadableKind.KEYS), route("a", h, j, keys = ListState.Unreadable))
         val pwHost = Host(id = "pw", authType = AuthType.PASSWORD, password = "secret")
-        assertEquals(Route.Ok(pwHost, null, null), route("pw", pwHost, keys = ListState.Unreadable))
+        assertEquals(Route.Ok(pwHost.summary(), null, null), route("pw", pwHost, keys = ListState.Unreadable))
         val legacyInline = Host(id = "leg", authType = AuthType.KEY, privateKeyPem = "INLINE-PEM")
-        assertEquals(Route.Ok(legacyInline, null, null), route("leg", legacyInline, keys = ListState.Loading))
+        assertEquals(Route.Ok(legacyInline.summary(), null, null), route("leg", legacyInline, keys = ListState.Loading))
     }
 
     @Test fun `hostsUsingKey counts direct and jump-host dependencies without double counting`() {
@@ -111,11 +111,11 @@ class RouteTest {
         val pwWithSavedKeyId = Host(id = "h4", authType = AuthType.PASSWORD, keyId = "k-a")
         val state = ListState.Ready(listOf(jump, viaJumpPw, viaJumpSameKey, directKeyA, pwWithSavedKeyId))
 
-        assertEquals(3, hostsUsingKey("k-j", state))
-        assertEquals(1, hostsUsingKey("k-a", state))
-        assertEquals(0, hostsUsingKey("unused", state))
+        assertEquals(3, hostsUsingKey("k-j", state.project { it.summary() }))
+        assertEquals(1, hostsUsingKey("k-a", state.project { it.summary() }))
+        assertEquals(0, hostsUsingKey("unused", state.project { it.summary() }))
         // Network usage count remains accurate even when keys are not passed or deleted.
-        assertEquals(4, hostsUsingNetwork("tail", state, nets))
+        assertEquals(4, hostsUsingNetwork("tail", state.project { it.summary() }, nets.project { it.summary() }))
     }
 
     @Test fun `dangling jumps are cleared once and valid ones kept`() {

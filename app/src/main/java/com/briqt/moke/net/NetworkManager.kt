@@ -7,7 +7,9 @@ import android.net.Network
 import android.os.SystemClock
 import android.util.Base64
 import com.briqt.moke.BuildConfig
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.ProxyMaterial
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.go.netbridge.Netbridge
@@ -31,10 +33,10 @@ data class DialTicket(val host: String, val port: Int, val username: String, val
 data class UdpRelay(val id: String, val localPort: Int)
 
 /** 经网络建连失败的稳定错误码；[detail] 只供诊断，已去掉密钥。 */
-class NetworkException(val code: String, val network: NetworkEntry, detail: String) : IOException("$code: $detail") {
+class NetworkException(val code: String, val network: NetworkSummary, detail: String) : IOException("$code: $detail") {
     companion object {
         /** netbridge 的错误一律是 JSON `{code, detail}`；解析不了的归为 INTERNAL。 */
-        fun from(t: Throwable, network: NetworkEntry): NetworkException {
+        fun from(t: Throwable, network: NetworkSummary): NetworkException {
             if (t is NetworkException) return t
             if (t is NetworkRuntime.Failure) return NetworkException(t.code, network, t.message.orEmpty())
             val o = runCatching { JSONObject(t.message.orEmpty()) }.getOrNull()
@@ -113,19 +115,24 @@ class NetworkManager(context: Context) {
         pause = { Thread.sleep(200) },
     )
 
-    fun instanceId(e: NetworkEntry): String = when (e.kind) {
+    fun instanceId(e: NetworkSummary): String = when (e.kind) {
         NetworkKind.TAILSCALE -> e.id
         NetworkKind.PROXY -> "${e.id}.r${e.revision}"
     }
 
     /** No configuration, Android path lookup, or other IO is needed for metadata queries. */
-    private fun ref(e: NetworkEntry) = NetworkRuntime.Network(
+    private fun ref(e: NetworkSummary) = NetworkRuntime.Network(
         e.id, instanceId(e), e.kind == NetworkKind.TAILSCALE, "",
         controlUrl = if (e.kind == NetworkKind.TAILSCALE) e.controlUrl else "",
     )
-    private fun configured(e: NetworkEntry, authKey: String = "") = ref(e).copy(
-        configuration = if (e.kind == NetworkKind.TAILSCALE) nodeConfig(e, authKey) else proxyConfig(e, instanceId(e)),
-    )
+    private fun configured(e: NetworkSummary, authKey: String = ""): NetworkRuntime.Network {
+        if (e.invalidControl) throw NetworkRuntime.Failure("INVALID_ARGUMENT", "Invalid control URL")
+        val configuration = when (e.kind) {
+            NetworkKind.TAILSCALE -> nodeConfig(e, authKey)
+            NetworkKind.PROXY -> (app as MokeApplication).connectionAccess.proxy(e) { proxyConfig(e, it) }
+        }
+        return ref(e).copy(configuration = configuration)
+    }
     private fun loginMarker(id: String) = identityPath("tailnet-login", id)
     private fun identityPath(directory: String, id: String): File {
         require(id.isNotEmpty() && id.length <= 64 && id.all { it.isLetterOrDigit() || it in "-_." } &&
@@ -144,24 +151,24 @@ class NetworkManager(context: Context) {
     }
 
     /** 启动当前配置对应的实例；运行中的设备名改动只在下次真正启动节点时生效。 */
-    fun ensureStarted(e: NetworkEntry) = guard(e) { runtime.ensureStarted(configured(e)) }
-    fun isRunning(e: NetworkEntry): Boolean = runtime.isRunning(ref(e))
-    fun isKnownExpired(e: NetworkEntry): Boolean = runtime.isKnownExpired(ref(e))
+    fun ensureStarted(e: NetworkSummary) = guard(e) { runtime.ensureStarted(configured(e)) }
+    fun isRunning(e: NetworkSummary): Boolean = runtime.isRunning(ref(e))
+    fun isKnownExpired(e: NetworkSummary): Boolean = runtime.isKnownExpired(ref(e))
 
     /** 纯元数据快照；null 表示尚未读取标记，不能当成「未登录」。 */
-    fun loggedInSnapshot(e: NetworkEntry): Boolean? = runtime.loggedInSnapshot(ref(e))
+    fun loggedInSnapshot(e: NetworkSummary): Boolean? = runtime.loggedInSnapshot(ref(e))
 
     /** 不启动 Go；初次读标记会做磁盘 IO，供后台刷新调用。之后读缓存。 */
-    fun hasLoggedIn(e: NetworkEntry): Boolean = runtime.hasLoggedIn(ref(e))
+    fun hasLoggedIn(e: NetworkSummary): Boolean = runtime.hasLoggedIn(ref(e))
 
     /** 最近一次状态/租约采样；不在调用线程同步查询 Go。 */
-    fun leases(e: NetworkEntry): Int = runtime.leases(ref(e))
+    fun leases(e: NetworkSummary): Int = runtime.leases(ref(e))
 
     /** 后台刷新租约数；单个网络慢不会持有全局元数据锁。 */
-    fun refreshLeases(e: NetworkEntry): Int = guard(e) { runtime.refreshLeases(ref(e)) }
+    fun refreshLeases(e: NetworkSummary): Int = guard(e) { runtime.refreshLeases(ref(e)) }
 
     /** 启动与取票共用同一网络的 IO gate，空闲回收不能插到二者之间。 */
-    fun openDial(e: NetworkEntry): DialTicket = guard(e) {
+    fun openDial(e: NetworkSummary): DialTicket = guard(e) {
         runtime.withStarted(configured(e), discard = { cancelDial(it) }) {
             val o = JSONObject(Netbridge.openDial(instanceId(e)))
             val (h, p) = o.getString("addr").split(":")
@@ -169,17 +176,17 @@ class NetworkManager(context: Context) {
         }
     }
     fun cancelDial(t: DialTicket) = runCatching { Netbridge.cancelDial(t.username) }
-    fun dialError(t: DialTicket, e: NetworkEntry): NetworkException? =
+    fun dialError(t: DialTicket, e: NetworkSummary): NetworkException? =
         Netbridge.dialError(t.username).takeIf { it.isNotBlank() }?.let { NetworkException.from(Exception(it), e) }
 
     /** Explicit device discovery starts only this network; the runtime rejects retired identities. */
-    fun devices(e: NetworkEntry): List<TailnetDevice> = guard(e) {
+    fun devices(e: NetworkSummary): List<TailnetDevice> = guard(e) {
         if (e.kind != NetworkKind.TAILSCALE) throw NetworkRuntime.Failure("INVALID_ARGUMENT", "network is not a tailnet")
         runtime.withStarted(configured(e)) { parseTailnetDevices(Netbridge.nodePeers(instanceId(e))) }
     }
 
     /** 只查选定 tailnet 的节点，不走系统 DNS。 */
-    fun resolveTarget(e: NetworkEntry, host: String, port: Int): String = guard(e) {
+    fun resolveTarget(e: NetworkSummary, host: String, port: Int): String = guard(e) {
         runtime.withStarted(configured(e)) {
             val hostPort = if (host.contains(':')) "[$host]:$port" else "$host:$port"
             Netbridge.resolveTarget(instanceId(e), hostPort).substringBeforeLast(':').removePrefix("[").removeSuffix("]")
@@ -187,7 +194,7 @@ class NetworkManager(context: Context) {
     }
 
     /** 中继从创建起占一份 Go 租约，用完必须 [closeRelay]。 */
-    fun openRelay(e: NetworkEntry, targetHost: String): UdpRelay = guard(e) {
+    fun openRelay(e: NetworkSummary, targetHost: String): UdpRelay = guard(e) {
         runtime.withStarted(configured(e), discard = { closeRelay(it) }) {
             val id = "mosh-" + java.util.UUID.randomUUID().toString().take(8)
             val o = JSONObject(Netbridge.openUDPRelay(
@@ -196,7 +203,7 @@ class NetworkManager(context: Context) {
             UdpRelay(id, o.getInt("localPort"))
         }
     }
-    fun startRelay(r: UdpRelay, e: NetworkEntry, port: Int, key: String) = guard(e) {
+    fun startRelay(r: UdpRelay, e: NetworkSummary, port: Int, key: String) = guard(e) {
         Netbridge.startUDPRelay(r.id, port.toLong(), key)
     }
     fun closeRelay(r: UdpRelay) { runCatching { Netbridge.closeUDPRelay(r.id) } }
@@ -212,28 +219,28 @@ class NetworkManager(context: Context) {
     )
 
     /** 后台查询已运行的节点，不为看状态启动 Go；旧身份/旧运行实例的结果直接丢弃。 */
-    fun status(e: NetworkEntry): NodeStatus? = runCatching {
+    fun status(e: NetworkSummary): NodeStatus? = runCatching {
         runtime.status(ref(e))?.let { NodeStatus(it.state, it.ips, it.tailnet, it.loginName, it.expired, it.everLoggedIn, it.leases) }
     }.getOrNull()
 
     /** 在派发登录 Job 前安装请求 hold；仅操作元数据，主线程可用。 */
-    fun holdLogin(e: NetworkEntry, attempt: Long) = runtime.holdLogin(ref(e), attempt)
+    fun holdLogin(e: NetworkSummary, attempt: Long) = runtime.holdLogin(ref(e), attempt)
 
     /** 带 attempt 时只释放匹配请求；取消协程不代表阻塞的 Go 调用已经退出。 */
-    fun endLogin(e: NetworkEntry, attempt: Long? = null) = runtime.endLogin(ref(e), attempt)
+    fun endLogin(e: NetworkSummary, attempt: Long? = null) = runtime.endLogin(ref(e), attempt)
 
     /** 显式 attempt 必须先 holdLogin；过期/取消的请求不会返回迟到 URL。 */
-    fun beginLogin(e: NetworkEntry, authKey: String, attempt: Long? = null): String = guard(e) {
+    fun beginLogin(e: NetworkSummary, authKey: String, attempt: Long? = null): String = guard(e) {
         runtime.beginLogin(configured(e, authKey), freshIdentity = authKey.isNotEmpty(), attempt)
     }
 
     /** 入口先使旧身份失效；停止成功前绝不删除节点状态。BUSY 身份留待安全回收。 */
-    fun forget(e: NetworkEntry): Boolean {
+    fun forget(e: NetworkSummary): Boolean {
         val deletion = runtime.invalidateIdentity(ref(e))
-        return guard(e) { runtime.forget(configured(e), deletion) }
+        return guard(e) { runtime.forget(if (e.kind == NetworkKind.TAILSCALE && !e.invalidControl) configured(e) else ref(e), deletion, localOnly = e.invalidControl) }
     }
 
-    private inline fun <T> guard(e: NetworkEntry, action: () -> T): T = try { action() } catch (t: Throwable) {
+    private inline fun <T> guard(e: NetworkSummary, action: () -> T): T = try { action() } catch (t: Throwable) {
         throw NetworkException.from(t, e)
     }
     private inline fun <T> go(action: () -> T): T = try { action() } catch (t: Throwable) {
@@ -241,7 +248,7 @@ class NetworkManager(context: Context) {
         throw NetworkRuntime.Failure(o?.optString("code")?.ifBlank { null } ?: "INTERNAL", o?.optString("detail") ?: t.message.orEmpty())
     }
 
-    private fun nodeConfig(e: NetworkEntry, authKey: String): String = JSONObject()
+    private fun nodeConfig(e: NetworkSummary, authKey: String): String = JSONObject()
         .put("id", instanceId(e))
         .put("dir", identityPath("tailnet", e.id).absolutePath)
         .put("controlURL", e.controlUrl)
@@ -249,8 +256,8 @@ class NetworkManager(context: Context) {
         .put("hostname", e.deviceName.ifBlank { defaultDeviceName() })
         .toString()
 
-    private fun proxyConfig(e: NetworkEntry, id: String): String = JSONObject()
-        .put("id", id)
+    private fun proxyConfig(e: NetworkSummary, material: ProxyMaterial): String = JSONObject()
+        .put("id", instanceId(e))
         .put("type", when (e.proxyType) {
             ProxyType.SOCKS5 -> "socks5"
             ProxyType.SOCKS4 -> "socks4a"
@@ -259,9 +266,9 @@ class NetworkManager(context: Context) {
         })
         .put("host", e.proxyHost)
         .put("port", e.proxyPort)
-        .put("username", e.username)
-        .put("password", if (e.proxyType == ProxyType.SOCKS4) "" else e.password)
-        .apply { if (e.proxyType == ProxyType.HTTPS && e.extraCaPem.isNotBlank()) put("tlsRootsPEM", e.extraCaPem) }
+        .put("username", material.username)
+        .put("password", if (e.proxyType == ProxyType.SOCKS4) "" else material.password)
+        .apply { if (e.proxyType == ProxyType.HTTPS && material.extraCaPem.isNotBlank()) put("tlsRootsPEM", material.extraCaPem) }
         .toString()
 
     companion object {

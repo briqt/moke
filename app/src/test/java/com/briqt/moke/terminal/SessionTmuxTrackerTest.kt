@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.summary
 import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
@@ -84,7 +85,7 @@ class SessionTmuxTrackerTest {
         try {
             assertTrue(hosts.updateAll { listOf(host) })
             settings.setTmuxScrollSetup(false)
-            val session = manager.open(host, rememberEpoch = manager.nextTmuxChoice(host.id), ephemeral = true)
+            val session = manager.open(host.summary(), rememberEpoch = manager.nextTmuxChoice(host.id), ephemeral = true)
             try {
                 session.tmuxState.value = observed(session.scopeKey, 100)
                 withTimeout(5_000) {

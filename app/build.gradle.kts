@@ -84,6 +84,7 @@ android {
     }
 
     sourceSets {
+        getByName("test").resources.directories.add("../core/crates/moke-domain/tests/fixtures")
         getByName("main") {
             jniLibs.directories.add("libs/rust-core/jniLibs")
             kotlin.directories.add("libs/rust-core/kotlin")

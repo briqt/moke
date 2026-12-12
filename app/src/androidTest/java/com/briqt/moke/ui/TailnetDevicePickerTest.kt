@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.summary
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -44,7 +45,7 @@ class TailnetDevicePickerTest {
                     MokeTheme {
                         HostEditScreen(
                             initial = Host(username = "operator", networkId = network.id), allHosts = emptyList(),
-                            onSave = { saved.set(it); StoreResult.Saved(it) }, onCancel = {}, networks = listOf(network),
+                            onSave = { saved.set(it); StoreResult.Saved(it) }, onCancel = {}, networks = listOf(network).map { it.summary() },
                             loadDevices = { listOf(peer) },
                         )
                     }
@@ -83,7 +84,7 @@ class TailnetDevicePickerTest {
         val calls = AtomicInteger()
         val selected = AtomicReference<TailnetDevice?>()
         withPicker(load = {
-            if (calls.incrementAndGet() == 2) throw NetworkException("INTERNAL", network, "controlled failure")
+            if (calls.incrementAndGet() == 2) throw NetworkException("INTERNAL", network.summary(), "controlled failure")
             listOf(peer)
         }, select = { selected.set(it) }) {
             await("initial peer") { hasText(peer.name) }
@@ -108,7 +109,7 @@ class TailnetDevicePickerTest {
             fixture.onActivity { activity ->
                 activity.setContent {
                     MokeTheme {
-                        TailnetDevicePicker(current.value, load = { selected ->
+                        TailnetDevicePicker(current.value.summary(), load = { selected ->
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 if (selected.id == network.id) {
                                     firstStarted.countDown()
@@ -140,7 +141,7 @@ class TailnetDevicePickerTest {
 
     @Test fun unregisteredNetworkOffersItsExistingLoginRecovery() {
         val opened = AtomicInteger()
-        withPicker(load = { throw NetworkException("NEEDS_LOGIN", network, "controlled missing login") },
+        withPicker(load = { throw NetworkException("NEEDS_LOGIN", network.summary(), "controlled missing login") },
             select = { fail("Unregistered network cannot select a device") }, open = { opened.incrementAndGet() }) {
             val action = text(recoveryActionLabel(com.briqt.moke.net.RecoveryKind.LOGIN_NETWORK))
             await("login recovery action") { hasText(action) }
@@ -161,7 +162,7 @@ class TailnetDevicePickerTest {
     }
 
     private fun withPicker(
-        load: suspend (NetworkEntry) -> List<TailnetDevice>, select: (TailnetDevice) -> Unit,
+        load: suspend (com.briqt.moke.data.NetworkSummary) -> List<TailnetDevice>, select: (TailnetDevice) -> Unit,
         scale: Float = 1f, open: () -> Unit = {}, block: () -> Unit,
     ) {
         MokeActivityFixture.open().use { fixture ->
@@ -172,7 +173,7 @@ class TailnetDevicePickerTest {
                     CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) {
                         MokeTheme {
                             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                                if (shown.value) TailnetDevicePicker(network, load, select, open, { shown.value = false })
+                                if (shown.value) TailnetDevicePicker(network.summary(), load, select, open, { shown.value = false })
                             }
                         }
                     }

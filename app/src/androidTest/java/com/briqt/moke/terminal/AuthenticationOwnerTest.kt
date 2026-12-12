@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.summary
 // type: Android authentication ownership and prompt regression tests
 import android.os.Looper
 import android.os.SystemClock
@@ -38,6 +39,12 @@ class AuthenticationOwnerTest {
     private val context = inst.targetContext
     private val host = Host(host = "owner-check.example.test", username = "tester", authType = AuthType.TAILSCALE_SSH)
 
+    private val target = com.briqt.moke.data.Route.Ok(host.summary(), null, null)
+    private val access = com.briqt.moke.data.ConnectionAccess(
+        kotlinx.coroutines.sync.Mutex(), { 0L }, { null }, { target },
+        { error("Unexpected password request") }, { error("Unexpected key request") }, { error("Unexpected proxy request") },
+    )
+
     private class WaitingClient(private val holdClose: Boolean) : SSHClient() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -73,7 +80,7 @@ class AuthenticationOwnerTest {
         val done = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
         private val worker = Thread {
-            try { SshConnector(context).authenticate(client, host, owner) }
+            try { SshConnector(context, access).authenticate(client, access.bind(target), false, owner) }
             catch (t: Throwable) { failure.set(t) }
             finally { done.countDown() }
         }.apply { start() }
@@ -103,7 +110,7 @@ class AuthenticationOwnerTest {
 
     @Test fun closingSshOwnerBeforeBannerPreventsLatePrompt() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = SshTransport(host, context)
+        val transport = SshTransport(host.summary(), context)
         try {
             Running(transport.authenticationOwner).use { running ->
                 running.entered()
@@ -117,8 +124,8 @@ class AuthenticationOwnerTest {
 
     @Test fun closingFileBrowserDoesNotCancelIndependentConnectionAtSameHost() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val browser = SftpSession(host, null, context)
-        val transfer = SftpSession(host, null, context)
+        val browser = SftpSession(host.summary(), null, context)
+        val transfer = SftpSession(host.summary(), null, context)
         try {
             Running(browser.authenticationOwner).use { browsing ->
                 browsing.entered()
@@ -142,7 +149,7 @@ class AuthenticationOwnerTest {
 
     @Test fun closingMoshOwnerCancelsBothPendingChecks() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = MoshTransport(host, context)
+        val transport = MoshTransport(host.summary(), context)
         try {
             Running(transport.authenticationOwner).use { bootstrap ->
                 bootstrap.entered()
@@ -162,7 +169,7 @@ class AuthenticationOwnerTest {
 
     @Test fun closingOwnerDismissesRealDialogWithoutWaitingForSocketClose() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = SshTransport(host, context)
+        val transport = SshTransport(host.summary(), context)
         try {
             MokeActivityFixture.open().use { fixture ->
                 Running(transport.authenticationOwner, holdClose = true).use { running ->
@@ -188,7 +195,7 @@ class AuthenticationOwnerTest {
         val dispatcher = pool.asCoroutineDispatcher()
         val job = SupervisorJob()
         val controller = FilesController(context, CoroutineScope(job + dispatcher))
-        val browser = SftpSession(host, null, context)
+        val browser = SftpSession(host.summary(), null, context)
         val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         val work = field.get(controller) as FilesWork<SftpSession>

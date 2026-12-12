@@ -37,6 +37,8 @@ data class NetworkEntry(
     /** 仅 HTTPS 代理：在系统信任锚之外额外信任的证书（PEM）。 */
     val extraCaPem: String = "",
 ) {
+    override fun toString(): String = "NetworkEntry(id=$id)"
+
     val isOfficialControl: Boolean get() = kind == NetworkKind.TAILSCALE && controlUrl == OFFICIAL_CONTROL_URL
 
     fun toJson(): JSONObject = JSONObject().apply {

@@ -6,7 +6,7 @@ import org.junit.Test
 class NetworkImpactTest {
     private val networks = ListState.Ready(listOf(NetworkEntry(id = "n"), NetworkEntry(id = "other")))
     private fun count(vararg hosts: Host, network: String = "n") =
-        hostsUsingNetwork(network, ListState.Ready(hosts.toList()), networks)
+        hostsUsingNetwork(network, ListState.Ready(hosts.toList()).project { it.summary() }, networks.project { it.summary() })
 
     @Test fun `direct routes count only the selected network`() {
         assertEquals(1, count(Host(id = "direct", networkId = "n"), Host(id = "plain"), Host(id = "other", networkId = "other")))
@@ -39,11 +39,11 @@ class NetworkImpactTest {
 
     @Test fun `unknown or missing data does not invent an affected count`() {
         val hosts = ListState.Ready(listOf(Host(id = "host", networkId = "n")))
-        assertEquals(0, hostsUsingNetwork("n", ListState.Loading, networks))
-        assertEquals(0, hostsUsingNetwork("n", ListState.Unreadable, networks))
-        assertEquals(0, hostsUsingNetwork("n", hosts, ListState.Loading))
-        assertEquals(0, hostsUsingNetwork("n", hosts, ListState.Unreadable))
-        assertEquals(0, hostsUsingNetwork("n", hosts, ListState.Ready(emptyList())))
-        assertEquals(0, hostsUsingNetwork("", hosts, networks))
+        assertEquals(0, hostsUsingNetwork("n", ListState.Loading, networks.project { it.summary() }))
+        assertEquals(0, hostsUsingNetwork("n", ListState.Unreadable, networks.project { it.summary() }))
+        assertEquals(0, hostsUsingNetwork("n", hosts.project { it.summary() }, ListState.Loading))
+        assertEquals(0, hostsUsingNetwork("n", hosts.project { it.summary() }, ListState.Unreadable))
+        assertEquals(0, hostsUsingNetwork("n", hosts.project { it.summary() }, ListState.Ready(emptyList())))
+        assertEquals(0, hostsUsingNetwork("", hosts.project { it.summary() }, networks.project { it.summary() }))
     }
 }

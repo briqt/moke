@@ -1,6 +1,8 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import java.util.concurrent.atomic.AtomicLong
@@ -22,10 +24,10 @@ import kotlinx.coroutines.withContext
 internal class NetworkLoginPreparationException(val reason: StoreFailure) : Exception("Network login preparation failed: $reason")
 
 internal interface NetworkLoginBackend {
-    suspend fun prepare(entry: NetworkEntry): StoreResult<NetworkEntry> = StoreResult.Saved(entry)
-    fun hold(entry: NetworkEntry, attempt: Long)
-    fun begin(entry: NetworkEntry, authKey: String, attempt: Long): String
-    fun end(entry: NetworkEntry, attempt: Long)
+    suspend fun prepare(entry: NetworkSummary): StoreResult<NetworkSummary> = StoreResult.Saved(entry)
+    fun hold(entry: NetworkSummary, attempt: Long)
+    fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String
+    fun end(entry: NetworkSummary, attempt: Long)
 }
 
 /** A request owns both its result and its hold; a cancelled request can own neither again. */
@@ -41,7 +43,7 @@ internal class NetworkLoginController(
     }
     private val lock = Any()
     private val attempts = HashMap<String, Long>()
-    private val entries = HashMap<String, NetworkEntry>()
+    private val entries = HashMap<String, NetworkSummary>()
     private val jobs = HashMap<String, Job>()
     private val _flows = MutableStateFlow<Map<String, MokeViewModel.LoginFlow>>(emptyMap())
     val flows: StateFlow<Map<String, MokeViewModel.LoginFlow>> = _flows.asStateFlow()
@@ -58,14 +60,14 @@ internal class NetworkLoginController(
     private fun current(id: String, attempt: Long): Boolean = synchronized(lock) { attempts[id] == attempt }
 
     suspend fun login(entry: NetworkEntry, authKey: String, editing: Boolean): StoreResult<NetworkEntry> {
-        cancel(entry)
+        cancel(entry.summary())
         val attempt = synchronized(lock) { sequence.incrementAndGet().also { attempts[entry.id] = it } }
-        var heldEntry: NetworkEntry? = null
+        var heldEntry: NetworkSummary? = null
         var started = false
         try {
             val result = save(entry, editing)
             if (result !is StoreResult.Saved) return result
-            val saved = result.value
+            val saved = result.value.summary()
             val job = synchronized(lock) {
                 if (!scope.isActive || attempts[entry.id] != attempt) throw CancellationException("login superseded")
                 // Install the hold, flow and worker together; preparation cannot run before cancel owns its job.
@@ -96,7 +98,7 @@ internal class NetworkLoginController(
         }
     }
 
-    private suspend fun runAttempt(saved: NetworkEntry, authKey: String, attempt: Long) {
+    private suspend fun runAttempt(saved: NetworkSummary, authKey: String, attempt: Long) {
         var owner = saved
         try {
             val target = withContext(Dispatchers.IO) {
@@ -141,7 +143,7 @@ internal class NetworkLoginController(
         }
     }
 
-    fun cancel(entry: NetworkEntry) {
+    fun cancel(entry: NetworkSummary) {
         val (attempt, job, owner) = synchronized(lock) {
             val owned = Triple(attempts.remove(entry.id), jobs.remove(entry.id), entries.remove(entry.id) ?: entry)
             _flows.update { it - entry.id }
@@ -152,7 +154,7 @@ internal class NetworkLoginController(
         if (attempt != null) backend.end(owner, attempt)
     }
 
-    fun complete(entry: NetworkEntry, attempt: Long) {
+    fun complete(entry: NetworkSummary, attempt: Long) {
         val (job, owner) = synchronized(lock) {
             if (attempts[entry.id] != attempt) return
             attempts.remove(entry.id)

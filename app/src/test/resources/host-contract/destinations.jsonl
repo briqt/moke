@@ -1,0 +1,8 @@
+{"port":2222,"host":" FE80::AB%Lan ","username":"u😀"}
+{"networkKind":"TAILSCALE","jumpHost":"JUMP.example","port":2222,"host":" FE80::AB%Lan ","jumpPort":22,"jumpUsername":"j","networkId":"net","networkRevision":9,"controlUrl":"HTTPS://Control.example:443/","username":"u😀"}
+{"port":2222,"host":" FE80::AB%Lan ","username":"u😀"}
+{"jumpHost":"JUMP.example","port":2222,"host":" FE80::AB%Lan ","jumpPort":22,"jumpUsername":"j","username":"u😀"}
+{"port":2222,"host":" FE80::AB%Lan ","username":"u😀"}
+{"proxyPort":1080,"networkKind":"PROXY","jumpHost":"JUMP.example","port":2222,"host":" FE80::AB%Lan ","proxyType":"SOCKS5","jumpPort":22,"jumpUsername":"j","networkId":"net","networkRevision":9,"proxyHost":"Proxy.example","username":"u😀"}
+{"networkKind":"TAILSCALE","jumpHost":"JUMP.example","port":2222,"host":" FE80::AB%Lan ","jumpPort":22,"jumpUsername":"j","networkId":"net","networkRevision":9,"controlUrl":"HTTP://Control.example:80/a%2Fb?q=x#part","username":"u😀"}
+{"networkKind":"TAILSCALE","jumpHost":"JUMP.example","port":2222,"host":" FE80::AB%Lan ","jumpPort":22,"jumpUsername":"j","networkId":"net","networkRevision":9,"controlUrl":" not an absolute URI ","username":"u😀"}

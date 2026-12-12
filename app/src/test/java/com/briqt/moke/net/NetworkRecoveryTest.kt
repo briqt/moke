@@ -1,5 +1,6 @@
 package com.briqt.moke.net
 
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
@@ -11,7 +12,7 @@ import org.junit.Test
 
 class NetworkRecoveryTest {
     private val network = NetworkEntry(id = "network", name = "name")
-    private fun error(code: String) = NetworkException(code, network, "arbitrary translated text")
+    private fun error(code: String) = NetworkException(code, network.summary(), "arbitrary translated text")
 
     @Test fun `stable codes choose actions rather than localized messages`() {
         val expected = mapOf(
@@ -32,7 +33,7 @@ class NetworkRecoveryTest {
             "NOT_READY" to RecoveryKind.RETRY,
         )
         expected.forEach { (code, kind) -> assertEquals(code, kind, error(code).recovery?.kind) }
-        assertEquals(network, error("PROXY_TLS").recovery?.network)
+        assertEquals(network.summary(), error("PROXY_TLS").recovery?.network)
         assertNull(error("CANCELLED").recovery)
     }
 

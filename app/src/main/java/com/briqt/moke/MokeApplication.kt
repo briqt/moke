@@ -53,6 +53,7 @@ class MokeApplication : Application() {
     val settingsStore by lazy { SettingsStore(this) }
     val syncConfigStore by lazy { SyncConfigStore(this) }
     val knownHosts by lazy { KnownHosts(this) }
+    internal val connectionAccess get() = sessions.connectionAccess
     val sessions by lazy { SessionManager(this, hostStore, networkStore, keyStore, settingsStore, storeMutex) }
     val transfers by lazy {
         TransferManager(this, hostStore, networkStore, keyStore, onTreeUnusable = {

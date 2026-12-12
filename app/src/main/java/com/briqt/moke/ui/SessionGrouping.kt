@@ -1,13 +1,13 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.data.GroupBy
-import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostSummary
 
 internal data class SessionGroupLabel(val key: String, val label: String)
 
 internal fun sessionGroupLabel(
     groupBy: GroupBy,
-    host: Host,
+    host: HostSummary,
     targetKey: String,
     directoryPath: String? = null,
     directoryTargetKey: String? = null,

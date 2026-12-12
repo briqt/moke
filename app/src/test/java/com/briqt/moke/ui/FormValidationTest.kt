@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
@@ -100,9 +101,9 @@ class FormValidationTest {
 
     @Test fun `network names are case insensitive only within the same kind and exclude own ID`() {
         val entries = listOf(NetworkEntry(id = "proxy", name = "  Work  ", kind = NetworkKind.PROXY))
-        assertTrue(FormValidation.duplicateName("work", "new", NetworkKind.PROXY, entries))
-        assertFalse(FormValidation.duplicateName("WORK", "proxy", NetworkKind.PROXY, entries))
-        assertFalse(FormValidation.duplicateName("WORK", "new", NetworkKind.TAILSCALE, entries))
+        assertTrue(FormValidation.duplicateName("work", "new", NetworkKind.PROXY, entries.map { it.summary() }))
+        assertFalse(FormValidation.duplicateName("WORK", "proxy", NetworkKind.PROXY, entries.map { it.summary() }))
+        assertFalse(FormValidation.duplicateName("WORK", "new", NetworkKind.TAILSCALE, entries.map { it.summary() }))
     }
 
     @Test fun `extra roots require a parseable PEM certificate without changing trust policy`() {

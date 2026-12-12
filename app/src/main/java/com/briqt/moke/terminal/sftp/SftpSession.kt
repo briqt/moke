@@ -2,8 +2,10 @@ package com.briqt.moke.terminal.sftp
 
 import android.content.Context
 import com.briqt.moke.R
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.Route
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.SshConnector
 import com.briqt.moke.terminal.TailscaleSshAuth
@@ -63,14 +65,17 @@ data class RemoteStat(val size: Long, val mtime: Long, val isDir: Boolean)
  * 因此一个 [SftpSession] 同一时刻只应有一个使用者（浏览一个、每条传输各自一个）。
  */
 class SftpSession(
-    private val host: Host,
-    private val jumpHost: Host?,
+    host: HostSummary,
+    jumpHost: HostSummary?,
     context: Context,
     /** 第一跳的网络（见 `resolveRoute`）；null = 直连。 */
-    private val network: NetworkEntry? = null,
+    network: NetworkSummary? = null,
+    expectedEpoch: Long? = null,
 ) : Closeable {
 
     private val appContext = context.applicationContext
+    private val access = (appContext as MokeApplication).connectionAccess
+    private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     internal val authenticationOwner = TailscaleSshAuth.Owner()
 
     /**
@@ -96,7 +101,7 @@ class SftpSession(
         sftp?.let { return it }
         val connector = SshConnector(appContext) { notice = it }
         // heartbeat=true 由 SshConnector 统一为目标与跳板开启心跳，防止停留浏览时连接被静默掐断。
-        val c = connector.connect(host, jumpHost, network, heartbeat = true, authOwner = authenticationOwner)
+        val c = connector.connect(binding, heartbeat = true, authOwner = authenticationOwner)
         if (closed) {
             c.close()
             throw java.io.IOException("session closed")

@@ -10,6 +10,7 @@ name = "moke_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+moke-domain.workspace = true
 moke-pty = { workspace = true }
 moke-sync = { workspace = true }
 moke-telnet = { workspace = true }

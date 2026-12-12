@@ -1,0 +1,3 @@
+ FE80::AB%Lan :2222
+ FE80::AB%Lan :2222
+net/JUMP.example:22

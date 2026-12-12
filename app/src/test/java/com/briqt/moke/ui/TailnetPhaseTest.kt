@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.net.NetworkManager
@@ -18,7 +19,7 @@ class TailnetPhaseTest {
         flow: MokeViewModel.LoginFlow? = null,
         knownPersisted: Boolean = true,
     ) = tailnetPhase(
-        e,
+        e.summary(),
         MokeViewModel.NetworkLive(
             loggedIn = loggedIn?.let { mapOf("t" to it) }.orEmpty(),
             status = st?.let { mapOf("t" to it) }.orEmpty(),
@@ -37,7 +38,7 @@ class TailnetPhaseTest {
     @Test fun `unknown persisted login marker is not a new unsaved network`() {
         assertEquals(TailnetPhase.CHECKING, phase(knownPersisted = true))
         assertEquals(TailnetPhase.NOT_LOGGED_IN, phase(knownPersisted = false))
-        assertEquals(TailnetPhase.CHECKING, tailnetPhase(e,
+        assertEquals(TailnetPhase.CHECKING, tailnetPhase(e.summary(),
             MokeViewModel.NetworkLive(loggedIn = mapOf("another-network" to false)), null))
         // Stronger runtime and flow facts still take priority over an unread marker.
         assertEquals(TailnetPhase.ACTIVE, phase(st = status("Running"), knownPersisted = false))

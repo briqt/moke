@@ -4,14 +4,16 @@ import android.content.Context
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import android.os.ParcelFileDescriptor
-import com.briqt.moke.data.Host
+import com.briqt.moke.data.ConnectionAccess
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.HostSummary
 import com.briqt.moke.MokeApplication
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
-import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.net.connectFailureText
-import com.briqt.moke.net.networkException
+import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.core.uniffi.ptyCloseFd
 import com.briqt.moke.core.uniffi.ptySetWindowSize
 import com.briqt.moke.core.uniffi.ptySpawnSubprocess
@@ -41,22 +43,25 @@ import kotlin.concurrent.withLock
  *
  * mosh 的 UDP 漫游让"关屏/切网不断线"成为可能——移动端护城河。
  */
-class MoshTransport(
-    private val host: Host,
+class MoshTransport internal constructor(
+    private val host: HostSummary,
     context: Context,
     /** 跳板机（可空）：SSH 引导阶段经其转发（UDP 数据面仍需目标直连可达）。 */
-    private val jumpHost: Host? = null,
+    private val jumpHost: HostSummary? = null,
     /**
      * 运行时覆盖的协议级启动命令（tmux 附加用）：非空时让 mosh-server 直接启动该交互程序，
      * 不经 shell 提示符注入。为 null 时才轮到主机自己配置的启动命令。
      */
     private val startupCommand: String? = null,
     /** 第一跳的网络（见 `resolveRoute`）；null = 直连。 */
-    private val network: NetworkEntry? = null,
+    private val network: NetworkSummary? = null,
     /** 经网络连不上时报给会话（需要登录时失败条给出「登录」）。 */
-    private val onNetworkError: (NetworkException) -> Unit = {},
+    private val onRecovery: (NetworkRecovery) -> Unit = {},
     private val observerNonce: String? = null,
     private val tmuxScripts: TmuxScripts? = null,
+    private val suppressLogin: Boolean = false,
+    private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
+    expectedEpoch: Long? = null,
 ) : TerminalTransport, ForwardCapable, TmuxConnection {
 
     @Volatile override var tmuxNonce: String? = null
@@ -69,15 +74,14 @@ class MoshTransport(
         if (closed) return null
         // Never register this short-lived owner in data resources or the reusable control slot.
         return runCatching {
-            execTmuxOwned(SshConnector(appContext), host, jumpHost, network, command, bootstrapDialHost)
+            execTmuxOwned(SshConnector(appContext, access), binding, command, bootstrapDialHost)
         }.getOrNull()
     }
 
     /** 本次交给 `mosh-server … -- …` 的程序；null=远端默认 shell。 */
-    private val effectiveStartup: String? = startupCommand?.takeIf { it.isNotBlank() }
-        ?: host.effectiveStartupCommand.ifBlank { null }
 
     private val appContext = context.applicationContext
+    private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     private val nativeLibDir = appContext.applicationInfo.nativeLibraryDir
 
     @Volatile private var child: MoshChildProcess? = null
@@ -110,6 +114,8 @@ class MoshTransport(
         windowSize.initialize(TerminalWindowSize(columns, rows, cellWidthPixels, cellHeightPixels))
         Thread({
             try {
+                val commands = access.commands(binding)
+                val effectiveStartup = startupCommand?.takeIf { it.isNotBlank() } ?: commands.startup
                 // 0) 先确认随包 native 组件在位——缺失时给出可读提示并结束，
                 //    绝不放行到原生桥接（避免缺库导致异常）。
                 val moshBin = File("$nativeLibDir/libmosh-client.so")
@@ -142,7 +148,7 @@ class MoshTransport(
                 // 1) SSH 引导：执行 mosh-server new，解析 MOSH CONNECT
                 feed(session, "\r\n" + appContext.localized(R.string.mosh_bootstrapping) + "\r\n")
                 check(!closed) { "session closed during bootstrap" }
-                val bootstrap = sshBootstrap()
+                val bootstrap = sshBootstrap(effectiveStartup)
                 check(!closed) { "session closed during bootstrap" }
                 val connect = MoshBootstrap.parse(bootstrap.stdout)
                     ?: throw IllegalStateException(
@@ -215,13 +221,13 @@ class MoshTransport(
 
                 // 连接成功后自动执行命令：mosh 握手需片刻，延迟发送再触发回车。
                 // 与 SSH 侧一致：tmux 覆盖时不注入，主机自配启动命令时仍注入。
-                if (startupCommand == null && host.loginCommand.isNotBlank()) {
+                if (!suppressLogin && startupCommand == null && commands.login.isNotBlank()) {
                     loginThread = Thread({
                         runCatching {
                             Thread.sleep(1500)
                             if (closed) return@runCatching
                             // 换行用 CR（真实回车），与 SSH/附加键/文本段一致；多行逐行执行。
-                            val payload = host.loginCommand.replace("\r\n", "\n").replace("\n", "\r")
+                            val payload = commands.login.replace("\r\n", "\n").replace("\n", "\r")
                                 .let { if (it.endsWith("\r")) it else it + "\r" }
                             val bytes = payload.toByteArray(StandardCharsets.UTF_8)
                             write(bytes, 0, bytes.size)
@@ -272,7 +278,7 @@ class MoshTransport(
                     return@Thread
                 }
                 if (!wasClosed) {
-                    e.networkException()?.let(onNetworkError)
+                    e.networkRecovery()?.let(onRecovery)
                     failConnect(session, e.connectFailureText(appContext))
                 } else {
                     finish(session, 1)
@@ -288,11 +294,11 @@ class MoshTransport(
     private class BootstrapCommand(val command: String, val nonce: String?)
 
     /** 引导只跑一次；capability 与身份捕获都复用此条已认证连接，不触碰数据面。 */
-    private fun sshBootstrap(): BootstrapOutput {
+    private fun sshBootstrap(effectiveStartup: String?): BootstrapOutput {
         // Not an authentication key, and deliberately independent of the tmux owner nonce.
         val instanceNonce = java.util.UUID.randomUUID().toString().replace("-", "")
         return bootstrapOperation.run(
-            connect = { SshConnector(appContext).connect(host, jumpHost, network, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
+            connect = { SshConnector(appContext, access).connect(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
             prepare = { connected ->
                 val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.client) }
                 tmuxObserverCapability = startup.capability
@@ -328,7 +334,7 @@ class MoshTransport(
         Thread({
             runCatching {
                 execTmuxOwned(
-                    SshConnector(appContext), host, jumpHost, network,
+                    SshConnector(appContext, access), binding,
                     MoshOrphanGuard.cleanupCommand(identity), bootstrapDialHost,
                 )
             }
@@ -403,7 +409,7 @@ class MoshTransport(
     private fun controlClient(): SSHClient {
         control?.takeIf { it.client.isConnected && it.client.isAuthenticated }?.let { return it.client }
         closeControl()
-        val c = SshConnector(appContext).connect(host, jumpHost, network, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner)
+        val c = SshConnector(appContext, access).connect(binding, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner)
         control = c
         if (closed) {
             closeControl()

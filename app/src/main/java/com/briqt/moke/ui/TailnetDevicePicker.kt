@@ -43,7 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.TailnetDevice
@@ -59,8 +59,8 @@ import com.briqt.moke.ui.theme.mokeTextFieldColors
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TailnetDevicePicker(
-    network: NetworkEntry,
-    load: suspend (NetworkEntry) -> List<TailnetDevice>,
+    network: NetworkSummary,
+    load: suspend (NetworkSummary) -> List<TailnetDevice>,
     onSelect: (TailnetDevice) -> Unit,
     onOpenNetwork: () -> Unit,
     onDismiss: () -> Unit,

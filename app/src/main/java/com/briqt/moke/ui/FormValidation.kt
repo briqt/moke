@@ -1,7 +1,7 @@
 package com.briqt.moke.ui
 
-import com.briqt.moke.data.KeyEntry
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.KeySummary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import java.net.URI
@@ -69,10 +69,10 @@ internal object FormValidation {
         }
     }
 
-    fun duplicateName(name: String, id: String, kind: NetworkKind, entries: List<NetworkEntry>): Boolean =
+    fun duplicateName(name: String, id: String, kind: NetworkKind, entries: List<NetworkSummary>): Boolean =
         entries.any { it.id != id && it.kind == kind && it.name.trim().equals(name.trim(), ignoreCase = true) }
 
-    fun duplicateKeyName(name: String, id: String, entries: List<KeyEntry>): Boolean =
+    fun duplicateKeyName(name: String, id: String, entries: List<KeySummary>): Boolean =
         entries.any { it.id != id && it.name.trim().equals(name.trim(), ignoreCase = true) }
 
     fun tmuxName(text: String): Boolean = text.trim().let { value ->

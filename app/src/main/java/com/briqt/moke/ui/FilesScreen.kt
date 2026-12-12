@@ -156,7 +156,7 @@ fun FilesScreen(
     onPickDownloadDir: () -> Unit,
     onSendToTerminal: ((String) -> Unit)?,
     onClearError: () -> Unit,
-    onLoginNetwork: (com.briqt.moke.data.NetworkEntry) -> Unit = {},
+    onLoginNetwork: (com.briqt.moke.data.NetworkSummary) -> Unit = {},
     onTaskResume: (String) -> Unit,
     onTaskCancel: (String) -> Unit,
     onTaskRemove: (String) -> Unit,
