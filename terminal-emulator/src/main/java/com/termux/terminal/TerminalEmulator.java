@@ -225,6 +225,8 @@ public final class TerminalEmulator {
     private boolean mOSCIsDirectory;
     /** [moke] OSC 52: oversized, malformed or query frames are dropped whole. */
     private boolean mOSCIsClipboard;
+    /** [moke] An illegal control character arrived inside an OSC 52 frame or before its command number ended. */
+    private boolean mOSCClipboardInvalid;
     private boolean mOSCArgsTruncated;
     private boolean mOSCArgsInvalidUtf8;
 
@@ -665,6 +667,12 @@ public final class TerminalEmulator {
                         // on binary input. XTerm does not allow them in utf-8:
                         // "It is not possible to use a C1 control obtained from decoding the
                         // UTF-8 text" - http://invisible-island.net/xterm/ctlseqs/ctlseqs.html
+                        // [moke] Inside an OSC 52 frame or its command number it still rejects the frame.
+                        if (isReadingClipboardOsc()) {
+                            processCodePoint(codePoint);
+                        } else if (mEscapeState == ESC_OSC && mOSCOrDeviceControlArgs.indexOf(";") < 0) {
+                            mOSCClipboardInvalid = true;
+                        }
                     } else {
                         switch (Character.getType(codePoint)) {
                             case Character.UNASSIGNED:
@@ -677,8 +685,8 @@ public final class TerminalEmulator {
             } else {
                 // Not a UTF-8 continuation byte so replace the entire sequence up to now with the replacement char:
                 mUtf8Index = mUtf8ToFollow = 0;
-                if (isReadingDirectoryOsc()) {
-                    mOSCArgsInvalidUtf8 = true;
+                if (isReadingDirectoryOsc() || isReadingClipboardOsc()) {
+                    if (mOSCIsDirectory) mOSCArgsInvalidUtf8 = true;
                     processCodePoint(UNICODE_REPLACEMENT_CHAR);
                 } else {
                     emitCodePoint(UNICODE_REPLACEMENT_CHAR);
@@ -716,6 +724,10 @@ public final class TerminalEmulator {
         return mOSCIsDirectory && (mEscapeState == ESC_OSC || mEscapeState == ESC_OSC_ESC);
     }
 
+    private boolean isReadingClipboardOsc() {
+        return mOSCIsClipboard && (mEscapeState == ESC_OSC || mEscapeState == ESC_OSC_ESC);
+    }
+
     public void processCodePoint(int b) {
         // [moke] Preserve OSC 7 payloads for client-side validation instead of interpreting or dropping
         // embedded controls. CAN/SUB still cancel the frame. This also keeps oversized frames contained.
@@ -731,6 +743,37 @@ public final class TerminalEmulator {
                     continueSequence(ESC_OSC);
                     doOsc(b);
                 }
+                return;
+            }
+        }
+
+        // [moke] OSC 52: an illegal control character rejects the whole frame and nothing in it is executed; the
+        // rest is consumed up to BEL or ST. CAN/SUB still cancel the frame.
+        if (mEscapeState == ESC_OSC || mEscapeState == ESC_OSC_ESC) {
+            if (isReadingClipboardOsc() && b != 24 && b != 26) {
+                if (mEscapeState == ESC_OSC_ESC) {
+                    if (b == '\\') {
+                        doOscEsc(b);
+                        return;
+                    }
+                    // ESC not starting ST is itself illegal; b is then read as frame content.
+                    mOSCClipboardInvalid = true;
+                    continueSequence(ESC_OSC);
+                }
+                if (b == 7 || b == 27) {
+                    doOsc(b);
+                } else if (isOsc52IllegalControl(b)) {
+                    mOSCClipboardInvalid = true;
+                    continueSequence(ESC_OSC);
+                } else {
+                    doOsc(b);
+                }
+                return;
+            }
+            // A control inside the command number is consumed and must not let the remaining digits read as 52.
+            if (mEscapeState == ESC_OSC && isOsc52IllegalControl(b) && b != 24 && b != 26
+                && mOSCOrDeviceControlArgs.indexOf(";") < 0) {
+                mOSCClipboardInvalid = true;
                 return;
             }
         }
@@ -1661,6 +1704,7 @@ public final class TerminalEmulator {
                 mOSCOrDeviceControlArgs.setLength(0);
                 mOSCIsDirectory = false;
                 mOSCIsClipboard = false;
+                mOSCClipboardInvalid = false;
                 mOSCArgsTruncated = false;
                 mOSCArgsInvalidUtf8 = false;
                 continueSequence(ESC_OSC);
@@ -2206,7 +2250,13 @@ public final class TerminalEmulator {
                 textParameter = mOSCOrDeviceControlArgs.substring(mOSCArgTokenizerIndex + 1);
                 break;
             } else if (b >= '0' && b <= '9') {
-                value = ((value < 0) ? 0 : value * 10) + (b - '0');
+                int digit = b - '0';
+                if (value > (Integer.MAX_VALUE - digit) / 10) {
+                    // [moke] Reject rather than wrap into another command number.
+                    unknownSequence(b);
+                    return;
+                }
+                value = ((value < 0) ? 0 : value * 10) + digit;
             } else {
                 unknownSequence(b);
                 return;
@@ -2309,6 +2359,7 @@ public final class TerminalEmulator {
             case 52: { // Manipulate Selection Data: "52;<selection>;<base64>".
                 // [moke] Only complete writes reach the client. Queries ("?") are never answered, and empty,
                 // malformed or non-UTF-8 payloads are dropped whole. Payloads are never logged.
+                if (!mOSCIsClipboard || mOSCClipboardInvalid) break;
                 String clipboardText = decodeOsc52Write(textParameter);
                 if (clipboardText != null) mSession.onRemoteCopyTextToClipboard(clipboardText);
                 break;
@@ -2353,6 +2404,11 @@ public final class TerminalEmulator {
                 break;
         }
         finishSequence();
+    }
+
+    /** [moke] C0 controls other than BEL and ESC, DEL and C1 controls never belong in an OSC 52 frame. */
+    private static boolean isOsc52IllegalControl(int b) {
+        return (b < 32 && b != 7 && b != 27) || (b >= 127 && b < 160);
     }
 
     /** [moke] Text of a complete OSC 52 write, or null when the frame must be dropped. */
