@@ -101,4 +101,17 @@ class SessionTitlePolicyTest {
         assertEquals("tmux · user title", policy.display(null, "user title", "tmux", "work", "(2)", true))
         assertEquals("user prefix · user title", policy.display("user prefix", "user title", "tmux", "work", "(2)", true))
     }
+
+    @Test fun `text that is not well-formed UTF-16 is never a safe title and never breaks display`() {
+        assertEquals("Work", policy.automaticTitle(false, "a\uD800", "OSC", "Work"))
+        assertEquals("Work", policy.automaticTitle(true, null, "[mosh] \uDC00", "Work"))
+        assertEquals("pane", policy.automaticTitle(true, "pane", "\uDC00", "Work"))
+        assertEquals("", policy.oscTitle(false, "\uD83D"))
+        assertFalse(safeSessionText("x\uD800", 10))
+        assertTrue(safeSessionText("\uD83D\uDE00", 2))
+        assertFalse(safeSessionText("\uD83D\uDE00", 1))
+        assertEquals("\uFFFD · x", policy.display("\uD800", "x", "", ""))
+        assertEquals("a\uFFFDb\uD83D\uDE00\uFFFD", "a\uDC00b\uD83D\uDE00\uD83D".coreText())
+    }
+
 }
