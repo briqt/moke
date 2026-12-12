@@ -1,5 +1,8 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.formHost
+import com.briqt.moke.core.uniffi.formPort
+import com.briqt.moke.core.uniffi.formUsername
 import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
@@ -19,16 +22,11 @@ internal fun changedProxyPort(text: String, old: ProxyType, new: ProxyType): Str
 
 /** Local syntax checks only; saving a draft never performs DNS or connects to a server. */
 internal object FormValidation {
-    fun port(text: String, minimum: Int = 1): Int? {
-        val value = text.trim()
-        if (value.isEmpty() || value.any { it !in '0'..'9' }) return null
-        return value.toIntOrNull()?.takeIf { it in minimum..65535 }
-    }
+    fun port(text: String, minimum: Int = 1): Int? = formPort(text, minimum)
 
-    fun host(text: String): Boolean = text.trim().let { value ->
-        value.isNotEmpty() && value.toByteArray(Charsets.UTF_8).size <= 253 &&
-            value.none { it.isWhitespace() || it in "/\\@\u0000" }
-    }
+    fun host(text: String): Boolean = formHost(text)
+
+    fun username(text: String): Boolean = formUsername(text)
 
     fun proxyHost(text: String): Boolean = text.trim().let { value ->
         value.isNotEmpty() && value.toByteArray(Charsets.UTF_8).size <= 253 &&

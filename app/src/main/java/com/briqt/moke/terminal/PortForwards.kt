@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.parseForwardPorts
 import com.briqt.moke.core.uniffi.forwardEndpoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -199,15 +200,7 @@ class PortForwards(private val transport: ForwardCapable) {
          * 解析"连接后自动转发的端口"：逗号 / 空白分隔，去重保序。非法项（非数字、越界）放进 invalid，
          * 由编辑页提示，不静默丢弃。
          */
-        fun parsePorts(text: String): Parsed {
-            val ports = LinkedHashSet<Int>()
-            val invalid = ArrayList<String>()
-            text.split(',', '\uFF0C', ' ', '\t', '\n').map { it.trim() }.filter { it.isNotEmpty() }.forEach { token ->
-                val p = token.toIntOrNull()
-                if (p != null && p in 1..65535) ports.add(p) else invalid.add(token)
-            }
-            return Parsed(ports.toList(), invalid)
-        }
+        fun parsePorts(text: String): Parsed = parseForwardPorts(text).let { Parsed(it.ports, it.invalid) }
 
         /** 解析远端回环链接，保留显式地址；通配监听地址仍按默认回环目标打开。 */
         fun targetOf(url: String): Target? =
