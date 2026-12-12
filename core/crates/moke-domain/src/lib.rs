@@ -3,11 +3,13 @@
 
 mod attachment;
 mod identity;
+mod lists;
 mod route;
 mod tmux_probe;
 
 pub use attachment::*;
 pub use identity::*;
+pub use lists::*;
 pub use route::*;
 pub use tmux_probe::*;
 

@@ -1,5 +1,9 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.SessionListRow
+import com.briqt.moke.core.uniffi.mergeGroupDrag
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.SortBy
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.Host
@@ -8,6 +12,22 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class SessionGroupingTest {
+    private fun sessionGroupLabel(
+        groupBy: GroupBy,
+        host: HostSummary,
+        targetKey: String,
+        directoryPath: String? = null,
+        directoryTargetKey: String? = null,
+        directoryTargetLabel: String? = null,
+    ) = sessionProjection(
+        listOf(SessionListRow(host.displayName, host.group, targetKey, directoryPath,
+            directoryTargetKey, directoryTargetLabel, 0, 0)),
+        groupBy, SortBy.MANUAL, emptyList(),
+    ).sections.single()
+
+    private fun mergeSessionOrder(current: List<String>, requested: List<String>) =
+        mergeGroupDrag(current, current, requested)
+
     private val host = Host(id = "one", label = "Work", host = "host.example", username = "user", group = "Manual")
 
     @Test fun `missing directory has only the host label and not the manual group`() {
