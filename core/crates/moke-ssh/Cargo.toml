@@ -14,7 +14,7 @@ p384 = { version = "=0.14.0", default-features = false, features = ["arithmetic"
 p521 = { version = "=0.14.1", default-features = false, features = ["arithmetic"] }
 pkcs5 = { version = "=0.8.1", default-features = false, features = ["alloc", "pbes2", "3des", "sha1-insecure"] }
 russh = { workspace = true, features = ["key-dsa", "cipher-3des"] }
-russh-sftp = { workspace = true }
+russh-sftp = { workspace = true, features = ["raw-string"] }
 sha1 = { version = "=0.11.0", default-features = false }
 ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["alloc", "ed25519", "encryption", "p256", "p384", "p521", "ppk", "rsa", "tdes"] }
 tokio = { workspace = true }

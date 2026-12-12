@@ -387,6 +387,19 @@ impl SshSession {
         }
     }
 
+    pub async fn open_sftp(&self) -> Result<crate::SftpClient, SshError> {
+        let open = async {
+            let channel = self.target.handle.channel_open_session().await?;
+            crate::SftpClient::start(channel, self.route.target.clone(), self.route.jump.clone())
+                .await
+        };
+        tokio::select! {
+            biased;
+            _ = self.route.target.cancelled() => Err(SshError::Cancelled),
+            result = timeout(HANDSHAKE_TIMEOUT, open) => result?,
+        }
+    }
+
     pub fn close(&self) {
         self.route.target.cancel();
         self.route.jump.cancel();

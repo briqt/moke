@@ -16,12 +16,15 @@ pub mod hostkey;
 pub mod keys;
 pub mod runtime;
 pub mod session;
+mod sftp;
 
 pub use error::{IoKind, SshError, TailscaleAuthKind};
 pub use exec::{ExecChannel, ExecOutcome};
 pub use hooks::{DialTicket, Hop, SshHooks};
 pub use hostkey::{HostKeyInfo, HostKeyVerdict};
 pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
+
+pub use sftp::{SftpAttrs, SftpClient, SftpEntry, SftpFile};
 
 /// Version of this crate, for diagnostics.
 pub fn version() -> &'static str {

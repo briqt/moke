@@ -1,0 +1,157 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::runtime::block_on;
+use russh_sftp::protocol::Packet;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+
+// A scripted peer can reply out of order and withhold replies, neither of which
+// can be made deterministic using the filesystem of a live server.
+async fn request(peer: &mut DuplexStream) -> Packet {
+    let mut bytes = vec![0; peer.read_u32().await.unwrap() as usize];
+    peer.read_exact(&mut bytes).await.unwrap();
+    Packet::try_from(&mut bytes.into()).unwrap()
+}
+
+async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
+    let (stream, mut peer) = duplex(128 * 1024);
+    let raw = RawSftpSession::new(stream);
+    raw.set_timeout(2);
+    let (version, ()) = tokio::join!(raw.init(), async {
+        assert!(matches!(request(&mut peer).await, Packet::Init(_)));
+        peer.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).await.unwrap();
+    });
+    assert_eq!(version.unwrap().version, VERSION);
+    let state = Arc::new(State {
+        raw,
+        connection: Stop::new(),
+        jump: Stop::new(),
+        closed: Stop::new(),
+        limits: Limits {
+            read_len: Some(4),
+            write_len: Some(4),
+            ..Default::default()
+        },
+        posix_rename: false,
+    });
+    let file = SftpFile {
+        state: state.clone(),
+        handle: Mutex::new(Some(vec![1].into())),
+    };
+    (SftpClient(state), file, peer)
+}
+
+#[test]
+fn attributes_do_not_fill_missing_values() {
+    let missing = SftpAttrs::from(FileAttributes::empty());
+    assert_eq!(
+        missing,
+        SftpAttrs {
+            size: None,
+            mtime: None,
+            uid: None,
+            gid: None,
+            mode: None
+        }
+    );
+    let root = SftpAttrs::from(FileAttributes {
+        uid: Some(0),
+        gid: Some(0),
+        permissions: Some(0o100600),
+        ..FileAttributes::empty()
+    });
+    assert_eq!(root.uid, Some(0));
+    assert_eq!(root.gid, Some(0));
+    assert_eq!(root.mode, Some(0o100600));
+    assert!(
+        single_name(Name {
+            id: 1,
+            files: vec![russh_sftp::protocol::File::dummy(vec![0xff])]
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn request_sizes_obey_all_limits() {
+    assert_eq!(block_size(None, None, 21).unwrap(), BLOCK);
+    assert_eq!(block_size(Some(8192), Some(8192), 25).unwrap(), 8167);
+    assert_eq!(block_size(Some(2048), Some(8192), 9).unwrap(), 2048);
+    assert!(block_size(None, Some(9), 9).is_err());
+    assert!(check_range(0, MAX_BATCH + 1).is_err());
+    assert!(check_range(u64::MAX, 1).is_err());
+}
+
+#[test]
+fn out_of_order_acks_cannot_hide_a_failed_middle_write() {
+    block_on(async {
+        let (_client, file, mut peer) = fixture().await;
+        let (result, ()) = tokio::join!(file.write_at(123, b"aaaabbbbcccc"), async {
+            let mut ids = Vec::new();
+            for offset in [123, 127, 131] {
+                let Packet::Write(packet) = request(&mut peer).await else {
+                    panic!()
+                };
+                assert_eq!(packet.offset, offset);
+                ids.push(packet.id);
+            }
+            for index in [2, 1, 0] {
+                peer.write_u32(17).await.unwrap();
+                peer.write_u8(101).await.unwrap(); // STATUS
+                peer.write_u32(ids[index]).await.unwrap();
+                peer.write_u32(if index == 1 { 3 } else { 0 })
+                    .await
+                    .unwrap();
+                peer.write_u64(0).await.unwrap(); // empty message and language
+            }
+        });
+        assert_eq!(result, Err(SshError::Sftp { status: 3 }));
+    });
+}
+
+#[test]
+fn short_read_never_joins_noncontiguous_blocks() {
+    block_on(async {
+        let (_client, file, mut peer) = fixture().await;
+        let (result, ()) = tokio::join!(file.read_at(16, 12), async {
+            let mut reads = Vec::new();
+            for offset in [16, 20, 24] {
+                let Packet::Read(packet) = request(&mut peer).await else {
+                    panic!()
+                };
+                assert_eq!(packet.len, 4);
+                assert_eq!(packet.offset, offset);
+                reads.push(packet);
+            }
+            reads.sort_by_key(|r| std::cmp::Reverse(r.offset));
+            for r in reads {
+                let data: &[u8] = match r.offset {
+                    16 => b"abcd",
+                    20 => b"ef",
+                    24 => b"ijkl",
+                    _ => panic!(),
+                };
+                peer.write_u32(9 + data.len() as u32).await.unwrap();
+                peer.write_u8(103).await.unwrap(); // DATA
+                peer.write_u32(r.id).await.unwrap();
+                peer.write_u32(data.len() as u32).await.unwrap();
+                peer.write_all(data).await.unwrap();
+            }
+        });
+        assert_eq!(result.unwrap(), b"abcdef");
+    });
+}
+
+#[test]
+fn abort_wakes_an_unacknowledged_write() {
+    block_on(async {
+        let (client, file, mut peer) = fixture().await;
+        let (result, ()) = tokio::join!(file.write_at(0, b"data"), async {
+            assert!(matches!(request(&mut peer).await, Packet::Write(_)));
+            client.abort();
+        });
+        assert_eq!(result, Err(SshError::Cancelled));
+        assert_eq!(file.stat().await, Err(SshError::Cancelled));
+    });
+}

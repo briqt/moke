@@ -1,0 +1,179 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Requires a disposable server with a writable home directory and the SFTP subsystem.
+//! Set MOKE_SSH_IT, MOKE_SSH_IT_USER and MOKE_SSH_IT_PASS as for the SSH tests.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use moke_ssh::{
+    ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SftpClient,
+    SshConnect, SshError, SshHooks, SshSession, Target, runtime::block_on,
+};
+
+const READ: u32 = 1;
+const WRITE: u32 = 2;
+const EXCLUSIVE: u32 = WRITE | 8 | 32;
+
+struct Fixture;
+
+impl SshHooks for Fixture {
+    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
+        Ok(())
+    }
+    fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
+        Ok(HostKeyVerdict::Trust)
+    }
+    fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
+        Ok(Credential::Password(
+            std::env::var("MOKE_SSH_IT_PASS").unwrap(),
+        ))
+    }
+}
+
+async fn connect() -> (SshSession, SftpClient) {
+    let addr = std::env::var("MOKE_SSH_IT").unwrap();
+    let (host, port) = addr.rsplit_once(':').unwrap();
+    let target = Target {
+        host: host.trim_matches(['[', ']']).into(),
+        port: port.parse().unwrap(),
+        user: std::env::var("MOKE_SSH_IT_USER").unwrap(),
+    };
+    let session = SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Fixture))
+        .connect()
+        .await
+        .unwrap();
+    let client = session.open_sftp().await.unwrap();
+    (session, client)
+}
+
+fn unique_name() -> String {
+    format!(
+        "file-test-{}",
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn exclusive_creation_metadata_links_and_atomic_replacement() {
+    block_on(async {
+        let (session, client) = connect().await;
+        let dir = unique_name();
+        let old = format!("{dir}/old");
+        let new = format!("{dir}/new");
+        let link = format!("{dir}/link");
+        client.mkdir(&dir, Some(0o700)).await.unwrap();
+        let attrs = client.lstat(&dir).await.unwrap();
+        assert_eq!(attrs.mode, Some(0o40700));
+        assert!(attrs.uid.is_some() && attrs.gid.is_some());
+        let file = client.open(&old, EXCLUSIVE, Some(0o600)).await.unwrap();
+        let created = file.stat().await.unwrap();
+        assert_eq!(created.mode, Some(0o100600));
+        assert_eq!(created.uid, attrs.uid);
+        assert!(matches!(
+            client.open(&old, EXCLUSIVE, None).await,
+            Err(SshError::Sftp { status: 4 })
+        ));
+        file.write_at(0, b"original").await.unwrap();
+        file.close().await.unwrap();
+        file.close().await.unwrap();
+        let replacement = client.open(&new, EXCLUSIVE, None).await.unwrap();
+        replacement.write_at(0, b"replacement").await.unwrap();
+        replacement.set_len(7).await.unwrap();
+        replacement.close().await.unwrap();
+        client.chmod(&new, 0o600).await.unwrap();
+        assert!(matches!(
+            client.rename(&new, &old, false).await,
+            Err(SshError::Sftp { .. })
+        ));
+        assert_eq!(client.stat(&old).await.unwrap().size, Some(8));
+        client.rename(&new, &old, true).await.unwrap();
+        assert_eq!(
+            client.stat(&new).await.unwrap_err(),
+            SshError::Sftp { status: 2 }
+        );
+        assert_eq!(client.stat(&old).await.unwrap().mode, Some(0o100600));
+
+        let command = session.open_exec().await.unwrap();
+        assert!(matches!(
+            command
+                .run(&format!("ln -s old {link}"), Duration::from_secs(5), false)
+                .await
+                .unwrap(),
+            ExecOutcome::Closed {
+                exit_status: Some(0),
+                ..
+            }
+        ));
+        let entries = client.list(&dir).await.unwrap();
+        let entry = entries.iter().find(|entry| entry.name == "link").unwrap();
+        assert_eq!(entry.attrs.mode.unwrap() & 0o170000, 0o120000);
+        assert_eq!(client.lstat(&link).await.unwrap().mode, entry.attrs.mode);
+        assert_eq!(client.stat(&link).await.unwrap().size, Some(7));
+        assert_eq!(client.readlink(&link).await.unwrap(), "old");
+        assert_eq!(
+            client.canonicalize(&link).await.unwrap(),
+            client.canonicalize(&old).await.unwrap()
+        );
+        let read = client.open(&link, READ, None).await.unwrap();
+        assert_eq!(read.read_at(0, 16).await.unwrap(), b"replace");
+        read.close().await.unwrap();
+        client.remove(&link).await.unwrap();
+        client.remove(&old).await.unwrap();
+        client.rmdir(&dir).await.unwrap();
+        client.close();
+        assert!(session.alive());
+    });
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn explicit_offsets_and_resume_after_abort() {
+    block_on(async {
+        let (session, client) = connect().await;
+        let path = unique_name();
+        let data: Vec<u8> = (0..1_300_000).map(|i| (i % 251) as u8).collect();
+        let part = 524_295;
+        let file = client.open(&path, EXCLUSIVE, None).await.unwrap();
+        file.write_at(0, &data[..part]).await.unwrap();
+        file.close().await.unwrap();
+        let file = client.open(&path, WRITE, None).await.unwrap();
+        assert_eq!(file.stat().await.unwrap().size, Some(part as u64));
+        file.write_at(part as u64, &data[part..]).await.unwrap();
+        file.close().await.unwrap();
+
+        let file = client.open(&path, READ, None).await.unwrap();
+        let mut downloaded = file.read_at(0, part as u32).await.unwrap();
+        assert_eq!(downloaded, data[..part]);
+        let started = Instant::now();
+        client.abort();
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(!session.alive());
+        assert_eq!(
+            file.read_at(part as u64, 1024).await.unwrap_err(),
+            SshError::Cancelled
+        );
+
+        let (_session, client) = connect().await;
+        let file = client.open(&path, READ, None).await.unwrap();
+        let tail = file
+            .read_at(downloaded.len() as u64, 1_048_576)
+            .await
+            .unwrap();
+        downloaded.extend_from_slice(&tail);
+        assert_eq!(downloaded, data);
+        assert!(
+            file.read_at(data.len() as u64, 524_288)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        file.close().await.unwrap();
+        client.remove(&path).await.unwrap();
+    });
+}
