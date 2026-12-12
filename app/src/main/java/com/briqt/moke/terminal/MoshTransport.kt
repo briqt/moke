@@ -96,7 +96,7 @@ class MoshTransport internal constructor(
     private val childExited get() = child?.exited == true
     private val auxiliaryStopped = AtomicBoolean()
     private val server = MoshServerProcess(::killOrphanServer)
-    private val bootstrapOperation = MoshBootstrapOperation<SshConnector.Connected>()
+    private val bootstrapOperation = MoshBootstrapOperation<RustExecConnection>()
     private val nativeOps = object : MoshProcessOps {
         override fun waitFor(pid: Int) = ptyWaitFor(pid)
         override fun kill(pid: Int) = android.system.Os.kill(pid, android.system.OsConstants.SIGKILL)
@@ -301,7 +301,7 @@ class MoshTransport internal constructor(
         // Not an authentication key, and deliberately independent of the tmux owner nonce.
         val instanceNonce = java.util.UUID.randomUUID().toString().replace("-", "")
         return bootstrapOperation.run(
-            connect = { SshConnector(appContext, access).connect(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
+            connect = { SshConnector(appContext, access).connectExec(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
             prepare = { connected ->
                 val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.exec) }
                 tmuxObserverCapability = startup.capability
