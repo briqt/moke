@@ -11,6 +11,7 @@ use russh::keys::ssh_key::Fingerprint;
 use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData};
 use russh::keys::ssh_key::sha2::{Digest, Sha256};
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{cipher, kex, mac};
 
 use crate::error::SshError;
 
@@ -33,6 +34,24 @@ pub(crate) fn preferred() -> russh::Preferred {
         _ => 4,
     });
     preferred.host_key_certificates = preferred.key.clone();
+
+    // Keep every default ahead of the compatibility choices. Negotiate once,
+    // without retrying a failed handshake with different algorithms.
+    preferred
+        .kex
+        .to_mut()
+        .extend([kex::DH_G1_SHA1, kex::DH_G14_SHA1]);
+    preferred.cipher.to_mut().extend([
+        cipher::AES_128_CBC,
+        cipher::AES_192_CBC,
+        cipher::AES_256_CBC,
+        cipher::AES_128_GCM,
+        cipher::TRIPLE_DES_CBC,
+    ]);
+    preferred
+        .mac
+        .to_mut()
+        .extend([mac::HMAC_SHA1, mac::HMAC_SHA1_ETM]);
     preferred
 }
 
@@ -154,6 +173,33 @@ fn spki(key: &KeyData) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_algorithms_follow_all_defaults() {
+        let base = russh::Preferred::default();
+        let prefs = preferred();
+        assert_eq!(
+            prefs.kex.strip_prefix(base.kex.as_ref()),
+            Some([kex::DH_G1_SHA1, kex::DH_G14_SHA1].as_slice())
+        );
+        assert_eq!(
+            prefs.cipher.strip_prefix(base.cipher.as_ref()),
+            Some(
+                [
+                    cipher::AES_128_CBC,
+                    cipher::AES_192_CBC,
+                    cipher::AES_256_CBC,
+                    cipher::AES_128_GCM,
+                    cipher::TRIPLE_DES_CBC,
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            prefs.mac.strip_prefix(base.mac.as_ref()),
+            Some([mac::HMAC_SHA1, mac::HMAC_SHA1_ETM].as_slice())
+        );
+    }
 
     // Throwaway keys; fingerprints as printed by `ssh-keygen -lf`.
     const ED25519: &str =

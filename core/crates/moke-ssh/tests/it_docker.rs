@@ -187,6 +187,16 @@ fn jump_authenticates_each_hop_once() {
 }
 
 #[test]
+#[ignore = "needs MOKE_SSH_IT_LEGACY limited to group14-sha1, aes128-cbc and hmac-sha1"]
+fn legacy_server_accepts_a_command() {
+    let session = Hooks::password()
+        .connect("MOKE_SSH_IT_LEGACY", None)
+        .unwrap();
+    assert_eq!(session.kex_algorithm(), Some("diffie-hellman-group14-sha1"));
+    check_login(session);
+}
+
+#[test]
 #[ignore = "needs MOKE_SSH_IT_MLKEM"]
 fn negotiated_hybrid_key_exchange() {
     let session = Hooks::password()
