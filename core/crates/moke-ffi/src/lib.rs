@@ -4,6 +4,7 @@
 //! Unified UniFFI export surface (`libmoke_core`) aggregating pure-Rust domain crates.
 
 mod attachment;
+mod lists;
 mod pty;
 mod restore;
 mod route;
@@ -13,6 +14,7 @@ mod telnet;
 mod text;
 
 pub use attachment::*;
+pub use lists::*;
 pub use pty::*;
 pub use restore::*;
 pub use route::*;

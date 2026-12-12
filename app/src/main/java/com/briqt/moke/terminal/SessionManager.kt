@@ -3,6 +3,8 @@ package com.briqt.moke.terminal
 import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.ReorderList
+import com.briqt.moke.core.uniffi.commitListOrder
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.HostStore
@@ -502,9 +504,7 @@ class SessionManager(
 
     fun reorder(orderedIds: List<String>) {
         _sessions.update { list ->
-            val byId = list.associateBy { it.id }
-            (orderedIds.mapNotNull(byId::get) + list.filterNot { it.id in orderedIds })
-                .takeIf { it.size == list.size } ?: list
+            commitListOrder(ReorderList.SESSIONS, list.map { it.id }, orderedIds).map { list[it.toInt()] }
         }
     }
 

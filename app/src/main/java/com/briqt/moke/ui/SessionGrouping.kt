@@ -1,38 +1,38 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.ListProjection
+import com.briqt.moke.core.uniffi.SessionGrouping
+import com.briqt.moke.core.uniffi.SessionListRow
+import com.briqt.moke.core.uniffi.SessionSort
+import com.briqt.moke.core.uniffi.mergeGroupDrag
+import com.briqt.moke.core.uniffi.projectSessions
 import com.briqt.moke.data.GroupBy
-import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.SortBy
+import com.briqt.moke.terminal.SessionDirectory
+import com.briqt.moke.terminal.TermSession
 
-internal data class SessionGroupLabel(val key: String, val label: String)
+internal fun TermSession.listRow(directory: SessionDirectory?) = SessionListRow(
+    host.displayName, host.group, scopeKey.targetStamp,
+    directory?.path, directory?.targetKey, directory?.targetLabel,
+    startedAt, lastActivityAt,
+)
 
-internal fun sessionGroupLabel(
+internal fun sessionProjection(
+    rows: List<SessionListRow>,
     groupBy: GroupBy,
-    host: HostSummary,
-    targetKey: String,
-    directoryPath: String? = null,
-    directoryTargetKey: String? = null,
-    directoryTargetLabel: String? = null,
-): SessionGroupLabel = when (groupBy) {
-    GroupBy.NONE -> SessionGroupLabel("", "")
-    GroupBy.HOST -> SessionGroupLabel(groupKey("host", host.displayName), host.displayName)
-    GroupBy.CONNECTION -> SessionGroupLabel(groupKey("connection", host.group), host.group)
-    GroupBy.PROJECT -> {
-        val path = directoryPath?.takeIf { it.isNotEmpty() }
-        val target = if (path != null) directoryTargetKey ?: targetKey else targetKey
-        val label = if (path != null) directoryTargetLabel ?: host.displayName else host.displayName
-        SessionGroupLabel(groupKey("directory", target, path.orEmpty()),
-            if (path == null) label else "$label $path")
+    sortBy: SortBy,
+    groupOrder: List<String>,
+): ListProjection = projectSessions(
+    rows, SessionGrouping.valueOf(groupBy.name), SessionSort.valueOf(sortBy.name), groupOrder,
+)
+
+internal fun <T> ListProjection.groups(items: List<T>): List<ReorderGroup<T>> =
+    sections.map { section ->
+        ReorderGroup(section.key, section.rows.map { items[it.toInt()] }, section.label)
     }
-}
 
-private fun groupKey(vararg parts: String): String =
-    parts.joinToString("") { "${it.length}:$it" }
-
-/** Reconcile a drag snapshot with live IDs without moving newly added or unrelated items. */
-internal fun mergeSessionOrder(current: List<String>, requested: List<String>): List<String> {
-    val currentIds = current.toSet()
-    val valid = requested.filter { it in currentIds }.distinct()
-    val moved = valid.toSet()
-    val iterator = valid.iterator()
-    return current.map { if (it in moved) iterator.next() else it }
+/** Resolve indices against the same snapshot used to render this list, even if a group disappeared. */
+internal fun ListProjection.dragOrder(ids: List<String>, groupKey: String, requested: List<String>): List<String> {
+    val members = sections.firstOrNull { it.key == groupKey }?.rows.orEmpty()
+    return mergeGroupDrag(dragBase.map { ids[it.toInt()] }, members.map { ids[it.toInt()] }, requested)
 }

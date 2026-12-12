@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.briqt.moke.core.uniffi.ReorderList
+import com.briqt.moke.core.uniffi.commitListOrder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -217,8 +219,7 @@ class HostStore internal constructor(
     }
 
     suspend fun reorder(ids: List<String>): Boolean = updateAll { current ->
-        val byId = current.associateBy { it.id }
-        ids.distinct().mapNotNull { byId[it] } + current.filterNot { it.id in ids }
+        commitListOrder(ReorderList.HOSTS, current.map { it.id }, ids).map { current[it.toInt()] }
     }
 
     /**

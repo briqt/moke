@@ -115,6 +115,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
 import com.briqt.moke.LocaleManager
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.projectHosts
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.HostSummary
@@ -551,11 +552,7 @@ private fun ConnectionsContent(
         )
         return
     }
-    fun keyOf(h: HostSummary) = h.group.ifBlank { UNGROUPED_KEY }
-    // 固定按项目分组。分组显示顺序=持久化顺序（过滤到当前存在的组）+ 首次出现的新组补末尾。
-    val present = hosts.map { keyOf(it) }.distinct()
-    val orderedKeys = groupOrder.filter { it in present } + present.filter { it !in groupOrder }
-    val hasNamedGroup = present.any { it != UNGROUPED_KEY }
+    val projection = remember(hosts, groupOrder) { projectHosts(hosts.map { it.group }, groupOrder) }
     var listBottom by remember { mutableStateOf(0f) }
     val density = LocalDensity.current
     // Root coordinates already account for the bottom bar and consumed Scaffold insets.
@@ -568,7 +565,7 @@ private fun ConnectionsContent(
     val listModifier = Modifier.fillMaxSize().onGloballyPositioned { listBottom = it.boundsInRoot().bottom }
 
     Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-        if (!hasNamedGroup) {
+        if (!projection.grouped) {
             // 一台主机都没设分组 → 退化成无分组头的平铺列表，仍可长按拖动重排。
             ReorderableColumn(
                 items = hosts,
@@ -585,16 +582,15 @@ private fun ConnectionsContent(
                 }
             }
         } else {
-            val groups = orderedKeys.map { k -> ReorderGroup(k, hosts.filter { keyOf(it) == k }) }
+            val groups = projection.groups(hosts)
             GroupedReorderableList(
                 groups = groups,
                 itemKey = { it.id },
                 collapsed = collapsed,
                 onReorderGroups = onReorderGroups,
                 onReorderItems = { groupKey, newItems ->
-                    val members = hosts.filter { keyOf(it) == groupKey }.map { it.id }.toSet()
                     val byId = hosts.associateBy { it.id }
-                    val order = mergeSessionOrder(hosts.map { it.id }, newItems.map { it.id }.filter { it in members })
+                    val order = projection.dragOrder(hosts.map { it.id }, groupKey, newItems.map { it.id })
                     onReorderHosts(order.map { byId.getValue(it) })
                 },
                 modifier = listModifier,
@@ -605,7 +601,7 @@ private fun ConnectionsContent(
                     val key = group.key
                     CenteredItem {
                         GroupHeaderRow(
-                            name = if (key == UNGROUPED_KEY) stringResource(R.string.ungrouped) else group.label,
+                            name = group.label.ifBlank { stringResource(R.string.ungrouped) },
                             count = group.items.size,
                             collapsed = key in collapsed,
                             onToggle = { onToggleCollapse(key) },
@@ -624,9 +620,6 @@ private fun ConnectionsContent(
         }
     }
 }
-
-// 未分组分桶的哨兵键（不直接展示，展示时本地化为 R.string.ungrouped）。
-private const val UNGROUPED_KEY = "\u0000__ungrouped__"
 
 /** 会话页顶栏 ⋮：「分组」「排序」两组单选（当前项打勾），与文件页的 ⋮ 菜单同一形态。 */
 @Composable
@@ -883,20 +876,19 @@ private fun SessionsContent(
         return
     }
     val context = LocalContext.current
-    val groupLabels = sessions.associate { ts ->
-        val directory = key(ts.id) { ts.directory.collectAsState().value }
-        ts.id to sessionGroupLabel(groupBy, ts.host, ts.scopeKey.targetStamp,
-            directory?.path, directory?.targetKey, directory?.targetLabel)
-    }
-    fun keyOf(ts: TermSession): String = groupLabels.getValue(ts.id).key
+    // Sample activity on each composition. A session object can outlive many activity updates.
+    val rows = sessions.map { ts -> ts.listRow(key(ts.id) { ts.directory.collectAsState().value }) }
     var editingTitleId by remember { mutableStateOf<String?>(null) }
     // 长按会话后原地松手弹出的菜单（与行尾 ⋮ 同一个）：长按由重排列表判定，所以状态放在这层。
     var menuFor by remember { mutableStateOf<String?>(null) }
     // 拖动换位后立即按手动顺序显示，不等排序设置写入后回流（否则会闪回时间顺序一帧）。
     var pendingManual by remember { mutableStateOf(false) }
     LaunchedEffect(sortBy) { pendingManual = false }
-    val manual = sortBy == SortBy.MANUAL || pendingManual
-    val cmp = sessionComparator(sortBy)
+    val effectiveSort = if (pendingManual) SortBy.MANUAL else sortBy
+    val projection = remember(rows, groupBy, effectiveSort, groupOrder) {
+        sessionProjection(rows, groupBy, effectiveSort, groupOrder)
+    }
+    val groups = projection.groups(sessions)
     val switchedToManual = stringResource(R.string.sessions_sorted_manually)
 
     // 任何排序下手势都一致：长按后拖动 = 换位。非手动排序时换位即切到「手动」，并以当前所见顺序为准保存。
@@ -904,7 +896,7 @@ private fun SessionsContent(
         // A long-press with slight finger jitter ends as a "drag" that moved nothing: not a reorder.
         if (order == visible) return
         onReorder(order)
-        if (!manual) {
+        if (effectiveSort != SortBy.MANUAL) {
             pendingManual = true
             onSortBy(SortBy.MANUAL)
             Toast.makeText(context, switchedToManual, Toast.LENGTH_SHORT).show()
@@ -923,8 +915,8 @@ private fun SessionsContent(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-        if (groupBy == GroupBy.NONE) {
-            val ordered = if (manual) sessions else sessions.sortedWith(cmp)
+        if (!projection.grouped) {
+            val ordered = groups.single().items
             ReorderableColumn(
                 items = ordered,
                 key = { it.id },
@@ -935,24 +927,15 @@ private fun SessionsContent(
                 onItemHold = { menuFor = it.id },
             ) { ts, dragging, handle -> card(ts, dragging, handle) }
         } else {
-            // 分组显示顺序：内存顺序（过滤到当前存在的组）+ 首次出现的新组补末尾。
-            val present = sessions.map { keyOf(it) }.distinct()
-            val orderedKeys = groupOrder.filter { it in present } + present.filter { it !in groupOrder }
-            val groups = orderedKeys.map { k ->
-                val items = sessions.filter { keyOf(it) == k }
-                ReorderGroup(k, if (manual) items else items.sortedWith(cmp),
-                    groupLabels.values.first { it.key == k }.label)
-            }
             GroupedReorderableList(
                 groups = groups,
                 itemKey = { it.id },
                 collapsed = collapsed,
                 onReorderGroups = onReorderGroups,
                 onReorderItems = { groupKey, newItems ->
-                    // 底稿取当前所见顺序（时间排序时即各组排好序后的拼接），只替换被拖动的这一组。
-                    val base = if (manual) sessions.map { it.id } else groups.flatMap { g -> g.items.map { it.id } }
-                    val members = sessions.filter { keyOf(it) == groupKey }.map { it.id }.toSet()
-                    commitOrder(mergeSessionOrder(base, newItems.map { it.id }.filter { it in members }), base)
+                    val ids = sessions.map { it.id }
+                    val order = projection.dragOrder(ids, groupKey, newItems.map { it.id })
+                    commitOrder(order, projection.dragBase.map { ids[it.toInt()] })
                 },
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
@@ -991,12 +974,6 @@ private fun SessionsContent(
             )
         }
     }
-}
-
-/** 会话组内排序比较器（CREATED=创建时间倒序、UPDATED=最后活动时间倒序；MANUAL 不走此处）。 */
-private fun sessionComparator(sortBy: SortBy): Comparator<TermSession> = when (sortBy) {
-    SortBy.UPDATED -> compareByDescending { it.lastActivityAt }
-    else -> compareByDescending { it.startedAt }
 }
 
 @Composable
