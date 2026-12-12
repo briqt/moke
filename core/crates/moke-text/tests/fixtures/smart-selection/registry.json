@@ -1,0 +1,12 @@
+{
+  "source": "Registry configuration output with a reserved example domain.",
+  "columns": 36,
+  "stream": "https://example.org/",
+  "rows": [
+    "https://example.org/"
+  ],
+  "target": "https://example.org/",
+  "start": 0,
+  "end": 20,
+  "action": "open"
+}

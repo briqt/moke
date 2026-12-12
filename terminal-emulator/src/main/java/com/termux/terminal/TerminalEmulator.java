@@ -142,6 +142,15 @@ public final class TerminalEmulator {
 
     /** Advances at each scroll-routing/encoding or buffer transition, including transitions in one append. */
     private long mInputModeGeneration;
+    private long mContentVersion, mScreenEpoch;
+
+    public long getContentVersion() { return mContentVersion; }
+    public long getScreenEpoch() { return mScreenEpoch; }
+
+    /** Called on the emulator owner thread. */
+    public TerminalTextSnapshot textSnapshot(int col, int row) {
+        return TerminalTextSnapshot.capture(this, col, row);
+    }
     private ResizeAnchor mMainResizeAnchor, mAltResizeAnchor;
 
     private static final class ResizeAnchor {
@@ -451,6 +460,7 @@ public final class TerminalEmulator {
             throw new IllegalArgumentException("rows=" + rows + ", columns=" + columns);
         }
 
+        mContentVersion++;
         // Geometry cancels view motion independently; it does not change the program's input protocol.
         if (mRows != rows) {
             mRows = rows;
@@ -615,6 +625,7 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        if (length > 0) mContentVersion++;
         for (int i = 0; i < length; i++)
             processByte(buffer[i]);
     }
@@ -1414,6 +1425,7 @@ public final class TerminalEmulator {
                 if (newScreen != mScreen) {
                     boolean resized = !(newScreen.mColumns == mColumns && newScreen.mScreenRows == mRows);
                     if (setting) saveCursor();
+                    mScreenEpoch++;
                     mScreen = newScreen;
                     mInputModeGeneration++;
                     if (setting) {
@@ -2770,6 +2782,7 @@ public final class TerminalEmulator {
 
     /** Reset terminal state so user can interact with it regardless of present state. */
     public void reset() {
+        mContentVersion++;
         mInputModeGeneration++;
         mMainBuffer.invalidateHistory();
         mAltBuffer.invalidateHistory();

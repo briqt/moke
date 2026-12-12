@@ -1,0 +1,13 @@
+{
+  "source": "Constructed mixed-width sentence.",
+  "columns": 20,
+  "stream": "打开 https://example.org/doc。然后",
+  "rows": [
+    "打开 https://example",
+    ".org/doc。然后"
+  ],
+  "target": "https://example.org/doc",
+  "start": 5,
+  "end": 28,
+  "action": "open"
+}

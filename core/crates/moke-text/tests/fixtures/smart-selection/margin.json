@@ -1,0 +1,9 @@
+{
+  "source": "Constructed full-width line without a wrap marker.",
+  "columns": 20,
+  "stream": "see https://test.org",
+  "rows": [
+    "see https://test.org"
+  ],
+  "target": null
+}

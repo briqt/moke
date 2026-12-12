@@ -1,0 +1,219 @@
+use super::*;
+use std::ops::Range;
+
+struct Glyph {
+    span: GridSpan,
+    bytes: Range<usize>,
+}
+
+struct Line {
+    text: String,
+    cells: Vec<Glyph>,
+    touch: usize,
+}
+
+impl Line {
+    fn read(snapshot: &TextSnapshot) -> Option<Self> {
+        if snapshot.rows.is_empty() || snapshot.rows.len() > 255 || snapshot.columns <= 0 {
+            return None;
+        }
+        let mut text = String::new();
+        let mut cells = Vec::new();
+        let mut touch = None;
+        let mut units = 0usize;
+        for (i, row) in snapshot.rows.iter().enumerate() {
+            let more = i + 1 < snapshot.rows.len();
+            if row.layout.is_empty()
+                || !row.layout.len().is_multiple_of(2)
+                || row.start_col < 0
+                || (more && !row.wraps_next)
+                || cells.len() + row.layout.len() / 2 > 4098
+                || text.len().checked_add(row.text.len())? > (4096 + 255) * 4
+            {
+                return None;
+            }
+            if i > 0 && (snapshot.rows[i - 1].row.checked_add(1)? != row.row || row.start_col != 0)
+            {
+                return None;
+            }
+            let base = text.len();
+            text.push_str(&row.text);
+            let mut chars = row.text.char_indices().peekable();
+            let mut col = row.start_col;
+            for pair in row.layout.chunks_exact(2) {
+                let start = chars.peek().map_or(row.text.len(), |(index, _)| *index);
+                let width = i32::from(pair[0]);
+                let end_col = col.checked_add(width)?;
+                let length = usize::from(pair[1]);
+                if !(1..=2).contains(&width)
+                    || end_col > snapshot.columns
+                    || (length == 0
+                        && !(row.wraps_next && width == 1 && end_col == snapshot.columns))
+                {
+                    return None;
+                }
+                units += length;
+                if units > 4096 + 255 {
+                    return None;
+                }
+                let mut remaining = length;
+                while remaining > 0 {
+                    remaining = remaining.checked_sub(chars.next()?.1.len_utf16())?;
+                }
+                let end = chars.peek().map_or(row.text.len(), |(index, _)| *index);
+                if row.row == snapshot.touch_row && (col..end_col).contains(&snapshot.touch_col) {
+                    touch = Some(cells.len());
+                }
+                cells.push(Glyph {
+                    span: GridSpan {
+                        row: row.row,
+                        start_col: col,
+                        end_col,
+                    },
+                    bytes: base + start..base + end,
+                });
+                col = end_col;
+            }
+            if chars.next().is_some() || (more && col != snapshot.columns) {
+                return None;
+            }
+        }
+        Some(Self {
+            text,
+            cells,
+            touch: touch?,
+        })
+    }
+
+    fn word(&self) -> Range<usize> {
+        let row = self.cells[self.touch].span.row;
+        let word_cell = |i: usize| {
+            let cell = &self.cells[i];
+            cell.span.row == row
+                && self.text[cell.bytes.clone()]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace())
+        };
+        let mut start = self.touch;
+        let mut end = start + 1;
+        if word_cell(start) {
+            while start > 0 && word_cell(start - 1) {
+                start -= 1;
+            }
+            while end < self.cells.len() && word_cell(end) {
+                end += 1;
+            }
+        }
+        start..end
+    }
+
+    fn link(
+        &self,
+        snapshot: &TextSnapshot,
+    ) -> Option<(Range<usize>, &str, Option<ForwardEndpoint>)> {
+        let tap = &self.cells[self.touch].bytes;
+        if tap.is_empty() || self.text[tap.clone()].chars().any(url::delimiter) {
+            return None;
+        }
+        let left = self.text[..tap.start]
+            .rfind(url::delimiter)
+            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8());
+        let right = self.text[tap.end..]
+            .find(url::delimiter)
+            .map_or(self.text.len(), |i| tap.end + i);
+        let raw = &self.text[left..right];
+        // A URI owns its entire token, including embedded addresses in query parameters.
+        let colon = raw.find("://")?;
+        let before_scheme = raw[..colon]
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+        // A pane border touching the address can hide its left-hand context.
+        if before_scheme.ends_with(|c| matches!(c, '\u{2500}'..='\u{257f}')) {
+            return None;
+        }
+        let start = left + before_scheme.len();
+        if left == 0 && !matches!(snapshot.left, TextEdge::Start | TextEdge::Separated) {
+            return None;
+        }
+        if right == self.text.len() && !matches!(snapshot.right, TextEdge::Separated) {
+            return None;
+        }
+        let uri = url::trim_end(&self.text[start..right]);
+        let end = start + uri.len();
+        if tap.start < start || tap.end > end {
+            return None;
+        }
+        let endpoint = url::parse(uri)?;
+        let first = self
+            .cells
+            .iter()
+            .position(|c| !c.bytes.is_empty() && c.bytes.start == start)?;
+        let last = self
+            .cells
+            .iter()
+            .rposition(|c| !c.bytes.is_empty() && c.bytes.end == end)?;
+        Some((first..last + 1, uri, endpoint))
+    }
+
+    fn spans(&self, range: Range<usize>, skip_pad: bool) -> Vec<GridSpan> {
+        let mut spans: Vec<GridSpan> = Vec::new();
+        for glyph in &self.cells[range] {
+            if skip_pad && glyph.bytes.is_empty() {
+                continue;
+            }
+            if let Some(last) = spans.last_mut()
+                && last.row == glyph.span.row
+                && last.end_col == glyph.span.start_col
+            {
+                last.end_col = glyph.span.end_col;
+            } else {
+                spans.push(glyph.span.clone());
+            }
+        }
+        spans
+    }
+}
+
+pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Option<TextHit> {
+    let line = Line::read(snapshot)?;
+    if let Some((cells, uri, forward)) = line.link(snapshot) {
+        let mut actions = Vec::new();
+        if caps.can_open {
+            if forward.is_none() {
+                actions.push(TextAction::Open);
+            } else if caps.can_forward {
+                actions.push(TextAction::ForwardOpen);
+            }
+        }
+        actions.extend([TextAction::CopyLink, TextAction::Paste]);
+        return Some(TextHit {
+            stamp: snapshot.stamp.clone(),
+            spans: line.spans(cells, true),
+            copy_text: uri.into(),
+            url: Some(uri.into()),
+            forward,
+            actions,
+        });
+    }
+    let range = line.word();
+    let span = line.spans(range.clone(), false);
+    let text = &line.text[line.cells[range.start].bytes.start..line.cells[range.end - 1].bytes.end];
+    let row = snapshot.rows.iter().find(|r| r.row == snapshot.touch_row)?;
+    let copy_text = if row.wraps_next && span.last()?.end_col == snapshot.columns {
+        if line.cells[range.end - 1].bytes.is_empty() {
+            format!("{text} ")
+        } else {
+            text.into()
+        }
+    } else {
+        text.trim_end_matches(' ').into()
+    };
+    Some(TextHit {
+        stamp: snapshot.stamp.clone(),
+        spans: span,
+        copy_text,
+        url: None,
+        forward: None,
+        actions: free_selection_actions(),
+    })
+}

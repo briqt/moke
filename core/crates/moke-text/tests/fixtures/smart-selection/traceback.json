@@ -1,0 +1,11 @@
+{
+  "source": "Exception traceback with a sample source filename.",
+  "columns": 80,
+  "stream": "  File \"/work/demo/task.py\", line 1, in <module>",
+  "rows": [
+    "  File \"/work/demo/task.py\", line 1, in <module>"
+  ],
+  "target": null,
+  "path": "/work/demo/task.py",
+  "start": 8
+}

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.forwardEndpoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -209,23 +210,8 @@ class PortForwards(private val transport: ForwardCapable) {
         }
 
         /** 解析远端回环链接，保留显式地址；通配监听地址仍按默认回环目标打开。 */
-        fun targetOf(url: String): Target? {
-            val authority = TerminalLinks.localAuthorityOf(url) ?: return null
-            val suffix = authority.portSuffix
-            val port = if (suffix.isEmpty() || suffix == ":") {
-                if (authority.scheme == "https") 443 else 80
-            } else {
-                val digits = suffix.drop(1)
-                if (suffix[0] != ':' || digits.any { it !in '0'..'9' }) return null
-                digits.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
-            }
-            val host = when (authority.host) {
-                "0.0.0.0" -> DEFAULT_REMOTE_HOST
-                "[::1]" -> "::1"
-                else -> authority.host
-            }
-            return Target(port, host)
-        }
+        fun targetOf(url: String): Target? =
+            forwardEndpoint(url)?.let { Target(it.port.toInt(), it.host) }
 
         /**
          * 把远端的本机链接改写成手机上转发后的地址：只换主机与端口，保留协议、路径、查询与锚点。

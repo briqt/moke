@@ -1,0 +1,177 @@
+package com.briqt.moke.terminal
+
+import android.app.Activity
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import com.briqt.moke.core.uniffi.TextAction
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalTransport
+import com.termux.view.TerminalView
+import com.termux.view.textselection.TextSelectionHandleView
+import com.termux.view.textselection.TextSelectionCursorController
+import java.io.ByteArrayOutputStream
+import java.time.Duration
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class SelectionGestureTest {
+    private lateinit var view: TerminalView
+    private lateinit var controller: TerminalController
+    private val output = ByteArrayOutputStream()
+    private var keyboard = 0
+    private val opened = mutableListOf<String>()
+    private var down = 0L
+    private val main = shadowOf(Looper.getMainLooper())
+
+    @Before fun setup() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        controller = TerminalController(activity)
+        view = TerminalView(activity, null)
+        controller.view = view
+        controller.onKeyboardRequest = { keyboard++; false }
+        controller.onLinkAction = { _, link -> opened.add(link.hit.copyText) }
+        view.setTerminalViewClient(controller)
+        view.setTextSize(16)
+        view.isFocusableInTouchMode = true
+        activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
+        view.layout(0, 0, 600, 400)
+        val transport = object : TerminalTransport {
+            override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
+            override fun write(data: ByteArray, offset: Int, count: Int) = output.write(data, offset, count)
+            override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
+            override fun close() {}
+        }
+        view.attachSession(TerminalSession(transport, 2000, controller))
+        main.idle()
+    }
+
+    private fun feed(text: String) {
+        text.toByteArray().let { view.mEmulator.append(it, it.size) }
+        view.onScreenUpdated()
+    }
+
+    private fun event(action: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) down = now
+        val x = view.mRenderer.fontWidth * 3.5f
+        val y = view.getPointY(1) + view.mRenderer.fontLineSpacing / 2f
+        val e = MotionEvent.obtain(down, now, action, x, y, 0)
+        e.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { view.onTouchEvent(e) } finally { e.recycle() }
+    }
+
+    private fun press(long: Boolean) {
+        event(MotionEvent.ACTION_DOWN)
+        if (long) main.idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
+        event(MotionEvent.ACTION_UP)
+        main.idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 20L))
+    }
+
+    private fun cursors() = TerminalView::class.java.getDeclaredMethod("getTextSelectionCursorController")
+        .apply { isAccessible = true }.invoke(view) as TextSelectionCursorController
+
+    @Test fun trackedLongPressSelectsLocallyAndMenuOpensExactLink() {
+        val url = "https://example.org/docs"
+        feed("\r\n$url \u001b[?1000h\u001b[?1006h")
+        press(true)
+        assertTrue(view.isSelectingText)
+        assertEquals(url, view.selectedText)
+        assertEquals(0, output.size())
+        assertEquals(0, keyboard)
+
+        val mode = checkNotNull(cursors().actionMode)
+        val menu = mode.menu
+        val paste = menu.findItem(TextAction.PASTE.ordinal + 1)
+        assertFalse(paste.isEnabled)
+        view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "text"))
+        mode.invalidate()
+        assertTrue(paste.isEnabled)
+        menu.performIdentifierAction(TextAction.OPEN.ordinal + 1, 0)
+        assertEquals(listOf(url), opened)
+        assertFalse(view.isSelectingText)
+        assertEquals(0, output.size())
+    }
+
+    @Test fun cancelledAndMovedTouchesCannotBecomeLongPresses() {
+        feed("\r\nhttps://example.org/ \u001b[?1000h\u001b[?1006h")
+        event(MotionEvent.ACTION_DOWN)
+        event(MotionEvent.ACTION_CANCEL)
+        main.idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
+        assertFalse(view.isSelectingText)
+        event(MotionEvent.ACTION_DOWN)
+        val moved = MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+            view.width - 2f, view.getPointY(1) + view.mRenderer.fontLineSpacing / 2f, 0)
+        moved.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { view.onTouchEvent(moved) } finally { moved.recycle() }
+        main.idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
+        event(MotionEvent.ACTION_UP)
+        assertFalse(view.isSelectingText)
+        assertEquals(0, output.size())
+        assertEquals(0, keyboard)
+    }
+
+    @Test fun movingAHandleConvertsLinkToLiveFreeSelection() {
+        feed("\r\nsee https://example.org/file end ")
+        val point = view.getPointX(8).toFloat()
+        val press = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, point, view.getPointY(1) + 1f, 0)
+        try { view.startTextSelectionMode(press) } finally { press.recycle() }
+        val cursors = cursors()
+        val mode = checkNotNull(cursors.actionMode)
+        val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
+        mode.invalidate()
+        assertNull(mode.menu.findItem(TextAction.OPEN.ordinal + 1))
+        assertNotNull(mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        feed("\u001b[2;5Hupdated ")
+        assertTrue(view.isSelectingText)
+        assertEquals("updated", view.selectedText)
+        assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_BACK, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+        assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_BACK, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
+        assertFalse(view.isSelectingText)
+        assertEquals(0, output.size())
+    }
+
+    @Test fun trackedTapSendsOneClickAndUntrackedTapUsesSameLink() {
+        val url = "http://localhost:5173/view"
+        var tapped: LinkSelection? = null
+        controller.canForwardLink = { true }
+        controller.onLinkTapped = { tapped = it }
+        feed("\r\n$url \u001b[?1000h\u001b[?1006h")
+        press(false)
+        assertNull(tapped)
+        assertEquals(1, keyboard)
+        assertEquals("\u001b[<0;4;2M\u001b[<0;4;2m", output.toString("UTF-8"))
+        feed("\u001b[?1000l")
+        press(false)
+        val link = checkNotNull(tapped)
+        assertEquals(url, link.hit.url)
+        assertTrue(TextAction.FORWARD_OPEN in link.hit.actions)
+        controller.performLink(TextAction.FORWARD_OPEN, link)
+        controller.performLink(TextAction.FORWARD_OPEN, link)
+        assertEquals(listOf(url), opened)
+        press(false)
+        val stale = checkNotNull(tapped)
+        feed("\u001b[2;1Hhttp://localhost:5174/view ")
+        controller.performLink(TextAction.FORWARD_OPEN, stale)
+        assertEquals(listOf(url), opened)
+    }
+}

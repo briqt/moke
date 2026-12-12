@@ -3,15 +3,21 @@ package com.briqt.moke.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SelectionCaps
+import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.freeSelectionActions
 import com.briqt.moke.data.KeyboardMode
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import com.termux.view.textselection.SelectionContent
 
 /**
  * 同时实现 {@link TerminalSessionClient}（会话回调）与 {@link TerminalViewClient}（视图/输入回调）。
@@ -116,28 +122,86 @@ class TerminalController(
         return scale
     }
 
-    /** 单击命中了终端里的链接（由界面弹出"打开 / 复制"操作条）。 */
-    var onLinkTapped: ((String) -> Unit)? = null
+    internal var onLinkTapped: ((LinkSelection) -> Unit)? = null
+    internal var onLinkAction: ((TextAction, LinkSelection) -> Unit)? = null
+    internal var selectionSessionId: String? = null
+    internal var canForwardLink: () -> Boolean = { false }
+    private val freeActions by lazy { freeSelectionActions() }
 
-    /**
-     * 单击：点中链接就交给 [onLinkTapped]，否则弹键盘。远端鼠标点击走 [onMouseTap]，
-     * 只激活本地输入，不把程序界面中的 URL 再当成本地链接。
-     */
-    override fun onSingleTapUp(e: MotionEvent?) {
-        val url = e?.let { linkAt(it) }
-        val handler = onLinkTapped
-        if (url != null && handler != null) handler(url) else showKeyboard()
-    }
+    private fun caps() = SelectionCaps(onLinkAction != null, canForwardLink())
+    private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
 
-    override fun onMouseTap(e: MotionEvent?) {
-        showKeyboard()
-    }
-
-    private fun linkAt(e: MotionEvent): String? {
-        val v = view ?: return null
+    private fun selection(v: TerminalView, col: Int, row: Int): LinkSelection? {
         val emulator = v.mEmulator ?: return null
-        val (column, row) = v.getColumnAndRow(e, true).let { it[0] to it[1] }
-        return runCatching { TerminalLinks.urlAt(emulator, column, row) }.getOrNull()
+        val id = sessionId(v) ?: return null
+        val capabilities = caps()
+        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities) ?: return null
+        return LinkSelection(emulator, col, row, hit, capabilities)
+    }
+
+    internal fun current(link: LinkSelection): Boolean {
+        val v = view ?: return false
+        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps())
+    }
+
+    internal fun performLink(action: TextAction, link: LinkSelection) {
+        if (!current(link) || action !in link.hit.actions) return
+        link.consume()
+        if (action == TextAction.COPY_LINK) setClipboard(link.hit.copyText)
+        else onLinkAction?.invoke(action, link)
+    }
+
+    override fun onSingleTapUp(e: MotionEvent?) {
+        val v = view ?: return
+        val link = if (e != null && v.isGridTouch(e)) {
+            val point = v.getColumnAndRow(e, true)
+            selection(v, point[0], point[1])
+        } else null
+        val handler = onLinkTapped
+        if (link?.hit?.url != null && handler != null) handler(link) else showKeyboard()
+    }
+
+    override fun onMouseTap(e: MotionEvent?) { showKeyboard() }
+
+    override fun selectText(view: TerminalView, column: Int, row: Int): SelectionContent {
+        val selected = selection(view, column, row)
+        val hit = selected?.hit
+        val first = hit?.spans?.firstOrNull()
+        val last = hit?.spans?.lastOrNull()
+        val session = view.currentSession
+        val items = TextAction.entries.associateWith { action ->
+            val title = when (action) {
+                TextAction.OPEN -> R.string.link_open
+                TextAction.FORWARD_OPEN -> R.string.link_forward_open
+                TextAction.COPY_LINK -> R.string.link_copy
+                TextAction.COPY -> R.string.copy_text
+                TextAction.PASTE -> R.string.paste_text
+                TextAction.SHARE -> R.string.selection_share
+            }
+            SelectionContent.Item(action.ordinal + 1, view.context.getString(title), action == TextAction.PASTE,
+                action == TextAction.COPY || action == TextAction.SHARE)
+        }
+        val ordinary = freeActions.map(items::getValue)
+        return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
+            last?.row ?: row, last?.endCol?.minus(1) ?: column, hit?.url) {
+            override fun isCurrent() = selected != null && current(selected)
+            override fun actions(free: Boolean) =
+                if (free || selected == null) ordinary else selected.hit.actions.map(items::getValue)
+
+            override fun perform(id: Int, free: Boolean, selectedText: String) {
+                if (this@TerminalController.view !== view || view.currentSession !== session) return
+                when (val action = TextAction.entries.getOrNull(id - 1) ?: return) {
+                    TextAction.COPY -> setClipboard(selectedText)
+                    TextAction.PASTE -> onPasteTextFromClipboard(session)
+                    TextAction.SHARE -> {
+                        val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, selectedText)
+                        view.context.startActivity(Intent.createChooser(share, null))
+                    }
+                    else -> if (!free && selected != null) performLink(action, selected)
+                }
+            }
+        }
     }
 
     /** 请求显示软键盘前的门控；返回 false 时本次请求不再继续。 */

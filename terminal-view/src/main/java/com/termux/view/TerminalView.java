@@ -63,6 +63,7 @@ public final class TerminalView extends View {
     public TerminalRenderer mRenderer;
 
     public TerminalViewClient mClient;
+    public Runnable onSelectionFrame;
 
     private TextSelectionCursorController mTextSelectionCursorController;
 
@@ -251,7 +252,7 @@ public final class TerminalView extends View {
 
             @Override public void onLongPress(MotionEvent event) {
                 cancelScrollMotion();
-                if (mGestureRecognizer.isInProgress() || mClient.onLongPress(event)) return;
+                if (mGestureRecognizer.isInProgress() || !isGridTouch(event) || mClient.onLongPress(event)) return;
                 if (!isSelectingText()) {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     startTextSelectionMode(event);
@@ -555,6 +556,15 @@ public final class TerminalView extends View {
     @Override
     public boolean isOpaque() {
         return true;
+    }
+
+    public long getBindingGeneration() { return mBindingGeneration; }
+
+    public boolean isGridTouch(MotionEvent event) {
+        if (mEmulator == null || mRenderer == null) return false;
+        int col = getCursorX(event.getX()), row = getCursorY(event.getY());
+        return event.getY() >= 0 && event.getY() < getHeight() && col >= 0 && col < mEmulator.mColumns
+            && row >= -mEmulator.getScreen().getActiveTranscriptRows() && row < mEmulator.mRows;
     }
 
     /**
@@ -1040,14 +1050,17 @@ public final class TerminalView extends View {
         return true;
     }
 
+    private boolean mSelectionBackDown;
+
     @Override
     public boolean onKeyPreIme(int keyCode, KeyEvent event) {
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
             mClient.logInfo(LOG_TAG, "onKeyPreIme(keyCode=" + keyCode + ", event=" + event + ")");
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             cancelRequestAutoFill();
-            if (isSelectingText()) {
-                stopTextSelectionMode();
+            if (isSelectingText() || (mSelectionBackDown && event.getAction() == KeyEvent.ACTION_UP)) {
+                mSelectionBackDown = event.getAction() == KeyEvent.ACTION_DOWN;
+                dismissTextSelectionMode();
                 return true;
             } else if (mClient.shouldBackButtonBeMappedToEscape()) {
                 // Intercept back button to treat it as escape:
@@ -1462,9 +1475,11 @@ public final class TerminalView extends View {
         } else {
             checkInputContext();
             syncViewport();
+            if (onSelectionFrame != null) onSelectionFrame.run();
             // Render and hit-test with the same fractional viewport, only for local history.
             int[] sel = mDefaultSelectors;
             if (mTextSelectionCursorController != null) {
+                mTextSelectionCursorController.validateContent();
                 mTextSelectionCursorController.getSelectors(sel);
             }
 

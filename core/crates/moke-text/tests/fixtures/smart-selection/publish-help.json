@@ -1,0 +1,14 @@
+{
+  "source": "Package publishing help output with a reserved example domain.",
+  "columns": 36,
+  "stream": "       to a registry. The default registry is <https://example.org>. This",
+  "rows": [
+    "       to a registry. The default re",
+    "gistry is <https://example.org>. Thi",
+    "s"
+  ],
+  "target": "https://example.org",
+  "start": 47,
+  "end": 66,
+  "action": "open"
+}

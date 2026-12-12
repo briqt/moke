@@ -1,0 +1,11 @@
+{
+  "source": "Long directory listing with numeric ownership and a normalized relative path.",
+  "columns": 80,
+  "stream": "-rw-rw-r-- 1 1000 1000 4572 2026-12-11 23:36 src/library/text/reader.rs",
+  "rows": [
+    "-rw-rw-r-- 1 1000 1000 4572 2026-12-11 23:36 src/library/text/reader.rs"
+  ],
+  "target": null,
+  "path": "src/library/text/reader.rs",
+  "start": 45
+}

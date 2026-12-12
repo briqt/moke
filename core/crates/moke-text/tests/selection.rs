@@ -1,0 +1,228 @@
+use moke_text::*;
+use serde_json::Value;
+
+fn stamp() -> SelectionStamp {
+    SelectionStamp {
+        session_id: "test".into(),
+        binding: 1,
+        alternate: false,
+        screen_epoch: 0,
+        generation: 1,
+        shift: 0,
+        version: 1,
+    }
+}
+
+fn snapshot(lines: &[&str], columns: i32) -> TextSnapshot {
+    let mut rows = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut col = 0;
+        let mut layout = Vec::new();
+        for c in line.chars() {
+            let width = if c.is_ascii() { 1 } else { 2 };
+            layout.extend([width, c.len_utf16() as u8]);
+            col += i32::from(width);
+        }
+        let padding = usize::try_from(columns - col).unwrap();
+        layout.extend([1, 1].repeat(padding));
+        rows.push(TextRow {
+            row: i as i32,
+            start_col: 0,
+            wraps_next: i + 1 < lines.len(),
+            text: format!("{line}{}", " ".repeat(padding)),
+            layout,
+        });
+    }
+    TextSnapshot {
+        stamp: stamp(),
+        columns,
+        touch_row: 0,
+        touch_col: 0,
+        left: TextEdge::Start,
+        right: TextEdge::Margin,
+        rows,
+        explicit_links: None,
+    }
+}
+
+#[test]
+fn annotated_actions_and_spans() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smart-selection");
+    let mut opened = 0;
+    let mut forwarded = 0;
+    for file in std::fs::read_dir(dir).unwrap() {
+        let file = file.unwrap().path();
+        let f: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let lines = f["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect::<Vec<_>>();
+        let cols = f["columns"].as_i64().unwrap() as i32;
+        let mut s = snapshot(&lines, cols);
+        let start = f["start"].as_i64().unwrap_or(-1) as i32;
+        let end = f["end"].as_i64().unwrap_or(-1) as i32;
+        let url = f["target"].as_str();
+        for point in 0..cols * lines.len() as i32 {
+            s.touch_row = point / cols;
+            s.touch_col = point % cols;
+            let hit = recognize_selection(
+                &s,
+                SelectionCaps {
+                    can_open: true,
+                    can_forward: true,
+                },
+            )
+            .unwrap();
+            let expected = url.filter(|_| (start..end).contains(&point));
+            assert_eq!(hit.url.as_deref(), expected, "{file:?} at {point}");
+            if let Some(uri) = expected {
+                assert_eq!(hit.copy_text, uri);
+                let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
+                    .map(|row| GridSpan {
+                        row,
+                        start_col: (start - row * cols).max(0),
+                        end_col: (end - row * cols).min(cols),
+                    })
+                    .collect();
+                assert_eq!(spans, hit.spans);
+                let action = if f["action"] == "forward" {
+                    forwarded += 1;
+                    assert_eq!(
+                        hit.forward,
+                        Some(ForwardEndpoint {
+                            host: "localhost".into(),
+                            port: 5173
+                        })
+                    );
+                    TextAction::ForwardOpen
+                } else {
+                    opened += 1;
+                    TextAction::Open
+                };
+                assert_eq!(
+                    hit.actions,
+                    [action, TextAction::CopyLink, TextAction::Paste]
+                );
+            } else {
+                assert_eq!(
+                    hit.actions,
+                    free_selection_actions(),
+                    "unexpected action at {point} in {file:?}"
+                );
+            }
+        }
+    }
+    assert!(opened > 0 && forwarded > 0);
+}
+
+#[test]
+fn boundaries_authorities_and_capabilities() {
+    let caps = SelectionCaps {
+        can_open: true,
+        can_forward: true,
+    };
+    for bad in [
+        "ftp://x/https://example.org",
+        "http://",
+        "http://0x7f000001",
+        "http://127.1",
+        "https://user@example.org",
+        "https://[::1",
+        "http://x:65536",
+        "http://x:/",
+        "http://x/%az",
+        "https://x/a\\b",
+        "prefixhttps://x",
+        "│https://example.org",
+        "http://x/a\u{202e}b",
+    ] {
+        let s = snapshot(&[bad], 80);
+        for col in 0..bad.len() as i32 {
+            let mut at = s.clone();
+            at.touch_col = col;
+            assert!(
+                recognize_selection(&at, caps).unwrap().url.is_none(),
+                "{bad}"
+            );
+        }
+    }
+    let mut s = snapshot(&["HTTP://LOCALHOST/a_(b))"], 50);
+    for (open, forward, len) in [(true, true, 3), (true, false, 2), (false, true, 2)] {
+        let hit = recognize_selection(
+            &s,
+            SelectionCaps {
+                can_open: open,
+                can_forward: forward,
+            },
+        )
+        .unwrap();
+        assert_eq!(hit.copy_text, "HTTP://LOCALHOST/a_(b)");
+        assert_eq!(hit.actions.len(), len);
+    }
+    s.left = TextEdge::Cut;
+    assert!(recognize_selection(&s, caps).unwrap().url.is_none());
+    s.rows[0].layout.pop();
+    assert!(recognize_selection(&s, caps).is_none());
+}
+
+#[test]
+fn pad_is_skipped_but_both_halves_of_a_wide_glyph_hit() {
+    let mut s = snapshot(&["去 http://x/", "文件 OK"], 13);
+    let first = &mut s.rows[0];
+    first.text.pop();
+    *first.layout.last_mut().unwrap() = 0;
+    let caps = SelectionCaps {
+        can_open: true,
+        can_forward: false,
+    };
+    s.touch_row = 1;
+    for col in 0..4 {
+        s.touch_col = col;
+        let hit = recognize_selection(&s, caps).unwrap();
+        assert_eq!(hit.copy_text, "http://x/文件");
+        assert_eq!(
+            hit.spans[0],
+            GridSpan {
+                row: 0,
+                start_col: 3,
+                end_col: 12
+            }
+        );
+        assert_eq!(
+            hit.spans[1],
+            GridSpan {
+                row: 1,
+                start_col: 0,
+                end_col: 4
+            }
+        );
+    }
+    s.touch_row = 0;
+    s.touch_col = 12;
+    let pad = recognize_selection(&s, caps).unwrap();
+    assert!(pad.url.is_none());
+    assert_eq!(pad.copy_text, " ");
+}
+
+#[test]
+fn fallback_word_is_physical_and_nested_links_belong_to_outer_uri() {
+    let caps = SelectionCaps {
+        can_open: false,
+        can_forward: false,
+    };
+    let mut s = snapshot(&["词，语word", "rest ok"], 10);
+    s.touch_col = 4;
+    assert_eq!(
+        recognize_selection(&s, caps).unwrap().copy_text,
+        "词，语word"
+    );
+    let uri = "https://example.org/?next=http://localhost:80";
+    let mut s = snapshot(&[uri], 64);
+    s.touch_col = 35;
+    let hit = recognize_selection(&s, caps).unwrap();
+    assert_eq!(hit.url.as_deref(), Some(uri));
+    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+}
