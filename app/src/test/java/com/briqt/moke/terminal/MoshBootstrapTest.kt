@@ -43,4 +43,32 @@ class MoshBootstrapTest {
         assertEquals(null, MoshBootstrap.parsePid("MOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA"))
         assertEquals(null, MoshBootstrap.parsePid("[mosh-server detached, pid = 1]"))
     }
+
+    @Test
+    fun `recognizes a server without mosh-server from any common shell`() {
+        val missing = listOf(
+            127 to "bash: line 1: mosh-server: command not found",
+            127 to "sh: 1: mosh-server: not found",
+            127 to "zsh:1: command not found: mosh-server",
+            127 to "fish: Unknown command: mosh-server",
+            1 to "mosh-server: Command not found.",
+            127 to "",
+        )
+        for ((status, stderr) in missing) {
+            assertEquals(stderr, MoshBootstrap.Failure.ServerMissing, MoshBootstrap.classify(status, stderr))
+        }
+    }
+
+    @Test
+    fun `keeps the tail of other mosh-server errors and passes success through`() {
+        assertEquals(null, MoshBootstrap.classify(0, "[mosh-server detached, pid = 42]"))
+        val noisy = (1..20).joinToString("\n") { "motd line $it" } +
+            "\nmosh-server needs a UTF-8 native locale to run.\n\n"
+        val failure = MoshBootstrap.classify(1, noisy) as MoshBootstrap.Failure.Exited
+        assertEquals(1, failure.status)
+        assertTrue(failure.diagnostics.endsWith("mosh-server needs a UTF-8 native locale to run."))
+        assertEquals(6, failure.diagnostics.lines().size)
+        assertEquals(MoshBootstrap.Failure.Exited(null, ""), MoshBootstrap.classify(null, ""))
+        assertTrue(MoshBootstrap.diagnostics("x".repeat(2000)).length <= 601)
+    }
 }

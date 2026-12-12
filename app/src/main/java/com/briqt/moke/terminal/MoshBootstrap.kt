@@ -27,6 +27,31 @@ object MoshBootstrap {
         return Connect(port, m.groupValues[2])
     }
 
+    /** 引导命令没跑成的原因；文案由调用方本地化。 */
+    sealed interface Failure {
+        /** 远端找不到 mosh-server（未安装，或不在 SSH 登录的 PATH 里）。 */
+        data object ServerMissing : Failure
+        /** mosh-server 自己报错退出；[diagnostics] 为截短后的 stderr，可能为空。 */
+        data class Exited(val status: Int?, val diagnostics: String) : Failure
+    }
+
+    // csh/tcsh 找不到命令时退出码是 1，只能靠输出认。
+    private val MISSING = Regex("""mosh-server:?\s*(command )?not found|not found:\s*mosh-server|unknown command:?\s*'?mosh-server""", RegexOption.IGNORE_CASE)
+
+    /** 退出码 0 返回 null。127 是 POSIX shell 的「找不到命令」，mosh-server 自身不会用它。 */
+    fun classify(exitStatus: Int?, stderr: String): Failure? = when {
+        exitStatus == 0 -> null
+        exitStatus == 127 || MISSING.containsMatchIn(stderr) -> Failure.ServerMissing
+        else -> Failure.Exited(exitStatus, diagnostics(stderr))
+    }
+
+    /** 报错只留末尾几行：远端 shell 的启动脚本可能刷屏，真正的原因在最后。 */
+    fun diagnostics(text: String, maxLines: Int = 6, maxChars: Int = 600): String {
+        val lines = text.lines().map { it.trimEnd() }.filter { it.isNotBlank() }.takeLast(maxLines)
+        val joined = lines.joinToString("\n")
+        return if (joined.length <= maxChars) joined else "…" + joined.takeLast(maxChars)
+    }
+
     /**
      * 无客户端联络时 mosh-server 自我了断的时限（秒）。
      *
