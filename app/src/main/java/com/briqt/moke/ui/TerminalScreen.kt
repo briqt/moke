@@ -754,11 +754,10 @@ fun TerminalScreen(
 
             attachmentUploads?.let { uploads ->
                 val attachment by ts.attachments.collectAsState()
-                val alive by ts.alive.collectAsState()
                 attachment?.let { status ->
                     AttachmentBar(
                         status = status,
-                        canInsert = alive,
+                        canInsert = alive && dataReady && !connectFailed,
                         onConfirm = { uploads.confirm(ts) },
                         onCancel = { uploads.cancel(ts) },
                         onRetry = { uploads.retry(ts) },

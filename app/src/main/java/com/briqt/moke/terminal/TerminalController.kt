@@ -109,10 +109,16 @@ class TerminalController(
     }
 
     /** Types [text] into [session] as a paste (bracketed when the program asked for it), without Enter. */
-    internal fun pasteText(session: TerminalSession, text: String) {
+    private fun pasteText(session: TerminalSession, text: String) {
         val emulator = session.emulator ?: return
         view?.mokePrepareForUserInput()
         emulator.paste(text)
+    }
+
+    internal fun tryPasteText(session: TerminalSession, text: String): Boolean {
+        if (!session.tryPaste(text)) return false
+        view?.mokePrepareForUserInput()
+        return true
     }
 
     private fun toast(text: Int) {

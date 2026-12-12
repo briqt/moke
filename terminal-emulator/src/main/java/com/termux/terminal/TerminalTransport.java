@@ -30,6 +30,9 @@ public interface TerminalTransport {
     /** 用户输入字节 -> 远端。 */
     void write(byte[] data, int offset, int count);
 
+    /** Accept a complete input frame only when ready. Unsupported transports decline without writing. */
+    default boolean tryWrite(byte[] data) { return false; }
+
     /**
      * One complete encoded scroll batch, separate from reliable keyboard/paste/protocol input.
      * Asynchronous transports must retain the token and recheck it immediately before stream I/O,
