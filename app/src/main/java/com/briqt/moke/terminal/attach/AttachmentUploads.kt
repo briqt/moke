@@ -21,12 +21,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +69,22 @@ class AttachmentUploads(
     internal class Batch {
         lateinit var job: Job
         @Volatile var abortConnection: (() -> Unit)? = null
+
+        private val pendingProgress = AtomicReference<AttachmentStatus.Uploading?>()
+
+        /** Coalesce IO updates and check ownership on the same main scope as cancel and completion. */
+        fun reportProgress(
+            scope: CoroutineScope,
+            progress: AttachmentStatus.Uploading,
+            status: MutableStateFlow<AttachmentStatus?>,
+            current: () -> Batch?,
+        ) {
+            if (pendingProgress.getAndSet(progress) != null) return
+            scope.launch {
+                val latest = pendingProgress.getAndSet(null) ?: return@launch
+                if (current() === this@Batch && job.isActive) status.value = latest
+            }
+        }
 
         fun cancel(scope: CoroutineScope, timeoutMs: Long = FORCE_ABORT_MS): Job {
             job.cancel()
@@ -249,9 +267,9 @@ class AttachmentUploads(
                                     },
                                     onProgress = { n ->
                                         bytes = n
-                                        if (job.isActive) {
-                                            ts.attachments.value = AttachmentStatus.Uploading(described.size, finished + n, totalBytes)
-                                        }
+                                        batch.reportProgress(
+                                            scope, AttachmentStatus.Uploading(described.size, finished + n, totalBytes), ts.attachments,
+                                        ) { batches[ts.id] }
                                     },
                                     cancelled = { !job.isActive },
                                 )
