@@ -243,6 +243,7 @@ fun TerminalScreen(
     // 修饰键三态（一次性/锁定/关）：附加键与面板共用一份状态，并同步给 controller 供 IME 输入使用。
     var mods by remember(ts.id) { mutableStateOf(Modifiers()) }
     val extraKeyConfig = remember(extraKeysLayout) { ExtraKeyLayout.parseConfig(extraKeysLayout) }
+    val panelKeys = remember(extraKeyConfig) { panelSections(extraKeyConfig) }
     val extraKeyRows = remember(extraKeyConfig) { ExtraKeyLayout.rows(extraKeyConfig) }
     // 全键盘面板是否展开（浮在终端之上，不挤压终端 → 不触发远端 resize）。
     var panelOpen by remember(ts.id) { mutableStateOf(false) }
@@ -508,7 +509,7 @@ fun TerminalScreen(
         val reachableMods = buildSet {
             flat.filterIsInstance<ExtraKey.Mod>().forEach { add(it.kind) }
             if (hasPanelTrigger) {
-                panelSections(extraKeysLayout).flatMap { it.rows.flatten() }
+                panelKeys.flatMap { it.rows.flatten() }
                     .filterIsInstance<ExtraKey.Mod>()
                     .forEach { add(it.kind) }
             }
@@ -655,7 +656,7 @@ fun TerminalScreen(
                     // 因此不会出现 rc.2 那种边框与内容各走各的。
                     KeyboardPanelOverlay(
                         visible = panelOpen && extraKeysVisible && !showComposer,
-                        sections = remember(extraKeysLayout) { panelSections(extraKeysLayout) },
+                        sections = panelKeys,
                         mods = mods,
                         keyHeight = extraKeyConfig.height,
                         onKey = { key -> mods = sendKey(ts, controller, mods, key) },

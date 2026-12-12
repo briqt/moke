@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod attachment;
+mod extra_keys;
 mod host_form;
 mod identity;
 mod lists;
@@ -12,6 +13,7 @@ mod tmux_wire;
 mod transfer_plan;
 
 pub use attachment::*;
+pub use extra_keys::*;
 pub use host_form::*;
 pub use identity::*;
 pub use lists::*;
