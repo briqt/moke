@@ -475,7 +475,11 @@ private fun ExtraKeysBarEditor(
                 contentAlignment = Alignment.Center,
             ) {
                 if (!trying) {
-                    CenteredItem(maxWidth = MokeDimens.terminalControlsMaxWidth) {
+                    // Same frame as the live bar (width cap, cutout inset, padding, gaps) so edit and try line up.
+                    CenteredItem(
+                        maxWidth = MokeDimens.terminalControlsMaxWidth,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                    ) {
                         EditableSlotGrid(config = config, onTapSlot = onTapSlot, onSwapSlots = onSwapSlots)
                     }
                 } else ExtraKeys(
@@ -569,16 +573,16 @@ private fun EditableSlotGrid(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp)
+                .padding(horizontal = 5.dp, vertical = 4.dp)
                 .onGloballyPositioned { coords -> layoutHolder.gridCoords = coords },
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             for (row in 0..1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(if (draggingSlot?.first == row) 2f else 0f),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     for (col in 0 until config.columns) {
                         val pos = row to col
