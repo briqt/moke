@@ -69,11 +69,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
+import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.KeyEntry
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
-import com.briqt.moke.data.uniqueKeyName
+import com.briqt.moke.data.uniqueKeyNameFromNames
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.KeyGenAlgorithm
 import com.briqt.moke.terminal.KeyParseError
@@ -104,12 +106,12 @@ internal fun copyPublicKey(context: Context, publicKey: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KeysScreen(
-    keys: List<KeyEntry>,
-    keyState: ListState<KeyEntry>,
+    keys: List<KeySummary>,
+    keyState: ListState<KeySummary>,
     hostsUsing: (String) -> Int,
     onAdd: (KeyCreateMode) -> Unit,
-    onOpen: (KeyEntry) -> Unit,
-    onDelete: suspend (KeyEntry) -> StoreResult<Unit>,
+    onOpen: (KeySummary) -> Unit,
+    onDelete: suspend (KeySummary) -> StoreResult<Unit>,
     onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -118,7 +120,7 @@ fun KeysScreen(
     val entries = (keyState as? ListState.Ready)?.items ?: keys
     var addMenu by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<KeyEntry?>(null) }
+    var pendingDelete by remember { mutableStateOf<KeySummary?>(null) }
     var deleteFailure by remember { mutableStateOf<StoreFailure?>(null) }
 
     Scaffold(
@@ -326,11 +328,11 @@ private fun KeysEmpty(padding: PaddingValues, onAdd: (KeyCreateMode) -> Unit) {
 fun KeyEditScreen(
     initial: KeyEntry?,
     createMode: KeyCreateMode,
-    keys: List<KeyEntry>,
-    keyState: ListState<KeyEntry> = ListState.Ready(keys),
+    keys: List<KeySummary>,
+    keyState: ListState<KeySummary> = ListState.Ready(keys),
     hostsUsing: (String) -> Int = { 0 },
     onSave: suspend (KeyEntry, Boolean) -> StoreResult<KeyEntry>,
-    onDelete: suspend (KeyEntry) -> StoreResult<Unit>,
+    onDelete: suspend (KeySummary) -> StoreResult<Unit>,
     onRetryKeys: () -> Unit = {},
     onClose: (savedId: String?) -> Unit,
 ) {
@@ -476,7 +478,7 @@ fun KeyEditScreen(
                     }
                     KeyCreateMode.GENERATE -> {
                         val finalName = if (editing) name.trim() else {
-                            name.trim().ifEmpty { uniqueKeyName(algorithm.defaultName, entries, ignoreId = id) }
+                            name.trim().ifEmpty { uniqueKeyNameFromNames(algorithm.defaultName, entries.filter { it.id != id }.map { it.name.trim() }) }
                         }
                         val generated = withContext(Dispatchers.Default) {
                             SshKeys.generate(algorithm, passphrase, comment = finalName)
@@ -513,7 +515,7 @@ fun KeyEditScreen(
                                 val parsed = inspected.key
                                 val finalName = if (editing) explicitName else {
                                     explicitName.ifEmpty {
-                                        uniqueKeyName(parsed.comment.ifBlank { parsed.algorithmLabel }, entries, ignoreId = id)
+                                        uniqueKeyNameFromNames(parsed.comment.ifBlank { parsed.algorithmLabel }, entries.filter { it.id != id }.map { it.name.trim() })
                                     }
                                 }
                                 KeyEntry(
@@ -557,7 +559,7 @@ fun KeyEditScreen(
         failure = null
         scope.launch {
             try {
-                when (val result = onDelete(entry)) {
+                when (val result = onDelete(entry.summary())) {
                     is StoreResult.Saved -> onClose(null)
                     is StoreResult.Failed -> {
                         failure = result.reason
@@ -831,7 +833,7 @@ fun KeyEditScreen(
 
     if (confirmDelete && initial != null) {
         KeyDeleteConfirmDialog(
-            entry = initial,
+            entry = initial.summary(),
             dependentHosts = hostsUsing(initial.id),
             onConfirm = {
                 confirmDelete = false
@@ -912,7 +914,7 @@ private fun KeyMetadataSummary(
 
 @Composable
 private fun KeyDeleteConfirmDialog(
-    entry: KeyEntry,
+    entry: KeySummary,
     dependentHosts: Int,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,

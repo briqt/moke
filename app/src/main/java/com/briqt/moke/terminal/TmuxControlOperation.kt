@@ -1,7 +1,6 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.ConnectionBinding
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -12,12 +11,10 @@ import net.schmizz.sshj.SSHClient
 /** A mutation owns its SSH connection; closing the data channel cannot discard its reply. */
 internal fun execTmuxOwned(
     connector: SshConnector,
-    host: Host,
-    jumpHost: Host?,
-    network: NetworkEntry?,
+    binding: ConnectionBinding,
     command: String,
     dialHost: String? = null,
-): String? = connector.connect(host, jumpHost, network, dialHost = dialHost).use { connected ->
+): String? = connector.connect(binding, dialHost = dialHost).use { connected ->
     execTmuxChannel(connected.client, command)
 }
 

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.data.summary
 import java.io.IOException
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.net.NetworkException
@@ -29,7 +30,7 @@ class SftpStatTest {
             SFTPException(StatusCode.NO_SUCH_PATH, "not NO_SUCH_FILE"),
             IOException("transport"),
             IllegalStateException("wrapped", IOException("transport")),
-            IllegalStateException("outer", RuntimeException(NetworkException("LOGIN_EXPIRED", NetworkEntry(id = "n"), "expired"))),
+            IllegalStateException("outer", RuntimeException(NetworkException("LOGIN_EXPIRED", NetworkEntry(id = "n").summary(), "expired"))),
         )
         errors.forEach { expected ->
             val error = runCatching { readSftpStat("file") { throw expected } }.exceptionOrNull()

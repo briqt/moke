@@ -361,7 +361,7 @@ internal class NetworkRuntime(
         Deletion(identity.generation, retired)
     }
 
-    fun forget(network: Network, deletion: Deletion = invalidateIdentity(network)): Boolean = gate(network.id).withLock {
+    fun forget(network: Network, deletion: Deletion = invalidateIdentity(network), localOnly: Boolean = false): Boolean = gate(network.id).withLock {
         if (!synchronized(lock) { identity(network.id).generation == deletion.generation }) return@withLock true
         if (!network.tailnet) {
             val old = synchronized(lock) { running.values.filter { it.network.id == network.id && it.generation < deletion.generation } }
@@ -373,7 +373,7 @@ internal class NetworkRuntime(
         files.clearLoggedIn(network.id)
         var run = synchronized(lock) { running[network.instanceId] }
         var loggedOut = true
-        if (run == null && files.hasState(network.id)) {
+        if (!localOnly && run == null && files.hasState(network.id)) {
             ensureInitialized()
             val temporary = Run(network, deletion.retired ?: 0, now())
             try {
@@ -383,7 +383,7 @@ internal class NetworkRuntime(
             } catch (_: Exception) { loggedOut = false }
         }
         if (run != null) {
-            loggedOut = runCatching { bridge.logout(network.instanceId) }.isSuccess && loggedOut
+            if (!localOnly) loggedOut = runCatching { bridge.logout(network.instanceId) }.isSuccess && loggedOut
             if (runCatching { stop(run) }.isFailure) return@withLock loggedOut
         }
         deletePendingFiles(network)

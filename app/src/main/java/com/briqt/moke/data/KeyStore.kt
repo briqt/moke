@@ -31,6 +31,8 @@ data class KeyEntry(
     val algorithmLabel: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 ) {
+    override fun toString(): String = "KeyEntry(id=$id)"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -92,13 +94,28 @@ class KeyStore internal constructor(
     fun refresh() { reads.update { it + 1 } }
     private fun decode(raw: String?): DecodedHosts = decodeHosts(raw, decrypt)
 
-    suspend fun commit(entry: KeyEntry, editing: Boolean): StoreResult<KeyEntry> = withContext(Dispatchers.IO) {
+    suspend fun commit(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> = withContext(Dispatchers.IO) {
         try {
             var result: StoreResult<KeyEntry> = StoreResult.Failed(StoreFailure.UNREADABLE)
             dataStore.edit { prefs ->
                 val decoded = decode(prefs[key])
                 if (decoded.unreadable) return@edit
-                when (val prepared = prepareKeyEdit(parseKeys(decoded.json), entry, editing)) {
+                val records = parseKeys(decoded.json)
+                val live = records.firstOrNull { it.id == entry.id }
+                val draft = when {
+                    original == null || live == null -> entry
+                    original.id != entry.id -> {
+                        result = StoreResult.Failed(StoreFailure.CONFLICT)
+                        return@edit
+                    }
+                    entry.copy(name = original.name) == original -> live.copy(name = entry.name)
+                    live.privateKeyPem != original.privateKeyPem || live.passphrase != original.passphrase -> {
+                        result = StoreResult.Failed(StoreFailure.CONFLICT)
+                        return@edit
+                    }
+                    else -> entry
+                }
+                when (val prepared = prepareKeyEdit(records, draft, editing)) {
                     is StoreResult.Failed -> result = prepared
                     is StoreResult.Saved -> {
                         val encrypted = encodeKeys(prepared.value.items, encrypt)

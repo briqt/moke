@@ -54,7 +54,7 @@ data class TransferTask(
     val fraction: Float? get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
 
     fun toJson(): JSONObject = JSONObject().apply {
-        destination?.let { put("destination", it.toJson()) }
+        destination?.takeIf { it.persistable }?.let { put("destination", it.toJson()) }
         put("id", id)
         put("hostId", hostId)
         put("hostLabel", hostLabel)
@@ -75,7 +75,7 @@ data class TransferTask(
 
     companion object {
         fun fromJson(o: JSONObject) = TransferTask(
-            destination = o.optJSONObject("destination")?.let(UploadDestination::fromJson),
+            destination = o.optJSONObject("destination")?.let(UploadDestination::fromJson)?.takeIf { it.persistable },
             id = o.optString("id", UUID.randomUUID().toString()),
             hostId = o.optString("hostId", ""),
             hostLabel = o.optString("hostLabel", ""),

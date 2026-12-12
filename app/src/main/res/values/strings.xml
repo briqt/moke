@@ -499,6 +499,7 @@
     <string name="route_missing_network">This host\'s network was deleted. Edit the host to choose another.</string>
     <string name="route_jump_chain">This host\'s jump host uses a jump host itself. Only one jump host is supported.</string>
     <string name="route_unreadable_networks">Couldn\'t read saved networks. The stored data has been kept. Try again.</string>
+    <string name="route_changed">Connection settings have changed. Open the connection again.</string>
     <string name="route_loading">Saved hosts are still loading. Try again in a moment.</string>
     <string name="net_via">[moke] Connecting through “%1$s”…</string>
     <string name="net_err_needs_login">“%1$s” is not logged in.</string>

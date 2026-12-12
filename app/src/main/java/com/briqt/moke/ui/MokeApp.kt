@@ -39,11 +39,11 @@ import com.briqt.moke.terminal.HostKeyChangePrompt
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.ui.theme.MokeMono
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.KeyEntry
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkKind
-import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.terminal.Tmux
@@ -60,7 +60,7 @@ enum class HomeTab { Connections, Sessions, Settings }
  */
 sealed interface Screen {
     data object Home : Screen
-    data class Edit(val host: Host?, val back: Screen = Home) : Screen
+    data class Edit(val hostId: String?, val back: Screen = Home) : Screen
     data class Terminal(val sessionId: String, val visit: Any = Any()) : Screen
     data object Appearance : Screen
     data object TerminalSettings : Screen
@@ -80,9 +80,9 @@ sealed interface Screen {
     data object SyncSetup : Screen
     data class SyncBackup(val backup: com.briqt.moke.sync.RemoteBackup) : Screen
 
-    /** Keep the opening snapshot: a read failure must not turn an existing editor into a new entry. */
-    data class NetworkEdit(val kind: NetworkKind, val entry: NetworkEntry?, val back: Screen) : Screen
-    data class KeyEdit(val entry: KeyEntry?, val createMode: KeyCreateMode = KeyCreateMode.GENERATE, val back: Screen = Keys) : Screen
+    /** Resolve the saved row only inside the editor. */
+    data class NetworkEdit(val kind: NetworkKind, val entryId: String?, val back: Screen) : Screen
+    data class KeyEdit(val entryId: String?, val createMode: KeyCreateMode = KeyCreateMode.GENERATE, val back: Screen = Keys) : Screen
 
     /**
      * 远端文件页。[sessionId] 非空表示关联到指定终端会话（可把路径发回该终端），
@@ -279,16 +279,16 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             homeTab = HomeTab.Sessions
         } else screen = target
     }
-    fun editHost(host: Host, back: Screen = Screen.Home) {
+    fun editHost(host: HostSummary, back: Screen = Screen.Home) {
         val latest = (hostsState as? ListState.Ready)?.items?.firstOrNull { it.id == host.id } ?: host
-        screen = Screen.Edit(latest, back)
+        screen = Screen.Edit(latest.id, back)
     }
-    fun resolveRecoveryHost(fallback: Host, recovery: NetworkRecovery): Host =
+    fun resolveRecoveryHost(fallback: HostSummary, recovery: NetworkRecovery): HostSummary =
         recovery.targetHostId?.let { id ->
             ((hostsState as? ListState.Ready)?.items ?: hosts).firstOrNull { it.id == id }
         } ?: fallback
     fun openNetworkRecovery(recovery: NetworkRecovery, back: Screen) {
-        recovery.network?.let { entry -> screen = Screen.NetworkEdit(entry.kind, entry, back) }
+        recovery.network?.let { entry -> screen = Screen.NetworkEdit(entry.kind, entry.id, back) }
     }
 
     // Browser results are tied to the current request; returning to the app remains a user action.
@@ -307,40 +307,45 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     }
 
     /** 绑定好 ViewModel 的网络表单：网络页路由与主机编辑的全屏层共用。 */
-    val networkEditor: @Composable (NetworkKind, NetworkEntry?, (String?) -> Unit) -> Unit = { kind, entry, onClose ->
-        NetworkEditScreen(
-            kind = kind,
-            initial = entry,
-            networks = networks,
-            live = networkLive,
-            loginFlows = loginFlows,
-            hostsUsing = vm::hostsUsing,
-            moshHostsUsing = vm::moshHostsUsing,
-            liveSessionsUsing = vm::liveSessionsUsing,
-            onWatch = vm::watchNetworks,
-            onSave = vm::saveNetwork,
-            onLogin = vm::loginTailnet,
-            onReopenLogin = vm::reopenLoginUrl,
-            onCancelLogin = vm::cancelLogin,
-            onLogout = vm::logoutTailnet,
-            onDelete = vm::deleteNetwork,
-            onClose = onClose,
-            networkState = networksState,
-            onRetryNetworks = vm::retryNetworkReads,
-        )
+    val networkEditor: @Composable (NetworkKind, String?, (String?) -> Unit) -> Unit = { kind, id, onClose ->
+        EditorRecord(id, vm::networkForEditing, { onClose(null) }) { entry ->
+            NetworkEditScreen(
+                kind = kind,
+                initial = entry,
+                networks = networks,
+                live = networkLive,
+                loginFlows = loginFlows,
+                hostsUsing = vm::hostsUsing,
+                moshHostsUsing = vm::moshHostsUsing,
+                liveSessionsUsing = vm::liveSessionsUsing,
+                onWatch = vm::watchNetworks,
+                onSave = vm::saveNetwork,
+                onLogin = vm::loginTailnet,
+                onReopenLogin = vm::reopenLoginUrl,
+                onCancelLogin = vm::cancelLogin,
+                onLogout = vm::logoutTailnet,
+                onDelete = vm::deleteNetwork,
+                onClose = onClose,
+                networkState = networksState,
+                onRetryNetworks = vm::retryNetworkReads,
+            )
+        }
     }
-    val keyEditor: @Composable (KeyEntry?, KeyCreateMode, (String?) -> Unit) -> Unit = { entry, mode, onClose ->
-        KeyEditScreen(
-            initial = entry,
-            createMode = mode,
-            keys = keys,
-            keyState = keysState,
-            hostsUsing = vm::hostsUsingKey,
-            onSave = vm::saveKey,
-            onDelete = vm::deleteKey,
-            onRetryKeys = vm::retryNetworkReads,
-            onClose = onClose,
-        )
+
+    val keyEditor: @Composable (String?, KeyCreateMode, (String?) -> Unit) -> Unit = { id, mode, onClose ->
+        EditorRecord(id, vm::keyForEditing, { onClose(null) }) { entry ->
+            KeyEditScreen(
+                initial = entry,
+                createMode = mode,
+                keys = keys,
+                keyState = keysState,
+                hostsUsing = vm::hostsUsingKey,
+                onSave = { draft, editing -> vm.saveKey(draft, editing, entry) },
+                onDelete = vm::deleteKey,
+                onRetryKeys = vm::retryNetworkReads,
+                onClose = onClose,
+            )
+        }
     }
 
     // 点后台保活通知：只有一个会话就直接进它，多个就进会话列表；停在文件页的先断开 SFTP。
@@ -370,11 +375,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val backEnabled = screen !is Screen.Edit && screen !is Screen.NetworkEdit && screen !is Screen.KeyEdit && screen !is Screen.SyncSetup &&
         screen !is Screen.FileViewer && (screen !is Screen.Home || homeTab != HomeTab.Connections)
     // 打开文件页：断开旧的（若有）并按新主机建连；显式记录返回落点与可选回写会话。
-    val openSessionFiles: (Host, com.briqt.moke.terminal.TermSession?, String?, Screen) -> Unit = { host, cwdFrom, sendSessionId, back ->
+    val openSessionFiles: (HostSummary, com.briqt.moke.terminal.TermSession?, String?, Screen) -> Unit = { host, cwdFrom, sendSessionId, back ->
         vm.openFiles(host, cwdFrom)
         screen = Screen.Files(host.id, sendSessionId, back)
     }
-    val openHostFiles: (Host) -> Unit = { host ->
+    val openHostFiles: (HostSummary) -> Unit = { host ->
         vm.openHostFiles(host)
         screen = Screen.Files(host.id, null, Screen.Home)
     }
@@ -424,7 +429,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onReorderSessionGroups = { vm.setSessionGroupOrder(it) },
             onToggleSessionGroupCollapse = { vm.toggleSessionGroupCollapsed(it) },
             onAddHost = { screen = Screen.Edit(null) },
-            onEditHost = { screen = Screen.Edit(it) },
+            onEditHost = { screen = Screen.Edit(it.id) },
             onOpenHostFiles = openHostFiles,
             onDuplicateHost = { vm.duplicate(it) },
             onDeleteHost = { vm.delete(it) },
@@ -454,7 +459,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onOpenSync = { screen = Screen.Sync },
             syncSubtitle = syncSubtitle,
             preflight = vm::preflight,
-            onLoginNetwork = { screen = Screen.NetworkEdit(NetworkKind.TAILSCALE, it, Screen.Home) },
+            onLoginNetwork = { screen = Screen.NetworkEdit(NetworkKind.TAILSCALE, it.id, Screen.Home) },
             hostsState = hostsState,
             networkState = networksState,
             onRetryReads = vm::retryNetworkReads,
@@ -469,26 +474,28 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             },
         )
 
-        is Screen.Edit -> key(s.host?.id ?: "new-host") {
-            HostEditScreen(
-                initial = s.host,
-                allHosts = hosts,
-                onSave = { vm.saveHost(it, editing = s.host != null) },
-                onSaved = { if (screen == s) returnTo(s.back) },
-                onCancel = { if (screen == s) returnTo(s.back) },
-                savedFingerprint = vm::savedFingerprint,
-                onClearFingerprint = vm::clearFingerprint,
-                networks = networks,
-                networkLive = networkLive,
-                networkState = networksState,
-                hostStoreState = hostsState,
-                onRetryNetworks = vm::retryNetworkReads,
-                networkEditor = { kind, initial, onClose -> networkEditor(kind, initial, onClose) },
-                keys = keys,
-                keyState = keysState,
-                keyEditor = { initial, mode, onClose -> keyEditor(initial, mode, onClose) },
-                loadDevices = vm::tailnetDevices,
-            )
+        is Screen.Edit -> key(s.hostId ?: "new-host") {
+            EditorRecord(s.hostId, vm::hostForEditing, { returnTo(s.back) }) { initial ->
+                HostEditScreen(
+                    initial = initial,
+                    allHosts = hosts,
+                    onSave = { vm.saveHost(it, editing = initial != null, original = initial) },
+                    onSaved = { if (screen == s) returnTo(s.back) },
+                    onCancel = { if (screen == s) returnTo(s.back) },
+                    savedFingerprint = { vm.savedFingerprint(it.summary()) },
+                    onClearFingerprint = { vm.clearFingerprint(it.summary()) },
+                    networks = networks,
+                    networkLive = networkLive,
+                    networkState = networksState,
+                    hostStoreState = hostsState,
+                    onRetryNetworks = vm::retryNetworkReads,
+                    networkEditor = { kind, initial, onClose -> networkEditor(kind, initial?.id, onClose) },
+                    keys = keys,
+                    keyState = keysState,
+                    keyEditor = { initial, mode, onClose -> keyEditor(initial?.id, mode, onClose) },
+                    loadDevices = vm::tailnetDevices,
+                )
+            }
         }
 
         is Screen.Keys -> KeysScreen(
@@ -496,14 +503,14 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             keyState = keysState,
             hostsUsing = vm::hostsUsingKey,
             onAdd = { mode -> screen = Screen.KeyEdit(null, mode, Screen.Keys) },
-            onOpen = { entry -> screen = Screen.KeyEdit(entry, KeyCreateMode.GENERATE, Screen.Keys) },
+            onOpen = { entry -> screen = Screen.KeyEdit(entry.id, KeyCreateMode.GENERATE, Screen.Keys) },
             onDelete = vm::deleteKey,
             onRetry = vm::retryNetworkReads,
             onBack = { screen = Screen.Home; homeTab = HomeTab.Settings },
         )
 
-        is Screen.KeyEdit -> key(s.entry?.id ?: "new-key-${s.createMode.name}") {
-            keyEditor(s.entry, s.createMode) { if (screen == s) returnTo(s.back) }
+        is Screen.KeyEdit -> key(s.entryId ?: "new-key-${s.createMode.name}") {
+            keyEditor(s.entryId, s.createMode) { if (screen == s) returnTo(s.back) }
         }
 
         is Screen.Networks -> NetworksScreen(
@@ -512,7 +519,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             loginFlows = loginFlows,
             onWatch = vm::watchNetworks,
             onAdd = { kind -> screen = Screen.NetworkEdit(kind, null, Screen.Networks) },
-            onOpen = { e -> screen = Screen.NetworkEdit(e.kind, e, Screen.Networks) },
+            onOpen = { e -> screen = Screen.NetworkEdit(e.kind, e.id, Screen.Networks) },
             onBack = { screen = Screen.Home; homeTab = HomeTab.Settings },
             networkState = networksState,
             onRetry = vm::retryNetworkReads,
@@ -547,14 +554,14 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 networkLive = networkLive,
                 loginFlows = loginFlows,
                 onWatchNetworks = vm::watchNetworks,
-                onLogin = { e -> screen = Screen.NetworkEdit(e.kind, e, s) },
+                onLogin = { e -> screen = Screen.NetworkEdit(e.kind, e.id, s) },
                 onDone = { vm.clearLastRestore(); screen = Screen.Sync },
                 onBack = { screen = Screen.Sync },
             )
         }
 
-        is Screen.NetworkEdit -> key(s.entry?.id ?: s.kind.name) {
-            networkEditor(s.kind, s.entry) { if (screen == s) returnTo(s.back) }
+        is Screen.NetworkEdit -> key(s.entryId ?: s.kind.name) {
+            networkEditor(s.kind, s.entryId) { if (screen == s) returnTo(s.back) }
         }
 
         is Screen.Terminal -> {
@@ -638,7 +645,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         // 连接失败 → 改配置：失败的会话只有一行报错，关掉它，编辑的是主机的**最新**配置
                         // （ts.host 是打开那一刻的快照）。
                         onEditHost = editFailedHost,
-                        onLoginNetwork = { n -> screen = Screen.NetworkEdit(n.kind, n, Screen.Terminal(ts.id)) },
+                        onLoginNetwork = { n -> screen = Screen.NetworkEdit(n.kind, n.id, Screen.Terminal(ts.id)) },
                         onRecover = { recovery ->
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> openNetworkRecovery(recovery, Screen.Terminal(ts.id))
@@ -1142,4 +1149,24 @@ private fun HostKeyChangedDialog(
             }
         },
     )
+}
+
+@Composable
+private fun <T> EditorRecord(id: String?, load: suspend (String) -> StoreResult<T>, close: () -> Unit, content: @Composable (T?) -> Unit) {
+    if (id == null) {
+        content(null)
+        return
+    }
+    var attempt by remember(id) { mutableStateOf(0) }
+    var result by remember(id, attempt) { mutableStateOf<StoreResult<T>?>(null) }
+    LaunchedEffect(id, attempt) { result = load(id) }
+    when (val record = result) {
+        null -> androidx.compose.material3.CircularProgressIndicator()
+        is StoreResult.Saved -> content(record.value)
+        is StoreResult.Failed -> Column {
+            Text(stringResource(com.briqt.moke.data.storeFailureMessage(record.reason)))
+            TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+            TextButton(onClick = close) { Text(stringResource(R.string.action_back)) }
+        }
+    }
 }

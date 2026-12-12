@@ -3,10 +3,11 @@ package com.briqt.moke.terminal
 import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.R
-import com.briqt.moke.data.Host
+import com.briqt.moke.data.ConnectionAccess
+import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.SessionPersistence
@@ -16,14 +17,12 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.TmuxTargetStamp
-import com.briqt.moke.data.resolveRoute
+import com.briqt.moke.data.summaries
+import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.storeFailureMessage
 import com.briqt.moke.localized
-import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
-import com.briqt.moke.net.needsLogin
-import com.briqt.moke.net.recovery
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import java.util.UUID
@@ -53,12 +52,12 @@ import kotlinx.coroutines.withContext
 /** The connection and scrollback outlive their currently attached Android view. */
 class TermSession(
     val id: String,
-    val host: Host,
+    val host: HostSummary,
     val controller: TerminalController,
     val session: TerminalSession,
     val transport: TerminalTransport,
-    val jumpHost: Host?,
-    val network: NetworkEntry?,
+    val jumpHost: HostSummary?,
+    val network: NetworkSummary?,
     val scopeKey: TmuxScope,
     val tmuxIntent: TmuxIntent,
     val title: StateFlow<String>,
@@ -94,7 +93,7 @@ class TermSession(
     internal val isClosedByUser: Boolean get() = closedByUser
     internal fun markUserClosed() { closedByUser = true }
     val recovery = MutableStateFlow<NetworkRecovery?>(null)
-    val loginNetwork = MutableStateFlow<NetworkEntry?>(null)
+    val loginNetwork = MutableStateFlow<NetworkSummary?>(null)
     private val telnetCharsetState = MutableStateFlow(host.telnetCharset)
     private val telnetBackspaceState = MutableStateFlow(host.telnetBackspace)
     val telnetCharset: StateFlow<TelnetCharset> = telnetCharsetState.asStateFlow()
@@ -177,12 +176,13 @@ class SessionManager(
     private val scripts by lazy { TmuxScripts.load(appContext) }
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private val networkEpochs = ConcurrentHashMap<String, AtomicLong>()
+    internal val connectionAccess = ConnectionAccess(hostStore, networkStore, keyStore, storeMutex, ::networkEpoch)
     private val choiceTickets = TmuxChoiceTickets()
     val tmuxMemoryMutex: Mutex get() = storeMutex
     private val trackerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val tmuxJobs = ConcurrentHashMap<String, Job>()
     // Decode one snapshot for all live sessions. A later session starts with fresh store values.
-    private val configurations = combine(hostStore.state, networkStore.state, keyStore.state, ::Triple)
+    private val configurations = combine(hostStore.summaries, networkStore.summaries, keyStore.summaries, ::Triple)
         .shareIn(trackerScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
     private val scrollSetup = settingsStore.tmuxScrollSetup
         .shareIn(trackerScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
@@ -190,9 +190,9 @@ class SessionManager(
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
 
     fun open(
-        host: Host,
-        jumpHost: Host? = null,
-        network: NetworkEntry? = null,
+        host: HostSummary,
+        jumpHost: HostSummary? = null,
+        network: NetworkSummary? = null,
         refusal: String? = null,
         carryFrom: TermSession? = null,
         startupCommand: String? = null,
@@ -200,6 +200,7 @@ class SessionManager(
         rememberEpoch: Long = 0L,
         observeTmux: Boolean = false,
         ephemeral: Boolean = false,
+        suppressLogin: Boolean = false,
     ): TermSession {
         val id = UUID.randomUUID().toString()
         val nonce = id.replace("-", "")
@@ -249,10 +250,10 @@ class SessionManager(
             onTitle = { if (alive.value) title.value = it.orEmpty() },
             onDirectory = { created?.onDirectory(it) },
         )
-        val onNetworkError: (NetworkException) -> Unit = { error ->
+        val onRecovery: (NetworkRecovery) -> Unit = { recovery ->
             created?.let {
-                it.recovery.value = error.recovery
-                it.loginNetwork.value = error.network.takeIf { error.needsLogin }
+                it.recovery.value = recovery
+                it.loginNetwork.value = recovery.network.takeIf { recovery.kind == RecoveryKind.LOGIN_NETWORK }
             }
         }
         val observer = nonce.takeIf { !host.isTelnet && (host.useMosh || actualIntent != TmuxIntent.None || observeTmux) }
@@ -260,15 +261,15 @@ class SessionManager(
             refusal != null -> RefusedTransport(refusal)
             host.isTelnet -> TelnetTransport(
                 host = host, context = appContext, jumpHost = jumpHost, network = network,
-                onNetworkError = onNetworkError,
+                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
             )
             host.useMosh -> MoshTransport(
-                host, appContext, jumpHost, command, network, onNetworkError,
-                observerNonce = observer, tmuxScripts = scripts,
+                host, appContext, jumpHost, command, network, onRecovery,
+                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer, tmuxScripts = scripts,
             )
             else -> SshTransport(
                 host = host, context = appContext, jumpHost = jumpHost, network = network,
-                onNetworkError = onNetworkError, startupCommand = command,
+                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
                 observerNonce = observer, tmuxScripts = scripts, observeDefaultShell = observeTmux,
             )
         }
@@ -344,13 +345,13 @@ class SessionManager(
     }
 
     internal suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
-        resolveRoute(hostId, hostStore.state.first(), networkStore.state.first(), keyStore.state.first())
+        resolveRouteSummaries(hostId, hostStore.summaries.first(), networkStore.summaries.first(), keyStore.summaries.first())
     }
 
     private fun trackTmux(ts: TermSession) {
         tmuxJobs[ts.id] = trackerScope.launch {
             val tracker = SessionTmuxTracker(ts.scopeKey) { state, binding -> setupScroll(ts, state, binding) }
-            val routeFlow = configurations.map { (hosts, networks, keys) -> resolveRoute(ts.host.id, hosts, networks, keys) }
+            val routeFlow = configurations.map { (hosts, networks, keys) -> resolveRouteSummaries(ts.host.id, hosts, networks, keys) }
             combine(ts.tmuxState, routeFlow, scrollSetup, ::Triple).collect { (state, route, setup) ->
                 if (get(ts.id) !== ts) return@collect
                 updateTmuxRoute(ts, route)
@@ -409,11 +410,11 @@ class SessionManager(
     fun openTmux(
         source: TermSession,
         target: TmuxSessionRef,
-        jumpHost: Host? = null,
-        network: NetworkEntry? = null,
+        jumpHost: HostSummary? = null,
+        network: NetworkSummary? = null,
         refusal: String? = null,
         detachOthers: Boolean = false,
-        host: Host = source.host,
+        host: HostSummary = source.host,
         rememberEpoch: Long = 0L,
     ): TermSession = open(
         host = host, jumpHost = jumpHost, network = network, refusal = refusal,

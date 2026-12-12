@@ -5,11 +5,13 @@
 
 mod pty;
 mod restore;
+mod route;
 mod sync;
 mod telnet;
 
 pub use pty::*;
 pub use restore::*;
+pub use route::*;
 pub use sync::*;
 pub use telnet::*;
 

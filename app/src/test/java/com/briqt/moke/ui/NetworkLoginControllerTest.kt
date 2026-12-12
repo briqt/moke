@@ -1,5 +1,7 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.summary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreFailure
@@ -29,9 +31,9 @@ class NetworkLoginControllerTest {
         val holds = ConcurrentHashMap<String, Long>()
         val keys = ConcurrentHashMap<Long, String>()
         @Volatile var finishing = false
-        override fun hold(entry: NetworkEntry, attempt: Long) { holds[entry.id] = attempt }
-        override fun end(entry: NetworkEntry, attempt: Long) { holds.remove(entry.id, attempt) }
-        override fun begin(entry: NetworkEntry, authKey: String, attempt: Long): String {
+        override fun hold(entry: NetworkSummary, attempt: Long) { holds[entry.id] = attempt }
+        override fun end(entry: NetworkSummary, attempt: Long) { holds.remove(entry.id, attempt) }
+        override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String {
             val gate = gates.computeIfAbsent(attempt) { Gate() }
             keys[attempt] = authKey
             entered.put(attempt)
@@ -57,10 +59,10 @@ class NetworkLoginControllerTest {
     }
 
     private class PreparingBackend : NetworkLoginBackend {
-        data class Owner(val entry: NetworkEntry, val attempt: Long)
+        data class Owner(val entry: NetworkSummary, val attempt: Long)
         class Gate(val owner: Owner) {
             val release = CountDownLatch(1)
-            var result: StoreResult<NetworkEntry> = StoreResult.Saved(owner.entry)
+            var result: StoreResult<NetworkSummary> = StoreResult.Saved(owner.entry)
             var failure: Exception? = null
         }
         val preparing = LinkedBlockingQueue<Gate>()
@@ -70,12 +72,12 @@ class NetworkLoginControllerTest {
         val ended = LinkedBlockingQueue<Owner>()
         @Volatile var finishing = false
 
-        override fun hold(entry: NetworkEntry, attempt: Long) { holds[entry.id] = Owner(entry, attempt) }
-        override fun end(entry: NetworkEntry, attempt: Long) {
+        override fun hold(entry: NetworkSummary, attempt: Long) { holds[entry.id] = Owner(entry, attempt) }
+        override fun end(entry: NetworkSummary, attempt: Long) {
             ended.put(Owner(entry, attempt))
             holds.computeIfPresent(entry.id) { _, current -> current.takeUnless { it.attempt == attempt } }
         }
-        override suspend fun prepare(entry: NetworkEntry): StoreResult<NetworkEntry> {
+        override suspend fun prepare(entry: NetworkSummary): StoreResult<NetworkSummary> {
             val owner = holds.getValue(entry.id)
             val gate = Gate(owner)
             gates[owner.attempt] = gate
@@ -86,7 +88,7 @@ class NetworkLoginControllerTest {
             gate.failure?.let { throw it }
             return gate.result
         }
-        override fun begin(entry: NetworkEntry, authKey: String, attempt: Long): String {
+        override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String {
             began.put(Owner(entry, attempt))
             return "https://login.example/$attempt"
         }
@@ -123,7 +125,7 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val attempt = f.backend.next()
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             f.backend.release(attempt)
             f.settle()
             assertTrue(f.controller.flows.value.isEmpty())
@@ -137,7 +139,7 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val attempt = f.backend.next()
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             f.backend.release(attempt, fail = true)
             f.settle()
             assertTrue(f.controller.flows.value.isEmpty())
@@ -170,7 +172,7 @@ class NetworkLoginControllerTest {
             val first = f.backend.next()
             f.controller.login(entry, "", true)
             val second = f.backend.next()
-            f.controller.complete(entry, first)
+            f.controller.complete(entry.summary(), first)
             assertEquals(second, f.controller.flows.value.getValue(entry.id).attempt)
             assertEquals(second, f.backend.holds[entry.id])
             f.backend.release(first)
@@ -186,7 +188,7 @@ class NetworkLoginControllerTest {
             f.backend.release(f.backend.next())
             f.settle()
             val request = f.controller.url.value!!
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             assertNull(f.controller.consume(request))
             f.controller.reopen(entry.id)
             assertNull(f.controller.url.value)
@@ -204,7 +206,7 @@ class NetworkLoginControllerTest {
             assertNull(f.controller.consume(request))
             f.controller.reopen(entry.id)
             assertEquals(request.url, f.controller.url.value?.url)
-            f.controller.complete(entry, request.attempt)
+            f.controller.complete(entry.summary(), request.attempt)
             assertTrue(f.controller.flows.value.isEmpty())
             assertTrue(f.backend.holds.isEmpty())
         } finally { f.close() }
@@ -266,7 +268,7 @@ class NetworkLoginControllerTest {
             assertEquals(StoreResult.Saved(entry), f.controller.login(entry, "", false))
             val gate = f.backend.next()
             assertEquals(gate.owner.attempt, f.controller.flows.value.getValue(entry.id).attempt)
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             assertTrue(f.backend.holds.isEmpty())
             gate.release.countDown()
             f.settle()
@@ -307,12 +309,12 @@ class NetworkLoginControllerTest {
             assertEquals(second.owner, f.backend.holds[entry.id])
             assertEquals(second.owner.attempt, f.controller.flows.value.getValue(entry.id).attempt)
             assertTrue(f.failures.isEmpty())
-            second.result = StoreResult.Saved(entry.copy(revision = 9))
+            second.result = StoreResult.Saved(entry.copy(revision = 9).summary())
             second.release.countDown()
             f.settle()
-            assertEquals(listOf(PreparingBackend.Owner(entry.copy(revision = 9), second.owner.attempt)), f.backend.began.toList())
+            assertEquals(listOf(PreparingBackend.Owner(entry.copy(revision = 9).summary(), second.owner.attempt)), f.backend.began.toList())
             assertEquals(second.owner.attempt, f.controller.url.value?.attempt)
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             assertTrue(f.backend.holds.isEmpty())
         } finally { f.close() }
     }
@@ -323,7 +325,7 @@ class NetworkLoginControllerTest {
         try {
             assertEquals(StoreResult.Saved(saved), f.controller.login(entry, "", false))
             val gate = f.backend.next()
-            assertEquals(saved, gate.owner.entry)
+            assertEquals(saved.summary(), gate.owner.entry)
             gate.result = StoreResult.Failed(StoreFailure.UNREADABLE)
             gate.release.countDown()
             f.settle()
@@ -337,7 +339,7 @@ class NetworkLoginControllerTest {
             assertTrue(f.backend.began.isEmpty())
             assertTrue(f.backend.holds.isEmpty())
             assertNull(f.controller.url.value)
-            assertTrue(f.backend.ended.all { it.entry == saved })
+            assertTrue(f.backend.ended.all { it.entry == saved.summary() })
         } finally { f.close() }
     }
 
@@ -382,7 +384,7 @@ class NetworkLoginControllerTest {
         try {
             assertEquals(StoreResult.Saved(entry), f.controller.login(entry, "", false))
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(change(entry.copy(revision = 9)))
+            gate.result = StoreResult.Saved(change(entry.copy(revision = 9)).summary())
             gate.release.countDown()
             f.settle()
             assertEquals(StoreFailure.CONFLICT, (f.failures.single() as NetworkLoginPreparationException).reason)
@@ -390,7 +392,7 @@ class NetworkLoginControllerTest {
             assertTrue(f.backend.began.isEmpty())
             assertTrue(f.backend.holds.isEmpty())
             assertNull(f.controller.url.value)
-            assertTrue(f.backend.ended.all { it.entry == entry })
+            assertTrue(f.backend.ended.all { it.entry == entry.summary() })
         } finally { f.close() }
     }
 
@@ -405,16 +407,16 @@ class NetworkLoginControllerTest {
         try {
             assertEquals(StoreResult.Saved(saved), f.controller.login(entry, "", false))
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared)
+            gate.result = StoreResult.Saved(prepared.summary())
             gate.release.countDown()
             f.settle()
-            assertEquals(listOf(PreparingBackend.Owner(prepared, gate.owner.attempt)), f.backend.began.toList())
+            assertEquals(listOf(PreparingBackend.Owner(prepared.summary(), gate.owner.attempt)), f.backend.began.toList())
             assertEquals(gate.owner.attempt, f.controller.url.value?.attempt)
-            f.controller.complete(entry, gate.owner.attempt)
+            f.controller.complete(entry.summary(), gate.owner.attempt)
             assertTrue(f.backend.holds.isEmpty())
             assertTrue(f.controller.flows.value.isEmpty())
             assertNull(f.controller.url.value)
-            assertEquals(listOf(PreparingBackend.Owner(prepared, gate.owner.attempt)), f.backend.ended.toList())
+            assertEquals(listOf(PreparingBackend.Owner(prepared.summary(), gate.owner.attempt)), f.backend.ended.toList())
         } finally { f.close() }
     }
 
@@ -424,12 +426,12 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared)
+            gate.result = StoreResult.Saved(prepared.summary())
             gate.release.countDown()
             f.settle()
-            f.controller.cancel(entry)
+            f.controller.cancel(entry.summary())
             assertTrue(f.backend.holds.isEmpty())
-            assertEquals(listOf(PreparingBackend.Owner(prepared, gate.owner.attempt)), f.backend.ended.toList())
+            assertEquals(listOf(PreparingBackend.Owner(prepared.summary(), gate.owner.attempt)), f.backend.ended.toList())
             assertTrue(f.controller.flows.value.isEmpty())
             assertNull(f.controller.url.value)
         } finally { f.close() }
@@ -441,13 +443,13 @@ class NetworkLoginControllerTest {
         try {
             f.controller.login(entry, "", false)
             val gate = f.backend.next()
-            gate.result = StoreResult.Saved(prepared)
+            gate.result = StoreResult.Saved(prepared.summary())
             gate.release.countDown()
             f.settle()
             f.scope.cancel()
             withTimeout(5_000) { f.root.join() }
             assertTrue(f.backend.holds.isEmpty())
-            assertEquals(listOf(PreparingBackend.Owner(prepared, gate.owner.attempt)), f.backend.ended.toList())
+            assertEquals(listOf(PreparingBackend.Owner(prepared.summary(), gate.owner.attempt)), f.backend.ended.toList())
             assertTrue(f.controller.flows.value.isEmpty())
             assertNull(f.controller.url.value)
         } finally { f.close() }

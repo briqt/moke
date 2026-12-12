@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.MissingKind
 import com.briqt.moke.data.NetworkEntry
@@ -21,10 +22,10 @@ class TmuxLaunchPolicyTest {
         controlUrl = "https://control.example")
     private val host = Host(id = "host", host = "target.example", username = "test-user", networkId = network.id,
         persistence = SessionPersistence.TMUX, tmuxSessionName = "chosen session")
-    private val route = Route.Ok(host, null, network)
-    private val stamp = TmuxTargetStamp.of(host, null, network)
+    private val route = Route.Ok(host.summary(), null, network.summary())
+    private val stamp = TmuxTargetStamp.of(host.summary(), null, network.summary())
     private val scope = TmuxScope(stamp, "connection", 3)
-    private val remembered = route.copy(host = host.copy(tmuxTargetStamp = stamp))
+    private val remembered = route.copy(host = host.copy(tmuxTargetStamp = stamp).summary())
 
     @Test fun `matching route accepts the current network epoch`() {
         assertTrue(TmuxLaunchPolicy.matches(scope, route, 3))
@@ -43,19 +44,19 @@ class TmuxLaunchPolicyTest {
     }
 
     @Test fun `a changed target address is not a matching route`() {
-        assertFalse(TmuxLaunchPolicy.matches(scope, route.copy(host = host.copy(host = "other-target.example")), 3))
+        assertFalse(TmuxLaunchPolicy.matches(scope, route.copy(host = host.copy(host = "other-target.example").summary()), 3))
     }
 
     @Test fun `a new tailnet identity is not a matching route`() {
-        assertFalse(TmuxLaunchPolicy.matches(scope, route.copy(network = network.copy(revision = 8)), 3))
+        assertFalse(TmuxLaunchPolicy.matches(scope, route.copy(network = network.copy(revision = 8).summary()), 3))
     }
 
     @Test fun `jump first hop overrides inactive target network metadata`() {
         val jump = Host(id = "jump", host = "jump.example", username = "jump-user", networkId = network.id)
-        val jumped = route.copy(host = host.copy(jumpHostId = jump.id), jump = jump)
-        val jumpedScope = scope.copy(targetStamp = TmuxTargetStamp.of(jumped.host, jump, network))
+        val jumped = route.copy(host = host.copy(jumpHostId = jump.id).summary(), jump = jump.summary())
+        val jumpedScope = scope.copy(targetStamp = TmuxTargetStamp.of(jumped.host, jump.summary(), network.summary()))
         assertTrue(TmuxLaunchPolicy.matches(jumpedScope, jumped.copy(host = jumped.host.copy(networkId = "hidden-network")), 3))
-        assertFalse(TmuxLaunchPolicy.matches(jumpedScope, jumped.copy(jump = jump.copy(host = "other-jump.example")), 3))
+        assertFalse(TmuxLaunchPolicy.matches(jumpedScope, jumped.copy(jump = jump.copy(host = "other-jump.example").summary()), 3))
     }
 
     @Test fun `host open always selects even with a matching saved session`() {
@@ -76,7 +77,7 @@ class TmuxLaunchPolicyTest {
 
     @Test fun `target and network changes require a fresh host choice`() {
         assertTrue(TmuxLaunchPolicy.requestsPicker(remembered.copy(host = remembered.host.copy(username = "other-user"))))
-        assertTrue(TmuxLaunchPolicy.requestsPicker(remembered.copy(network = network.copy(revision = 8))))
+        assertTrue(TmuxLaunchPolicy.requestsPicker(remembered.copy(network = network.copy(revision = 8).summary())))
     }
 
     @Test fun `host picker policy does not erase the saved preference`() {

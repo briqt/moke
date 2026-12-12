@@ -157,7 +157,7 @@ fun TerminalScreen(
     onClose: () -> Unit,
     onEditHost: () -> Unit,
     /** 连接因网络需要登录而失败时去登录（登录完回到这里，由用户点重连）。 */
-    onLoginNetwork: (com.briqt.moke.data.NetworkEntry) -> Unit = {},
+    onLoginNetwork: (com.briqt.moke.data.NetworkSummary) -> Unit = {},
     onFontSize: (Float) -> Unit,
     onKeyboardMode: (KeyboardMode) -> Unit,
     onToggleExtraKeys: () -> Unit,

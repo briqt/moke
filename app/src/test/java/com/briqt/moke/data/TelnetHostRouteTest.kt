@@ -36,7 +36,7 @@ class TelnetHostRouteTest {
         assertTrue(sw.isTelnet)
         assertEquals("Telnet", sw.protocol)
         assertEquals("telnet 192.0.2.10", sw.connectCommand)
-        assertFalse(sw.usesKeyStore())
+        assertFalse(sw.summary().usesKeyStore())
 
         val bundle = SyncBundle(
             meta = BundleMeta("0.2.5", "android", "test", "2026-11-28T12:00:00Z"),
@@ -85,11 +85,11 @@ class TelnetHostRouteTest {
         val hosts = ListState.Ready(listOf(sshBastion, telnetSwitchViaBastion, invalidHostUsingTelnetAsJump))
         val nets = ListState.Ready(emptyList<NetworkEntry>())
 
-        val okRoute = resolveRoute("sw-via-bastion", hosts, nets)
+        val okRoute = resolveRouteSummaries("sw-via-bastion", hosts.project { it.summary() }, nets.project { it.summary() })
         assertTrue(okRoute is Route.Ok)
         assertEquals("bastion", (okRoute as Route.Ok).jump?.id)
 
-        val badRoute = resolveRoute("bad-target", hosts, nets)
+        val badRoute = resolveRouteSummaries("bad-target", hosts.project { it.summary() }, nets.project { it.summary() })
         assertEquals(Route.Missing(MissingKind.JUMP_HOST), badRoute)
     }
 

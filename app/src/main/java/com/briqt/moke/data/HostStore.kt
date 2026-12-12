@@ -118,13 +118,21 @@ class HostStore internal constructor(
     suspend fun upsert(host: Host, current: List<Host>): Boolean =
         commit(host, editing = current.any { it.id == host.id }) is StoreResult.Saved
 
-    suspend fun commit(host: Host, editing: Boolean): StoreResult<Host> = withContext(Dispatchers.IO) {
+    suspend fun commit(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> = withContext(Dispatchers.IO) {
         try {
             var result: StoreResult<Host> = StoreResult.Failed(StoreFailure.UNREADABLE)
             dataStore.edit { prefs ->
                 val current = decode(prefs[key])
                 if (current.unreadable) return@edit
-                when (val prepared = prepareHostEdit(parse(current.json), host, editing)) {
+                val records = parse(current.json)
+                val live = records.firstOrNull { it.id == host.id }
+                val draft = if (original != null && live != null) {
+                    reconcileHostCredentials(original, host, live) ?: run {
+                        result = StoreResult.Failed(StoreFailure.CONFLICT)
+                        return@edit
+                    }
+                } else host
+                when (val prepared = prepareHostEdit(records, draft, editing)) {
                     is StoreResult.Failed -> result = prepared
                     is StoreResult.Saved -> {
                         val encrypted = encode(prepared.value.items)
@@ -144,7 +152,7 @@ class HostStore internal constructor(
     }
 
     /** Remember a verified selection only while the captured connection still targets this record. */
-    suspend fun rememberTmux(host: Host, name: String, stamp: String): StoreResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun rememberTmux(host: HostSummary, name: String, stamp: String): StoreResult<Unit> = withContext(Dispatchers.IO) {
         try {
             var result: StoreResult<Unit> = StoreResult.Failed(StoreFailure.UNREADABLE)
             dataStore.edit { prefs ->
@@ -153,7 +161,7 @@ class HostStore internal constructor(
                 val current = parse(decoded.json)
                 val old = current.firstOrNull { it.id == host.id }
                 if (old == null) { result = StoreResult.Failed(StoreFailure.MISSING); return@edit }
-                if (!sameTmuxTarget(old, host) || old.persistence != SessionPersistence.TMUX || host.persistence != SessionPersistence.TMUX) {
+                if (!sameTmuxTarget(old.summary(), host) || old.persistence != SessionPersistence.TMUX || host.persistence != SessionPersistence.TMUX) {
                     result = StoreResult.Failed(StoreFailure.CONFLICT)
                     return@edit
                 }
@@ -305,4 +313,16 @@ internal fun updateHostIn(list: List<Host>, id: String, transform: (Host) -> Hos
     val idx = list.indexOfFirst { it.id == id }
     if (idx < 0) return null
     return list.toMutableList().also { it[idx] = transform(it[idx]) }
+}
+
+internal fun reconcileHostCredentials(base: Host, draft: Host, live: Host): Host? {
+    if (base.id != draft.id || live.id != draft.id || base.hostProtocol != live.hostProtocol) return null
+    fun sameAuth(a: Host, b: Host) = a.hostProtocol == b.hostProtocol && a.authType == b.authType &&
+        a.keyId == b.keyId && a.privateKeyPem == b.privateKeyPem && a.passphrase == b.passphrase
+    if (!sameAuth(base, draft) && !sameAuth(base, live) && !sameAuth(live, draft)) return null
+    if (draft.password != base.password && live.password != base.password && draft.password != live.password) return null
+    val auth = if (sameAuth(draft, base)) live else draft
+    return draft.copy(hostProtocol = auth.hostProtocol, authType = auth.authType, keyId = auth.keyId,
+        privateKeyPem = auth.privateKeyPem, passphrase = auth.passphrase,
+        password = if (auth.isTelnet) "" else if (draft.password == base.password) live.password else draft.password)
 }

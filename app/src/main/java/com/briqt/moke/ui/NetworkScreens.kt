@@ -60,6 +60,8 @@ import com.briqt.moke.R
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.MAX_TAILNET_ENTRIES
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.summary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.StoreFailure
@@ -80,7 +82,7 @@ const val MAX_TAILNETS = MAX_TAILNET_ENTRIES
 enum class TailnetPhase { CHECKING, NOT_LOGGED_IN, CONNECTING, WAITING_BROWSER, WAITING_APPROVAL, EXPIRED, LOGGED_IN, ACTIVE }
 
 fun tailnetPhase(
-    e: NetworkEntry,
+    e: NetworkSummary,
     live: MokeViewModel.NetworkLive,
     flow: MokeViewModel.LoginFlow?,
     knownPersisted: Boolean = true,
@@ -118,7 +120,7 @@ fun tailnetPhaseColor(p: TailnetPhase): Color = when (p) {
 }
 
 @Composable
-fun networkSubtitle(e: NetworkEntry): String = when (e.kind) {
+fun networkSubtitle(e: NetworkSummary): String = when (e.kind) {
     NetworkKind.TAILSCALE -> if (e.isOfficialControl) {
         "Tailscale · " + stringResource(R.string.control_official)
     } else {
@@ -160,14 +162,14 @@ private fun SubPageTopBar(title: String, onBack: () -> Unit) {
 
 @Composable
 fun NetworksScreen(
-    networks: List<NetworkEntry>,
+    networks: List<NetworkSummary>,
     live: MokeViewModel.NetworkLive,
     loginFlows: Map<String, MokeViewModel.LoginFlow>,
     onWatch: (Boolean) -> Unit,
     onAdd: (NetworkKind) -> Unit,
-    onOpen: (NetworkEntry) -> Unit,
+    onOpen: (NetworkSummary) -> Unit,
     onBack: () -> Unit,
-    networkState: ListState<NetworkEntry> = ListState.Ready(networks),
+    networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     onRetry: () -> Unit = {},
 ) {
     DisposableEffect(Unit) { onWatch(true); onDispose { onWatch(false) } }
@@ -230,7 +232,7 @@ private fun EmptyHint(text: String) {
 }
 
 @Composable
-private fun NetworkCard(e: NetworkEntry, status: String?, statusColor: Color, onClick: () -> Unit) {
+private fun NetworkCard(e: NetworkSummary, status: String?, statusColor: Color, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), shape = MokeShapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -251,7 +253,7 @@ private fun NetworkCard(e: NetworkEntry, status: String?, statusColor: Color, on
 fun NetworkEditScreen(
     kind: NetworkKind,
     initial: NetworkEntry?,
-    networks: List<NetworkEntry>,
+    networks: List<NetworkSummary>,
     live: MokeViewModel.NetworkLive,
     loginFlows: Map<String, MokeViewModel.LoginFlow>,
     hostsUsing: (String) -> Int,
@@ -265,7 +267,7 @@ fun NetworkEditScreen(
     onLogout: suspend (NetworkEntry) -> StoreResult<Unit>,
     onDelete: suspend (NetworkEntry) -> StoreResult<Unit>,
     onClose: (savedId: String?) -> Unit,
-    networkState: ListState<NetworkEntry> = ListState.Ready(networks),
+    networkState: ListState<NetworkSummary> = ListState.Ready(networks),
     onRetryNetworks: () -> Unit = {},
 ) {
     DisposableEffect(Unit) { onWatch(true); onDispose { onWatch(false) } }
@@ -376,8 +378,8 @@ fun NetworkEditScreen(
         }
     }
     val flow = loginFlows[id]
-    val phase = if (kind == NetworkKind.TAILSCALE) tailnetPhase(savedEntry ?: base, live, flow, knownPersisted = savedEntry != null) else null
-    val controlLocked = phase != null && phase != TailnetPhase.NOT_LOGGED_IN
+    val phase = if (kind == NetworkKind.TAILSCALE) tailnetPhase((savedEntry ?: base).summary(), live, flow, knownPersisted = savedEntry != null) else null
+    val controlLocked = !base.summary().invalidControl && phase != null && phase != TailnetPhase.NOT_LOGGED_IN
     val title = stringResource(when {
         savedEntry != null && kind == NetworkKind.TAILSCALE -> R.string.network_edit_tailnet
         savedEntry != null -> R.string.network_edit_proxy

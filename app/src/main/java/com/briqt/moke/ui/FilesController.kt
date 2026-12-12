@@ -4,8 +4,8 @@ import android.content.Context
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.data.FilesSort
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
@@ -55,12 +55,10 @@ import kotlinx.coroutines.withContext
 
 /** Captured before the document picker opens. No generated toString may expose connection secrets. */
 class UploadTarget internal constructor(
-    val host: Host,
-    val jumpHost: Host?,
-    val network: NetworkEntry?,
+    val hostId: String,
     val directory: String,
     val destination: UploadDestination,
-    internal val ticket: FilesWork.Ticket<SftpSession>,
+    internal val operation: Long,
 )
 
 class UploadInspection internal constructor(val target: UploadTarget, val names: List<String>, val clashes: List<String>)
@@ -68,14 +66,14 @@ data class UploadConflict(val uris: List<android.net.Uri>, val names: List<Strin
 
 /** A failure never replaces an already displayed directory with a fictional empty listing. */
 data class FilesUiState(
-    val host: Host? = null,
+    val host: HostSummary? = null,
     val path: String = "",
     val entries: List<RemoteEntry> = emptyList(),
     val loading: Boolean = false,
     val error: String = "",
     val notice: String = "",
     val terminalPath: String = "",
-    val loginNetwork: NetworkEntry? = null,
+    val loginNetwork: NetworkSummary? = null,
     val recovery: NetworkRecovery? = null,
     /** A lazy browsing connection is attached; this does not imply that SSH has connected yet. */
     val browsingActive: Boolean = false,
@@ -129,9 +127,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private var job: Job? = null
     private var viewerJob: Job? = null
     private data class Configuration(
-        val host: Host,
-        val jump: Host?,
-        val network: NetworkEntry?,
+        val host: HostSummary,
+        val jump: HostSummary?,
+        val network: NetworkSummary?,
         val refusal: String?,
         val recovery: NetworkRecovery?,
         val networkEpoch: Long = 0L,
@@ -145,7 +143,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
 
     fun open(
-        host: Host, jumpHost: Host?, network: NetworkEntry?, from: TermSession?,
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, from: TermSession?,
         refusal: String? = null, refusalRecovery: NetworkRecovery? = null,
         networkEpoch: Long = 0L,
     ) {
@@ -156,7 +154,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     /** Caller resolves the route again before retrying; never silently reuse a deleted network. */
     fun retry(
-        host: Host, jumpHost: Host?, network: NetworkEntry?, refusal: String? = null,
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
         refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L,
     ) {
         val preserve = _state.value.host?.id == host.id
@@ -168,7 +166,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     /** Reattach after returning from recovery, without replaying listing or any failed operation. */
     fun resume(
-        host: Host, jumpHost: Host?, network: NetworkEntry?, refusal: String? = null,
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
         refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L,
     ) {
         val previous = _state.value
@@ -184,7 +182,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             browsingActive = false,
         )
         if (refusal == null) {
-            val ticket = work.attach(SftpSession(host, jumpHost, appContext, network))
+            val ticket = work.attach(SftpSession(host, jumpHost, appContext, network, networkEpoch))
             work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         }
     }
@@ -198,7 +196,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
         if (config.refusal != null) return
-        val s = SftpSession(config.host, config.jump, appContext, config.network)
+        val s = SftpSession(config.host, config.jump, appContext, config.network, config.networkEpoch)
         val ticket = work.attach(s)
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         job = scope.launch {
@@ -930,8 +928,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             val state = _state.value
             val config = configuration
             if (state.canUpload && config != null && config.refusal == null && state.host?.id == config.host.id) {
-                target = UploadTarget(config.host, config.jump, config.network, state.path,
-                    config.destination, ticket)
+                target = UploadTarget(config.host.id, state.path, config.destination, ticket.operation)
             }
         }
         return target
@@ -939,11 +936,12 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun isUploadTargetCurrent(target: UploadTarget): Boolean {
         var current = false
-        work.commit(target.ticket) {
+        val ticket = work.snapshot()?.takeIf { it.operation == target.operation } ?: return false
+        work.commit(ticket) {
             val state = _state.value
             val config = configuration
             current = state.canUpload && config != null && config.refusal == null &&
-                state.host?.id == target.host.id && state.path == target.directory &&
+                state.host?.id == target.hostId && state.path == target.directory &&
                 UploadDestination.from(config.host, config.jump, config.network) == target.destination
         }
         return current
@@ -952,14 +950,15 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     /** No catch-to-empty fallback: missing files and failed/obsolete inspections are distinct. */
     suspend fun inspectUpload(target: UploadTarget, names: List<String>): UploadInspection? {
         if (!isUploadTargetCurrent(target)) return null
+        val ticket = work.snapshot()?.takeIf { it.operation == target.operation } ?: return null
         val captured = names.toList()
         return try {
             val clashes = withContext(Dispatchers.IO) {
-                work.inspectNames(target.ticket, captured) { s, name -> s.stat(RemotePath.join(target.directory, name)) != null }
+                work.inspectNames(ticket, captured) { s, name -> s.stat(RemotePath.join(target.directory, name)) != null }
             } ?: return null
             if (!isUploadTargetCurrent(target)) null else UploadInspection(target, captured, clashes)
         } catch (t: CancellationException) { throw t }
-        catch (t: Throwable) { fail(target.ticket, t); null }
+        catch (t: Throwable) { fail(ticket, t); null }
     }
 
     private fun detach(): FilesWork.Page<SftpSession>? {

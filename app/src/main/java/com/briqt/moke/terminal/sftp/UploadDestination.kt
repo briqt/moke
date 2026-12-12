@@ -1,7 +1,11 @@
 package com.briqt.moke.terminal.sftp
 
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.core.uniffi.controlUrlHasPrivateParts
+import com.briqt.moke.core.uniffi.transferDestination
+import com.briqt.moke.data.routeEndpoint
+import com.briqt.moke.data.routeSpec
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.Route
@@ -26,6 +30,8 @@ data class UploadDestination private constructor(
     private val proxyType: ProxyType?,
     private val controlUrl: String?,
 ) {
+    internal val persistable: Boolean get() = controlUrl == null || !controlUrlHasPrivateParts(controlUrl)
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("host", host)
         put("port", port)
@@ -63,16 +69,18 @@ data class UploadDestination private constructor(
             )
         }.getOrNull()
 
-        fun from(host: Host, jumpHost: Host?, network: NetworkEntry?): UploadDestination = UploadDestination(
-            host.host, host.port, host.username, jumpHost?.host, jumpHost?.port, jumpHost?.username,
-            network?.id, network?.kind, network?.revision,
-            network?.takeIf { it.kind == NetworkKind.PROXY }?.proxyHost,
-            network?.takeIf { it.kind == NetworkKind.PROXY }?.proxyPort,
-            network?.takeIf { it.kind == NetworkKind.PROXY }?.proxyType,
-            network?.takeIf { it.kind == NetworkKind.TAILSCALE }?.controlUrl,
-        )
+        fun from(host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?): UploadDestination {
+            require(network?.invalidControl != true) { "Invalid control URL" }
+            val target = transferDestination(host.routeEndpoint(), jumpHost?.routeEndpoint(), network?.routeSpec())
+            return UploadDestination(
+                target.endpoint.address, target.endpoint.port, target.endpoint.username,
+                target.jump?.address, target.jump?.port, target.jump?.username,
+                target.networkId, target.networkKind?.let(NetworkKind::valueOf), target.networkRevision,
+                target.proxyHost, target.proxyPort, target.proxyType?.let(ProxyType::valueOf), target.controlUrl,
+            )
+        }
     }
-    fun matches(route: Route.Ok): Boolean = this == from(route.host, route.jump, route.network)
+    fun matches(route: Route.Ok): Boolean = !route.host.isTelnet && route.network?.invalidControl != true && this == from(route.host, route.jump, route.network)
 }
 
 internal fun uploadDestinationMatches(destination: UploadDestination?, route: Route.Ok): Boolean =

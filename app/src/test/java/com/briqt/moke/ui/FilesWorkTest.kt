@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.summary
 import java.io.Closeable
 import com.briqt.moke.data.Host
 import java.util.concurrent.CountDownLatch
@@ -176,7 +177,7 @@ class FilesWorkTest {
     }
 
     @Test fun `upload capability is absent on paused loading failed or unknown-directory pages`() {
-        val active = FilesUiState(host = Host(id = "h"), path = "/original", browsingActive = true)
+        val active = FilesUiState(host = Host(id = "h").summary(), path = "/original", browsingActive = true)
         assertTrue(active.canUpload)
         assertFalse(active.copy(browsingActive = false).canUpload)
         assertFalse(active.copy(loading = true).canUpload)

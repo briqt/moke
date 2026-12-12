@@ -57,7 +57,7 @@ internal fun proxyConnectionChanged(a: NetworkEntry, b: NetworkEntry): Boolean =
         a.username != b.username || a.password != b.password || a.extraCaPem != b.extraCaPem
 
 /** Fields captured by a connection that must still match before it may remember a tmux session. */
-internal fun sameTmuxTarget(a: Host, b: Host): Boolean =
+internal fun sameTmuxTarget(a: HostSummary, b: HostSummary): Boolean =
     a.id == b.id && a.host == b.host && a.port == b.port && a.username == b.username &&
         a.jumpHostId == b.jumpHostId && (a.jumpHostId.isNotBlank() || a.networkId == b.networkId)
 
@@ -68,7 +68,7 @@ internal fun prepareHostEdit(current: List<Host>, entry: Host, editing: Boolean)
     val memory = when {
         entry.persistence != SessionPersistence.TMUX -> null
         old == null -> entry
-        old.persistence == SessionPersistence.TMUX && sameTmuxTarget(old, entry) -> old
+        old.persistence == SessionPersistence.TMUX && sameTmuxTarget(old.summary(), entry.summary()) -> old
         else -> null
     }
     val saved = entry.copy(

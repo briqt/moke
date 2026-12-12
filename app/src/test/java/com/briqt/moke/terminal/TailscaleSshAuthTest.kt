@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.summary
 // type: per-authentication request, cancellation, timeout and none-only regression tests
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
@@ -382,18 +383,18 @@ class TailscaleSshAuthTest {
         val network = NetworkEntry(id = "tailnet", kind = NetworkKind.TAILSCALE)
         val tssh = Host(authType = AuthType.TAILSCALE_SSH, networkId = network.id)
         val ordinary = Host(authType = AuthType.PASSWORD)
-        assertTrue(validTailscaleSshRoute(tssh, null, network))
-        assertFalse(validTailscaleSshRoute(tssh, ordinary, network))
-        assertFalse(validTailscaleSshRoute(tssh, null, null))
-        assertFalse(validTailscaleSshRoute(tssh, null, network.copy(kind = NetworkKind.PROXY)))
-        assertFalse(validTailscaleSshRoute(tssh.copy(port = 2222), null, network))
-        assertFalse(validTailscaleSshRoute(tssh, null, network.copy(id = "other-tailnet")))
-        assertTrue(validTailscaleSshRoute(ordinary, tssh, network))
-        assertFalse(validTailscaleSshRoute(ordinary, tssh.copy(port = 2222), network))
-        assertFalse(validTailscaleSshRoute(ordinary, tssh.copy(jumpHostId = "another-jump"), network))
-        assertFalse(validTailscaleSshRoute(ordinary, tssh, network.copy(id = "other-tailnet")))
-        assertFalse(validTailscaleSshRoute(ordinary, tssh, null))
+        assertTrue(validTailscaleSshRoute(tssh.summary(), null, network.summary()))
+        assertFalse(validTailscaleSshRoute(tssh.summary(), ordinary.summary(), network.summary()))
+        assertFalse(validTailscaleSshRoute(tssh.summary(), null, null))
+        assertFalse(validTailscaleSshRoute(tssh.summary(), null, network.copy(kind = NetworkKind.PROXY).summary()))
+        assertFalse(validTailscaleSshRoute(tssh.copy(port = 2222).summary(), null, network.summary()))
+        assertFalse(validTailscaleSshRoute(tssh.summary(), null, network.copy(id = "other-tailnet").summary()))
+        assertTrue(validTailscaleSshRoute(ordinary.summary(), tssh.summary(), network.summary()))
+        assertFalse(validTailscaleSshRoute(ordinary.summary(), tssh.copy(port = 2222).summary(), network.summary()))
+        assertFalse(validTailscaleSshRoute(ordinary.summary(), tssh.copy(jumpHostId = "another-jump").summary(), network.summary()))
+        assertFalse(validTailscaleSshRoute(ordinary.summary(), tssh.summary(), network.copy(id = "other-tailnet").summary()))
+        assertFalse(validTailscaleSshRoute(ordinary.summary(), tssh.summary(), null))
         // Existing password/key routes retain exactly their old validation semantics.
-        assertTrue(validTailscaleSshRoute(ordinary.copy(port = 2222), ordinary.copy(authType = AuthType.KEY), null))
+        assertTrue(validTailscaleSshRoute(ordinary.copy(port = 2222).summary(), ordinary.copy(authType = AuthType.KEY).summary(), null))
     }
 }

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.Route
 import com.briqt.moke.ui.TransferBarVisitState
@@ -27,7 +28,7 @@ import org.junit.Test
 class TransferManagerTest {
 
     private val host = Host(id = "h1", label = "prod", host = "server.example", port = 22, username = "user")
-    private val okRoute = Route.Ok(host, null, null)
+    private val okRoute = Route.Ok(host.summary(), null, null)
 
     private class MemoryStore : TransferManager.BackingStore {
         val saves = Collections.synchronizedList(mutableListOf<List<TransferTask>>())
@@ -52,6 +53,23 @@ class TransferManagerTest {
         override fun localSeekFailed(): String = "seek"
         override fun createFailed(): String = "create"
         override fun describeFailure(t: Throwable, notice: String?): String = t.message ?: "failed"
+    }
+
+    @Test fun rejectedRouteCannotCreateOrStartATransfer() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val invalid = com.briqt.moke.data.NetworkEntry(kind = com.briqt.moke.data.NetworkKind.TAILSCALE,
+                controlUrl = "https://control.example/?private").summary()
+            val manager = TransferManager(null, scope, MemoryStore(), { Route.InvalidNetwork(invalid) }, TestStrings)
+            val expected = EnqueueResult.Refused(Route.InvalidNetwork(invalid))
+            val old = UploadDestination.from(host.summary(), null, null)
+            val item = RemoteEntry("file", "/file", false, false, 1L, 0L, "")
+            assertEquals(expected, manager.enqueueDownload(host.summary(), item, null, old))
+            assertEquals(expected, manager.enqueueUpload(host.summary(), emptyList(), "/", emptyList(), old))
+            assertTrue(manager.tasks.value.isEmpty())
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -104,7 +122,7 @@ class TransferManagerTest {
             )
             manager.enqueueTasksForTest(
                 listOf(uploadTask),
-                uploadDestination = UploadDestination.from(host, null, null),
+                uploadDestination = UploadDestination.from(host.summary(), null, null),
             )
 
             withTimeout(2_000) { enteredRunning.await() }
@@ -158,7 +176,7 @@ class TransferManagerTest {
                 hostId = host.id,
                 hostLabel = host.displayName,
                 direction = TransferDirection.DOWNLOAD,
-                destination = UploadDestination.from(host, null, null),
+                destination = UploadDestination.from(host.summary(), null, null),
                 remotePath = "/srv/data.bin",
                 name = "data.bin",
                 total = 100L,
@@ -217,7 +235,7 @@ class TransferManagerTest {
                 hostId = host.id,
                 hostLabel = host.displayName,
                 direction = TransferDirection.DOWNLOAD,
-                destination = UploadDestination.from(host, null, null),
+                destination = UploadDestination.from(host.summary(), null, null),
                 remotePath = "/srv/large.iso",
                 name = "large.iso",
                 total = 4_000_000L,
@@ -487,17 +505,17 @@ class TransferManagerTest {
     private fun checkpoint() = TransferTask(
         hostId = host.id, hostLabel = host.displayName, direction = TransferDirection.DOWNLOAD,
         remotePath = "/file", name = "file", done = 45, total = 100, remoteSize = 100, remoteMtime = 12,
-        localUri = "content://downloads/1", destination = UploadDestination.from(host, null, null),
+        localUri = "content://downloads/1", destination = UploadDestination.from(host.summary(), null, null),
         state = TransferState.RUNNING,
     )
 
     @Test
     fun `retry verifies a restored download source before running the executor`() = runBlocking {
         val changed = listOf(
-            okRoute.copy(host = host.copy(host = "other")),
-            okRoute.copy(host = host.copy(port = 2222)),
-            okRoute.copy(host = host.copy(username = "other")),
-            okRoute.copy(network = com.briqt.moke.data.NetworkEntry()),
+            okRoute.copy(host = host.copy(host = "other").summary()),
+            okRoute.copy(host = host.copy(port = 2222).summary()),
+            okRoute.copy(host = host.copy(username = "other").summary()),
+            okRoute.copy(network = com.briqt.moke.data.NetworkEntry().summary()),
         )
         val task = checkpoint()
         for ((route, saved, expected) in changed.map { Triple(it, task, "download_changed") } + listOf(

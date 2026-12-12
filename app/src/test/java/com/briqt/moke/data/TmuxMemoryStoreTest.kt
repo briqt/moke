@@ -81,7 +81,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val edited = (prepareHostEdit(listOf(legacy), legacy.copy(label = "Renamed", tmuxTargetStamp = "draft-stamp"), true) as StoreResult.Saved).value.saved
         assertEquals("old-session", edited.tmuxSessionName)
         assertEquals("", edited.tmuxTargetStamp)
-        assertNotEquals(TmuxTargetStamp.of(edited, null, null), edited.tmuxTargetStamp)
+        assertNotEquals(TmuxTargetStamp.of(edited.summary(), null, null), edited.tmuxTargetStamp)
     }
 
     @Test fun `remember writes a pair without rolling back concurrent metadata or cosmetic edits`() = runBlocking {
@@ -90,9 +90,9 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         assertTrue(store.commit(target.copy(label = "Renamed", password = "synthetic-password"), true) is StoreResult.Saved)
         assertTrue(store.update(target.id) { it.copy(lastConnectedAt = 900L) })
         val current = hosts(preferences).first()
-        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(target, "verified-session", "verified-stamp"))
+        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(target.summary(), "verified-session", "verified-stamp"))
         assertEquals(listOf(current.copy(tmuxSessionName = "verified-session", tmuxTargetStamp = "verified-stamp"), neighbor), hosts(preferences))
-        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(target, "second-session", "second-stamp"))
+        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(target.summary(), "second-session", "second-stamp"))
         assertEquals(current.copy(tmuxSessionName = "second-session", tmuxTargetStamp = "second-stamp"), hosts(preferences).first())
     }
 
@@ -101,7 +101,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val store = store(preferences)
         assertTrue(store.commit(edit(target), true) is StoreResult.Saved)
         val before = raw(preferences, "hosts_json")
-        assertEquals(StoreResult.Failed(StoreFailure.CONFLICT), store.rememberTmux(target, "late-session", "late-stamp"))
+        assertEquals(StoreResult.Failed(StoreFailure.CONFLICT), store.rememberTmux(target.summary(), "late-session", "late-stamp"))
         assertEquals(before, raw(preferences, "hosts_json"))
         val saved = hosts(preferences).first()
         assertEquals("", saved.tmuxSessionName)
@@ -140,7 +140,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
             val store = store(gated)
             val edit = async { store.commit(target.copy(host = "other.example"), true) }
             editEntered.await()
-            val remember = async { store.rememberTmux(target, "late-session", "late-stamp") }
+            val remember = async { store.rememberTmux(target.summary(), "late-session", "late-stamp") }
             rememberQueued.await()
             releaseEdit.complete(Unit)
             assertTrue(edit.await() is StoreResult.Saved)
@@ -157,7 +157,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val edited = jumped.copy(networkId = "hidden-b", tmuxSessionName = "stale-name", tmuxTargetStamp = "stale-stamp")
         assertTrue(store.commit(edited, true) is StoreResult.Saved)
         assertEquals(jumped.copy(networkId = "hidden-b"), hosts(preferences).first())
-        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(jumped, "verified-session", "verified-stamp"))
+        assertEquals(StoreResult.Saved(Unit), store.rememberTmux(jumped.summary(), "verified-session", "verified-stamp"))
         assertEquals(jumped.copy(networkId = "hidden-b", tmuxSessionName = "verified-session", tmuxTargetStamp = "verified-stamp"), hosts(preferences).first())
     }
 
@@ -165,7 +165,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val preferences = preferences(target, neighbor)
         val store = store(preferences)
         assertEquals(StoreResult.Saved(Unit), store.remove(target.id))
-        assertEquals(StoreResult.Failed(StoreFailure.MISSING), store.rememberTmux(target, "late-session", "late-stamp"))
+        assertEquals(StoreResult.Failed(StoreFailure.MISSING), store.rememberTmux(target.summary(), "late-session", "late-stamp"))
         assertEquals(listOf(neighbor), hosts(preferences))
     }
 
@@ -173,15 +173,15 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val preferences = preferences(target)
         val store = store(preferences)
         val before = raw(preferences, "hosts_json")
-        assertEquals(StoreResult.Failed(StoreFailure.INVALID), store.rememberTmux(target, "session", ""))
-        assertEquals(StoreResult.Failed(StoreFailure.INVALID), store.rememberTmux(target, "", "stamp"))
+        assertEquals(StoreResult.Failed(StoreFailure.INVALID), store.rememberTmux(target.summary(), "session", ""))
+        assertEquals(StoreResult.Failed(StoreFailure.INVALID), store.rememberTmux(target.summary(), "", "stamp"))
         assertEquals(before, raw(preferences, "hosts_json"))
     }
 
     @Test fun `unreadable storage refuses memory writes and clearing`() = runBlocking {
         val preferences = preferences("hosts_json", "unreadable-ciphertext")
         val store = HostStore(preferences, encrypt, { error("unavailable test key") })
-        assertEquals(StoreResult.Failed(StoreFailure.UNREADABLE), store.rememberTmux(target, "session", "stamp"))
+        assertEquals(StoreResult.Failed(StoreFailure.UNREADABLE), store.rememberTmux(target.summary(), "session", "stamp"))
         assertEquals(StoreResult.Failed(StoreFailure.UNREADABLE), store.clearTmuxMemoryForNetwork("network-a"))
         assertEquals("unreadable-ciphertext", raw(preferences, "hosts_json"))
     }
@@ -190,7 +190,7 @@ class TmuxMemoryStoreTest : PreferencesStoreFixture() {
         val preferences = preferences(target.copy(networkId = "network-a"))
         val store = HostStore(preferences, { error("unavailable test key") }, decrypt)
         val before = raw(preferences, "hosts_json")
-        assertEquals(StoreResult.Failed(StoreFailure.ENCRYPTION), store.rememberTmux(target.copy(networkId = "network-a"), "session", "stamp"))
+        assertEquals(StoreResult.Failed(StoreFailure.ENCRYPTION), store.rememberTmux(target.copy(networkId = "network-a").summary(), "session", "stamp"))
         assertEquals(StoreResult.Failed(StoreFailure.ENCRYPTION), store.clearTmuxMemoryForNetwork("network-a"))
         assertEquals(before, raw(preferences, "hosts_json"))
     }

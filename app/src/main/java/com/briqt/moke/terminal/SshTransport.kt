@@ -3,11 +3,14 @@ package com.briqt.moke.terminal
 import android.content.Context
 import com.briqt.moke.R
 import com.briqt.moke.localized
-import com.briqt.moke.data.Host
-import com.briqt.moke.data.NetworkEntry
-import com.briqt.moke.net.NetworkException
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.data.ConnectionAccess
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.connectFailureText
-import com.briqt.moke.net.networkException
+import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.TerminalScrollToken
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
@@ -22,15 +25,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - 主机密钥走 TOFU 校验（[MokeHostKeyVerifier] + [KnownHosts]）：首次记录、变更告警。
  *  - 连接与 shell 在后台线程建立；读线程把远端输出喂给 emulator，写走单线程 executor 避免阻塞 UI。
  */
-class SshTransport(
-    private val host: Host,
+class SshTransport internal constructor(
+    private val host: HostSummary,
     context: Context,
     /** 跳板机（可空）：先连它，再经其 direct-tcpip 转发到 [host]。 */
-    private val jumpHost: Host? = null,
+    private val jumpHost: HostSummary? = null,
     /** 第一跳的网络（见 `resolveRoute`）；null = 直连。 */
-    private val network: NetworkEntry? = null,
+    private val network: NetworkSummary? = null,
     /** 经网络连不上时报给会话（需要登录时失败条给出「登录」）。 */
-    private val onNetworkError: (NetworkException) -> Unit = {},
+    private val onRecovery: (NetworkRecovery) -> Unit = {},
     /** 实时延迟回调（ms，null=测不到）。用于终端状态条显示 RTT。 */
     /**
      * 运行时覆盖的协议级启动命令（tmux 附加用）：非空时在已分配 PTY 的 SSH command channel
@@ -41,6 +44,9 @@ class SshTransport(
     private val tmuxScripts: TmuxScripts? = null,
     /** Only the explicit tmux picker/create path may observe a default login shell. */
     private val observeDefaultShell: Boolean = false,
+    private val suppressLogin: Boolean = false,
+    private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
+    expectedEpoch: Long? = null,
 ) : TerminalTransport, ForwardCapable, TmuxConnection {
 
     @Volatile override var tmuxNonce: String? = null
@@ -53,15 +59,14 @@ class SshTransport(
         if (closed) return null
         // Ownership deliberately does not enter resources: data EOF/close must not lose this ACK.
         return runCatching {
-            execTmuxOwned(SshConnector(appContext), host, jumpHost, network, command)
+            execTmuxOwned(SshConnector(appContext, access), binding, command)
         }.getOrNull()
     }
 
     /** 本次真正要 exec 的命令；null=启动远端默认 login shell。 */
-    private val effectiveStartup: String? = startupCommand?.takeIf { it.isNotBlank() }
-        ?: host.effectiveStartupCommand.ifBlank { null }
 
     private val appContext = context.applicationContext
+    private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
 
     @Volatile private var connected: SshConnector.Connected? = null
     @Volatile private var ssh: SSHClient? = null
@@ -93,8 +98,10 @@ class SshTransport(
         windowSize.initialize(TerminalWindowSize(columns, rows, cellWidthPixels, cellHeightPixels))
         Thread({
             try {
+                val commands = access.commands(binding)
+                val effectiveStartup = startupCommand?.takeIf { it.isNotBlank() } ?: commands.startup
                 // TOFU 告警等提示直接写进终端画面（这条连接天然有屏幕可写）。
-                val connector = SshConnector(appContext) { msg ->
+                val connector = SshConnector(appContext, access) { msg ->
                     val b = ("\r\n" + msg + "\r\n").toByteArray(StandardCharsets.UTF_8)
                     session.processToEmulator(b, b.size)
                 }
@@ -123,7 +130,7 @@ class SshTransport(
                 var selectedStartup = TmuxStartup(effectiveStartup)
                 withSshChannel(
                     resources,
-                    connect = { connector.connect(host, jumpHost, network, heartbeat = true, authOwner = authenticationOwner).also { connected = it } },
+                    connect = { connector.connect(binding, heartbeat = true, authOwner = authenticationOwner).also { connected = it } },
                     disconnect = { it.close() },
                     startSession = { conn ->
                         selectedStartup = sshTmuxStartup(
@@ -166,7 +173,7 @@ class SshTransport(
                     // 换行用 CR（真实回车），与附加键/文本段一致；多行逐行执行。仅发一次。
                     // tmux 覆盖（startupCommand 非空）时不注入：那条通道上跑的是 tmux 自身。
                     // 主机自配启动命令时仍注入——"登录后自动执行"对 cmd/powershell 之类同样成立。
-                    val loginCmd = host.loginCommand
+                    val loginCmd = if (suppressLogin) "" else commands.login
                     val lastOut = java.util.concurrent.atomic.AtomicLong(0L)
                     if (startupCommand == null && loginCmd.isNotBlank()) {
                         loginThread = Thread({
@@ -214,7 +221,7 @@ class SshTransport(
                     if (closeRequested.get()) {
                         session.onTransportFinished(0)
                     } else if (!established) {
-                        t.networkException()?.let(onNetworkError)
+                        t.networkRecovery()?.let(onRecovery)
                         session.onTransportConnectFailed(t.connectFailureText(appContext))
                     } else {
                         feed(session, "\r\n" + appContext.localized(R.string.ssh_connection_lost, t.message ?: "") + "\r\n")

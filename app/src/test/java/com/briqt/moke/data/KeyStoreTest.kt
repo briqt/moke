@@ -37,6 +37,17 @@ class KeyStoreTest : PreferencesStoreFixture() {
     private suspend fun storedKeys(preferences: DataStore<Preferences>): List<KeyEntry> =
         parseKeys(raw(preferences, "keys_json").removePrefix("sealed:"))
 
+    @Test fun renameKeepsMaterialRotatedAfterOpeningTheEditor() = runBlocking {
+        val store = KeyStore(preferences("keys_json", "[]"), encrypt, decrypt)
+        assertTrue(store.commit(entryA, false) is StoreResult.Saved)
+        val rotated = entryA.copy(privateKeyPem = "new material", passphrase = "new passphrase")
+        assertTrue(store.commit(rotated, true) is StoreResult.Saved)
+        val renamed = store.commit(entryA.copy(name = "Renamed"), true, original = entryA)
+        assertEquals(rotated.copy(name = "Renamed"), (renamed as StoreResult.Saved).value)
+        assertEquals(StoreResult.Failed(StoreFailure.CONFLICT),
+            store.commit(entryA.copy(privateKeyPem = "different material"), true, original = entryA))
+    }
+
     @Test
     fun `KeyEntry JSON round trip preserves all fields`() {
         assertEquals(entryA, KeyEntry.fromJson(JSONObject(entryA.toJson().toString())))
