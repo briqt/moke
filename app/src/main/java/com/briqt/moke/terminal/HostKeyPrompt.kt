@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -41,10 +40,8 @@ object HostKeyPrompt {
     )
 
     private class Pending(val request: Request) {
-        val done = CountDownLatch(1)
-
-        @Volatile
-        var trusted = false
+        var waiters = 0
+        var trusted: Boolean? = null
     }
 
     private val _pending = MutableStateFlow<Request?>(null)
@@ -60,71 +57,66 @@ object HostKeyPrompt {
     var autoTrust: Boolean = false
 
     private val lock = ReentrantLock()
-    private val slotFree = lock.newCondition()
+    private val changed = lock.newCondition()
     private var current: Pending? = null
 
-    /** 弹一次确认并阻塞等待。返回 true=用户点了信任。 */
-    fun ask(target: String, fingerprint: String, keyType: String): Boolean {
-        val deadline = System.currentTimeMillis() + TIMEOUT_MS
-        var pending: Pending? = null
-        lock.withLock {
-            while (pending == null) {
-                val active = current
-                when {
-                    // 同一台主机、同一把密钥 → 搭同一次弹窗的车，拿同一个答案。
-                    active != null &&
-                        active.request.target == target &&
-                        active.request.fingerprint == fingerprint -> pending = active
-                    active == null -> {
-                        val fresh = Pending(Request(UUID.randomUUID().toString(), target, fingerprint, keyType))
-                        current = fresh
-                        _pending.value = fresh.request
-                        pending = fresh
-                    }
-                    // 别的主机正在问：等它结束再排我的。
-                    else -> {
-                        val wait = deadline - System.currentTimeMillis()
-                        if (wait <= 0 || !slotFree.await(wait, TimeUnit.MILLISECONDS)) return false
-                    }
-                }
+    /** One cancelled handshake leaves the prompt available to any other waiters for the same key. */
+    fun ask(target: String, fingerprint: String, keyType: String, owner: TailscaleSshAuth.Owner? = null): Boolean {
+        var cancelled = false
+        val release = owner?.onCancel {
+            lock.withLock {
+                cancelled = true
+                changed.signalAll()
             }
         }
-        val waiting = pending ?: return false
-
-        val left = deadline - System.currentTimeMillis()
-        val answered = try {
-            left > 0 && waiting.done.await(left, TimeUnit.MILLISECONDS)
+        try {
+            lock.withLock {
+                var left = TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS)
+                while (!cancelled && left > 0) {
+                    val active = current
+                    if (active != null && (active.request.target != target || active.request.fingerprint != fingerprint)) {
+                        left = changed.awaitNanos(left)
+                        continue
+                    }
+                    val pending = active ?: Pending(Request(UUID.randomUUID().toString(), target, fingerprint, keyType)).also {
+                        current = it
+                        _pending.value = it.request
+                    }
+                    pending.waiters++
+                    try {
+                        while (!cancelled && pending.trusted == null && left > 0) left = changed.awaitNanos(left)
+                        return !cancelled && pending.trusted == true
+                    } finally {
+                        pending.waiters--
+                        if (pending.waiters == 0 && current === pending) clearLocked()
+                    }
+                }
+                return false
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            false
-        }
-        // 取不到答案（超时/UI 没了）一律当拒绝：宁可这次连不上，也不要静默信任一把没人看过的密钥。
-        if (!answered) {
-            finish(waiting, trusted = false)
             return false
+        } finally {
+            release?.invoke()
         }
-        return waiting.trusted
     }
 
     /** UI 回答。[id] 与当前请求不一致时忽略（过期弹窗）。 */
     fun resolve(id: String, trusted: Boolean) {
-        val pending = lock.withLock { current?.takeIf { it.request.id == id } } ?: return
-        finish(pending, trusted)
+        lock.withLock {
+            val pending = current?.takeIf { it.request.id == id } ?: return
+            pending.trusted = trusted
+            clearLocked()
+        }
     }
 
     /** 弹窗被取消（返回键 / 页面销毁）等同于拒绝。 */
     fun dismiss(id: String) = resolve(id, false)
 
-    private fun finish(pending: Pending, trusted: Boolean) {
-        lock.withLock {
-            if (current === pending) {
-                current = null
-                _pending.compareAndSet(pending.request, null)
-                slotFree.signalAll()
-            }
-        }
-        pending.trusted = trusted
-        pending.done.countDown()
+    private fun clearLocked() {
+        current = null
+        _pending.value = null
+        changed.signalAll()
     }
 
     private const val TIMEOUT_MS = 120_000L

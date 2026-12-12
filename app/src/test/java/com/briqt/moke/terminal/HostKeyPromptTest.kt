@@ -95,6 +95,29 @@ class HostKeyPromptTest {
     }
 
     @Test
+    fun cancellingOneWaiterDoesNotDismissAnotherHandshakesPrompt() {
+        val first = askAsync()
+        val request = awaitPending()
+        val owner = TailscaleSshAuth.Owner()
+        val answer = ArrayBlockingQueue<Boolean>(1)
+        val second = Thread {
+            answer.put(HostKeyPrompt.ask(request.target, request.fingerprint, request.keyType, owner))
+        }.apply { start() }
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (second.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.sleep(5)
+            assertEquals(Thread.State.TIMED_WAITING, second.state)
+            owner.cancel()
+            assertEquals(false, answer.poll(2, TimeUnit.SECONDS))
+            assertEquals(request, HostKeyPrompt.pending.value)
+            HostKeyPrompt.resolve(request.id, true)
+            assertEquals(true, first.poll(2, TimeUnit.SECONDS))
+        } finally {
+            owner.cancel()
+        }
+    }
+
+    @Test
     fun `不同主机的首连排队，各自拿到自己的答案`() {
         val first = askAsync("a.example:22")
         val firstReq = awaitPending()

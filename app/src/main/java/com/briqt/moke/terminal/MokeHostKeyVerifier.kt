@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SshHostKeyVerdict
 import com.briqt.moke.localized
 import net.schmizz.sshj.common.KeyType
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
@@ -24,32 +25,44 @@ class MokeHostKeyVerifier(
     private val namespace: String? = null,
 ) : HostKeyVerifier {
 
-    override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
+    override fun verify(hostname: String, port: Int, key: PublicKey): Boolean =
+        verifyFingerprint(
+            hostname, port, HostKeyFingerprint.of(key), keyTypeOf(HostKeyFingerprint.hostKeyOf(key)),
+            legacy = { HostKeyFingerprint.legacyOf(key) },
+        ) == SshHostKeyVerdict.TRUST
+
+    internal fun verifyFingerprint(
+        hostname: String,
+        port: Int,
+        fp: String,
+        keyType: String,
+        legacy: () -> String?,
+        owner: TailscaleSshAuth.Owner? = null,
+    ): SshHostKeyVerdict {
         val id = KnownHosts.idOf(hostname, port, namespace)
         val address = KnownHosts.idOf(hostname, port)
-        val fp = HostKeyFingerprint.of(key)
         val saved = known.stored(id)
-        return when (HostKeyFingerprint.check(saved, key)) {
+        return when (HostKeyFingerprint.check(saved, fp, legacy)) {
             HostKeyFingerprint.Result.UNKNOWN -> {
-                if (!HostKeyPrompt.autoTrust && !HostKeyPrompt.ask(id, fp, keyTypeOf(HostKeyFingerprint.hostKeyOf(key)))) {
+                if (!HostKeyPrompt.autoTrust && !HostKeyPrompt.ask(id, fp, keyType, owner)) {
                     onMessage(context.localized(R.string.hostkey_rejected, address).replace("\n", "\r\n"))
-                    return false
+                    return SshHostKeyVerdict.REJECT
                 }
                 known.store(id, fp)
                 onMessage(context.localized(R.string.hostkey_first_seen, address, fp))
-                true
+                SshHostKeyVerdict.TRUST
             }
-            HostKeyFingerprint.Result.MATCH -> true
+            HostKeyFingerprint.Result.MATCH -> SshHostKeyVerdict.TRUST
             // 旧版存下的格式、且就是这把密钥：静默改存成新格式，用户无感。
             HostKeyFingerprint.Result.LEGACY_MATCH -> {
                 known.store(id, fp)
-                true
+                SshHostKeyVerdict.TRUST
             }
             HostKeyFingerprint.Result.CHANGED -> {
                 val savedFp = saved.orEmpty()
                 onMessage(context.localized(R.string.hostkey_changed, savedFp, fp).replace("\n", "\r\n"))
                 HostKeyChangePrompt.offer(id, savedFp, fp)
-                false
+                SshHostKeyVerdict.CHANGED
             }
         }
     }

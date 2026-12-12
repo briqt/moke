@@ -343,6 +343,10 @@
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke] Connecting via jump host %1$s…</string>
+    <string name="ssh_auth_failed">SSH authentication failed. Check the username, password or private key.</string>
+    <string name="ssh_unknown_host">Could not resolve the host name.</string>
+    <string name="ssh_connection_reset">The SSH connection was closed.</string>
+    <string name="ssh_protocol_error">SSH protocol error.</string>
     <string name="ssh_connection_lost">[SSH connection lost: %1$s]</string>
     <string name="startup_command_exited">[moke] startup command \"%1$s\" exited with %2$d</string>
     <string name="mosh_unavailable">This install does not include mosh. Use SSH.</string>

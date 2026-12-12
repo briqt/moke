@@ -1,5 +1,8 @@
 package com.briqt.moke.terminal
 
+import android.content.Context
+import com.briqt.moke.R
+import com.briqt.moke.localized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +48,14 @@ object TailscaleSshAuth {
     /** Metadata only, safe on the UI thread. The attempt's worker closes its actual socket. */
     fun cancel(id: String) = requests.cancel(id)
 
+    /** Push-based transports provide their own timeout and nonblocking cancellation. */
+    internal fun approval(target: String, cancel: () -> Unit): Approval = requests.approval(target, cancel)
+
+    internal interface Approval : AutoCloseable {
+        fun banner(text: String)
+        val detail: String
+    }
+
     internal const val AUTH_TIMEOUT_MS = 300_000L
 
     internal fun authenticate(client: SSHClient, username: String, target: String, owner: Owner? = null) {
@@ -70,13 +81,26 @@ internal enum class TailscaleSshAuthFailureKind { CANCELLED, TIMED_OUT, REJECTED
 /** Safe, localized authentication failure; browsing must not silently launch another approval. */
 internal class TailscaleSshAuthException(val kind: TailscaleSshAuthFailureKind, message: String) : IOException(message)
 
+internal fun Context.approvalFailure(kind: TailscaleSshAuthFailureKind, detail: String = ""): TailscaleSshAuthException {
+    val message = when (kind) {
+        TailscaleSshAuthFailureKind.CANCELLED -> localized(R.string.tailscale_ssh_auth_cancelled)
+        TailscaleSshAuthFailureKind.TIMED_OUT -> localized(R.string.tailscale_ssh_auth_timed_out)
+        TailscaleSshAuthFailureKind.REJECTED -> if (detail.isBlank()) {
+            localized(R.string.tailscale_ssh_auth_rejected)
+        } else {
+            localized(R.string.tailscale_ssh_auth_rejected_detail, detail)
+        }
+    }
+    return TailscaleSshAuthException(kind, message)
+}
+
 /** Deliberately no original exception/cause: a server disconnect message may contain a secret URL. */
 internal class TailscaleSshAuthFailure(val kind: TailscaleSshAuthFailureKind, val detail: String) :
     IOException("Tailscale SSH authentication: ${kind.name}")
 
 /** Each authentication, including simultaneous attempts to the same host, owns its own ticket/thread. */
 internal class TailscaleSshAuthRequests {
-    private class Attempt(val target: String) {
+    private class Attempt(val target: String, val cancel: (() -> Unit)? = null) {
         val id: String = UUID.randomUUID().toString()
         val wake = CountDownLatch(1)
         @Volatile var finished = false
@@ -91,8 +115,23 @@ internal class TailscaleSshAuthRequests {
     val pending: StateFlow<List<TailscaleSshAuth.Request>> = mutablePending.asStateFlow()
 
     fun cancel(id: String) {
-        synchronized(lock) {
-            attempts[id]?.let { stopLocked(it, TailscaleSshAuthFailureKind.CANCELLED) }
+        val cancel = synchronized(lock) {
+            val attempt = attempts[id]?.takeIf { it.stopped == null } ?: return
+            stopLocked(attempt, TailscaleSshAuthFailureKind.CANCELLED)
+            attempt.cancel
+        }
+        cancel?.invoke()
+    }
+
+    fun approval(target: String, cancel: () -> Unit): TailscaleSshAuth.Approval {
+        val attempt = Attempt(TailscaleSshAuthText.target(target), cancel)
+        synchronized(lock) { attempts[attempt.id] = attempt }
+        return object : TailscaleSshAuth.Approval {
+            override fun banner(text: String) = publish(attempt, text)
+            override val detail: String get() = synchronized(lock) { attempt.request?.message.orEmpty() }
+            override fun close() {
+                synchronized(lock) { finishLocked(attempt) }
+            }
         }
     }
 
@@ -164,10 +203,7 @@ internal class TailscaleSshAuthRequests {
                 timedOut(failure) || System.nanoTime() - started >= timeout -> stop(attempt, TailscaleSshAuthFailureKind.TIMED_OUT)
             }
             reason = synchronized(lock) {
-                attempt.finished = true
-                attempts.remove(attempt.id)
-                publishPendingLocked()
-                attempt.wake.countDown()
+                finishLocked(attempt)
                 attempt.stopped
             }
             releaseOwner?.invoke()
@@ -182,6 +218,13 @@ internal class TailscaleSshAuthRequests {
             if (it is Error) throw it
             throw TailscaleSshAuthFailure(TailscaleSshAuthFailureKind.REJECTED, detail)
         }
+    }
+
+    private fun finishLocked(attempt: Attempt) {
+        attempt.finished = true
+        attempts.remove(attempt.id)
+        publishPendingLocked()
+        attempt.wake.countDown()
     }
 
     private fun publish(attempt: Attempt, raw: String) {

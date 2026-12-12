@@ -46,10 +46,12 @@ object HostKeyFingerprint {
      * 拿当前密钥和已存记录比对。旧格式记录用旧算法对**同一把**密钥重算后比较，
      * 所以迁移不会放过任何一把不同的密钥。
      */
-    fun check(saved: String?, key: PublicKey): Result = when (saved) {
+    fun check(saved: String?, key: PublicKey): Result = check(saved, of(key)) { legacyOf(key) }
+
+    internal fun check(saved: String?, fingerprint: String, legacy: () -> String?): Result = when (saved) {
         null -> Result.UNKNOWN
-        of(key) -> Result.MATCH
-        legacyOf(key) -> Result.LEGACY_MATCH
+        fingerprint -> Result.MATCH
+        legacy() -> Result.LEGACY_MATCH
         else -> Result.CHANGED
     }
 

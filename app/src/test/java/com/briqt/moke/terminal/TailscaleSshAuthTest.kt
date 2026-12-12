@@ -21,6 +21,24 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class TailscaleSshAuthTest {
+    @Test fun pushedBannersAreScopedToOneApprovalAndNeverLeakTheUrlIntoFailures() {
+        val requests = TailscaleSshAuthRequests()
+        val cancellations = AtomicInteger()
+        val approval = requests.approval("host") { cancellations.incrementAndGet() }
+        approval.use {
+            it.banner("Approve https://login.example/check?token=secret")
+            val request = requests.pending.value.single()
+            assertEquals("Approve", it.detail)
+            assertEquals("https://login.example/check?token=secret", request.url)
+            repeat(2) { requests.cancel(request.id) }
+            it.banner("late")
+            assertTrue(requests.pending.value.isEmpty())
+            assertEquals(1, cancellations.get())
+        }
+        approval.banner("late")
+        assertTrue(requests.pending.value.isEmpty())
+    }
+
     private class Running(
         val requests: TailscaleSshAuthRequests,
         target: String = "user@host",

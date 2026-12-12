@@ -69,7 +69,7 @@ internal class ConnectionAccess(
         }
     }
 
-    fun authenticate(binding: ConnectionBinding, viaJump: Boolean, perform: (AuthenticationMaterial) -> Unit) {
+    fun <T> authenticate(binding: ConnectionBinding, viaJump: Boolean, perform: (AuthenticationMaterial) -> T): T {
         val material = runBlocking {
             mutex.withLock {
                 val route = current(binding)
@@ -90,7 +90,7 @@ internal class ConnectionAccess(
                 }
             }
         }
-        perform(material)
+        return perform(material)
     }
 
     fun <T> proxy(expected: NetworkSummary, configure: (ProxyMaterial) -> T): T {

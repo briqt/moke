@@ -23,11 +23,7 @@ import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 建连 + 认证 + 跳板 + TOFU 的唯一实现。
- *
- * 终端（SSH）、mosh 引导与控制通道、SFTP 三条路径需要的是同一件事：按 [HostSummary] 连上去并认证，
- * 必要时先连跳板机再经其 `direct-tcpip` 转发。此前这段逻辑在 `SshTransport` 与 `MoshTransport`
- * 里各有一份，加上文件功能就会变成第三份——凭据处理出一点差异就是安全问题。
+ * 共享 SSH 路由、凭据和主机密钥校验。独立短命令通过 [connectExec] 获取专用连接。
  *
  * [onNotice] 收 TOFU 告警等人类可读提示：终端把它写进屏幕，没有终端的调用方（文件传输）应把它
  * 接到任务失败原因上——**不能静默吞掉**，主机密钥变更必须让人看见。
@@ -133,17 +129,7 @@ class SshConnector internal constructor(
                 AuthenticationMaterial.None -> try {
                     TailscaleSshAuth.authenticate(client, h.username, h.displayName, authOwner)
                 } catch (failure: TailscaleSshAuthFailure) {
-                    val message = when (failure.kind) {
-                        TailscaleSshAuthFailureKind.CANCELLED -> appContext.localized(R.string.tailscale_ssh_auth_cancelled)
-                        TailscaleSshAuthFailureKind.TIMED_OUT -> appContext.localized(R.string.tailscale_ssh_auth_timed_out)
-                        TailscaleSshAuthFailureKind.REJECTED -> if (failure.detail.isBlank()) {
-                            appContext.localized(R.string.tailscale_ssh_auth_rejected)
-                        } else {
-                            appContext.localized(R.string.tailscale_ssh_auth_rejected_detail, failure.detail)
-                        }
-                    }
-                    // Do not attach the raw sshj cause; disconnect errors can contain check URLs.
-                    throw TailscaleSshAuthException(failure.kind, message)
+                    throw appContext.approvalFailure(failure.kind, failure.detail)
                 }
                 is AuthenticationMaterial.Password -> client.authPassword(h.username, material.value)
                 is AuthenticationMaterial.Key -> {
@@ -154,6 +140,21 @@ class SshConnector internal constructor(
                 }
             }
         }
+    }
+
+    internal fun connectExec(
+        binding: ConnectionBinding,
+        dialHost: String? = null,
+        authOwner: TailscaleSshAuth.Owner? = null,
+    ): RustExecConnection {
+        val (host, jump, network) = binding.route
+        if (!validTailscaleSshRoute(host, jump, network)) {
+            throw IOException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
+        }
+        val direct = network.takeIf { jump == null }
+        val trustWait = awaitsTrust(host, direct) || (jump != null && awaitsTrust(jump, network))
+        return RustSshHooks(appContext, access, binding, knownHosts, onNotice)
+            .connect(dialHost.takeIf { direct != null }, trustWait, authOwner)
     }
 
     /** 一次连接的全部句柄。[close] 幂等，顺序固定为先目标后跳板。 */
