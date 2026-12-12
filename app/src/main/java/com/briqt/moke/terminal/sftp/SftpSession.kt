@@ -482,12 +482,9 @@ class SftpSession(
                 if (lstatOrNull(s, path) == null) throw e
             }
         }
-        if (!isPrivateDirectory(s.lstat(path), uid = null)) throw UnsafeAttachmentDirectory(path)
+        val attrs = verifyAttachmentPath(path) { s.lstat(path) }
+        if (!attrs.isPrivate(FileMode.Type.DIRECTORY)) throw UnsafeAttachmentDirectory(path)
     }
-
-    private fun isPrivateDirectory(attrs: FileAttributes, uid: Int?): Boolean =
-        attrs.mode.type == FileMode.Type.DIRECTORY && attrs.mode.permissionsMask and OTHERS_MASK == 0 &&
-            (uid == null || attrs.uid == uid)
 
     /**
      * 在 [directory] 下以 0600 排他创建 [path] 并写入 [open] 给出的内容。名字已被占用时返回 false，且不读来源、
@@ -511,41 +508,30 @@ class SftpSession(
             s.open(path, modes, FileAttributes.Builder().withPermissions(PRIVATE_FILE_MODE).build())
         } catch (e: SFTPException) {
             // SFTP v3 servers report an existing name as a generic failure; look before deciding.
-            if (lstatOrNull(s, path) != null) return false
+            if (verifyAttachmentPath(directory) { lstatOrNull(s, path) } != null) return false
             throw e
         }
-        val owner = try {
-            remote.fetchAttributes().uid
-        } catch (e: Exception) {
-            runCatching { remote.close() }
-            throw e
-        }
-        if (!isPrivateDirectory(s.lstat(directory), owner)) {
-            runCatching { remote.close() }
-            throw UnsafeAttachmentDirectory(directory)
-        }
-        var complete = false
-        try {
-            remote.use { file ->
-                open().use { source ->
-                    val buf = ByteArray(BUFFER)
-                    var pos = 0L
-                    while (true) {
-                        if (cancelled()) throw CancellationException("upload cancelled")
-                        val n = source.read(buf)
-                        if (n < 0) break
-                        if (n == 0) continue
-                        file.write(pos, buf, 0, n)
-                        pos += n
-                        onProgress(pos)
-                    }
+        remote.writePrivateAttachment(
+            directory,
+            fileAttributes = remote::fetchAttributes,
+            directoryAttributes = { s.lstat(directory) },
+            remove = { s.rm(path) },
+        ) {
+            open().use { source ->
+                val buf = ByteArray(BUFFER)
+                var pos = 0L
+                while (true) {
+                    if (cancelled()) throw CancellationException("upload cancelled")
+                    val n = source.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    remote.write(pos, buf, 0, n)
+                    pos += n
+                    onProgress(pos)
                 }
             }
-            complete = true
-            return true
-        } finally {
-            if (!complete) runCatching { s.rm(path) }
         }
+        return true
     }
 
     /** Removes a file this batch created in its verified private directory; failures are left to the caller. */
@@ -608,7 +594,6 @@ class SftpSession(
         const val BUFFER = 32 * 1024
         private const val PRIVATE_DIRECTORY_MODE = 0b111_000_000 // 0700
         private const val PRIVATE_FILE_MODE = 0b110_000_000 // 0600
-        private const val OTHERS_MASK = 0b000_111_111 // group and others
     }
 }
 
