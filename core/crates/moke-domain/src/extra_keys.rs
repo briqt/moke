@@ -12,16 +12,59 @@ const MIN_COLUMNS: usize = 6;
 const MAX_COLUMNS: usize = 8;
 const TAIL: [&str; 2] = ["panel", "composer"];
 pub const LEGACY_DEFAULT: &str = "esc,ctrl,alt,up,home,end|tab,btab,left,down,right,cc";
-const PREVIOUS_DEFAULTS: &[&str] = &[LEGACY_DEFAULT];
-static DEFAULT: LazyLock<KeyLayout> =
+/// Generation of the built-in default a layout was derived from. Layouts stored before
+/// generations existed carry no marker and belong to the first one.
+pub const LEGACY_BASE: u32 = 1;
+pub const DEFAULT_BASE: u32 = 2;
+static LEGACY: LazyLock<KeyLayout> =
     LazyLock::new(|| legacy(LEGACY_DEFAULT).expect("built-in layout"));
+static DEFAULT: LazyLock<KeyLayout> = LazyLock::new(current_default);
+
+fn pair(primary: &str, secondary: Option<&str>) -> ShortcutSlot {
+    ShortcutSlot {
+        primary: ShortcutSpec::builtin(primary),
+        secondary: secondary.map(ShortcutSpec::builtin),
+    }
+}
+
+/// The first default with Home and End moved onto the arrows' swipe-up (beside paging),
+/// freeing their places for the two shell symbols a soft keyboard hides behind a layout
+/// switch. Every other key keeps its place.
+fn current_default() -> KeyLayout {
+    KeyLayout {
+        height: KeyHeight::Standard,
+        compact: false,
+        base: DEFAULT_BASE,
+        rows: vec![
+            vec![
+                pair("esc", None),
+                pair("ctrl", None),
+                pair("alt", None),
+                pair("up", Some("pgup")),
+                pair("slash", Some("tilde")),
+                pair("minus", Some("pipe")),
+                pair("panel", None),
+            ],
+            vec![
+                pair("tab", None),
+                pair("btab", None),
+                pair("left", Some("home")),
+                pair("down", Some("pgdn")),
+                pair("right", Some("end")),
+                pair("cc", None),
+                pair("composer", None),
+            ],
+        ],
+        stash: vec![vec![], vec![]],
+    }
+}
 
 const MODIFIERS: &[&str] = &["ctrl", "alt", "shift"];
 const KEYS: &[&str] = &[
     "esc", "tab", "btab", "up", "down", "left", "right", "home", "end", "pgup", "pgdn", "ins",
     "del", "bs", "enter", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11",
     "f12", "ca", "ce", "cu", "ck", "cw", "cy", "cl", "cd", "cz", "cr", "cp", "cn", "cb", "cc",
-    "altenter",
+    "altenter", "slash", "minus", "pipe", "tilde", "under", "bslash", "grave",
 ];
 const PADDING: [&[&str]; 2] = [
     &[
@@ -107,6 +150,7 @@ pub struct StashedSlot {
 pub struct KeyLayout {
     pub height: KeyHeight,
     pub compact: bool,
+    pub base: u32,
     pub rows: Vec<Vec<ShortcutSlot>>,
     pub stash: Vec<Vec<StashedSlot>>,
 }
@@ -226,10 +270,15 @@ impl KeyLayout {
         self == &*DEFAULT
     }
 
-    pub fn displaced_defaults(&self, basis: Option<&KeyLayout>) -> Vec<String> {
+    /// Keys of the default this layout was derived from that are no longer on the bar.
+    pub fn displaced_defaults(&self) -> Vec<String> {
         let active = self.used();
+        let basis: &KeyLayout = if self.base == LEGACY_BASE {
+            &LEGACY
+        } else {
+            &DEFAULT
+        };
         basis
-            .unwrap_or(&DEFAULT)
             .rows
             .iter()
             .flatten()
@@ -246,12 +295,6 @@ impl KeyLayout {
             .filter_map(|s| s.primary.id().map(str::to_owned))
             .collect()
     }
-}
-
-/// Only explicit historical spellings qualify. Missing and invalid values also decode
-/// to the current default, but carry no evidence about their original layout.
-pub fn is_previous_default(stored: &str) -> bool {
-    PREVIOUS_DEFAULTS.contains(&stored)
 }
 
 fn legacy(raw: &str) -> Option<KeyLayout> {
@@ -274,6 +317,7 @@ fn legacy(raw: &str) -> Option<KeyLayout> {
     let layout = KeyLayout {
         height: KeyHeight::Standard,
         compact: false,
+        base: LEGACY_BASE,
         rows,
         stash: vec![vec![], vec![]],
     };
@@ -370,6 +414,10 @@ fn parse_json(raw: &str) -> Option<KeyLayout> {
         _ => return None,
     };
     let compact = flag(&v, "compact")?;
+    let base = match v.get("base") {
+        None => LEGACY_BASE,
+        Some(n) => u32::try_from(n.as_u64()?).ok()?,
+    };
     let raw_rows = v["rows"].as_array()?;
     if raw_rows.len() != 2 {
         return None;
@@ -408,6 +456,7 @@ fn parse_json(raw: &str) -> Option<KeyLayout> {
     let layout = KeyLayout {
         height,
         compact,
+        base,
         rows,
         stash,
     };
@@ -418,11 +467,21 @@ fn parse(stored: &str) -> Option<KeyLayout> {
     if stored.len() > MAX_LAYOUT_BYTES {
         return None;
     }
-    if stored.trim_start_matches(whitespace).starts_with('{') {
-        parse_json(stored)
+    let mut layout = if stored.trim_start_matches(whitespace).starts_with('{') {
+        parse_json(stored)?
     } else {
-        legacy(stored)
+        legacy(stored)?
+    };
+    // Keys never rearranged from an earlier default follow the current one; height and
+    // symbol style stay as chosen. Any other layout is the user's own and is kept.
+    if layout.base == LEGACY_BASE
+        && layout.rows == LEGACY.rows
+        && layout.stash.iter().all(Vec::is_empty)
+    {
+        layout.rows = DEFAULT.rows.clone();
+        layout.base = DEFAULT_BASE;
     }
+    Some(layout)
 }
 
 pub fn decode_extra_keys(stored: &str) -> KeyLayout {
@@ -540,6 +599,9 @@ pub fn encode_extra_keys(layout: &KeyLayout) -> String {
             write_row(&mut out, row.iter().map(|s| (&s.slot, s.at_end)));
         }
         out.push(']');
+    }
+    if layout.base != LEGACY_BASE {
+        write!(out, r#","base":{}"#, layout.base).unwrap();
     }
     out.push('}');
     out

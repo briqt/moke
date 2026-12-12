@@ -24,26 +24,28 @@ class ExtraKeyLayoutTest {
         assertEquals(ACTION_PANEL, (rows[0].last() as ExtraKey.Action).id)
         assertEquals(ACTION_COMPOSER, (rows[1].last() as ExtraKey.Action).id)
         assertEquals(
-            listOf("ESC", "CTRL", "ALT", "↑", "HOME", "END"),
+            listOf("ESC", "CTRL", "ALT", "↑", "/", "-"),
             rows[0].dropLast(1).map { it.label },
         )
         assertEquals(
             listOf("TAB", "⇧TAB", "←", "↓", "→", "^C"),
             rows[1].dropLast(1).map { it.label },
         )
-        rows.flatten().filterIsInstance<ExtraKey.Key>().forEach { key ->
-            assertNull(key.secondary)
-            assertNull(key.icon)
-        }
+        // 行首行尾与翻页挂在方向键上滑，符号键上滑给出同一键位的另一个常用符号。
+        fun swipes(row: List<ExtraKey>) = row.dropLast(1).map { (it.secondaryOrNull() as? ExtraKeySecondary.SendKey)?.label }
+        assertEquals(listOf(null, null, null, "PgUp", "~", "|"), swipes(rows[0]))
+        assertEquals(listOf(null, null, "HOME", "PgDn", "END", null), swipes(rows[1]))
+        rows.flatten().filterIsInstance<ExtraKey.Key>().forEach { key -> assertNull(key.icon) }
     }
 
     @Test
     fun `默认令牌来回写一致`() {
-        val slots = ExtraKeyLayout.slots(ExtraKeyLayout.DEFAULT)
-        assertEquals(ExtraKeyLayout.DEFAULT, ExtraKeyLayout.encode(slots))
+        val custom = "f1,ctrl,alt,up,home,end|tab,btab,left,down,right,cc"
+        val slots = ExtraKeyLayout.slots(custom)
+        assertEquals(custom, ExtraKeyLayout.encode(slots))
         assertEquals(slots, ExtraKeyLayout.slots(ExtraKeyLayout.encode(slots)))
         assertEquals("", ExtraKeyLayout.encodeConfig(ExtraKeyConfig.DEFAULT))
-        assertTrue(ExtraKeyLayout.parseConfig(ExtraKeyLayout.DEFAULT).isDefault)
+        assertTrue(ExtraKeyLayout.parseConfig(ExtraKeyLayout.LEGACY_DEFAULT).isDefault)
     }
 
     @Test
@@ -84,7 +86,7 @@ class ExtraKeyLayoutTest {
         listed.forEach { id ->
             val key = ExtraKeyLayout.key(id)
             assertTrue(id, key.label.isNotEmpty())
-            if (key is ExtraKey.Key) {
+            if (key is ExtraKey.Key && id !in SYMBOL_IDS) {
                 assertTrue(id, key.key !is KeyId.Chars)
             }
         }
@@ -94,6 +96,10 @@ class ExtraKeyLayoutTest {
         assertEquals("M-⏎", ExtraKeyLayout.label("altenter", compactSymbols = true))
         assertEquals("\u001b\r", (ExtraKeyLayout.key("altenter") as ExtraKey.Key).key.let { (it as KeyId.Macro).bytes })
         assertEquals((1..12).map { "F$it" }, (1..12).map { ExtraKeyLayout.label("f$it") })
+        assertEquals(
+            listOf("/", "-", "|", "~", "_", "\\", "`"),
+            SYMBOL_IDS.map { ((ExtraKeyLayout.key(it) as ExtraKey.Key).key as KeyId.Chars).text },
+        )
     }
 
     @Test
@@ -101,11 +107,12 @@ class ExtraKeyLayoutTest {
         assertEquals(emptyList<String>(), ExtraKeyLayout.displacedDefaults(null as String?))
         assertEquals(KEY_SECTIONS, panelSections(null))
 
-        val slots = ExtraKeyLayout.slots(null).map { it.toMutableList() }
-        slots[0][0] = "f1"   // 换掉 ESC
-        slots[0][1] = "f2"   // 换掉 CTRL
-        slots[1][5] = "f3"   // 换掉 ^C
-        val stored = ExtraKeyLayout.encode(slots.map { it.toList() })
+        val stored = ExtraKeyLayout.encodeConfig(
+            ExtraKeyConfig.DEFAULT
+                .assignPrimary(0, 0, ExtraKeySpec.Builtin("f1")) // 换掉 ESC
+                .assignPrimary(0, 1, ExtraKeySpec.Builtin("f2")) // 换掉 CTRL
+                .assignPrimary(1, 5, ExtraKeySpec.Builtin("f3")), // 换掉 ^C
+        )
         assertEquals(listOf("esc", "ctrl", "cc"), ExtraKeyLayout.displacedDefaults(stored))
         val sections = panelSections(stored)
         assertEquals(KEY_SECTIONS.size + 1, sections.size)
@@ -115,9 +122,8 @@ class ExtraKeyLayoutTest {
         assertEquals(KEY_SECTIONS[2], sections[3])
 
         // 只是挪了位置（ESC 换到第二排）不算移走。
-        val moved = ExtraKeyLayout.slots(null).map { it.toMutableList() }
-        moved[0][0] = "tab"; moved[1][0] = "esc"
-        assertEquals(emptyList<String>(), ExtraKeyLayout.displacedDefaults(ExtraKeyLayout.encode(moved)))
+        val moved = ExtraKeyConfig.DEFAULT.swapSlots(0 to 0, 1 to 0)
+        assertEquals(emptyList<String>(), ExtraKeyLayout.displacedDefaults(ExtraKeyLayout.encodeConfig(moved)))
     }
 
     @Test
@@ -237,18 +243,18 @@ class ExtraKeyLayoutTest {
             .assignPrimary(0, 6, ExtraKeySpec.Builtin("f9"))
             .assignPrimary(1, 6, ExtraKeySpec.Builtin("enter"))
         val shrunkCustomTail6 = customTail7.resizeColumns(6)
-        assertEquals(listOf("esc", "ctrl", "alt", "up", "home", "end"), shrunkCustomTail6.rows[0].map { (it.primary as ExtraKeySpec.Builtin).id })
+        assertEquals(listOf("esc", "ctrl", "alt", "up", "slash", "minus"), shrunkCustomTail6.rows[0].map { (it.primary as ExtraKeySpec.Builtin).id })
         assertEquals(customTail7, shrunkCustomTail6.resizeColumns(7))
 
-        // B1 回归：把「更多」与 END 互换（动作键在次末格 col 5，普通键在末格 col 6），缩到 6 列再扩回 7 列不串位
+        // B1 回归：把「更多」与 - 互换（动作键在次末格 col 5，普通键在末格 col 6），缩到 6 列再扩回 7 列不串位
         val swappedTail7 = ExtraKeyConfig.DEFAULT.swapSlots(0 to 5, 0 to 6)
-        assertEquals(listOf("esc", "ctrl", "alt", "up", "home", ACTION_PANEL, "end"), swappedTail7.rows[0].map { (it.primary as ExtraKeySpec.Builtin).id })
+        assertEquals(listOf("esc", "ctrl", "alt", "up", "slash", ACTION_PANEL, "minus"), swappedTail7.rows[0].map { (it.primary as ExtraKeySpec.Builtin).id })
         val swappedRoundTrip7 = ExtraKeyLayout.parseConfig(ExtraKeyLayout.encodeConfig(swappedTail7.resizeColumns(6))).resizeColumns(7)
         assertEquals(swappedTail7, swappedRoundTrip7)
 
         val swappedTail8 = ExtraKeyConfig.DEFAULT
             .resizeColumns(8)
-            .swapSlots(0 to 6, 0 to 7) // [..., end, panel, pgup]
+            .swapSlots(0 to 6, 0 to 7) // [..., minus, panel, end]
             .swapSlots(1 to 6, 1 to 7) // [..., cc, composer, pgdn]
         assertEquals(
             swappedTail8,
@@ -268,7 +274,7 @@ class ExtraKeyLayoutTest {
             .resizeColumns(8)
             .assignPrimary(0, 5, ExtraKeySpec.Builtin("f1"))
             .resizeColumns(7)
-            .assignPrimary(0, 5, ExtraKeySpec.Builtin("end"))
+            .assignPrimary(0, 5, ExtraKeySpec.Builtin("minus"))
         assertTrue(editedThenRestored.isDefault)
         assertEquals("", ExtraKeyLayout.encodeConfig(editedThenRestored))
     }
@@ -281,7 +287,7 @@ class ExtraKeyLayoutTest {
         val sixRows = ExtraKeyLayout.rows(six)
         assertEquals("↑", sixRows[0][3].label)
         assertEquals(listOf("←", "↓", "→"), sixRows[1].subList(2, 5).map { it.label })
-        assertEquals(listOf("end", "cc"), ExtraKeyLayout.displacedDefaults(six))
+        assertEquals(listOf("minus", "cc"), ExtraKeyLayout.displacedDefaults(six))
         assertEquals(ExtraKeyConfig.DEFAULT, six.resizeColumns(7))
 
         val eight = ExtraKeyConfig.DEFAULT.resizeColumns(8)
@@ -290,7 +296,7 @@ class ExtraKeyLayoutTest {
         val eightRows = ExtraKeyLayout.rows(eight)
         assertEquals("↑", eightRows[0][3].label)
         assertEquals(listOf("←", "↓", "→"), eightRows[1].subList(2, 5).map { it.label })
-        assertEquals("PgUp", eightRows[0][6].label)
+        assertEquals("END", eightRows[0][6].label)
         assertEquals("PgDn", eightRows[1][6].label)
         assertEquals(emptyList<String>(), ExtraKeyLayout.displacedDefaults(eight))
         assertEquals(ExtraKeyConfig.DEFAULT, eight.resizeColumns(7))

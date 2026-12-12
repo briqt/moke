@@ -199,6 +199,7 @@
     <string name="keys_panel_collapse">收起</string>
     <string name="keys_section_displaced">已从底部移走</string>
     <string name="keys_section_edit">编辑</string>
+    <string name="keys_section_symbols">符号</string>
     <string name="keys_section_fn">功能键</string>
     <string name="keys_section_ctrl">控制键</string>
     <string name="composer_title">文本</string>

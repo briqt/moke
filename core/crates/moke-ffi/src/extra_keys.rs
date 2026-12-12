@@ -47,6 +47,7 @@ pub struct StashedSlot {
 pub struct KeyLayout {
     pub height: KeyHeight,
     pub compact: bool,
+    pub base: u32,
     pub rows: Vec<Vec<ShortcutSlot>>,
     pub stash: Vec<Vec<StashedSlot>>,
 }
@@ -90,13 +91,8 @@ pub fn edit_extra_keys(layout: KeyLayout, edit: LayoutEdit) -> KeyLayout {
 }
 
 #[uniffi::export]
-pub fn displaced_defaults(layout: KeyLayout, basis: Option<KeyLayout>) -> Vec<String> {
-    layout.displaced_defaults(basis.as_ref())
-}
-
-#[uniffi::export]
-pub fn is_previous_default(stored: String) -> bool {
-    domain::is_previous_default(&stored)
+pub fn displaced_defaults(layout: KeyLayout) -> Vec<String> {
+    layout.displaced_defaults()
 }
 
 #[uniffi::export]
