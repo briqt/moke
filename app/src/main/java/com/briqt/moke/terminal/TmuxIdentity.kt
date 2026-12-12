@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.tmuxServerWitnessed
+
 /** Configuration scope is not proof of a remote server or a live client. */
 data class TmuxScope(
     val targetStamp: String,
@@ -17,8 +19,7 @@ data class TmuxServerId(
     val socketInode: Long = 0L,
 ) {
     // Positive: Linux start ticks. Negative: Darwin epoch microseconds. Never interchangeable.
-    val witnessed: Boolean get() = bootId.isNotEmpty() &&
-        (startedTicks > 0 || startedTicks in -9_007_199_254_740_991L..-1L) && socketInode > 0
+    val witnessed: Boolean get() = tmuxServerWitnessed(core())
 }
 
 data class TmuxSessionRef(

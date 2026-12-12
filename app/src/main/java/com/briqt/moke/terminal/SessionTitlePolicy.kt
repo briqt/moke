@@ -29,8 +29,7 @@ internal object SessionTitlePolicy {
         val snapshot = state.snapshot ?: return ""
         return binding.session.name.takeIf {
             binding.scope == scope && snapshot.scope == scope && snapshot.verified &&
-                TmuxCoordinatorRules.verified(snapshot.observation, binding.owner.nonce, true, binding.server.socketPath) &&
-                TmuxCoordinatorRules.binding(scope, snapshot.observation) == binding
+                TmuxCoordinatorRules.confirmed(snapshot.observation, binding)
         }.orEmpty()
     }
 

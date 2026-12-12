@@ -142,7 +142,7 @@ fn charset(s: &str, min: usize, max: usize, allowed: impl Fn(u8) -> bool) -> boo
     (min..=max).contains(&s.len()) && s.bytes().all(allowed)
 }
 
-fn nonce(s: &str) -> bool {
+pub(crate) fn nonce(s: &str) -> bool {
     charset(s, 32, 32, |b| matches!(b, b'a'..=b'f' | b'0'..=b'9'))
 }
 
@@ -152,7 +152,7 @@ fn request(s: &str) -> bool {
     })
 }
 
-fn boot(s: &str) -> bool {
+pub(crate) fn boot(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5
         && parts
@@ -161,17 +161,17 @@ fn boot(s: &str) -> bool {
             .all(|(p, n)| charset(p, n, n, |b| matches!(b, b'a'..=b'f' | b'0'..=b'9')))
 }
 
-fn session_id(s: &str) -> bool {
+pub(crate) fn session_id(s: &str) -> bool {
     s.strip_prefix('$').is_some_and(digits)
 }
 
-fn tty(s: &str) -> bool {
+pub(crate) fn tty(s: &str) -> bool {
     s.strip_prefix("/dev/pts/")
         .or_else(|| s.strip_prefix("/dev/ttys"))
         .is_some_and(digits)
 }
 
-fn pane_id(s: &str) -> bool {
+pub(crate) fn pane_id(s: &str) -> bool {
     s.strip_prefix('%')
         .is_some_and(|d| digits(d) && d.len() <= 10)
 }
@@ -182,11 +182,11 @@ fn term(s: &str) -> bool {
     })
 }
 
-fn text(s: &str) -> bool {
+pub(crate) fn text(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(char::is_control)
 }
 
-fn name(s: &str) -> bool {
+pub(crate) fn name(s: &str) -> bool {
     text(s) && !s.contains([':', '.'])
 }
 

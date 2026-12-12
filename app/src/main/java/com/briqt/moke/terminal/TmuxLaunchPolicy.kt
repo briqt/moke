@@ -36,7 +36,6 @@ object TmuxLaunchPolicy {
             !binding.session.sameInstance(target)) return false
         val observation = snapshot.observation
         // A verified flag alone must not bless a binding left over from another peer/client observation.
-        return TmuxCoordinatorRules.verified(observation, binding.owner.nonce, requireOwner = true, socket = binding.server.socketPath) &&
-            TmuxCoordinatorRules.binding(binding.scope, observation) == binding
+        return TmuxCoordinatorRules.confirmed(observation, binding)
     }
 }
