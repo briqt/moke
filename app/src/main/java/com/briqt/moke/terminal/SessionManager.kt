@@ -205,8 +205,8 @@ class SessionManager(
         val nonce = id.replace("-", "")
         val actualIntent = if (refusal == null) tmuxIntent else TmuxIntent.None
         val command = if (refusal != null) null else startupCommand ?: when (actualIntent) {
-            is TmuxIntent.Open -> TmuxRemote.open(actualIntent.target, actualIntent.takeOver)
-            is TmuxIntent.Restore -> TmuxRemote.restore(actualIntent.name, socketPath = actualIntent.socketPath)
+            is TmuxIntent.Open -> TmuxRemote.open(actualIntent.target, actualIntent.takeOver, clipboardOverride = host.useMosh)
+            is TmuxIntent.Restore -> TmuxRemote.restore(actualIntent.name, socketPath = actualIntent.socketPath, clipboardOverride = host.useMosh)
             TmuxIntent.None -> null
         }
         val scopeKey = TmuxScope(TmuxTargetStamp.of(host, jumpHost, network), id, networkEpoch(network?.id))

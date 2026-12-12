@@ -782,12 +782,27 @@ object TmuxRemote {
     // command client (tmux 3.2a/3.4), without attaching, creating, or injecting TTY input.
     private const val attachRejected = "run-shell 'exit 1'"
 
-    fun open(target: TmuxSessionRef, takeOver: Boolean = false, term: String? = null): String {
+    /**
+     * Before attaching over mosh: make tmux name the clipboard selection in OSC 52. tmux sends an empty
+     * selection for its own copies, which mosh-server drops. tmux reads overrides when a client attaches,
+     * so this runs first. It appends to the server's runtime option only (no config file), only when no
+     * `Ms` override exists yet, and never blocks the attach. Uses `${'$'}moke_socket` and the exported TERM.
+     */
+    internal fun clipboardOverride(): String = """
+        if [ -n "${'$'}{TERM-}" ] && moke_overrides=${'$'}(tmux -N -u -S "${'$'}moke_socket" show-options -s -v terminal-overrides 2>/dev/null); then
+            case "${'$'}moke_overrides" in
+                *Ms=*) :;;
+                *) tmux -N -u -S "${'$'}moke_socket" set-option -s -a terminal-overrides ",${'$'}TERM"':Ms=\E]52;c;%p1%.0s%p2%s\007' >/dev/null 2>&1 || :;;
+            esac
+        fi
+    """.trimIndent()
+
+    fun open(target: TmuxSessionRef, takeOver: Boolean = false, term: String? = null, clipboardOverride: Boolean = false): String {
         val attach = "attach-session${if (takeOver) " -d" else ""} -t ${q(target.id)}"
         return shell(core + "\n" + attachFailure + "\n" + frozen(target) + """
             unset TMUX TMUX_PANE
             moke_verify || moke_attach_failure
-        """.trimIndent() + "\n" + negotiate(term) + "\n" + """
+        """.trimIndent() + "\n" + negotiate(term) + "\n" + (if (clipboardOverride) clipboardOverride() + "\n" else "") + """
             unset TMUX TMUX_PANE
             moke_rc=0
             moke_user_locale tmux -N -u -S "${'$'}moke_socket" if-shell -F -t ${q(target.id)} ${q(condition(target))} ${q(attach)} ${q(attachRejected)} || moke_rc=${'$'}?
@@ -797,7 +812,7 @@ object TmuxRemote {
     }
 
     /** Exact-name lookup, then a frozen-id guard. Never new-session -A, even after reconnect. */
-    fun restore(name: String, term: String? = null, socketPath: String? = null): String {
+    fun restore(name: String, term: String? = null, socketPath: String? = null, clipboardOverride: Boolean = false): String {
         require(name(name)) { "Invalid session name" }
         val socketSelection = selectSocket(socketPath)
         return shell(core + "\n" + attachFailure + "\n" + """
@@ -829,7 +844,7 @@ object TmuxRemote {
             [ "${'$'}moke_invalid_rows" -eq 0 ] && [ -n "${'$'}moke_id" ] || moke_attach_failure
             moke_verify || moke_attach_failure
             moke_guard="#{&&:#{==:#{pid},${'$'}moke_expected_pid},#{&&:#{==:#{start_time},${'$'}moke_started},#{&&:#{==:#{session_id},${'$'}moke_id},#{==:#{session_created},${'$'}moke_created}}}}"
-        """.trimIndent() + "\n" + negotiate(term) + "\n" + """
+        """.trimIndent() + "\n" + negotiate(term) + "\n" + (if (clipboardOverride) clipboardOverride() + "\n" else "") + """
             unset TMUX TMUX_PANE
             moke_rc=0
             moke_user_locale tmux -N -u -S "${'$'}moke_socket" if-shell -F -t "${'$'}moke_id" "${'$'}moke_guard" "attach-session -t '${'$'}moke_id'" ${q(attachRejected)} || moke_rc=${'$'}?
