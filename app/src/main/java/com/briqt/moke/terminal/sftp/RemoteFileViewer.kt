@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.PreviewFormat
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -19,14 +20,7 @@ data class RemoteFileSnapshot(
     val permissions: String,
 )
 
-enum class ViewerFormat {
-    CODE_OR_TEXT,
-    MARKDOWN,
-    HTML,
-    SVG,
-    BITMAP_IMAGE,
-    PDF,
-}
+typealias ViewerFormat = PreviewFormat
 
 enum class TextCharset(val displayName: String) {
     UTF_8("UTF-8"),
@@ -67,7 +61,7 @@ sealed interface RemoteFileContent {
 
     data class OversizedText(
         override val snapshot: RemoteFileSnapshot,
-        val limitBytes: Long = RemoteFileLimits.TEXT_HARD_BYTES,
+        val limitBytes: Long,
     ) : RemoteFileContent
 
     data class Binary(
@@ -85,9 +79,8 @@ sealed interface RemoteFileContent {
         override val snapshot: RemoteFileSnapshot,
         val format: ViewerFormat,
         val softLimitBytes: Long,
-    ) : RemoteFileContent {
-        val isText: Boolean get() = format.isTextual
-    }
+        val isText: Boolean,
+    ) : RemoteFileContent
 
     /** Read-only text streamed to a private cache file; decoded inside the WebView renderer process. */
     data class LargeText(
@@ -132,46 +125,6 @@ internal interface SftpSaveOps {
     fun rm(path: String)
 }
 
-/** Preview limits use decimal MB, the unit the file list shows, so "10 MB" means what the user sees. */
-object RemoteFileLimits {
-    private const val MB = 1000L * 1000
-    const val PROBE_BYTES = 8 * 1024
-    /** Text up to this size is held in memory and may be edited; larger text is streamed to disk read-only. */
-    const val EDITABLE_TEXT_BYTES = 5 * MB
-    const val TEXT_SOFT_BYTES = 10 * MB
-    const val TEXT_HARD_BYTES = 50 * MB
-    const val IMAGE_SOFT_BYTES = 10 * MB
-    const val IMAGE_HARD_BYTES = 100 * MB
-    const val PDF_SOFT_BYTES = 20 * MB
-    const val PDF_HARD_BYTES = 200 * MB
-    const val TAIL_READ_BYTES = 512 * 1024
-}
-
-/** Soft limit: preview opens without asking. Hard limit: no built-in whole-file preview. */
-data class PreviewLimits(val softBytes: Long, val hardBytes: Long)
-
-enum class PreviewGate { DIRECT, CONFIRM, TOO_LARGE }
-
-val ViewerFormat.isTextual: Boolean
-    get() = this == ViewerFormat.CODE_OR_TEXT || this == ViewerFormat.MARKDOWN || this == ViewerFormat.HTML
-
-fun previewLimitsFor(format: ViewerFormat): PreviewLimits = when (format) {
-    ViewerFormat.BITMAP_IMAGE, ViewerFormat.SVG ->
-        PreviewLimits(RemoteFileLimits.IMAGE_SOFT_BYTES, RemoteFileLimits.IMAGE_HARD_BYTES)
-    ViewerFormat.PDF -> PreviewLimits(RemoteFileLimits.PDF_SOFT_BYTES, RemoteFileLimits.PDF_HARD_BYTES)
-    ViewerFormat.CODE_OR_TEXT, ViewerFormat.MARKDOWN, ViewerFormat.HTML ->
-        PreviewLimits(RemoteFileLimits.TEXT_SOFT_BYTES, RemoteFileLimits.TEXT_HARD_BYTES)
-}
-
-fun previewGate(format: ViewerFormat, sizeBytes: Long, confirmed: Boolean): PreviewGate {
-    val limits = previewLimitsFor(format)
-    return when {
-        sizeBytes > limits.hardBytes -> PreviewGate.TOO_LARGE
-        sizeBytes > limits.softBytes && !confirmed -> PreviewGate.CONFIRM
-        else -> PreviewGate.DIRECT
-    }
-}
-
 /** WHATWG encoding label used by the in-WebView `TextDecoder` and the HTTP response charset. */
 val TextCharset.webLabel: String
     get() = when (this) {
@@ -180,18 +133,6 @@ val TextCharset.webLabel: String
         TextCharset.UTF_16BE -> "utf-16be"
         TextCharset.GB18030 -> "gb18030"
     }
-
-fun classifyViewerFormat(fileName: String): ViewerFormat {
-    val ext = fileName.substringAfterLast('.', "").lowercase()
-    return when (ext) {
-        "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico" -> ViewerFormat.BITMAP_IMAGE
-        "svg" -> ViewerFormat.SVG
-        "pdf" -> ViewerFormat.PDF
-        "md", "markdown" -> ViewerFormat.MARKDOWN
-        "html", "htm" -> ViewerFormat.HTML
-        else -> ViewerFormat.CODE_OR_TEXT
-    }
-}
 
 object TextCodec {
     private val GB18030_CHARSET: Charset? = runCatching { Charset.forName("GB18030") }.getOrNull()
@@ -209,13 +150,6 @@ object TextCodec {
             bytes[2] == 0x00.toByte() &&
             bytes[3] == 0x00.toByte()
 
-    private fun hasUtf32BeBom(bytes: ByteArray): Boolean =
-        bytes.size >= 4 &&
-            bytes[0] == 0x00.toByte() &&
-            bytes[1] == 0x00.toByte() &&
-            bytes[2] == 0xFE.toByte() &&
-            bytes[3] == 0xFF.toByte()
-
     fun hasUtf16LeBom(bytes: ByteArray): Boolean =
         bytes.size >= 2 &&
             bytes[0] == 0xFF.toByte() &&
@@ -226,22 +160,6 @@ object TextCodec {
         bytes.size >= 2 &&
             bytes[0] == 0xFE.toByte() &&
             bytes[1] == 0xFF.toByte()
-
-    /**
-     * Checks an initial probe (up to 8 KiB) for binary content.
-     * - UTF-16 LE/BE BOMs legitimately contain NUL bytes on ASCII code units and are treated as text.
-     * - UTF-8 BOM or un-BOMed files containing NUL (`0x00`) bytes are classified as binary.
-     */
-    fun isBinaryProbe(probe: ByteArray): Boolean {
-        if (probe.isEmpty()) return false
-        if (hasUtf32LeBom(probe) || hasUtf32BeBom(probe)) return true
-        if (hasUtf16LeBom(probe) || hasUtf16BeBom(probe)) return false
-        val offset = if (hasUtf8Bom(probe)) 3 else 0
-        for (i in offset until probe.size) {
-            if (probe[i] == 0.toByte()) return true
-        }
-        return false
-    }
 
     fun detectDominantLineEnding(rawText: String): LineEnding {
         var crlf = 0

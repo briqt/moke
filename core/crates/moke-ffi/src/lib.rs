@@ -6,6 +6,7 @@
 mod attachment;
 mod host_form;
 mod lists;
+mod preview;
 mod pty;
 mod restore;
 mod route;
@@ -18,6 +19,7 @@ mod transfer_plan;
 pub use attachment::*;
 pub use host_form::*;
 pub use lists::*;
+pub use preview::*;
 pub use pty::*;
 pub use restore::*;
 pub use route::*;
