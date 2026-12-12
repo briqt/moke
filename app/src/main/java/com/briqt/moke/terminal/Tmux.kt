@@ -47,8 +47,7 @@ data class TmuxUiState(
         val snapshot = snapshot?.takeIf { it.verified && it.scope == binding.scope && it.observation.server == binding.server }
             ?: return null
         if (snapshot.observation.owner != binding.owner ||
-            !TmuxCoordinatorRules.verified(snapshot.observation, binding.owner.nonce, true, binding.server.socketPath) ||
-            TmuxCoordinatorRules.binding(binding.scope, snapshot.observation) != binding) return null
+            !TmuxCoordinatorRules.confirmed(snapshot.observation, binding)) return null
         val client = snapshot.observation.clients.singleOrNull {
             it.identity == binding.client && it.sessionId == binding.session.id && it.sessionCreated == binding.session.created
         } ?: return null

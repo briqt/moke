@@ -1,5 +1,13 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.tmuxBinding
+import com.briqt.moke.core.uniffi.tmuxBindingConfirmed
+import com.briqt.moke.core.uniffi.tmuxSelectionMatches
+import com.briqt.moke.core.uniffi.tmuxStrongServer
+import com.briqt.moke.core.uniffi.tmuxTargetMissing
+import com.briqt.moke.core.uniffi.tmuxValidNonce
+import com.briqt.moke.core.uniffi.tmuxValidRef
+import com.briqt.moke.core.uniffi.tmuxVerified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -520,57 +528,19 @@ class TmuxCoordinator(
 
 /** Pure identity checks, shared by production observation, validation and action paths. */
 internal object TmuxCoordinatorRules {
-    private val nonce = Regex("[a-f0-9]{32}")
-    private val boot = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
-    private val tty = tmuxTtyPattern
-    private val id = Regex("\\$[0-9]+")
-    private val paneId = Regex("%[0-9]{1,10}")
-    fun validNonce(value: String) = nonce.matches(value)
-    fun strongServer(server: TmuxServerId) = server.witnessed && server.pid > 1 && server.started > 0 &&
-        server.socketDevice >= 0 && boot.matches(server.bootId) && validSocket(server.socketPath)
-    private fun validSocket(value: String) = value.startsWith('/') && value.none(Char::isISOControl)
-    private fun validName(value: String) = value.isNotEmpty() && value.none(Char::isISOControl) && ':' !in value && '.' !in value
-    fun validRef(ref: TmuxSessionRef) = strongServer(ref.server) && id.matches(ref.id) && ref.created > 0 && validName(ref.name)
+    fun validNonce(value: String) = tmuxValidNonce(value)
+    fun strongServer(server: TmuxServerId) = tmuxStrongServer(server.core())
+    fun validRef(ref: TmuxSessionRef) = tmuxValidRef(ref.core())
     fun sameObject(a: TmuxSessionRef, b: TmuxSessionRef) = a.server == b.server && a.id == b.id && a.created == b.created
-    private fun validPane(pane: TmuxPane) = paneId.matches(pane.id) &&
-        safeSessionText(pane.title, SESSION_TITLE_LIMIT) &&
-        (pane.path == null || (pane.path.startsWith('/') && safeSessionText(pane.path, SESSION_PATH_LIMIT)))
 
-    fun verified(o: TmuxObservation, expectedNonce: String?, requireOwner: Boolean, socket: String?): Boolean {
-        if (o.peerBootId?.let(boot::matches) != true) return false
-        val owner = o.owner
-        if (requireOwner && owner == null) return false
-        if (owner != null && (owner.nonce != expectedNonce || !validNonce(owner.nonce) || owner.pid <= 1 ||
-            owner.uid < 0 || !tmuxBirthMatchesTty(owner.startedTicks, owner.tty))) return false
-        return when (o.kind) {
-            TmuxProbeKind.NO_SERVER -> o.server == null && o.sessions.isEmpty() && o.clients.isEmpty() &&
-                o.defaultSocketPath?.let { validSocket(it) && (socket == null || socket == it) } == true
-            TmuxProbeKind.READY -> {
-                val server = o.server ?: return false
-                strongServer(server) && server.bootId == o.peerBootId && (socket == null || socket == server.socketPath) &&
-                    (o.defaultSocketPath == null || o.defaultSocketPath == server.socketPath) &&
-                    o.sessions.isNotEmpty() && o.sessions.all { validRef(it.ref(server)) && it.windows > 0 && it.clients >= 0 } &&
-                    o.sessions.map { it.id }.distinct().size == o.sessions.size &&
-                    o.sessions.map { it.name }.distinct().size == o.sessions.size &&
-                    (owner == null || (owner.startedTicks < 0) == (server.startedTicks < 0)) &&
-                    o.clients.all { c -> c.identity.pid > 1 && c.identity.created > 0 && tmuxBirthMatchesTty(server.startedTicks, c.identity.tty) &&
-                        o.sessions.count { it.id == c.sessionId && (c.sessionCreated == null || it.created == c.sessionCreated) } == 1 &&
-                        (c.pane == null || (c.sessionCreated != null && validPane(c.pane))) } &&
-                    o.clients.map { it.identity.pid }.distinct().size == o.clients.size &&
-                    o.clients.map { it.identity.tty }.distinct().size == o.clients.size
-            }
-            else -> false
-        }
-    }
+    fun verified(o: TmuxObservation, expectedNonce: String?, requireOwner: Boolean, socket: String?): Boolean =
+        tmuxVerified(o.core(), expectedNonce, requireOwner, socket)
 
-    fun binding(scope: TmuxScope, o: TmuxObservation): TmuxBinding? {
-        val owner = o.owner ?: return null
-        val server = o.server ?: return null
-        val client = o.clients.singleOrNull { it.identity.tty == owner.tty } ?: return null
-        if (client.identity.pid <= 1 || client.identity.created <= 0 || !tty.matches(client.identity.tty)) return null
-        val session = o.sessions.singleOrNull { it.id == client.sessionId } ?: return null
-        return TmuxBinding(scope, owner, client.identity, session.ref(server))
-    }
+    fun binding(scope: TmuxScope, o: TmuxObservation): TmuxBinding? =
+        tmuxBinding(scope.core(), o.core())?.let { TmuxBinding(scope, it.owner.proof(), it.client.clientId(), it.session.ref()) }
+
+    /** The frame still proves exactly this binding (owner nonce, socket, client and session). */
+    fun confirmed(o: TmuxObservation, binding: TmuxBinding): Boolean = tmuxBindingConfirmed(o.core(), binding.core())
 
     fun selectionMatches(
         selection: TmuxSelection,
@@ -578,27 +548,8 @@ internal object TmuxCoordinatorRules {
         snapshot: TmuxSnapshot,
         binding: TmuxBinding?,
         requireCurrent: Boolean,
-    ): Boolean {
-        if (selection.scope != scope || snapshot.scope != scope || !snapshot.verified ||
-            selection.generation !in 1..snapshot.generation || snapshot.observation.server != selection.session.server ||
-            !validRef(selection.session) || snapshot.observation.sessions.singleOrNull {
-                sameObject(it.ref(selection.session.server), selection.session)
-            } == null) return false
-        if (requireCurrent || selection.expectedClient != null) {
-            if (binding == null || binding.scope != scope || !sameObject(binding.session, selection.session)) return false
-            if (selection.expectedClient != null && selection.expectedClient != binding.client) return false
-        }
-        return true
-    }
+    ): Boolean = tmuxSelectionMatches(selection.core(), scope.core(), snapshot.core(), binding?.core(), requireCurrent)
 
-    fun targetMissing(intent: TmuxIntent, last: TmuxBinding?, o: TmuxObservation): Boolean {
-        // A new frame's actual client binding wins over the initial launch intent. Once bound,
-        // lastBinding is only a frozen fallback; it is never reconciled globally by name or $0.
-        if (last != null) return o.server != last.server || o.sessions.none { sameObject(it.ref(last.server), last.session) }
-        return when (intent) {
-            TmuxIntent.None -> false
-            is TmuxIntent.Restore -> o.sessions.none { it.name == intent.name }
-            is TmuxIntent.Open -> o.server != intent.target.server || o.sessions.none { sameObject(it.ref(intent.target.server), intent.target) }
-        }
-    }
+    fun targetMissing(intent: TmuxIntent, last: TmuxBinding?, o: TmuxObservation): Boolean =
+        tmuxTargetMissing(intent.core(), last?.core(), o.core())
 }

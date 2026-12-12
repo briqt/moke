@@ -1,8 +1,5 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.core.uniffi.TmuxWireOwner
-import com.briqt.moke.core.uniffi.TmuxWireServer
-import com.briqt.moke.core.uniffi.TmuxWireSession
 import com.briqt.moke.core.uniffi.tmuxParseObservation
 import com.briqt.moke.core.uniffi.tmuxParseOperation
 import com.briqt.moke.core.uniffi.tmuxParsePaneCwd
@@ -713,7 +710,7 @@ object TmuxRemote {
     }
 
     fun parseShellCwd(output: String, expectedNonce: String, expectedOwner: TmuxOwnerProof? = null): String? =
-        tmuxParseShellCwd(output, expectedNonce, expectedOwner?.wire())
+        tmuxParseShellCwd(output, expectedNonce, expectedOwner?.core())
 
     private val attachFailure = """
         moke_attach_failure() {
@@ -821,24 +818,7 @@ object TmuxRemote {
 
     /** Frames are parsed whole in the core; `null` means the reply proves nothing. */
     fun parseObservation(output: String, requestId: String): TmuxObservation? =
-        tmuxParseObservation(output, requestId)?.let { o ->
-            TmuxObservation(
-                kind = TmuxProbeKind.valueOf(o.kind.name),
-                owner = o.owner?.proof(),
-                server = o.server?.id(),
-                sessions = o.sessions.map { it.session() },
-                clients = o.clients.map { c ->
-                    TmuxClient(
-                        TmuxClientId(c.identity.pid, c.identity.created, c.identity.tty), c.sessionId, c.sessionCreated,
-                        c.pane?.let { TmuxPane(it.id, it.title, it.path) },
-                    )
-                },
-                term = o.term,
-                error = o.error,
-                peerBootId = o.peerBootId,
-                defaultSocketPath = o.defaultSocketPath,
-            )
-        }
+        tmuxParseObservation(output, requestId)?.observation()
 
     fun parseOperation(output: String): TmuxOperationResult? =
         tmuxParseOperation(output)?.let { r ->
@@ -846,9 +826,4 @@ object TmuxRemote {
                 r.created?.let { created -> created.session().ref(requireNotNull(r.server).id()) })
         }
 
-    private fun TmuxWireServer.id() =
-        TmuxServerId(pid, started, socketPath, bootId, startedTicks, socketDevice, socketInode)
-    private fun TmuxWireSession.session() = TmuxSession(id, name, windows, clients, created)
-    private fun TmuxWireOwner.proof() = TmuxOwnerProof(nonce, pid, uid, startedTicks, tty)
-    private fun TmuxOwnerProof.wire() = TmuxWireOwner(nonce, pid, uid, startedTicks, tty)
 }
