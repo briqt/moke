@@ -46,6 +46,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.DraftAuth
+import com.briqt.moke.core.uniffi.DraftJump
+import com.briqt.moke.core.uniffi.DraftNetwork
+import com.briqt.moke.core.uniffi.DraftNetworkKind
+import com.briqt.moke.core.uniffi.HostDraft
+import com.briqt.moke.core.uniffi.HostDraftError
+import com.briqt.moke.core.uniffi.LoadState
+import com.briqt.moke.core.uniffi.checkHostDraft
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostSummary
@@ -144,54 +152,35 @@ fun HostEditScreen(
     val jumpHost = loadedHosts.firstOrNull { it.id == jumpHostId && it.id != base.id }
     val selectedNetwork = loadedNetworks.firstOrNull { it.id == networkId }
     val selectedKey = loadedKeys.firstOrNull { it.id == keyId }
-    val jumpMissing = hostStoreState is ListState.Ready && jumpHostId.isNotEmpty() && (jumpHost == null || jumpHost.isTelnet)
-    val networkMissing = networkState is ListState.Ready && networkId.isNotEmpty() && selectedNetwork == null && jumpHostId.isEmpty()
-    val keyMissing = !isTelnet && keyState is ListState.Ready && keyId.isNotEmpty() && (selectedKey == null || !selectedKey.available)
-    val keepLegacyInline = !isTelnet && (
-        (!authenticationChosen && keyId == base.keyId && authType == base.authType) ||
-            (authType == AuthType.KEY && keyId.isEmpty())
-    )
+    val check = checkHostDraft(HostDraft(
+        telnet = isTelnet, host = host, port = port, username = username,
+        auth = DraftAuth.valueOf(authType.name), keyId = keyId, authenticationChosen = authenticationChosen,
+        savedAuth = DraftAuth.valueOf(base.authType.name), savedKeyId = base.keyId, savedInlineKey = base.privateKeyPem.isNotBlank(),
+        useMosh = useMosh, jumpHostId = jumpHostId, networkId = networkId, forwardPorts = forwardPorts,
+        hosts = hostStoreState.loadState(), keys = keyState.loadState(), networks = networkState.loadState(),
+        keyAvailable = selectedKey?.available,
+        jump = jumpHost?.let { j ->
+            DraftJump(j.isTelnet, j.jumpHostId.isNotEmpty(), j.usesKeyStore(),
+                j.keyId.isNotBlank() && loadedKeys.any { it.id == j.keyId && it.available })
+        },
+        network = selectedNetwork?.let { DraftNetwork(DraftNetworkKind.valueOf(it.kind.name), it.proxyType.carriesUdp) },
+    ))
+    val keyMissing = check.keyMissing
+    val keepLegacyInline = check.keepLegacyInline
     val legacyPem = if (keepLegacyInline) base.privateKeyPem else ""
     val legacyPass = if (keepLegacyInline) base.passphrase else ""
-    val moshNoUdp = !isTelnet && useMosh && jumpHostId.isEmpty() && selectedNetwork?.kind == NetworkKind.PROXY && !selectedNetwork.proxyType.carriesUdp
-    val validPort = FormValidation.port(port)
-    val forwardInvalid = if (isTelnet) emptyList() else PortForwards.parsePorts(forwardPorts).invalid
-    val hostError = if (!FormValidation.host(host)) stringResource(R.string.form_host_invalid) else null
-    val portError = if (validPort == null) stringResource(R.string.form_port_invalid) else null
-    val usernameError = if (isTelnet) null else if (username.isBlank() || username.any { it.isISOControl() }) stringResource(R.string.form_username_invalid) else null
-    val keyError = if (isTelnet) null else when {
-        authType == AuthType.KEY && keyState == ListState.Loading -> stringResource(R.string.keys_loading)
-        authType == AuthType.KEY && keyState == ListState.Unreadable -> stringResource(R.string.keys_unreadable)
-        authType == AuthType.KEY && keyMissing -> stringResource(R.string.key_missing_error)
-        authType == AuthType.KEY && keyId.isBlank() && legacyPem.isBlank() -> stringResource(R.string.form_key_required)
-        authType == AuthType.TAILSCALE_SSH && (jumpHostId.isNotEmpty() || selectedNetwork?.kind != NetworkKind.TAILSCALE || validPort != 22) ->
-            stringResource(R.string.tailnet_ssh_route_hint)
-        else -> null
+    val validPort = check.port
+    // Slots: host, port, username, key, jump host, network, forward ports.
+    val errors = check.errors.map { error ->
+        error?.let { hostDraftErrorText(it, check.forward.invalid, selectedNetwork?.name.orEmpty()) }
     }
+    val hostError = errors[0]
+    val portError = errors[1]
+    val usernameError = errors[2]
+    val keyError = errors[3]
+    val jumpError = errors[4]
+    val networkError = errors[5]
     val showKeyDropdownError = keyError != null && keyState is ListState.Ready && (submitted || keyMissing)
-    val jumpNeedsKey = jumpHost != null && !jumpHost.isTelnet && jumpHost.jumpHostId.isEmpty() && jumpHost.usesKeyStore()
-    val jumpKeyMissing = jumpNeedsKey && keyState is ListState.Ready &&
-        (jumpHost.keyId.isBlank() || loadedKeys.none { it.id == jumpHost.keyId && it.available })
-    val jumpError = when {
-        jumpHostId.isNotEmpty() && hostStoreState == ListState.Loading -> stringResource(R.string.route_loading)
-        jumpHostId.isNotEmpty() && hostStoreState == ListState.Unreadable -> stringResource(R.string.hosts_unreadable_title)
-        jumpMissing -> stringResource(R.string.route_missing_jump)
-        jumpHost?.jumpHostId?.isNotEmpty() == true -> stringResource(R.string.route_jump_chain)
-        jumpNeedsKey && keyState == ListState.Loading -> stringResource(R.string.keys_loading)
-        jumpNeedsKey && keyState == ListState.Unreadable -> stringResource(R.string.keys_unreadable)
-        jumpKeyMissing -> stringResource(R.string.route_missing_jump_key)
-        else -> null
-    }
-    val networkError = when {
-        jumpHostId.isNotEmpty() -> null
-        networkId.isNotEmpty() && networkState == ListState.Loading -> stringResource(R.string.networks_loading)
-        networkId.isNotEmpty() && networkState == ListState.Unreadable -> stringResource(R.string.networks_unreadable)
-        networkMissing -> stringResource(R.string.network_missing_error)
-        moshNoUdp -> stringResource(R.string.mosh_needs_udp_network, selectedNetwork.name)
-        else -> null
-    }
-    val errors = listOf(hostError, portError, usernameError, keyError, jumpError, networkError,
-        if (forwardInvalid.isNotEmpty()) stringResource(R.string.field_forward_ports_invalid, forwardInvalid.joinToString(", ")) else null)
     fun rawDraft(): List<Any?> {
         val draftKeyId = if (adoptedMigratedKeyId.isNotEmpty() && keyId == adoptedMigratedKeyId) base.keyId else keyId
         return listOf(label, hostProtocol, host, port, username, authType, password, draftKeyId, useMosh,
@@ -228,7 +217,7 @@ fun HostEditScreen(
             label = label.trim(), hostProtocol = HostProtocol.SSH, host = host.trim(), port = requireNotNull(validPort), username = username.trim(),
             authType = authType, password = password, keyId = keyId, privateKeyPem = legacyPem, passphrase = legacyPass,
             useMosh = useMosh, jumpHostId = jumpHostId, networkId = networkId, startupCommand = startupCommand.trim(),
-            loginCommand = loginCommand.trim(), forwardPorts = PortForwards.parsePorts(forwardPorts).ports.joinToString(", "),
+            loginCommand = loginCommand.trim(), forwardPorts = check.forward.ports.joinToString(", "),
             group = group.trim(), persistence = persistence,
             tmuxSessionName = if (persistence == SessionPersistence.TMUX) base.tmuxSessionName else "",
             telnetCharset = telnetCharset, telnetBackspace = telnetBackspace,
@@ -580,4 +569,32 @@ private fun RevealToggle(revealed: Boolean, onToggle: () -> Unit) {
         Icon(if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
             contentDescription = stringResource(if (revealed) R.string.action_hide else R.string.action_reveal))
     }
+}
+
+private fun ListState<*>.loadState(): LoadState = when (this) {
+    ListState.Loading -> LoadState.LOADING
+    ListState.Unreadable -> LoadState.UNREADABLE
+    is ListState.Ready -> LoadState.READY
+}
+
+@Composable
+private fun hostDraftErrorText(error: HostDraftError, invalidPorts: List<String>, networkName: String): String = when (error) {
+    HostDraftError.HOST_INVALID -> stringResource(R.string.form_host_invalid)
+    HostDraftError.PORT_INVALID -> stringResource(R.string.form_port_invalid)
+    HostDraftError.USERNAME_INVALID -> stringResource(R.string.form_username_invalid)
+    HostDraftError.KEYS_LOADING -> stringResource(R.string.keys_loading)
+    HostDraftError.KEYS_UNREADABLE -> stringResource(R.string.keys_unreadable)
+    HostDraftError.KEY_MISSING -> stringResource(R.string.key_missing_error)
+    HostDraftError.KEY_REQUIRED -> stringResource(R.string.form_key_required)
+    HostDraftError.TAILNET_SSH_ROUTE -> stringResource(R.string.tailnet_ssh_route_hint)
+    HostDraftError.ROUTE_LOADING -> stringResource(R.string.route_loading)
+    HostDraftError.HOSTS_UNREADABLE -> stringResource(R.string.hosts_unreadable_title)
+    HostDraftError.JUMP_MISSING -> stringResource(R.string.route_missing_jump)
+    HostDraftError.JUMP_CHAIN -> stringResource(R.string.route_jump_chain)
+    HostDraftError.JUMP_KEY_MISSING -> stringResource(R.string.route_missing_jump_key)
+    HostDraftError.NETWORKS_LOADING -> stringResource(R.string.networks_loading)
+    HostDraftError.NETWORKS_UNREADABLE -> stringResource(R.string.networks_unreadable)
+    HostDraftError.NETWORK_MISSING -> stringResource(R.string.network_missing_error)
+    HostDraftError.MOSH_NEEDS_UDP -> stringResource(R.string.mosh_needs_udp_network, networkName)
+    HostDraftError.FORWARD_PORTS_INVALID -> stringResource(R.string.field_forward_ports_invalid, invalidPorts.joinToString(", "))
 }

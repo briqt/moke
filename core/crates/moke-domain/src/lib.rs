@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod attachment;
+mod host_form;
 mod identity;
 mod lists;
 mod route;
 mod tmux_probe;
 
 pub use attachment::*;
+pub use host_form::*;
 pub use identity::*;
 pub use lists::*;
 pub use route::*;
