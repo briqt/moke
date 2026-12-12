@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.PreviewRead
+import com.briqt.moke.core.uniffi.planPreview
 import java.io.IOException
 import java.nio.charset.Charset
 import org.junit.Assert.assertArrayEquals
@@ -13,6 +15,7 @@ class RemoteFileViewerTest {
 
     @Test
     fun `format classification maps extensions accurately`() {
+        fun classifyViewerFormat(name: String) = planPreview(name, 0, false, null).format
         assertEquals(ViewerFormat.BITMAP_IMAGE, classifyViewerFormat("diagram.PNG"))
         assertEquals(ViewerFormat.BITMAP_IMAGE, classifyViewerFormat("photo.jpeg"))
         assertEquals(ViewerFormat.BITMAP_IMAGE, classifyViewerFormat("icon.webp"))
@@ -28,27 +31,28 @@ class RemoteFileViewerTest {
 
     @Test
     fun `binary probe distinguishes NUL binaries from UTF-8 and UTF-16 BOM text`() {
-        assertFalse(TextCodec.isBinaryProbe(ByteArray(0)))
-        assertFalse(TextCodec.isBinaryProbe("server {\n  listen 80;\n}\n".toByteArray(Charsets.UTF_8)))
+        fun isBinaryProbe(bytes: ByteArray) = planPreview("", bytes.size.toLong(), false, bytes).read == PreviewRead.BINARY
+        assertFalse(isBinaryProbe(ByteArray(0)))
+        assertFalse(isBinaryProbe("server {\n  listen 80;\n}\n".toByteArray(Charsets.UTF_8)))
 
         val utf8BomText = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
             "中文配置\n".toByteArray(Charsets.UTF_8)
-        assertFalse(TextCodec.isBinaryProbe(utf8BomText))
+        assertFalse(isBinaryProbe(utf8BomText))
 
         val utf8BomWithNul = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0x41, 0x00, 0x42)
-        assertTrue(TextCodec.isBinaryProbe(utf8BomWithNul))
+        assertTrue(isBinaryProbe(utf8BomWithNul))
 
         val elfHeader = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 0x02, 0x01, 0x01, 0x00)
-        assertTrue(TextCodec.isBinaryProbe(elfHeader))
+        assertTrue(isBinaryProbe(elfHeader))
 
         val utf16Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "hello\r\n".toByteArray(Charsets.UTF_16LE)
-        assertFalse(TextCodec.isBinaryProbe(utf16Le))
+        assertFalse(isBinaryProbe(utf16Le))
 
         val utf16Be = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + "hello\r\n".toByteArray(Charsets.UTF_16BE)
-        assertFalse(TextCodec.isBinaryProbe(utf16Be))
+        assertFalse(isBinaryProbe(utf16Be))
 
         val utf32Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x00, 0x41, 0x00, 0x00, 0x00)
-        assertTrue(TextCodec.isBinaryProbe(utf32Le))
+        assertTrue(isBinaryProbe(utf32Le))
     }
 
     @Test

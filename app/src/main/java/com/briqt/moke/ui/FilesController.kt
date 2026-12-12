@@ -2,6 +2,10 @@ package com.briqt.moke.ui
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.PreviewMode
+import com.briqt.moke.core.uniffi.PreviewTextKind
+import com.briqt.moke.core.uniffi.newFilePreviewFormat
+import com.briqt.moke.core.uniffi.previewMode
 import com.briqt.moke.localized
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.HostSummary
@@ -34,7 +38,6 @@ import com.briqt.moke.terminal.sftp.SftpSession
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
 import com.briqt.moke.terminal.sftp.ViewerFormat
-import com.briqt.moke.terminal.sftp.classifyViewerFormat
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.terminal.sftp.validateEntryRename
@@ -82,11 +85,7 @@ data class FilesUiState(
     val canUpload: Boolean get() = browsingActive && !loading && path.isNotBlank() && error.isBlank()
 }
 
-enum class DocViewMode {
-    PREVIEW,
-    SOURCE,
-    EDIT,
-}
+typealias DocViewMode = PreviewMode
 
 data class FileViewerUiState(
     val active: Boolean = false,
@@ -284,23 +283,19 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                         viewerJob?.cancel()
                         viewerJob = null
                         oldViewerContent = _viewerState.value.content
-                        val modeBeforeEdit = if (editableFormat == ViewerFormat.MARKDOWN || editableFormat == ViewerFormat.HTML) {
-                            DocViewMode.PREVIEW
-                        } else {
-                            DocViewMode.SOURCE
-                        }
+                        val content = RemoteFileContent.Text(
+                            snapshot = snapshot,
+                            format = editableFormat,
+                            decoded = DecodedText("", TextCharset.UTF_8, hasBom = false, lineEnding = LineEnding.LF),
+                        )
                         _viewerState.value = FileViewerUiState(
                             active = true,
                             path = snapshot.path,
                             name = snapshot.name,
                             loading = false,
-                            content = RemoteFileContent.Text(
-                                snapshot = snapshot,
-                                format = editableFormat,
-                                decoded = DecodedText("", TextCharset.UTF_8, hasBom = false, lineEnding = LineEnding.LF),
-                            ),
+                            content = content,
                             docMode = DocViewMode.EDIT,
-                            modeBeforeEdit = modeBeforeEdit,
+                            modeBeforeEdit = defaultDocMode(content),
                             documentRevision = 1,
                         )
                     }
@@ -1155,37 +1150,22 @@ internal fun selectHostCwdSession(
     lastActivityAt = { it.lastActivityAt },
 )
 
-internal fun editableFormatForNewFile(fileName: String): ViewerFormat? =
-    when (val format = classifyViewerFormat(fileName)) {
-        ViewerFormat.CODE_OR_TEXT, ViewerFormat.MARKDOWN, ViewerFormat.HTML -> format
-        ViewerFormat.SVG -> ViewerFormat.CODE_OR_TEXT
-        ViewerFormat.BITMAP_IMAGE, ViewerFormat.PDF -> null
-    }
+internal fun editableFormatForNewFile(fileName: String): ViewerFormat? = newFilePreviewFormat(fileName)
+
+private fun RemoteFileContent?.textKind(): PreviewTextKind? = when (this) {
+    is RemoteFileContent.Text -> PreviewTextKind(format, large = false)
+    is RemoteFileContent.LargeText -> PreviewTextKind(format, large = true)
+    else -> null
+}
 
 internal fun resolveRefreshedDocMode(
     previousContent: RemoteFileContent?,
     previousMode: DocViewMode,
     loaded: RemoteFileContent,
-): DocViewMode {
-    if (previousMode != DocViewMode.EDIT && sameDocumentKind(previousContent, loaded)) {
-        return previousMode
-    }
-    return defaultDocMode(loaded)
-}
+): DocViewMode = previewMode(loaded.textKind(), previousContent.textKind(), previousMode)
 
-private fun sameDocumentKind(previous: RemoteFileContent?, loaded: RemoteFileContent): Boolean = when {
-    previous is RemoteFileContent.Text && loaded is RemoteFileContent.Text -> previous.format == loaded.format
-    previous is RemoteFileContent.LargeText && loaded is RemoteFileContent.LargeText -> previous.format == loaded.format
-    else -> false
-}
-
-/** Rendered previews open first for documents that have one; everything else opens as source. */
-internal fun defaultDocMode(content: RemoteFileContent): DocViewMode = when {
-    content is RemoteFileContent.Text &&
-        (content.format == ViewerFormat.MARKDOWN || content.format == ViewerFormat.HTML) -> DocViewMode.PREVIEW
-    content is RemoteFileContent.LargeText && content.format == ViewerFormat.HTML -> DocViewMode.PREVIEW
-    else -> DocViewMode.SOURCE
-}
+internal fun defaultDocMode(content: RemoteFileContent): DocViewMode =
+    previewMode(content.textKind(), null, DocViewMode.SOURCE)
 
 /** A directory hint may cross connections only within the exact source route and witnessed object. */
 internal object TerminalPathProbe {

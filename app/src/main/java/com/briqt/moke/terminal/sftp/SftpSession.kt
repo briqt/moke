@@ -2,6 +2,8 @@ package com.briqt.moke.terminal.sftp
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.PreviewRead
+import com.briqt.moke.core.uniffi.planPreview
 import com.briqt.moke.data.Route
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.HostSummary
@@ -149,10 +151,10 @@ class SftpSession(
      * 让用户对着"Software caused connection abort"点刷新是把实现细节甩给用户。
      * 只重试一次、且只对浏览类操作——传输有自己的断点与重试语义，不能在这里偷偷重来。
      */
-    private fun <T> withReconnect(block: (SFTPClient) -> T): T = try {
+    private fun <T> withReconnect(cancelled: () -> Boolean = { false }, block: (SFTPClient) -> T): T = try {
         block(client())
     } catch (t: Throwable) {
-        if (closed || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
+        if (closed || cancelled() || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
         resetConnection()
         block(client())
     }
@@ -223,7 +225,7 @@ class SftpSession(
         mutateAfter({ it.lstat(path) }) { performDelete(mutationOps(it), path, isDir, isLink) }
     }
 
-    fun inspectSnapshot(path: String): RemoteFileSnapshot = withReconnect { s ->
+    fun inspectSnapshot(path: String, cancelled: () -> Boolean = { false }): RemoteFileSnapshot = withReconnect(cancelled) { s ->
         readSnapshotFromClient(s, path)
     }
 
@@ -239,120 +241,27 @@ class SftpSession(
         confirmed: Boolean = false,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): RemoteFileContent {
-        val snapshot = inspectSnapshot(path)
-        if (snapshot.isDir) throw IOException("Target is a directory")
-        val format = classifyViewerFormat(snapshot.name)
-        val limits = previewLimitsFor(format)
-        val total = snapshot.size
-        if (!format.isTextual) {
-            when (previewGate(format, snapshot.size, confirmed)) {
-                PreviewGate.TOO_LARGE -> return RemoteFileContent.OversizedMedia(snapshot, format, limits.hardBytes)
-                PreviewGate.CONFIRM -> return RemoteFileContent.ConfirmLargePreview(snapshot, format, limits.softBytes)
-                PreviewGate.DIRECT -> Unit
-            }
-            val sub = if (format == ViewerFormat.PDF) "pdf_viewer" else "viewer_cache"
-            val dir = File(cacheDir, sub).apply { mkdirs() }
-            val ext = when (format) {
-                ViewerFormat.PDF -> "pdf"
-                ViewerFormat.SVG -> "svg"
-                else -> "img"
-            }
-            val dest = File(dir, "${UUID.randomUUID()}.$ext")
-            val written = streamToFile(path, dest, limits.hardBytes, cancelled) { onProgress(it, total) }
-                ?: return RemoteFileContent.OversizedMedia(snapshot, format, limits.hardBytes)
-            val sized = snapshot.copy(size = written)
-            return when (format) {
-                ViewerFormat.PDF -> RemoteFileContent.PdfDocument(sized, dest)
-                ViewerFormat.SVG -> RemoteFileContent.SvgImage(sized, dest)
-                else -> RemoteFileContent.BitmapImage(sized, dest)
+        checkPreviewActive(cancelled)
+        val snapshot = inspectSnapshot(path, cancelled)
+        val source = object : PreviewSource {
+            override fun <T> withFile(block: (PreviewFile) -> T): T = withReconnect(cancelled) { s ->
+                checkPreviewActive(cancelled)
+                s.open(path, EnumSet.of(OpenMode.READ)).use { file -> block(PreviewFile(file::read)) }
             }
         }
-
-        // Textual formats: probe for binary content first, then gate, then load in memory or on disk.
-        val inMemory: RemoteFileContent? = withReconnect { s ->
-            s.open(path, EnumSet.of(OpenMode.READ)).use { remoteFile ->
-                val probeBuf = ByteArray(RemoteFileLimits.PROBE_BYTES)
-                var probeRead = 0
-                while (probeRead < probeBuf.size) {
-                    if (cancelled()) throw IOException("Cancelled")
-                    val n = remoteFile.read(probeRead.toLong(), probeBuf, probeRead, probeBuf.size - probeRead)
-                    if (n <= 0) break
-                    probeRead += n
-                }
-                val probe = if (probeRead == probeBuf.size) probeBuf else probeBuf.copyOf(probeRead)
-                if (TextCodec.isBinaryProbe(probe)) {
-                    return@withReconnect RemoteFileContent.Binary(snapshot)
-                }
-                when (previewGate(format, snapshot.size, confirmed)) {
-                    PreviewGate.TOO_LARGE -> return@withReconnect RemoteFileContent.OversizedText(snapshot, limits.hardBytes)
-                    PreviewGate.CONFIRM -> return@withReconnect RemoteFileContent.ConfirmLargePreview(snapshot, format, limits.softBytes)
-                    PreviewGate.DIRECT -> Unit
-                }
-                if (snapshot.size > RemoteFileLimits.EDITABLE_TEXT_BYTES) return@withReconnect null
-                val cap = RemoteFileLimits.EDITABLE_TEXT_BYTES.toInt()
-                val out = ByteArrayOutputStream(snapshot.size.toInt().coerceIn(probe.size, cap))
-                out.write(probe)
-                val buf = ByteArray(BUFFER)
-                var pos = probe.size.toLong()
-                onProgress(pos, total)
-                while (true) {
-                    if (cancelled()) throw IOException("Cancelled")
-                    val n = remoteFile.read(pos, buf, 0, buf.size)
-                    if (n <= 0) break
-                    pos += n
-                    // Grew past the editable size while reading: switch to the disk-backed read-only path.
-                    if (pos > RemoteFileLimits.EDITABLE_TEXT_BYTES) return@withReconnect null
-                    out.write(buf, 0, n)
-                    onProgress(pos, total)
-                }
-                val fullBytes = out.toByteArray()
-                val decoded = TextCodec.decodeText(fullBytes)
-                RemoteFileContent.Text(snapshot.copy(size = fullBytes.size.toLong()), format, decoded)
-            }
-        }
-        if (inMemory != null) return inMemory
-
-        val dir = File(cacheDir, "viewer_cache").apply { mkdirs() }
-        val dest = File(dir, "${UUID.randomUUID()}.txt")
-        val written = streamToFile(path, dest, limits.hardBytes, cancelled) { onProgress(it, total) }
-            ?: return RemoteFileContent.OversizedText(snapshot, limits.hardBytes)
-        return try {
-            if (cancelled()) throw IOException("Cancelled")
-            val charset = TextCodec.detectFileEncoding(dest, cancelled)
-            if (cancelled()) throw IOException("Cancelled")
-            val lineEnding = TextCodec.sampleLineEnding(dest, charset)
-            RemoteFileContent.LargeText(snapshot.copy(size = written), format, dest, charset, lineEnding)
-        } catch (t: Throwable) {
-            dest.delete()
-            throw t
-        }
+        return source.readPreview(snapshot, cacheDir, cancelled, confirmed, onProgress)
     }
 
     fun readTail(
         path: String,
         cancelled: () -> Boolean = { false },
-    ): RemoteFileContent.TailText = withReconnect { s ->
+    ): RemoteFileContent.TailText = withReconnect(cancelled) { s ->
+        checkPreviewActive(cancelled)
         val snapshot = readSnapshotFromClient(s, path)
         if (snapshot.isDir) throw IOException("Target is a directory")
-        val offset = (snapshot.size - RemoteFileLimits.TAIL_READ_BYTES).coerceAtLeast(0L)
-        val out = ByteArrayOutputStream(RemoteFileLimits.TAIL_READ_BYTES.coerceAtMost(snapshot.size.toInt().coerceAtLeast(0)))
-        s.open(path, EnumSet.of(OpenMode.READ)).use { remoteFile ->
-            val buf = ByteArray(BUFFER)
-            var pos = offset
-            var remaining = RemoteFileLimits.TAIL_READ_BYTES
-            while (remaining > 0) {
-                if (cancelled()) throw IOException("Cancelled")
-                val toRead = minOf(buf.size, remaining)
-                val n = remoteFile.read(pos, buf, 0, toRead)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                pos += n
-                remaining -= n
-            }
+        s.open(path, EnumSet.of(OpenMode.READ)).use { file ->
+            readPreviewTail(snapshot, cancelled, PreviewFile(file::read))
         }
-        val raw = out.toByteArray()
-        val text = TextCodec.sliceTailText(raw, startedAfterZeroOffset = offset > 0L)
-        RemoteFileContent.TailText(snapshot, text, offset)
     }
 
     fun saveTextFile(
@@ -386,43 +295,6 @@ class SftpSession(
             if (cancelled()) {
                 destFile.delete()
                 throw IOException("Cancelled")
-            }
-        } catch (t: Throwable) {
-            destFile.delete()
-            throw t
-        }
-    }
-
-    /** Returns bytes written, or null if the remote file exceeded [maxBytes] during streaming. */
-    private fun streamToFile(
-        remotePath: String,
-        destFile: File,
-        maxBytes: Long,
-        cancelled: () -> Boolean,
-        onProgress: (Long) -> Unit = {},
-    ): Long? {
-        try {
-            return withReconnect { s ->
-                s.open(remotePath, EnumSet.of(OpenMode.READ)).use { remoteFile ->
-                    FileOutputStream(destFile).use { out ->
-                        val buf = ByteArray(BUFFER)
-                        var pos = 0L
-                        onProgress(0L)
-                        while (true) {
-                            if (cancelled()) throw IOException("Cancelled")
-                            val n = remoteFile.read(pos, buf, 0, buf.size)
-                            if (n <= 0) break
-                            pos += n
-                            if (pos > maxBytes) return@withReconnect null
-                            out.write(buf, 0, n)
-                            onProgress(pos)
-                        }
-                        out.flush()
-                        pos
-                    }
-                }
-            }.also { result ->
-                if (result == null) destFile.delete()
             }
         } catch (t: Throwable) {
             destFile.delete()
@@ -738,4 +610,168 @@ class SftpSession(
         private const val PRIVATE_FILE_MODE = 0b110_000_000 // 0600
         private const val OTHERS_MASK = 0b000_111_111 // group and others
     }
+}
+
+internal fun interface PreviewFile {
+    fun read(offset: Long, buffer: ByteArray, start: Int, length: Int): Int
+}
+
+/** Each pass owns one handle. A reconnect restarts the entire pass. */
+internal interface PreviewSource {
+    fun <T> withFile(block: (PreviewFile) -> T): T
+}
+
+private fun checkPreviewActive(cancelled: () -> Boolean) {
+    if (cancelled()) throw IOException("Cancelled")
+}
+
+internal fun PreviewSource.readPreview(
+    snapshot: RemoteFileSnapshot,
+    cacheDir: File,
+    cancelled: () -> Boolean,
+    confirmed: Boolean,
+    onProgress: (Long, Long) -> Unit,
+): RemoteFileContent {
+    if (snapshot.isDir) throw IOException("Target is a directory")
+    checkPreviewActive(cancelled)
+    val plan = planPreview(snapshot.name, snapshot.size, confirmed, null)
+    val text = when (plan.read) {
+        PreviewRead.CONFIRM -> return RemoteFileContent.ConfirmLargePreview(snapshot, plan.format, plan.softBytes, isText = false)
+        PreviewRead.OVERSIZED_MEDIA -> return RemoteFileContent.OversizedMedia(snapshot, plan.format, plan.hardBytes)
+        PreviewRead.STREAM_MEDIA -> false
+        PreviewRead.PROBE -> {
+            withFile { file ->
+                file.readProbedText(snapshot, plan.probeBytes, confirmed, cancelled, onProgress)
+            }?.let { return it }
+            true
+        }
+        else -> error("Unexpected initial preview plan")
+    }
+
+    checkPreviewActive(cancelled)
+    val dir = File(cacheDir, if (plan.format == ViewerFormat.PDF) "pdf_viewer" else "viewer_cache").apply { mkdirs() }
+    val ext = when (plan.format) {
+        ViewerFormat.PDF -> "pdf"
+        ViewerFormat.SVG -> "svg"
+        ViewerFormat.BITMAP_IMAGE -> "img"
+        else -> "txt"
+    }
+    val dest = File(dir, "${UUID.randomUUID()}.$ext")
+    try {
+        val written = withFile { file ->
+            file.streamToFile(dest, plan.hardBytes, cancelled) { onProgress(it, snapshot.size) }
+        }
+        checkPreviewActive(cancelled)
+        if (written == null) {
+            dest.delete()
+            return if (text) RemoteFileContent.OversizedText(snapshot, plan.hardBytes)
+            else RemoteFileContent.OversizedMedia(snapshot, plan.format, plan.hardBytes)
+        }
+        val sized = snapshot.copy(size = written)
+        return when (plan.format) {
+            ViewerFormat.PDF -> RemoteFileContent.PdfDocument(sized, dest)
+            ViewerFormat.SVG -> RemoteFileContent.SvgImage(sized, dest)
+            ViewerFormat.BITMAP_IMAGE -> RemoteFileContent.BitmapImage(sized, dest)
+            else -> {
+                val charset = TextCodec.detectFileEncoding(dest, cancelled)
+                checkPreviewActive(cancelled)
+                val lineEnding = TextCodec.sampleLineEnding(dest, charset)
+                checkPreviewActive(cancelled)
+                RemoteFileContent.LargeText(sized, plan.format, dest, charset, lineEnding)
+            }
+        }
+    } catch (t: Throwable) {
+        dest.delete()
+        throw t
+    }
+}
+
+/** Null switches to a fresh, disk-backed pass, including when the file grew while reading. */
+private fun PreviewFile.readProbedText(
+    snapshot: RemoteFileSnapshot,
+    probeBytes: Int,
+    confirmed: Boolean,
+    cancelled: () -> Boolean,
+    onProgress: (Long, Long) -> Unit,
+): RemoteFileContent? {
+    val buffer = ByteArray(probeBytes)
+    var count = 0
+    while (count < buffer.size) {
+        checkPreviewActive(cancelled)
+        val n = read(count.toLong(), buffer, count, buffer.size - count)
+        if (n <= 0) break
+        count += n
+    }
+    checkPreviewActive(cancelled)
+    val probe = if (count == buffer.size) buffer else buffer.copyOf(count)
+    val plan = planPreview(snapshot.name, snapshot.size, confirmed, probe)
+    when (plan.read) {
+        PreviewRead.BINARY -> return RemoteFileContent.Binary(snapshot)
+        PreviewRead.CONFIRM -> return RemoteFileContent.ConfirmLargePreview(snapshot, plan.format, plan.softBytes, isText = true)
+        PreviewRead.OVERSIZED_TEXT -> return RemoteFileContent.OversizedText(snapshot, plan.hardBytes)
+        PreviewRead.STREAM_TEXT -> return null
+        PreviewRead.MEMORY_TEXT -> Unit
+        else -> error("Unexpected text preview plan")
+    }
+
+    val out = ByteArrayOutputStream(snapshot.size.toInt().coerceIn(count, plan.editableTextBytes.toInt()))
+    out.write(probe)
+    val buf = ByteArray(SftpSession.BUFFER)
+    var pos = count.toLong()
+    onProgress(pos, snapshot.size)
+    while (true) {
+        checkPreviewActive(cancelled)
+        val n = read(pos, buf, 0, buf.size)
+        if (n <= 0) break
+        pos += n
+        if (pos > plan.editableTextBytes) return null
+        out.write(buf, 0, n)
+        onProgress(pos, snapshot.size)
+    }
+    checkPreviewActive(cancelled)
+    return RemoteFileContent.Text(snapshot.copy(size = pos), plan.format, TextCodec.decodeText(out.toByteArray()))
+}
+
+/** Null means the file grew beyond the hard limit during streaming. */
+private fun PreviewFile.streamToFile(
+    dest: File,
+    limit: Long,
+    cancelled: () -> Boolean,
+    onProgress: (Long) -> Unit,
+): Long? = FileOutputStream(dest).use { out ->
+    val buf = ByteArray(SftpSession.BUFFER)
+    var pos = 0L
+    onProgress(pos)
+    while (true) {
+        checkPreviewActive(cancelled)
+        val n = read(pos, buf, 0, buf.size)
+        if (n <= 0) break
+        pos += n
+        if (pos > limit) return null
+        out.write(buf, 0, n)
+        onProgress(pos)
+    }
+    out.flush()
+    pos
+}
+
+internal fun readPreviewTail(
+    snapshot: RemoteFileSnapshot,
+    cancelled: () -> Boolean,
+    file: PreviewFile,
+): RemoteFileContent.TailText {
+    val limit = planPreview(snapshot.name, snapshot.size, false, null).tailReadBytes
+    val offset = (snapshot.size - limit).coerceAtLeast(0L)
+    val out = ByteArrayOutputStream(snapshot.size.coerceIn(0, limit.toLong()).toInt())
+    val buf = ByteArray(SftpSession.BUFFER)
+    var remaining = limit
+    while (remaining > 0) {
+        checkPreviewActive(cancelled)
+        val n = file.read(offset + out.size(), buf, 0, minOf(buf.size, remaining))
+        if (n <= 0) break
+        out.write(buf, 0, n)
+        remaining -= n
+    }
+    checkPreviewActive(cancelled)
+    return RemoteFileContent.TailText(snapshot, TextCodec.sliceTailText(out.toByteArray(), offset > 0), offset)
 }

@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.PreviewRead
+import com.briqt.moke.core.uniffi.planPreview
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -14,31 +16,32 @@ class PreviewLimitsTest {
 
     @Test
     fun `text opens directly up to 10 MB, asks up to 50 MB, then refuses`() {
-        for (format in listOf(ViewerFormat.CODE_OR_TEXT, ViewerFormat.MARKDOWN, ViewerFormat.HTML)) {
-            assertEquals(PreviewGate.DIRECT, previewGate(format, 10 * mib, confirmed = false))
-            assertEquals(PreviewGate.CONFIRM, previewGate(format, 10 * mib + 1, confirmed = false))
-            assertEquals(PreviewGate.DIRECT, previewGate(format, 50 * mib, confirmed = true))
-            assertEquals(PreviewGate.TOO_LARGE, previewGate(format, 50 * mib + 1, confirmed = true))
+        for (name in listOf("a", "a.md", "a.html")) {
+            fun read(size: Long, confirmed: Boolean) = planPreview(name, size, confirmed, byteArrayOf()).read
+            assertEquals(PreviewRead.STREAM_TEXT, read(10 * mib, false))
+            assertEquals(PreviewRead.CONFIRM, read(10 * mib + 1, false))
+            assertEquals(PreviewRead.STREAM_TEXT, read(50 * mib, true))
+            assertEquals(PreviewRead.OVERSIZED_TEXT, read(50 * mib + 1, true))
         }
     }
 
     @Test
     fun `images and PDF use their own soft and hard limits`() {
-        for (format in listOf(ViewerFormat.BITMAP_IMAGE, ViewerFormat.SVG)) {
-            assertEquals(PreviewGate.DIRECT, previewGate(format, 10 * mib, confirmed = false))
-            assertEquals(PreviewGate.CONFIRM, previewGate(format, 10 * mib + 1, confirmed = false))
-            assertEquals(PreviewGate.DIRECT, previewGate(format, 100 * mib, confirmed = true))
-            assertEquals(PreviewGate.TOO_LARGE, previewGate(format, 100 * mib + 1, confirmed = true))
+        fun checkLimits(name: String, soft: Long, hard: Long) {
+            assertEquals(PreviewRead.STREAM_MEDIA, planPreview(name, soft, false, null).read)
+            assertEquals(PreviewRead.CONFIRM, planPreview(name, soft + 1, false, null).read)
+            assertEquals(PreviewRead.STREAM_MEDIA, planPreview(name, hard, true, null).read)
+            assertEquals(PreviewRead.OVERSIZED_MEDIA, planPreview(name, hard + 1, true, null).read)
         }
-        assertEquals(PreviewGate.DIRECT, previewGate(ViewerFormat.PDF, 20 * mib, confirmed = false))
-        assertEquals(PreviewGate.CONFIRM, previewGate(ViewerFormat.PDF, 20 * mib + 1, confirmed = false))
-        assertEquals(PreviewGate.DIRECT, previewGate(ViewerFormat.PDF, 200 * mib, confirmed = true))
-        assertEquals(PreviewGate.TOO_LARGE, previewGate(ViewerFormat.PDF, 200 * mib + 1, confirmed = true))
+        checkLimits("a.png", 10 * mib, 100 * mib)
+        checkLimits("a.svg", 10 * mib, 100 * mib)
+        checkLimits("a.pdf", 20 * mib, 200 * mib)
     }
 
     @Test
     fun `editable in-memory text stays below the soft limit`() {
-        assertEquals(true, RemoteFileLimits.EDITABLE_TEXT_BYTES < RemoteFileLimits.TEXT_SOFT_BYTES)
+        val plan = planPreview("a", 0, false, null)
+        assertEquals(true, plan.editableTextBytes < plan.softBytes)
     }
 
     private fun write(name: String, bytes: ByteArray): File = tmp.newFile(name).apply { writeBytes(bytes) }
