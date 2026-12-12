@@ -27,8 +27,12 @@ pub fn tmux_capability(output: &str) -> TmuxCapability {
     }
     let lines: Vec<&str> = normalized.split('\n').collect();
     // The final element is not a complete line.
-    let (last, complete) = lines.split_last().expect("split yields at least one element");
-    let mut records = complete.iter().filter(|line| line.starts_with(RECORD_PREFIX));
+    let (last, complete) = lines
+        .split_last()
+        .expect("split yields at least one element");
+    let mut records = complete
+        .iter()
+        .filter(|line| line.starts_with(RECORD_PREFIX));
     let (Some(record), None) = (records.next(), records.next()) else {
         return TmuxCapability::Failure;
     };

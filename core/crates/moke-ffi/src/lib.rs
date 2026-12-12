@@ -8,19 +8,19 @@ mod lists;
 mod pty;
 mod restore;
 mod route;
-mod tmux_probe;
 mod sync;
 mod telnet;
 mod text;
+mod tmux_probe;
 
 pub use attachment::*;
 pub use lists::*;
 pub use pty::*;
 pub use restore::*;
 pub use route::*;
-pub use tmux_probe::*;
 pub use sync::*;
 pub use telnet::*;
 pub use text::*;
+pub use tmux_probe::*;
 
 uniffi::setup_scaffolding!("moke_core");
