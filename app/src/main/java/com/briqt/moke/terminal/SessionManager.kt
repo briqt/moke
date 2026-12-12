@@ -357,6 +357,10 @@ class SessionManager(
         ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
     )
 
+    internal fun keepsSshFallback(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.keepsSshFallback(
+        ts.sshInsteadOfMosh, ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
+    )
+
     internal fun previewRoute(ts: TermSession, route: Route): Route.Ok? =
         (route as? Route.Ok)?.takeIf {
             get(ts.id) === ts && !ts.host.isTelnet && ts.transport !is RefusedTransport && routeMatches(ts, it)
