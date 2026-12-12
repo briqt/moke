@@ -303,36 +303,34 @@ class MoshTransport internal constructor(
         return bootstrapOperation.run(
             connect = { SshConnector(appContext, access).connect(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
             prepare = { connected ->
-                val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.client) }
+                val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.exec) }
                 tmuxObserverCapability = startup.capability
                 BootstrapCommand(MoshOrphanGuard.serverCommand(startup.command, instanceNonce), startup.nonce)
             },
-            startSession = { it.client.startSession() },
-            startup = { s, startup ->
-                s.exec(startup.command).use { cmd ->
-                    cmd.join(BOOTSTRAP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    check(!cmd.isOpen) { appContext.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS) }
-                    val stdout = readTmuxResult(cmd.inputStream) ?: error("invalid mosh bootstrap output")
-                    val stderr = readTmuxResult(cmd.errorStream) ?: error("invalid mosh bootstrap diagnostics")
-                    when (val failure = MoshBootstrap.classify(cmd.exitStatus, stderr)) {
-                        null -> Unit
-                        MoshBootstrap.Failure.ServerMissing -> throw MoshServerMissing(appContext.localized(R.string.mosh_server_missing))
-                        is MoshBootstrap.Failure.Exited -> error(
-                            appContext.localized(
-                                R.string.mosh_bootstrap_unparsed,
-                                failure.diagnostics.ifEmpty { appContext.localized(R.string.mosh_server_exit_status, failure.status ?: -1) },
-                            )
+            startSession = { it.exec.open() },
+            startup = { channel, startup ->
+                val outcome = channel.run(startup.command, BOOTSTRAP_TIMEOUT_SECONDS, readStderr = true)
+                check(outcome is SshExecOutcome.Closed) { appContext.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS) }
+                val stdout = outcome.stdout ?: error("invalid mosh bootstrap output")
+                val stderr = outcome.stderr ?: error("invalid mosh bootstrap diagnostics")
+                when (val failure = MoshBootstrap.classify(outcome.exitStatus, stderr)) {
+                    null -> Unit
+                    MoshBootstrap.Failure.ServerMissing -> throw MoshServerMissing(appContext.localized(R.string.mosh_server_missing))
+                    is MoshBootstrap.Failure.Exited -> error(
+                        appContext.localized(
+                            R.string.mosh_bootstrap_unparsed,
+                            failure.diagnostics.ifEmpty { appContext.localized(R.string.mosh_server_exit_status, failure.status ?: -1) },
                         )
-                    }
-                    BootstrapOutput(stdout, stderr, startup.nonce)
+                    )
                 }
+                BootstrapOutput(stdout, stderr, startup.nonce)
             },
             witness = { connected, result ->
                 // Submission may have won just before close. Still capture on this original authenticated
                 // connection; register() hands late proof straight to nonce/pidfd cleanup, never new data.
                 val identity = MoshBootstrap.parsePid(result.stderr)?.let { pid ->
                     runCatching {
-                        execTmuxChannel(connected.client, MoshOrphanGuard.captureCommand(pid, instanceNonce))?.let {
+                        execTmuxChannel(connected.exec, MoshOrphanGuard.captureCommand(pid, instanceNonce))?.let {
                             MoshOrphanGuard.parseCapture(it, pid, instanceNonce)
                         }
                     }.getOrNull()
@@ -360,7 +358,7 @@ class MoshTransport internal constructor(
     override fun exec(command: String): String? {
         if (closed) return null
         return runCatching {
-            withControlClient { client -> execTmuxChannel(client, command) }
+            withControlClient { client -> execTmuxChannel(client.execChannels(), command) }
         }.getOrNull()
     }
 
