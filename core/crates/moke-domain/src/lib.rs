@@ -8,6 +8,7 @@ mod lists;
 mod preview;
 mod route;
 mod tmux_probe;
+mod tmux_wire;
 mod transfer_plan;
 
 pub use attachment::*;
@@ -17,6 +18,7 @@ pub use lists::*;
 pub use preview::*;
 pub use route::*;
 pub use tmux_probe::*;
+pub use tmux_wire::*;
 pub use transfer_plan::*;
 
 // The persisted identifiers use Char.isWhitespace (including non-breaking spaces).

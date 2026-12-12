@@ -1,5 +1,12 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.TmuxWireOwner
+import com.briqt.moke.core.uniffi.TmuxWireServer
+import com.briqt.moke.core.uniffi.TmuxWireSession
+import com.briqt.moke.core.uniffi.tmuxParseObservation
+import com.briqt.moke.core.uniffi.tmuxParseOperation
+import com.briqt.moke.core.uniffi.tmuxParsePaneCwd
+import com.briqt.moke.core.uniffi.tmuxParseShellCwd
 import android.content.Context
 
 // type: remote command protocol
@@ -21,7 +28,6 @@ object TmuxRemote {
     private val bootPattern = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     private val idPattern = Regex("\\$[0-9]+")
     private val ttyPattern = tmuxTtyPattern
-    private val panePattern = Regex("%[0-9]{1,10}")
 
     // Escape only framing metacharacters. Returned values are never evaluated as shell or formats.
     // Nested substitution escapes percent first; a literal %7C must not become a pipe on decoding.
@@ -621,22 +627,7 @@ object TmuxRemote {
         """.trimIndent())
     }
 
-    fun parsePaneCwd(output: String): String? {
-        val rows = frame(output, "CWD_BEGIN", "CWD_END|0") ?: return null
-        var path: String? = null
-        for (row in rows) {
-            when {
-                row == "SKIP" -> Unit
-                row.startsWith("PATH|") -> {
-                    val value = row.removePrefix("PATH|")
-                    if (path != null || !text(value) || !value.startsWith('/')) return null
-                    path = value
-                }
-                else -> return null
-            }
-        }
-        return path
-    }
+    fun parsePaneCwd(output: String): String? = tmuxParsePaneCwd(output)
 
     /** Read the active shell/foreground working directory of a witnessed non-tmux Linux terminal. */
     fun shellCwd(scripts: TmuxScripts, nonce: String): String {
@@ -721,41 +712,8 @@ object TmuxRemote {
         """.trimIndent())
     }
 
-    fun parseShellCwd(output: String, expectedNonce: String, expectedOwner: TmuxOwnerProof? = null): String? {
-        if (!noncePattern.matches(expectedNonce)) return null
-        val rows = frame(output, "SHELL_CWD_BEGIN", "SHELL_CWD_END|0") ?: return null
-        var owner: TmuxOwnerProof? = null
-        var path: String? = null
-        for (row in rows) {
-            when {
-                row == "UNAVAILABLE" -> return null
-                row.startsWith("OWNER|") -> {
-                    if (owner != null) return null
-                    val p = row.removePrefix("OWNER|").split('|', limit = 5)
-                    if (p.size != 5 || !noncePattern.matches(p[0]) || !ttyPattern.matches(p[4])) return null
-                    val started = positive(p[3]) ?: return null
-                    if (!tmuxBirthMatchesTty(started, p[4])) return null
-                    owner = TmuxOwnerProof(
-                        nonce = p[0],
-                        pid = positive(p[1])?.takeIf { it > 1 } ?: return null,
-                        uid = uint(p[2]) ?: return null,
-                        startedTicks = started,
-                        tty = p[4],
-                    )
-                }
-                row.startsWith("PATH|") -> {
-                    val value = row.removePrefix("PATH|")
-                    if (path != null || !safeSessionText(value, SESSION_PATH_LIMIT) || !value.startsWith('/')) return null
-                    path = value
-                }
-                else -> return null
-            }
-        }
-        val actualOwner = owner ?: return null
-        if (actualOwner.nonce != expectedNonce) return null
-        if (expectedOwner != null && actualOwner != expectedOwner) return null
-        return path
-    }
+    fun parseShellCwd(output: String, expectedNonce: String, expectedOwner: TmuxOwnerProof? = null): String? =
+        tmuxParseShellCwd(output, expectedNonce, expectedOwner?.wire())
 
     private val attachFailure = """
         moke_attach_failure() {
@@ -861,151 +819,36 @@ object TmuxRemote {
         """.trimIndent() + "\n" + owner(scripts, ownerNonce, requireOwner, false) + "\nmoke_restore_locale\n" + command)
     }
 
-    private fun frame(output: String, begin: String, end: String): List<String>? {
-        if (output.length > 2_000_000) return null
-        val normalized = output.replace("\r\n", "\n")
-        if (normalized.any { it.isISOControl() && it != '\n' }) return null
-        val lines = normalized.split('\n')
-        val protocol = lines.withIndex().filter { it.value.startsWith(P) }
-        if (protocol.isEmpty() || protocol.first().value != P + begin || protocol.last().value != P + end) return null
-        val first = protocol.first().index
-        val last = protocol.last().index
-        if (last <= first || last == lines.lastIndex || lines.subList(first + 1, last).any { !it.startsWith(P) }) return null
-        return lines.subList(first + 1, last).map { it.removePrefix(P) }
-    }
-
-    /** Wire syntax only; frame() bounds the input. Optional text validity is checked separately. */
-    private fun decodePaneField(value: String): String? {
-        val decoded = StringBuilder()
-        var i = 0
-        while (i < value.length) {
-            if (value[i] != '%') decoded.append(value[i++]) else {
-                if (i + 2 >= value.length) return null
-                decoded.append(when (value.substring(i, i + 3)) {
-                    "%25" -> '%'
-                    "%7C" -> '|'
-                    else -> return null
-                })
-                i += 3
-            }
+    /** Frames are parsed whole in the core; `null` means the reply proves nothing. */
+    fun parseObservation(output: String, requestId: String): TmuxObservation? =
+        tmuxParseObservation(output, requestId)?.let { o ->
+            TmuxObservation(
+                kind = TmuxProbeKind.valueOf(o.kind.name),
+                owner = o.owner?.proof(),
+                server = o.server?.id(),
+                sessions = o.sessions.map { it.session() },
+                clients = o.clients.map { c ->
+                    TmuxClient(
+                        TmuxClientId(c.identity.pid, c.identity.created, c.identity.tty), c.sessionId, c.sessionCreated,
+                        c.pane?.let { TmuxPane(it.id, it.title, it.path) },
+                    )
+                },
+                term = o.term,
+                error = o.error,
+                peerBootId = o.peerBootId,
+                defaultSocketPath = o.defaultSocketPath,
+            )
         }
-        return decoded.toString()
-    }
 
-    private fun uint(value: String): Long? = value.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toLongOrNull()
-    private fun positive(value: String): Long? = uint(value)?.takeIf { it > 0 }
-    private fun birth(value: String): Long? = positive(value) ?: value.takeIf {
-        it.startsWith('-') && it.drop(1).firstOrNull() in '1'..'9' && it.drop(1).all { c -> c in '0'..'9' }
-    }?.toLongOrNull()?.takeIf { it in -9_007_199_254_740_991L..-1L }
-    private fun server(row: String): TmuxServerId? {
-        val p = row.split('|', limit = 7)
-        if (p.size != 7 || !bootPattern.matches(p[5]) || !text(p[6]) || !p[6].startsWith('/')) return null
-        return TmuxServerId(
-            pid = positive(p[0])?.takeIf { it > 1 } ?: return null,
-            started = positive(p[1]) ?: return null,
-            socketPath = p[6], bootId = p[5], startedTicks = birth(p[2]) ?: return null,
-            socketDevice = uint(p[3]) ?: return null, socketInode = positive(p[4]) ?: return null,
-        )
-    }
-    private fun session(row: String): TmuxSession? {
-        val p = row.split('|', limit = 5)
-        if (p.size != 5 || !idPattern.matches(p[0]) || !name(p[4])) return null
-        val created = positive(p[1]) ?: return null
-        val windows = positive(p[2])?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return null
-        val clients = uint(p[3])?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return null
-        return TmuxSession(p[0], p[4], windows, clients, created)
-    }
-
-    fun parseObservation(output: String, requestId: String): TmuxObservation? {
-        if (!requestPattern.matches(requestId)) return null
-        val rows = frame(output, "BEGIN|$requestId", "END|$requestId|0") ?: return null
-        var kind: TmuxProbeKind? = null
-        var owner: TmuxOwnerProof? = null
-        var server: TmuxServerId? = null
-        var peer: String? = null
-        var defaultSocket: String? = null
-        var term: String? = null
-        var error: String? = null
-        val sessions = mutableListOf<TmuxSession>()
-        val clients = mutableListOf<TmuxClient>()
-        for (row in rows) {
-            if (kind != null) return null // KIND is the final record, including non-READY results.
-            val key = row.substringBefore('|')
-            val value = row.substringAfter('|', "")
-            when (key) {
-                "PEER" -> { if (peer != null || !bootPattern.matches(value)) return null; peer = value }
-                "OWNER" -> {
-                    if (owner != null) return null
-                    val p = value.split('|', limit = 5)
-                    if (p.size != 5 || !noncePattern.matches(p[0]) || !ttyPattern.matches(p[4])) return null
-                    val started = birth(p[3]) ?: return null
-                    if (!tmuxBirthMatchesTty(started, p[4])) return null
-                    owner = TmuxOwnerProof(p[0], positive(p[1])?.takeIf { it > 1 } ?: return null, uint(p[2]) ?: return null, started, p[4])
-                }
-                "DEFAULT_SOCKET" -> { if (defaultSocket != null || !text(value) || !value.startsWith('/')) return null; defaultSocket = value }
-                "SERVER" -> { if (server != null) return null; server = server(value) ?: return null }
-                "SESSION" -> sessions += session(value) ?: return null
-                "CLIENT" -> {
-                    val p = value.split('|', limit = 4)
-                    if (p.size != 4 || !idPattern.matches(p[2]) || !ttyPattern.matches(p[3])) return null
-                    clients += TmuxClient(TmuxClientId(positive(p[0])?.takeIf { it > 1 } ?: return null, positive(p[1]) ?: return null, p[3]), p[2])
-                }
-                "CLIENT_PANE" -> {
-                    val p = value.split('|')
-                    if (p.size != 8 || !idPattern.matches(p[2]) || !ttyPattern.matches(p[4]) || !panePattern.matches(p[5])) return null
-                    val identity = TmuxClientId(positive(p[0])?.takeIf { it > 1 } ?: return null,
-                        positive(p[1]) ?: return null, p[4])
-                    val sessionCreated = positive(p[3]) ?: return null
-                    val title = decodePaneField(p[6]) ?: return null
-                    val path = decodePaneField(p[7]) ?: return null
-                    // A C-locale remote guard cannot recognize every unsafe Unicode character.
-                    // Invalid optional content withdraws this entire pane sample, not the client's
-                    // independently witnessed identity or another client's management capability.
-                    // Row shape, escaping and all required identities remain strict protocol errors.
-                    val pane = if (safeSessionText(title, SESSION_TITLE_LIMIT) &&
-                        safeSessionText(path, SESSION_PATH_LIMIT) && (path.isEmpty() || path.startsWith('/')))
-                        TmuxPane(p[5], title, path.ifEmpty { null }) else null
-                    clients += TmuxClient(identity, p[2], sessionCreated, pane)
-                }
-                "TERM" -> { if (term != null || !termPattern.matches(value)) return null; term = value }
-                "ERROR" -> { if (error != null || !text(value)) return null; error = value }
-                "KIND" -> kind = TmuxProbeKind.entries.firstOrNull { it.name == value } ?: return null
-                else -> return null
-            }
+    fun parseOperation(output: String): TmuxOperationResult? =
+        tmuxParseOperation(output)?.let { r ->
+            TmuxOperationResult(TmuxOperationCode.valueOf(r.code.name), r.output,
+                r.created?.let { created -> created.session().ref(requireNotNull(r.server).id()) })
         }
-        val actualKind = kind ?: return null
-        if (actualKind == TmuxProbeKind.READY) {
-            if (server == null || peer != server.bootId || sessions.isEmpty()) return null
-            if (clients.any { !tmuxBirthMatchesTty(server.startedTicks, it.identity.tty) } ||
-                (owner != null && (owner.startedTicks < 0) != (server.startedTicks < 0))) return null
-        } else if (server != null || sessions.isNotEmpty() || clients.isNotEmpty() || term != null) return null
-        if (actualKind == TmuxProbeKind.NO_SERVER && (defaultSocket == null || peer == null)) return null
-        if (actualKind == TmuxProbeKind.READY && defaultSocket != null && defaultSocket != server?.socketPath) return null
-        if ((owner != null && peer == null) || (actualKind == TmuxProbeKind.PENDING && owner != null)) return null
-        if (sessions.map { it.id }.distinct().size != sessions.size || sessions.map { it.name }.distinct().size != sessions.size) return null
-        if (clients.map { it.identity.pid }.distinct().size != clients.size || clients.map { it.identity.tty }.distinct().size != clients.size) return null
-        if (clients.any { c -> sessions.none { it.id == c.sessionId && (c.sessionCreated == null || it.created == c.sessionCreated) } }) return null
-        return TmuxObservation(actualKind, owner, server, sessions, clients, term, error, peer, defaultSocket)
-    }
 
-    fun parseOperation(output: String): TmuxOperationResult? {
-        val rows = frame(output, "OP_BEGIN", "OP_END|0") ?: return null
-        var code: TmuxOperationCode? = null
-        var server: TmuxServerId? = null
-        var created: TmuxSession? = null
-        val details = mutableListOf<String>()
-        for (row in rows) {
-            val value = row.substringAfter('|', "")
-            when (row.substringBefore('|')) {
-                "RESULT" -> { if (code != null) return null; code = TmuxOperationCode.entries.firstOrNull { it.name == value } ?: return null }
-                "SERVER" -> { if (server != null) return null; server = server(value) ?: return null }
-                "CREATED" -> { if (created != null) return null; created = session(value) ?: return null }
-                "DETAIL" -> { if (!text(value)) return null; details += value }
-                else -> return null
-            }
-        }
-        val actualCode = code ?: return null
-        if ((server == null) != (created == null) || (created != null && actualCode != TmuxOperationCode.OK)) return null
-        return TmuxOperationResult(actualCode, details.joinToString("\n"), created?.ref(server!!))
-    }
+    private fun TmuxWireServer.id() =
+        TmuxServerId(pid, started, socketPath, bootId, startedTicks, socketDevice, socketInode)
+    private fun TmuxWireSession.session() = TmuxSession(id, name, windows, clients, created)
+    private fun TmuxWireOwner.proof() = TmuxOwnerProof(nonce, pid, uid, startedTicks, tty)
+    private fun TmuxOwnerProof.wire() = TmuxWireOwner(nonce, pid, uid, startedTicks, tty)
 }
