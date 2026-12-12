@@ -1,0 +1,22 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! SSH client core built on `russh`.
+//!
+//! The crate owns the async runtime, the transport and the protocol state; callers only see
+//! the types defined here, so `russh` / `russh-sftp` types never cross the crate boundary and
+//! upstream API changes stay contained in this crate.
+
+pub mod error;
+pub mod hostkey;
+pub mod runtime;
+pub mod session;
+
+pub use error::{IoKind, SshError, TailscaleAuthKind};
+pub use hostkey::{HostKeyInfo, HostKeyVerdict, HostKeyVerifier};
+pub use session::{ConnectOptions, Credential, ExecOutput, SshSession, Target};
+
+/// Version of this crate, for diagnostics.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}

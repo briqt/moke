@@ -57,6 +57,13 @@
 | [UniFFI](https://github.com/mozilla/uniffi-rs)（`uniffi`） | MPL-2.0 | Rust 与 Kotlin 跨语言绑定 |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs) | Apache-2.0 / MIT 与 BSD-3-Clause | Telnet 字符编码流式转换 |
 | [RustCrypto](https://github.com/RustCrypto)（`argon2`、`aes-gcm`、`zeroize`） | MIT / Apache-2.0 | 备份快照密钥派生与认证加密 |
+| [russh](https://github.com/warp-tech/russh) | Apache-2.0 | SSH 协议客户端 |
+| [russh-sftp](https://github.com/AspectUnk/russh-sftp) | Apache-2.0 | SFTP 客户端 |
+| [Tokio](https://github.com/tokio-rs/tokio) | MIT | 异步运行时 |
+| [AWS-LC](https://github.com/aws/aws-lc-rs)（`aws-lc-rs`、`aws-lc-sys`） | ISC、Apache-2.0，含 OpenSSL / BoringSSL 派生代码（BSD-3-Clause、MIT 等） | SSH 加密算法 |
+| [curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek)（`curve25519-dalek`、`ed25519-dalek`）与 [subtle](https://github.com/dalek-cryptography/subtle) | BSD-3-Clause | Ed25519 / X25519 与常量时间运算 |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | Zlib | SSH 传输压缩 |
+| [RustCrypto](https://github.com/RustCrypto)（`ssh-key`、`ml-kem`、`p256` 等） | MIT / Apache-2.0 | SSH 密钥格式与密钥交换 |
 | [Java Native Access (JNA)](https://github.com/java-native-access/jna) | Apache-2.0（Apache-2.0 / LGPL-2.1+ 双许可，按 Apache-2.0 使用） | 原生动态库加载桥接 |
 | Rust 标准库及传递 crate | MIT / Apache-2.0 等宽松许可 | 核心引擎运行时 |
 | AndroidX / Jetpack Compose / Material3（含 AndroidX Browser） | Apache-2.0 | Android 界面与浏览器登录 |

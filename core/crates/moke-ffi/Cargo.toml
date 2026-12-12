@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 moke-domain.workspace = true
 moke-text.workspace = true
 moke-pty = { workspace = true }
+moke-ssh = { workspace = true }
 moke-sync = { workspace = true }
 moke-telnet = { workspace = true }
 uniffi = { workspace = true }
