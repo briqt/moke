@@ -11,6 +11,7 @@ import android.view.inputmethod.InputMethodManager
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.freeSelectionActions
 import com.briqt.moke.data.KeyboardMode
 import com.termux.terminal.TerminalSession
@@ -122,33 +123,34 @@ class TerminalController(
         return scale
     }
 
-    internal var onLinkTapped: ((LinkSelection) -> Unit)? = null
-    internal var onLinkAction: ((TextAction, LinkSelection) -> Unit)? = null
+    internal var onLinkTapped: ((ContentSelection) -> Unit)? = null
+    internal var onContentAction: ((TextAction, ContentSelection) -> Unit)? = null
     internal var selectionSessionId: String? = null
     internal var canForwardLink: () -> Boolean = { false }
+    internal var canPreviewPath: () -> Boolean = { false }
     private val freeActions by lazy { freeSelectionActions() }
 
-    private fun caps() = SelectionCaps(onLinkAction != null, canForwardLink())
+    private fun caps() = SelectionCaps(onContentAction != null, canForwardLink(), canPreviewPath())
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
 
-    private fun selection(v: TerminalView, col: Int, row: Int): LinkSelection? {
+    private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {
         val emulator = v.mEmulator ?: return null
         val id = sessionId(v) ?: return null
         val capabilities = caps()
         val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities) ?: return null
-        return LinkSelection(emulator, col, row, hit, capabilities)
+        return ContentSelection(emulator, col, row, hit, capabilities)
     }
 
-    internal fun current(link: LinkSelection): Boolean {
+    internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
         return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps())
     }
 
-    internal fun performLink(action: TextAction, link: LinkSelection) {
+    internal fun performContentAction(action: TextAction, link: ContentSelection) {
         if (!current(link) || action !in link.hit.actions) return
         link.consume()
         if (action == TextAction.COPY_LINK) setClipboard(link.hit.copyText)
-        else onLinkAction?.invoke(action, link)
+        else onContentAction?.invoke(action, link)
     }
 
     override fun onSingleTapUp(e: MotionEvent?) {
@@ -171,6 +173,7 @@ class TerminalController(
         val session = view.currentSession
         val items = TextAction.entries.associateWith { action ->
             val title = when (action) {
+                TextAction.PREVIEW -> R.string.viewer_mode_preview
                 TextAction.OPEN -> R.string.link_open
                 TextAction.FORWARD_OPEN -> R.string.link_forward_open
                 TextAction.COPY_LINK -> R.string.link_copy
@@ -182,8 +185,9 @@ class TerminalController(
                 action == TextAction.COPY || action == TextAction.SHARE)
         }
         val ordinary = freeActions.map(items::getValue)
+        val entityText = hit?.takeUnless { it.entity == TextEntity.TEXT }?.copyText
         return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
-            last?.row ?: row, last?.endCol?.minus(1) ?: column, hit?.url) {
+            last?.row ?: row, last?.endCol?.minus(1) ?: column, entityText) {
             override fun isCurrent() = selected != null && current(selected)
             override fun actions(free: Boolean) =
                 if (free || selected == null) ordinary else selected.hit.actions.map(items::getValue)
@@ -198,7 +202,7 @@ class TerminalController(
                             .putExtra(Intent.EXTRA_TEXT, selectedText)
                         view.context.startActivity(Intent.createChooser(share, null))
                     }
-                    else -> if (!free && selected != null) performLink(action, selected)
+                    else -> if (!free && selected != null) performContentAction(action, selected)
                 }
             }
         }

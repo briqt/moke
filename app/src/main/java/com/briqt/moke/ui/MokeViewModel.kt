@@ -1107,6 +1107,27 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         filesController.open(ok?.host ?: host, ok?.jump, ok?.network, from, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
+    internal fun canPreviewPath(ts: TermSession): Boolean = sessions.previewRoute(ts, routeOf(ts.host.id)) != null
+
+    internal suspend fun openTerminalPreview(
+        ts: TermSession, path: String, retry: Boolean = false, stillVisible: () -> Boolean,
+    ): Boolean {
+        if (!path.startsWith('/') || path.startsWith("//")) return false
+        val route = sessions.previewRoute(ts, sessions.storedRouteOf(ts.host.id)) ?: return false
+        if (!stillVisible()) return false
+        if (retry) {
+            val viewer = fileViewerState.value
+            if (!viewer.active || viewer.path != path || viewer.loading || viewer.saving ||
+                filesController.terminalPreviewSessionId != ts.id) return false
+            filesController.resume(route.host, route.jump, route.network, networkEpoch = ts.scopeKey.networkEpoch)
+            filesController.retryViewer()
+        } else {
+            invalidateUploadSelection()
+            filesController.openTerminalViewer(ts, route, path)
+        }
+        return true
+    }
+
     /** 从连接列表打开文件页：自动从同目标存活会话选取最近活动目录提示，不绑定终端回写入口。 */
     fun openHostFiles(host: HostSummary) {
         if (host.isTelnet) return
@@ -1145,6 +1166,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun filesResumeForRecovery(hostId: String) {
+        if (filesController.terminalPreviewSessionId != null) return
         val before = filesState.value
         val host = before.host?.takeIf { it.id == hostId } ?: return
         val route = sessions.storedRouteOf(hostId)

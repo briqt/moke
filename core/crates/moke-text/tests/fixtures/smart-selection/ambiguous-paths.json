@@ -1,0 +1,9 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "a/b 1/2 2026/12/11 v1.2/3.4 host:/etc/x //share/file",
+  "rows": [
+    "a/b 1/2 2026/12/11 v1.2/3.4 host:/etc/x //share/file"
+  ],
+  "target": null
+}

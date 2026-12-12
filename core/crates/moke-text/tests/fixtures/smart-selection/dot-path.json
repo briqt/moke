@@ -1,0 +1,13 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "./src/a",
+  "rows": [
+    "./src/a"
+  ],
+  "target": null,
+  "start": 0,
+  "end": 7,
+  "path": "./src/a",
+  "action": "copy"
+}

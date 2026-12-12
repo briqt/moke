@@ -59,6 +59,7 @@ pub struct TextSnapshot {
 pub enum TextAction {
     Open,
     ForwardOpen,
+    Preview,
     CopyLink,
     Copy,
     Paste,
@@ -71,11 +72,28 @@ pub struct ForwardEndpoint {
     pub port: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEntity {
+    Text,
+    Url,
+    AbsolutePath,
+    RelativePath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathTarget {
+    pub spelling: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextHit {
     pub stamp: SelectionStamp,
     pub spans: Vec<GridSpan>,
     pub copy_text: String,
+    pub entity: TextEntity,
+    pub path: Option<PathTarget>,
     pub url: Option<String>,
     pub forward: Option<ForwardEndpoint>,
     pub actions: Vec<TextAction>,
@@ -85,8 +103,10 @@ pub struct TextHit {
 pub struct SelectionCaps {
     pub can_open: bool,
     pub can_forward: bool,
+    pub can_sftp: bool,
 }
 
+mod path;
 mod recognize;
 mod url;
 

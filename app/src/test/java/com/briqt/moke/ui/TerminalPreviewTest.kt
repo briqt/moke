@@ -1,0 +1,190 @@
+package com.briqt.moke.ui
+
+import android.app.Activity
+import android.os.Looper
+import android.view.MotionEvent
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.data.CredentialCrypto
+import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.SshTransport
+import com.termux.terminal.TerminalSession
+import com.termux.view.TerminalView
+import com.termux.view.textselection.TextSelectionCursorController
+import com.briqt.moke.terminal.sftp.RemoteEntry
+import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
+import com.briqt.moke.terminal.sftp.SftpSession
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.GraphicsMode
+
+@Implements(CredentialCrypto::class, isInAndroidSdk = false)
+class PreviewTestStorage {
+    @Implementation fun encrypt(plain: String) = plain
+    @Implementation fun decrypt(blob: String) = blob
+}
+
+@Implements(SshTransport::class, isInAndroidSdk = false)
+class PreviewTestShell {
+    @Implementation fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
+}
+
+@Implements(SftpSession::class, isInAndroidSdk = false)
+class PreviewTestSftp {
+    companion object {
+        val operations = CopyOnWriteArrayList<String>()
+        val connections = AtomicInteger()
+    }
+
+    private var connected = false
+    private fun connect() {
+        if (!connected) {
+            connected = true
+            connections.incrementAndGet()
+        }
+    }
+
+    @Implementation fun ensureConnected() { connect(); operations.add("directory connection") }
+    @Implementation fun list(path: String): List<RemoteEntry> {
+        connect()
+        operations.add("list $path")
+        return emptyList()
+    }
+    @Implementation fun inspectAndRead(
+        path: String, cacheDir: File, cancelled: () -> Boolean, confirmed: Boolean, onProgress: (Long, Long) -> Unit,
+    ): RemoteFileContent {
+        connect()
+        operations.add(path)
+        when (path) {
+            "/missing" -> throw IOException("missing")
+            "/directory" -> throw IOException("Target is a directory")
+            "/private" -> throw IOException("Permission denied")
+            "/restricted" -> throw IOException("Authentication failed")
+        }
+        return RemoteFileContent.Binary(RemoteFileSnapshot(path, path.substringAfterLast('/'), 1, 1, false, false, 0, ""))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class, PreviewTestShell::class, PreviewTestSftp::class])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TerminalPreviewTest {
+    @Test fun previewReadsOnlyTheSelectedSessionPathAndRechecksTheSavedRoute(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val vm = MokeViewModel(app)
+        val network = NetworkEntry(id = "proxy", proxyHost = "proxy.example")
+        val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
+        assertTrue(app.networkStore.save(listOf(network)))
+        assertTrue(app.hostStore.save(listOf(host)))
+        val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
+        val ts = vm.sessions.open(route.host, route.jump, route.network, sshInsteadOfMosh = true, ephemeral = true)
+        val ops = PreviewTestSftp.operations
+        ops.clear()
+        PreviewTestSftp.connections.set(0)
+        suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
+            while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
+        }
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val view = TerminalView(activity, null)
+            val controller = ts.controller
+            controller.selectionSessionId = ts.id
+            controller.view = view
+            controller.canPreviewPath = { vm.canPreviewPath(ts) }
+            controller.onContentAction = { action, selection ->
+                assertEquals(TextAction.PREVIEW, action)
+                runBlocking { assertTrue(vm.openTerminalPreview(ts, selection.hit.path!!.spelling) { true }) }
+            }
+            view.setTerminalViewClient(controller)
+            view.setTextSize(16)
+            view.isFocusableInTouchMode = true
+            activity.setContentView(view)
+            view.layout(0, 0, 600, 400)
+            view.attachSession(ts.session)
+            "/work/a:12:5 ".toByteArray().let { view.mEmulator.append(it, it.size) }
+            ts.dataReady.value = true
+            ts.session.onTransportFinished(0)
+            awaitState { !ts.alive.value && vm.canPreviewPath(ts) }
+            assertTrue(ts.sshInsteadOfMosh)
+            assertTrue(ops.isEmpty())
+            assertFalse(vm.openTerminalPreview(ts, "/work/a") { false })
+            assertTrue(ops.isEmpty())
+            val event = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(3).toFloat(), view.getPointY(0) + 1f, 0)
+            try { view.startTextSelectionMode(event) } finally { event.recycle() }
+            val cursors = TerminalView::class.java.getDeclaredMethod("getTextSelectionCursorController")
+                .apply { isAccessible = true }.invoke(view) as TextSelectionCursorController
+            val menu = checkNotNull(cursors.actionMode).menu
+            assertNotNull(menu.findItem(TextAction.PREVIEW.ordinal + 1))
+            assertTrue(ops.isEmpty())
+            assertEquals(0, PreviewTestSftp.connections.get())
+            menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+            awaitState { vm.fileViewerState.value.content != null }
+            assertEquals(listOf("/work/a"), ops.toList())
+            assertEquals(1, PreviewTestSftp.connections.get())
+            assertEquals("", vm.filesState.value.path)
+            // The renderer can also request retry while its old content is still present.
+            assertTrue(vm.openTerminalPreview(ts, "/work/a", retry = true) { true })
+            awaitState { vm.fileViewerState.value.content != null && !vm.fileViewerState.value.loading }
+            assertEquals(listOf("/work/a", "/work/a"), ops.toList())
+            assertEquals(1, PreviewTestSftp.connections.get())
+            val refused = vm.sessions.open(route.host, network = route.network, refusal = "unavailable", ephemeral = true)
+            val telnet = host.copy(hostProtocol = HostProtocol.TELNET).summary()
+            val plain = vm.sessions.open(telnet, network = route.network, ephemeral = true)
+            try {
+                assertNull(vm.sessions.previewRoute(refused, route))
+                assertNull(vm.sessions.previewRoute(plain, Route.Ok(telnet, null, route.network)))
+            } finally {
+                vm.sessions.close(refused.id)
+                vm.sessions.close(plain.id)
+            }
+            assertTrue(vm.openTerminalPreview(ts, "/missing") { true })
+            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+            vm.filesPauseForRecovery()
+            assertEquals(listOf("/work/a", "/work/a", "/missing"), ops.toList())
+            assertTrue(vm.openTerminalPreview(ts, "/missing", retry = true) { true })
+            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+            assertEquals(listOf("/work/a", "/work/a", "/missing", "/missing"), ops.toList())
+            for (path in listOf("/directory", "/private", "/restricted")) {
+                assertTrue(vm.openTerminalPreview(ts, path) { true })
+                awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+                assertNull(vm.fileViewerState.value.content)
+                assertEquals(path, vm.fileViewerState.value.path)
+            }
+            val before = ops.toList()
+            assertEquals(listOf("/directory", "/private", "/restricted"), before.takeLast(3))
+
+            assertTrue(app.hostStore.save(listOf(host.copy(port = 2222))))
+            assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
+            assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
+            assertTrue(app.hostStore.save(listOf(host)))
+            vm.sessions.invalidateTmuxNetwork(network.id)
+            assertSame(ts, vm.sessions.get(ts.id))
+            assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
+            assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
+            assertEquals(before, ops.toList())
+        } finally {
+            vm.closeFiles()
+            vm.sessions.close(ts.id)
+        }
+    }
+}

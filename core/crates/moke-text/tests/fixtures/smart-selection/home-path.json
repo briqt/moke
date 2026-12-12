@@ -1,0 +1,13 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "log ~/logs/app.log",
+  "rows": [
+    "log ~/logs/app.log"
+  ],
+  "target": null,
+  "start": 4,
+  "end": 18,
+  "path": "~/logs/app.log",
+  "action": "copy"
+}

@@ -1,0 +1,9 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "/src/f.rs:0 /src/f.rs:4294967296 a.rs:1:2:3",
+  "rows": [
+    "/src/f.rs:0 /src/f.rs:4294967296 a.rs:1:2:3"
+  ],
+  "target": null
+}

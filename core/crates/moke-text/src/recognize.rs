@@ -144,15 +144,27 @@ impl Line {
             return None;
         }
         let endpoint = url::parse(uri)?;
+        Some((self.covering_cells(start..end)?, uri, endpoint))
+    }
+
+    fn covering_cells(&self, bytes: Range<usize>) -> Option<Range<usize>> {
         let first = self
             .cells
             .iter()
-            .position(|c| !c.bytes.is_empty() && c.bytes.start == start)?;
+            .position(|c| !c.bytes.is_empty() && c.bytes.start == bytes.start)?;
         let last = self
             .cells
             .iter()
-            .rposition(|c| !c.bytes.is_empty() && c.bytes.end == end)?;
-        Some((first..last + 1, uri, endpoint))
+            .rposition(|c| !c.bytes.is_empty() && c.bytes.end == bytes.end)?;
+        Some(first..last + 1)
+    }
+
+    // Only a suffix inside a single engine glyph can be a combining mark.
+    fn attached_mark(&self, offset: usize) -> bool {
+        let index = self.cells.partition_point(|cell| cell.bytes.end <= offset);
+        self.cells
+            .get(index)
+            .is_some_and(|cell| cell.bytes.start < offset)
     }
 
     fn spans(&self, range: Range<usize>, skip_pad: bool) -> Vec<GridSpan> {
@@ -190,8 +202,34 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             stamp: snapshot.stamp.clone(),
             spans: line.spans(cells, true),
             copy_text: uri.into(),
+            entity: TextEntity::Url,
+            path: None,
             url: Some(uri.into()),
             forward,
+            actions,
+        });
+    }
+    if let Some((bytes, entity, path)) = path::at(
+        &line.text,
+        &line.cells[line.touch].bytes,
+        snapshot.left,
+        snapshot.right,
+        |i| line.attached_mark(i),
+    ) && let Some(cells) = line.covering_cells(bytes.clone())
+    {
+        let mut actions = Vec::new();
+        if caps.can_sftp && entity == TextEntity::AbsolutePath {
+            actions.push(TextAction::Preview);
+        }
+        actions.extend([TextAction::Copy, TextAction::Paste]);
+        return Some(TextHit {
+            stamp: snapshot.stamp.clone(),
+            spans: line.spans(cells, true),
+            copy_text: line.text[bytes].into(),
+            entity,
+            path: Some(path),
+            url: None,
+            forward: None,
             actions,
         });
     }
@@ -212,6 +250,8 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         stamp: snapshot.stamp.clone(),
         spans: span,
         copy_text,
+        entity: TextEntity::Text,
+        path: None,
         url: None,
         forward: None,
         actions: free_selection_actions(),

@@ -1,0 +1,9 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "file:///etc/hosts ftp://invalid/path.rs:12",
+  "rows": [
+    "file:///etc/hosts ftp://invalid/path.rs:12"
+  ],
+  "target": null
+}

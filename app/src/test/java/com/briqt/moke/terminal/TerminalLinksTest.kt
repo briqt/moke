@@ -15,7 +15,7 @@ class TerminalLinksTest {
     private fun isLocal(url: String) = PortForwards.targetOf(url) != null
 
     private fun urlAt(emu: TerminalEmulator, col: Int, row: Int): String? =
-        TerminalLinks.hit(emu, col, row, "test", 0, SelectionCaps(true, true))?.url
+        TerminalLinks.hit(emu, col, row, "test", 0, SelectionCaps(true, true, false))?.url
 
     private fun urlAt(text: String, index: Int): String? {
         val col = text.substring(0, index).codePoints().map { WcWidth.width(it) }.sum()

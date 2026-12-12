@@ -73,6 +73,7 @@ fn annotated_actions_and_spans() {
                 SelectionCaps {
                     can_open: true,
                     can_forward: true,
+                    can_sftp: true,
                 },
             )
             .unwrap();
@@ -106,7 +107,59 @@ fn annotated_actions_and_spans() {
                     hit.actions,
                     [action, TextAction::CopyLink, TextAction::Paste]
                 );
+            } else if let Some(path) = f["path"].as_str().filter(|_| (start..end).contains(&point))
+            {
+                let abs = path.starts_with('/');
+                assert_eq!(
+                    hit.entity,
+                    if abs {
+                        TextEntity::AbsolutePath
+                    } else {
+                        TextEntity::RelativePath
+                    }
+                );
+                assert_eq!(hit.copy_text, f["copy"].as_str().unwrap_or(path));
+                assert_eq!(
+                    hit.path,
+                    Some(PathTarget {
+                        spelling: path.into(),
+                        line: f["line"].as_u64().map(|n| n as u32),
+                        column: f["column"].as_u64().map(|n| n as u32)
+                    })
+                );
+                let first = hit.spans.first().unwrap();
+                let last = hit.spans.last().unwrap();
+                assert_eq!(
+                    (
+                        first.row * cols + first.start_col,
+                        last.row * cols + last.end_col
+                    ),
+                    (start, end)
+                );
+                let copy = [TextAction::Copy, TextAction::Paste];
+                if abs {
+                    assert_eq!(
+                        hit.actions,
+                        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
+                    );
+                } else {
+                    assert_eq!(hit.actions, copy);
+                }
+                assert_eq!(
+                    recognize_selection(
+                        &s,
+                        SelectionCaps {
+                            can_open: true,
+                            can_forward: true,
+                            can_sftp: false
+                        }
+                    )
+                    .unwrap()
+                    .actions,
+                    copy
+                );
             } else {
+                assert_eq!(hit.entity, TextEntity::Text);
                 assert_eq!(
                     hit.actions,
                     free_selection_actions(),
@@ -123,6 +176,7 @@ fn boundaries_authorities_and_capabilities() {
     let caps = SelectionCaps {
         can_open: true,
         can_forward: true,
+        can_sftp: true,
     };
     for bad in [
         "ftp://x/https://example.org",
@@ -156,6 +210,7 @@ fn boundaries_authorities_and_capabilities() {
             SelectionCaps {
                 can_open: open,
                 can_forward: forward,
+                can_sftp: true,
             },
         )
         .unwrap();
@@ -177,6 +232,7 @@ fn pad_is_skipped_but_both_halves_of_a_wide_glyph_hit() {
     let caps = SelectionCaps {
         can_open: true,
         can_forward: false,
+        can_sftp: true,
     };
     s.touch_row = 1;
     for col in 0..4 {
@@ -212,6 +268,7 @@ fn fallback_word_is_physical_and_nested_links_belong_to_outer_uri() {
     let caps = SelectionCaps {
         can_open: false,
         can_forward: false,
+        can_sftp: true,
     };
     let mut s = snapshot(&["词，语word", "rest ok"], 10);
     s.touch_col = 4;
@@ -225,4 +282,58 @@ fn fallback_word_is_physical_and_nested_links_belong_to_outer_uri() {
     let hit = recognize_selection(&s, caps).unwrap();
     assert_eq!(hit.url.as_deref(), Some(uri));
     assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+}
+
+#[test]
+fn clipped_or_ambiguous_paths_cannot_offer_preview() {
+    let caps = SelectionCaps {
+        can_open: true,
+        can_forward: true,
+        can_sftp: true,
+    };
+    let mut s = snapshot(&["/work/report"], 12);
+    let hit = |s: &TextSnapshot| recognize_selection(s, caps).unwrap();
+    assert_eq!(hit(&s).entity, TextEntity::Text);
+    s.right = TextEdge::Separated;
+    assert_eq!(hit(&s).entity, TextEntity::AbsolutePath);
+    s.left = TextEdge::Cut;
+    assert_eq!(hit(&s).entity, TextEntity::Text);
+    for text in [
+        "(..//work/x)",
+        "host:/work/x",
+        "/work/file.",
+        r#""/work/name"#,
+        "`cat /work/x `",
+        "│/work/x",
+        "C:\\work/file",
+    ] {
+        let mut s = snapshot(&[text], 64);
+        for col in 0..64 {
+            s.touch_col = col;
+            assert!(hit(&s).path.is_none(), "{text} at {col}");
+        }
+    }
+}
+
+#[test]
+fn quoted_colons_and_combining_suffixes_are_copied_verbatim() {
+    let caps = SelectionCaps {
+        can_open: false,
+        can_forward: false,
+        can_sftp: true,
+    };
+    let mut s = snapshot(&[r#""/work/a%2Fb (old):12""#], 32);
+    s.touch_col = 4;
+    let hit = recognize_selection(&s, caps).unwrap();
+    let path = hit.path.unwrap();
+    assert_eq!(path.spelling, "/work/a%2Fb (old):12");
+    assert_eq!(path.line, None);
+    let mut s = snapshot(&["/tmp/e.txt"], 20);
+    s.rows[0].text.insert(6, '\u{0301}');
+    s.rows[0].layout[5 * 2 + 1] = 2;
+    s.touch_col = 5;
+    assert_eq!(
+        recognize_selection(&s, caps).unwrap().copy_text,
+        "/tmp/e\u{0301}.txt"
+    );
 }

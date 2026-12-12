@@ -22,8 +22,8 @@ object TerminalLinks {
     }
 }
 
-/** 执行动作前按滚屏位移复核链接位置、目标和当前会话能力。 */
-internal class LinkSelection(
+/** 执行动作前按滚屏位移复核选区位置、目标和当前会话能力。 */
+internal class ContentSelection(
     private val emulator: TerminalEmulator,
     private val col: Int,
     private var row: Int,
@@ -48,7 +48,7 @@ internal class LinkSelection(
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.mRows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities) ?: return false
-        if (next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
+        if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
             next.spans.size != hit.spans.size || hit.spans.zip(next.spans).any { (old, new) ->
                 old.row.toLong() - delta != new.row.toLong() || old.startCol != new.startCol || old.endCol != new.endCol
             }) return false

@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
+import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextAction
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
@@ -12,7 +13,9 @@ import org.junit.Test
 class SelectionFixtureTest {
     private val fixtures = listOf("listing", "changed-file", "revision", "traceback", "registry",
         "publish-help", "development", "punctuation", "margin", "signed-20", "signed-36", "signed-80",
-        "markdown-link", "assigned-link", "colon-link", "angle-link", "quoted-link", "scheme-prefixes")
+        "markdown-link", "assigned-link", "colon-link", "angle-link", "quoted-link", "scheme-prefixes",
+        "diagnostic", "bare-diagnostic", "absolute-diagnostic", "quoted-path", "home-path", "dot-path",
+        "parent-path", "ambiguous-paths", "invalid-location", "complex-paths", "foreign-uri", "url-path")
 
     private fun read(name: String) = JSONObject(
         checkNotNull(javaClass.getResource("/smart-selection/$name.json")).readText(),
@@ -51,7 +54,7 @@ class SelectionFixtureTest {
     }
 
     @Test fun onlyAnnotatedCellsOfferTheirExactTarget() {
-        val caps = SelectionCaps(true, true)
+        val caps = SelectionCaps(true, true, true)
         for (name in fixtures) {
             val data = read(name)
             val emulator = replay(data)
@@ -65,7 +68,18 @@ class SelectionFixtureTest {
                     assertEquals(name, hit.url, hit.copyText)
                     val action = if (data.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
                     assertEquals(name, listOf(action, TextAction.COPY_LINK, TextAction.PASTE), hit.actions)
+                } else if (data.has("path") && point in data.getInt("start") until data.getInt("end")) {
+                    val path = data.getString("path")
+                    val absolute = path.startsWith('/')
+                    assertEquals(name, if (absolute) TextEntity.ABSOLUTE_PATH else TextEntity.RELATIVE_PATH, hit.entity)
+                    assertEquals(name, path, hit.path?.spelling)
+                    assertEquals(name, data.optInt("line"), hit.path?.line?.toInt() ?: 0)
+                    assertEquals(name, data.optInt("column"), hit.path?.column?.toInt() ?: 0)
+                    assertEquals(name, data.optString("copy", path), hit.copyText)
+                    val copy = listOf(TextAction.COPY, TextAction.PASTE)
+                    assertEquals(name, if (absolute) listOf(TextAction.PREVIEW) + copy else copy, hit.actions)
                 } else {
+                    assertEquals(name, TextEntity.TEXT, hit.entity)
                     assertNull("$name at $point", hit.url)
                     assertEquals(name, listOf(TextAction.COPY, TextAction.PASTE, TextAction.SHARE), hit.actions)
                 }
@@ -75,9 +89,9 @@ class SelectionFixtureTest {
 
     @Test fun selectionMovesWithHistoryAndRejectsOverwrittenOrReboundText() {
         val emu = replay(read("registry"))
-        val caps = SelectionCaps(true, true)
+        val caps = SelectionCaps(true, true, true)
         fun feed(text: String) = text.toByteArray().let { emu.append(it, it.size) }
-        fun ticket(row: Int) = LinkSelection(emu, 1, row,
+        fun ticket(row: Int) = ContentSelection(emu, 1, row,
             checkNotNull(TerminalLinks.hit(emu, 1, row, "session", 1, caps)), caps)
         val link = ticket(0)
         feed("\r\n".repeat(emu.mRows))

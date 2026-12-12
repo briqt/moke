@@ -340,6 +340,11 @@ class SessionManager(
         ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
     )
 
+    internal fun previewRoute(ts: TermSession, route: Route): Route.Ok? =
+        (route as? Route.Ok)?.takeIf {
+            get(ts.id) === ts && !ts.host.isTelnet && ts.transport !is RefusedTransport && routeMatches(ts, it)
+        }
+
     internal fun updateTmuxRoute(ts: TermSession, route: Route) {
         val matches = routeMatches(ts, route)
         ts.tmuxState.update { old ->

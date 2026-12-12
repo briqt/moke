@@ -1,0 +1,13 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "  File \"/work/中文 file.py\", line 1",
+  "rows": [
+    "  File \"/work/中文 file.py\", line 1"
+  ],
+  "target": null,
+  "start": 8,
+  "end": 26,
+  "path": "/work/中文 file.py",
+  "action": "preview"
+}
