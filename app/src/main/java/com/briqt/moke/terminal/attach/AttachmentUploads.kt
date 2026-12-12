@@ -26,11 +26,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What the terminal shows about the latest batch of files pasted or shared into one session. */
@@ -64,9 +64,18 @@ class AttachmentUploads(
     private val pending = ConcurrentHashMap<String, List<Uri>>()
 
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
-    private class Batch {
+    internal class Batch {
         lateinit var job: Job
-        @Volatile var connection: SftpSession? = null
+        @Volatile var abortConnection: (() -> Unit)? = null
+
+        fun cancel(scope: CoroutineScope, timeoutMs: Long = FORCE_ABORT_MS): Job {
+            job.cancel()
+            return scope.launch {
+                // A cancelled job is inactive even while a blocking write is still running.
+                withTimeoutOrNull(timeoutMs) { job.join() }
+                if (!job.isCompleted) abortConnection?.invoke()
+            }
+        }
     }
 
     fun canUpload(ts: TermSession): Boolean = !ts.host.isTelnet && ts.transport !is RefusedTransport && ts.keepAliveEligible
@@ -172,12 +181,7 @@ class AttachmentUploads(
      * connection is forced closed only if a write hangs past [FORCE_ABORT_MS].
      */
     private fun stop(id: String) {
-        val batch = batches.remove(id) ?: return
-        batch.job.cancel()
-        scope.launch {
-            delay(FORCE_ABORT_MS)
-            if (batch.job.isActive) batch.connection?.abort()
-        }
+        batches.remove(id)?.cancel(scope)
     }
 
     private fun admissible(ts: TermSession, uris: List<Uri>): Boolean {
@@ -219,7 +223,7 @@ class AttachmentUploads(
         }
         checkCurrent()
         val session = SftpSession(ts.host, ts.jumpHost, appContext, ts.network, ts.scopeKey.networkEpoch)
-        batch.connection = session
+        batch.abortConnection = session::abort
         return try {
             session.use { remote ->
                 checkCurrent()
@@ -264,7 +268,7 @@ class AttachmentUploads(
                 directory to written.toList()
             }
         } finally {
-            batch.connection = null
+            batch.abortConnection = null
         }
     }
 
