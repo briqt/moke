@@ -71,6 +71,21 @@ class RustSshHooksTest {
         assertNull(known.stored(KnownHosts.idOf("jump.example", 2222)))
     }
 
+    @Test fun dialErrorPreservesTheNetworkDiagnosticForTheMatchingFailureOnly() {
+        val original = NetworkException("PROXY_REFUSED", network, "reply 403")
+        val code = requireNotNull(hooks.recordDialError(original))
+        val error = hooks.translate(SshException.Dial(code))
+        assertSame(original, error)
+        assertEquals("PROXY_REFUSED: reply 403", error.message)
+        assertEquals(RecoveryKind.EDIT_NETWORK, error.networkRecovery()?.kind)
+
+        assertNotSame(original, hooks.translate(SshException.Dial(code)))
+        hooks.recordDialError(original)
+        val different = hooks.translate(SshException.Dial("TIMEOUT")) as NetworkException
+        assertEquals("TIMEOUT", different.code)
+        assertFalse(different.message.orEmpty().contains("403"))
+    }
+
     @Test fun socketAndNetworkFailuresKeepRecoveryAndAuthDetailsAreSanitized() {
         val kinds = mapOf(
             SshIoKind.TIMEOUT to SocketTimeoutException::class.java,

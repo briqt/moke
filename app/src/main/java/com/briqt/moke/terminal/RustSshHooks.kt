@@ -45,6 +45,7 @@ internal class RustSshHooks(
     private val networks get() = (context as MokeApplication).networks
     private val promptOwner = TailscaleSshAuth.Owner()
     private val callbackFailure = AtomicReference<Throwable?>()
+    private val dialFailure = AtomicReference<NetworkException?>()
     @Volatile private var hostKeyNotice: String? = null
 
     // Never hold this lock over a blocking foreign call or store access.
@@ -102,7 +103,13 @@ internal class RustSshHooks(
     private fun SshDialTicket.local() = DialTicket(host, port.toInt(), username, password)
 
     override fun dialError(ticket: SshDialTicket): String? = callback {
-        networks.dialError(ticket.local(), requireNotNull(route.network))?.code
+        recordDialError(networks.dialError(ticket.local(), requireNotNull(route.network)))
+    }
+
+    /** Only the stable code crosses the bridge. Keep the original diagnostic with this attempt. */
+    internal fun recordDialError(error: NetworkException?): String? {
+        dialFailure.set(error)
+        return error?.code
     }
 
     override fun cancelDial(ticket: SshDialTicket) = callback {
@@ -165,7 +172,8 @@ internal class RustSshHooks(
         fun failed() = IOException(context.localized(R.string.session_connect_failed))
         return when (error) {
             is SshException.Callback -> callbackFailure.getAndSet(null) ?: failed()
-            is SshException.Dial -> route.network?.let { NetworkException(error.code, it, "") } ?: failed()
+            is SshException.Dial -> dialFailure.getAndSet(null)?.takeIf { it.code == error.code }
+                ?: route.network?.let { NetworkException(error.code, it, "") } ?: failed()
             is SshException.Io -> when (error.kind) {
                 SshIoKind.TIMEOUT -> SocketTimeoutException(context.localized(R.string.net_err_timeout))
                 SshIoKind.REFUSED -> ConnectException(context.localized(R.string.net_err_target_refused))
@@ -193,7 +201,10 @@ internal class RustSshHooks(
     }
 }
 
-/** Reuse the bounded key loader for all supported input formats. Hand off only an in-memory PKCS#8 key. */
+/**
+ * Convert the bounded loader's key to in-memory PKCS#8. Only temporary byte arrays are
+ * cleared here. The PEM String and copies made by UniFFI are not explicitly erased.
+ */
 internal fun sshKeyCredential(pem: String, passphrase: String): SshCredential.Key {
     val der = SshKeys.loadKeyProvider(normalizeKeyPem(pem), passphrase)?.private?.encoded
         ?: throw IOException("Unsupported private key format")
