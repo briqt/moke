@@ -4,7 +4,11 @@ package com.briqt.moke.terminal
 import java.io.ByteArrayInputStream
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import net.schmizz.concurrent.Event
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.common.LoggerFactory
+import net.schmizz.sshj.connection.ConnectionException
 import net.schmizz.sshj.connection.channel.direct.Session
 import org.junit.Assert.*
 import org.junit.Test
@@ -120,6 +124,7 @@ class TmuxControlOperationTest {
         var sessionsClosed = 0
         var commandsClosed = 0
         var execs = 0
+        var reads = 0
         @Suppress("UNCHECKED_CAST")
         private fun <T> proxy(type: Class<T>, block: (String, Array<out Any?>) -> Any?): T =
             Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args -> block(method.name, args ?: emptyArray()) } as T
@@ -127,12 +132,21 @@ class TmuxControlOperationTest {
             when (method) {
                 "join" -> {
                     assertEquals(listOf(10L, TimeUnit.SECONDS), args.toList())
-                    if (failure == "join") error("interrupted command")
+                    when (failure) {
+                        "join" -> error("interrupted command")
+                        // The exact exception sshj's own close wait throws when it expires.
+                        "wait-timeout" -> Event("close", ConnectionException.chainer, LoggerFactory.DEFAULT)
+                            .await(1, TimeUnit.MILLISECONDS)
+                        "wrapped-timeout" -> throw ConnectionException.chainer.chain(TimeoutException("expired"))
+                        "interrupted" -> throw ConnectionException.chainer.chain(InterruptedException())
+                        "other-connection" -> throw ConnectionException("channel failed")
+                    }
                     null
                 }
                 "isOpen" -> failure == "timeout"
                 "getExitStatus" -> when (failure) { "status" -> 7; "missing-status" -> null; else -> 0 }
-                "getInputStream" -> if (failure == "read") error("broken stream") else ByteArrayInputStream(output)
+                "getInputStream" -> { reads++; if (failure == "read") error("broken stream") else ByteArrayInputStream(output) }
+                "getErrorStream" -> { reads++; ByteArrayInputStream(ByteArray(0)) }
                 "close" -> { commandsClosed++; null }
                 else -> error("unexpected command call $method")
             }
@@ -156,7 +170,7 @@ class TmuxControlOperationTest {
     }
 
     @Test fun `short channel releases every acquired owner on exception timeout and invalid output`() {
-        for (failure in listOf("exec", "join", "timeout", "status", "missing-status", "read", "utf8", "oversize")) {
+        for (failure in listOf("exec", "join", "timeout", "wait-timeout", "status", "missing-status", "read", "utf8", "oversize")) {
             val bytes = when (failure) {
                 "utf8" -> byteArrayOf(0xff.toByte())
                 "oversize" -> ByteArray(262_145)
@@ -170,8 +184,37 @@ class TmuxControlOperationTest {
         }
     }
 
+    @Test fun `expired close wait is still open without reading output or replaying`() {
+        for (failure in listOf("wait-timeout", "wrapped-timeout")) {
+            val fixture = ChannelFixture(failure)
+            val outcome = fixture.client.execChannels().open().use { it.run("operation", 10, readStderr = true) }
+            assertEquals(failure, SshExecOutcome.StillOpen, outcome)
+            assertNull(failure, execTmuxChannel(ChannelFixture(failure).client.execChannels(), "operation"))
+            assertEquals(failure, 1, fixture.execs)
+            assertEquals(failure, 0, fixture.reads)
+            assertEquals(failure, 1, fixture.commandsClosed)
+            assertEquals(failure, 1, fixture.sessionsClosed)
+        }
+    }
+
+    @Test fun `other close wait failures propagate unchanged`() {
+        for (failure in listOf("interrupted", "other-connection", "join")) {
+            val fixture = ChannelFixture(failure)
+            val error = runCatching { fixture.client.execChannels().open().use { it.run("operation", 10) } }.exceptionOrNull()
+            assertNotNull(failure, error)
+            assertFalse(failure, error?.cause is TimeoutException)
+            assertEquals(failure, 1, fixture.execs)
+            assertEquals(failure, 0, fixture.reads)
+            assertEquals(failure, 1, fixture.commandsClosed)
+            assertEquals(failure, 1, fixture.sessionsClosed)
+        }
+        // A wait interrupted by cancellation keeps its InterruptedException cause.
+        val interrupted = runCatching { ChannelFixture("interrupted").client.execChannels().open().use { it.run("operation", 10) } }
+        assertTrue(interrupted.exceptionOrNull()?.cause is InterruptedException)
+    }
+
     @Test fun `capability command error or missing exit status is not supported`() {
-        for (failure in listOf("exec", "join", "timeout", "status", "missing-status")) {
+        for (failure in listOf("exec", "join", "timeout", "wait-timeout", "status", "missing-status")) {
             val fixture = ChannelFixture(failure, supported.toByteArray())
             assertEquals(failure, TmuxObserverCapability.Failure, supportsTmuxObserver(fixture.client.execChannels()))
             assertEquals(1, fixture.sessionsClosed)
