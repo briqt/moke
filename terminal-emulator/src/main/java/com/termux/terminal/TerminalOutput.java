@@ -21,6 +21,9 @@ public abstract class TerminalOutput {
     /** Notify the terminal client that text should be copied to clipboard. */
     public abstract void onCopyTextToClipboard(String text);
 
+    /** [moke] A remote program asked to write [text] to the clipboard (OSC 52); the client applies its own policy. */
+    public void onRemoteCopyTextToClipboard(String text) {}
+
     /** Notify the terminal client that text should be pasted from clipboard. */
     public abstract void onPasteTextFromClipboard();
 

@@ -44,6 +44,13 @@ public abstract class TerminalTestCase extends TestCase {
 			clipboardPuts.add(text);
 		}
 
+		public final List<String> remoteClipboardPuts = new ArrayList<>();
+
+		@Override
+		public void onRemoteCopyTextToClipboard(String text) {
+			remoteClipboardPuts.add(text);
+		}
+
         @Override
         public void onPasteTextFromClipboard() {
         }

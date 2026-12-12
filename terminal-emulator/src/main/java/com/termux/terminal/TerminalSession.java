@@ -301,6 +301,11 @@ public class TerminalSession extends TerminalOutput {
     }
 
     @Override
+    public void onRemoteCopyTextToClipboard(String text) {
+        if (mClient != null) mClient.onRemoteCopyTextToClipboard(this, text);
+    }
+
+    @Override
     public void onPasteTextFromClipboard() {
         if (mClient != null) mClient.onPasteTextFromClipboard(this);
     }
