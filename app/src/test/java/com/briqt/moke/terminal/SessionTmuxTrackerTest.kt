@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -136,6 +137,12 @@ class SessionTmuxTrackerTest {
                 assertTrue(ssh.host.useMosh)
                 assertTrue(manager.routeMatches(ssh, manager.storedRouteOf(host.id)))
                 assertTrue(next.transport is SshTransport && next.sshInsteadOfMosh)
+                assertTrue(manager.keepsSshFallback(ssh, manager.storedRouteOf(host.id)))
+                assertFalse(manager.keepsSshFallback(mosh, manager.storedRouteOf(host.id)))
+                // Once the host points elsewhere, a copy uses the host setting (mosh) again.
+                assertTrue(hosts.updateAll { listOf(host.copy(host = "other.example")) })
+                withTimeout(5_000) { while (manager.keepsSshFallback(ssh, manager.storedRouteOf(host.id))) delay(10) }
+                assertFalse(manager.routeMatches(ssh, manager.storedRouteOf(host.id)))
             } finally {
                 listOf(mosh, ssh, next).forEach { manager.close(it.id) }
                 shadowOf(app.mainLooper).idle()

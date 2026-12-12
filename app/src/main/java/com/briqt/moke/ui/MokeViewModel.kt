@@ -1068,7 +1068,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val ts = sessions.open(
             host = ok?.host ?: source.host, jumpHost = ok?.jump, network = ok?.network,
             refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, route) },
-            sshInsteadOfMosh = source.sshInsteadOfMosh,
+            sshInsteadOfMosh = sessions.keepsSshFallback(source, route),
         ).also { it.recovery.value = route.recovery }
         ts.id
     }

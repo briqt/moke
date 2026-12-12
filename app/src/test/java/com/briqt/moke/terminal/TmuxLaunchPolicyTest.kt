@@ -27,6 +27,16 @@ class TmuxLaunchPolicyTest {
     private val scope = TmuxScope(stamp, "connection", 3)
     private val remembered = route.copy(host = host.copy(tmuxTargetStamp = stamp).summary())
 
+    @Test fun `ssh fallback is kept only on the same route`() {
+        assertTrue(TmuxLaunchPolicy.keepsSshFallback(true, scope, route, 3))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(false, scope, route, 3))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(true, scope, route.copy(host = host.copy(host = "other-target.example").summary()), 3))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(true, scope, route.copy(host = host.copy(port = 2222).summary()), 3))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(true, scope, route.copy(network = network.copy(revision = 8).summary()), 3))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(true, scope, route, 4))
+        assertFalse(TmuxLaunchPolicy.keepsSshFallback(true, scope, Route.Loading, 3))
+    }
+
     @Test fun `matching route accepts the current network epoch`() {
         assertTrue(TmuxLaunchPolicy.matches(scope, route, 3))
     }
