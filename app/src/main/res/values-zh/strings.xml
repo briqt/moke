@@ -735,4 +735,35 @@
     <string name="telnet_backspace_ctrl_h_desc">发送 0x08 · 适合老旧交换机与串口终端</string>
     <string name="host_section_target">基本与路由</string>
     <string name="host_section_auth">身份与会话</string>
+    <!-- 终端附件：粘贴或分享文件上传 -->
+    <string name="attach_paste_upload">上传并粘贴</string>
+    <plurals name="attach_uploading">
+        <item quantity="other">正在上传 %1$d 个文件 · %2$s</item>
+    </plurals>
+    <plurals name="attach_uploaded_inserted">
+        <item quantity="other">已上传 %1$d 个文件，路径已插入</item>
+    </plurals>
+    <plurals name="attach_uploaded">
+        <item quantity="other">已上传 %1$d 个文件到 %2$s</item>
+    </plurals>
+    <plurals name="attach_confirm">
+        <item quantity="other">剪贴板里有 %1$d 个文件。上传到这台主机并插入路径？</item>
+    </plurals>
+    <string name="attach_upload">上传</string>
+    <string name="attach_session_gone">会话已断开，无法上传或插入。</string>
+    <string name="attach_insert">插入路径</string>
+    <string name="attach_copy">复制路径</string>
+    <string name="attach_failed">上传失败：%1$s</string>
+    <string name="attach_unsafe_dir">远端目录 %1$s 不是只属于当前账户的私有目录，已停止上传。</string>
+    <string name="attach_unreadable">无法读取要上传的文件。</string>
+    <string name="attach_telnet">Telnet 会话不能上传文件。</string>
+    <string name="attach_busy">上一批文件还在上传。</string>
+    <string name="attach_no_user">这台主机没有用户名，无法确定上传目录。</string>
+    <string name="attach_no_name">远端同名文件太多，无法创建新文件。</string>
+    <string name="share_target_label">上传到终端</string>
+    <plurals name="share_title">
+        <item quantity="other">上传 %1$d 个文件到</item>
+    </plurals>
+    <string name="share_no_session">没有可以上传的会话。请先连接一台 SSH 或 mosh 主机。</string>
+    <string name="share_no_files">只能把文件或图片分享到墨客。</string>
 </resources>

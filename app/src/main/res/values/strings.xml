@@ -746,4 +746,40 @@
     <string name="telnet_backspace_ctrl_h_desc">Sends 0x08 · For legacy switches and VTYs</string>
     <string name="host_section_target">Target &amp; routing</string>
     <string name="host_section_auth">Authentication &amp; session</string>
+    <!-- 终端附件：粘贴或分享文件上传 -->
+    <string name="attach_paste_upload">Upload and paste</string>
+    <plurals name="attach_uploading">
+        <item quantity="one">Uploading %1$d file · %2$s</item>
+        <item quantity="other">Uploading %1$d files · %2$s</item>
+    </plurals>
+    <plurals name="attach_uploaded_inserted">
+        <item quantity="one">Uploaded %1$d file and inserted its path</item>
+        <item quantity="other">Uploaded %1$d files and inserted their paths</item>
+    </plurals>
+    <plurals name="attach_uploaded">
+        <item quantity="one">Uploaded %1$d file to %2$s</item>
+        <item quantity="other">Uploaded %1$d files to %2$s</item>
+    </plurals>
+    <plurals name="attach_confirm">
+        <item quantity="one">The clipboard holds %1$d file. Upload it to this host and insert its path?</item>
+        <item quantity="other">The clipboard holds %1$d files. Upload them to this host and insert their paths?</item>
+    </plurals>
+    <string name="attach_upload">Upload</string>
+    <string name="attach_session_gone">The session is disconnected. Can\'t upload or insert.</string>
+    <string name="attach_insert">Insert path</string>
+    <string name="attach_copy">Copy path</string>
+    <string name="attach_failed">Upload failed: %1$s</string>
+    <string name="attach_unsafe_dir">The remote folder %1$s is not private to this account. Upload stopped.</string>
+    <string name="attach_unreadable">Couldn\'t read the file to upload.</string>
+    <string name="attach_telnet">Telnet sessions can\'t upload files.</string>
+    <string name="attach_busy">The previous files are still uploading.</string>
+    <string name="attach_no_user">This host has no user name, so there is no upload folder.</string>
+    <string name="attach_no_name">Too many files with this name on the server. Couldn\'t create a new one.</string>
+    <string name="share_target_label">Upload to terminal</string>
+    <plurals name="share_title">
+        <item quantity="one">Upload %1$d file to</item>
+        <item quantity="other">Upload %1$d files to</item>
+    </plurals>
+    <string name="share_no_session">No session can take files. Connect to an SSH or mosh host first.</string>
+    <string name="share_no_files">Only files and images can be shared to Moke.</string>
 </resources>

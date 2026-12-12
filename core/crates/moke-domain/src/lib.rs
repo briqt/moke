@@ -1,9 +1,11 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod attachment;
 mod identity;
 mod route;
 
+pub use attachment::*;
 pub use identity::*;
 pub use route::*;
 

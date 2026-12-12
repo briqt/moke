@@ -21,8 +21,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -379,6 +383,37 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
         vm.consumeOpenSessions()
     }
 
+    // 从其他应用分享来的文件：让用户选一次目标会话（只有一个也要点一下，不按“最近会话”自动外发），
+    // 进入该终端后开始上传，完成时满足条件就插入路径。
+    val shareUpload by vm.shareUpload.collectAsState()
+    // Like notification navigation: wait until an edit or an unsaved file finishes instead of leaving it.
+    val shareBlocked = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
+        (screen is Screen.FileViewer && (fileViewerState.dirty || fileViewerState.saving))
+    if (!shareBlocked) shareUpload?.let { uris ->
+        val all by vm.sessions.sessions.collectAsState()
+        val uploads = vm.sessions.attachmentUploads
+        // Follows each session's state, so a target that drops while the dialog is open leaves the list.
+        val targets by remember(all) {
+            if (all.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList())
+            else kotlinx.coroutines.flow.combine(all.map { ts ->
+                kotlinx.coroutines.flow.combine(ts.alive, ts.connectFailed) { _, _ -> ts.takeIf(uploads::canTake) }
+            }) { it.filterNotNull() }
+        }.collectAsState(emptyList())
+        ShareTargetDialog(
+            files = uris.size,
+            targets = targets,
+            onPick = { ts ->
+                // The request stays until a batch is really accepted, so a busy or dropped target loses nothing.
+                if (uploads.start(ts, uris)) {
+                    vm.consumeShareUpload()
+                    if (screen is Screen.Files || screen is Screen.FileViewer) vm.closeFiles()
+                    screen = Screen.Terminal(ts.id)
+                }
+            },
+            onDismiss = vm::consumeShareUpload,
+        )
+    }
+
     // 系统返回键：二级页回其父；Home 非「连接」分区回「连接」；Home「连接」分区不拦截（退出 app）。
     val backEnabled = screen !is Screen.Edit && screen !is Screen.NetworkEdit && screen !is Screen.KeyEdit && screen !is Screen.SyncSetup &&
         screen !is Screen.FileViewer && (screen !is Screen.Home || homeTab != HomeTab.Connections)
@@ -613,7 +648,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     DisposableEffect(s.sessionId) {
                         TerminalAlerts.visibleSessionId = s.sessionId
                         TerminalAlerts.cancel(appContext, s.sessionId)
-                        onDispose { if (TerminalAlerts.visibleSessionId == s.sessionId) TerminalAlerts.visibleSessionId = null }
+                        onDispose {
+                            if (TerminalAlerts.visibleSessionId == s.sessionId) TerminalAlerts.visibleSessionId = null
+                            // Leaving the terminal counts as moving on: a pending upload no longer types its paths.
+                            ts.noteUserInput()
+                        }
                     }
                     val reconnectWith = { useSsh: Boolean ->
                         launchSessionRequest("session:${ts.id}", s) {
@@ -687,6 +726,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                             }
                         },
                         onOpenFiles = { openSessionFiles(ts.host, ts, ts.id, Screen.Terminal(ts.id)) },
+                        attachmentUploads = vm.sessions.attachmentUploads,
                     )
                     // One visit-scoped owner for automatic choice and explicit management. A query
                     // only updates tmuxState; it can never open another sheet or restore a dismissal.
@@ -1215,4 +1255,38 @@ private fun <T> EditorRecord(id: String?, load: suspend (String) -> StoreResult<
             TextButton(onClick = close) { Text(stringResource(R.string.action_back)) }
         }
     }
+}
+
+/** 选择分享文件的目标会话：列出存活、能走 SFTP 的会话；一个都没有时说明原因。 */
+@Composable
+private fun ShareTargetDialog(
+    files: Int,
+    targets: List<com.briqt.moke.terminal.TermSession>,
+    onPick: (com.briqt.moke.terminal.TermSession) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(resources.getQuantityString(R.plurals.share_title, files, files)) },
+        text = {
+            if (targets.isEmpty()) {
+                Text(stringResource(R.string.share_no_session))
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(targets, key = { it.id }) { ts ->
+                        val title by ts.displayTitle.collectAsState()
+                        androidx.compose.material3.ListItem(
+                            headlineContent = { Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                            supportingContent = { Text("${ts.host.username}@${ts.host.host} · ${ts.protocol}", maxLines = 1) },
+                            colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                            modifier = Modifier.clickable { onPick(ts) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
 }

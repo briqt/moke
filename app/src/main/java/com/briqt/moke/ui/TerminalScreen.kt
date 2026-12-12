@@ -10,6 +10,8 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.terminal.ContentSelection
+import com.briqt.moke.terminal.attach.AttachmentStatus
+import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.TerminalLinks
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -71,6 +73,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -171,6 +174,7 @@ fun TerminalScreen(
     canPreviewPath: Boolean,
     onPreviewPath: suspend (String) -> Unit,
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
+    attachmentUploads: AttachmentUploads? = null,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         when (recovery.kind) {
             RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
@@ -320,6 +324,7 @@ fun TerminalScreen(
         controller.keyboardMode = keyboardMode
         view.setMokeScrollMode(swipeMode.ordinal)
         view.mokeOnUserInput = Runnable {
+            ts.noteUserInput()
             swipeMode = ScrollMode.SMART
             view.setMokeScrollMode(ScrollMode.SMART.ordinal)
         }
@@ -743,6 +748,23 @@ fun TerminalScreen(
                         }
                     }
                     }
+                }
+            }
+
+            attachmentUploads?.let { uploads ->
+                val attachment by ts.attachments.collectAsState()
+                val alive by ts.alive.collectAsState()
+                attachment?.let { status ->
+                    AttachmentBar(
+                        status = status,
+                        canInsert = alive,
+                        onConfirm = { uploads.confirm(ts) },
+                        onCancel = { uploads.cancel(ts) },
+                        onRetry = { uploads.retry(ts) },
+                        onInsert = { uploads.insert(ts) },
+                        onCopy = { uploads.copy(ts) },
+                        onDismiss = { uploads.dismiss(ts) },
+                    )
                 }
             }
 
@@ -1376,3 +1398,84 @@ private fun TerminalSearchBar(
         }
     }
 }
+
+/**
+ * 附件状态条（附加键上方）：没写明“上传”的粘贴先在这里确认；上传中可取消；已插入的回执几秒后自己收起；
+ * 没能自动插入时给“插入路径 / 复制路径”（会话断了只给复制）；失败给原因和重试。
+ */
+@Composable
+private fun AttachmentBar(
+    status: AttachmentStatus,
+    canInsert: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onInsert: () -> Unit,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    if (status is AttachmentStatus.Uploaded && status.inserted) {
+        LaunchedEffect(status) {
+            delay(ATTACHMENT_RECEIPT_MS)
+            onDismiss()
+        }
+    }
+    val text = when (status) {
+        is AttachmentStatus.Confirm -> resources.getQuantityString(R.plurals.attach_confirm, status.files, status.files)
+        is AttachmentStatus.Uploading -> {
+            val done = android.text.format.Formatter.formatShortFileSize(context, status.bytes)
+            val progress = status.totalBytes?.let { "$done / " + android.text.format.Formatter.formatShortFileSize(context, it) } ?: done
+            resources.getQuantityString(R.plurals.attach_uploading, status.files, status.files, progress)
+        }
+        is AttachmentStatus.Uploaded -> if (status.inserted) {
+            resources.getQuantityString(R.plurals.attach_uploaded_inserted, status.paths.size, status.paths.size)
+        } else {
+            resources.getQuantityString(R.plurals.attach_uploaded, status.paths.size, status.paths.size, status.directory)
+        }
+        is AttachmentStatus.Failed -> status.message
+    }
+    Surface(
+        color = if (status is AttachmentStatus.Failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (status is AttachmentStatus.Failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+            )
+            if (status is AttachmentStatus.Uploading) {
+                val fraction = status.totalBytes?.takeIf { it > 0 }?.let { (status.bytes.toFloat() / it).coerceIn(0f, 1f) }
+                if (fraction != null) {
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp))
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp))
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                when (status) {
+                    is AttachmentStatus.Confirm -> {
+                        TextButton(onClick = onConfirm) { Text(stringResource(R.string.attach_upload)) }
+                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+                    }
+                    is AttachmentStatus.Uploading -> TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+                    is AttachmentStatus.Uploaded -> {
+                        if (!status.inserted) {
+                            if (canInsert) TextButton(onClick = onInsert) { Text(stringResource(R.string.attach_insert)) }
+                            TextButton(onClick = onCopy) { Text(stringResource(R.string.attach_copy)) }
+                        }
+                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+                    }
+                    is AttachmentStatus.Failed -> {
+                        if (status.canRetry) TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private const val ATTACHMENT_RECEIPT_MS = 3_000L
