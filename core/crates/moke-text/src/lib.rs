@@ -1,3 +1,6 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Immutable terminal text and grid coordinates.
 
 #[derive(Debug, Clone, PartialEq, Eq)]

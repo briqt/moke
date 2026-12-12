@@ -1,3 +1,6 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::ForwardEndpoint;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
