@@ -7,6 +7,7 @@ mod identity;
 mod lists;
 mod route;
 mod tmux_probe;
+mod transfer_plan;
 
 pub use attachment::*;
 pub use host_form::*;
@@ -14,6 +15,7 @@ pub use identity::*;
 pub use lists::*;
 pub use route::*;
 pub use tmux_probe::*;
+pub use transfer_plan::*;
 
 // The persisted identifiers use Char.isWhitespace (including non-breaking spaces).
 fn whitespace(c: char) -> bool {

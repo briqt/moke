@@ -1,17 +1,24 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.RouteEndpoint
+import com.briqt.moke.core.uniffi.RouteNetwork
+import com.briqt.moke.core.uniffi.RouteNetworkConfig
+import com.briqt.moke.core.uniffi.TransferDestination
+import com.briqt.moke.core.uniffi.UploadWrite
 import com.briqt.moke.core.uniffi.controlUrlHasPrivateParts
+import com.briqt.moke.core.uniffi.transferAuthorized
 import com.briqt.moke.core.uniffi.transferDestination
-import com.briqt.moke.data.routeEndpoint
-import com.briqt.moke.data.routeSpec
+import com.briqt.moke.core.uniffi.uploadWrite
 import com.briqt.moke.data.HostSummary
-import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.Route
-import org.json.JSONObject
+import com.briqt.moke.data.routeEndpoint
+import com.briqt.moke.data.routeSpec
 import java.util.EnumSet
 import net.schmizz.sshj.sftp.OpenMode
+import org.json.JSONObject
 
 /** Connection identity captured when a file transfer is requested. */
 @ConsistentCopyVisibility
@@ -80,17 +87,38 @@ data class UploadDestination private constructor(
             )
         }
     }
-    fun matches(route: Route.Ok): Boolean = !route.host.isTelnet && route.network?.invalidControl != true && this == from(route.host, route.jump, route.network)
+
+    // A partially decoded jump must never become a direct destination.
+    internal fun toCore(): TransferDestination? {
+        val jump = when {
+            jumpHost == null && jumpPort == null && jumpUsername == null -> null
+            jumpHost != null && jumpPort != null && jumpUsername != null -> RouteEndpoint(jumpHost, jumpPort, jumpUsername)
+            else -> return null
+        }
+        return TransferDestination(
+            RouteEndpoint(host, port, username), jump, networkId, networkKind?.name, networkRevision,
+            proxyType?.name, proxyHost, proxyPort, controlUrl,
+        )
+    }
+
+    fun matches(route: Route.Ok): Boolean = uploadDestinationMatches(this, route)
 }
 
 internal fun uploadDestinationMatches(destination: UploadDestination?, route: Route.Ok): Boolean =
-    destination?.matches(route) == true
+    transferAuthorized(
+        destination?.toCore(), route.host.isTelnet, route.host.routeEndpoint(), route.jump?.routeEndpoint(),
+        route.network?.let {
+            if (it.invalidControl) RouteNetwork(it.id, it.revision, RouteNetworkConfig.InvalidControl)
+            else it.routeSpec()
+        },
+    )
 
 /** Upload metadata is a basename, never an absolute/relative path supplied by a document provider. */
 fun validUploadName(name: String): Boolean = name.isNotEmpty() && name != "." && name != ".." && '/' !in name && '\u0000' !in name
 
-internal fun uploadOpenModes(offset: Long, allowOverwrite: Boolean): EnumSet<OpenMode> = when {
-    offset > 0 -> EnumSet.of(OpenMode.WRITE)
-    allowOverwrite -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
-    else -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
-}
+internal fun uploadOpenModes(offset: Long, allowOverwrite: Boolean): EnumSet<OpenMode> =
+    when (uploadWrite(offset, allowOverwrite)) {
+        UploadWrite.RESUME -> EnumSet.of(OpenMode.WRITE)
+        UploadWrite.REPLACE -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
+        UploadWrite.EXCLUSIVE -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+    }

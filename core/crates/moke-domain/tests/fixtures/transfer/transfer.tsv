@@ -1,0 +1,71 @@
+# Kotlin ea23856
+download	2	-1	10	11	true	10	11	false	true	false	0	TRUNCATE	true
+download	2	0	10	11	true	10	11	false	true	false	0	CREATE	true
+download	2	1	10	11	true	10	11	false	true	true	1	APPEND	true
+download	2	2	10	11	true	10	11	false	true	true	2	APPEND	true
+download	2	4	10	11	true	10	11	false	true	true	4	APPEND	true
+download	2	9	10	11	true	10	11	false	true	true	9	APPEND	true
+download	2	10	10	11	true	10	11	false	true	false	0	TRUNCATE	true
+download	2	11	10	11	true	10	11	false	true	false	0	TRUNCATE	true
+download	2	9223372036854775807	10	11	true	10	11	false	true	false	0	TRUNCATE	true
+download	2	4	-1	11	true	10	11	false	true	true	4	APPEND	true
+download	2	4	10	-1	true	10	11	false	true	true	4	APPEND	true
+download	2	4	-1	-1	true	10	11	false	true	true	4	APPEND	true
+download	2	4	10	11	true	9	11	false	true	false	0	TRUNCATE	true
+download	2	4	10	11	true	11	11	false	true	false	0	TRUNCATE	true
+download	2	4	10	11	true	10	12	false	true	false	0	TRUNCATE	true
+download	2	4	10	11	true	10	11	true	true	false	0	TRUNCATE	true
+download	2	4	10	11	false	10	11	false	true	false	0	TRUNCATE	false
+download	2	4	10	11	true	10	11	false	false	true	0	TRUNCATE	false
+download	2	9223372036854775806	9223372036854775807	11	true	9223372036854775807	11	false	true	true	9223372036854775806	APPEND	true
+upload	4	10	10	-	false	0	EXCLUSIVE
+upload	4	10	10	-	true	0	REPLACE
+upload	4	10	10	-1	false	0	CONFIRM
+upload	4	10	10	-1	true	0	REPLACE
+upload	4	10	10	0	false	0	CONFIRM
+upload	4	10	10	0	true	0	REPLACE
+upload	4	10	10	3	false	0	CONFIRM
+upload	4	10	10	3	true	0	REPLACE
+upload	4	10	10	4	false	4	RESUME
+upload	4	10	10	4	true	4	RESUME
+upload	4	10	10	5	false	0	CONFIRM
+upload	4	10	10	5	true	0	REPLACE
+upload	4	10	10	10	false	0	CONFIRM
+upload	4	10	10	10	true	0	REPLACE
+upload	4	10	10	11	false	0	CONFIRM
+upload	4	10	10	11	true	0	REPLACE
+upload	0	10	10	0	false	0	CONFIRM
+upload	0	10	10	0	true	0	REPLACE
+upload	0	10	10	-	false	0	EXCLUSIVE
+upload	0	10	10	-	true	0	REPLACE
+upload	4	10	11	4	false	0	CONFIRM
+upload	4	10	11	4	true	0	REPLACE
+upload	4	10	-1	4	false	4	RESUME
+upload	4	10	-1	4	true	4	RESUME
+upload	4	-1	-1	4	false	4	RESUME
+upload	4	-1	-1	4	true	4	RESUME
+upload	4	-1	2	4	false	4	RESUME
+upload	4	-1	2	4	true	4	RESUME
+upload	4	4	4	4	false	0	CONFIRM
+upload	4	4	4	4	true	0	REPLACE
+upload	4	3	3	4	false	0	CONFIRM
+upload	4	3	3	4	true	0	REPLACE
+upload	9223372036854775806	9223372036854775807	9223372036854775807	9223372036854775806	false	9223372036854775806	RESUME
+upload	9223372036854775806	9223372036854775807	9223372036854775807	9223372036854775806	true	9223372036854775806	RESUME
+checkpoint	UPLOAD	QUEUED	false	-	-
+checkpoint	UPLOAD	RUNNING	false	-	-
+checkpoint	UPLOAD	DONE	false	-	-
+checkpoint	UPLOAD	CANCELLED	false	-	-
+checkpoint	UPLOAD	FAILED	false	-	-
+checkpoint	DOWNLOAD	QUEUED	true	FAILED	interrupted
+checkpoint	DOWNLOAD	RUNNING	true	FAILED	interrupted
+checkpoint	DOWNLOAD	DONE	false	-	-
+checkpoint	DOWNLOAD	CANCELLED	false	-	-
+checkpoint	DOWNLOAD	FAILED	true	FAILED	old
+authorize	same	true
+authorize	missing	false
+authorize	telnet	false
+authorize	revision	false
+authorize	port	false
+authorize	jump	false
+authorize	invalid	false

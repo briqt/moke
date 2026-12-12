@@ -1,5 +1,11 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.DownloadPlan
+import com.briqt.moke.core.uniffi.DownloadWrite
+import com.briqt.moke.core.uniffi.UploadPlan
+import com.briqt.moke.core.uniffi.UploadWrite
+import com.briqt.moke.core.uniffi.planDownload
+import com.briqt.moke.core.uniffi.planUpload
 import org.json.JSONObject
 import java.util.UUID
 
@@ -96,30 +102,16 @@ data class TransferTask(
             createdAt = o.optLong("createdAt", 0L),
         )
 
-        /**
-         * 能不能从 [task] 的断点续下去：远端必须还是同一个文件。
-         *
-         * 大小或 mtime 任一不符 = 远端被改过，续传只会拼出一个损坏文件 → 从 0 重来。
-         * 已完成字节大于当前远端大小同理（远端被截短）。本地不支持追加写时也只能重来。
-         */
-        fun canResume(task: TransferTask, current: RemoteStat?): Boolean {
-            if (task.done <= 0L) return false
-            if (!task.appendSupported) return false
-            if (current == null || current.isDir) return false
-            if (task.remoteSize >= 0 && current.size != task.remoteSize) return false
-            if (task.remoteMtime >= 0 && current.mtime != task.remoteMtime) return false
-            return task.done < current.size
-        }
+        fun canResume(task: TransferTask, current: RemoteStat?): Boolean =
+            current != null && task.downloadPlan(current, task.done).write == DownloadWrite.APPEND
 
-        /**
-         * 上传续传的判定：远端已有的字节数必须**正好等于**我们记录的已传量。
-         * 少了说明写入没落盘，多了说明有别人在写同一个文件——两种情况都从 0 重来。
-         */
-        fun canResumeUpload(task: TransferTask, remoteExisting: Long, localSize: Long): Boolean {
-            if (task.done <= 0L) return false
-            if (remoteExisting != task.done) return false
-            if (localSize >= 0 && task.total >= 0 && localSize != task.total) return false
-            return task.total < 0 || task.done < task.total
-        }
+        fun canResumeUpload(task: TransferTask, remoteExisting: Long, localSize: Long): Boolean =
+            task.uploadPlan(localSize, remoteExisting, allowOverwrite = false).write == UploadWrite.RESUME
     }
 }
+
+internal fun TransferTask.downloadPlan(remote: RemoteStat, localLength: Long): DownloadPlan =
+    planDownload(localLength, appendSupported, remoteSize, remoteMtime, remote.size, remote.mtime, remote.isDir)
+
+internal fun TransferTask.uploadPlan(localSize: Long, remoteSize: Long?, allowOverwrite: Boolean): UploadPlan =
+    planUpload(done, total, localSize, remoteSize, allowOverwrite)
