@@ -72,7 +72,12 @@ class TermSession(
     @Volatile var rememberEpoch: Long = 0L,
     val customPrefix: MutableStateFlow<String?> = MutableStateFlow(null),
     val keepAliveEligible: Boolean = true,
+    /** The host is set to mosh, but this session was opened over SSH because the server has no mosh-server. */
+    val sshInsteadOfMosh: Boolean = false,
 ) {
+    /** Whether this session's transport is mosh; [host] keeps the saved settings that bind authentication. */
+    val usesMosh: Boolean get() = host.useMosh && !sshInsteadOfMosh
+
     private val metadata = SessionMetadata(scopeKey, SessionDirectoryTarget(scopeKey, host.host, host.displayName))
     val directory: StateFlow<SessionDirectory?> = metadata.directory
     val oscFileHint: StateFlow<String?> = metadata.oscFileHint
@@ -149,7 +154,7 @@ class TermSession(
         val pane = tmux.currentPane?.takeIf { alive.value && it.binding.scope == scopeKey }
         val fallback = SessionTitlePolicy.fallback(host.displayName, directory.value)
         baseTitleState.value = fallback
-        automaticTitleState.value = SessionTitlePolicy.automaticTitle(host.useMosh, pane?.pane?.title, title.value, fallback)
+        automaticTitleState.value = SessionTitlePolicy.automaticTitle(usesMosh, pane?.pane?.title, title.value, fallback)
     }
     internal fun updateDisplayTitle(title: String) { displayTitleState.value = title }
 
@@ -201,13 +206,16 @@ class SessionManager(
         observeTmux: Boolean = false,
         ephemeral: Boolean = false,
         suppressLogin: Boolean = false,
+        sshInsteadOfMosh: Boolean = false,
     ): TermSession {
+        val fallbackToSsh = sshInsteadOfMosh && host.useMosh && !host.isTelnet
+        val mosh = host.useMosh && !fallbackToSsh
         val id = UUID.randomUUID().toString()
         val nonce = id.replace("-", "")
         val actualIntent = if (refusal == null) tmuxIntent else TmuxIntent.None
         val command = if (refusal != null) null else startupCommand ?: when (actualIntent) {
-            is TmuxIntent.Open -> TmuxRemote.open(actualIntent.target, actualIntent.takeOver, clipboardOverride = host.useMosh)
-            is TmuxIntent.Restore -> TmuxRemote.restore(actualIntent.name, socketPath = actualIntent.socketPath, clipboardOverride = host.useMosh)
+            is TmuxIntent.Open -> TmuxRemote.open(actualIntent.target, actualIntent.takeOver, clipboardOverride = mosh)
+            is TmuxIntent.Restore -> TmuxRemote.restore(actualIntent.name, socketPath = actualIntent.socketPath, clipboardOverride = mosh)
             TmuxIntent.None -> null
         }
         val scopeKey = TmuxScope(TmuxTargetStamp.of(host, jumpHost, network), id, networkEpoch(network?.id))
@@ -256,14 +264,14 @@ class SessionManager(
                 it.loginNetwork.value = recovery.network.takeIf { recovery.kind == RecoveryKind.LOGIN_NETWORK }
             }
         }
-        val observer = nonce.takeIf { !host.isTelnet && (host.useMosh || actualIntent != TmuxIntent.None || observeTmux) }
+        val observer = nonce.takeIf { !host.isTelnet && (mosh || actualIntent != TmuxIntent.None || observeTmux) }
         val transport = when {
             refusal != null -> RefusedTransport(refusal)
             host.isTelnet -> TelnetTransport(
                 host = host, context = appContext, jumpHost = jumpHost, network = network,
                 expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
             )
-            host.useMosh -> MoshTransport(
+            mosh -> MoshTransport(
                 host, appContext, jumpHost, command, network, onRecovery,
                 expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer, tmuxScripts = scripts,
             )
@@ -275,11 +283,11 @@ class SessionManager(
         }
         val session = TerminalSession(transport, 2000, controller)
         // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
-        if (host.useMosh) session.setMokeIgnoreAltScreen(true)
+        if (mosh) session.setMokeIgnoreAltScreen(true)
         val ts = TermSession(
             id = id, host = host, controller = controller, session = session, transport = transport,
             jumpHost = jumpHost, network = network,
-            scopeKey = scopeKey,
+            scopeKey = scopeKey, sshInsteadOfMosh = fallbackToSsh,
             tmuxIntent = actualIntent, title = title.asStateFlow(), baseTitleState = MutableStateFlow(base),
             customTitle = custom, displayTitleState = display, alive = alive.asStateFlow(),
             startedAt = System.currentTimeMillis(), scripts = scripts,
@@ -335,7 +343,7 @@ class SessionManager(
     internal fun updateTmuxRoute(ts: TermSession, route: Route) {
         val matches = routeMatches(ts, route)
         ts.tmuxState.update { old ->
-            val observesTarget = ts.host.useMosh || ts.host.persistence == SessionPersistence.TMUX ||
+            val observesTarget = ts.usesMosh || ts.host.persistence == SessionPersistence.TMUX ||
                 ts.tmuxIntent != TmuxIntent.None || old.snapshot != null || old.lastBinding != null
             old.copy(
                 targetChanged = old.targetChanged || (!matches && observesTarget && ts.transport !is RefusedTransport),
@@ -419,6 +427,7 @@ class SessionManager(
     ): TermSession = open(
         host = host, jumpHost = jumpHost, network = network, refusal = refusal,
         tmuxIntent = TmuxIntent.Open(target, detachOthers), rememberEpoch = rememberEpoch,
+        sshInsteadOfMosh = source.sshInsteadOfMosh,
     ).also { it.negotiatedTerm.value = source.negotiatedTerm.value }
 
     /** Only metadata for the exact witnessed incarnation may be shared between local clients. */

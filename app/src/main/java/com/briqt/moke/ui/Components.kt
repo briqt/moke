@@ -342,6 +342,7 @@ fun recoveryActionLabel(kind: RecoveryKind): Int = when (kind) {
     RecoveryKind.EDIT_NETWORK -> R.string.action_edit_network
     RecoveryKind.EDIT_HOST -> R.string.action_edit_host
     RecoveryKind.RETRY -> R.string.action_retry
+    RecoveryKind.USE_SSH -> R.string.action_use_ssh
 }
 
 fun recoveryActionLabel(recovery: NetworkRecovery): Int = when {

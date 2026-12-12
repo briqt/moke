@@ -12,7 +12,7 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 /** Recovery is data, never inferred from translated error text. The host comes from the current UI unless [targetHostId] overrides it (e.g. jump-host key missing). */
-enum class RecoveryKind { LOGIN_NETWORK, VIEW_NETWORK, EDIT_NETWORK, EDIT_HOST, RETRY }
+enum class RecoveryKind { LOGIN_NETWORK, VIEW_NETWORK, EDIT_NETWORK, EDIT_HOST, RETRY, USE_SSH }
 data class NetworkRecovery(
     val kind: RecoveryKind,
     val network: NetworkSummary? = null,

@@ -939,6 +939,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 sessions.open(
                     host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
                     jumpHost = route.jump, network = route.network, observeTmux = true, ephemeral = true,
+                    sshInsteadOfMosh = source.sshInsteadOfMosh,
                     startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
                 ).also { temporary = it; it.session.updateSize(80, 24, 0, 0) }
             }
@@ -975,7 +976,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return false
     }
 
-    suspend fun reconnectSession(source: TermSession): String {
+    /** [useSsh]: open this time over SSH because the server has no mosh-server; saved host settings stay as they are. */
+    suspend fun reconnectSession(source: TermSession, useSsh: Boolean = false): String {
         tmuxSheets.invalidate(source.scopeKey)
         val epoch = sessions.nextTmuxChoice(source.host.id)
         return storeMutex.withLock {
@@ -991,6 +993,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 jumpHost = ok?.jump, network = ok?.network,
                 refusal = route.refusalText(getApplication()),
                 tmuxIntent = intent, rememberEpoch = epoch, observeTmux = picker || intent != TmuxIntent.None,
+                sshInsteadOfMosh = useSsh || source.sshInsteadOfMosh,
             ).also {
                 it.recovery.value = route.recovery
                 it.setTitleOverrides(source.customPrefix.value, source.customTitle.value)
@@ -1059,6 +1062,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val ts = sessions.open(
             host = ok?.host ?: source.host, jumpHost = ok?.jump, network = ok?.network,
             refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, route) },
+            sshInsteadOfMosh = source.sshInsteadOfMosh,
         ).also { it.recovery.value = route.recovery }
         ts.id
     }

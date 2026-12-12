@@ -201,6 +201,7 @@ fun HomeScreen(
             RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
             RecoveryKind.EDIT_HOST -> onEditHost(recovery.targetHostId?.let { id -> hosts.firstOrNull { it.id == id } } ?: host)
             RecoveryKind.RETRY -> onRetryReads()
+            RecoveryKind.USE_SSH -> Unit
         }
     },
 ) {
@@ -217,7 +218,7 @@ fun HomeScreen(
     val closeRequest: (String) -> Unit = { id ->
         sessions.firstOrNull { it.id == id }?.let { session ->
             val state = session.tmuxState.value
-            val observeCurrent = observesCurrentTmux(session.host.useMosh,
+            val observeCurrent = observesCurrentTmux(session.usesMosh,
                 session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
             if (requiresSessionCloseChoice(state, confirmClose, observeCurrent, session.alive.value)) {
                 val viaJump = session.jumpHost?.let { closeResources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
@@ -242,7 +243,7 @@ fun HomeScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 visibleSessions.filter {
-                    it.alive.value && observesCurrentTmux(it.host.useMosh,
+                    it.alive.value && observesCurrentTmux(it.usesMosh,
                         it.host.persistence == SessionPersistence.TMUX, it.tmuxIntent)
                 }.forEach { refreshSession(it.id) }
                 delay(5_000)
@@ -431,7 +432,7 @@ fun HomeScreen(
     pendingClose?.let { (id, target) ->
         sessions.firstOrNull { it.id == id }?.let { session ->
             val state by session.tmuxState.collectAsState()
-            val observeCurrent = observesCurrentTmux(session.host.useMosh,
+            val observeCurrent = observesCurrentTmux(session.usesMosh,
                 session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
             SessionCloseDialog(
                 target = target,
@@ -1017,7 +1018,7 @@ private fun SessionCard(
     // 副标题：连接名 · mosh/Telnet（SSH 是默认，不标）· 已结束。
     val subtitle = androidx.compose.ui.text.AnnotatedString(buildString {
         append(ts.host.displayName)
-        if (ts.host.isTelnet) append(" · Telnet") else if (ts.host.useMosh) append(" · mosh")
+        if (ts.host.isTelnet) append(" · Telnet") else if (ts.usesMosh) append(" · mosh")
         if (!alive) append(" · ").append(ended)
     })
     // 行尾与主机行一致用 ⋮：点按与长按打开同一份菜单（锚定行尾），破坏性的「关闭会话」放在分隔线后。

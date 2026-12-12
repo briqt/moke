@@ -172,6 +172,7 @@ fun TerminalScreen(
             RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
             RecoveryKind.EDIT_HOST -> onEditHost()
             RecoveryKind.RETRY -> onReconnect()
+            RecoveryKind.USE_SSH -> Unit
         }
     },
 ) {
@@ -187,7 +188,7 @@ fun TerminalScreen(
     val loginNetwork by ts.loginNetwork.collectAsState()
     val recovery by ts.recovery.collectAsState()
     val tmuxState by ts.tmuxState.collectAsState()
-    val observeCurrent = observesCurrentTmux(ts.host.useMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
+    val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
     val endNotice = terminalEndNotice(tmuxState, alive, connectFailed)
     val tmuxRoute = if (ts.jumpHost != null) {
         stringResource(R.string.tmux_via_jump, ts.jumpHost.displayName)
