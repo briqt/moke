@@ -471,6 +471,8 @@
     <string name="action_clear_fingerprint">Clear</string>
     <string name="reset_default_confirm">Reset all appearance settings to their defaults? Your current font, color scheme, size and cursor settings will be replaced.</string>
     <!-- 终端链接操作条 -->
+    <string name="link_copy">Copy link</string>
+    <string name="selection_share">Share</string>
     <string name="link_open">Open</string>
     <string name="link_copied">Link copied</string>
     <string name="link_open_failed">No app can open this link</string>

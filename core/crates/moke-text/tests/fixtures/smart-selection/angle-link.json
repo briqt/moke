@@ -1,0 +1,12 @@
+{
+  "source": "Constructed scheme boundary.",
+  "columns": 40,
+  "stream": "<https://example.com>",
+  "rows": [
+    "<https://example.com>"
+  ],
+  "target": "https://example.com",
+  "start": 1,
+  "end": 20,
+  "action": "open"
+}

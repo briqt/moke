@@ -1,0 +1,11 @@
+{
+  "source": "Short working tree status with a normalized relative path.",
+  "columns": 80,
+  "stream": " M src/main/resources/strings.xml",
+  "rows": [
+    " M src/main/resources/strings.xml"
+  ],
+  "target": null,
+  "path": "src/main/resources/strings.xml",
+  "start": 3
+}

@@ -516,6 +516,7 @@ dependencies = [
  "moke-pty",
  "moke-sync",
  "moke-telnet",
+ "moke-text",
  "uniffi",
 ]
 
@@ -541,6 +542,13 @@ name = "moke-telnet"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+]
+
+[[package]]
+name = "moke-text"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

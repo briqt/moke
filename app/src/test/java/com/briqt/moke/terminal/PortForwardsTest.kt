@@ -46,8 +46,8 @@ class PortForwardsTest {
         assertEquals(PortForwards.Target(3000), PortForwards.targetOf("http://0.0.0.0:3000"))
         assertEquals(PortForwards.Target(80), PortForwards.targetOf("HTTP://LOCALHOST"))
         assertEquals(PortForwards.Target(443, "::1"), PortForwards.targetOf("https://[::1]?q"))
-        assertEquals(PortForwards.Target(80), PortForwards.targetOf("http://localhost:/"))
-        assertEquals(PortForwards.Target(443, "::1"), PortForwards.targetOf("https://[::1]:/"))
+        assertNull(PortForwards.targetOf("http://localhost:/"))
+        assertNull(PortForwards.targetOf("https://[::1]:/"))
         assertEquals("[::1]:8000", PortForwards.Target(8000, "::1").address)
     }
 

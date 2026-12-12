@@ -30,6 +30,8 @@ public class TextSelectionCursorController implements CursorController {
     private int mSelX1 = -1, mSelX2 = -1, mSelY1 = -1, mSelY2 = -1;
 
     private ActionMode mActionMode;
+    private SelectionContent content;
+    private boolean freeSelection;
     public final int ACTION_COPY = 1;
     public final int ACTION_PASTE = 2;
     public final int ACTION_MORE = 3;
@@ -48,9 +50,9 @@ public class TextSelectionCursorController implements CursorController {
         mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
 
+        mIsSelectingText = true;
         setActionModeCallBacks();
         mShowStartTime = System.currentTimeMillis();
-        mIsSelectingText = true;
     }
 
     @Override
@@ -70,15 +72,19 @@ public class TextSelectionCursorController implements CursorController {
         mStartHandle.hide();
         mEndHandle.hide();
 
-        if (mActionMode != null) {
-            // This will hide the TextSelectionCursorController
-            mActionMode.finish();
-        }
-
+        ActionMode mode = mActionMode;
+        mActionMode = null;
+        content = null;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
+        if (mode != null) mode.finish();
 
         return true;
+    }
+
+    public void validateContent() {
+        if (isActive() && !freeSelection && content != null && !content.isCurrent())
+            terminalView.dismissTextSelectionMode();
     }
 
     @Override
@@ -98,6 +104,15 @@ public class TextSelectionCursorController implements CursorController {
         mSelX1 = mSelX2 = columnAndRow[0];
         mSelY1 = mSelY2 = columnAndRow[1];
 
+        content = terminalView.mClient.selectText(terminalView, mSelX1, mSelY1);
+        freeSelection = content == null || content.entityText == null;
+        if (content != null) {
+            mSelX1 = content.firstCol;
+            mSelY1 = content.firstRow;
+            mSelX2 = content.lastCol;
+            mSelY2 = content.lastRow;
+            return;
+        }
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         if (!" ".equals(screen.getSelectedText(mSelX1, mSelY1, mSelX1, mSelY1))) {
             // Selecting something other than whitespace. Expand to word.
@@ -110,32 +125,78 @@ public class TextSelectionCursorController implements CursorController {
         }
     }
     
+    private boolean prepareMenu(Menu menu) {
+        ClipboardManager clipboard = (ClipboardManager) terminalView.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        boolean canPaste = clipboard != null && clipboard.hasPrimaryClip();
+        int show = MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT;
+        if (content == null) {
+            boolean added = menu.size() == 0;
+            if (added) {
+                menu.add(Menu.NONE, ACTION_COPY, Menu.NONE, R.string.copy_text).setShowAsAction(show);
+                menu.add(Menu.NONE, ACTION_PASTE, Menu.NONE, R.string.paste_text).setShowAsAction(show);
+                // [moke] 移除 "More…"：本项目未注册 View 上下文菜单，showContextMenu() 无内容可显示，
+                //        点击只会关闭工具条、无实际作用，故不再添加该项（ACTION_MORE 处理逻辑保留但不可达）。
+            }
+            MenuItem paste = menu.findItem(ACTION_PASTE);
+            boolean changed = paste.isEnabled() != canPaste;
+            if (changed) paste.setEnabled(canPaste);
+            return added || changed;
+        }
+        java.util.List<SelectionContent.Item> items = content.actions(freeSelection);
+        boolean changed = items.size() != menu.size();
+        for (SelectionContent.Item item : items) {
+            if (menu.findItem(item.id) == null) changed = true;
+        }
+        if (changed) menu.clear();
+        for (SelectionContent.Item item : items) {
+            MenuItem entry = menu.findItem(item.id);
+            if (entry == null) {
+                entry = menu.add(Menu.NONE, item.id, Menu.NONE, item.title);
+                entry.setShowAsAction(show);
+            }
+            boolean enabled = !item.paste || canPaste;
+            if (entry.isEnabled() != enabled) {
+                entry.setEnabled(enabled);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public void setActionModeCallBacks() {
         final ActionMode.Callback callback = new ActionMode.Callback() {
             @Override
             public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                int show = MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT;
-
-                ClipboardManager clipboard = (ClipboardManager) terminalView.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                menu.add(Menu.NONE, ACTION_COPY, Menu.NONE, R.string.copy_text).setShowAsAction(show);
-                menu.add(Menu.NONE, ACTION_PASTE, Menu.NONE, R.string.paste_text).setEnabled(clipboard != null && clipboard.hasPrimaryClip()).setShowAsAction(show);
-                // [moke] 移除 "More…"：本项目未注册 View 上下文菜单，showContextMenu() 无内容可显示，
-                //        点击只会关闭工具条、无实际作用，故不再添加该项（ACTION_MORE 处理逻辑保留但不可达）。
+                prepareMenu(menu);
                 return true;
             }
 
             @Override
             public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
-                return false;
+                return prepareMenu(menu);
             }
 
             @Override
             public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
-                if (!isActive()) {
+                if (!isActive() || mode != mActionMode) {
                     // Fix issue where the dialog is pressed while being dismissed.
                     return true;
                 }
 
+                if (content != null) {
+                    SelectionContent selected = content;
+                    boolean free = freeSelection;
+                    for (SelectionContent.Item action : selected.actions(free)) {
+                        if (action.id != item.getItemId() || !item.isEnabled()) continue;
+                        if (!free && !action.paste && !selected.isCurrent()) break;
+                        String text = action.usesSelectedText ? getSelectedText() : "";
+                        terminalView.dismissTextSelectionMode();
+                        selected.perform(action.id, free, text);
+                        return true;
+                    }
+                    terminalView.dismissTextSelectionMode();
+                    return true;
+                }
                 switch (item.getItemId()) {
                     case ACTION_COPY:
                         String selectedText = getSelectedText();
@@ -181,7 +242,7 @@ public class TextSelectionCursorController implements CursorController {
 
             @Override
             public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
-                return false;
+                return prepareMenu(menu);
             }
 
             @Override
@@ -191,7 +252,10 @@ public class TextSelectionCursorController implements CursorController {
 
             @Override
             public void onDestroyActionMode(ActionMode mode) {
-                // Ignore.
+                if (mActionMode == mode) {
+                    mActionMode = null;
+                    terminalView.dismissTextSelectionMode();
+                }
             }
 
             @Override
@@ -220,6 +284,7 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
+        freeSelection = true;
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
         if (handle == mStartHandle) {
@@ -376,6 +441,7 @@ public class TextSelectionCursorController implements CursorController {
 
     /** Get the currently selected text. */
     public String getSelectedText() {
+        if (!freeSelection && content != null) return content.isCurrent() ? content.entityText : "";
         return terminalView.mEmulator.getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
     }
 

@@ -1,0 +1,34 @@
+package com.termux.view.textselection;
+
+import java.util.List;
+
+/** Host-provided selection and localized actions for the floating toolbar. */
+public abstract class SelectionContent {
+    public final int firstRow, firstCol, lastRow, lastCol;
+    public final String entityText;
+
+    protected SelectionContent(int firstRow, int firstCol, int lastRow, int lastCol, String entityText) {
+        this.firstRow = firstRow;
+        this.firstCol = firstCol;
+        this.lastRow = lastRow;
+        this.lastCol = lastCol;
+        this.entityText = entityText;
+    }
+
+    public static final class Item {
+        public final int id;
+        public final String title;
+        public final boolean paste, usesSelectedText;
+
+        public Item(int id, String title, boolean paste, boolean usesSelectedText) {
+            this.id = id;
+            this.title = title;
+            this.paste = paste;
+            this.usesSelectedText = usesSelectedText;
+        }
+    }
+
+    public abstract boolean isCurrent();
+    public abstract List<Item> actions(boolean free);
+    public abstract void perform(int id, boolean free, String selectedText);
+}

@@ -284,6 +284,8 @@ public class TextSelectionHandleView extends View {
         mHandleDrawable.draw(c);
     }
 
+    private float lastTouchX, lastTouchY;
+
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
@@ -293,6 +295,8 @@ public class TextSelectionHandleView extends View {
                 terminalView.mokeCancelScroll();
                 final float rawX = event.getRawX();
                 final float rawY = event.getRawY();
+                lastTouchX = rawX;
+                lastTouchY = rawY;
                 mTouchToWindowOffsetX = rawX - mPointX;
                 mTouchToWindowOffsetY = rawY - mPointY;
                 final int[] coords = mTempCoords;
@@ -307,6 +311,9 @@ public class TextSelectionHandleView extends View {
                 final float rawX = event.getRawX();
                 final float rawY = event.getRawY();
 
+                if (rawX == lastTouchX && rawY == lastTouchY) break;
+                lastTouchX = rawX;
+                lastTouchY = rawY;
                 final float newPosX = rawX - mTouchToWindowOffsetX + mHotspotX;
                 final float newPosY = rawY - mTouchToWindowOffsetY + mHotspotY + mTouchOffsetY;
 

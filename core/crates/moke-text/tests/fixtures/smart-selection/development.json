@@ -1,0 +1,13 @@
+{
+  "source": "Constructed local development address.",
+  "columns": 36,
+  "stream": "  Local: http://localhost:5173/app?q=1#ready",
+  "rows": [
+    "  Local: http://localhost:5173/app?q",
+    "=1#ready"
+  ],
+  "target": "http://localhost:5173/app?q=1#ready",
+  "start": 9,
+  "end": 44,
+  "action": "forward"
+}

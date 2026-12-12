@@ -6,6 +6,7 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 
 import com.termux.terminal.TerminalSession;
+import com.termux.view.textselection.SelectionContent;
 
 /**
  * The interface for communication between {@link TerminalView} and its client. It allows for getting
@@ -40,6 +41,8 @@ public interface TerminalViewClient {
     boolean isTerminalViewSelected();
 
 
+
+    default SelectionContent selectText(TerminalView view, int column, int row) { return null; }
 
     void copyModeChanged(boolean copyMode);
 

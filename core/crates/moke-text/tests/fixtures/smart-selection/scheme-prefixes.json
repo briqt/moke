@@ -1,0 +1,11 @@
+{
+  "source": "Constructed scheme boundary.",
+  "columns": 40,
+  "stream": "git+https://example.com/r xhttps://example.com 1https://example.com a.https://example.com a-https://example.com",
+  "rows": [
+    "git+https://example.com/r xhttps://examp",
+    "le.com 1https://example.com a.https://ex",
+    "ample.com a-https://example.com"
+  ],
+  "target": null
+}

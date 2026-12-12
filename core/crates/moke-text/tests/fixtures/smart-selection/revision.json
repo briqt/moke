@@ -1,0 +1,10 @@
+{
+  "source": "One-line revision log with a normalized identifier and subject.",
+  "columns": 80,
+  "stream": "a1b2c3d refactor(core): resolve connection targets and read credentials only at handshake",
+  "rows": [
+    "a1b2c3d refactor(core): resolve connection targets and read credentials only at ",
+    "handshake"
+  ],
+  "target": null
+}

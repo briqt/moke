@@ -8,6 +8,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
+import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.terminal.LinkSelection
 import com.briqt.moke.terminal.TerminalLinks
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -254,7 +256,7 @@ fun TerminalScreen(
     // 此前回到底部只有两条路——反复滑，或随便敲个键（那会真的把字节发给远端）。
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
     // 单击命中的链接：非空即显示底部操作条（打开 / 复制），一段时间不操作自动收起。
-    var tappedLink by remember(ts.id) { mutableStateOf<String?>(null) }
+    var tappedLink by remember(ts.id) { mutableStateOf<LinkSelection?>(null) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
     LaunchedEffect(tappedLink, linkTapAt) {
@@ -333,9 +335,37 @@ fun TerminalScreen(
         // controller 比这个页面活得久：离开时亮着的 Ctrl/Alt 会留在 controller 里，而回来时 mods 是新的，
         // 键上不亮、下一次输入却被加上修饰。进页面时以界面状态为准。
         syncMods(controller, mods)
-        controller.onLinkTapped = { url -> tappedLink = url; linkTapAt = android.os.SystemClock.elapsedRealtime() }
+        var openingLink: kotlinx.coroutines.Job? = null
+        controller.selectionSessionId = ts.id
+        controller.canForwardLink = { ts.forwards != null && ts.alive.value }
+        controller.onLinkTapped = { link -> tappedLink = link; linkTapAt = android.os.SystemClock.elapsedRealtime() }
+        view.onSelectionFrame = Runnable {
+            tappedLink?.let { if (!controller.current(it)) tappedLink = null }
+        }
+        controller.onLinkAction = { action, link ->
+            openingLink?.cancel()
+            val url = link.hit.copyText
+            if (action == TextAction.OPEN) openUrl(context, url)
+            if (action == TextAction.FORWARD_OPEN) {
+                val endpoint = link.hit.forward
+                val forwards = ts.forwards
+                if (endpoint != null && forwards != null) {
+                    val target = PortForwards.Target(endpoint.port.toInt(), endpoint.host)
+                    openingLink = scope.launch {
+                        val local = withContext(Dispatchers.IO) { forwards.start(target) }
+                        if (controller.view === view && ts.alive.value) {
+                            if (local != null) openUrl(context, PortForwards.rewriteToLocal(url, local))
+                            else Toast.makeText(context, resources.getString(R.string.fwd_open_failed, target.port), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
         selectingText = view.isSelectingText
-        controller.onCopyModeChanged = { active -> selectingText = active }
+        controller.onCopyModeChanged = { active ->
+            selectingText = active
+            if (active) tappedLink = null
+        }
         // 终端底色必须由 View 自己铺：vendored TerminalRenderer 只在"单元格背景 ≠ 调色板默认背景"时
         // 才画矩形，默认背景那片区域完全不画 → 露出的是 View/窗口背景。此前应用恒深色才碰巧看着对，
         // 一旦浅色主题（或选了 Nord 这类非纯黑方案）就会串色。
@@ -353,10 +383,15 @@ fun TerminalScreen(
                 controller.view = null
                 controller.onFontSizeSp = null
                 controller.onModifiersConsumed = null
+                controller.selectionSessionId = null
+                controller.onLinkAction = null
+                controller.canForwardLink = { false }
                 controller.onLinkTapped = null
                 controller.onKeyboardRequest = null
                 controller.onCopyModeChanged = null
             }
+            openingLink?.cancel()
+            view.onSelectionFrame = null
             view.mokeCancelScroll()
             view.clearMokeSearch()
             view.mokeSearchListener = null
@@ -623,31 +658,21 @@ fun TerminalScreen(
                     )
                     // 单击命中链接后的操作条：一步可达，但不直接跳走（误触一下就离开终端太粗暴）。
                     // 画在面板之后：面板开着时点链接，操作条不能被盖住。
-                    tappedLink?.let { url ->
+                    tappedLink?.let { link ->
+                        fun perform(action: TextAction) {
+                            if (tappedLink !== link) return
+                            tappedLink = null
+                            controller.performLink(action, link)
+                        }
                         LinkActionBar(
-                            url = url,
-                            onOpen = if (TerminalLinks.isLocal(url)) null else {
-                                { tappedLink = null; openUrl(context, url) }
-                            },
-                            // 本机链接：先把远端端口转到手机，再打开改写后的地址（一步完成，转发会留在面板里）。
-                            onForwardOpen = run {
-                                val forwards = ts.forwards
-                                val target = PortForwards.targetOf(url)
-                                if (forwards == null || target == null || !alive) null else {
-                                    {
-                                        tappedLink = null
-                                        scope.launch {
-                                            val local = withContext(Dispatchers.IO) { forwards.start(target) }
-                                            if (local != null) {
-                                                openUrl(context, PortForwards.rewriteToLocal(url, local))
-                                            } else {
-                                                Toast.makeText(context, resources.getString(R.string.fwd_open_failed, target.port), Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            onCopy = { tappedLink = null; copyText(context, url) },
+                            url = link.hit.copyText,
+                            onOpen = if (TextAction.OPEN in link.hit.actions) {
+                                { perform(TextAction.OPEN) }
+                            } else null,
+                            onForwardOpen = if (alive && TextAction.FORWARD_OPEN in link.hit.actions) {
+                                { perform(TextAction.FORWARD_OPEN) }
+                            } else null,
+                            onCopy = { perform(TextAction.COPY_LINK) },
                             onDismiss = { tappedLink = null },
                             modifier = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                         )
@@ -1195,7 +1220,7 @@ private fun LinkActionBar(
                 if (onForwardOpen != null) {
                     TextButton(onClick = onForwardOpen) { Text(stringResource(R.string.link_forward_open), color = action) }
                 }
-                TextButton(onClick = onCopy) { Text(stringResource(R.string.copy_text), color = action) }
+                TextButton(onClick = onCopy) { Text(stringResource(R.string.link_copy), color = action) }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), modifier = Modifier.size(18.dp))
                 }

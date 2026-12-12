@@ -1,0 +1,12 @@
+{
+  "source": "Constructed scheme boundary.",
+  "columns": 40,
+  "stream": "[文档](https://example.com/a_(b))",
+  "rows": [
+    "[文档](https://example.com/a_(b))"
+  ],
+  "target": "https://example.com/a_(b)",
+  "start": 7,
+  "end": 32,
+  "action": "open"
+}

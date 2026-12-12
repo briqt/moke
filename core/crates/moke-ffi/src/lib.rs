@@ -8,11 +8,13 @@ mod restore;
 mod route;
 mod sync;
 mod telnet;
+mod text;
 
 pub use pty::*;
 pub use restore::*;
 pub use route::*;
 pub use sync::*;
 pub use telnet::*;
+pub use text::*;
 
 uniffi::setup_scaffolding!("moke_core");

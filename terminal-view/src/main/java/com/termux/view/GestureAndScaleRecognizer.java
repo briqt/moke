@@ -61,7 +61,7 @@ final class GestureAndScaleRecognizer {
                 return owner == Owner.SCROLL && listener.onFling(e2, vx, vy);
             }
             @Override public void onLongPress(MotionEvent e) {
-                if (owner != Owner.PENDING) return;
+                if (owner != Owner.PENDING || !tapEligible) return;
                 owner = Owner.SELECTION;
                 tapEligible = false;
                 tapDownTime = -1;
