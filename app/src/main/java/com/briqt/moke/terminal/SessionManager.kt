@@ -313,6 +313,7 @@ class SessionManager(
             is TelnetTransport -> transport.onEstablished = onUp
         }
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
+        controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
         _sessions.update { it + ts }
         trackTmux(ts)
@@ -487,6 +488,7 @@ class SessionManager(
         titleJobs.remove(id)?.cancel()
         session.forwards?.let { scope.launch(Dispatchers.IO) { it.stopAll() } }
         session.controller.onAlert = null
+        session.controller.isForegroundVisible = { false }
         TerminalAlerts.cancel(appContext, id)
         runCatching { session.session.finishIfRunning() }
         _sessions.update { list -> list.filterNot { it.id == id } }

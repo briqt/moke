@@ -1,7 +1,5 @@
 package com.termux.terminal;
 
-import android.util.Base64;
-
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -137,11 +135,6 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertIndexColorsMatch(expectedColors);
 		enterString("\033]104\007"); // Reset all colors.
 		assertIndexColorsMatch(TerminalColors.COLOR_SCHEME.mDefaultColors);
-	}
-
-	public void disabledTestSetClipboard() {
-		// Cannot run this as a unit test since Base64 is a android.util class.
-		enterString("\033]52;c;" + Base64.encodeToString("Hello, world".getBytes(), 0) + "\007");
 	}
 
 	public void testResettingTerminalResetsColor() throws Exception {
@@ -396,12 +389,19 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertEquals(0, mOutput.directories.size());
 	}
 
-	public void testOverflowTrackingPreservesLegacyOscEscFallback() {
+	public void testOscAtLimitAppliesAndOverflowIsDroppedWhole() {
 		withTerminalSized(10, 3);
 		for (int command : new int[]{0, 1, 2, 9, 777}) {
 			String prefix = command == 777 ? "777;notify;Title;" : command + ";";
 			String body = directoryUriOfLength(8192 - prefix.length());
+			int notifications = mOutput.notifications.size();
+			String title = mTerminal.getTitle();
+			// One character past the limit (an ESC that is not a string terminator): the frame is dropped whole.
 			enterString("\033]" + prefix + body + "\033x\007");
+			assertEquals(notifications, mOutput.notifications.size());
+			assertEquals(title, mTerminal.getTitle());
+			// Exactly at the limit: applied as before.
+			enterString("\033]" + prefix + body + "\007");
 			if (command == 9 || command == 777) {
 				String[] notification = mOutput.notifications.get(mOutput.notifications.size() - 1);
 				assertEquals(command == 777 ? "Title" : null, notification[0]);
@@ -411,6 +411,7 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 			}
 		}
 		assertEquals(0, mOutput.directories.size());
+		assertLinesAre("          ", "          ", "          ");
 	}
 
 	public void testOsc7UsesOwningSessionAndCurrentClient() {

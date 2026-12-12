@@ -58,10 +58,22 @@ class TerminalController(
     override fun onDirectoryChanged(session: TerminalSession, uri: String) { onDirectory(uri) }
     override fun onSessionFinished(finishedSession: TerminalSession) { onFinished(finishedSession.exitStatus) }
 
+    /** Whether this session is the one the user is looking at; remote clipboard writes count only then. */
+    var isForegroundVisible: () -> Boolean = { false }
+
     override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
-        if (!text.isNullOrEmpty()) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
-        }
+        setClipboard(text)
+    }
+
+    /** OSC 52: only the visible foreground session may write; background requests are dropped, not queued. */
+    override fun onRemoteCopyTextToClipboard(session: TerminalSession, text: String?) {
+        if (isForegroundVisible()) setClipboard(text)
+    }
+
+    private fun setClipboard(text: String?) {
+        if (text.isNullOrEmpty()) return
+        // Very large clips can exceed the system's transaction limit; the copy is then dropped silently.
+        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("moke", text)) }
     }
 
     override fun onPasteTextFromClipboard(session: TerminalSession?) {

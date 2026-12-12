@@ -1,8 +1,11 @@
 package com.termux.terminal;
 
-import android.util.Base64;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
@@ -91,8 +94,9 @@ public final class TerminalEmulator {
     /** The number of parameter arguments including colon separated sub-parameters. */
     private static final int MAX_ESCAPE_PARAMETERS = 32;
 
-    /** Needs to be large enough to contain reasonable OSC 52 pastes. */
     private static final int MAX_OSC_STRING_LENGTH = 8192;
+    /** [moke] OSC 52 frames may carry large copies; matches tmux's default input buffer so the terminal is not the narrowest hop. */
+    static final int MAX_OSC52_STRING_LENGTH = 1 << 20;
 
     /** DECSET 1 - application cursor keys. */
     private static final int DECSET_BIT_APPLICATION_CURSOR_KEYS = 1;
@@ -210,6 +214,8 @@ public final class TerminalEmulator {
     private final StringBuilder mOSCOrDeviceControlArgs = new StringBuilder();
     /** [moke] OSC 7 keeps raw payloads and rejects lossy frames without changing legacy OSC handling. */
     private boolean mOSCIsDirectory;
+    /** [moke] OSC 52: oversized, malformed or query frames are dropped whole. */
+    private boolean mOSCIsClipboard;
     private boolean mOSCArgsTruncated;
     private boolean mOSCArgsInvalidUtf8;
 
@@ -1642,6 +1648,7 @@ public final class TerminalEmulator {
             case ']': // OSC
                 mOSCOrDeviceControlArgs.setLength(0);
                 mOSCIsDirectory = false;
+                mOSCIsClipboard = false;
                 mOSCArgsTruncated = false;
                 mOSCArgsInvalidUtf8 = false;
                 continueSequence(ESC_OSC);
@@ -2173,6 +2180,11 @@ public final class TerminalEmulator {
 
     /** An Operating System Controls (OSC) Set Text Parameters. May come here from BEL or ST. */
     private void doOscSetTextParameters(String bellOrStringTerminator) {
+        if (mOSCArgsTruncated && !mOSCIsDirectory) {
+            // [moke] An oversized frame is dropped whole; OSC 7 reports its own rejection below.
+            finishSequence();
+            return;
+        }
         int value = -1;
         String textParameter = "";
         // Extract initial $value from initial "$value;..." string.
@@ -2282,15 +2294,13 @@ public final class TerminalEmulator {
                     mSession.onNotification(parts[1], parts.length > 2 ? parts[2] : "");
                 }
                 break;
-            case 52: // Manipulate Selection Data. Skip the optional first selection parameter(s).
-                int startIndex = textParameter.indexOf(";") + 1;
-                try {
-                    String clipboardText = new String(Base64.decode(textParameter.substring(startIndex), 0), StandardCharsets.UTF_8);
-                    mSession.onCopyTextToClipboard(clipboardText);
-                } catch (Exception e) {
-                    Logger.logError(mClient, LOG_TAG, "OSC Manipulate selection, invalid string '" + textParameter + "");
-                }
+            case 52: { // Manipulate Selection Data: "52;<selection>;<base64>".
+                // [moke] Only complete writes reach the client. Queries ("?") are never answered, and empty,
+                // malformed or non-UTF-8 payloads are dropped whole. Payloads are never logged.
+                String clipboardText = decodeOsc52Write(textParameter);
+                if (clipboardText != null) mSession.onRemoteCopyTextToClipboard(clipboardText);
                 break;
+            }
             case 104:
                 // "104;$c" → Reset Color Number $c. It is reset to the color specified by the corresponding X
                 // resource. Any number of c parameters may be given. These parameters correspond to the ANSI colors 0-7,
@@ -2331,6 +2341,39 @@ public final class TerminalEmulator {
                 break;
         }
         finishSequence();
+    }
+
+    /** [moke] Text of a complete OSC 52 write, or null when the frame must be dropped. */
+    static String decodeOsc52Write(String textParameter) {
+        int separator = textParameter.indexOf(';');
+        if (separator < 0) return null;
+        for (int i = 0; i < separator; i++) {
+            char c = textParameter.charAt(i);
+            if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9')) return null;
+        }
+        String data = textParameter.substring(separator + 1);
+        if (data.isEmpty() || data.equals("?")) return null;
+        for (int i = 0; i < data.length(); i++) {
+            char c = data.charAt(i);
+            boolean base64 = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!base64) return null;
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(data);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (bytes.length == 0) return null;
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
     }
 
     private void blockClear(int sx, int sy, int w) {
@@ -2464,24 +2507,20 @@ public final class TerminalEmulator {
         if (b == ';' && mOSCOrDeviceControlArgs.indexOf(";") < 0) {
             // Do not mistake numeric overflow in the legacy command parser for OSC 7.
             mOSCIsDirectory = mOSCOrDeviceControlArgs.toString().matches("0*7");
+            mOSCIsClipboard = mOSCOrDeviceControlArgs.toString().matches("0*52");
         }
-        if (mOSCOrDeviceControlArgs.length() < MAX_OSC_STRING_LENGTH) {
-            // appendCodePoint can add two UTF-16 units at the boundary. Keep legacy OSC handling,
-            // but never forward an oversized or truncated OSC 7 frame as a directory report.
-            if (mOSCOrDeviceControlArgs.length() + Character.charCount(b) > MAX_OSC_STRING_LENGTH) {
+        int limit = mOSCIsClipboard ? MAX_OSC52_STRING_LENGTH : MAX_OSC_STRING_LENGTH;
+        if (mOSCOrDeviceControlArgs.length() < limit) {
+            // appendCodePoint can add two UTF-16 units at the boundary; such a frame is already lossy.
+            if (mOSCOrDeviceControlArgs.length() + Character.charCount(b) > limit) {
                 mOSCArgsTruncated = true;
             }
             mOSCOrDeviceControlArgs.appendCodePoint(b);
-            continueSequence(mEscapeState);
         } else {
             mOSCArgsTruncated = true;
-            if (mOSCIsDirectory) {
-                // Consume the rest of this frame; its tail must not become another report or screen text.
-                continueSequence(mEscapeState);
-            } else {
-                unknownSequence(b);
-            }
         }
+        // [moke] Consume the rest of an oversized frame: its tail must never become screen text.
+        continueSequence(mEscapeState);
     }
 
     private void unimplementedSequence(int b) {

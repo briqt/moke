@@ -18,6 +18,9 @@ public interface TerminalSessionClient {
 
     void onCopyTextToClipboard(@NonNull TerminalSession session, String text);
 
+    /** [moke] Remote clipboard write (OSC 52). Ignored unless the client opts in. */
+    default void onRemoteCopyTextToClipboard(@NonNull TerminalSession session, String text) {}
+
     void onPasteTextFromClipboard(@Nullable TerminalSession session);
 
     void onBell(@NonNull TerminalSession session);
