@@ -297,8 +297,10 @@ val KEY_SECTIONS: List<KeySection> = listOf(
 private const val PANEL_ROW_SLOTS = 7
 
 /** 面板内容：底部被换掉的默认键放最前面，其后三组自动剔除已在底部常驻的主键与修饰键。 */
-internal fun panelSections(storedLayout: String?): List<KeySection> {
-    val config = ExtraKeyLayout.parseConfig(storedLayout)
+internal fun panelSections(storedLayout: String?): List<KeySection> =
+    panelSections(ExtraKeyLayout.parseConfig(storedLayout))
+
+internal fun panelSections(config: ExtraKeyConfig): List<KeySection> {
     val displaced = ExtraKeyLayout.displacedDefaults(config)
     val activeBuiltins = config.rows.flatten()
         .mapNotNull { (it.primary as? ExtraKeySpec.Builtin)?.id }

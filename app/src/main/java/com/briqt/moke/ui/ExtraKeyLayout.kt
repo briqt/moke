@@ -1,12 +1,27 @@
 package com.briqt.moke.ui
 
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.KeyHeight
+import com.briqt.moke.core.uniffi.KeyLayout
+import com.briqt.moke.core.uniffi.LayoutEdit
+import com.briqt.moke.core.uniffi.ShortcutAction
+import com.briqt.moke.core.uniffi.ShortcutSlot
+import com.briqt.moke.core.uniffi.ShortcutSpec
+import com.briqt.moke.core.uniffi.ShortcutStep
+import com.briqt.moke.core.uniffi.StashedSlot
+import com.briqt.moke.core.uniffi.decodeExtraKeys
+import com.briqt.moke.core.uniffi.editExtraKeys
+import com.briqt.moke.core.uniffi.encodeExtraKeys
+import com.briqt.moke.core.uniffi.encodeLegacyKeys
+import com.briqt.moke.core.uniffi.legacyDefaultKeys
+import com.briqt.moke.core.uniffi.legacyKeySlots
+import com.briqt.moke.core.uniffi.shortcutLabel
+import com.briqt.moke.core.uniffi.displacedDefaults as coreDisplacedDefaults
+import com.briqt.moke.core.uniffi.isPreviousDefault as coreIsPreviousDefault
 import com.briqt.moke.terminal.KeyId
 import com.briqt.moke.terminal.KeySeq
 import com.briqt.moke.terminal.KeyStep
 import com.briqt.moke.terminal.ModKind
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** 底部快捷键与扩展面板的键帽高度档位。 */
 enum class ExtraKeyHeight(val dp: Int) {
@@ -288,14 +303,12 @@ sealed interface ExtraKeySpec {
     }
 
     fun effectiveLabel(compactSymbols: Boolean): String {
-        val clean = ExtraKeyLayout.sanitizeCustomLabel(customLabel)
-        return clean.ifEmpty { defaultLabel(compactSymbols) }
+        return customLabel.ifEmpty { defaultLabel(compactSymbols) }
     }
 
     /** 键帽右上角极简副标（按最多 3 个窄字符宽度截断，避免全角中文溢出键帽）。 */
     fun microHintLabel(): String {
-        val clean = ExtraKeyLayout.sanitizeCustomLabel(customLabel)
-        if (clean.isNotEmpty()) return ExtraKeyLayout.takeVisualUnits(clean, 3)
+        if (customLabel.isNotEmpty()) return ExtraKeyLayout.takeVisualUnits(customLabel, 3)
         return when (this) {
             is Builtin -> ExtraKeyLayout.microLabel(id)
             is CustomCombo -> ExtraKeyLayout.takeVisualUnits(defaultLabel(compactSymbols = true), 3)
@@ -312,7 +325,6 @@ sealed interface ExtraKeySpec {
 
     fun toSecondary(compactSymbols: Boolean): ExtraKeySecondary? {
         if (isModifier) return null
-        val cleanLabel = ExtraKeyLayout.sanitizeCustomLabel(customLabel)
         return when (this) {
             is Builtin -> when (val base = ExtraKeyLayout.key(id)) {
                 is ExtraKey.Mod -> null
@@ -324,9 +336,9 @@ sealed interface ExtraKeySpec {
                 )
                 is ExtraKey.Action -> ExtraKeySecondary.TriggerAction(
                     id = base.id,
-                    label = cleanLabel,
+                    label = customLabel,
                     icon = customIcon,
-                    microHint = if (cleanLabel.isNotEmpty()) ExtraKeyLayout.takeVisualUnits(cleanLabel, 3) else "",
+                    microHint = if (customLabel.isNotEmpty()) ExtraKeyLayout.takeVisualUnits(customLabel, 3) else "",
                 )
             }
             is CustomCombo -> ExtraKeySecondary.SendKey(
@@ -339,7 +351,6 @@ sealed interface ExtraKeySpec {
     }
 
     fun toExtraKey(compactSymbols: Boolean, secondary: ExtraKeySecondary? = null): ExtraKey {
-        val cleanLabel = ExtraKeyLayout.sanitizeCustomLabel(customLabel)
         val displayLabel = effectiveLabel(compactSymbols)
         return when (this) {
             is Builtin -> when (val base = ExtraKeyLayout.key(id)) {
@@ -357,7 +368,7 @@ sealed interface ExtraKeySpec {
                 )
                 is ExtraKey.Action -> ExtraKey.Action(
                     id = base.id,
-                    label = cleanLabel,
+                    label = customLabel,
                     icon = customIcon,
                     secondary = secondary,
                 )
@@ -391,215 +402,68 @@ data class StashedExtraKeySlot(
 
 /** 底部两排快捷键完整配置（每排全部 [columns] 格均可自由编辑与互换）。 */
 data class ExtraKeyConfig(
-    val columns: Int = ExtraKeyLayout.DEFAULT_COLUMNS,
-    val height: ExtraKeyHeight = ExtraKeyHeight.STANDARD,
-    val compactSymbols: Boolean = false,
-    val rows: List<List<ExtraKeySlot>> = DEFAULT_ROWS,
-    val stashedCols: List<List<StashedExtraKeySlot>> = EMPTY_STASH,
+    val height: ExtraKeyHeight,
+    val compactSymbols: Boolean,
+    val rows: List<List<ExtraKeySlot>>,
+    val stashedCols: List<List<StashedExtraKeySlot>>,
 ) {
+    val columns: Int get() = rows.first().size
     val editableColumns: Int get() = columns
-    val isDefault: Boolean get() = this == DEFAULT
+    internal val encoded: String by lazy { encodeExtraKeys(toCore()) }
+    val isDefault: Boolean get() = encoded.isEmpty()
 
-    /**
-     * 调整每排总列数（6 / 7 / 8），逐列缩减暂存或逐列扩回无损恢复。
-     *
-     * 若某排末格仍为内置动作键（更多 / 文本），则在末格左侧相邻处暂存或补齐；
-     * 若末格已改为普通键（含动作键左移后右侧放普通键），则按 [StashedExtraKeySlot.atEnd] 精确在行尾暂存与恢复。
-     */
-    fun resizeColumns(newColumns: Int): ExtraKeyConfig {
-        val clamped = newColumns.coerceIn(ExtraKeyLayout.MIN_COLUMNS, ExtraKeyLayout.MAX_COLUMNS)
-        if (clamped == columns) return this
-        var current = this
-        while (current.columns > clamped) {
-            current = current.shrinkOneColumn()
-        }
-        while (current.columns < clamped) {
-            current = current.expandOneColumn()
-        }
-        return current
-    }
+    private fun edit(change: LayoutEdit): ExtraKeyConfig = editExtraKeys(toCore(), change).toConfig()
 
-    private fun shrinkOneColumn(): ExtraKeyConfig {
-        val nextCols = columns - 1
-        val maxStash = ExtraKeyLayout.MAX_COLUMNS - nextCols
-        val keptRows = mutableListOf<List<ExtraKeySlot>>()
-        val candidateStash = mutableListOf<List<StashedExtraKeySlot>>()
-        for (rowIndex in 0..1) {
-            val row = rows[rowIndex]
-            val prev = stashedCols.getOrElse(rowIndex) { emptyList() }
-            if (hasAnchoredTailAction(row)) {
-                val tail = row.last()
-                val removed = row[row.size - 2]
-                keptRows += row.dropLast(2) + tail
-                candidateStash += (listOf(StashedExtraKeySlot(removed, atEnd = false)) + prev).take(maxStash)
-            } else {
-                val removed = row.last()
-                keptRows += row.dropLast(1)
-                candidateStash += (listOf(StashedExtraKeySlot(removed, atEnd = true)) + prev).take(maxStash)
-            }
-        }
-        return copy(
-            columns = nextCols,
-            rows = keptRows,
-            stashedCols = normalizeStash(keptRows, candidateStash),
-        )
-    }
+    fun resizeColumns(newColumns: Int) = edit(LayoutEdit.Resize(newColumns))
 
-    private fun expandOneColumn(): ExtraKeyConfig {
-        val nextCols = columns + 1
-        val maxStash = ExtraKeyLayout.MAX_COLUMNS - nextCols
-        val usedIds = rows.flatten()
-            .mapNotNull { (it.primary as? ExtraKeySpec.Builtin)?.id }
-            .toMutableSet()
-        val remainingStash = mutableListOf<List<StashedExtraKeySlot>>()
-        val resizedRows = rows.mapIndexed { rowIndex, row ->
-            val queue = ArrayDeque(stashedCols.getOrElse(rowIndex) { emptyList() })
-            val candidates = if (rowIndex == 0) ROW0_PAD_CANDIDATES else ROW1_PAD_CANDIDATES
-            val restoredEntry = queue.removeFirstOrNull()
-            val newRow = if (restoredEntry != null) {
-                val primary = restoredEntry.slot.primary
-                val resolvedSlot = if (
-                    primary is ExtraKeySpec.Builtin &&
-                    ExtraKeyLayout.isModifierId(primary.id) &&
-                    primary.id in usedIds
-                ) {
-                    val fallback = ExtraKeyLayout.allNonModifierIds.firstOrNull { it !in usedIds } ?: "esc"
-                    usedIds += fallback
-                    restoredEntry.slot.copy(primary = ExtraKeySpec.Builtin(fallback))
-                } else {
-                    if (primary is ExtraKeySpec.Builtin) usedIds += primary.id
-                    restoredEntry.slot
-                }
-                if (!restoredEntry.atEnd && hasAnchoredTailAction(row)) {
-                    row.dropLast(1) + resolvedSlot + row.last()
-                } else {
-                    row + resolvedSlot
-                }
-            } else {
-                val pick = candidates.firstOrNull { it !in usedIds }
-                    ?: ExtraKeyLayout.allNonModifierIds.first { it !in usedIds }
-                usedIds += pick
-                val padSlot = ExtraKeySlot(ExtraKeySpec.Builtin(pick))
-                if (hasAnchoredTailAction(row)) {
-                    row.dropLast(1) + padSlot + row.last()
-                } else {
-                    row + padSlot
-                }
-            }
-            remainingStash += queue.take(maxStash)
-            newRow
-        }
-        return copy(
-            columns = nextCols,
-            rows = resizedRows,
-            stashedCols = normalizeStash(resizedRows, remainingStash),
-        )
-    }
+    fun assignPrimary(row: Int, col: Int, spec: ExtraKeySpec) =
+        edit(LayoutEdit.Primary(row, col, spec.toCore()))
 
-    /**
-     * 设置指定槽位的主动作。
-     *
-     * 修饰键全局唯一：若选中的 `ctrl`/`alt`/`shift` 已存在于另一槽位 `(r2, c2)`，
-     * 自动将 `(r2, c2)` 的主动作与当前槽位原主动作互换（两侧已配的副动作均原样保留）。
-     */
-    fun assignPrimary(row: Int, col: Int, spec: ExtraKeySpec): ExtraKeyConfig {
-        if (row !in 0..1 || col !in 0 until columns) return this
-        val next = rows.map { it.toMutableList() }
-        val previousPrimary = next[row][col].primary
-        if (spec is ExtraKeySpec.Builtin && ExtraKeyLayout.isModifierId(spec.id)) {
-            for (r in 0..1) {
-                for (c in 0 until columns) {
-                    if (r == row && c == col) continue
-                    val existing = next[r][c].primary
-                    if (existing is ExtraKeySpec.Builtin && existing.id == spec.id) {
-                        val replacement = if (previousPrimary is ExtraKeySpec.Builtin && previousPrimary.id == spec.id) {
-                            ExtraKeySpec.Builtin(fallbackNonModId(next))
-                        } else {
-                            previousPrimary
-                        }
-                        next[r][c] = next[r][c].copy(primary = replacement)
-                    }
-                }
-            }
-        }
-        next[row][col] = next[row][col].copy(primary = spec)
-        val builtRows = next.map { it.toList() }
-        return copy(rows = builtRows, stashedCols = normalizeStash(builtRows, stashedCols))
-    }
+    fun assignSecondary(row: Int, col: Int, spec: ExtraKeySpec?) =
+        edit(LayoutEdit.Secondary(row, col, spec?.toCore()))
 
-    /** 设置指定槽位的上滑副动作（修饰键不允许作为副动作，其余内置键、组合键与面板/文本动作均可）。 */
-    fun assignSecondary(row: Int, col: Int, spec: ExtraKeySpec?): ExtraKeyConfig {
-        if (row !in 0..1 || col !in 0 until columns) return this
-        if (spec != null && spec.isModifier) return this
-        val next = rows.map { it.toMutableList() }
-        next[row][col] = next[row][col].copy(secondary = spec)
-        val builtRows = next.map { it.toList() }
-        return copy(rows = builtRows, stashedCols = normalizeStash(builtRows, stashedCols))
-    }
-
-    /** 拖拽互换两个槽位的整套主/副动作配置。 */
-    fun swapSlots(from: Pair<Int, Int>, to: Pair<Int, Int>): ExtraKeyConfig {
-        if (from == to) return this
-        val (r1, c1) = from
-        val (r2, c2) = to
-        if (r1 !in 0..1 || r2 !in 0..1 || c1 !in 0 until columns || c2 !in 0 until columns) {
-            return this
-        }
-        val next = rows.map { it.toMutableList() }
-        val tmp = next[r1][c1]
-        next[r1][c1] = next[r2][c2]
-        next[r2][c2] = tmp
-        val builtRows = next.map { it.toList() }
-        return copy(rows = builtRows, stashedCols = normalizeStash(builtRows, stashedCols))
-    }
-
-    private fun fallbackNonModId(grid: List<List<ExtraKeySlot>>): String {
-        val used = grid.flatten().mapNotNull { (it.primary as? ExtraKeySpec.Builtin)?.id }.toSet()
-        return ExtraKeyLayout.allNonModifierIds.firstOrNull { it !in used } ?: "esc"
-    }
+    fun swapSlots(from: Pair<Int, Int>, to: Pair<Int, Int>) =
+        edit(LayoutEdit.Swap(from.first, from.second, to.first, to.second))
 
     companion object {
-        private val ROW0_PAD_CANDIDATES = listOf("end", "pgup", "home", "del", "ins", "esc", "f1", "f2", "f3", "f4")
-        private val ROW1_PAD_CANDIDATES = listOf("cc", "pgdn", "btab", "bs", "enter", "tab", "cd", "cz", "cb", "cr")
-        val EMPTY_STASH: List<List<StashedExtraKeySlot>> = listOf(emptyList(), emptyList())
-
-        val DEFAULT_ROWS: List<List<ExtraKeySlot>> = listOf(
-            listOf("esc", "ctrl", "alt", "up", "home", "end", ACTION_PANEL).map { ExtraKeySlot(ExtraKeySpec.Builtin(it)) },
-            listOf("tab", "btab", "left", "down", "right", "cc", ACTION_COMPOSER).map { ExtraKeySlot(ExtraKeySpec.Builtin(it)) },
-        )
-
-        val DEFAULT = ExtraKeyConfig()
-
-        private fun hasAnchoredTailAction(row: List<ExtraKeySlot>): Boolean {
-            val tailPrimary = row.lastOrNull()?.primary as? ExtraKeySpec.Builtin ?: return false
-            return ExtraKeyLayout.isActionId(tailPrimary.id)
-        }
-
-        /** 若暂存区与空暂存时逐列自动补齐生成的槽位及插入位置完全一致，省去冗余暂存以保持纯净默认态。 */
-        private fun normalizeStash(
-            activeRows: List<List<ExtraKeySlot>>,
-            stash: List<List<StashedExtraKeySlot>>,
-        ): List<List<StashedExtraKeySlot>> {
-            if (stash.all { it.isEmpty() }) return EMPTY_STASH
-            val usedIds = activeRows.flatten()
-                .mapNotNull { (it.primary as? ExtraKeySpec.Builtin)?.id }
-                .toMutableSet()
-            val synthetic = (0..1).map { rowIndex ->
-                val row = activeRows[rowIndex]
-                val expectedAtEnd = !hasAnchoredTailAction(row)
-                val count = stash.getOrElse(rowIndex) { emptyList() }.size
-                val candidates = if (rowIndex == 0) ROW0_PAD_CANDIDATES else ROW1_PAD_CANDIDATES
-                (0 until count).map {
-                    val pick = candidates.firstOrNull { it !in usedIds }
-                        ?: ExtraKeyLayout.allNonModifierIds.first { it !in usedIds }
-                    usedIds += pick
-                    StashedExtraKeySlot(ExtraKeySlot(ExtraKeySpec.Builtin(pick)), atEnd = expectedAtEnd)
-                }
-            }
-            return if (stash == synthetic) EMPTY_STASH else stash.map { it.toList() }
-        }
+        val DEFAULT: ExtraKeyConfig by lazy { decodeExtraKeys("").toConfig() }
     }
 }
+
+private fun ExtraKeySpec.toCore(): ShortcutSpec {
+    val action = when (this) {
+        is ExtraKeySpec.Builtin -> ShortcutAction.Builtin(id)
+        is ExtraKeySpec.CustomCombo -> ShortcutAction.Combo(steps.map {
+            ShortcutStep(it.target.id, it.ctrl, it.alt, it.shift)
+        })
+    }
+    return ShortcutSpec(action, customLabel, customIcon?.id)
+}
+
+private fun ShortcutSpec.toSpec(): ExtraKeySpec {
+    val displayIcon = icon?.let { requireNotNull(ExtraKeyIcon.byId(it)) }
+    return when (val key = action) {
+        is ShortcutAction.Builtin -> ExtraKeySpec.Builtin(key.id, label, displayIcon)
+        is ShortcutAction.Combo -> ExtraKeySpec.CustomCombo(key.steps.map {
+            ComboStepSpec(requireNotNull(ComboTarget.byId(it.key)), it.ctrl, it.alt, it.shift)
+        }, label, displayIcon)
+    }
+}
+
+private fun ExtraKeySlot.toCore() = ShortcutSlot(primary.toCore(), secondary?.toCore())
+private fun ShortcutSlot.toSlot() = ExtraKeySlot(primary.toSpec(), secondary?.toSpec())
+
+private fun ExtraKeyConfig.toCore() = KeyLayout(
+    KeyHeight.valueOf(height.name), compactSymbols,
+    rows.map { row -> row.map { it.toCore() } },
+    stashedCols.map { row -> row.map { StashedSlot(it.slot.toCore(), it.atEnd) } },
+)
+
+private fun KeyLayout.toConfig() = ExtraKeyConfig(
+    ExtraKeyHeight.valueOf(height.name), compact,
+    rows.map { row -> row.map { it.toSlot() } },
+    stash.map { row -> row.map { StashedExtraKeySlot(it.slot.toSlot(), it.atEnd) } },
+)
 
 /**
  * 底部两排快捷键布局与编解码。
@@ -608,17 +472,9 @@ data class ExtraKeyConfig(
  * 同时兼容旧版 `id1,id2,...|id7,...` 紧凑串、JSON v1（隐式行尾）与 JSON v2（全列存储），任何损坏或超限配置安全回退默认。
  */
 object ExtraKeyLayout {
-    const val SLOTS = 6
-    const val MIN_COLUMNS = 6
-    const val DEFAULT_COLUMNS = 7
-    const val MAX_COLUMNS = 8
     const val MAX_CUSTOM_LABEL_CHARS = 4
     const val MAX_STORED_BYTES = 65_536
-    private const val JSON_VERSION_V1 = 1
-    private const val JSON_VERSION = 2
-
-    const val DEFAULT =
-        "esc,ctrl,alt,up,home,end|tab,btab,left,down,right,cc"
+    val DEFAULT: String by lazy { legacyDefaultKeys() }
 
     /** 面板与输入辅助动作 id（文案与默认图标由 UI 层本地化渲染）。 */
     val actionIds: List<String> = listOf(ACTION_PANEL, ACTION_COMPOSER)
@@ -637,13 +493,7 @@ object ExtraKeyLayout {
         ),
     )
 
-    internal val allNonModifierIds: List<String> by lazy {
-        groups.flatMap { it.second }.filterNot(::isModifierId)
-    }
-
-    fun isModifierId(id: String): Boolean = id == "ctrl" || id == "alt" || id == "shift"
-
-    fun isActionId(id: String): Boolean = id == ACTION_PANEL || id == ACTION_COMPOSER
+    fun isModifierId(id: String): Boolean = byId[id] is ExtraKey.Mod
 
     fun rows(stored: String?): List<List<ExtraKey>> = rows(parseConfig(stored))
 
@@ -652,89 +502,26 @@ object ExtraKeyLayout {
         config.rows[1].map { it.toExtraKey(config.compactSymbols) },
     )
 
-    /** 两排主槽位 id（兼容旧接口；JSON 配置中自定义组合槽位记为 `"custom"`）。非法存储整表退回 [DEFAULT]。 */
-    fun slots(stored: String?): List<List<String>> {
-        if (stored != null && exceedsMaxUtf8Bytes(stored)) {
-            return parseLegacySlotsOrNull(DEFAULT)!!
-        }
-        if (stored != null && stored.trimStart().startsWith("{")) {
-            val config = parseJsonConfigOrNull(stored) ?: return parseLegacySlotsOrNull(DEFAULT)!!
-            return config.rows.map { row ->
-                row.map { slot ->
-                    when (val p = slot.primary) {
-                        is ExtraKeySpec.Builtin -> p.id
-                        is ExtraKeySpec.CustomCombo -> "custom"
-                    }
-                }
-            }
-        }
-        return parseLegacySlotsOrNull(stored) ?: parseLegacySlotsOrNull(DEFAULT)!!
-    }
+    // Avoid copying oversized input into the native buffer. The core checks the exact byte count.
+    private fun bounded(stored: String?): String = stored?.takeIf { it.length <= MAX_STORED_BYTES }.orEmpty()
 
-    /** 解析完整配置（支持空串、旧版竖线串、JSON v1 与 JSON v2；任何损坏或超体积输入安全退回 [ExtraKeyConfig.DEFAULT]）。 */
+    fun slots(stored: String?): List<List<String>> = legacyKeySlots(bounded(stored))
+
     fun parseConfig(stored: String?): ExtraKeyConfig {
-        if (stored.isNullOrBlank() || exceedsMaxUtf8Bytes(stored)) return ExtraKeyConfig.DEFAULT
-        if (stored.trimStart().startsWith("{")) {
-            return parseJsonConfigOrNull(stored) ?: ExtraKeyConfig.DEFAULT
-        }
-        val legacy = parseLegacySlotsOrNull(stored) ?: return ExtraKeyConfig.DEFAULT
-        return ExtraKeyConfig(
-            columns = DEFAULT_COLUMNS,
-            height = ExtraKeyHeight.STANDARD,
-            compactSymbols = false,
-            rows = listOf(
-                legacy[0].map { ExtraKeySlot(ExtraKeySpec.Builtin(it)) } + ExtraKeySlot(ExtraKeySpec.Builtin(ACTION_PANEL)),
-                legacy[1].map { ExtraKeySlot(ExtraKeySpec.Builtin(it)) } + ExtraKeySlot(ExtraKeySpec.Builtin(ACTION_COMPOSER)),
-            ),
-        )
+        val raw = bounded(stored)
+        return if (raw.isEmpty()) ExtraKeyConfig.DEFAULT else decodeExtraKeys(raw).toConfig()
     }
 
-    /** 编码完整配置；完全等于默认配置时存为空串 `""`，其余存为紧凑 JSON v2。 */
-    fun encodeConfig(config: ExtraKeyConfig): String {
-        if (config.isDefault) return ""
-        return JSONObject().apply {
-            put("v", JSON_VERSION)
-            put("cols", config.columns)
-            put("height", config.height.name)
-            put("compact", config.compactSymbols)
-            put("rows", JSONArray().apply {
-                config.rows.forEach { row ->
-                    put(JSONArray().apply {
-                        row.forEach { slot -> put(encodeSlot(slot)) }
-                    })
-                }
-            })
-            if (config.stashedCols.any { it.isNotEmpty() }) {
-                put("stash", JSONArray().apply {
-                    for (r in 0..1) {
-                        put(JSONArray().apply {
-                            config.stashedCols.getOrElse(r) { emptyList() }.forEach { entry ->
-                                val obj = encodeSlot(entry.slot)
-                                if (entry.atEnd) obj.put("end", true)
-                                put(obj)
-                            }
-                        })
-                    }
-                })
-            }
-        }.toString()
-    }
+    fun encodeConfig(config: ExtraKeyConfig): String = config.encoded
 
-    /**
-     * 默认底部键里当前未作为主槽位内置键出现的 id（保序）。
-     * 它们不在「更多」面板固定分组里，换掉或缩减列数移出后由面板顶部自动补回。
-     */
+    fun isPreviousDefault(stored: String?): Boolean = coreIsPreviousDefault(bounded(stored))
+
     fun displacedDefaults(stored: String?): List<String> = displacedDefaults(parseConfig(stored))
 
-    fun displacedDefaults(config: ExtraKeyConfig): List<String> {
-        val currentPrimaryBuiltins = config.rows.flatten()
-            .mapNotNull { (it.primary as? ExtraKeySpec.Builtin)?.id }
-            .toSet()
-        return DEFAULT_SLOT_IDS.filter { it !in currentPrimaryBuiltins }
-    }
+    fun displacedDefaults(config: ExtraKeyConfig, basis: ExtraKeyConfig? = null): List<String> =
+        coreDisplacedDefaults(config.toCore(), basis?.toCore())
 
-    fun encode(slots: List<List<String>>): String =
-        slots.joinToString("|") { it.joinToString(",") }
+    fun encode(slots: List<List<String>>): String = encodeLegacyKeys(slots)
 
     fun key(id: String): ExtraKey = byId.getValue(id)
 
@@ -776,8 +563,7 @@ object ExtraKeyLayout {
     }
 
     /** 过滤控制字符、去首尾空白并截断到最多 [MAX_CUSTOM_LABEL_CHARS] 个 Unicode 码点。 */
-    fun sanitizeCustomLabel(raw: String): String =
-        takeCodePoints(stripControlChars(raw).trim(), MAX_CUSTOM_LABEL_CHARS)
+    fun sanitizeCustomLabel(raw: String): String = shortcutLabel(raw)
 
     /** 计算键帽标签的窄字符视觉宽度（中日韩/全角记 2，ASCII 与窄符号记 1）。 */
     fun visualUnits(s: String): Int {
@@ -829,201 +615,9 @@ object ExtraKeyLayout {
             cp in 0x1F000..0x1FAFF ||
             cp in 0x20000..0x3FFFF
 
-    private fun exceedsMaxUtf8Bytes(s: String): Boolean {
-        if (s.length > MAX_STORED_BYTES) return true
-        if (s.length * 3 <= MAX_STORED_BYTES) return false
-        var bytes = 0
-        var i = 0
-        while (i < s.length) {
-            val cp = s.codePointAt(i)
-            i += Character.charCount(cp)
-            bytes += when {
-                cp <= 0x7F -> 1
-                cp <= 0x7FF -> 2
-                cp <= 0xFFFF -> 3
-                else -> 4
-            }
-            if (bytes > MAX_STORED_BYTES) return true
-        }
-        return false
-    }
-
-    private fun parseLegacySlotsOrNull(stored: String?): List<List<String>>? {
-        if (stored != null && exceedsMaxUtf8Bytes(stored)) return null
-        val raw = stored?.takeIf { it.isNotBlank() } ?: DEFAULT
-        val rows = raw.split('|')
-        if (rows.size != 2) return null
-        val seenMods = mutableSetOf<String>()
-        return rows.map { row ->
-            val ids = row.split(',')
-            if (ids.size != SLOTS) return null
-            for (id in ids) {
-                if (id !in byId || isActionId(id)) return null
-                if (isModifierId(id) && !seenMods.add(id)) return null
-            }
-            ids
-        }
-    }
-
-    private fun parseSlotOrNull(slotObj: JSONObject): ExtraKeySlot? {
-        val pObj = slotObj.optJSONObject("p") ?: return null
-        val primary = parseSpecOrNull(pObj, allowMod = true) ?: return null
-        val secondary = if (slotObj.has("s") && !slotObj.isNull("s")) {
-            val sObj = slotObj.optJSONObject("s") ?: return null
-            parseSpecOrNull(sObj, allowMod = false) ?: return null
-        } else {
-            null
-        }
-        return ExtraKeySlot(primary = primary, secondary = secondary)
-    }
-
-    private fun parseJsonConfigOrNull(stored: String): ExtraKeyConfig? = runCatching {
-        if (exceedsMaxUtf8Bytes(stored)) return null
-        val o = JSONObject(stored)
-        val version = o.optInt("v", -1)
-        if (version != JSON_VERSION_V1 && version != JSON_VERSION) return null
-        val cols = o.optInt("cols", DEFAULT_COLUMNS)
-        if (cols !in MIN_COLUMNS..MAX_COLUMNS) return null
-        val storedRowLen = if (version == JSON_VERSION_V1) cols - 1 else cols
-        val maxStashPerRow = MAX_COLUMNS - cols
-        val heightName = o.optString("height", ExtraKeyHeight.STANDARD.name)
-        val height = ExtraKeyHeight.entries.firstOrNull { it.name == heightName } ?: return null
-        if (o.has("compact") && o.opt("compact") !is Boolean) return null
-        val compact = o.optBoolean("compact", false)
-        val rowsArr = o.optJSONArray("rows") ?: return null
-        if (rowsArr.length() != 2) return null
-
-        val seenModifiers = mutableSetOf<String>()
-        val parsedRows = (0..1).map { r ->
-            val rowArr = rowsArr.optJSONArray(r) ?: return null
-            if (rowArr.length() != storedRowLen) return null
-            val rowSlots = (0 until storedRowLen).map { c ->
-                val slotObj = rowArr.optJSONObject(c) ?: return null
-                val slot = parseSlotOrNull(slotObj) ?: return null
-                val primary = slot.primary
-                if (primary is ExtraKeySpec.Builtin && isModifierId(primary.id)) {
-                    if (!seenModifiers.add(primary.id)) return null
-                }
-                slot
-            }
-            if (version == JSON_VERSION_V1) {
-                val tailId = if (r == 0) ACTION_PANEL else ACTION_COMPOSER
-                rowSlots + ExtraKeySlot(ExtraKeySpec.Builtin(tailId))
-            } else {
-                rowSlots
-            }
-        }
-
-        val parsedStash = if (o.has("stash") && !o.isNull("stash")) {
-            val stashArr = o.optJSONArray("stash") ?: return null
-            if (stashArr.length() != 2) return null
-            (0..1).map { r ->
-                val rowStashArr = stashArr.optJSONArray(r) ?: return null
-                if (rowStashArr.length() > maxStashPerRow) return null
-                (0 until rowStashArr.length()).map { i ->
-                    val slotObj = rowStashArr.optJSONObject(i) ?: return null
-                    if (slotObj.has("end") && slotObj.opt("end") !is Boolean) return null
-                    val slot = parseSlotOrNull(slotObj) ?: return null
-                    StashedExtraKeySlot(
-                        slot = slot,
-                        atEnd = version != JSON_VERSION_V1 && slotObj.optBoolean("end", false),
-                    )
-                }
-            }
-        } else {
-            ExtraKeyConfig.EMPTY_STASH
-        }
-
-        ExtraKeyConfig(
-            columns = cols,
-            height = height,
-            compactSymbols = compact,
-            rows = parsedRows,
-            stashedCols = parsedStash,
-        )
-    }.getOrNull()
-
-    private fun encodeSlot(slot: ExtraKeySlot): JSONObject = JSONObject().apply {
-        put("p", encodeSpec(slot.primary))
-        slot.secondary?.let { put("s", encodeSpec(it)) }
-    }
-
-    private fun encodeSpec(spec: ExtraKeySpec): JSONObject = JSONObject().apply {
-        when (spec) {
-            is ExtraKeySpec.Builtin -> {
-                put("t", "id")
-                put("id", spec.id)
-            }
-            is ExtraKeySpec.CustomCombo -> {
-                put("t", "combo")
-                put("steps", JSONArray().apply {
-                    spec.steps.forEach { step ->
-                        put(JSONObject().apply {
-                            put("k", step.target.id)
-                            if (step.ctrl) put("c", true)
-                            if (step.alt) put("a", true)
-                            if (step.shift) put("s", true)
-                        })
-                    }
-                })
-            }
-        }
-        val cleanLabel = sanitizeCustomLabel(spec.customLabel)
-        if (cleanLabel.isNotEmpty()) put("label", cleanLabel)
-        spec.customIcon?.let { put("icon", it.id) }
-    }
-
-    private fun parseSpecOrNull(o: JSONObject, allowMod: Boolean): ExtraKeySpec? {
-        val customLabel = if (o.has("label") && !o.isNull("label")) {
-            val raw = o.opt("label") as? String ?: return null
-            sanitizeCustomLabel(raw)
-        } else {
-            ""
-        }
-        val customIcon = if (o.has("icon") && !o.isNull("icon")) {
-            val iconId = o.opt("icon") as? String ?: return null
-            if (iconId.isEmpty()) null else (ExtraKeyIcon.byId(iconId) ?: return null)
-        } else {
-            null
-        }
-        return when (o.optString("t", "")) {
-            "id" -> {
-                val id = o.optString("id", "")
-                if (id !in byId) return null
-                if (!allowMod && isModifierId(id)) return null
-                ExtraKeySpec.Builtin(id = id, customLabel = customLabel, customIcon = customIcon)
-            }
-            "combo" -> {
-                val stepsArr = o.optJSONArray("steps") ?: return null
-                if (stepsArr.length() !in 1..2) return null
-                val steps = (0 until stepsArr.length()).map { i ->
-                    val stepObj = stepsArr.optJSONObject(i) ?: return null
-                    val target = ComboTarget.byId(stepObj.optString("k", "")) ?: return null
-                    if (stepObj.has("c") && stepObj.opt("c") !is Boolean) return null
-                    if (stepObj.has("a") && stepObj.opt("a") !is Boolean) return null
-                    if (stepObj.has("s") && stepObj.opt("s") !is Boolean) return null
-                    ComboStepSpec(
-                        target = target,
-                        ctrl = stepObj.optBoolean("c", false),
-                        alt = stepObj.optBoolean("a", false),
-                        shift = stepObj.optBoolean("s", false),
-                    )
-                }
-                ExtraKeySpec.CustomCombo(steps = steps, customLabel = customLabel, customIcon = customIcon)
-            }
-            else -> null
-        }
-    }
-
     private fun ctrlOf(c: Char) = (c.uppercaseChar().code - 64).toChar().toString()
 
     private fun macro(label: String, bytes: String) = ExtraKey.Key(label, KeyId.Macro(bytes))
-
-    private val DEFAULT_SLOT_IDS: List<String> = listOf(
-        "esc", "ctrl", "alt", "up", "home", "end",
-        "tab", "btab", "left", "down", "right", "cc",
-        ACTION_COMPOSER,
-    )
 
     /** 精简符号映射：全部字符均经 `jetbrains_mono.ttf` 实轮廓核验，零缺字风险。 */
     private val compactLabels: Map<String, String> = mapOf(

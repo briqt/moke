@@ -123,8 +123,7 @@ private fun ExtraKeySpec.localizedDefaultLabel(compactSymbols: Boolean): String 
 
 @Composable
 private fun ExtraKeySpec.localizedEffectiveLabel(compactSymbols: Boolean): String {
-    val clean = ExtraKeyLayout.sanitizeCustomLabel(customLabel)
-    return if (clean.isNotEmpty()) clean else localizedDefaultLabel(compactSymbols)
+    return customLabel.ifEmpty { localizedDefaultLabel(compactSymbols) }
 }
 
 private fun ExtraKeySpec.defaultActionIconOrNull(): ImageVector? = when {
@@ -136,7 +135,7 @@ private fun ExtraKeySpec.defaultActionIconOrNull(): ImageVector? = when {
 
 private fun ExtraKeySpec.effectiveIcon(): ImageVector? {
     customIcon?.let { return it.imageVector() }
-    if (ExtraKeyLayout.sanitizeCustomLabel(customLabel).isNotEmpty()) return null
+    if (customLabel.isNotEmpty()) return null
     return defaultActionIconOrNull()
 }
 
