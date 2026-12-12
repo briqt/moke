@@ -1,3 +1,6 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use super::*;
 use std::ops::Range;
 
@@ -40,7 +43,7 @@ impl Line {
             text.push_str(&row.text);
             let mut chars = row.text.char_indices().peekable();
             let mut col = row.start_col;
-            for pair in row.layout.chunks_exact(2) {
+            for pair in row.layout.as_chunks::<2>().0 {
                 let start = chars.peek().map_or(row.text.len(), |(index, _)| *index);
                 let width = i32::from(pair[0]);
                 let end_col = col.checked_add(width)?;

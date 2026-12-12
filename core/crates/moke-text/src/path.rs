@@ -1,3 +1,6 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::{PathTarget, TextEdge, TextEntity};
 use std::ops::Range;
 
