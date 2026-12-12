@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/moke-domain",
     "crates/moke-pty",
+    "crates/moke-ssh",
     "crates/moke-sync",
     "crates/moke-telnet",
     "crates/moke-text",
@@ -24,9 +25,13 @@ getrandom = "0.2.15"
 libc = "0.2.172"
 moke-domain = { path = "crates/moke-domain" }
 moke-pty = { path = "crates/moke-pty" }
+moke-ssh = { path = "crates/moke-ssh" }
 moke-sync = { path = "crates/moke-sync" }
 moke-telnet = { path = "crates/moke-telnet" }
 moke-text = { path = "crates/moke-text" }
+russh = "=0.66.1"
+russh-sftp = "=4.0.0"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
 uniffi = "0.33.0"
 zeroize = "1.8.1"
 
