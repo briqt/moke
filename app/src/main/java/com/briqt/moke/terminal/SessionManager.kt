@@ -23,6 +23,8 @@ import com.briqt.moke.data.storeFailureMessage
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.attach.AttachmentStatus
+import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import java.util.UUID
@@ -75,6 +77,13 @@ class TermSession(
     /** The host is set to mosh, but this session was opened over SSH because the server has no mosh-server. */
     val sshInsteadOfMosh: Boolean = false,
 ) {
+    /** Latest batch of files pasted or shared into this session; null when nothing to show. */
+    val attachments = MutableStateFlow<AttachmentStatus?>(null)
+    private val userInputs = AtomicLong()
+    /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
+    val userInputCount: Long get() = userInputs.get()
+    fun noteUserInput() { userInputs.incrementAndGet() }
+
     /** Whether this session's transport is mosh; [host] keeps the saved settings that bind authentication. */
     val usesMosh: Boolean get() = host.useMosh && !sshInsteadOfMosh
     /** Protocol label for this session, which may differ from the saved host after an SSH fallback. */
@@ -184,6 +193,7 @@ class SessionManager(
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private val networkEpochs = ConcurrentHashMap<String, AtomicLong>()
     internal val connectionAccess = ConnectionAccess(hostStore, networkStore, keyStore, storeMutex, ::networkEpoch)
+    val attachmentUploads = AttachmentUploads(appContext, scope) { get(it.id) === it }
     private val choiceTickets = TmuxChoiceTickets()
     val tmuxMemoryMutex: Mutex get() = storeMutex
     private val trackerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -325,6 +335,8 @@ class SessionManager(
         }
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
+        controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }
+        controller.onAttachments = { uris, announced -> attachmentUploads.offer(ts, uris, announced) }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
         _sessions.update { it + ts }
         trackTmux(ts)
@@ -506,6 +518,8 @@ class SessionManager(
         session.forwards?.let { scope.launch(Dispatchers.IO) { it.stopAll() } }
         session.controller.onAlert = null
         session.controller.isForegroundVisible = { false }
+        session.controller.onAttachments = null
+        attachmentUploads.forget(id)
         TerminalAlerts.cancel(appContext, id)
         runCatching { session.session.finishIfRunning() }
         _sessions.update { list -> list.filterNot { it.id == id } }

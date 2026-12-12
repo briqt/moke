@@ -44,6 +44,26 @@
             </intent-filter>
         </activity>
 
+        <!-- 接收其他应用分享的文件：不显示界面，转交主界面选择目标会话后上传。 -->
+        <activity
+            android:name=".ShareReceiverActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:label="@string/share_target_label"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <!-- 独立崩溃救援进程：零 ViewModel / DataStore / 原生库依赖，主进程启动期崩溃也可稳定展示脱敏报告。 -->
         <activity
             android:name=".diag.CrashActivity"

@@ -4,16 +4,20 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import com.briqt.moke.R
+import com.briqt.moke.localized
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.freeSelectionActions
 import com.briqt.moke.data.KeyboardMode
+import com.briqt.moke.terminal.attach.Attachments
+import com.briqt.moke.terminal.attach.ClipPaste
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -83,16 +87,36 @@ class TerminalController(
         runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("moke", text)) }
     }
 
-    override fun onPasteTextFromClipboard(session: TerminalSession?) {
-        val emulator = session?.emulator ?: return
+    /**
+     * Files pasted into this session go to its host. The flag says whether the menu the user tapped announced
+     * an upload; null when the session cannot take files.
+     */
+    internal var onAttachments: ((List<Uri>, Boolean) -> Unit)? = null
+    internal var canUploadAttachments: () -> Boolean = { false }
+
+    override fun onPasteTextFromClipboard(session: TerminalSession?) = paste(session, announcedUpload = false)
+
+    private fun paste(session: TerminalSession?, announcedUpload: Boolean) {
+        session?.emulator ?: return
         val clip = clipboard.primaryClip ?: return
-        if (clip.itemCount > 0) {
-            val text = clip.getItemAt(0).coerceToText(appContext)?.toString()
-            if (!text.isNullOrEmpty()) {
-                view?.mokePrepareForUserInput()
-                emulator.paste(text)
-            }
+        when (val paste = Attachments.fromClip(appContext, clip)) {
+            is ClipPaste.Files -> onAttachments?.invoke(paste.uris, announcedUpload) ?: toast(R.string.attach_telnet)
+            // Never paste a content:// address as text: it means nothing on the remote side.
+            ClipPaste.Unsupported -> toast(R.string.attach_unreadable)
+            // Text only: a file in the clip is never read into the terminal as its contents.
+            ClipPaste.Text -> Attachments.clipText(appContext, clip)?.takeIf { it.isNotEmpty() }?.let { pasteText(session, it) }
         }
+    }
+
+    /** Types [text] into [session] as a paste (bracketed when the program asked for it), without Enter. */
+    internal fun pasteText(session: TerminalSession, text: String) {
+        val emulator = session.emulator ?: return
+        view?.mokePrepareForUserInput()
+        emulator.paste(text)
+    }
+
+    private fun toast(text: Int) {
+        android.widget.Toast.makeText(appContext, appContext.localized(text), android.widget.Toast.LENGTH_SHORT).show()
     }
 
     /** 远端响铃（title/body 为 null）或 OSC 9 / 777 通知：交给 [TerminalAlerts] 决定是否提醒。 */
@@ -171,6 +195,8 @@ class TerminalController(
         val first = hit?.spans?.firstOrNull()
         val last = hit?.spans?.lastOrNull()
         val session = view.currentSession
+        // The menu says "Upload and paste" only for what looks like files; the tap is the user's consent to that.
+        val announcesUpload = canUploadAttachments() && Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription)
         val items = TextAction.entries.associateWith { action ->
             val title = when (action) {
                 TextAction.PREVIEW -> R.string.viewer_mode_preview
@@ -178,7 +204,7 @@ class TerminalController(
                 TextAction.FORWARD_OPEN -> R.string.link_forward_open
                 TextAction.COPY_LINK -> R.string.link_copy
                 TextAction.COPY -> R.string.copy_text
-                TextAction.PASTE -> R.string.paste_text
+                TextAction.PASTE -> if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
                 TextAction.SHARE -> R.string.selection_share
             }
             SelectionContent.Item(action.ordinal + 1, view.context.getString(title), action == TextAction.PASTE,
@@ -196,7 +222,8 @@ class TerminalController(
                 if (this@TerminalController.view !== view || view.currentSession !== session) return
                 when (val action = TextAction.entries.getOrNull(id - 1) ?: return) {
                     TextAction.COPY -> setClipboard(selectedText)
-                    TextAction.PASTE -> onPasteTextFromClipboard(session)
+                    // Consent holds only if the clipboard still looks like what the menu described.
+                    TextAction.PASTE -> paste(session, announcesUpload && Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription))
                     TextAction.SHARE -> {
                         val share = Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT, selectedText)

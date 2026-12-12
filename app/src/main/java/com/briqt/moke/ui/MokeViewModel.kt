@@ -180,6 +180,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val _openSessionsRequest = MutableStateFlow<OpenSessionsRequest?>(null)
     val openSessionsRequest: StateFlow<OpenSessionsRequest?> = _openSessionsRequest.asStateFlow()
     fun requestOpenSessions(sessionId: String? = null) { _openSessionsRequest.value = OpenSessionsRequest(sessionId) }
+
+    /** Files shared from another app, waiting for the user to pick the session they go to. */
+    private val _shareUpload = MutableStateFlow<List<android.net.Uri>?>(null)
+    val shareUpload: StateFlow<List<android.net.Uri>?> = _shareUpload.asStateFlow()
+    fun requestShareUpload(uris: List<android.net.Uri>) { _shareUpload.value = uris }
+    fun consumeShareUpload() { _shareUpload.value = null }
     fun consumeOpenSessions() { _openSessionsRequest.value = null }
 
     /** [sessionId] 非空 = 指明要回到哪个会话（终端提醒）；为空 = 按会话数决定落点（保活通知）。 */

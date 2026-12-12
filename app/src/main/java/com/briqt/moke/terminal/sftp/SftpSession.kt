@@ -14,6 +14,7 @@ import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxRemote
 import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.execTmuxChannel
+import net.schmizz.sshj.sftp.FileAttributes
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.RenameFlags
@@ -29,6 +30,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.EnumSet
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /** An explicit approval failure needs a user retry, not a second hidden authentication. */
 internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean = failure !is TailscaleSshAuthException
@@ -593,6 +595,98 @@ class SftpSession(
         }
     }
 
+    /**
+     * 终端附件目录：不存在时以 0700 创建；随后必须是真实目录（`lstat`，不跟随符号链接），且组和其他用户
+     * 没有任何权限位。这一步只是预检：目录属主要等 [uploadNewPrivate] 建出第一个文件、拿到当前账户的 uid
+     * 后才能核实。核对不过抛 [UnsafeAttachmentDirectory]，由调用方明确报错，不改投别的目录。
+     */
+    fun ensurePrivateDirectory(path: String) {
+        val s = client()
+        if (lstatOrNull(s, path) == null) {
+            try {
+                s.sftpEngine.makeDir(path, FileAttributes.Builder().withPermissions(PRIVATE_DIRECTORY_MODE).build())
+            } catch (e: SFTPException) {
+                // Another upload may have created it first; the checks below decide either way.
+                if (lstatOrNull(s, path) == null) throw e
+            }
+        }
+        if (!isPrivateDirectory(s.lstat(path), uid = null)) throw UnsafeAttachmentDirectory(path)
+    }
+
+    private fun isPrivateDirectory(attrs: FileAttributes, uid: Int?): Boolean =
+        attrs.mode.type == FileMode.Type.DIRECTORY && attrs.mode.permissionsMask and OTHERS_MASK == 0 &&
+            (uid == null || attrs.uid == uid)
+
+    /**
+     * 在 [directory] 下以 0600 排他创建 [path] 并写入 [open] 给出的内容。名字已被占用时返回 false，且不读来源、
+     * 不写字节。
+     *
+     * 建出文件后先用它的属主（即本连接的账户）核对目录：仍是真实目录、属于同一账户、组和其他用户无权限。
+     * 别人的目录在预检和创建之间可能被换掉，核对不过就抛 [UnsafeAttachmentDirectory]，且不按路径删除，
+     * 因为那个路径已不可信。核对通过后目录只有本账户能改，取消（[cancelled] 为真时抛
+     * [CancellationException]）或写入失败时才删除本次创建的这个文件再抛出。
+     */
+    fun uploadNewPrivate(
+        directory: String,
+        path: String,
+        open: () -> InputStream,
+        onProgress: (Long) -> Unit,
+        cancelled: () -> Boolean,
+    ): Boolean {
+        val s = client()
+        val modes = EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+        val remote = try {
+            s.open(path, modes, FileAttributes.Builder().withPermissions(PRIVATE_FILE_MODE).build())
+        } catch (e: SFTPException) {
+            // SFTP v3 servers report an existing name as a generic failure; look before deciding.
+            if (lstatOrNull(s, path) != null) return false
+            throw e
+        }
+        val owner = try {
+            remote.fetchAttributes().uid
+        } catch (e: Exception) {
+            runCatching { remote.close() }
+            throw e
+        }
+        if (!isPrivateDirectory(s.lstat(directory), owner)) {
+            runCatching { remote.close() }
+            throw UnsafeAttachmentDirectory(directory)
+        }
+        var complete = false
+        try {
+            remote.use { file ->
+                open().use { source ->
+                    val buf = ByteArray(BUFFER)
+                    var pos = 0L
+                    while (true) {
+                        if (cancelled()) throw CancellationException("upload cancelled")
+                        val n = source.read(buf)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        file.write(pos, buf, 0, n)
+                        pos += n
+                        onProgress(pos)
+                    }
+                }
+            }
+            complete = true
+            return true
+        } finally {
+            if (!complete) runCatching { s.rm(path) }
+        }
+    }
+
+    /** Removes a file this batch created in its verified private directory; failures are left to the caller. */
+    fun removeOwned(path: String) {
+        client().rm(path)
+    }
+
+    private fun lstatOrNull(s: SFTPClient, path: String): FileAttributes? = try {
+        s.lstat(path)
+    } catch (e: SFTPException) {
+        if (e.statusCode == StatusCode.NO_SUCH_FILE) null else throw e
+    }
+
     /** Metadata only: page retirement must not wait for its IO cleanup job. */
     internal fun cancelAuthentication() = authenticationOwner.cancel()
 
@@ -640,5 +734,8 @@ class SftpSession(
     companion object {
         /** 32KB：SFTP 单包上限通常 32KB 附近，再大不会更快，但内存占用要控住（v0.1.16 OOM 的教训）。 */
         const val BUFFER = 32 * 1024
+        private const val PRIVATE_DIRECTORY_MODE = 0b111_000_000 // 0700
+        private const val PRIVATE_FILE_MODE = 0b110_000_000 // 0600
+        private const val OTHERS_MASK = 0b000_111_111 // group and others
     }
 }

@@ -1,0 +1,288 @@
+package com.briqt.moke.terminal.attach
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.attachmentCandidate
+import com.briqt.moke.core.uniffi.attachmentDirectory
+import com.briqt.moke.core.uniffi.attachmentInsertion
+import com.briqt.moke.core.uniffi.attachmentName
+import com.briqt.moke.localized
+import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.terminal.RefusedTransport
+import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.terminal.TerminalAlerts
+import com.briqt.moke.terminal.sftp.SftpSession
+import com.briqt.moke.terminal.sftp.UnsafeAttachmentDirectory
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
+
+/** What the terminal shows about the latest batch of files pasted or shared into one session. */
+sealed interface AttachmentStatus {
+    /** Files came from a paste that never said it would upload: nothing leaves the device until confirmed. */
+    data class Confirm(val files: Int) : AttachmentStatus
+    data class Uploading(val files: Int, val bytes: Long, val totalBytes: Long?) : AttachmentStatus
+    /** [inserted]: the paths were typed into the session; otherwise the user can insert or copy them. */
+    data class Uploaded(val paths: List<String>, val directory: String, val inserted: Boolean) : AttachmentStatus
+    data class Failed(val message: String, val canRetry: Boolean) : AttachmentStatus
+}
+
+/**
+ * Uploads pasted or shared files to the session's host, under `/tmp/moke-<user>/`, then inserts their
+ * paths without a newline when the session is still exactly where the user left it.
+ *
+ * One batch per session at a time, and a batch is all or nothing: if any file fails, the files it already
+ * wrote are removed, so a retry never leaves numbered copies behind. Each batch opens its own SFTP
+ * connection bound to the session's route and network epoch, so SSH, mosh and SSH-instead-of-mosh sessions
+ * behave the same; Telnet has no upload.
+ */
+class AttachmentUploads(
+    context: Context,
+    private val scope: CoroutineScope,
+    /** Whether this session object is still the live one the manager owns. */
+    private val isCurrent: (TermSession) -> Boolean,
+) {
+    private val appContext = context.applicationContext
+    private val batches = ConcurrentHashMap<String, Batch>()
+    private val sources = ConcurrentHashMap<String, List<Uri>>()
+    private val pending = ConcurrentHashMap<String, List<Uri>>()
+
+    /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
+    private class Batch {
+        lateinit var job: Job
+        @Volatile var connection: SftpSession? = null
+    }
+
+    fun canUpload(ts: TermSession): Boolean = !ts.host.isTelnet && ts.transport !is RefusedTransport && ts.keepAliveEligible
+
+    /** Whether the session can take a batch now: a target the user may pick, or paths that can be inserted. */
+    fun canTake(ts: TermSession): Boolean = isCurrent(ts) && ts.alive.value && !ts.connectFailed.value && canUpload(ts)
+
+    /**
+     * Files from a paste. [announced] means the menu the user tapped said it would upload them; any other
+     * paste (a menu that said "Paste", a shortcut, a middle click) asks once on the status line first.
+     */
+    fun offer(ts: TermSession, uris: List<Uri>, announced: Boolean) {
+        if (announced) {
+            start(ts, uris)
+            return
+        }
+        if (!admissible(ts, uris)) return
+        pending[ts.id] = uris
+        ts.attachments.value = AttachmentStatus.Confirm(uris.size)
+    }
+
+    fun confirm(ts: TermSession) {
+        val uris = pending.remove(ts.id) ?: return
+        ts.attachments.value = null
+        start(ts, uris)
+    }
+
+    /** Returns false when the session cannot take files now; the reason is shown to the user. */
+    fun start(ts: TermSession, uris: List<Uri>): Boolean {
+        if (!admissible(ts, uris)) return false
+        pending.remove(ts.id)
+        sources[ts.id] = uris
+        val inputBefore = ts.userInputCount
+        val paneBefore = paneOf(ts)
+        val batch = Batch()
+        ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
+        // Registered before it runs, so the batch can always tell whether it is still the session's current one.
+        batch.job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = runCatching { withContext(Dispatchers.IO) { upload(ts, uris, batch) } }
+            if (!batches.remove(ts.id, batch)) return@launch
+            result.onSuccess { (directory, paths) ->
+                val insert = canTake(ts) && TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
+                    ts.userInputCount == inputBefore && paneOf(ts) == paneBefore
+                if (insert) ts.controller.pasteText(ts.session, attachmentInsertion(paths))
+                ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, insert)
+            }.onFailure { error ->
+                ts.attachments.value = when (error) {
+                    is CancellationException -> null
+                    else -> AttachmentStatus.Failed(message(error), canRetry = error !is AttachmentProblem && error !is SecurityException && canTake(ts))
+                }
+            }
+        }
+        batches[ts.id] = batch
+        batch.job.start()
+        return true
+    }
+
+    fun retry(ts: TermSession) {
+        val uris = sources[ts.id] ?: return
+        ts.attachments.value = null
+        start(ts, uris)
+    }
+
+    fun cancel(ts: TermSession) {
+        stop(ts.id)
+        ts.attachments.value = null
+    }
+
+    fun dismiss(ts: TermSession) {
+        if (batches[ts.id]?.job?.isActive == true) return
+        pending.remove(ts.id)
+        sources.remove(ts.id)
+        ts.attachments.value = null
+    }
+
+    /** The user asked for the paths, so they go into whatever the session shows now. */
+    fun insert(ts: TermSession) {
+        val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
+        if (!canTake(ts)) {
+            toast(R.string.attach_session_gone)
+            return
+        }
+        ts.controller.pasteText(ts.session, attachmentInsertion(done.paths))
+        dismiss(ts)
+    }
+
+    fun copy(ts: TermSession) {
+        val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("moke", attachmentInsertion(done.paths))) }
+        dismiss(ts)
+    }
+
+    /** Session closed: stop its batch and forget what it was given. */
+    fun forget(id: String) {
+        stop(id)
+        pending.remove(id)
+        sources.remove(id)
+    }
+
+    /**
+     * Cancels between chunks so the batch can still delete what it wrote over its live connection; the
+     * connection is forced closed only if a write hangs past [FORCE_ABORT_MS].
+     */
+    private fun stop(id: String) {
+        val batch = batches.remove(id) ?: return
+        batch.job.cancel()
+        scope.launch {
+            delay(FORCE_ABORT_MS)
+            if (batch.job.isActive) batch.connection?.abort()
+        }
+    }
+
+    private fun admissible(ts: TermSession, uris: List<Uri>): Boolean {
+        if (uris.isEmpty()) return false
+        if (ts.host.isTelnet) {
+            ts.attachments.value = AttachmentStatus.Failed(appContext.localized(R.string.attach_telnet), canRetry = false)
+            return false
+        }
+        if (!canTake(ts)) {
+            toast(R.string.attach_session_gone)
+            return false
+        }
+        if (batches[ts.id]?.job?.isActive == true) {
+            toast(R.string.attach_busy)
+            return false
+        }
+        // Every entry point lands here, so nothing this app may not read is ever opened.
+        if (!uris.all { Attachments.acceptable(appContext, it) }) {
+            ts.attachments.value = AttachmentStatus.Failed(appContext.localized(R.string.attach_unreadable), canRetry = false)
+            return false
+        }
+        return true
+    }
+
+    private fun paneOf(ts: TermSession) = ts.tmuxState.value.currentPane?.let { it.binding to it.pane.id }
+
+    private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): Pair<String, List<String>> {
+        val directory = attachmentDirectory(ts.host.username) ?: throw AttachmentProblem(R.string.attach_no_user)
+        val described = uris.map {
+            currentCoroutineContext().ensureActive()
+            runCatching { Attachments.describe(appContext, it) }.getOrElse { throw AttachmentProblem(R.string.attach_unreadable) }
+        }
+        val totalBytes = described.map { it.size }.takeIf { sizes -> sizes.all { it != null } }?.sumOf { it ?: 0L }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+        val job = currentCoroutineContext().job
+        fun checkCurrent() {
+            job.ensureActive()
+            if (!isCurrent(ts)) throw CancellationException("session closed")
+        }
+        checkCurrent()
+        val session = SftpSession(ts.host, ts.jumpHost, appContext, ts.network, ts.scopeKey.networkEpoch)
+        batch.connection = session
+        return try {
+            session.use { remote ->
+                checkCurrent()
+                remote.ensurePrivateDirectory(directory)
+                val written = ArrayList<String>()
+                try {
+                    var finished = 0L
+                    described.forEachIndexed { index, source ->
+                        checkCurrent()
+                        val fallback = if (described.size == 1) "attachment-$stamp" else "attachment-$stamp-${index + 1}"
+                        val name = attachmentName(source.displayName, source.mime, fallback)
+                        var bytes = 0L
+                        val path = (0u until MAX_NAME_ATTEMPTS).firstNotNullOfOrNull { attempt ->
+                            checkCurrent()
+                            val candidate = "$directory/${attachmentCandidate(name, attempt)}"
+                            candidate.takeIf {
+                                remote.uploadNewPrivate(
+                                    directory,
+                                    candidate,
+                                    open = {
+                                        appContext.contentResolver.openInputStream(source.uri)
+                                            ?: throw AttachmentProblem(R.string.attach_unreadable)
+                                    },
+                                    onProgress = { n ->
+                                        bytes = n
+                                        if (job.isActive) {
+                                            ts.attachments.value = AttachmentStatus.Uploading(described.size, finished + n, totalBytes)
+                                        }
+                                    },
+                                    cancelled = { !job.isActive },
+                                )
+                            }
+                        } ?: throw AttachmentProblem(R.string.attach_no_name)
+                        written += path
+                        finished += bytes
+                    }
+                } catch (e: Throwable) {
+                    // All or nothing. A directory that stopped being ours is left alone: its paths are not trusted.
+                    if (e !is UnsafeAttachmentDirectory) written.forEach { runCatching { remote.removeOwned(it) } }
+                    throw e
+                }
+                directory to written.toList()
+            }
+        } finally {
+            batch.connection = null
+        }
+    }
+
+    private fun message(error: Throwable): String = when (error) {
+        is AttachmentProblem -> appContext.localized(error.text)
+        is UnsafeAttachmentDirectory -> appContext.localized(R.string.attach_unsafe_dir, error.path)
+        is SecurityException -> appContext.localized(R.string.attach_unreadable)
+        else -> appContext.localized(R.string.attach_failed, error.connectFailureText(appContext))
+    }
+
+    private fun toast(text: Int) {
+        Toast.makeText(appContext, appContext.localized(text), Toast.LENGTH_SHORT).show()
+    }
+
+    private class AttachmentProblem(val text: Int) : Exception()
+
+    private companion object {
+        const val MAX_NAME_ATTEMPTS = 100u
+        const val FORCE_ABORT_MS = 3_000L
+    }
+}

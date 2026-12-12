@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.briqt.moke.data.ThemeMode
 import com.briqt.moke.terminal.MokeSessionService
 import com.briqt.moke.terminal.TerminalAlerts
+import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.ui.MokeApp
 import com.briqt.moke.ui.MokeViewModel
 import com.briqt.moke.ui.theme.MokeTheme
@@ -101,7 +103,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.action == ACTION_OPEN_SESSIONS) vm.requestOpenSessions(intent.getStringExtra(EXTRA_SESSION_ID))
+        when (intent?.action) {
+            ACTION_OPEN_SESSIONS -> vm.requestOpenSessions(intent.getStringExtra(EXTRA_SESSION_ID))
+            ACTION_UPLOAD_FILES -> {
+                val token = runCatching { intent.getStringExtra(EXTRA_HANDOFF_TOKEN) }.getOrNull()
+                if (token != ShareHandoff.token) return
+                intent.removeExtra(EXTRA_HANDOFF_TOKEN)
+                val uris = runCatching {
+                    val clip = requireNotNull(intent.clipData)
+                    Attachments.acceptAll(this, (0 until clip.itemCount).map { requireNotNull(clip.getItemAt(it).uri) })
+                }.getOrNull()
+                if (uris == null) Toast.makeText(this, R.string.attach_unreadable, Toast.LENGTH_SHORT).show()
+                else vm.requestShareUpload(uris)
+            }
+        }
     }
 
     // 终端提醒只在"用户不在场"时发：界面是否在前台由这里告诉 TerminalAlerts。
@@ -121,6 +136,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** 后台保活通知的点击动作：回到会话（只有一个就直接进，多个就进会话列表）。 */
         const val ACTION_OPEN_SESSIONS = "com.briqt.moke.action.OPEN_SESSIONS"
+        /** Files shared from another app, handed over by [ShareReceiverActivity] with their read grant. */
+        const val ACTION_UPLOAD_FILES = "com.briqt.moke.action.UPLOAD_FILES"
+        internal const val EXTRA_HANDOFF_TOKEN = "com.briqt.moke.extra.HANDOFF_TOKEN"
 
         /** 可选：直接回到这个会话（终端提醒的通知带它）；会话已不在时退回上面的规则。 */
         const val EXTRA_SESSION_ID = "com.briqt.moke.extra.SESSION_ID"
