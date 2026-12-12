@@ -3,12 +3,12 @@
     <string name="key_with_secondary">%1$s，上滑触发 %2$s</string>
     <string name="extra_keys_summary_format">2 × %1$d · %2$s</string>
 
-    <string name="extra_keys_preview_title">实时试按</string>
     <string name="extra_keys_preview_idle">点按、按住或上滑下方按键</string>
     <string name="extra_keys_preview_swipe">上滑：%1$s</string>
     <string name="extra_keys_mod_off">%1$s，已关闭</string>
 
-    <string name="extra_keys_section_slots">键位编排</string>
+    <string name="extra_keys_mode_edit">编辑</string>
+    <string name="extra_keys_mode_try">试按</string>
     <string name="extra_keys_slots_hint">点按编辑单键，长按拖动互换位置</string>
     <string name="extra_keys_section_layout">布局与外观</string>
 

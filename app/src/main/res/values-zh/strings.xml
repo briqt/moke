@@ -186,7 +186,6 @@
     <string name="extra_keys_reset">恢复默认</string>
     <string name="extra_keys_reset_title">恢复默认快捷键？</string>
     <string name="extra_keys_reset_message">当前键位、组合键与显示设置将恢复默认。</string>
-    <string name="extra_keys_pick">选择按键</string>
     <string name="key_mod_once">%1$s，下一次按键</string>
     <string name="key_mod_locked">%1$s，已锁定</string>
     <string name="show_keyboard">弹出键盘</string>
