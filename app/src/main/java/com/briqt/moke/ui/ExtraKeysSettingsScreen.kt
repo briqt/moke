@@ -418,8 +418,12 @@ private fun ExtraKeysBarEditor(
         )
     }
 
-    // 锁定最大预览键区高度（2×40dp + 间距 = 92dp），切换 28/34/40dp 档位时下方设置列表零位移。
-    val maxPreviewKeysHeight = (ExtraKeyHeight.COMFORTABLE.dp * 2 + 12).dp
+    // 锁定最大预览键区高度（2×40dp + 上下边距与行距 3×4dp），切换 28/34/40dp 档位时下方设置列表零位移。
+    // 按各段实际像素求和再换回 dp：整体取整会比栏内逐段取整少 1px，把第二排压矮。
+    val density = LocalDensity.current
+    val maxPreviewKeysHeight = with(density) {
+        (ExtraKeyHeight.COMFORTABLE.dp.dp.roundToPx() * 2 + 4.dp.roundToPx() * 3).toDp()
+    }
 
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth()) {
