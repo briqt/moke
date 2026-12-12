@@ -17,7 +17,6 @@ import com.briqt.moke.core.uniffi.legacyDefaultKeys
 import com.briqt.moke.core.uniffi.legacyKeySlots
 import com.briqt.moke.core.uniffi.shortcutLabel
 import com.briqt.moke.core.uniffi.displacedDefaults as coreDisplacedDefaults
-import com.briqt.moke.core.uniffi.isPreviousDefault as coreIsPreviousDefault
 import com.briqt.moke.terminal.KeyId
 import com.briqt.moke.terminal.KeySeq
 import com.briqt.moke.terminal.KeyStep
@@ -406,6 +405,8 @@ data class ExtraKeyConfig(
     val compactSymbols: Boolean,
     val rows: List<List<ExtraKeySlot>>,
     val stashedCols: List<List<StashedExtraKeySlot>>,
+    /** Generation of the built-in default this layout was derived from (kept across edits). */
+    val base: UInt,
 ) {
     val columns: Int get() = rows.first().size
     val editableColumns: Int get() = columns
@@ -454,7 +455,7 @@ private fun ExtraKeySlot.toCore() = ShortcutSlot(primary.toCore(), secondary?.to
 private fun ShortcutSlot.toSlot() = ExtraKeySlot(primary.toSpec(), secondary?.toSpec())
 
 private fun ExtraKeyConfig.toCore() = KeyLayout(
-    KeyHeight.valueOf(height.name), compactSymbols,
+    KeyHeight.valueOf(height.name), compactSymbols, base,
     rows.map { row -> row.map { it.toCore() } },
     stashedCols.map { row -> row.map { StashedSlot(it.slot.toCore(), it.atEnd) } },
 )
@@ -463,7 +464,12 @@ private fun KeyLayout.toConfig() = ExtraKeyConfig(
     ExtraKeyHeight.valueOf(height.name), compact,
     rows.map { row -> row.map { it.toSlot() } },
     stash.map { row -> row.map { StashedExtraKeySlot(it.slot.toSlot(), it.atEnd) } },
+    base,
 )
+
+/** Symbols a phone keyboard keeps behind its symbol page, offered as bar keys. */
+internal val SYMBOL_IDS = listOf("slash", "minus", "pipe", "tilde", "under", "bslash", "grave")
+private val SYMBOL_CHARS = listOf("/", "-", "|", "~", "_", "\\", "`")
 
 /**
  * 底部两排快捷键布局与编解码。
@@ -474,7 +480,8 @@ private fun KeyLayout.toConfig() = ExtraKeyConfig(
 object ExtraKeyLayout {
     const val MAX_CUSTOM_LABEL_CHARS = 4
     const val MAX_STORED_BYTES = 65_536
-    val DEFAULT: String by lazy { legacyDefaultKeys() }
+    /** The first built-in default in its original compact spelling (now follows the current default). */
+    val LEGACY_DEFAULT: String by lazy { legacyDefaultKeys() }
 
     /** 面板与输入辅助动作 id（文案与默认图标由 UI 层本地化渲染）。 */
     val actionIds: List<String> = listOf(ACTION_PANEL, ACTION_COMPOSER)
@@ -486,6 +493,7 @@ object ExtraKeyLayout {
             "up", "down", "left", "right", "home", "end",
             "pgup", "pgdn", "ins", "del", "bs", "enter",
         ),
+        R.string.keys_section_symbols to SYMBOL_IDS,
         R.string.keys_section_fn to (1..12).map { "f$it" },
         R.string.keys_section_ctrl to listOf(
             "ca", "ce", "cu", "ck", "cw", "cy", "cl",
@@ -514,12 +522,9 @@ object ExtraKeyLayout {
 
     fun encodeConfig(config: ExtraKeyConfig): String = config.encoded
 
-    fun isPreviousDefault(stored: String?): Boolean = coreIsPreviousDefault(bounded(stored))
-
     fun displacedDefaults(stored: String?): List<String> = displacedDefaults(parseConfig(stored))
 
-    fun displacedDefaults(config: ExtraKeyConfig, basis: ExtraKeyConfig? = null): List<String> =
-        coreDisplacedDefaults(config.toCore(), basis?.toCore())
+    fun displacedDefaults(config: ExtraKeyConfig): List<String> = coreDisplacedDefaults(config.toCore())
 
     fun encode(slots: List<List<String>>): String = encodeLegacyKeys(slots)
 
@@ -682,6 +687,7 @@ object ExtraKeyLayout {
             k("c$c", "^${c.uppercaseChar()}", KeyId.Macro(ctrlOf(c)))
         }
         put("altenter", macro("ALT⏎", "\u001b\r"))
+        SYMBOL_IDS.zip(SYMBOL_CHARS).forEach { (id, c) -> k(id, c, KeyId.Chars(c)) }
         put(ACTION_PANEL, ExtraKey.Action(ACTION_PANEL))
         put(ACTION_COMPOSER, ExtraKey.Action(ACTION_COMPOSER))
     }

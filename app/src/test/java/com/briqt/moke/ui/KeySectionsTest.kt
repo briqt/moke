@@ -36,13 +36,17 @@ class KeySectionsTest {
         assertTrue(ACTION_COMPOSER in actions)
     }
 
-    /** 收录标准：软键盘打得出的字面字符不占位（rc.3 砍掉整页符号后的回归闸门）。 */
+    /**
+     * 收录标准：软键盘打得出的字面字符不占位（rc.3 砍掉整页符号后的回归闸门）。
+     * 唯一破例：常驻两排的 / 与 -，命令与路径里最常用，中文输入法下却要切布局才打得出。
+     */
     @Test
     fun `键表里没有字面字符键`() {
-        val rows = KEY_SECTIONS.flatMap { it.rows } + DEFAULT_EXTRA_KEYS
-        val chars = allKeys(rows).filterIsInstance<ExtraKey.Key>()
-            .filter { it.key is com.briqt.moke.terminal.KeyId.Chars }
-        assertTrue("这些键输入法本来就能打：${chars.map { it.label }}", chars.isEmpty())
+        fun chars(rows: List<List<ExtraKey>>) = allKeys(rows).filterIsInstance<ExtraKey.Key>()
+            .filter { it.key is com.briqt.moke.terminal.KeyId.Chars }.map { it.label }
+        val panel = chars(KEY_SECTIONS.flatMap { it.rows })
+        assertTrue("这些键输入法本来就能打：$panel", panel.isEmpty())
+        assertEquals(listOf("/", "-"), chars(DEFAULT_EXTRA_KEYS))
     }
 
     /** 面板浮在常驻两排之上，同一个键出现两次只会让人不知道该按哪个。 */
@@ -67,8 +71,10 @@ class KeySectionsTest {
     fun `常驻两排是倒 T 方向键`() {
         assertEquals(7, DEFAULT_EXTRA_KEYS[0].size)
         assertEquals(7, DEFAULT_EXTRA_KEYS[1].size)
-        assertEquals("↑", DEFAULT_EXTRA_KEYS[0][3].label)
-        assertEquals(listOf("←", "↓", "→"), DEFAULT_EXTRA_KEYS[1].subList(2, 5).map { it.label })
+        val up = DEFAULT_EXTRA_KEYS[0].indexOfFirst { it.label == "↑" }
+        val bottom = DEFAULT_EXTRA_KEYS[1].map { it.label }
+        assertEquals(up, bottom.indexOf("↓"))
+        assertEquals(listOf("←", "↓", "→"), bottom.subList(up - 1, up + 2))
     }
 
     @Test

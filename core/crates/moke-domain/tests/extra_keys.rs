@@ -130,7 +130,7 @@ fn android_layout_contract() {
         }
         assert_eq!(signature(&layout), case["after"], "case {i}");
         assert_eq!(
-            layout.displaced_defaults(None).join(","),
+            layout.displaced_defaults().join(","),
             case["displaced"],
             "case {i}"
         );
@@ -142,17 +142,98 @@ fn android_layout_contract() {
 }
 
 #[test]
-fn default_provenance_is_explicit() {
-    assert!(is_previous_default(LEGACY_DEFAULT));
-    assert!(!is_previous_default(""));
-    assert!(!is_previous_default("bad"));
+fn untouched_earlier_defaults_follow_the_current_default() {
     let current = decode_extra_keys("");
-    let mut basis = current.clone();
-    basis.rows[0][0].primary = ShortcutSpec::builtin("f2");
-    assert_eq!(current.displaced_defaults(Some(&basis)), ["f2"]);
-    assert_eq!(basis.displaced_defaults(None), ["esc"]);
-    assert!(!is_previous_default(&encode_extra_keys(&basis)));
-    assert_eq!(encode_legacy_keys(&legacy_key_slots("")), LEGACY_DEFAULT);
+    assert!(current.is_default());
+    assert_eq!(current.base, DEFAULT_BASE);
+    // Explicit spelling of the first default, and a v2 record that only changed height.
+    assert!(decode_extra_keys(LEGACY_DEFAULT).is_default());
+    let mut taller = decode_extra_keys(LEGACY_DEFAULT);
+    taller.height = KeyHeight::Comfortable;
+    let mut stored = encode_extra_keys(&current_with(KeyHeight::Comfortable));
+    assert!(stored.ends_with(r#","base":2}"#));
+    assert_eq!(decode_extra_keys(&stored), taller);
+    stored = r#"{"v":2,"cols":7,"height":"COMFORTABLE","compact":true,"rows":[[{"p":{"t":"id","id":"esc"}},{"p":{"t":"id","id":"ctrl"}},{"p":{"t":"id","id":"alt"}},{"p":{"t":"id","id":"up"}},{"p":{"t":"id","id":"home"}},{"p":{"t":"id","id":"end"}},{"p":{"t":"id","id":"panel"}}],[{"p":{"t":"id","id":"tab"}},{"p":{"t":"id","id":"btab"}},{"p":{"t":"id","id":"left"}},{"p":{"t":"id","id":"down"}},{"p":{"t":"id","id":"right"}},{"p":{"t":"id","id":"cc"}},{"p":{"t":"id","id":"composer"}}]]}"#.into();
+    let migrated = decode_extra_keys(&stored);
+    assert_eq!(migrated.rows, current.rows);
+    assert_eq!(
+        (migrated.height, migrated.compact),
+        (KeyHeight::Comfortable, true)
+    );
+}
+
+fn current_with(height: KeyHeight) -> KeyLayout {
+    KeyLayout {
+        height,
+        ..decode_extra_keys("")
+    }
+}
+
+#[test]
+fn customised_layouts_keep_their_keys_and_basis() {
+    let legacy_custom = "f1,ctrl,alt,up,home,end|tab,btab,left,down,right,cc";
+    let layout = decode_extra_keys(legacy_custom);
+    assert_eq!(layout.base, LEGACY_BASE);
+    assert_eq!(layout.displaced_defaults(), ["esc"]);
+    // Edits keep the generation, so the stored bytes keep their old shape.
+    let edited = layout.edit(LayoutEdit::Resize { columns: 8 });
+    assert_eq!(edited.base, LEGACY_BASE);
+    assert!(!encode_extra_keys(&edited).contains("base"));
+
+    // A layout built from the current default that recreates the first default stays put.
+    let mut rebuilt = decode_extra_keys("");
+    rebuilt.rows = decode_extra_keys("f1,ctrl,alt,up,home,end|tab,btab,left,down,right,cc").rows;
+    rebuilt.rows[0][0].primary = ShortcutSpec::builtin("esc");
+    let stored = encode_extra_keys(&rebuilt);
+    assert!(stored.ends_with(r#","base":2}"#));
+    let back = decode_extra_keys(&stored);
+    assert_eq!(back, rebuilt);
+    assert!(!back.is_default());
+    assert_eq!(back.displaced_defaults(), ["slash", "minus"]);
+}
+
+#[test]
+fn current_default_uses_symbols_and_swipe_secondaries() {
+    let d = decode_extra_keys("");
+    let ids = |row: usize| -> Vec<(String, Option<String>)> {
+        d.rows[row]
+            .iter()
+            .map(|s| {
+                let id = |spec: &ShortcutSpec| match &spec.action {
+                    ShortcutAction::Builtin { id } => id.clone(),
+                    ShortcutAction::Combo { .. } => unreachable!(),
+                };
+                (id(&s.primary), s.secondary.as_ref().map(id))
+            })
+            .collect()
+    };
+    let p = |a: &str, b: Option<&str>| (a.to_owned(), b.map(str::to_owned));
+    assert_eq!(
+        ids(0),
+        [
+            p("esc", None),
+            p("ctrl", None),
+            p("alt", None),
+            p("up", Some("pgup")),
+            p("slash", Some("tilde")),
+            p("minus", Some("pipe")),
+            p("panel", None)
+        ]
+    );
+    assert_eq!(
+        ids(1),
+        [
+            p("tab", None),
+            p("btab", None),
+            p("left", Some("home")),
+            p("down", Some("pgdn")),
+            p("right", Some("end")),
+            p("cc", None),
+            p("composer", None)
+        ]
+    );
+    assert_eq!(encode_extra_keys(&d), "");
+    assert!(d.displaced_defaults().is_empty());
 }
 
 #[test]

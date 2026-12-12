@@ -205,6 +205,7 @@
     <string name="keys_panel_collapse">Collapse</string>
     <string name="keys_section_displaced">Removed from bottom rows</string>
     <string name="keys_section_edit">Editing</string>
+    <string name="keys_section_symbols">Symbols</string>
     <string name="keys_section_fn">Function</string>
     <string name="keys_section_ctrl">Control</string>
     <string name="composer_title">Text</string>
