@@ -222,7 +222,7 @@ fun HomeScreen(
                 session.host.persistence == SessionPersistence.TMUX, session.tmuxIntent)
             if (requiresSessionCloseChoice(state, confirmClose, observeCurrent, session.alive.value)) {
                 val viaJump = session.jumpHost?.let { closeResources.getString(R.string.tmux_via_jump, it.displayName) }.orEmpty()
-                val label = tmuxTargetLabel(session.host.protocol, session.host.username, session.host.host, session.host.port, viaJump)
+                val label = tmuxTargetLabel(session.protocol, session.host.username, session.host.host, session.host.port, viaJump)
                 pendingClose = id to freezeSessionCloseTarget(state, session.displayTitle.value, label, observeCurrent)
             } else onCloseSession(id)
         }
