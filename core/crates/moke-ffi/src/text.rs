@@ -59,6 +59,7 @@ pub struct TextSnapshot {
 pub enum TextAction {
     Open,
     ForwardOpen,
+    Preview,
     CopyLink,
     Copy,
     Paste,
@@ -71,11 +72,28 @@ pub struct ForwardEndpoint {
     pub port: u16,
 }
 
+#[uniffi::remote(Enum)]
+pub enum TextEntity {
+    Text,
+    Url,
+    AbsolutePath,
+    RelativePath,
+}
+
+#[uniffi::remote(Record)]
+pub struct PathTarget {
+    pub spelling: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
 #[uniffi::remote(Record)]
 pub struct TextHit {
     pub stamp: SelectionStamp,
     pub spans: Vec<GridSpan>,
     pub copy_text: String,
+    pub entity: TextEntity,
+    pub path: Option<PathTarget>,
     pub url: Option<String>,
     pub forward: Option<ForwardEndpoint>,
     pub actions: Vec<TextAction>,
@@ -85,6 +103,7 @@ pub struct TextHit {
 pub struct SelectionCaps {
     pub can_open: bool,
     pub can_forward: bool,
+    pub can_sftp: bool,
 }
 
 #[uniffi::export]

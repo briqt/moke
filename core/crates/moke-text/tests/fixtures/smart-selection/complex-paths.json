@@ -1,0 +1,9 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 64,
+  "stream": "\"/work/a:b\":12 /src/fa* /work/a\\ b \"/work/$name\"",
+  "rows": [
+    "\"/work/a:b\":12 /src/fa* /work/a\\ b \"/work/$name\""
+  ],
+  "target": null
+}

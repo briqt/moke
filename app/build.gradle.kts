@@ -108,6 +108,8 @@ android {
                 "--add-opens=java.base/java.security=ALL-UNNAMED",
                 "--add-opens=java.base/java.text=ALL-UNNAMED",
                 "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                // Android SystemCleaner delegates to CleanerFactory on the host JVM.
+                "--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED",
                 "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
             )
             it.systemProperty("jna.library.path", hostLibDir.absolutePath)

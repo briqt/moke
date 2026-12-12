@@ -89,7 +89,15 @@ sealed interface Screen {
      * [back] 记录离开文件页时的显式返回落点。
      */
     data class Files(val hostId: String, val sessionId: String?, val back: Screen = Home) : Screen
-    data class FileViewer(val hostId: String, val sessionId: String?, val back: Screen = Home) : Screen
+    sealed interface FileViewer : Screen {
+        val hostId: String
+        val parent: Screen
+
+        data class FromFiles(override val parent: Files) : FileViewer {
+            override val hostId: String get() = parent.hostId
+        }
+        data class FromTerminal(override val hostId: String, override val parent: Terminal, val path: String) : FileViewer
+    }
 }
 
 @Composable
@@ -668,6 +676,16 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         onTmuxRefresh = { vm.refreshTmux(ts) },
                         onTmuxNew = { name -> requestSession("session:${ts.id}", s) { vm.tmuxNew(ts, name) } },
                         onEndTmux = { vm.tmuxEndCurrent(ts, it) },
+                        canPreviewPath = remember(ts, hostsState, networksState, keysState, vm.sessions.networkEpoch(ts.network?.id)) {
+                            vm.canPreviewPath(ts)
+                        },
+                        onPreviewPath = { path ->
+                            if (vm.openTerminalPreview(ts, path) { screen === s }) {
+                                screen = Screen.FileViewer.FromTerminal(ts.host.id, s, path)
+                            } else if (screen === s) {
+                                android.widget.Toast.makeText(context, R.string.terminal_preview_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onOpenFiles = { openSessionFiles(ts.host, ts, ts.id, Screen.Terminal(ts.id)) },
                     )
                     // One visit-scoped owner for automatic choice and explicit management. A query
@@ -877,7 +895,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onCreateFile = { name ->
                     val created = vm.filesCreateFile(name)
                     if (created && vm.fileViewerState.value.active && screen == s) {
-                        screen = Screen.FileViewer(s.hostId, s.sessionId, s.back)
+                        screen = Screen.FileViewer.FromFiles(s)
                     }
                     created
                 },
@@ -886,7 +904,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onDelete = { entry -> vm.filesDelete(entry) },
                 onOpenFile = { entry ->
                     vm.openFileViewer(entry)
-                    screen = Screen.FileViewer(s.hostId, s.sessionId, s.back)
+                    screen = Screen.FileViewer.FromFiles(s)
                 },
                 onOpenExternal = { entry -> vm.downloadFileForExternalApp(entry.path, entry.name) },
                 onSort = { vm.setFilesSort(it) },
@@ -927,23 +945,24 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             val treeUri by vm.downloadTreeUri.collectAsState()
             val viewerScope = rememberCoroutineScope()
             var recovering by remember(s) { mutableStateOf(false) }
-            val parentFiles = Screen.Files(s.hostId, s.sessionId, s.back)
+            val direct = s as? Screen.FileViewer.FromTerminal
+            val recoveryReturn = if (direct == null) s.parent else s
             val recoverFromViewer: (NetworkRecovery) -> Unit = { recovery ->
                 if (!recovering) {
                     recovering = true
                     viewerScope.launch {
                         try {
-                            vm.closeFileViewer()
+                            if (direct == null) vm.closeFileViewer()
                             vm.filesPauseForRecovery()
                             if (screen != s) return@launch
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK ->
-                                    openNetworkRecovery(recovery, parentFiles)
+                                    openNetworkRecovery(recovery, recoveryReturn)
                                 RecoveryKind.EDIT_HOST ->
-                                    filesStateTop.host?.let { editHost(resolveRecoveryHost(it, recovery), parentFiles) }
+                                    filesStateTop.host?.let { editHost(resolveRecoveryHost(it, recovery), recoveryReturn) }
                                 RecoveryKind.RETRY -> {
                                     vm.retryNetworkReads()
-                                    screen = parentFiles
+                                    screen = recoveryReturn
                                 }
                                 RecoveryKind.USE_SSH -> Unit
                             }
@@ -959,7 +978,24 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 fallbackFontId = vm.fonts.effectiveFallbackId(fallbackFontId),
                 schemeId = effectiveSchemeId,
                 openFontStream = vm.fonts::openFontStream,
-                onRetry = { vm.retryFileViewer() },
+                onRetry = {
+                    if (direct == null) vm.retryFileViewer()
+                    else if (!recovering) {
+                        recovering = true
+                        viewerScope.launch {
+                            try {
+                                val ts = vm.sessions.get(direct.parent.sessionId)
+                                val retried = ts != null &&
+                                    vm.openTerminalPreview(ts, direct.path, retry = true) { screen === s }
+                                if (!retried && screen === s) {
+                                    android.widget.Toast.makeText(context, R.string.terminal_preview_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } finally {
+                                recovering = false
+                            }
+                        }
+                    }
+                },
                 onRefresh = { vm.refreshFileViewer() },
                 onContinuePreview = { vm.continueFileViewerPreview() },
                 onCancelLargePreview = { vm.cancelFileViewerLargePreview() },
@@ -987,8 +1023,13 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onDownloadExternal = { remotePath, fileName -> vm.downloadFileForExternalApp(remotePath, fileName) },
                 onRecover = recoverFromViewer,
                 onBack = {
-                    vm.closeFileViewer()
-                    screen = parentFiles
+                    if (direct == null) {
+                        vm.closeFileViewer()
+                        screen = s.parent
+                    } else {
+                        vm.closeFiles()
+                        returnTo(direct.parent)
+                    }
                 },
             )
         }

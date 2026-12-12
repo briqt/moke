@@ -1,0 +1,14 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 20,
+  "stream": "see https://example.org/etc/hosts:12?q=/src/a",
+  "rows": [
+    "see https://example.",
+    "org/etc/hosts:12?q=/",
+    "src/a"
+  ],
+  "target": "https://example.org/etc/hosts:12?q=/src/a",
+  "start": 4,
+  "end": 45,
+  "action": "open"
+}

@@ -1,0 +1,17 @@
+{
+  "source": "Compiler short-format diagnostic for an unresolved function.",
+  "columns": 64,
+  "stream": "src/file.rs:12:5: error[E0425]: cannot find function `missing` in this scope: not found in this scope",
+  "rows": [
+    "src/file.rs:12:5: error[E0425]: cannot find function `missing` i",
+    "n this scope: not found in this scope"
+  ],
+  "target": null,
+  "start": 0,
+  "end": 16,
+  "path": "src/file.rs",
+  "action": "copy",
+  "line": 12,
+  "column": 5,
+  "copy": "src/file.rs:12:5"
+}

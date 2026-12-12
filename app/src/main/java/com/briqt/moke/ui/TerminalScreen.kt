@@ -9,7 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
-import com.briqt.moke.terminal.LinkSelection
+import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.TerminalLinks
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -168,6 +168,8 @@ fun TerminalScreen(
     onTmuxRefresh: () -> Unit,
     onTmuxNew: suspend (String) -> Boolean,
     onOpenFiles: () -> Unit,
+    canPreviewPath: Boolean,
+    onPreviewPath: suspend (String) -> Unit,
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         when (recovery.kind) {
@@ -221,6 +223,8 @@ fun TerminalScreen(
     // Plain SSH (including non-POSIX hosts) is not auto-probed. Explicit tmux requests/panels
     // observe only while visible; stopping the UI loop never closes a terminal or its network.
     val lifecycleOwner = LocalLifecycleOwner.current
+    val previewAvailable by rememberUpdatedState(canPreviewPath)
+    val previewPath by rememberUpdatedState(onPreviewPath)
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
     val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
     LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
@@ -256,7 +260,7 @@ fun TerminalScreen(
     // 此前回到底部只有两条路——反复滑，或随便敲个键（那会真的把字节发给远端）。
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
     // 单击命中的链接：非空即显示底部操作条（打开 / 复制），一段时间不操作自动收起。
-    var tappedLink by remember(ts.id) { mutableStateOf<LinkSelection?>(null) }
+    var tappedLink by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
     LaunchedEffect(tappedLink, linkTapAt) {
@@ -335,23 +339,27 @@ fun TerminalScreen(
         // controller 比这个页面活得久：离开时亮着的 Ctrl/Alt 会留在 controller 里，而回来时 mods 是新的，
         // 键上不亮、下一次输入却被加上修饰。进页面时以界面状态为准。
         syncMods(controller, mods)
-        var openingLink: kotlinx.coroutines.Job? = null
+        var openingContent: kotlinx.coroutines.Job? = null
         controller.selectionSessionId = ts.id
+        controller.canPreviewPath = { previewAvailable }
         controller.canForwardLink = { ts.forwards != null && ts.alive.value }
         controller.onLinkTapped = { link -> tappedLink = link; linkTapAt = android.os.SystemClock.elapsedRealtime() }
         view.onSelectionFrame = Runnable {
             tappedLink?.let { if (!controller.current(it)) tappedLink = null }
         }
-        controller.onLinkAction = { action, link ->
-            openingLink?.cancel()
-            val url = link.hit.copyText
+        controller.onContentAction = { action, selected ->
+            openingContent?.cancel()
+            val url = selected.hit.copyText
+            if (action == TextAction.PREVIEW) {
+                selected.hit.path?.let { target -> openingContent = scope.launch { previewPath(target.spelling) } }
+            }
             if (action == TextAction.OPEN) openUrl(context, url)
             if (action == TextAction.FORWARD_OPEN) {
-                val endpoint = link.hit.forward
+                val endpoint = selected.hit.forward
                 val forwards = ts.forwards
                 if (endpoint != null && forwards != null) {
                     val target = PortForwards.Target(endpoint.port.toInt(), endpoint.host)
-                    openingLink = scope.launch {
+                    openingContent = scope.launch {
                         val local = withContext(Dispatchers.IO) { forwards.start(target) }
                         if (controller.view === view && ts.alive.value) {
                             if (local != null) openUrl(context, PortForwards.rewriteToLocal(url, local))
@@ -384,13 +392,14 @@ fun TerminalScreen(
                 controller.onFontSizeSp = null
                 controller.onModifiersConsumed = null
                 controller.selectionSessionId = null
-                controller.onLinkAction = null
+                controller.onContentAction = null
                 controller.canForwardLink = { false }
+                controller.canPreviewPath = { false }
                 controller.onLinkTapped = null
                 controller.onKeyboardRequest = null
                 controller.onCopyModeChanged = null
             }
-            openingLink?.cancel()
+            openingContent?.cancel()
             view.onSelectionFrame = null
             view.mokeCancelScroll()
             view.clearMokeSearch()
@@ -662,7 +671,7 @@ fun TerminalScreen(
                         fun perform(action: TextAction) {
                             if (tappedLink !== link) return
                             tappedLink = null
-                            controller.performLink(action, link)
+                            controller.performContentAction(action, link)
                         }
                         LinkActionBar(
                             url = link.hit.copyText,

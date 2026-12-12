@@ -6,6 +6,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.Route
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
@@ -138,6 +139,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val targetStamp: String = TmuxTargetStamp.of(host, jump, network)
     }
     private var configuration: Configuration? = null
+    var terminalPreviewSessionId: String? = null
+        private set
     private var cwdSource: TermSession? = null
     val isPaused: Boolean get() = _state.value.host != null && !work.isAttached()
     val canAutoRefresh: Boolean get() = work.isAttached() && _state.value.canUpload && !_viewerState.value.active
@@ -157,6 +160,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
         refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L,
     ) {
+        // A directory refresh may finish after navigation to a terminal preview.
+        if (terminalPreviewSessionId != null) return
         val preserve = _state.value.host?.id == host.id
         if (!preserve) cwdSource = null
         val retryFrom = if (preserve && _state.value.path.isBlank()) cwdSource else null
@@ -174,31 +179,33 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val config = Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch)
         if (configuration == config && work.isAttached()) return
         disconnect()
-        configuration = config
-        _state.value = previous.copy(
-            host = host, loading = false, error = refusal.orEmpty(),
-            recovery = refusalRecovery.takeIf { refusal != null },
-            loginNetwork = refusalRecovery?.takeIf { refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
-            browsingActive = false,
-        )
-        if (refusal == null) {
-            val ticket = work.attach(SftpSession(host, jumpHost, appContext, network, networkEpoch))
-            work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
-        }
+        bind(config, previous, loading = false)
     }
 
-    private fun connect(config: Configuration, from: TermSession?, preserve: Boolean) {
+    /** Bind the session target and let the viewer perform the first remote read. */
+    fun openTerminalViewer(source: TermSession, route: Route.Ok, path: String) {
+        close()
+        terminalPreviewSessionId = source.id
+        bind(Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch), FilesUiState(), loading = false)
+        openViewerPath(path, path.trimEnd('/').substringAfterLast('/'))
+    }
+
+    private fun bind(config: Configuration, previous: FilesUiState, loading: Boolean): FilesWork.Ticket<SftpSession>? {
         configuration = config
-        val previous = if (preserve) _state.value else FilesUiState()
         _state.value = previous.copy(
-            host = config.host, loading = config.refusal == null, error = config.refusal.orEmpty(), browsingActive = false,
+            host = config.host, loading = loading && config.refusal == null, error = config.refusal.orEmpty(), browsingActive = false,
             recovery = if (config.refusal != null) config.recovery else null,
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
-        if (config.refusal != null) return
-        val s = SftpSession(config.host, config.jump, appContext, config.network, config.networkEpoch)
-        val ticket = work.attach(s)
+        if (config.refusal != null) return null
+        val ticket = work.attach(SftpSession(config.host, config.jump, appContext, config.network, config.networkEpoch))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
+        return ticket
+    }
+
+    private fun connect(config: Configuration, from: TermSession?, preserve: Boolean) {
+        val previous = if (preserve) _state.value else FilesUiState()
+        val ticket = bind(config, previous, loading = true) ?: return
         job = scope.launch {
             val pane = from?.let { refreshTerminalPane(it, config.targetStamp, config.networkEpoch) }
             operation(ticket, { connection ->
@@ -984,6 +991,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         _viewerState.value = FileViewerUiState()
         disconnect()
         configuration = null
+        terminalPreviewSessionId = null
         cwdSource = null
         _state.value = FilesUiState()
         scope.launch(Dispatchers.IO) { cleanupSharedViewerCaches(appContext.cacheDir) }

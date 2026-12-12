@@ -47,7 +47,7 @@ class SelectionGestureTest {
         view = TerminalView(activity, null)
         controller.view = view
         controller.onKeyboardRequest = { keyboard++; false }
-        controller.onLinkAction = { _, link -> opened.add(link.hit.copyText) }
+        controller.onContentAction = { _, link -> opened.add(link.hit.copyText) }
         view.setTerminalViewClient(controller)
         view.setTextSize(16)
         view.isFocusableInTouchMode = true
@@ -150,9 +150,48 @@ class SelectionGestureTest {
         assertEquals(0, output.size())
     }
 
+    @Test fun relativePathCopiesItsVisibleSpellingAndLocation() {
+        controller.canPreviewPath = { true }
+        feed("\r\n(src/file.rs:12:5) ")
+        press(true)
+        val mode = checkNotNull(cursors().actionMode)
+        assertEquals("src/file.rs:12:5", view.selectedText)
+        assertNull(mode.menu.findItem(TextAction.PREVIEW.ordinal + 1))
+        mode.menu.performIdentifierAction(TextAction.COPY.ordinal + 1, 0)
+        val clip = view.context.getSystemService(ClipboardManager::class.java).primaryClip
+        assertEquals("src/file.rs:12:5", clip?.getItemAt(0)?.text)
+    }
+
+    @Test fun pathPreviewIsLocalToTheMenuAndRequiresACurrentCapability() {
+        var allowed = true
+        controller.canPreviewPath = { allowed }
+        val reads = mutableListOf<String>()
+        controller.onContentAction = { action, selected ->
+            assertEquals(TextAction.PREVIEW, action)
+            reads += checkNotNull(selected.hit.path).spelling
+        }
+        controller.onLinkTapped = { fail("A path cannot open the link bar") }
+        feed("\r\n/work/src/file.rs:12:5 ")
+        press(false)
+        assertEquals(1, keyboard)
+        press(true)
+        assertEquals("/work/src/file.rs:12:5", view.selectedText)
+        val menu = checkNotNull(cursors().actionMode).menu
+        assertNotNull(menu.findItem(TextAction.PREVIEW.ordinal + 1))
+        assertTrue(reads.isEmpty())
+        allowed = false
+        menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        assertTrue(reads.isEmpty())
+        allowed = true
+        press(true)
+        checkNotNull(cursors().actionMode).menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        assertEquals(listOf("/work/src/file.rs"), reads)
+        assertEquals(0, output.size())
+    }
+
     @Test fun trackedTapSendsOneClickAndUntrackedTapUsesSameLink() {
         val url = "http://localhost:5173/view"
-        var tapped: LinkSelection? = null
+        var tapped: ContentSelection? = null
         controller.canForwardLink = { true }
         controller.onLinkTapped = { tapped = it }
         feed("\r\n$url \u001b[?1000h\u001b[?1006h")
@@ -165,13 +204,13 @@ class SelectionGestureTest {
         val link = checkNotNull(tapped)
         assertEquals(url, link.hit.url)
         assertTrue(TextAction.FORWARD_OPEN in link.hit.actions)
-        controller.performLink(TextAction.FORWARD_OPEN, link)
-        controller.performLink(TextAction.FORWARD_OPEN, link)
+        controller.performContentAction(TextAction.FORWARD_OPEN, link)
+        controller.performContentAction(TextAction.FORWARD_OPEN, link)
         assertEquals(listOf(url), opened)
         press(false)
         val stale = checkNotNull(tapped)
         feed("\u001b[2;1Hhttp://localhost:5174/view ")
-        controller.performLink(TextAction.FORWARD_OPEN, stale)
+        controller.performContentAction(TextAction.FORWARD_OPEN, stale)
         assertEquals(listOf(url), opened)
     }
 }

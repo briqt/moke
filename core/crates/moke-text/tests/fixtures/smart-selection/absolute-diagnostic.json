@@ -1,0 +1,17 @@
+{
+  "source": "Annotated terminal path selection.",
+  "columns": 20,
+  "stream": "error (/src/日志/file.rs:19:2)",
+  "rows": [
+    "error (/src/日志/fil",
+    "e.rs:19:2)"
+  ],
+  "target": null,
+  "start": 7,
+  "end": 29,
+  "path": "/src/日志/file.rs",
+  "action": "preview",
+  "line": 19,
+  "column": 2,
+  "copy": "/src/日志/file.rs:19:2"
+}

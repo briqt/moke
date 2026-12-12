@@ -7,5 +7,7 @@
   ],
   "target": null,
   "path": "src/main/resources/strings.xml",
-  "start": 3
+  "start": 3,
+  "end": 33,
+  "action": "copy"
 }

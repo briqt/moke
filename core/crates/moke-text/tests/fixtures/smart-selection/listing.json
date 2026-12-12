@@ -7,5 +7,7 @@
   ],
   "target": null,
   "path": "src/library/text/reader.rs",
-  "start": 45
+  "start": 45,
+  "end": 71,
+  "action": "copy"
 }

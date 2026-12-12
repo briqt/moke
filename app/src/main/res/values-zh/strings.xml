@@ -465,6 +465,7 @@
     <string name="action_clear_fingerprint">清除</string>
     <string name="reset_default_confirm">把外观设置全部恢复为默认值？当前的字体、配色、字号与光标设置会被覆盖。</string>
     <!-- 终端链接操作条 -->
+    <string name="terminal_preview_unavailable">当前会话无法预览此文件。</string>
     <string name="link_copy">复制链接</string>
     <string name="selection_share">分享</string>
     <string name="link_open">打开</string>
