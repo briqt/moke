@@ -23,7 +23,10 @@ fn name(c: TmuxCapability) -> &'static str {
 fn capability_matches_golden_cases() {
     let text = include_str!("fixtures/tmux-probe/capability.tsv");
     let mut count = 0;
-    for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let (expected, hex) = line.split_once('\t').unwrap();
         let output = decode_hex(hex);
         assert_eq!(name(tmux_capability(&output)), expected, "{output:?}");
@@ -35,10 +38,28 @@ fn capability_matches_golden_cases() {
 #[test]
 fn length_bound_counts_utf16_units() {
     let record = "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n";
-    let pad = format!("{}\n", "x".repeat(TMUX_PROBE_OUTPUT_LIMIT - record.len() - 1));
-    assert_eq!(tmux_capability(&format!("{pad}{record}")), TmuxCapability::Supported);
-    assert_eq!(tmux_capability(&format!("x{pad}{record}")), TmuxCapability::Failure);
-    let wide = format!("{}\n", "\u{1F600}".repeat((TMUX_PROBE_OUTPUT_LIMIT - record.len() - 1) / 2));
-    assert_eq!(tmux_capability(&format!("{wide}{record}")), TmuxCapability::Supported);
-    assert_eq!(tmux_capability(&format!("\u{1F600}{wide}{record}")), TmuxCapability::Failure);
+    let pad = format!(
+        "{}\n",
+        "x".repeat(TMUX_PROBE_OUTPUT_LIMIT - record.len() - 1)
+    );
+    assert_eq!(
+        tmux_capability(&format!("{pad}{record}")),
+        TmuxCapability::Supported
+    );
+    assert_eq!(
+        tmux_capability(&format!("x{pad}{record}")),
+        TmuxCapability::Failure
+    );
+    let wide = format!(
+        "{}\n",
+        "\u{1F600}".repeat((TMUX_PROBE_OUTPUT_LIMIT - record.len() - 1) / 2)
+    );
+    assert_eq!(
+        tmux_capability(&format!("{wide}{record}")),
+        TmuxCapability::Supported
+    );
+    assert_eq!(
+        tmux_capability(&format!("\u{1F600}{wide}{record}")),
+        TmuxCapability::Failure
+    );
 }
