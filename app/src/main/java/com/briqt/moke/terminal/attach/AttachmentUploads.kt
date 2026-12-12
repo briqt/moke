@@ -98,7 +98,7 @@ class AttachmentUploads(
 
     fun canUpload(ts: TermSession): Boolean = !ts.host.isTelnet && ts.transport !is RefusedTransport && ts.keepAliveEligible
 
-    /** Whether the session can take a batch now: a target the user may pick, or paths that can be inserted. */
+    /** A separate upload connection can be used while the terminal is still starting. */
     fun canTake(ts: TermSession): Boolean = isCurrent(ts) && ts.alive.value && !ts.connectFailed.value && canUpload(ts)
 
     /**
@@ -135,10 +135,9 @@ class AttachmentUploads(
             val result = runCatching { withContext(Dispatchers.IO) { upload(ts, uris, batch) } }
             if (!batches.remove(ts.id, batch)) return@launch
             result.onSuccess { (directory, paths) ->
-                val insert = canTake(ts) && TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
-                    ts.userInputCount == inputBefore && paneOf(ts) == paneBefore
-                if (insert) ts.controller.pasteText(ts.session, attachmentInsertion(paths))
-                ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, insert)
+                val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
+                    ts.userInputCount == inputBefore && paneOf(ts) == paneBefore && tryInsert(ts, paths)
+                ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
                 ts.attachments.value = when (error) {
                     is CancellationException -> null
@@ -169,15 +168,15 @@ class AttachmentUploads(
         ts.attachments.value = null
     }
 
+    private fun tryInsert(ts: TermSession, paths: List<String>): Boolean =
+        canTake(ts) && ts.dataReady.value && ts.controller.tryPasteText(ts.session, attachmentInsertion(paths))
+
     /** The user asked for the paths, so they go into whatever the session shows now. */
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
-        if (!canTake(ts)) {
-            toast(R.string.attach_session_gone)
-            return
-        }
-        ts.controller.pasteText(ts.session, attachmentInsertion(done.paths))
-        dismiss(ts)
+        if (done.inserted) return
+        if (tryInsert(ts, done.paths)) dismiss(ts)
+        else if (!canTake(ts)) toast(R.string.attach_session_gone)
     }
 
     fun copy(ts: TermSession) {

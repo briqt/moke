@@ -460,6 +460,9 @@ class MoshTransport internal constructor(
         if (!closed) inputQueue.write(data, offset, count)
     }
 
+    override fun tryWrite(data: ByteArray): Boolean =
+        resources.established && !closed && out != null && inputQueue.write(data, 0, data.size)
+
     override fun writeScroll(data: ByteArray, offset: Int, count: Int, token: TerminalScrollToken) {
         if (!closed) inputQueue.writeScroll(data, offset, count, token)
     }

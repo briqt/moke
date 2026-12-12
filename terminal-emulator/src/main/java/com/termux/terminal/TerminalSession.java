@@ -200,6 +200,16 @@ public class TerminalSession extends TerminalOutput {
         }
     }
 
+    /** True once the input queue accepts this entire paste, without waiting for remote I/O. */
+    public boolean tryPaste(String text) {
+        if (mFinished || mEmulator == null) return false;
+        try {
+            return mTransport.tryWrite(mEmulator.formatPaste(text).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Scroll-only input: retain its cancellation identity all the way to the transport writer. */
     public void writeScroll(byte[] data, int offset, int count, TerminalScrollToken token) {
         if (mFinished || !token.isValid()) return;
