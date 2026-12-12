@@ -4,6 +4,8 @@
 //! Host editor draft rules: field syntax, the automatic forward-port list, and which
 //! error each field shows. Local checks only; nothing here resolves names or connects.
 
+use std::collections::HashSet;
+
 use super::{blank, whitespace};
 
 /// Zero code points of every BMP decimal-digit run the forward-port list accepts
@@ -83,13 +85,14 @@ pub fn parse_forward_ports(text: &str) -> ForwardPorts {
         ports: Vec::new(),
         invalid: Vec::new(),
     };
+    let mut seen = HashSet::new();
     for token in text
         .split([',', '\u{FF0C}', ' ', '\t', '\n'])
         .map(trim)
         .filter(|t| !t.is_empty())
     {
         match int_or_none(token).filter(|p| (1..=65535).contains(p)) {
-            Some(port) if !parsed.ports.contains(&port) => parsed.ports.push(port),
+            Some(port) if seen.insert(port) => parsed.ports.push(port),
             Some(_) => {}
             None => parsed.invalid.push(token.to_owned()),
         }
