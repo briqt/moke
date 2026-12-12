@@ -154,8 +154,9 @@ class MoshTransport internal constructor(
                     ?: throw IllegalStateException(
                         appContext.localized(
                             R.string.mosh_bootstrap_unparsed,
-                            listOf(bootstrap.stdout, bootstrap.stderr).filter { it.isNotBlank() }
-                                .joinToString("\n").trim(),
+                            MoshBootstrap.diagnostics(
+                                listOf(bootstrap.stdout, bootstrap.stderr).filter { it.isNotBlank() }.joinToString("\n"),
+                            ),
                         )
                     )
                 tmuxNonce = bootstrap.nonce
@@ -307,10 +308,20 @@ class MoshTransport internal constructor(
             startSession = { it.client.startSession() },
             startup = { s, startup ->
                 s.exec(startup.command).use { cmd ->
-                    cmd.join(10, TimeUnit.SECONDS)
-                    check(!cmd.isOpen && cmd.exitStatus == 0) { "mosh bootstrap did not complete" }
+                    cmd.join(BOOTSTRAP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    check(!cmd.isOpen) { appContext.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS) }
                     val stdout = readTmuxResult(cmd.inputStream) ?: error("invalid mosh bootstrap output")
                     val stderr = readTmuxResult(cmd.errorStream) ?: error("invalid mosh bootstrap diagnostics")
+                    when (val failure = MoshBootstrap.classify(cmd.exitStatus, stderr)) {
+                        null -> Unit
+                        MoshBootstrap.Failure.ServerMissing -> error(appContext.localized(R.string.mosh_server_missing))
+                        is MoshBootstrap.Failure.Exited -> error(
+                            appContext.localized(
+                                R.string.mosh_bootstrap_unparsed,
+                                failure.diagnostics.ifEmpty { appContext.localized(R.string.mosh_server_exit_status, failure.status ?: -1) },
+                            )
+                        )
+                    }
                     BootstrapOutput(stdout, stderr, startup.nonce)
                 }
             },
@@ -528,6 +539,9 @@ class MoshTransport internal constructor(
     }
 
     companion object {
+        /** mosh-server new 正常在一秒内打印 MOSH CONNECT 并脱离；超过即视为卡住。 */
+        private const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
+
         /**
          * 控制连接的空闲寿命。要盖住「进终端页」那一串连续动作（探测 → 最多 8 轮附加确认 →
          * 滚动绑定 ≈ 10 秒）以及用户在面板上的连续操作，又不至于长期占着一条 TCP。

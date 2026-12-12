@@ -428,6 +428,9 @@
     <string name="hosts_unreadable_title">Couldn\'t read saved hosts. The stored data has been kept.</string>
     <string name="ssh_connecting">[moke] Connecting to %1$s…</string>
     <string name="mosh_bootstrap_unparsed">Could not start mosh\n%1$s</string>
+    <string name="mosh_server_missing">mosh-server was not found on the server. Install mosh there (if it is installed, make sure it is on the PATH for SSH logins), or use SSH.</string>
+    <string name="mosh_server_exit_status">mosh-server exited with status %1$d</string>
+    <string name="mosh_bootstrap_timeout">mosh-server did not respond within %1$d seconds</string>
     <string name="font_note_jetbrains_mono">Bundled default · CJK uses the system unless a fallback is selected</string>
     <string name="font_note_noto_sans_sc">Local CJK font · Common Han characters</string>
     <string name="font_note_fira_code">Ligatures</string>
