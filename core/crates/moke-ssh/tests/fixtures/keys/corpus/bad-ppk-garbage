@@ -1,0 +1,8 @@
+PuTTY-User-Key-File-2: ssh-rsa
+Encryption: none
+Comment: x
+Public-Lines: 1
+AAAA
+Private-Lines: 1
+AAAA
+Private-MAC: 00

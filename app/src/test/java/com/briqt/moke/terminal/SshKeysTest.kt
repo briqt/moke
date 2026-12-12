@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.hierynomus.sshj.common.KeyDecryptionFailedException
 import com.hierynomus.sshj.key.KeyAlgorithm
 import com.hierynomus.sshj.userauth.keyprovider.OpenSSHKeyV1KeyFile
 import java.io.StringWriter
@@ -9,6 +10,7 @@ import java.security.Security
 import java.security.Signature
 import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.common.Buffer
+import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter
@@ -17,6 +19,8 @@ import org.bouncycastle.openssl.jcajce.JceOpenSSLPKCS8EncryptorBuilder
 import org.bouncycastle.openssl.jcajce.JcePEMEncryptorBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -46,9 +50,12 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
     }
 
     private fun verifySshSignature(pem: String, passphrase: String) {
-        val kp = OpenSSHKeyV1KeyFile().apply {
-            init(pem, null, keyPasswordFinder(passphrase))
-        }
+        verifySshSignature(OpenSSHKeyV1KeyFile().apply { init(pem, null, keyPasswordFinder(passphrase)) })
+        // The authentication path decrypts in the core and hands sshj a plain key.
+        verifySshSignature(SshKeys.loadKeyProvider(pem, passphrase)!!)
+    }
+
+    private fun verifySshSignature(kp: KeyProvider) {
         val challenge = "moke-ssh-key-verification-payload".toByteArray(Charsets.UTF_8)
         val alg: KeyAlgorithm = DefaultConfig().keyAlgorithms
             .map { it.create() }
@@ -96,6 +103,9 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
             KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
             SshKeys.inspectPrivateKey(enc.privateKeyPem, "wrong"),
         )
+        assertThrows(KeyDecryptionFailedException::class.java) { SshKeys.loadKeyProvider(enc.privateKeyPem, "wrong") }
+        assertThrows(KeyDecryptionFailedException::class.java) { SshKeys.loadKeyProvider(enc.privateKeyPem, "") }
+        assertNull(SshKeys.loadKeyProvider("not a key", ""))
     }
 
     @Test
@@ -229,10 +239,8 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
         })
         assertTrue(parsedEcEnc.publicKey.startsWith("ecdsa-sha2-nistp256 $ECDSA_PKCS8_PBES2_PUB"))
 
-        val plainEcPkcs8 = EncryptedPkcs8.decryptToPem(ECDSA_PKCS8_PBES2, "pw123".toCharArray())
-        val parsedEcPlain = (SshKeys.inspectPrivateKey(plainEcPkcs8) as KeyParseResult.Ok).key
-        assertEquals("ECDSA P-256", parsedEcPlain.algorithmLabel)
-        assertEquals(parsedEcEnc.fingerprint, parsedEcPlain.fingerprint)
+        val viaAuthLoader = SshKeys.loadKeyProvider(parsedEcEnc.privateKeyPem, "pw123")!!
+        assertEquals(parsedEcEnc.fingerprint, HostKeyFingerprint.of(viaAuthLoader.public))
 
         // 2. RSA PKCS#8 (plain & PBES1 encrypted).
         val rsaPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }.generateKeyPair()

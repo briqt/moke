@@ -722,6 +722,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "der",
+ "digest 0.11.3",
+ "rfc6979",
+ "sha2 0.11.3",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1393,9 +1410,20 @@ dependencies = [
 name = "moke-ssh"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "md5",
+ "num-bigint",
+ "p256",
+ "p384",
+ "p521",
+ "pkcs5",
  "russh",
  "russh-sftp",
+ "serde_json",
+ "sha1",
+ "ssh-key",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1647,9 +1675,11 @@ dependencies = [
  "aes-gcm 0.11.1",
  "cbc",
  "der",
+ "des",
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
+ "sha1",
  "sha2 0.11.3",
  "spki",
 ]
@@ -2315,6 +2345,7 @@ dependencies = [
  "argon2 0.6.0",
  "bcrypt-pbkdf",
  "ctutils",
+ "dsa",
  "ed25519-dalek",
  "hex",
  "hmac",

@@ -1,61 +1,45 @@
 package com.briqt.moke.terminal
 
-import com.hierynomus.sshj.common.KeyDecryptionFailedException
-import net.schmizz.sshj.common.Buffer
-import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
-import org.bouncycastle.util.encoders.Base64
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.StringReader
 
 /**
- * 加口令 PKCS#8 私钥的解密（测试用一次性密钥，口令 pw123）。
+ * 加口令 PKCS#8 私钥（测试用一次性密钥，口令 pw123）。
  * 样本分别由 `ssh-keygen -m PKCS8`（PBES2 / AES-128-CBC）与 `openssl pkcs8 -v1 PBE-SHA1-3DES`（PBES1）生成，
  * 期望公钥取自 `ssh-keygen -y`。
  */
 class EncryptedPkcs8Test {
 
-    private fun publicKeyOf(plainPem: String): String {
-        val kp = PKCS8KeyFile().apply { init(StringReader(plainPem)) }
-        val pub = kp.public
-        return Base64.toBase64String(Buffer.PlainBuffer().putPublicKey(pub).compactData)
-    }
+    private fun publicKeyOf(pem: String, passphrase: String = "pw123"): String =
+        (SshKeys.inspectPrivateKey(pem, passphrase) as KeyParseResult.Ok).key.publicKey.split(' ')[1]
 
     @Test fun pbes2FromSshKeygen() {
-        val plain = EncryptedPkcs8.decryptToPem(SSH_KEYGEN_PBES2, "pw123".toCharArray())
-        assertTrue(plain.startsWith("-----BEGIN PRIVATE KEY-----"))
-        assertEquals(SSH_KEYGEN_PBES2_PUB, publicKeyOf(plain))
+        assertEquals(SSH_KEYGEN_PBES2_PUB, publicKeyOf(SSH_KEYGEN_PBES2))
     }
 
     @Test fun pbes1FromOpenssl() {
-        val plain = EncryptedPkcs8.decryptToPem(OPENSSL_PBES1, "pw123".toCharArray())
-        assertEquals(OPENSSL_PBES1_PUB, publicKeyOf(plain))
+        assertEquals(OPENSSL_PBES1_PUB, publicKeyOf(OPENSSL_PBES1))
     }
 
-    /** 解密本身与算法无关；sshj 的 PKCS#8 读取器不认 Ed25519（0.38 起即如此），这里只钉解密。 */
     @Test fun ed25519Pbes2Decrypts() {
-        val plain = EncryptedPkcs8.decryptToPem(OPENSSL_ED25519_PBES2, "pw123".toCharArray())
-        assertTrue(plain.startsWith("-----BEGIN PRIVATE KEY-----"))
+        val key = (SshKeys.inspectPrivateKey(OPENSSL_ED25519_PBES2, "pw123") as KeyParseResult.Ok).key
+        assertEquals("Ed25519", key.algorithmLabel)
+        assertTrue(key.publicKey.startsWith("ssh-ed25519 "))
     }
 
-    @Test(expected = KeyDecryptionFailedException::class)
-    fun wrongPassphrase() {
-        EncryptedPkcs8.decryptToPem(SSH_KEYGEN_PBES2, "nope".toCharArray())
+    @Test fun wrongPassphrase() {
+        assertEquals(
+            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
+            SshKeys.inspectPrivateKey(SSH_KEYGEN_PBES2, "nope"),
+        )
     }
 
-    @Test(expected = KeyDecryptionFailedException::class)
-    fun notEncryptedPkcs8() {
-        val plain = EncryptedPkcs8.decryptToPem(SSH_KEYGEN_PBES2, "pw123".toCharArray())
-        EncryptedPkcs8.decryptToPem(plain, "pw123".toCharArray())
-    }
-
-    @Test fun matchesOnlyEncryptedPkcs8() {
-        assertTrue(EncryptedPkcs8.matches(SSH_KEYGEN_PBES2))
-        assertFalse(EncryptedPkcs8.matches("-----BEGIN PRIVATE KEY-----"))
-        assertFalse(EncryptedPkcs8.matches("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED"))
-        assertFalse(EncryptedPkcs8.matches("-----BEGIN OPENSSH PRIVATE KEY-----"))
+    @Test fun encryptedDetection() {
+        assertTrue(SshKeys.isEncryptedPrivateKey(SSH_KEYGEN_PBES2))
+        assertTrue(!SshKeys.isEncryptedPrivateKey("-----BEGIN PRIVATE KEY-----"))
+        assertTrue(SshKeys.isEncryptedPrivateKey("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED"))
+        assertTrue(!SshKeys.isEncryptedPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----"))
     }
 
     private companion object {

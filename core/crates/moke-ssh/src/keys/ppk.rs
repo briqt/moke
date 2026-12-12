@@ -1,0 +1,176 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! PuTTY `.ppk` private keys, format versions 2 and 3.
+
+use std::collections::HashMap;
+
+use ssh_key::encoding::{Decode, Decoder};
+use ssh_key::private::{
+    DsaKeypair, DsaPrivateKey, EcdsaKeypair, Ed25519Keypair, Ed25519PrivateKey, KeypairData,
+    RsaKeypair, RsaPrivateKey,
+};
+use ssh_key::public::{EcdsaPublicKey, KeyData};
+use ssh_key::{Mpint, PrivateKey};
+use zeroize::Zeroizing;
+
+use super::text::{sanitize_comment, trim};
+use super::{Fail, Loaded, decode_base64, starts_with_ignore_case};
+
+const MAGIC: &str = "PuTTY-User-Key-File-";
+const ARGON2_MEMORY_KIB: std::ops::RangeInclusive<i32> = 8..=256 * 1024;
+const ARGON2_PASSES: std::ops::RangeInclusive<i32> = 1..=64;
+const ARGON2_PARALLELISM: std::ops::RangeInclusive<i32> = 1..=8;
+
+/// `Name: value` lines of a `.ppk` file, names lower-cased; later lines win.
+pub(crate) fn headers(pem: &str) -> Option<HashMap<String, String>> {
+    if !starts_with_ignore_case(pem, MAGIC) {
+        return None;
+    }
+    let mut out = HashMap::new();
+    for line in pem.split('\n') {
+        if let Some(sep) = line.find(": ").filter(|i| *i > 0) {
+            out.insert(
+                line[..sep].to_lowercase(),
+                trim(&line[sep + 2..]).to_owned(),
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Encrypted v3 files (or any file naming a KDF) must carry bounded Argon2 parameters.
+pub(crate) fn has_safe_kdf(pem: &str, headers: &HashMap<String, String>) -> bool {
+    let Some(encryption) = headers.get("encryption") else {
+        return false;
+    };
+    if encryption.eq_ignore_ascii_case("none") {
+        return true;
+    }
+    let v3 = starts_with_ignore_case(pem, "PuTTY-User-Key-File-3:");
+    if !v3 && !headers.contains_key("key-derivation") {
+        return true;
+    }
+    let int = |name: &str| headers.get(name).and_then(|v| v.parse::<i32>().ok());
+    matches!(
+        (int("argon2-memory"), int("argon2-passes"), int("argon2-parallelism")),
+        (Some(m), Some(t), Some(p))
+            if ARGON2_MEMORY_KIB.contains(&m) && ARGON2_PASSES.contains(&t) && ARGON2_PARALLELISM.contains(&p)
+    )
+}
+
+struct Parsed<'a> {
+    values: HashMap<&'a str, &'a str>,
+    public: Vec<u8>,
+    private: Zeroizing<Vec<u8>>,
+}
+
+fn parse(pem: &str) -> Option<Parsed<'_>> {
+    let mut lines = pem.split('\n');
+    let mut version = None;
+    let mut values = HashMap::new();
+    let mut public = None;
+    let mut private = None;
+    while let Some(line) = lines.next() {
+        let Some(sep) = line.find(": ").filter(|i| *i > 0) else {
+            continue;
+        };
+        let (key, value) = (&line[..sep], &line[sep + 2..]);
+        if let Some(v) = key.strip_prefix(MAGIC) {
+            version = Some(v.parse::<u32>().ok()?);
+        } else if key == "Public-Lines" || key == "Private-Lines" {
+            let count: usize = value.trim().parse().ok()?;
+            let mut b64 = Zeroizing::new(String::new());
+            for _ in 0..count {
+                b64.push_str(lines.next()?);
+            }
+            let bytes = decode_base64(&b64)?;
+            if key == "Public-Lines" {
+                public = Some(bytes);
+            } else {
+                private = Some(Zeroizing::new(bytes));
+            }
+        } else {
+            values.insert(key, value);
+        }
+    }
+    matches!(version, Some(2 | 3)).then_some(())?;
+    Some(Parsed {
+        values,
+        public: public?,
+        private: private?,
+    })
+}
+
+pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
+    let parsed = parse(pem).ok_or(Fail::Invalid)?;
+    let keypair = match parsed.values.get("Encryption").copied() {
+        Some("none") => decode_plain(&parsed.public, &parsed.private).ok_or(Fail::Invalid)?,
+        Some("aes256-cbc") => decode_encrypted(pem, passphrase)?,
+        _ => return Err(Fail::Invalid),
+    };
+    let comment = headers(pem)
+        .and_then(|h| h.get("comment").map(|c| sanitize_comment(c)))
+        .unwrap_or_default();
+    Ok(Loaded { keypair, comment })
+}
+
+/// Decrypts and authenticates the private blob; a MAC mismatch means a wrong passphrase.
+fn decode_encrypted(pem: &str, passphrase: &str) -> Result<KeypairData, Fail> {
+    match PrivateKey::from_ppk(pem, Some(passphrase.to_owned())) {
+        Ok(key) => Ok(key.key_data().clone()),
+        Err(error) if error.to_string().contains("incorrect MAC") => Err(Fail::Decrypt),
+        Err(_) => Err(Fail::Invalid),
+    }
+}
+
+/// Unencrypted files are taken as they are; their MAC is not checked.
+fn decode_plain(public: &[u8], private: &[u8]) -> Option<KeypairData> {
+    let key = KeyData::decode(&mut Decoder::new(public).ok()?).ok()?;
+    let r = &mut Decoder::new(private).ok()?;
+    Some(match key {
+        KeyData::Rsa(public) => {
+            let d = Mpint::decode(r).ok()?;
+            let p = Mpint::decode(r).ok()?;
+            let q = Mpint::decode(r).ok()?;
+            let iqmp = Mpint::decode(r).ok()?;
+            let private = RsaPrivateKey::new(d, iqmp, p, q).ok()?;
+            KeypairData::Rsa(RsaKeypair::new(public, private).ok()?)
+        }
+        KeyData::Dsa(public) => {
+            let x = Mpint::decode(r).ok()?;
+            KeypairData::Dsa(DsaKeypair::new(public, DsaPrivateKey::new(x).ok()?).ok()?)
+        }
+        KeyData::Ed25519(public) => {
+            let bytes = Zeroizing::new(Vec::<u8>::decode(r).ok()?);
+            let seed: &[u8; 32] = bytes.as_slice().try_into().ok()?;
+            KeypairData::Ed25519(Ed25519Keypair {
+                public,
+                private: Ed25519PrivateKey::from_bytes(seed),
+            })
+        }
+        KeyData::Ecdsa(public) => {
+            let scalar = Mpint::decode(r).ok()?;
+            let keypair = ec_keypair(&public, scalar.as_bytes())?;
+            KeypairData::Ecdsa(keypair)
+        }
+        _ => return None,
+    })
+}
+
+fn ec_keypair(public: &EcdsaPublicKey, scalar: &[u8]) -> Option<EcdsaKeypair> {
+    match public {
+        EcdsaPublicKey::NistP256(point) => Some(EcdsaKeypair::NistP256 {
+            public: *point,
+            private: p256::SecretKey::from_slice(scalar).ok()?.into(),
+        }),
+        EcdsaPublicKey::NistP384(point) => Some(EcdsaKeypair::NistP384 {
+            public: *point,
+            private: p384::SecretKey::from_slice(scalar).ok()?.into(),
+        }),
+        EcdsaPublicKey::NistP521(point) => Some(EcdsaKeypair::NistP521 {
+            public: *point,
+            private: p521::SecretKey::from_slice(scalar).ok()?.into(),
+        }),
+    }
+}

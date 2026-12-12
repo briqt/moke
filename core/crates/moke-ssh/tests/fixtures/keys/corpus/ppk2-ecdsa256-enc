@@ -1,0 +1,10 @@
+PuTTY-User-Key-File-2: ecdsa-sha2-nistp256
+Encryption: aes256-cbc
+Comment: ppk2 ecdsa256 enc
+Public-Lines: 3
+AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBP9gB8dUgO55
+zNXArSKRfBpJAFi/1hu4glcWvF3pLgLKyqBtouhfUqzkq1gA1nqQ8uOfOLVgN7vr
+rskVzGjz+wc=
+Private-Lines: 1
+8YWvHHzBH0+Y0Xj+Q7ulcjLPTq1bf2inAZgs4pJn6+ehcFW8DVHW2yEfCSegQ31r
+Private-MAC: 5094ab4af390865f046d0a6858e92c674ba9ec14

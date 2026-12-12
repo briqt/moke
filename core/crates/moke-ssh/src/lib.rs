@@ -9,6 +9,7 @@
 
 pub mod error;
 pub mod hostkey;
+pub mod keys;
 pub mod runtime;
 pub mod session;
 

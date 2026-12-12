@@ -1,0 +1,17 @@
+PuTTY-User-Key-File-2: ssh-dss
+Encryption: aes256-cbc
+Comment: ppk2 dsa1024 enc
+Public-Lines: 10
+AAAAB3NzaC1kc3MAAACBAKTwseOIa/aI5QCRStcAJFfxQS6UyJdKFfVpkUOULyBU
+eLFsR5M4JffQ4lxvwjeRlOHNkVzt5Z54DCo3c+8ct25WEVLbmA3zpqwZkaLzmPNi
+lNmLthstSQIxO1rIs61yYwIVtjhyyJ0WVjUnW6ZcuGY9CGXYCUgsA+ZRTduI7Hhx
+AAAAFQCHs2lqQ1HVii0WOcA8r/DfHyg4qwAAAIB3jurS2xhXKJOn08IvrgIpjS/d
+qPNz/ZX6tuw+U/iVeGAIL4aAhlAn5pbKXgBNjXyCrxP5h+cKxJx/pUIcWgCy4P7y
+wgdAFJaUifQctSLC4c7NUXUIWcKki7E0mdWqPk0W7EF7YxOl6DVM5wCdYb+zG2Vn
+//FbpLzJSrE82anqjwAAAIEAlBl+lMwR+FKJQbCYDTofi2ak8nE/y0cvOxdfNp1D
+w5yZyrPFGdQGRGOWLUhuMJkvcRhEXBlltfv0hGbbU0NrwVmSvQ4Z7Tqti4+cEXg8
+lbadWS5HmbROlDW9PI4dsAzSj0vZN3jdLuPx3lbcEB3z4rIbFYnL90iUCMlb+yQF
+aJQ=
+Private-Lines: 1
+tGsH8XymUpDWLLQU2Mh5VrlS2yjhH6zQ5+CDFzE/C2U=
+Private-MAC: d5a97b17908ed003803e07b56a16d73b0c8a82ac
