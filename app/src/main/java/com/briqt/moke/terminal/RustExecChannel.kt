@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshExecHandle
+import com.briqt.moke.terminal.sftp.RustSftpClient
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** An owned connection can run several commands but never replays one. */
@@ -11,6 +12,8 @@ internal class RustExecConnection(
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
     val exec = SshExec { RustExecChannel(hooks.call { connection.openExec() }, hooks) }
+
+    fun openSftp(): RustSftpClient = RustSftpClient(hooks.call { connection.openSftp() }, hooks)
 
     override fun close() {
         if (closed.compareAndSet(false, true)) connection.use { it.disconnect() }

@@ -337,6 +337,9 @@
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke] 经跳板机 %1$s 连接…</string>
+    <string name="sftp_permission_denied">服务器拒绝访问。</string>
+    <string name="sftp_unsupported">服务器不支持此文件操作。</string>
+    <string name="sftp_operation_failed">远端文件操作失败。</string>
     <string name="ssh_auth_failed">SSH 认证失败，请检查用户名、密码或私钥。</string>
     <string name="ssh_unknown_host">无法解析主机名。</string>
     <string name="ssh_connection_reset">SSH 连接已断开。</string>

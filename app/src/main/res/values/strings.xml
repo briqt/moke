@@ -343,6 +343,9 @@
 
     <!-- 传输层（终端内提示，换行 \r\n 由代码补） -->
     <string name="ssh_via_jump">[moke] Connecting via jump host %1$s…</string>
+    <string name="sftp_permission_denied">Permission denied by the server.</string>
+    <string name="sftp_unsupported">The server does not support this file operation.</string>
+    <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check the username, password or private key.</string>
     <string name="ssh_unknown_host">Could not resolve the host name.</string>
     <string name="ssh_connection_reset">The SSH connection was closed.</string>

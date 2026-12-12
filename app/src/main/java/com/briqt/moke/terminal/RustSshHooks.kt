@@ -23,6 +23,8 @@ import com.briqt.moke.data.normalizeKeyPem
 import com.briqt.moke.localized
 import com.briqt.moke.net.DialTicket
 import com.briqt.moke.net.NetworkException
+import com.briqt.moke.terminal.sftp.SftpStatus
+import com.briqt.moke.terminal.sftp.SftpStatusException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -53,14 +55,19 @@ internal class RustSshHooks(
     private var connecting: SshConnect? = null
     @Volatile private var approval: TailscaleSshAuth.Approval? = null
 
-    fun connect(dialHost: String?, trustWait: Boolean, owner: TailscaleSshAuth.Owner?): RustExecConnection {
+    fun connect(
+        dialHost: String?,
+        trustWait: Boolean,
+        owner: TailscaleSshAuth.Owner?,
+        heartbeat: Boolean = false,
+    ): RustExecConnection {
         fun HostSummary.target(address: String = host): SshTarget {
             require(port in 1..65535)
             return SshTarget(address, port.toUShort(), username)
         }
         val spec = SshConnectSpec(
             route.host.target(dialHost ?: route.host.host), route.jump?.target(),
-            keepalive = false, trustWait = trustWait,
+            keepalive = heartbeat, trustWait = trustWait,
         )
         return SshConnect(spec, this).use { attempt ->
             synchronized(lock) { connecting = attempt }
@@ -192,6 +199,17 @@ internal class RustSshHooks(
                     SshApprovalKind.REJECTED -> TailscaleSshAuthFailureKind.REJECTED
                 }
                 context.approvalFailure(kind, approval?.detail ?: TailscaleSshAuthText.banner(error.detail).message)
+            }
+            is SshException.Sftp -> {
+                val message = when (error.status) {
+                    SftpStatus.NO_SUCH_FILE -> R.string.transfer_remote_missing
+                    SftpStatus.PERMISSION_DENIED -> R.string.sftp_permission_denied
+                    SftpStatus.NO_CONNECTION, SftpStatus.CONNECTION_LOST -> R.string.ssh_connection_reset
+                    SftpStatus.FILE_ALREADY_EXISTS -> R.string.files_create_exists
+                    SftpStatus.OP_UNSUPPORTED -> R.string.sftp_unsupported
+                    else -> R.string.sftp_operation_failed
+                }
+                SftpStatusException(error.status, context.localized(message))
             }
             is SshException.Cancelled -> if (approval != null) {
                 context.approvalFailure(TailscaleSshAuthFailureKind.CANCELLED)

@@ -43,6 +43,9 @@ pub enum SshError {
         kind: SshApprovalKind,
         detail: String,
     },
+    Sftp {
+        status: u32,
+    },
     Cancelled,
     Callback,
     Protocol {
@@ -93,9 +96,7 @@ impl From<ssh::SshError> for SshError {
             E::Cancelled => Self::Cancelled,
             E::Callback => Self::Callback,
             E::Protocol { reason } => Self::Protocol { reason },
-            E::Sftp { .. } => Self::Protocol {
-                reason: error.to_string(),
-            },
+            E::Sftp { status } => Self::Sftp { status },
         }
     }
 }
@@ -314,6 +315,9 @@ impl SshConnection {
     }
     pub fn alive(&self) -> bool {
         self.0.alive()
+    }
+    pub fn open_sftp(&self) -> Result<Arc<crate::SftpClient>, SshError> {
+        Ok(Arc::new(crate::SftpClient(block_on(self.0.open_sftp())?)))
     }
     pub fn open_exec(&self) -> Result<Arc<SshExecHandle>, SshError> {
         Ok(Arc::new(SshExecHandle(block_on(self.0.open_exec())?)))

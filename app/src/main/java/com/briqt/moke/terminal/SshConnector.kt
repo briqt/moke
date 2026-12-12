@@ -146,6 +146,7 @@ class SshConnector internal constructor(
         binding: ConnectionBinding,
         dialHost: String? = null,
         authOwner: TailscaleSshAuth.Owner? = null,
+        heartbeat: Boolean = false,
     ): RustExecConnection {
         val (host, jump, network) = binding.route
         if (!validTailscaleSshRoute(host, jump, network)) {
@@ -154,7 +155,7 @@ class SshConnector internal constructor(
         val direct = network.takeIf { jump == null }
         val trustWait = awaitsTrust(host, direct) || (jump != null && awaitsTrust(jump, network))
         return RustSshHooks(appContext, access, binding, knownHosts, onNotice)
-            .connect(dialHost.takeIf { direct != null }, trustWait, authOwner)
+            .connect(dialHost.takeIf { direct != null }, trustWait, authOwner, heartbeat)
     }
 
     /** 一次连接的全部句柄。[close] 幂等，顺序固定为先目标后跳板。 */
