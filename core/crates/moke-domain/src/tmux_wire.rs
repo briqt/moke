@@ -5,6 +5,9 @@
 //! all-or-nothing: any malformed, duplicated or contradictory record rejects it.
 //! Lengths are UTF-16 code units, matching the limits the scripts were written against.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
 const PREFIX: &str = "__MOKE_TMUX_V1__|";
 const FRAME_LIMIT: usize = 2_000_000;
 /// Upper bound for pane titles and paths, in UTF-16 code units.
@@ -319,11 +322,9 @@ fn code(value: &str) -> Option<TmuxWireCode> {
     })
 }
 
-fn distinct<T: PartialEq>(values: &[T]) -> bool {
-    values
-        .iter()
-        .enumerate()
-        .all(|(i, v)| !values[..i].contains(v))
+fn distinct<T: Eq + Hash>(values: &[T]) -> bool {
+    let mut seen = HashSet::with_capacity(values.len());
+    values.iter().all(|v| seen.insert(v))
 }
 
 /// The observer's frame for `request_id`. `None` means the frame proves nothing.
@@ -501,10 +502,15 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
     if !distinct(&pids) || !distinct(&ttys) {
         return None;
     }
+    // Session ids are distinct here, so each maps to exactly one creation time.
+    let created: HashMap<&str, i64> = sessions
+        .iter()
+        .map(|s| (s.id.as_str(), s.created))
+        .collect();
     if clients.iter().any(|c| {
-        !sessions.iter().any(|s| {
-            s.id == c.session_id && c.session_created.is_none_or(|created| s.created == created)
-        })
+        !created
+            .get(c.session_id.as_str())
+            .is_some_and(|&session| c.session_created.is_none_or(|client| session == client))
     }) {
         return None;
     }
