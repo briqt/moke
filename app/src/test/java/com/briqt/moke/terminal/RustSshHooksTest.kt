@@ -19,6 +19,9 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.networkRecovery
+import com.briqt.moke.terminal.sftp.SftpStatus
+import com.briqt.moke.terminal.sftp.SftpStatusException
+import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
@@ -84,6 +87,16 @@ class RustSshHooksTest {
         val different = hooks.translate(SshException.Dial("TIMEOUT")) as NetworkException
         assertEquals("TIMEOUT", different.code)
         assertFalse(different.message.orEmpty().contains("403"))
+    }
+
+    @Test fun sftpFailuresKeepTheWireStatusAndRetryClassification() {
+        for (code in 1u..8u) {
+            val error = hooks.translate(SshException.Sftp(code)) as SftpStatusException
+            assertEquals(code, error.statusCode)
+            assertEquals(code !in setOf(SftpStatus.NO_CONNECTION, SftpStatus.CONNECTION_LOST), isLiveServerSftpStatus(error))
+        }
+        assertEquals(context.localized(R.string.sftp_permission_denied),
+            hooks.translate(SshException.Sftp(SftpStatus.PERMISSION_DENIED)).message)
     }
 
     @Test fun socketAndNetworkFailuresKeepRecoveryAndAuthDetailsAreSanitized() {

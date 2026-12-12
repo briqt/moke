@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +68,43 @@ class TransferManagerTest {
             assertEquals(expected, manager.enqueueDownload(host.summary(), item, null, old))
             assertEquals(expected, manager.enqueueUpload(host.summary(), emptyList(), "/", emptyList(), old))
             assertTrue(manager.tasks.value.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun cancelledNativeCallPreservesLastAcknowledgedOffsetAndDoesNotStopTheQueue() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val manager = TransferManager(
+                appContext = null,
+                scope = scope,
+                backingStore = MemoryStore(),
+                routeResolver = { okRoute },
+                strings = TestStrings,
+                customExecutor = { task, _, _, callbacks ->
+                    if (task.id == "first") {
+                        callbacks.reportProgress(524_288L)
+                        callbacks.reportProgress(589_824L)
+                        throw CancellationException("connection closed")
+                    }
+                    task.total to null
+                },
+            )
+            val first = TransferTask(
+                id = "first", hostId = host.id, hostLabel = host.displayName,
+                direction = TransferDirection.UPLOAD, remotePath = "/a", name = "a", total = 1_000_000L,
+            )
+            val second = first.copy(id = "second", remotePath = "/b", name = "b")
+            manager.enqueueTasksForTest(listOf(first, second), UploadDestination.from(host.summary(), null, null))
+            val failed = withTimeout(2_000) {
+                manager.tasks.first { it.lastOrNull()?.state == TransferState.DONE }.first()
+            }
+            assertEquals(TransferState.FAILED, failed.state)
+            assertEquals(589_824L, failed.done)
+            assertTrue(TransferTask.canResumeUpload(failed, 589_824L, first.total))
+            assertFalse(TransferTask.canResumeUpload(failed, 589_825L, first.total))
         } finally {
             scope.cancel()
         }

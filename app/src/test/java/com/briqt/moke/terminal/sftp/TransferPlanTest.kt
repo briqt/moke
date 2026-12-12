@@ -8,7 +8,6 @@ import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
 import java.io.ByteArrayOutputStream
-import net.schmizz.sshj.sftp.OpenMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -74,9 +73,9 @@ class TransferPlanTest {
                     assertEquals(line, f[7], plan.write?.name ?: "CONFIRM")
                     val expected = when (plan.write) {
                         null -> continue
-                        UploadWrite.RESUME -> setOf(OpenMode.WRITE)
-                        UploadWrite.EXCLUSIVE -> setOf(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
-                        UploadWrite.REPLACE -> setOf(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
+                        UploadWrite.RESUME -> setOf(SftpOpenMode.WRITE)
+                        UploadWrite.EXCLUSIVE -> setOf(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL)
+                        UploadWrite.REPLACE -> setOf(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.TRUNC)
                     }
                     assertEquals(line, expected, uploadOpenModes(plan.offset, plan.write == UploadWrite.REPLACE))
                 }

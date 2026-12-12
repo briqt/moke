@@ -17,8 +17,8 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
-import net.schmizz.sshj.sftp.Response.StatusCode
-import net.schmizz.sshj.sftp.SFTPException
+import com.briqt.moke.terminal.sftp.SftpStatus
+import com.briqt.moke.terminal.sftp.SftpStatusException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -204,13 +204,13 @@ class FilesCwdResolutionTest {
         assertEquals(1, connectCalls)
 
         // 2. Deleted/non-directory/container SFTP status falls back to homePath() and clears terminalPath.
-        for (code in listOf(StatusCode.NO_SUCH_FILE, StatusCode.PERMISSION_DENIED, StatusCode.FAILURE)) {
+        for (code in listOf(SftpStatus.NO_SUCH_FILE, SftpStatus.PERMISSION_DENIED, SftpStatus.FAILURE)) {
             var connects = 0
             val ops = object : InitialDirectoryOps<String> {
                 override fun ensureConnected() { connects++ }
                 override fun canonicalize(path: String): String = path
                 override fun list(path: String): List<String> {
-                    if (path == "/container/missing") throw SFTPException(code, "status failure")
+                    if (path == "/container/missing") throw SftpStatusException(code, "status failure")
                     return listOf("home-item")
                 }
                 override fun homePath(): String = "/home/deploy"
@@ -227,11 +227,11 @@ class FilesCwdResolutionTest {
             override fun ensureConnected() {}
             override fun canonicalize(path: String): String = path
             override fun list(path: String): List<String> {
-                throw SFTPException(StatusCode.NO_CONNECTION, "connection lost")
+                throw SftpStatusException(SftpStatus.NO_CONNECTION, "connection lost")
             }
             override fun homePath(): String = "/home/deploy"
         }
-        assertThrows(SFTPException::class.java) {
+        assertThrows(SftpStatusException::class.java) {
             resolveInitialDirectory(droppedConn, "", "") { "/srv/app" to { true } }
         }
 

@@ -2,10 +2,6 @@ package com.briqt.moke.terminal.sftp
 
 import java.io.IOException
 import java.util.EnumSet
-import net.schmizz.sshj.sftp.FileMode
-import net.schmizz.sshj.sftp.OpenMode
-import net.schmizz.sshj.sftp.Response.StatusCode
-import net.schmizz.sshj.sftp.SFTPException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -24,7 +20,7 @@ class SftpMutationsTest {
         override fun renameNoOverwrite(oldPath: String, newPath: String) {
             log += "rename:$oldPath->$newPath"
             if (newPath in existingPaths) {
-                throw SFTPException(StatusCode.FAILURE, "File already exists")
+                throw SftpStatusException(SftpStatus.FAILURE, "File already exists")
             }
             existingPaths.remove(oldPath)
             existingPaths.add(newPath)
@@ -66,10 +62,10 @@ class SftpMutationsTest {
         val ops = FakeMutationOps(
             existingPaths = mutableSetOf("/etc/app/a.conf", "/etc/app/b.conf"),
         )
-        val failure = assertThrows(SFTPException::class.java) {
+        val failure = assertThrows(SftpStatusException::class.java) {
             performRename(ops, "/etc/app", "a.conf", "b.conf")
         }
-        assertEquals(StatusCode.FAILURE, failure.statusCode)
+        assertEquals(SftpStatus.FAILURE, failure.statusCode)
         assertTrue("/etc/app/b.conf" in ops.existingPaths)
 
         val renamed = performRename(ops, "/etc/app", "a.conf", "c.conf")
@@ -92,8 +88,8 @@ class SftpMutationsTest {
     @Test
     fun `delete symlink pointing to directory removes only symlink and never traverses target`() {
         val targetFiles = mutableListOf(
-            RawDirEntry("important.db", FileMode.Type.REGULAR),
-            RawDirEntry("secret.key", FileMode.Type.REGULAR),
+            RawDirEntry("important.db", SftpFileType.REGULAR),
+            RawDirEntry("secret.key", SftpFileType.REGULAR),
         )
         val ops = FakeMutationOps(
             tree = mutableMapOf(
@@ -112,19 +108,19 @@ class SftpMutationsTest {
 
     @Test
     fun `delete real directory recursively removes contents post-order without following child symlinks`() {
-        val protectedTarget = mutableListOf(RawDirEntry("keep.txt", FileMode.Type.REGULAR))
+        val protectedTarget = mutableListOf(RawDirEntry("keep.txt", SftpFileType.REGULAR))
         val ops = FakeMutationOps(
             tree = mutableMapOf(
                 "/tmp/work" to mutableListOf(
-                    RawDirEntry(".", FileMode.Type.DIRECTORY),
-                    RawDirEntry("..", FileMode.Type.DIRECTORY),
-                    RawDirEntry("readme.md", FileMode.Type.REGULAR),
-                    RawDirEntry("linked_dir", FileMode.Type.SYMLINK),
-                    RawDirEntry("pipe.sock", FileMode.Type.FIFO_SPECIAL),
-                    RawDirEntry("sub", FileMode.Type.DIRECTORY),
+                    RawDirEntry(".", SftpFileType.DIRECTORY),
+                    RawDirEntry("..", SftpFileType.DIRECTORY),
+                    RawDirEntry("readme.md", SftpFileType.REGULAR),
+                    RawDirEntry("linked_dir", SftpFileType.SYMLINK),
+                    RawDirEntry("pipe.sock", SftpFileType.OTHER),
+                    RawDirEntry("sub", SftpFileType.DIRECTORY),
                 ),
                 "/tmp/work/sub" to mutableListOf(
-                    RawDirEntry("nested.txt", FileMode.Type.REGULAR),
+                    RawDirEntry("nested.txt", SftpFileType.REGULAR),
                 ),
                 "/tmp/work/linked_dir" to protectedTarget,
             ),
@@ -154,7 +150,7 @@ class SftpMutationsTest {
         var cur = "/deep"
         for (i in 0..70) {
             val nextName = "d$i"
-            tree[cur] = mutableListOf(RawDirEntry(nextName, FileMode.Type.DIRECTORY))
+            tree[cur] = mutableListOf(RawDirEntry(nextName, SftpFileType.DIRECTORY))
             cur = "$cur/$nextName"
         }
         val ops = FakeMutationOps(tree = tree)
@@ -168,7 +164,7 @@ class SftpMutationsTest {
         for (malicious in listOf("/etc/passwd", "../../outside", "sub/escape", "bad\u0000name", "")) {
             val ops = FakeMutationOps(
                 tree = mutableMapOf(
-                    "/tmp/victim" to mutableListOf(RawDirEntry(malicious, FileMode.Type.REGULAR)),
+                    "/tmp/victim" to mutableListOf(RawDirEntry(malicious, SftpFileType.REGULAR)),
                 ),
             )
             assertThrows("Expected IOException for '$malicious'", IOException::class.java) {
@@ -188,22 +184,22 @@ class SftpMutationsTest {
         val raceOnOpen: Boolean = false,
     ) : SftpCreateFileOps {
         val log = mutableListOf<String>()
-        var lastModes: EnumSet<OpenMode>? = null
+        var lastModes: EnumSet<SftpOpenMode>? = null
 
         override fun lstatExists(path: String): Boolean {
             log += "lstat:$path"
             return path in existingEntries
         }
 
-        override fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>) {
+        override fun createExclusiveEmpty(path: String, modes: EnumSet<SftpOpenMode>) {
             log += "open:$path"
             lastModes = EnumSet.copyOf(modes)
             if (raceOnOpen) {
                 existingEntries += path
-                throw SFTPException(StatusCode.FAILURE, "Failure")
+                throw SftpStatusException(SftpStatus.FAILURE, "Failure")
             }
             if (path in existingEntries) {
-                throw SFTPException(StatusCode.FILE_ALREADY_EXISTS, "File exists")
+                throw SftpStatusException(SftpStatus.FILE_ALREADY_EXISTS, "File exists")
             }
             existingEntries += path
         }
@@ -226,8 +222,8 @@ class SftpMutationsTest {
     @Test
     fun `createEmptyFile uses WRITE CREAT EXCL without TRUNC and validates names`() {
         val modes = createEmptyFileOpenModes()
-        assertEquals(EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL), modes)
-        assertFalse(OpenMode.TRUNC in modes)
+        assertEquals(EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL), modes)
+        assertFalse(SftpOpenMode.TRUNC in modes)
 
         val ops = FakeCreateFileOps()
         for (bad in listOf("", "   ", ".", "..", "sub/file.txt", "/etc/hosts", "a\nb", "a\rb", "a\u0000b")) {
@@ -241,7 +237,7 @@ class SftpMutationsTest {
         assertEquals("/srv/app/config.yaml", created.path)
         assertEquals("config.yaml", created.name)
         assertEquals(0L, created.size)
-        assertEquals(EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL), ops.lastModes)
+        assertEquals(EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL), ops.lastModes)
         assertEquals(
             listOf("lstat:/srv/app/config.yaml", "open:/srv/app/config.yaml", "stat:/srv/app/config.yaml"),
             ops.log,
@@ -298,8 +294,8 @@ class SftpMutationsTest {
     @Test
     fun `server status and authentication errors stop at precheck`() {
         val failures = listOf(
-            SFTPException(StatusCode.NO_SUCH_FILE, "missing"),
-            SFTPException(StatusCode.PERMISSION_DENIED, "denied"),
+            SftpStatusException(SftpStatus.NO_SUCH_FILE, "missing"),
+            SftpStatusException(SftpStatus.PERMISSION_DENIED, "denied"),
             com.briqt.moke.terminal.TailscaleSshAuthException(com.briqt.moke.terminal.TailscaleSshAuthFailureKind.entries.first(), "denied"),
         )
         for (failure in failures) {

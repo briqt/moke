@@ -1,14 +1,15 @@
 package com.briqt.moke.terminal.sftp
 
 import android.content.Context
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.PreviewRead
 import com.briqt.moke.core.uniffi.planPreview
-import com.briqt.moke.data.Route
-import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.Route
 import com.briqt.moke.localized
+import com.briqt.moke.terminal.RustExecConnection
 import com.briqt.moke.terminal.SshConnector
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
@@ -16,13 +17,6 @@ import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxRemote
 import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.execTmuxChannel
-import net.schmizz.sshj.sftp.FileAttributes
-import net.schmizz.sshj.sftp.FileMode
-import net.schmizz.sshj.sftp.OpenMode
-import net.schmizz.sshj.sftp.RenameFlags
-import net.schmizz.sshj.sftp.Response.StatusCode
-import net.schmizz.sshj.sftp.SFTPClient
-import net.schmizz.sshj.sftp.SFTPException
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -32,16 +26,18 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.EnumSet
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 
 /** An explicit approval failure needs a user retry, not a second hidden authentication. */
-internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean = failure !is TailscaleSshAuthException
+internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
+    failure !is TailscaleSshAuthException && failure !is CancellationException
 
 /** True when an SFTP status error came from a live server response rather than a broken transport. */
 internal fun isLiveServerSftpStatus(t: Throwable): Boolean =
-    t is SFTPException &&
-        t.statusCode != StatusCode.NO_CONNECTION &&
-        !t.statusCode.name.startsWith("CONNEC")
+    t is SftpStatusException &&
+        t.statusCode != SftpStatus.NO_CONNECTION &&
+        t.statusCode != SftpStatus.CONNECTION_LOST
 
 /** 远端目录里的一项。[mtime] 是 epoch 秒（SFTP 协议口径）。 */
 data class RemoteEntry(
@@ -65,8 +61,8 @@ data class RemoteStat(val size: Long, val mtime: Long, val isDir: Boolean)
  * "终端重连不打断传输"成立。mosh 主机本来就没有长连接可复用。代价是打开文件页要多一次握手，
  * 换来的是行为在 SSH / mosh / 无会话三种情况下完全一致。
  *
- * 线程约定：所有方法都是**阻塞**的，调用方自己切到 IO 线程。sshj 的 SFTPClient 不保证并发安全，
- * 因此一个 [SftpSession] 同一时刻只应有一个使用者（浏览一个、每条传输各自一个）。
+ * 除 [abort] 与取消认证外，所有操作都由调用方切到 IO 线程阻塞执行。
+ * 每个 [SftpSession] 同一时刻只应有一个使用者（浏览一个、每条传输各自一个）。
  */
 class SftpSession(
     host: HostSummary,
@@ -95,35 +91,26 @@ class SftpSession(
         return n
     }
 
-    @Volatile private var conn: SshConnector.Connected? = null
-    @Volatile private var sftp: SFTPClient? = null
+    private val conn = AtomicReference<RustExecConnection?>()
+    private val sftp = AtomicReference<RustSftpClient?>()
     @Volatile private var closed = false
 
-    /** 首次使用时才建连（打开文件页即连，失败有明确报错）。 */
-    private fun client(): SFTPClient {
-        check(!closed) { "session closed" }
-        sftp?.let { return it }
-        val connector = SshConnector(appContext) { notice = it }
-        // heartbeat=true 由 SshConnector 统一为目标与跳板开启心跳，防止停留浏览时连接被静默掐断。
-        val c = connector.connect(binding, heartbeat = true, authOwner = authenticationOwner)
-        if (closed) {
-            c.close()
-            throw java.io.IOException("session closed")
-        }
-        conn = c
-        if (closed) {
-            conn = null
-            c.close()
-            throw java.io.IOException("session closed")
-        }
-        return c.client.newSFTPClient().also { created ->
-            sftp = created
-            if (closed) {
-                sftp = null
-                runCatching { created.close() }
-                runCatching { c.close() }
-                throw java.io.IOException("session closed")
-            }
+    /** Publish each resource before the next blocking operation. Close also wins a late acquisition. */
+    private fun client(): RustSftpClient {
+        if (closed) throw IOException("session closed")
+        sftp.get()?.let { return it }
+        val connector = SshConnector(appContext, access) { notice = it }
+        val connected = connector.connectExec(binding, heartbeat = true, authOwner = authenticationOwner)
+        conn.set(connected)
+        try {
+            if (closed) throw IOException("session closed")
+            val opened = connected.openSftp()
+            sftp.set(opened)
+            if (closed) throw IOException("session closed")
+            return opened
+        } catch (failure: Throwable) {
+            resetConnection()
+            throw failure
         }
     }
 
@@ -139,7 +126,7 @@ class SftpSession(
         expectedOwner: TmuxOwnerProof?,
     ): String? {
         client()
-        val exec = conn?.exec ?: return null
+        val exec = conn.get()?.exec ?: return null
         val output = runCatching { execTmuxChannel(exec, TmuxRemote.shellCwd(scripts, nonce)) }.getOrNull() ?: return null
         return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
     }
@@ -151,7 +138,7 @@ class SftpSession(
      * 让用户对着"Software caused connection abort"点刷新是把实现细节甩给用户。
      * 只重试一次、且只对浏览类操作——传输有自己的断点与重试语义，不能在这里偷偷重来。
      */
-    private fun <T> withReconnect(cancelled: () -> Boolean = { false }, block: (SFTPClient) -> T): T = try {
+    private fun <T> withReconnect(cancelled: () -> Boolean = { false }, block: (RustSftpClient) -> T): T = try {
         block(client())
     } catch (t: Throwable) {
         if (closed || cancelled() || !shouldRetrySftpBrowse(t) || isLiveServerSftpStatus(t)) throw t
@@ -159,11 +146,15 @@ class SftpSession(
         block(client())
     }
 
-    private fun resetConnection() {
-        runCatching { sftp?.close() }
-        runCatching { conn?.close() }
-        sftp = null
-        conn = null
+    private fun resetConnection(abort: Boolean = false) {
+        val channel = sftp.getAndSet(null)
+        val connection = conn.getAndSet(null)
+        // Both operations only signal the native runtime. Always release the route, even on a late open.
+        try {
+            if (abort) channel?.abort() else channel?.close()
+        } finally {
+            connection?.close()
+        }
     }
 
     /** 远端家目录的绝对路径（`.` 的规范化结果）。 */
@@ -173,32 +164,28 @@ class SftpSession(
     fun canonicalize(path: String): String = withReconnect { it.canonicalize(path) }
 
     fun list(path: String): List<RemoteEntry> = withReconnect { it.ls(path) }
-        .filter { r -> isSafeWireEntryName(r.name) }
-        .map { r ->
-        val a = r.attributes
-        val type = a.mode.type
-        RemoteEntry(
-            name = r.name,
-            path = RemotePath.join(path, r.name),
-            // 符号链接指向目录时也应能点进去；ls 不跟随链接，故这里对链接单独 stat 一次。
-            isDir = type == FileMode.Type.DIRECTORY ||
-                (type == FileMode.Type.SYMLINK && runCatching { statType(r.path) }.getOrNull() == true),
-            isLink = type == FileMode.Type.SYMLINK,
-            size = a.size,
-            mtime = a.mtime,
-            permissions = permissionsOf(a.mode),
-        )
-    }
+        .filter { isSafeWireEntryName(it.name) }
+        .map { entry ->
+            val attrs = entry.attributes
+            val child = RemotePath.join(path, entry.name)
+            val link = attrs.type == SftpFileType.SYMLINK
+            RemoteEntry(
+                name = entry.name,
+                path = child,
+                // Listing reports the link itself. Only navigation needs to know whether it targets a directory.
+                isDir = attrs.type == SftpFileType.DIRECTORY ||
+                    (link && runCatching { client().stat(child).type == SftpFileType.DIRECTORY }.getOrDefault(false)),
+                isLink = link,
+                size = attrs.size,
+                mtime = attrs.mtime,
+                permissions = permissionsOf(attrs),
+            )
+        }
 
-    private fun statType(path: String): Boolean =
-        client().stat(path).mode.type == FileMode.Type.DIRECTORY
+    fun stat(path: String): RemoteStat? = withReconnect { readSftpStat(path, it::stat) }
 
-    fun stat(path: String): RemoteStat? = readSftpStat(path) { target ->
-        withReconnect { it.statExistence(target) }
-    }
-
-    private fun <T> mutateAfter(precheck: (SFTPClient) -> Unit, mutate: (SFTPClient) -> T): T =
-        runMutationWithPrecheck(::client, { closed }, ::resetConnection, precheck, mutate)
+    private fun <T> mutateAfter(precheck: (RustSftpClient) -> Unit, mutate: (RustSftpClient) -> T): T =
+        runMutationWithPrecheck(::client, { closed }, { resetConnection() }, precheck, mutate)
 
     fun mkdir(path: String) {
         val parent = if (path.startsWith("/")) RemotePath.parent(path) else "."
@@ -246,7 +233,7 @@ class SftpSession(
         val source = object : PreviewSource {
             override fun <T> withFile(block: (PreviewFile) -> T): T = withReconnect(cancelled) { s ->
                 checkPreviewActive(cancelled)
-                s.open(path, EnumSet.of(OpenMode.READ)).use { file -> block(PreviewFile(file::read)) }
+                s.open(path, EnumSet.of(SftpOpenMode.READ)).use { file -> block(previewFile(file::read)) }
             }
         }
         return source.readPreview(snapshot, cacheDir, cancelled, confirmed, onProgress)
@@ -259,8 +246,8 @@ class SftpSession(
         checkPreviewActive(cancelled)
         val snapshot = readSnapshotFromClient(s, path)
         if (snapshot.isDir) throw IOException("Target is a directory")
-        s.open(path, EnumSet.of(OpenMode.READ)).use { file ->
-            readPreviewTail(snapshot, cancelled, PreviewFile(file::read))
+        s.open(path, EnumSet.of(SftpOpenMode.READ)).use { file ->
+            readPreviewTail(snapshot, cancelled, previewFile(file::read))
         }
     }
 
@@ -276,7 +263,7 @@ class SftpSession(
             hasBom = decodedMeta.hasBom,
             lineEnding = decodedMeta.lineEnding,
         )
-        return mutateAfter({ it.statExistence(snapshot.path) }) {
+        return mutateAfter({ readSftpStat(snapshot.path, it::stat) }) {
             saveRemoteFile(saveOps(it), snapshot, bytes, forceOverwrite)
         }
     }
@@ -302,31 +289,26 @@ class SftpSession(
         }
     }
 
-    private fun readSnapshotFromClient(s: SFTPClient, path: String): RemoteFileSnapshot {
+    private fun readSnapshotFromClient(s: RustSftpClient, path: String): RemoteFileSnapshot {
         val linkAttrs = s.lstat(path)
-        val isSymlink = linkAttrs.mode.type == FileMode.Type.SYMLINK
+        val isSymlink = linkAttrs.type == SftpFileType.SYMLINK
         val targetAttrs = if (isSymlink) s.stat(path) else linkAttrs
         return RemoteFileSnapshot(
             path = path,
             name = RemotePath.name(path),
             size = targetAttrs.size,
             mtime = targetAttrs.mtime,
-            isDir = targetAttrs.mode.type == FileMode.Type.DIRECTORY,
+            isDir = targetAttrs.type == SftpFileType.DIRECTORY,
             isSymlink = isSymlink,
-            permissionsMask = targetAttrs.mode.permissionsMask,
-            permissions = permissionsOf(targetAttrs.mode, isLinkOverride = isSymlink),
+            permissionsMask = targetAttrs.permissionsMask,
+            permissions = permissionsOf(targetAttrs, isLinkOverride = isSymlink),
         )
     }
 
-    private fun createFileOps(s: SFTPClient): SftpCreateFileOps = object : SftpCreateFileOps {
-        override fun lstatExists(path: String): Boolean = try {
-            s.lstat(path)
-            true
-        } catch (e: SFTPException) {
-            if (e.statusCode == StatusCode.NO_SUCH_FILE) false else throw e
-        }
+    private fun createFileOps(s: RustSftpClient): SftpCreateFileOps = object : SftpCreateFileOps {
+        override fun lstatExists(path: String): Boolean = lstatOrNull(s, path) != null
 
-        override fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>) {
+        override fun createExclusiveEmpty(path: String, modes: EnumSet<SftpOpenMode>) {
             s.open(path, modes).close()
         }
 
@@ -334,7 +316,7 @@ class SftpSession(
             readSnapshotFromClient(s, path)
     }
 
-    private fun mutationOps(s: SFTPClient): SftpMutationOps = object : SftpMutationOps {
+    private fun mutationOps(s: RustSftpClient): SftpMutationOps = object : SftpMutationOps {
         override fun renameNoOverwrite(oldPath: String, newPath: String) {
             s.rename(oldPath, newPath)
         }
@@ -345,33 +327,25 @@ class SftpSession(
             s.rmdir(path)
         }
         override fun listRaw(dir: String): List<RawDirEntry> =
-            s.ls(dir).map { r -> RawDirEntry(r.name, r.attributes.mode.type) }
+            s.ls(dir).map { r -> RawDirEntry(r.name, r.attributes.type) }
     }
 
-    private fun saveOps(s: SFTPClient): SftpSaveOps = object : SftpSaveOps {
-        override fun statExistence(path: String): RemoteStat? =
-            readSftpStat(path) { target -> s.statExistence(target) }
+    private fun saveOps(s: RustSftpClient): SftpSaveOps = object : SftpSaveOps {
+        override fun statExistence(path: String): RemoteStat? = readSftpStat(path, s::stat)
 
         override fun isSymlinkNow(path: String): Boolean =
-            runCatching { s.lstat(path).mode.type == FileMode.Type.SYMLINK }.getOrDefault(false)
+            runCatching { s.lstat(path).type == SftpFileType.SYMLINK }.getOrDefault(false)
 
         override fun statSnapshot(path: String): RemoteFileSnapshot =
             readSnapshotFromClient(s, path)
 
         override fun writeExclusiveNew(path: String, bytes: ByteArray) {
             val remoteFile = try {
-                s.open(path, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL))
+                s.open(path, EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL))
             } catch (e: Exception) {
                 throw TempOpenFailedException(e)
             }
-            remoteFile.use { rf ->
-                var pos = 0
-                while (pos < bytes.size) {
-                    val len = minOf(BUFFER, bytes.size - pos)
-                    rf.write(pos.toLong(), bytes, pos, len)
-                    pos += len
-                }
-            }
+            remoteFile.use { writeContent(bytes, it::write) }
         }
 
         override fun chmod(path: String, permissionsMask: Int) {
@@ -379,11 +353,18 @@ class SftpSession(
         }
 
         override fun renameOverwrite(tmpPath: String, targetPath: String) {
-            s.rename(tmpPath, targetPath, EnumSet.of(RenameFlags.OVERWRITE))
+            s.rename(tmpPath, targetPath, overwrite = true)
         }
 
         override fun writeInPlaceTruncate(path: String, bytes: ByteArray) {
-            writeAll(s, path, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC), bytes)
+            s.open(path, EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.TRUNC)).use { file ->
+                if (bytes.isEmpty()) {
+                    // TRUNC is already set. Some servers also accept an explicit size update.
+                    runCatching { file.setLength(0L) }
+                } else {
+                    writeContent(bytes, file::write)
+                }
+            }
         }
 
         override fun rm(path: String) {
@@ -391,28 +372,9 @@ class SftpSession(
         }
     }
 
-    private fun writeAll(s: SFTPClient, path: String, modes: EnumSet<OpenMode>, bytes: ByteArray) {
-        s.open(path, modes).use { remoteFile ->
-            if (bytes.isEmpty()) {
-                if (OpenMode.TRUNC in modes) {
-                    runCatching { remoteFile.setLength(0L) }
-                }
-                return
-            }
-            var pos = 0
-            while (pos < bytes.size) {
-                val len = minOf(BUFFER, bytes.size - pos)
-                remoteFile.write(pos.toLong(), bytes, pos, len)
-                pos += len
-            }
-        }
-    }
-
     /**
      * 下载 [remote] 到 [sink]，从 [offset] 字节处开始（续传）。
-     *
-     * [onProgress] 收"已完成总字节数"（含 [offset]），[cancelled] 每块检查一次——sshj 没有软取消，
-     * 靠调用方关流/断连来打断，这里给一个协作式出口以便正常收尾。
+     * [onProgress] 收已完成总字节数（含 [offset]），[cancelled] 每块检查一次。
      */
     fun download(
         remote: String,
@@ -421,19 +383,8 @@ class SftpSession(
         onProgress: (Long) -> Unit,
         cancelled: () -> Boolean,
     ): Long {
-        client().open(remote, EnumSet.of(OpenMode.READ)).use { file ->
-            val buf = ByteArray(BUFFER)
-            var pos = offset
-            while (true) {
-                if (cancelled()) return pos
-                val n = file.read(pos, buf, 0, buf.size)
-                if (n <= 0) break
-                sink.write(buf, 0, n)
-                pos += n
-                onProgress(pos)
-            }
-            sink.flush()
-            return pos
+        return client().open(remote, EnumSet.of(SftpOpenMode.READ)).use { file ->
+            downloadBlocks(sink, offset, onProgress, cancelled, file::read)
         }
     }
 
@@ -452,18 +403,8 @@ class SftpSession(
     ): Long {
         if (cancelled()) return offset
         val modes = uploadOpenModes(offset, allowOverwrite)
-        client().open(remote, modes).use { file ->
-            val buf = ByteArray(BUFFER)
-            var pos = offset
-            while (true) {
-                if (cancelled()) return pos
-                val n = source.read(buf)
-                if (n <= 0) break
-                file.write(pos, buf, 0, n)
-                pos += n
-                onProgress(pos)
-            }
-            return pos
+        return client().open(remote, modes).use { file ->
+            uploadBlocks(source, offset, onProgress, cancelled, file::write)
         }
     }
 
@@ -476,14 +417,14 @@ class SftpSession(
         val s = client()
         if (lstatOrNull(s, path) == null) {
             try {
-                s.sftpEngine.makeDir(path, FileAttributes.Builder().withPermissions(PRIVATE_DIRECTORY_MODE).build())
-            } catch (e: SFTPException) {
+                s.mkdir(path, PRIVATE_DIRECTORY_MODE)
+            } catch (e: SftpStatusException) {
                 // Another upload may have created it first; the checks below decide either way.
                 if (lstatOrNull(s, path) == null) throw e
             }
         }
         val attrs = verifyAttachmentPath(path) { s.lstat(path) }
-        if (!attrs.isPrivate(FileMode.Type.DIRECTORY)) throw UnsafeAttachmentDirectory(path)
+        if (!attrs.isPrivate(SftpFileType.DIRECTORY)) throw UnsafeAttachmentDirectory(path)
     }
 
     /**
@@ -503,10 +444,10 @@ class SftpSession(
         cancelled: () -> Boolean,
     ): Boolean {
         val s = client()
-        val modes = EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+        val modes = EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL)
         val remote = try {
-            s.open(path, modes, FileAttributes.Builder().withPermissions(PRIVATE_FILE_MODE).build())
-        } catch (e: SFTPException) {
+            s.open(path, modes, PRIVATE_FILE_MODE)
+        } catch (e: SftpStatusException) {
             // SFTP v3 servers report an existing name as a generic failure; look before deciding.
             if (verifyAttachmentPath(directory) { lstatOrNull(s, path) } != null) return false
             throw e
@@ -525,7 +466,8 @@ class SftpSession(
                     val n = source.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
-                    remote.write(pos, buf, 0, n)
+                    if (cancelled()) throw CancellationException("upload cancelled")
+                    remote.write(pos, if (n == buf.size) buf else buf.copyOf(n))
                     pos += n
                     onProgress(pos)
                 }
@@ -539,46 +481,32 @@ class SftpSession(
         client().rm(path)
     }
 
-    private fun lstatOrNull(s: SFTPClient, path: String): FileAttributes? = try {
-        s.lstat(path)
-    } catch (e: SFTPException) {
-        if (e.statusCode == StatusCode.NO_SUCH_FILE) null else throw e
-    }
+    private fun lstatOrNull(s: RustSftpClient, path: String): SftpAttributes? = sftpStatOrNull { s.lstat(path) }
 
     /** Metadata only: page retirement must not wait for its IO cleanup job. */
     internal fun cancelAuthentication() = authenticationOwner.cancel()
 
-    /** Non-blocking abort safe to invoke from any thread: cancels pending auth and aborts sockets off-thread. */
+    /** Non-blocking abort from any thread, including while starting the subsystem. */
     fun abort() {
         closed = true
         cancelAuthentication()
-        val activeSftp = sftp
-        val activeConn = conn
-        if (activeSftp != null || activeConn != null) {
-            Thread({
-                activeConn?.abortSockets()
-                runCatching { activeSftp?.close() }
-                runCatching { activeConn?.close() }
-            }, "moke-sftp-abort").start()
-        }
+        resetConnection(abort = true)
     }
 
     override fun close() {
         closed = true
         cancelAuthentication()
-        runCatching { sftp?.close() }
-        runCatching { conn?.close() }
-        sftp = null
-        conn = null
+        resetConnection()
     }
 
-    private fun permissionsOf(mode: FileMode, isLinkOverride: Boolean = false): String = runCatching {
-        val m = mode.permissionsMask
-        buildString {
+    private fun permissionsOf(attrs: SftpAttributes, isLinkOverride: Boolean = false): String {
+        if (attrs.mode == null) return ""
+        val m = attrs.permissionsMask
+        return buildString {
             append(
                 when {
-                    isLinkOverride || mode.type == FileMode.Type.SYMLINK -> 'l'
-                    mode.type == FileMode.Type.DIRECTORY -> 'd'
+                    isLinkOverride || attrs.type == SftpFileType.SYMLINK -> 'l'
+                    attrs.type == SftpFileType.DIRECTORY -> 'd'
                     else -> '-'
                 }
             )
@@ -587,14 +515,21 @@ class SftpSession(
                 append(if (m and (1 shl (8 - i)) != 0) bits[i] else '-')
             }
         }
-    }.getOrDefault("")
+    }
 
     companion object {
-        /** 32KB：SFTP 单包上限通常 32KB 附近，再大不会更快，但内存占用要控住（v0.1.16 OOM 的教训）。 */
+        /** Small reads and attachment uploads keep a short cooperative cancellation interval. */
         const val BUFFER = 32 * 1024
         private const val PRIVATE_DIRECTORY_MODE = 0b111_000_000 // 0700
         private const val PRIVATE_FILE_MODE = 0b110_000_000 // 0600
     }
+}
+
+private fun previewFile(read: (Long, Int) -> ByteArray) = PreviewFile { offset, buffer, start, length ->
+    val bytes = read(offset, length)
+    if (bytes.size > length) throw IOException("Unexpected read length")
+    bytes.copyInto(buffer, start)
+    bytes.size
 }
 
 internal fun interface PreviewFile {

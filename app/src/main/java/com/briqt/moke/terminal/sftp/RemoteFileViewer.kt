@@ -429,7 +429,7 @@ internal fun randomTempHex8(): String {
  *   unless [forceOverwrite] is true.
  * - Symlink targets are written directly in-place (`WRITE | CREAT | TRUNC`) so the symlink itself is preserved.
  * - Regular files are written to a sibling hidden `.moke-tmp-<8hex>` file (`WRITE | CREAT | EXCL`), `chmod`ded
- *   to `snapshot.permissionsMask`, and atomically renamed with `RenameFlags.OVERWRITE` (`posix-rename@openssh.com`);
+ *   to `snapshot.permissionsMask`, and atomically renamed with `posix-rename@openssh.com`;
  *   if temp creation, `chmod`, or `OVERWRITE` rename fails, cleans up the temp file best-effort and falls back
  *   to in-place truncation write.
  */

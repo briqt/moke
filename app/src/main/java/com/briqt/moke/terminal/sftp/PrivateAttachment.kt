@@ -1,14 +1,11 @@
 package com.briqt.moke.terminal.sftp
 
 import java.io.Closeable
-import net.schmizz.sshj.sftp.FileAttributes
-import net.schmizz.sshj.sftp.FileMode
 
 private const val GROUP_AND_OTHERS = 0b000_111_111
 
-internal fun FileAttributes.isPrivate(type: FileMode.Type): Boolean =
-    has(FileAttributes.Flag.UIDGID) && has(FileAttributes.Flag.MODE) &&
-        mode.type == type && mode.permissionsMask and GROUP_AND_OTHERS == 0
+internal fun SftpAttributes.isPrivate(type: SftpFileType): Boolean =
+    uid != null && mode != null && this.type == type && permissionsMask and GROUP_AND_OTHERS == 0
 
 internal inline fun <T> verifyAttachmentPath(directory: String, read: () -> T): T = try {
     read()
@@ -19,8 +16,8 @@ internal inline fun <T> verifyAttachmentPath(directory: String, read: () -> T): 
 /** Close even on failed verification. Only verified paths are safe for rollback, including on close failure. */
 internal fun Closeable.writePrivateAttachment(
     directory: String,
-    fileAttributes: () -> FileAttributes,
-    directoryAttributes: () -> FileAttributes,
+    fileAttributes: () -> SftpAttributes,
+    directoryAttributes: () -> SftpAttributes,
     remove: () -> Unit,
     write: () -> Unit,
 ) {
@@ -30,7 +27,7 @@ internal fun Closeable.writePrivateAttachment(
             val safe = verifyAttachmentPath(directory) {
                 val file = fileAttributes()
                 val dir = directoryAttributes()
-                file.isPrivate(FileMode.Type.REGULAR) && dir.isPrivate(FileMode.Type.DIRECTORY) && file.uid == dir.uid
+                file.isPrivate(SftpFileType.REGULAR) && dir.isPrivate(SftpFileType.DIRECTORY) && file.uid == dir.uid
             }
             if (!safe) throw UnsafeAttachmentDirectory(directory)
             verified = true

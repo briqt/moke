@@ -5,29 +5,37 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.Route
-import net.schmizz.sshj.sftp.OpenMode
 import org.junit.Assert.*
 import org.junit.Test
 
 class UploadDestinationTest {
     private val host = Host(id = "target", host = "server.example", port = 22, username = "user")
 
+    @Test fun uploadFlagsMatchTheWireProtocol() {
+        fun flags(offset: Long, allowOverwrite: Boolean) =
+            uploadOpenModes(offset, allowOverwrite).fold(0) { bits, mode -> bits or mode.flag }
+        assertEquals(1, SftpOpenMode.READ.flag)
+        assertEquals(2, flags(1, false))
+        assertEquals(2 or 8 or 32, flags(0, false))
+        assertEquals(2 or 8 or 16, flags(0, true))
+    }
+
     @Test fun `an unconfirmed upload can only create a new file atomically`() {
         val modes = uploadOpenModes(0, false)
-        assertTrue(OpenMode.EXCL in modes)
-        assertTrue(OpenMode.CREAT in modes)
-        assertFalse(OpenMode.TRUNC in modes)
+        assertTrue(SftpOpenMode.EXCL in modes)
+        assertTrue(SftpOpenMode.CREAT in modes)
+        assertFalse(SftpOpenMode.TRUNC in modes)
     }
 
     @Test fun `only explicit replacement can truncate an existing file`() {
         val modes = uploadOpenModes(0, true)
-        assertTrue(OpenMode.TRUNC in modes)
-        assertFalse(OpenMode.EXCL in modes)
+        assertTrue(SftpOpenMode.TRUNC in modes)
+        assertFalse(SftpOpenMode.EXCL in modes)
     }
 
     @Test fun `resume never creates a missing file with a hole`() {
         val modes = uploadOpenModes(42, false)
-        assertEquals(setOf(OpenMode.WRITE), modes.toSet())
+        assertEquals(setOf(SftpOpenMode.WRITE), modes.toSet())
         assertEquals(modes, uploadOpenModes(42, true))
     }
 

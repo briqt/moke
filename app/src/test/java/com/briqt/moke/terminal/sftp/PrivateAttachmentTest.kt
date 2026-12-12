@@ -1,25 +1,27 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.SftpAttrs
 import java.io.Closeable
 import java.io.IOException
-import net.schmizz.sshj.sftp.FileAttributes
-import net.schmizz.sshj.sftp.FileMode.Type
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class PrivateAttachmentTest {
-    private fun attrs(type: Type, uid: Int? = 0, permissions: Int? = 0b110_000_000) =
-        FileAttributes.Builder().apply {
-            if (uid != null) withUIDGID(uid, 0)
-            if (permissions != null) withPermissions(permissions).withType(type)
-        }.build()
+    private fun attrs(type: UInt, uid: UInt? = 0u, permissions: Int? = 0b110_000_000) =
+        SftpAttributes(uid = uid, mode = permissions?.let { type or it.toUInt() })
 
-    private val file = attrs(Type.REGULAR)
-    private val dir = attrs(Type.DIRECTORY, permissions = 0b111_000_000)
+    private companion object {
+        const val REGULAR = 0x8000u
+        const val DIRECTORY = 0x4000u
+        const val SYMLINK = 0xa000u
+    }
 
-    private fun reject(f: () -> FileAttributes, d: () -> FileAttributes): UnsafeAttachmentDirectory {
+    private val file = attrs(REGULAR)
+    private val dir = attrs(DIRECTORY, permissions = 0b111_000_000)
+
+    private fun reject(f: () -> SftpAttributes, d: () -> SftpAttributes): UnsafeAttachmentDirectory {
         val events = mutableListOf<String>()
         val error = assertThrows(UnsafeAttachmentDirectory::class.java) {
             Closeable { events += "close" }.writePrivateAttachment(
@@ -30,23 +32,34 @@ class PrivateAttachmentTest {
         return error
     }
 
+    @Test fun incompleteWireOwnershipAndModesAreRejectedBeforeWriting() {
+        val metadata = SftpAttrs(size = null, mtime = null, uid = 0u, gid = 0u, mode = file.mode)
+        assertEquals(file, metadata.attributes())
+        val directory = metadata.copy(mode = dir.mode)
+        assertEquals(dir, directory.attributes())
+        for (incomplete in listOf(metadata.copy(uid = null), metadata.copy(gid = null), metadata.copy(mode = null))) {
+            reject({ incomplete.attributes() }, { dir })
+            reject({ file }, { incomplete.copy(mode = if (incomplete.mode == null) null else dir.mode).attributes() })
+        }
+    }
+
     @Test fun missingOwnerNeverMatchesEvenWhenTheOtherUidIsZero() {
-        val noFileUid = attrs(Type.REGULAR, uid = null)
-        val noDirUid = attrs(Type.DIRECTORY, uid = null)
+        val noFileUid = attrs(REGULAR, uid = null)
+        val noDirUid = attrs(DIRECTORY, uid = null)
         reject({ noFileUid }, { noDirUid })
         reject({ file }, { noDirUid })
         reject({ noFileUid }, { dir })
-        reject({ file }, { attrs(Type.DIRECTORY, uid = 1) })
+        reject({ file }, { attrs(DIRECTORY, uid = 1u) })
     }
 
     @Test fun verifyActualTypesAndPermissionsBeforeReadingSource() {
-        reject({ attrs(Type.REGULAR, permissions = null) }, { dir })
-        reject({ file }, { attrs(Type.DIRECTORY, permissions = null) })
-        reject({ attrs(Type.REGULAR, permissions = 0b110_100_000) }, { dir })
-        reject({ file }, { attrs(Type.DIRECTORY, permissions = 0b111_000_001) })
-        reject({ attrs(Type.SYMLINK) }, { dir })
+        reject({ attrs(REGULAR, permissions = null) }, { dir })
+        reject({ file }, { attrs(DIRECTORY, permissions = null) })
+        reject({ attrs(REGULAR, permissions = 0b110_100_000) }, { dir })
+        reject({ file }, { attrs(DIRECTORY, permissions = 0b111_000_001) })
+        reject({ attrs(SYMLINK) }, { dir })
         reject({ dir }, { dir })
-        reject({ file }, { attrs(Type.SYMLINK) })
+        reject({ file }, { attrs(SYMLINK) })
     }
 
     @Test fun failedStatClosesHandleAndMarksDirectoryUntrusted() {

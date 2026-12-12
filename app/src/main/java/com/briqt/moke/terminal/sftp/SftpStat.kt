@@ -1,8 +1,11 @@
 package com.briqt.moke.terminal.sftp
 
-import net.schmizz.sshj.sftp.FileAttributes
-import net.schmizz.sshj.sftp.FileMode
+/** Only a missing entry is absence. In particular, a failed lookup never authorizes a write. */
+internal inline fun sftpStatOrNull(lookup: () -> SftpAttributes): SftpAttributes? = try {
+    lookup()
+} catch (failure: SftpStatusException) {
+    if (failure.statusCode == SftpStatus.NO_SUCH_FILE) null else throw failure
+}
 
-/** lookup is sshj statExistence: only its real NO_SUCH_FILE result is null; all failures propagate. */
-internal fun readSftpStat(path: String, lookup: (String) -> FileAttributes?): RemoteStat? =
-    lookup(path)?.let { RemoteStat(it.size, it.mtime, it.mode.type == FileMode.Type.DIRECTORY) }
+internal fun readSftpStat(path: String, lookup: (String) -> SftpAttributes): RemoteStat? =
+    sftpStatOrNull { lookup(path) }?.let { RemoteStat(it.size, it.mtime, it.type == SftpFileType.DIRECTORY) }

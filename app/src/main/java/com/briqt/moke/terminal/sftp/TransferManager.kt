@@ -26,10 +26,13 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,7 +44,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import net.schmizz.sshj.sftp.SFTPException
 
 internal enum class AttemptAbort {
     CANCELLED,
@@ -53,6 +55,8 @@ internal class TransferAttempt(
     val attemptId: Long,
 ) {
     val abortReason = AtomicReference<AttemptAbort?>(null)
+    // Worker-owned checkpoint. Publishing UI progress is throttled, acknowledging a completed write is not.
+    var confirmedOffset: Long? = null
     private val closeable = AtomicReference<AutoCloseable?>(null)
 
     val isAborted: Boolean get() = abortReason.get() != null
@@ -417,7 +421,8 @@ class TransferManager internal constructor(
                     claimNextQueued() ?: run { pump = null; null }
                 } ?: return
                 runCatching { runOne(claimed.task, claimed.attempt) }.onFailure { t ->
-                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    // Closing one native session may cancel its call while the queue itself is still active.
+                    if (t is CancellationException) currentCoroutineContext().ensureActive()
                     failAttempt(claimed.attempt, t, null)
                 }
             }
@@ -511,16 +516,20 @@ class TransferManager internal constructor(
             val abort = attempt.abortReason.get()
             _tasks.value = _tasks.value.map { task ->
                 if (task.id != attempt.taskId) return@map task
+                val confirmed = attempt.confirmedOffset ?: task.done
                 when (abort) {
                     AttemptAbort.INTERRUPTED -> task.copy(
+                        done = confirmed,
                         state = TransferState.FAILED,
                         error = strings.interrupted(),
                     )
                     AttemptAbort.CANCELLED -> task.copy(
+                        done = confirmed,
                         state = TransferState.CANCELLED,
                         error = "",
                     )
                     null -> task.copy(
+                        done = confirmed,
                         state = TransferState.FAILED,
                         error = strings.describeFailure(t, notice),
                     )
@@ -589,7 +598,7 @@ class TransferManager internal constructor(
                 }
                 finishAttempt(attempt, pos)
             } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
+                if (t is CancellationException) currentCoroutineContext().ensureActive()
                 failAttempt(attempt, t, session.consumeNotice())
             } finally {
                 callbacks.detachCloseable(session)
@@ -670,7 +679,7 @@ class TransferManager internal constructor(
                     allowOverwrite = write == UploadWrite.REPLACE,
                 )
             }
-        } catch (t: SFTPException) {
+        } catch (t: SftpStatusException) {
             // EXCL closes the check/open race. A newly appeared file still requires explicit consent.
             if (write == UploadWrite.EXCLUSIVE && runCatching { session.stat(task.remotePath) != null }.getOrDefault(false)) {
                 throw IllegalStateException(strings.overwriteRequired(), t)
@@ -707,6 +716,7 @@ class TransferManager internal constructor(
     /** 进度更新做节流：每 250ms 或每 1MB 才推一次，避免高频重组把 UI 拖垮。 */
     private var lastProgressAt = 0L
     private fun progress(attempt: TransferAttempt, done: Long) {
+        attempt.confirmedOffset = done
         val now = System.currentTimeMillis()
         val prev = currentForAttempt(attempt)?.done ?: 0
         if (now - lastProgressAt < 250 && done - prev < 1_000_000) return

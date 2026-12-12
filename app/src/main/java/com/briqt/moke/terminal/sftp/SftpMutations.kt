@@ -2,10 +2,6 @@ package com.briqt.moke.terminal.sftp
 
 import java.io.IOException
 import java.util.EnumSet
-import net.schmizz.sshj.sftp.FileMode
-import net.schmizz.sshj.sftp.OpenMode
-import net.schmizz.sshj.sftp.Response.StatusCode
-import net.schmizz.sshj.sftp.SFTPException
 
 internal fun <C, T> runMutationWithPrecheck(
     client: () -> C,
@@ -28,12 +24,12 @@ internal const val MAX_DELETE_DEPTH = 64
 
 internal class SftpEntryExistsException(message: String) : IOException(message)
 
-internal fun createEmptyFileOpenModes(): EnumSet<OpenMode> =
-    EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+internal fun createEmptyFileOpenModes(): EnumSet<SftpOpenMode> =
+    EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL)
 
 internal interface SftpCreateFileOps {
     fun lstatExists(path: String): Boolean
-    fun createExclusiveEmpty(path: String, modes: EnumSet<OpenMode>)
+    fun createExclusiveEmpty(path: String, modes: EnumSet<SftpOpenMode>)
     fun statSnapshot(path: String): RemoteFileSnapshot
 }
 
@@ -52,9 +48,9 @@ internal fun performCreateEmptyFile(
     }
     try {
         ops.createExclusiveEmpty(targetPath, createEmptyFileOpenModes())
-    } catch (e: SFTPException) {
-        if (e.statusCode == StatusCode.FILE_ALREADY_EXISTS ||
-            (e.statusCode == StatusCode.FAILURE && runCatching { ops.lstatExists(targetPath) }.getOrDefault(false))
+    } catch (e: SftpStatusException) {
+        if (e.statusCode == SftpStatus.FILE_ALREADY_EXISTS ||
+            (e.statusCode == SftpStatus.FAILURE && runCatching { ops.lstatExists(targetPath) }.getOrDefault(false))
         ) {
             throw SftpEntryExistsException(existsMessage)
         }
@@ -65,7 +61,7 @@ internal fun performCreateEmptyFile(
 
 internal data class RawDirEntry(
     val name: String,
-    val type: FileMode.Type,
+    val type: SftpFileType,
 )
 
 internal interface SftpMutationOps {
@@ -157,7 +153,7 @@ private fun deleteDirectoryRecursive(
             throw IOException("Invalid remote directory entry name")
         }
         val childPath = RemotePath.join(dir, child.name)
-        if (child.type == FileMode.Type.DIRECTORY) {
+        if (child.type == SftpFileType.DIRECTORY) {
             deleteDirectoryRecursive(ops, childPath, depth + 1, maxDepth)
         } else {
             ops.rm(childPath)

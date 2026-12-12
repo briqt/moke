@@ -1,0 +1,76 @@
+package com.briqt.moke.terminal.sftp
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class SftpBlocksTest {
+    private val offset = 4_500_000_000L
+    private val source = ByteArray(SFTP_BLOCK_BYTES + 17) { (it % 251).toByte() }
+
+    @Test fun shortProviderReadsAreCombinedWithoutPaddingTheLastWrite() {
+        val input = object : ByteArrayInputStream(source) {
+            override fun read(dst: ByteArray, off: Int, len: Int): Int = super.read(dst, off, minOf(len, 8191))
+        }
+        val writes = mutableListOf<Int>()
+        val progress = mutableListOf<Long>()
+        val sent = ByteArrayOutputStream()
+        val end = uploadBlocks(input, offset, { progress += it }, { false }) { pos, bytes ->
+            assertEquals(offset + sent.size(), pos)
+            writes += bytes.size
+            sent.write(bytes)
+        }
+        assertArrayEquals(source, sent.toByteArray())
+        assertEquals(listOf(SFTP_BLOCK_BYTES, 17), writes)
+        assertEquals(listOf(offset + SFTP_BLOCK_BYTES, offset + source.size), progress)
+        assertEquals(offset + source.size, end)
+    }
+
+    @Test fun cancelledOrFailedWritesDoNotAdvancePastTheLastAcknowledgement() {
+        val progress = mutableListOf<Long>()
+        assertThrows(IOException::class.java) {
+            uploadBlocks(source.inputStream(), offset, { progress += it }, { false }) { pos, _ ->
+                if (pos != offset) throw IOException("closed")
+            }
+        }
+        assertEquals(listOf(offset + SFTP_BLOCK_BYTES), progress)
+        val input = source.inputStream()
+        val stopped = uploadBlocks(input, offset, { error("unexpected progress") }, { input.available() < source.size }) { _, _ ->
+            error("cancelled before submitting the write")
+        }
+        assertEquals(offset, stopped)
+    }
+
+    @Test fun downloadsUseActualLengthsAndStopBeforeWritingCancelledData() {
+        val sink = ByteArrayOutputStream()
+        val end = downloadBlocks(sink, offset, {}, { false }) { pos, length ->
+            assertEquals(SFTP_BLOCK_BYTES, length)
+            assertEquals(offset + sink.size(), pos)
+            source.copyOfRange(sink.size(), minOf(source.size, sink.size() + 10_003))
+        }
+        assertArrayEquals(source, sink.toByteArray())
+        assertEquals(offset + source.size, end)
+        var cancelled = false
+        val stopped = downloadBlocks(sink, end, { error("unexpected progress") }, { cancelled }) { _, _ ->
+            cancelled = true
+            byteArrayOf(1)
+        }
+        assertEquals(end, stopped)
+        assertEquals(source.size, sink.size())
+    }
+
+    @Test fun editorWritesCoverEveryByteOnce() {
+        val sink = ByteArrayOutputStream()
+        writeContent(byteArrayOf()) { _, _ -> error("unexpected empty write") }
+        writeContent(source) { pos, bytes ->
+            assertEquals(sink.size().toLong(), pos)
+            assertEquals(minOf(SFTP_BLOCK_BYTES, source.size - sink.size()), bytes.size)
+            sink.write(bytes)
+        }
+        assertArrayEquals(source, sink.toByteArray())
+    }
+}

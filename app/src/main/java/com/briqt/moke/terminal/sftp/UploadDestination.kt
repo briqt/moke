@@ -17,7 +17,6 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeEndpoint
 import com.briqt.moke.data.routeSpec
 import java.util.EnumSet
-import net.schmizz.sshj.sftp.OpenMode
 import org.json.JSONObject
 
 /** Connection identity captured when a file transfer is requested. */
@@ -116,9 +115,9 @@ internal fun uploadDestinationMatches(destination: UploadDestination?, route: Ro
 /** Upload metadata is a basename, never an absolute/relative path supplied by a document provider. */
 fun validUploadName(name: String): Boolean = name.isNotEmpty() && name != "." && name != ".." && '/' !in name && '\u0000' !in name
 
-internal fun uploadOpenModes(offset: Long, allowOverwrite: Boolean): EnumSet<OpenMode> =
+internal fun uploadOpenModes(offset: Long, allowOverwrite: Boolean): EnumSet<SftpOpenMode> =
     when (uploadWrite(offset, allowOverwrite)) {
-        UploadWrite.RESUME -> EnumSet.of(OpenMode.WRITE)
-        UploadWrite.REPLACE -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
-        UploadWrite.EXCLUSIVE -> EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)
+        UploadWrite.RESUME -> EnumSet.of(SftpOpenMode.WRITE)
+        UploadWrite.REPLACE -> EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.TRUNC)
+        UploadWrite.EXCLUSIVE -> EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL)
     }
