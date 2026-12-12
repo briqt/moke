@@ -130,6 +130,8 @@ class SessionTmuxTrackerTest {
             try {
                 assertTrue(mosh.transport is MoshTransport && mosh.usesMosh)
                 assertTrue(ssh.transport is SshTransport && !ssh.usesMosh && ssh.sshInsteadOfMosh)
+                assertEquals("SSH", ssh.protocol)
+                assertEquals("mosh", mosh.protocol)
                 // Authentication and tmux identity bind to the saved settings, which still say mosh.
                 assertTrue(ssh.host.useMosh)
                 assertTrue(manager.routeMatches(ssh, manager.storedRouteOf(host.id)))

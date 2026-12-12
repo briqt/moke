@@ -702,7 +702,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         val refresh = { refreshFeedback.refresh { vm.refreshTmux(ts) } }
                         val onPresented = remember(request.serial) { { vm.tmuxSheetPresented(request) } }
                         val viaJump = ts.jumpHost?.let { stringResource(R.string.tmux_via_jump, it.displayName) }.orEmpty()
-                        val targetLabel = tmuxTargetLabel(ts.host.protocol, ts.host.username, ts.host.host, ts.host.port, viaJump)
+                        val targetLabel = tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, viaJump)
                         val pick: suspend (TmuxSelection) -> Boolean = { selection ->
                             requestSession("session:${ts.id}", s) { vm.pickTmuxSession(request, selection) }
                         }

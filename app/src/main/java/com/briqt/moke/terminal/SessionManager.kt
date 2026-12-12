@@ -77,6 +77,8 @@ class TermSession(
 ) {
     /** Whether this session's transport is mosh; [host] keeps the saved settings that bind authentication. */
     val usesMosh: Boolean get() = host.useMosh && !sshInsteadOfMosh
+    /** Protocol label for this session, which may differ from the saved host after an SSH fallback. */
+    val protocol: String get() = if (sshInsteadOfMosh) "SSH" else host.protocol
 
     private val metadata = SessionMetadata(scopeKey, SessionDirectoryTarget(scopeKey, host.host, host.displayName))
     val directory: StateFlow<SessionDirectory?> = metadata.directory

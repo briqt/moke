@@ -199,7 +199,7 @@ fun TerminalScreen(
     } else {
         ""
     }
-    val tmuxTargetLabel = tmuxTargetLabel(ts.host.protocol, ts.host.username, ts.host.host, ts.host.port, tmuxRoute)
+    val tmuxTargetLabel = tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, tmuxRoute)
     val showTmux = tmuxSheetVisible
     var showForwards by remember(ts.id) { mutableStateOf(false) }
     val forwardEntries by (ts.forwards?.entries ?: NO_FORWARDS).collectAsState()
@@ -550,7 +550,7 @@ fun TerminalScreen(
             // 单行顶栏：会话名、协议、延迟排在同一行。状态栏保持可见。
             TerminalTopBar(
                 title = title,
-                protocol = ts.host.protocol,
+                protocol = ts.protocol,
                 isTelnet = ts.host.isTelnet,
                 alive = alive,
                 fontSizeSp = fontSizeSp,
