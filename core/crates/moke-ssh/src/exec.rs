@@ -1,0 +1,157 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Single-use, bounded command channels. Never replay an uncertain remote operation.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use russh::{Channel, ChannelMsg, client};
+use tokio::time::timeout;
+
+use crate::session::Stop;
+use crate::{IoKind, SshError, runtime};
+
+const OUTPUT_LIMIT: usize = 262_144;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecOutcome {
+    StillOpen,
+    Closed {
+        exit_status: Option<u32>,
+        stdout: Option<String>,
+        stderr: Option<String>,
+    },
+}
+
+/// Keep draining after overflow: an unread channel can stall all channels on this connection.
+struct Output(Option<Vec<u8>>);
+
+impl Output {
+    fn append(&mut self, data: &[u8]) {
+        if let Some(bytes) = &mut self.0 {
+            if data.len() > OUTPUT_LIMIT - bytes.len() {
+                self.0 = None;
+            } else {
+                bytes.extend_from_slice(data);
+            }
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        self.0.and_then(|bytes| String::from_utf8(bytes).ok())
+    }
+}
+
+pub struct ExecChannel {
+    channel: Mutex<Option<Channel<client::Msg>>>,
+    connection: Stop,
+    closed: Stop,
+}
+
+impl ExecChannel {
+    pub(crate) fn new(channel: Channel<client::Msg>, connection: Stop) -> Self {
+        Self {
+            channel: Mutex::new(Some(channel)),
+            connection,
+            closed: Stop::new(),
+        }
+    }
+
+    pub async fn run(
+        &self,
+        command: &str,
+        limit: Duration,
+        read_stderr: bool,
+    ) -> Result<ExecOutcome, SshError> {
+        if self.closed.stopped() || self.connection.stopped() {
+            return Err(SshError::Cancelled);
+        }
+        let Some(mut channel) = self.channel.lock().unwrap().take() else {
+            return Err(SshError::protocol("command channel already used"));
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.connection.cancelled() => Err(SshError::Cancelled),
+            _ = self.closed.cancelled() => Err(SshError::Cancelled),
+            outcome = timeout(limit, collect(&mut channel, command, read_stderr)) => {
+                outcome.unwrap_or(Ok(ExecOutcome::StillOpen))
+            }
+        };
+        if !matches!(result, Ok(ExecOutcome::Closed { .. })) {
+            close_channel(channel);
+        }
+        result
+    }
+
+    pub fn close(&self) {
+        self.closed.cancel();
+        if let Some(channel) = self.channel.lock().unwrap().take() {
+            close_channel(channel);
+        }
+    }
+}
+
+impl Drop for ExecChannel {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn close_channel(channel: Channel<client::Msg>) {
+    // Do not let a congested session extend a command deadline.
+    runtime::runtime().spawn(async move {
+        let _ = timeout(Duration::from_secs(1), channel.close()).await;
+    });
+}
+
+async fn collect(
+    channel: &mut Channel<client::Msg>,
+    command: &str,
+    read_stderr: bool,
+) -> Result<ExecOutcome, SshError> {
+    channel.exec(true, command).await?;
+    let mut stdout = Output(Some(Vec::new()));
+    let mut stderr = Output(read_stderr.then(Vec::new));
+    let mut status = None;
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            ChannelMsg::Data { data } => stdout.append(&data),
+            ChannelMsg::ExtendedData { data, ext: 1 } => stderr.append(&data),
+            ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+            ChannelMsg::Failure => return Err(SshError::protocol("exec request refused")),
+            ChannelMsg::Close => {
+                return Ok(ExecOutcome::Closed {
+                    exit_status: status,
+                    stdout: stdout.text(),
+                    stderr: stderr.text(),
+                });
+            }
+            _ => {}
+        }
+    }
+    // Only an explicit channel close proves that all the output was received.
+    Err(SshError::Io {
+        kind: IoKind::Reset,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_is_all_or_nothing_and_can_span_utf8_boundaries() {
+        let mut out = Output(Some(vec![b'x'; OUTPUT_LIMIT - 2]));
+        out.append(&[0xc3]);
+        out.append(&[0xa9]);
+        let text = out.text().unwrap();
+        assert_eq!(text.len(), OUTPUT_LIMIT);
+        assert!(text.ends_with('é'));
+        let mut out = Output(Some(vec![b'x'; OUTPUT_LIMIT]));
+        out.append(b"y");
+        out.append(b"z");
+        assert_eq!(out.text(), None);
+        assert_eq!(Output(Some(vec![0xff])).text(), None);
+    }
+}

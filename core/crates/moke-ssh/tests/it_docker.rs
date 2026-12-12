@@ -1,120 +1,225 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests against a disposable OpenSSH server with password login enabled, for example a
-//! throwaway container published on a random local port. Ignored by default; run with
-//!
-//! ```text
-//! MOKE_SSH_IT=127.0.0.1:2222 MOKE_SSH_IT_USER=<user> MOKE_SSH_IT_PASS=<password> \
-//!     cargo test -p moke-ssh --test it_docker -- --ignored
-//! ```
+//! Use disposable servers with distinct host keys. Set MOKE_SSH_IT to host:port,
+//! MOKE_SSH_IT_USER and MOKE_SSH_IT_PASS to the test credentials, then run
+//! `cargo test -p moke-ssh --test it_docker -- --ignored`. Additional endpoints
+//! use the same credentials. BEHIND is the address as seen from JUMP.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use moke_ssh::runtime::block_on;
 use moke_ssh::{
-    ConnectOptions, Credential, HostKeyInfo, HostKeyVerdict, HostKeyVerifier, SshError, SshSession,
-    Target,
+    ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SshConnect,
+    SshError, SshHooks, SshSession, Target,
 };
 
-struct Server {
-    target: Target,
-    password: String,
+fn var(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("set {name}"))
 }
 
-fn server() -> Server {
-    let addr = std::env::var("MOKE_SSH_IT").expect("set MOKE_SSH_IT=host:port");
-    let (host, port) = addr
-        .rsplit_once(':')
-        .expect("MOKE_SSH_IT must be host:port");
-    Server {
-        target: Target {
-            host: host.trim_matches(['[', ']']).to_owned(),
-            port: port.parse().expect("MOKE_SSH_IT port"),
-            user: std::env::var("MOKE_SSH_IT_USER").expect("set MOKE_SSH_IT_USER"),
-        },
-        password: std::env::var("MOKE_SSH_IT_PASS").expect("set MOKE_SSH_IT_PASS"),
+fn endpoint(name: &str) -> Target {
+    let addr = var(name);
+    let (host, port) = addr.rsplit_once(':').expect("expected host:port");
+    Target {
+        host: host.trim_matches(['[', ']']).to_owned(),
+        port: port.parse().expect("port"),
+        user: var("MOKE_SSH_IT_USER"),
     }
 }
 
-/// Answers with a fixed verdict and records every key it was shown.
-struct Fixed {
-    verdict: HostKeyVerdict,
-    seen: Mutex<Vec<HostKeyInfo>>,
+struct Hooks {
+    pinned: Mutex<Option<HostKeyInfo>>,
+    reads: Mutex<Vec<Hop>>,
+    credential: fn() -> Credential,
 }
 
-impl Fixed {
-    fn new(verdict: HostKeyVerdict) -> Arc<Self> {
+impl Hooks {
+    fn new(credential: fn() -> Credential) -> Arc<Self> {
         Arc::new(Self {
-            verdict,
-            seen: Mutex::new(Vec::new()),
+            pinned: Mutex::new(None),
+            reads: Mutex::new(Vec::new()),
+            credential,
         })
     }
-}
 
-impl HostKeyVerifier for Fixed {
-    fn verify(&self, key: &HostKeyInfo) -> HostKeyVerdict {
-        self.seen.lock().unwrap().push(key.clone());
-        self.verdict
+    fn password() -> Arc<Self> {
+        Self::new(|| Credential::Password(var("MOKE_SSH_IT_PASS")))
+    }
+
+    fn connect(self: &Arc<Self>, host: &str, jump: Option<&str>) -> Result<SshSession, SshError> {
+        let connect = SshConnect::new(
+            endpoint(host),
+            jump.map(endpoint),
+            ConnectOptions::default(),
+            self.clone(),
+        );
+        block_on(connect.connect())
     }
 }
 
-fn connect(server: &Server, password: &str, verifier: Arc<Fixed>) -> Result<SshSession, SshError> {
-    block_on(SshSession::connect(
-        &server.target,
-        Credential::Password(password.to_owned()),
-        verifier,
-        &ConnectOptions::default(),
-    ))
+impl SshHooks for Hooks {
+    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
+        Ok(())
+    }
+    fn verify_host_key(&self, hop: Hop, key: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
+        assert!(key.fingerprint().starts_with("SHA256:"));
+        if hop == Hop::Target
+            && self
+                .pinned
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| key.clone())
+                != key
+        {
+            return Ok(HostKeyVerdict::Changed);
+        }
+        Ok(HostKeyVerdict::Trust)
+    }
+    fn credentials(&self, hop: Hop) -> Result<Credential, SshError> {
+        self.reads.lock().unwrap().push(hop);
+        Ok((self.credential)())
+    }
+}
+
+fn run(session: &SshSession, command: &str) -> ExecOutcome {
+    block_on(async {
+        let channel = session.open_exec().await.unwrap();
+        channel
+            .run(command, Duration::from_secs(10), true)
+            .await
+            .unwrap()
+    })
+}
+
+fn check_login(session: SshSession) {
+    assert!(session.alive());
+    assert_eq!(
+        run(&session, "echo ok"),
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout: Some("ok\n".into()),
+            stderr: Some(String::new()),
+        }
+    );
+    session.close();
+    session.close();
+    assert!(!session.alive());
+    assert!(matches!(
+        block_on(session.open_exec()),
+        Err(SshError::Cancelled)
+    ));
 }
 
 #[test]
-#[ignore = "needs a disposable SSH server, see MOKE_SSH_IT"]
+#[ignore = "needs MOKE_SSH_IT"]
 fn password_login_runs_a_command() {
-    let server = server();
-    let verifier = Fixed::new(HostKeyVerdict::Trust);
-    let session = connect(&server, &server.password, Arc::clone(&verifier)).unwrap();
-
-    let out = block_on(session.exec("echo ok")).unwrap();
-    assert_eq!(out.stdout, b"ok\n");
-    assert_eq!(out.exit_status, Some(0));
-
-    let out = block_on(session.exec("echo err >&2; exit 3")).unwrap();
-    assert_eq!(out.stderr, b"err\n");
-    assert_eq!(out.exit_status, Some(3));
-
-    block_on(session.close());
-
-    let seen = verifier.seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert!(seen[0].fingerprint().starts_with("SHA256:"));
+    let hooks = Hooks::password();
+    let session = hooks.connect("MOKE_SSH_IT", None).unwrap();
+    assert_eq!(
+        run(&session, "echo err >&2; exit 3"),
+        ExecOutcome::Closed {
+            exit_status: Some(3),
+            stdout: Some(String::new()),
+            stderr: Some("err\n".into()),
+        },
+    );
+    check_login(session);
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Target]);
 }
 
 #[test]
-#[ignore = "needs a disposable SSH server, see MOKE_SSH_IT"]
+#[ignore = "needs MOKE_SSH_IT"]
 fn wrong_password_is_auth_failed() {
-    let server = server();
-    let wrong = format!("{}-wrong", server.password);
-    let err = connect(&server, &wrong, Fixed::new(HostKeyVerdict::Trust)).err();
-    assert_eq!(err, Some(SshError::AuthFailed));
+    let hooks = Hooks::new(|| Credential::Password(var("MOKE_SSH_IT_PASS") + "-wrong"));
+    assert_eq!(
+        hooks.connect("MOKE_SSH_IT", None).err(),
+        Some(SshError::AuthFailed)
+    );
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Target]);
 }
 
 #[test]
-#[ignore = "needs a disposable SSH server, see MOKE_SSH_IT"]
-fn host_key_verdicts_stop_the_handshake() {
-    let server = server();
-    let err = connect(
-        &server,
-        &server.password,
-        Fixed::new(HostKeyVerdict::Reject),
-    )
-    .err();
-    assert_eq!(err, Some(SshError::HostKeyRejected));
-    let err = connect(
-        &server,
-        &server.password,
-        Fixed::new(HostKeyVerdict::Changed),
-    )
-    .err();
+#[ignore = "needs a keyboard-interactive-only MOKE_SSH_IT_KI"]
+fn keyboard_interactive_uses_the_same_password() {
+    let hooks = Hooks::password();
+    check_login(hooks.connect("MOKE_SSH_IT_KI", None).unwrap());
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Target]);
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT_ED25519 and MOKE_SSH_IT_RSA key paths and MOKE_SSH_IT_PASSPHRASE"]
+fn encrypted_private_keys() {
+    fn key(name: &str) -> Credential {
+        Credential::Key {
+            pem: std::fs::read_to_string(var(name)).unwrap(),
+            passphrase: Some(var("MOKE_SSH_IT_PASSPHRASE")),
+        }
+    }
+    let ed = Hooks::new(|| key("MOKE_SSH_IT_ED25519"));
+    let rsa = Hooks::new(|| key("MOKE_SSH_IT_RSA"));
+    for hooks in [ed, rsa] {
+        check_login(hooks.connect("MOKE_SSH_IT", None).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT and MOKE_SSH_IT_JUMP with different host keys"]
+fn changed_host_key_stops_before_credentials() {
+    let hooks = Hooks::password();
+    check_login(hooks.connect("MOKE_SSH_IT", None).unwrap());
+    let err = hooks.connect("MOKE_SSH_IT_JUMP", None).err();
     assert_eq!(err, Some(SshError::HostKeyChanged));
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Target]);
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT_JUMP and MOKE_SSH_IT_BEHIND"]
+fn jump_authenticates_each_hop_once() {
+    let hooks = Hooks::password();
+    check_login(
+        hooks
+            .connect("MOKE_SSH_IT_BEHIND", Some("MOKE_SSH_IT_JUMP"))
+            .unwrap(),
+    );
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Jump, Hop::Target]);
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT_MLKEM"]
+fn negotiated_hybrid_key_exchange() {
+    let session = Hooks::password()
+        .connect("MOKE_SSH_IT_MLKEM", None)
+        .unwrap();
+    assert_eq!(session.kex_algorithm(), Some("mlkem768x25519-sha256"));
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn commands_are_bounded_and_single_use() {
+    let session = Hooks::password().connect("MOKE_SSH_IT", None).unwrap();
+    let overflow = run(&session, "head -c 262145 /dev/zero; echo err >&2");
+    assert_eq!(
+        overflow,
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout: None,
+            stderr: Some("err\n".into()),
+        }
+    );
+    let invalid = run(&session, "printf '\\377'; head -c 262145 /dev/zero >&2");
+    assert_eq!(
+        invalid,
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout: None,
+            stderr: None,
+        }
+    );
+    let channel = block_on(session.open_exec()).unwrap();
+    let late = block_on(channel.run("sleep 2", Duration::from_millis(50), false)).unwrap();
+    assert_eq!(late, ExecOutcome::StillOpen);
+    assert!(block_on(channel.run("echo retry", Duration::from_secs(1), false)).is_err());
+    check_login(session);
 }

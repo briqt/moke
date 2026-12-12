@@ -1,24 +1,29 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A single authenticated SSH connection.
-//!
-//! Direct TCP and password authentication only; network dialing, jump hosts, key and
-//! approval-based authentication and cancellation build on this type.
+//! A single-use connection attempt and its authenticated route.
 
-use std::sync::Arc;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
-use russh::{ChannelMsg, Disconnect};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
-use crate::error::{IoKind, SshError};
-use crate::hostkey::{HostKeyInfo, HostKeyVerdict, HostKeyVerifier};
+use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, SshHooks, auth, dial};
 
-/// Where to connect and as whom.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
+const KEEPALIVE: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub host: String,
@@ -26,43 +31,110 @@ pub struct Target {
     pub user: String,
 }
 
-/// Authentication material, read at handshake time.
+/// Read once per hop, after key exchange. Deliberately not printable.
 pub enum Credential {
     Password(String),
+    Key {
+        pem: String,
+        passphrase: Option<String>,
+    },
+    None,
 }
 
-/// Connection timing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConnectOptions {
-    /// Name resolution plus TCP connect.
-    pub connect_timeout: Duration,
-    /// SSH handshake, host key decision and authentication.
-    pub handshake_timeout: Duration,
-    /// Keepalive request interval once connected.
-    pub keepalive_interval: Duration,
+    pub keepalive: bool,
+    pub trust_wait: bool,
 }
 
-impl Default for ConnectOptions {
-    fn default() -> Self {
+/// A one-way signal shared by the caller, session task and any open channels.
+#[derive(Clone)]
+pub(crate) struct Stop(watch::Sender<bool>);
+
+impl Stop {
+    pub(crate) fn new() -> Self {
+        Self(watch::Sender::new(false))
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let mut rx = self.0.subscribe();
+        let _ = rx.wait_for(|closed| *closed).await;
+    }
+}
+
+/// Key exchange runs in a separate task. Dropping the connect future alone cannot
+/// wake that task if it is already blocked reading or writing the underlying stream.
+struct Transport<S> {
+    inner: S,
+    cancelled: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl<S> Transport<S> {
+    fn new(inner: S, stop: Stop) -> Self {
         Self {
-            connect_timeout: Duration::from_secs(15),
-            handshake_timeout: Duration::from_secs(30),
-            keepalive_interval: Duration::from_secs(30),
+            inner,
+            cancelled: Box::pin(async move { stop.cancelled().await }),
+        }
+    }
+
+    fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if self.cancelled.as_mut().poll(cx).is_ready() {
+            // The session may poll shutdown after a failed read.
+            self.cancelled = Box::pin(std::future::ready(()));
+            Err(io::ErrorKind::ConnectionAborted.into())
+        } else {
+            Ok(())
         }
     }
 }
 
-/// Result of a finished remote command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecOutput {
-    /// `None` when the server closed the channel without reporting a status.
-    pub exit_status: Option<u32>,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
+impl<S: AsyncRead + Unpin> AsyncRead for Transport<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Transport<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx)?;
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.check(cx).is_err() {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 struct ClientHandler {
-    verifier: Arc<dyn HostKeyVerifier>,
+    hooks: Arc<dyn SshHooks>,
+    hop: Hop,
+    stop: Stop,
+    approval: Arc<AtomicBool>,
+    banner_failed: Arc<AtomicBool>,
+    kex: Arc<OnceLock<String>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -70,139 +142,321 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, SshError> {
         let info = HostKeyInfo::from_server_key(key);
-        let verifier = Arc::clone(&self.verifier);
-        let verdict = tokio::task::spawn_blocking(move || verifier.verify(&info))
-            .await
-            .map_err(|_| SshError::Callback)?;
+        let hooks = self.hooks.clone();
+        let hop = self.hop;
+        let verdict = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return Err(SshError::Cancelled),
+            result = spawn_blocking(move || hooks.verify_host_key(hop, &info)) => result.map_err(|_| SshError::Callback)??,
+        };
         match verdict {
             HostKeyVerdict::Trust => Ok(true),
             HostKeyVerdict::Reject => Err(SshError::HostKeyRejected),
             HostKeyVerdict::Changed => Err(SshError::HostKeyChanged),
         }
     }
-}
 
-fn client_config(options: &ConnectOptions) -> client::Config {
-    client::Config {
-        keepalive_interval: Some(options.keepalive_interval),
-        // Keepalives are sent but a missing reply never ends the session.
-        keepalive_max: 0,
-        nodelay: true,
-        ..Default::default()
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        names: &russh::Names,
+        _: &mut client::Session,
+    ) -> Result<(), SshError> {
+        self.kex.get_or_init(|| names.kex.as_ref().to_owned());
+        Ok(())
     }
-}
 
-async fn dial(host: &str, port: u16) -> Result<TcpStream, SshError> {
-    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| SshError::Io {
-            kind: IoKind::UnknownHost,
-        })?
-        .collect();
-    let mut last = SshError::Io {
-        kind: IoKind::UnknownHost,
-    };
-    for addr in addrs {
-        match TcpStream::connect(addr).await {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = e.into(),
+    async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<(), SshError> {
+        if !self.approval.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let hooks = self.hooks.clone();
+        let hop = self.hop;
+        let text = banner.to_owned();
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Err(SshError::Cancelled),
+            result = spawn_blocking(move || hooks.auth_banner(hop, &text)) => {
+                if !matches!(result, Ok(Ok(()))) {
+                    // The authentication handle receives a generic rejection when the handler exits.
+                    self.banner_failed.store(true, Ordering::Release);
+                    return Err(SshError::Callback);
+                }
+                Ok(())
+            },
         }
     }
-    Err(last)
 }
 
-/// An authenticated connection. Dropping it closes the transport.
-pub struct SshSession {
+/// Scoped guard for both the pending handshake and the live session. The target
+/// must be retired before the transport carrying its direct channel.
+struct Route {
+    target: Stop,
+    jump: Stop,
+}
+
+impl Drop for Route {
+    fn drop(&mut self) {
+        self.target.cancel();
+        self.jump.cancel();
+    }
+}
+
+pub struct SshConnect {
+    target: Target,
+    jump: Option<Target>,
+    options: ConnectOptions,
+    hooks: Arc<dyn SshHooks>,
+    stop: Stop,
+    jump_stop: Stop,
+    started: AtomicBool,
+}
+
+impl SshConnect {
+    pub fn new(
+        target: Target,
+        jump: Option<Target>,
+        options: ConnectOptions,
+        hooks: Arc<dyn SshHooks>,
+    ) -> Self {
+        Self {
+            target,
+            jump,
+            options,
+            hooks,
+            stop: Stop::new(),
+            jump_stop: Stop::new(),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.stop.cancel();
+        self.jump_stop.cancel();
+    }
+
+    pub async fn connect(&self) -> Result<SshSession, SshError> {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return Err(SshError::protocol("connection attempt already used"));
+        }
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Err(SshError::Cancelled),
+            result = self.establish() => result,
+        }
+    }
+
+    async fn before_dial(&self, hop: Hop) -> Result<(), SshError> {
+        let hooks = self.hooks.clone();
+        spawn_blocking(move || hooks.before_dial(hop))
+            .await
+            .map_err(|_| SshError::Callback)?
+    }
+
+    async fn establish(&self) -> Result<SshSession, SshError> {
+        let route = Route {
+            target: self.stop.clone(),
+            jump: self.jump_stop.clone(),
+        };
+        let (first, hop) = match &self.jump {
+            Some(jump) => (jump, Hop::Jump),
+            None => (&self.target, Hop::Target),
+        };
+        self.before_dial(hop).await?;
+        let stream = dial::dial(first, hop, self.hooks.clone(), CONNECT_TIMEOUT).await?;
+        stream.set_nodelay(true)?;
+        let (target, jump) = if hop == Hop::Jump {
+            let jump = self.login(stream, first, hop, &route.jump).await?;
+            self.before_dial(Hop::Target).await?;
+            let channel = timeout(
+                CONNECT_TIMEOUT,
+                jump.handle.channel_open_direct_tcpip(
+                    self.target.host.as_str(),
+                    u32::from(self.target.port),
+                    "127.0.0.1",
+                    0,
+                ),
+            )
+            .await??;
+            let target = self
+                .login(
+                    channel.into_stream(),
+                    &self.target,
+                    Hop::Target,
+                    &route.target,
+                )
+                .await?;
+            (target, Some(jump))
+        } else {
+            (self.login(stream, first, hop, &route.target).await?, None)
+        };
+        Ok(SshSession {
+            route,
+            target,
+            jump,
+        })
+    }
+
+    async fn login<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        stream: S,
+        endpoint: &Target,
+        hop: Hop,
+        stop: &Stop,
+    ) -> Result<Link, SshError> {
+        let config = Arc::new(client::Config {
+            preferred: crate::hostkey::preferred(),
+            keepalive_interval: self.options.keepalive.then_some(KEEPALIVE),
+            keepalive_max: 0,
+            nodelay: true,
+            ..Default::default()
+        });
+        let kex = Arc::new(OnceLock::new());
+        let approval = Arc::new(AtomicBool::new(false));
+        let banner_failed = Arc::new(AtomicBool::new(false));
+        let handler = ClientHandler {
+            hooks: self.hooks.clone(),
+            hop,
+            stop: stop.clone(),
+            approval: approval.clone(),
+            banner_failed: banner_failed.clone(),
+            kex: kex.clone(),
+        };
+        let limit = if self.options.trust_wait {
+            TRUST_TIMEOUT
+        } else {
+            HANDSHAKE_TIMEOUT
+        };
+        let mut handle = timeout(
+            limit,
+            client::connect_stream(config, Transport::new(stream, stop.clone()), handler),
+        )
+        .await??;
+        let hooks = self.hooks.clone();
+        let cancelled = self.stop.clone();
+        let credential = spawn_blocking(move || {
+            if cancelled.stopped() {
+                return Err(SshError::Cancelled);
+            }
+            hooks.credentials(hop)
+        })
+        .await
+        .map_err(|_| SshError::Callback)??;
+        approval.store(matches!(credential, Credential::None), Ordering::Release);
+        let result =
+            auth::authenticate(&mut handle, &endpoint.user, credential, HANDSHAKE_TIMEOUT).await;
+        if banner_failed.load(Ordering::Acquire) {
+            return Err(SshError::Callback);
+        }
+        result?;
+        Ok(Link { handle, kex })
+    }
+}
+
+struct Link {
     handle: Handle<ClientHandler>,
+    kex: Arc<OnceLock<String>>,
+}
+
+pub struct SshSession {
+    route: Route,
+    target: Link,
+    jump: Option<Link>,
 }
 
 impl SshSession {
-    /// Connects directly over TCP, verifies the host key and authenticates.
-    pub async fn connect(
-        target: &Target,
-        credential: Credential,
-        verifier: Arc<dyn HostKeyVerifier>,
-        options: &ConnectOptions,
-    ) -> Result<Self, SshError> {
-        let stream = timeout(options.connect_timeout, dial(&target.host, target.port)).await??;
-        let config = Arc::new(client_config(options));
-        let handler = ClientHandler { verifier };
-        timeout(options.handshake_timeout, async move {
-            let mut handle = client::connect_stream(config, stream, handler).await?;
-            let Credential::Password(password) = credential;
-            let auth = handle
-                .authenticate_password(target.user.as_str(), password)
-                .await?;
-            if !auth.success() {
-                return Err(SshError::AuthFailed);
-            }
-            Ok(Self { handle })
-        })
-        .await?
+    pub fn alive(&self) -> bool {
+        !self.route.target.stopped()
+            && !self.target.handle.is_closed()
+            && self.jump.as_ref().is_none_or(|j| !j.handle.is_closed())
     }
 
-    /// Runs `command` on a new channel and collects its output until the channel closes.
-    pub async fn exec(&self, command: &str) -> Result<ExecOutput, SshError> {
-        let mut channel = self.handle.channel_open_session().await?;
-        channel.exec(true, command).await?;
-        let mut out = ExecOutput {
-            exit_status: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => out.stdout.extend_from_slice(&data),
-                ChannelMsg::ExtendedData { data, ext: 1 } => out.stderr.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => out.exit_status = Some(exit_status),
-                ChannelMsg::Failure => return Err(SshError::protocol("exec request refused")),
-                _ => {}
-            }
+    /// Name of the initial key exchange negotiated with the final endpoint.
+    pub fn kex_algorithm(&self) -> Option<&str> {
+        self.target.kex.get().map(String::as_str)
+    }
+
+    pub async fn open_exec(&self) -> Result<ExecChannel, SshError> {
+        let stop = &self.route.target;
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(SshError::Cancelled),
+            channel = timeout(HANDSHAKE_TIMEOUT, self.target.handle.channel_open_session()) => {
+                Ok(ExecChannel::new(channel??, stop.clone()))
+            },
         }
-        Ok(out)
     }
 
-    /// Whether the transport has ended.
-    pub fn is_closed(&self) -> bool {
-        self.handle.is_closed()
-    }
-
-    /// Sends a disconnect; errors are ignored because the session is being discarded.
-    pub async fn close(&self) {
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "", "en")
-            .await;
+    pub fn close(&self) {
+        self.route.target.cancel();
+        self.route.jump.cancel();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::block_on;
+    use crate::{IoKind, runtime::block_on};
 
     struct Never;
 
-    impl HostKeyVerifier for Never {
-        fn verify(&self, _: &HostKeyInfo) -> HostKeyVerdict {
+    impl SshHooks for Never {
+        fn before_dial(&self, _: Hop) -> Result<(), SshError> {
+            Ok(())
+        }
+        fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
             unreachable!("no handshake should take place")
+        }
+        fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
+            unreachable!("no authentication should take place")
         }
     }
 
-    fn connect_to(host: &str, port: u16) -> Result<SshSession, SshError> {
+    fn attempt(host: &str, port: u16) -> SshConnect {
         let target = Target {
             host: host.into(),
             port,
             user: "nobody".into(),
         };
-        block_on(SshSession::connect(
-            &target,
-            Credential::Password(String::new()),
-            Arc::new(Never),
-            &ConnectOptions::default(),
-        ))
+        SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Never))
     }
 
+    fn connect_to(host: &str, port: u16) -> Result<SshSession, SshError> {
+        block_on(attempt(host, port).connect())
+    }
+
+    #[test]
+    fn cancelled_before_dial_is_terminal() {
+        let connect = attempt("127.0.0.1", 1);
+        connect.cancel();
+        assert_eq!(block_on(connect.connect()).err(), Some(SshError::Cancelled));
+        assert!(block_on(connect.connect()).is_err());
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_stalled_key_exchange_and_closes_the_socket() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connect = Arc::new(attempt("127.0.0.1", listener.local_addr().unwrap().port()));
+        let worker = connect.clone();
+        let task = std::thread::spawn(move || block_on(worker.connect()).err());
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket.write_all(b"SSH-2.0-test\r\n").unwrap();
+        let mut byte = [0];
+        while byte[0] != b'\n' {
+            socket.read_exact(&mut byte).unwrap();
+        }
+        // The binary packet begins only after the reader task has taken ownership.
+        socket.read_exact(&mut byte).unwrap();
+        let start = std::time::Instant::now();
+        connect.cancel();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert_eq!(task.join().unwrap(), Some(SshError::Cancelled));
+        socket.read_to_end(&mut Vec::new()).unwrap();
+    }
     #[test]
     fn closed_port_is_refused() {
         // Bind then drop to obtain a local port with no listener.

@@ -7,15 +7,21 @@
 //! the types defined here, so `russh` / `russh-sftp` types never cross the crate boundary and
 //! upstream API changes stay contained in this crate.
 
+mod auth;
+mod dial;
 pub mod error;
+mod exec;
+pub mod hooks;
 pub mod hostkey;
 pub mod keys;
 pub mod runtime;
 pub mod session;
 
 pub use error::{IoKind, SshError, TailscaleAuthKind};
-pub use hostkey::{HostKeyInfo, HostKeyVerdict, HostKeyVerifier};
-pub use session::{ConnectOptions, Credential, ExecOutput, SshSession, Target};
+pub use exec::{ExecChannel, ExecOutcome};
+pub use hooks::{DialTicket, Hop, SshHooks};
+pub use hostkey::{HostKeyInfo, HostKeyVerdict};
+pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
 
 /// Version of this crate, for diagnostics.
 pub fn version() -> &'static str {

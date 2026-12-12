@@ -8,10 +8,33 @@
 //! already stores.
 
 use russh::keys::ssh_key::Fingerprint;
-use russh::keys::ssh_key::public::KeyData;
+use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData};
+use russh::keys::ssh_key::sha2::{Digest, Sha256};
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 
 use crate::error::SshError;
+
+/// Retain the existing preference for larger ECDSA curves on hosts with several keys.
+/// Certificate trust is pinned to the enclosed host key as for an ordinary key.
+pub(crate) fn preferred() -> russh::Preferred {
+    use russh::keys::ssh_key::{Algorithm, EcdsaCurve};
+    let mut preferred = russh::Preferred::default();
+    preferred.key.to_mut().sort_by_key(|a| match a {
+        Algorithm::Ed25519 => 0,
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP521,
+        } => 1,
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP384,
+        } => 2,
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        } => 3,
+        _ => 4,
+    });
+    preferred.host_key_certificates = preferred.key.clone();
+    preferred
+}
 
 /// What the host is asked to trust.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +43,8 @@ pub struct HostKeyInfo {
     pub key_type: String,
     /// SHA-256 of the public key's SSH wire encoding.
     pub sha256: [u8; 32],
+    /// Legacy SHA-256 of the same key encoded as X.509 SubjectPublicKeyInfo.
+    pub legacy_spki_sha256: Option<String>,
 }
 
 impl HostKeyInfo {
@@ -45,6 +70,8 @@ impl HostKeyInfo {
         Self {
             key_type: key.algorithm().as_str().to_owned(),
             sha256,
+            legacy_spki_sha256: spki(key)
+                .map(|der| Fingerprint::Sha256(Sha256::digest(der).into()).to_string()),
         }
     }
 
@@ -63,11 +90,65 @@ pub enum HostKeyVerdict {
     Changed,
 }
 
-/// Decides whether a server key is trusted.
-///
-/// Called on a blocking thread, so an implementation may wait for the user.
-pub trait HostKeyVerifier: Send + Sync {
-    fn verify(&self, key: &HostKeyInfo) -> HostKeyVerdict;
+// Only encode public values already decoded by the SSH parser. DER lengths are
+// definite and minimal, and a positive INTEGER sometimes needs a leading zero.
+fn der(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if value.len() < 128 {
+        out.push(value.len() as u8);
+    } else {
+        let len = value.len().to_be_bytes();
+        let n = value.len().leading_zeros() as usize / 8;
+        out.push(0x80 | (len.len() - n) as u8);
+        out.extend_from_slice(&len[n..]);
+    }
+    out.extend_from_slice(value);
+    out
+}
+
+fn integer(bytes: &[u8]) -> Vec<u8> {
+    if bytes.is_empty() || bytes[0] >= 128 {
+        der(2, &[&[0][..], bytes].concat())
+    } else {
+        der(2, bytes)
+    }
+}
+
+fn spki(key: &KeyData) -> Option<Vec<u8>> {
+    let (algorithm, bits) = match key {
+        KeyData::Ed25519(k) => (vec![6, 3, 43, 101, 112], k.0.to_vec()),
+        KeyData::Rsa(k) => (
+            // rsaEncryption with NULL parameters.
+            vec![6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0],
+            der(
+                0x30,
+                &[integer(k.n().as_bytes()), integer(k.e().as_bytes())].concat(),
+            ),
+        ),
+        KeyData::Ecdsa(k) => {
+            let curve: &[u8] = match k {
+                EcdsaPublicKey::NistP256(_) => &[42, 134, 72, 206, 61, 3, 1, 7],
+                EcdsaPublicKey::NistP384(_) => &[43, 129, 4, 0, 34],
+                EcdsaPublicKey::NistP521(_) => &[43, 129, 4, 0, 35],
+            };
+            let mut alg = vec![6, 7, 42, 134, 72, 206, 61, 2, 1]; // id-ecPublicKey
+            alg.extend(der(6, curve));
+            (alg, k.as_sec1_bytes().to_vec())
+        }
+        KeyData::Dsa(k) => {
+            let mut alg = vec![6, 7, 42, 134, 72, 206, 56, 4, 1];
+            let params = [k.p(), k.q(), k.g()].map(|v| integer(v.as_bytes()));
+            alg.extend(der(0x30, &params.concat()));
+            (alg, integer(k.y().as_bytes()))
+        }
+        _ => return None,
+    };
+    let mut bit_string = vec![0]; // no unused bits
+    bit_string.extend(bits);
+    Some(der(
+        0x30,
+        &[der(0x30, &algorithm), der(3, &bit_string)].concat(),
+    ))
 }
 
 #[cfg(test)]
@@ -78,6 +159,22 @@ mod tests {
     const ED25519: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMy1lo7CjNSoWnX+sMU5VckXR4LhG8/uQg2h23X+hNvx";
     const ECDSA: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCrghKKV74Cy1DyIOKdx8tszWj9ragK2yxI2ZszfvzpnKbyML0+VZTQTjr+fZjYk2a8Xg4JjMMkNaKFXsiBzKEo= comment";
+
+    #[test]
+    fn legacy_hashes_match_independently_encoded_spki() {
+        const RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCxsqEnXn3xG2RdMYuXz9qL7Qb8qZwhwbZ/Sj5vR3DnsjHNG9nFWtPtGMzIEq3uNQpUIQ9YC5FoGmo6bQ2f8vX6aMScfGaioEIVqBVQ0H6nnUjnrvYaEV/EA/utgBaC7NHQfydoHTmDkNT5elov3/HeK3jZIMOd9IQsgznu+GDySSrQ8Ljo8PFwjrGyBachBo5ycT9nE35IUYlFRxX4OnBIHneTNHP1M8NpnIgJPUC6WYYJ4cfRh/kGILNtjudJzetHimSPDHSRbPu5jVIZKBhTbGs6fk5opdgvRvBGcKo/NKSDFyf+BHsFTFYcegucnJqkVmJi1bKRW+hi+fIIA7nV";
+        for (key, fingerprint) in [
+            (
+                ED25519,
+                "SHA256:yPd6snA/4oqHHbsNW9n/FV4wIQx7B5GlibwFR+eS43o",
+            ),
+            (ECDSA, "SHA256:KyE8Z4h2o1D9iBAZLO0QZQHfacNtyUyoXK6tNH1FwS8"),
+            (RSA, "SHA256:i2sIY+lsNSUz5SXCL6uNeJ3ob+omXKRyltW0AOl5NxQ"),
+        ] {
+            let info = HostKeyInfo::from_openssh(key).unwrap();
+            assert_eq!(info.legacy_spki_sha256.as_deref(), Some(fingerprint));
+        }
+    }
 
     #[test]
     fn fingerprints_match_openssh() {
