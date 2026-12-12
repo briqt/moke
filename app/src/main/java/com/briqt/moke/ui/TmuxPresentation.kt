@@ -1,5 +1,11 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.sessionCloseHidesMessage
+import com.briqt.moke.core.uniffi.sessionCloseRequiresChoice
+import com.briqt.moke.core.uniffi.sessionCloseTarget
+import com.briqt.moke.core.uniffi.sessionShouldPollTmux
+import com.briqt.moke.core.uniffi.tmuxCurrentSelection
+import com.briqt.moke.core.uniffi.tmuxIsCurrentRow
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxSelection
@@ -7,7 +13,8 @@ import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.TmuxUnknownReason
 import com.briqt.moke.terminal.TmuxPhase
-import com.briqt.moke.terminal.selectionFor
+import com.briqt.moke.terminal.core
+import com.briqt.moke.terminal.selection
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -74,22 +81,12 @@ internal fun tmuxTargetLabel(protocol: String, username: String, host: String, p
 }
 
 /** Presentation decisions use witnessed identities, never a title or remembered name. */
-internal fun isCurrentTmuxRow(state: TmuxUiState, row: TmuxSession): Boolean {
-    val binding = state.currentBinding ?: return false
-    val snapshot = state.snapshot ?: return false
-    return snapshot.scope == binding.scope && snapshot.observation.server == binding.server &&
-        binding.session.id == row.id && binding.session.created == row.created
-}
+internal fun isCurrentTmuxRow(state: TmuxUiState, row: TmuxSession): Boolean =
+    tmuxIsCurrentRow(state.core(), row.core())
 
-internal fun currentTmuxSelection(state: TmuxUiState): TmuxSelection? {
-    val snapshot = state.snapshot ?: return null
-    if (!snapshot.verified || snapshot.observation.server?.witnessed != true) return null
-    val binding = state.currentBinding ?: return null
-    val row = state.sessions.singleOrNull { isCurrentTmuxRow(state, it) } ?: return null
-    return state.selectionFor(row)?.takeIf {
-        it.scope == binding.scope && it.session == binding.session && it.expectedClient == binding.client
-    }
-}
+/** The current binding, only while the verified snapshot lists exactly that session object. */
+internal fun currentTmuxSelection(state: TmuxUiState): TmuxSelection? =
+    tmuxCurrentSelection(state.core())?.selection()
 
 /** A known unsupported backend or missing lifetime carrier cannot recover through refresh. */
 internal fun canRefreshTmuxObservation(state: TmuxUiState): Boolean =
@@ -101,11 +98,6 @@ internal fun canRefreshTmuxObservation(state: TmuxUiState): Boolean =
 /** This requests observation, not proof that a tmux client exists. */
 internal fun observesCurrentTmux(useMosh: Boolean, persistenceTmux: Boolean, intent: TmuxIntent): Boolean =
     useMosh || persistenceTmux || intent != TmuxIntent.None
-
-private fun hasTmuxCloseContext(state: TmuxUiState): Boolean =
-    state.currentBinding != null || state.lastBinding != null ||
-        (state.presence as? TmuxPresence.Ended)?.lastBinding != null ||
-        (state.presence as? TmuxPresence.Ended)?.remoteEnded == true || state.restoreMissing || state.targetChanged
 
 /** Captured when a close request is made; live refreshes must not retarget its destructive action. */
 internal data class SessionCloseTarget(
@@ -122,20 +114,8 @@ internal fun freezeSessionCloseTarget(
     targetLabel: String,
     observeCurrent: Boolean = true,
 ): SessionCloseTarget {
-    val selection = currentTmuxSelection(state)
-    val clients = selection?.let { selected ->
-        state.sessions.firstOrNull { it.id == selected.session.id && it.created == selected.session.created }?.clients
-    } ?: 0
-    return SessionCloseTarget(
-        title = title,
-        targetLabel = targetLabel,
-        selection = selection,
-        otherClients = if (selection == null) 0 else (clients - 1).coerceAtLeast(0),
-        unknown = selection == null && !state.restoreMissing &&
-            (state.presence as? TmuxPresence.Ended)?.remoteEnded != true &&
-            (hasTmuxCloseContext(state) || (observeCurrent &&
-                (state.presence is TmuxPresence.Unknown || state.presence is TmuxPresence.Pending))),
-    )
+    val decision = sessionCloseTarget(state.core(), observeCurrent)
+    return SessionCloseTarget(title, targetLabel, decision.selection?.selection(), decision.otherClients, decision.unknown)
 }
 
 /**
@@ -147,23 +127,18 @@ internal fun requiresSessionCloseChoice(
     confirmClose: Boolean,
     observeCurrent: Boolean = true,
     alive: Boolean = true,
-): Boolean = if (!alive) {
-    hasTmuxCloseContext(state)
-} else {
-    confirmClose || hasTmuxCloseContext(state) ||
-        (observeCurrent && (state.presence is TmuxPresence.Pending || state.presence is TmuxPresence.Unknown))
-}
+): Boolean = sessionCloseRequiresChoice(state.core(), confirmClose, observeCurrent, alive)
 
 internal fun sessionClosePresentationState(
     state: TmuxUiState,
     target: SessionCloseTarget,
     observeCurrent: Boolean = true,
-): TmuxUiState = if (!observeCurrent && !hasTmuxCloseContext(state) && target.selection == null && !target.unknown) {
+): TmuxUiState = if (sessionCloseHidesMessage(state.core(), target.selection != null, target.unknown, observeCurrent)) {
     state.copy(message = null)
 } else state
 
 internal fun shouldPollTmux(observeCurrent: Boolean, panelOpen: Boolean, closeTarget: SessionCloseTarget?): Boolean =
-    observeCurrent || panelOpen || closeTarget?.unknown == true
+    sessionShouldPollTmux(observeCurrent, panelOpen, closeTarget?.unknown == true)
 
 internal enum class TerminalEndNotice { REMOTE_ENDED, TARGET_CHANGED, LEFT_TMUX, CONNECTION_FAILED, CONNECTION_ENDED }
 

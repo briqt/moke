@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.SessionTmuxPresence
+import com.briqt.moke.core.uniffi.SessionTmuxState
 import com.briqt.moke.core.uniffi.TmuxWireClient
 import com.briqt.moke.core.uniffi.TmuxWireClientId
 import com.briqt.moke.core.uniffi.TmuxWireKind
@@ -51,3 +53,18 @@ internal fun TmuxIntent.core(): CoreIntent = when (this) {
     is TmuxIntent.Restore -> CoreIntent.Restore(name, socketPath)
     is TmuxIntent.Open -> CoreIntent.Open(target.core(), takeOver)
 }
+internal fun CoreScope.scope() = TmuxScope(targetStamp, connectionId, networkEpoch)
+internal fun CoreSelection.selection() = TmuxSelection(scope.scope(), generation, session.ref(), expectedClient?.clientId())
+
+internal fun TmuxPresence.core(): SessionTmuxPresence = when (this) {
+    TmuxPresence.Pending -> SessionTmuxPresence.Pending
+    is TmuxPresence.Shell -> SessionTmuxPresence.Shell
+    is TmuxPresence.Attached -> SessionTmuxPresence.Attached(binding.core())
+    is TmuxPresence.Unknown -> SessionTmuxPresence.Unknown
+    is TmuxPresence.Ended -> SessionTmuxPresence.Ended(lastBinding?.core(), remoteEnded)
+}
+
+/** Only the fields title and close decisions read; messages and busy flags stay in the app. */
+internal fun TmuxUiState.core() = SessionTmuxState(
+    snapshot?.core(), presence.core(), lastBinding?.core(), sessions.map { it.core() }, restoreMissing, targetChanged,
+)

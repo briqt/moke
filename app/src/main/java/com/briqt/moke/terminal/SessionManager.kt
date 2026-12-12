@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.ReorderList
+import com.briqt.moke.core.uniffi.SessionTitleEntry
 import com.briqt.moke.core.uniffi.commitListOrder
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.HostSummary
@@ -482,23 +483,15 @@ class SessionManager(
 
     private fun refreshDisplayTitles() {
         val list = _sessions.value
-        val counts = list.groupingBy {
-            it.scopeKey.targetStamp to (SessionTitlePolicy.userValue(it.customTitle.value) ?: it.automaticTitle.value)
-        }.eachCount()
-        list.forEach { item ->
-            item.updateDisplayTitle(SessionTitlePolicy.display(item.customPrefix.value, item.customTitle.value,
-                item.automaticPrefix.value, item.automaticTitle.value, item.copyMark,
-                (counts[item.scopeKey.targetStamp to item.automaticTitle.value] ?: 0) > 1))
-        }
+        val titles = SessionTitlePolicy.displayTitles(list.map {
+            SessionTitleEntry(it.scopeKey.targetStamp, it.customPrefix.value, it.customTitle.value,
+                it.automaticPrefix.value, it.automaticTitle.value, it.copyMark)
+        })
+        list.zip(titles).forEach { (item, title) -> item.updateDisplayTitle(title) }
     }
 
-    private fun nextCopyMark(hostId: String): String {
-        val used = _sessions.value.filter { it.host.id == hostId }
-            .mapNotNull { it.copyMark?.removeSurrounding("(", ")")?.toIntOrNull() }.toSet()
-        var number = 2
-        while (number in used) number++
-        return "($number)"
-    }
+    private fun nextCopyMark(hostId: String): String =
+        SessionTitlePolicy.nextCopyMark(_sessions.value.filter { it.host.id == hostId }.map { it.copyMark })
 
     fun get(id: String): TermSession? = _sessions.value.firstOrNull { it.id == id }
 
