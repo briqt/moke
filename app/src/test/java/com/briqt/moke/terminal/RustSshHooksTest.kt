@@ -135,12 +135,14 @@ class RustSshHooksTest {
                 try {
                     val port = checkNotNull(forwards.start(endpoint))
                     repeat(2) {
+                        val before = connection.receivedBytes
                         Socket("127.0.0.1", port).use { local ->
                             local.soTimeout = 5000
                             local.getOutputStream().write("GET / HTTP/1.0\r\n\r\n".toByteArray())
                             local.shutdownOutput()
                             assertTrue(local.getInputStream().bufferedReader().readText().contains(" 200 "))
                         }
+                        assertTrue(connection.receivedBytes > before)
                     }
                     forwards.stop(endpoint)
                     assertTrue(connection.alive)

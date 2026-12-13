@@ -22,8 +22,11 @@ class MoshControlConnectorTest {
         val closes = AtomicInteger()
         val calls = AtomicInteger()
         val probes = AtomicInteger()
+        override var receivedBytes = 0uL
+        var onProbe: () -> Unit = {}
         override fun ping(): Boolean {
             probes.incrementAndGet()
+            onProbe()
             return pong
         }
         override val exec = SshExec {
@@ -87,6 +90,27 @@ class MoshControlConnectorTest {
             assertEquals("ok", control.exec("ok"))
             assertEquals(4, connection.calls.get())
             assertEquals(0, connection.closes.get())
+        }
+    }
+
+    @Test fun inboundTrafficDuringTheCommandOrProbeProtectsBorrowedForwards() {
+        for (duringProbe in listOf(false, true)) {
+            lateinit var route: Connection
+            route = Connection(pong = false) {
+                if (!duringProbe) route.receivedBytes += 1uL
+                SshExecOutcome.StillOpen
+            }
+            route.receivedBytes = 100uL
+            if (duringProbe) route.onProbe = { route.receivedBytes += 1uL }
+            MoshControlConnector { route }.use { control ->
+                val lease = control.acquire()
+                assertNull(control.exec("slow"))
+                assertEquals(if (duringProbe) 1 else 0, route.probes.get())
+                assertEquals(1, route.calls.get())
+                assertSame(route, lease)
+                assertEquals(0, route.closes.get())
+                control.release(lease)
+            }
         }
     }
 

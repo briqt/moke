@@ -125,8 +125,8 @@ impl Pending {
     }
 }
 
-// Serialize admissions, never reads or channel I/O. Account for each byte
-// until it is consumed, evicted or dropped with the last unread handle.
+// Each inbox owns its unread bytes. Atomic reservations keep normal traffic
+// independent; only admission under pressure needs a cross-stream scan.
 struct ForwardBudget {
     limit: usize,
     used: AtomicUsize,
@@ -142,19 +142,40 @@ impl ForwardBudget {
         }
     }
 
+    fn reserve(&self, bytes: usize) -> bool {
+        self.used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (bytes <= self.limit - used).then(|| used + bytes)
+            })
+            .is_ok()
+    }
+
     fn push(&self, inbox: &Inbox, data: &[u8]) -> Result<(), SshError> {
-        let streams = self.streams.lock().unwrap();
+        {
+            let pending = inbox.state.lock().unwrap();
+            if pending.end.is_some() {
+                return Err(reset());
+            }
+            if data.len() > FORWARD_LIMIT - pending.unread {
+                self.evict(inbox, pending);
+                return Err(reset());
+            }
+            if self.reserve(data.len()) {
+                inbox.append(pending, data);
+                return Ok(());
+            }
+        }
+
+        // Never take the registry lock while holding an inbox. Another stream
+        // may already be scanning and may have evicted us while we waited.
+        let mut streams = self.streams.lock().unwrap();
+        streams.retain(|stream| stream.strong_count() > 0);
         let pending = inbox.state.lock().unwrap();
         if pending.end.is_some() {
             return Err(reset());
         }
-        let projected = pending.unread + data.len();
-        if projected > FORWARD_LIMIT {
-            self.evict(inbox, pending);
-            return Err(reset());
-        }
-        while self.used.load(Ordering::Relaxed) + data.len() > self.limit {
-            let mut largest = projected;
+        while !self.reserve(data.len()) {
+            let mut largest = pending.unread + data.len();
             let mut victim = None;
             for other in streams.iter().filter_map(Weak::upgrade) {
                 if std::ptr::eq(inbox, &*other) {
@@ -167,7 +188,7 @@ impl ForwardBudget {
                 }
             }
             // A reader may have made space during the scan.
-            if self.used.load(Ordering::Relaxed) + data.len() <= self.limit {
+            if self.reserve(data.len()) {
                 break;
             }
             let Some(other) = victim else {
@@ -175,11 +196,10 @@ impl ForwardBudget {
                 return Err(reset());
             };
             let queue = other.state.lock().unwrap();
-            if queue.unread == largest {
+            if queue.unread >= largest {
                 self.evict(&other, queue);
             }
         }
-        self.used.fetch_add(data.len(), Ordering::Relaxed);
         inbox.append(pending, data);
         Ok(())
     }
@@ -217,6 +237,10 @@ impl Drop for Inbox {
             budget
                 .used
                 .fetch_sub(self.state.get_mut().unwrap().unread, Ordering::Relaxed);
+            // A scan may drop the last strong reference under this same lock.
+            if let Ok(mut streams) = budget.streams.try_lock() {
+                streams.retain(|stream| stream.strong_count() > 0);
+            }
         }
     }
 }
@@ -739,6 +763,54 @@ impl ByteStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_forward_admission_does_not_wait_for_the_registry() {
+        static BUDGET: ForwardBudget = ForwardBudget::new(32);
+        let inbox = Inbox::new(Flow::Forward(&BUDGET));
+        let registry = BUDGET.streams.lock().unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            sent.send(BUDGET.push(&inbox, b"packet")).unwrap();
+            inbox
+        });
+        let result = received.recv_timeout(Duration::from_secs(2));
+        drop(registry);
+        drop(worker.join().unwrap());
+        assert_eq!(result.unwrap(), Ok(()));
+        assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
+        assert!(BUDGET.streams.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_forward_reservations_stay_within_budget() {
+        static BUDGET: ForwardBudget = ForwardBudget::new(4096);
+        let start = std::sync::Barrier::new(8);
+        let inboxes: Vec<_> = (0..8).map(|_| Inbox::new(Flow::Forward(&BUDGET))).collect();
+        std::thread::scope(|scope| {
+            for inbox in &inboxes {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..64 {
+                        if BUDGET.push(inbox, &[0; 32]).is_err() {
+                            assert!(inbox.evicted.stopped());
+                            break;
+                        }
+                        assert!(BUDGET.used.load(Ordering::Relaxed) <= BUDGET.limit);
+                    }
+                });
+            }
+        });
+        let unread: usize = inboxes
+            .iter()
+            .map(|inbox| inbox.state.lock().unwrap().unread)
+            .sum();
+        assert!(unread > 0 && unread <= BUDGET.limit);
+        assert_eq!(BUDGET.used.load(Ordering::Relaxed), unread);
+        drop(inboxes);
+        assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
+        assert!(BUDGET.streams.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn shared_budget_evicts_only_the_largest_and_releases_unread_bytes() {

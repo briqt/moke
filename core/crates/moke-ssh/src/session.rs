@@ -5,7 +5,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -78,13 +78,15 @@ impl Stop {
 /// wake that task if it is already blocked reading or writing the underlying stream.
 struct Transport<S> {
     inner: S,
+    received: Arc<AtomicU64>,
     cancelled: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl<S> Transport<S> {
-    fn new(inner: S, stop: Stop) -> Self {
+    fn new(inner: S, stop: Stop, received: Arc<AtomicU64>) -> Self {
         Self {
             inner,
+            received,
             cancelled: Box::pin(async move { stop.cancelled().await }),
         }
     }
@@ -107,7 +109,15 @@ impl<S: AsyncRead + Unpin> AsyncRead for Transport<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         self.check(cx)?;
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = result {
+            let bytes = buf.filled().len() - before;
+            if bytes != 0 {
+                self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+            }
+        }
+        result
     }
 }
 
@@ -355,11 +365,10 @@ impl SshConnect {
         } else {
             HANDSHAKE_TIMEOUT
         };
-        let mut handle = timeout(
-            limit,
-            client::connect_stream(config, Transport::new(stream, stop.clone()), handler),
-        )
-        .await??;
+        let received = Arc::new(AtomicU64::new(0));
+        let transport = Transport::new(stream, stop.clone(), received.clone());
+        let mut handle =
+            timeout(limit, client::connect_stream(config, transport, handler)).await??;
         let hooks = self.hooks.clone();
         let cancelled = self.stop.clone();
         let credential = spawn_blocking(move || {
@@ -385,6 +394,7 @@ impl SshConnect {
         }
         result?;
         Ok(Link {
+            received,
             handle: Arc::new(handle),
             kex,
         })
@@ -392,6 +402,7 @@ impl SshConnect {
 }
 
 struct Link {
+    received: Arc<AtomicU64>,
     handle: Arc<Handle<ClientHandler>>,
     kex: Arc<OnceLock<String>>,
 }
@@ -422,13 +433,19 @@ impl SshSession {
         }
     }
 
+    /// All traffic from the target counts, including partial packets and
+    /// forwarded data. An outer jump keepalive alone cannot prove target progress.
+    pub fn received_bytes(&self) -> u64 {
+        self.target.received.load(Ordering::Relaxed)
+    }
+
     /// Probe a suspect control route. Do not impose a missed-heartbeat policy
     /// on idle sessions or wait for a blocked transport after cancellation.
     pub async fn ping(&self) -> bool {
         tokio::select! {
             biased;
             _ = self.wait_disconnected() => false,
-            reply = timeout(Duration::from_secs(3), self.target.handle.send_ping()) => {
+            reply = timeout(Duration::from_secs(10), self.target.handle.send_ping()) => {
                 // A dropped reply sender can also end the wait during teardown.
                 matches!(reply, Ok(Ok(()))) && self.alive()
             }

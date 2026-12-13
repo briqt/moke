@@ -20,6 +20,8 @@ internal class RustSshConnection(
     @Volatile private var watcherEnded = false
     override val alive: Boolean get() = !closed.get() && !watcherEnded && runCatching { connection.alive() }.getOrDefault(false)
 
+    override val receivedBytes: ULong get() = runCatching { connection.receivedBytes() }.getOrDefault(0uL)
+
     override fun ping(): Boolean = alive && runCatching { connection.ping() }.getOrDefault(false)
 
     fun openShell(size: TerminalWindowSize, command: String?): RustShell =

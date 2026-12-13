@@ -162,7 +162,7 @@ impl server::Handler for Server {
     ) -> Result<(), Self::Error> {
         match data {
             b"pause" => {
-                tokio::time::sleep(Duration::from_secs(4)).await;
+                tokio::time::sleep(Duration::from_secs(11)).await;
                 Ok(())
             }
             b"eof-only" => session.eof(id),
@@ -210,7 +210,7 @@ fn peer_config() -> Arc<server::Config> {
 
 fn with_session(check: impl AsyncFnOnce(SshSession)) {
     block_on(async {
-        timeout(Duration::from_secs(8), async {
+        timeout(Duration::from_secs(16), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let task = tokio::spawn(async move {
@@ -286,7 +286,9 @@ fn a_silent_route_can_look_alive_but_fails_the_bounded_probe() {
         let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
         assert!(session.ping().await);
         shell.write(b"pause").await.unwrap();
+        let start = std::time::Instant::now();
         assert!(!session.ping().await);
+        assert!(start.elapsed() >= Duration::from_secs(10));
         assert!(session.alive());
         session.close();
         assert!(!session.ping().await);
@@ -440,8 +442,11 @@ fn unread_forward_does_not_block_terminal_or_keepalives() {
 fn a_briefly_paused_forward_delivers_the_whole_burst() {
     with_session(async |session| {
         let tunnel = session.open_direct_tcpip("test", 80).await.unwrap();
+        let before = session.received_bytes();
         tunnel.write(b"forward-burst").await.unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
+        // Count inbound activity before the application starts reading.
+        assert!(session.received_bytes() > before);
         let mut count = 0;
         while count < FORWARD_BURST {
             verify_chunk(tunnel.read(32768).await.unwrap(), &mut count);

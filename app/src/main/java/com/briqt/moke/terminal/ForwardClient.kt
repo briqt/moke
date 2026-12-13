@@ -1,11 +1,13 @@
 package com.briqt.moke.terminal
 
+import android.util.Log
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -59,6 +61,8 @@ internal class DirectForwardListener(
     }
 }
 
+private val evictionCount = AtomicLong()
+
 private class ForwardPipe(
     private val socket: Socket,
     private val channel: RustDirectStream,
@@ -66,6 +70,7 @@ private class ForwardPipe(
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
     private val remaining = AtomicInteger(2)
+    @Volatile private var remoteEof = false
 
     fun start() {
         try {
@@ -83,6 +88,7 @@ private class ForwardPipe(
         }
         pump {
             channel.inputStream.copyTo(socket.getOutputStream(), 32 * 1024)
+            remoteEof = true
             socket.shutdownOutput()
         }
     }
@@ -100,9 +106,11 @@ private class ForwardPipe(
     private fun release(completed: Boolean) {
         if (!closed.compareAndSet(false, true)) return
         try {
-            // Whichever path wins close must signal truncated output, including
-            // a pump that observed the failure before the eviction callback ran.
-            if (channel.evicted) socket.setSoLinger(true, 0)
+            // Listener shutdown or the other pump can win the race with a
+            // failed read. Only a fully copied remote EOF permits a clean FIN.
+            val evicted = channel.evicted
+            if (evicted) Log.w("moke", "Forward buffer eviction: type=direct-tcpip count=${evictionCount.incrementAndGet()}")
+            if (evicted || !remoteEof) socket.setSoLinger(true, 0)
         } catch (_: IOException) {
             // Still release the socket if it no longer accepts option changes.
         } finally {

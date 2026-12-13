@@ -316,6 +316,9 @@ impl SshConnection {
     pub fn alive(&self) -> bool {
         self.0.alive()
     }
+    pub fn received_bytes(&self) -> u64 {
+        self.0.received_bytes()
+    }
     pub fn ping(&self) -> bool {
         block_on(self.0.ping())
     }

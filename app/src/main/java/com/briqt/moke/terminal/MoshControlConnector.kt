@@ -12,6 +12,7 @@ import kotlin.concurrent.withLock
 
 internal interface ControlConnection : ForwardClient, AutoCloseable {
     val exec: SshExec
+    val receivedBytes: ULong
     fun ping(): Boolean
 }
 
@@ -36,24 +37,28 @@ internal class MoshControlConnector(
     }.apply { removeOnCancelPolicy = true }
 
     fun exec(command: String): String? = withConnection { connection ->
+        val before = connection.receivedBytes
         val outcome = try {
             runTmuxCommand(connection.exec, command)
         } catch (failure: IOException) {
             // A channel refusal is a server reply. A transport failure can leave a stale socket looking alive.
             if (failure is SocketException || failure is SocketTimeoutException || failure is UnknownHostException) {
-                checkRoute(connection)
+                checkRoute(connection, before)
             }
             throw failure
         }
-        if (outcome == SshExecOutcome.StillOpen) checkRoute(connection)
+        if (outcome == SshExecOutcome.StillOpen) checkRoute(connection, before)
         outcome.tmuxOutput()
     }
 
-    // Never replay the failed command. Protect a borrowed route only if the
-    // server still answers; a silent socket can look connected for minutes.
-    private fun checkRoute(connection: ControlConnection) {
+    // A probe reply can be queued behind a busy forward. Check activity
+    // both before and after probing, without replaying the command.
+    private fun checkRoute(connection: ControlConnection, before: ULong) {
         val borrowed = synchronized(lock) { current === connection && forwardHolds > 0 }
-        if (borrowed && connection.ping()) return
+        if (borrowed && connection.alive) {
+            val responsive = connection.receivedBytes != before || connection.ping() || connection.receivedBytes != before
+            if (responsive && connection.alive) return
+        }
         synchronized(lock) {
             if (current !== connection) return
             current = null
