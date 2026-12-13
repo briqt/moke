@@ -3,18 +3,20 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshExecHandle
 import com.briqt.moke.terminal.sftp.RustSftpClient
+import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /** An owned connection can run several commands but never replays one. */
 internal class RustSshConnection(
     private val connection: SshConnection,
     private val hooks: RustSshHooks,
-) : AutoCloseable {
+) : ControlConnection {
     private val closed = AtomicBoolean()
-    val exec = SshExec { RustExecChannel(hooks.call { connection.openExec() }, hooks) }
+    override val exec = SshExec { RustExecChannel(hooks.call { connection.openExec() }, hooks) }
 
-    val alive: Boolean get() = !closed.get() && runCatching { connection.alive() }.getOrDefault(false)
+    override val alive: Boolean get() = !closed.get() && runCatching { connection.alive() }.getOrDefault(false)
 
     fun openShell(size: TerminalWindowSize, command: String?): RustShell =
         RustShell(hooks.call { connection.openShell(size.pty(), command) }, hooks)
@@ -27,11 +29,34 @@ internal class RustSshConnection(
     fun openSftp(): RustSftpClient = RustSftpClient(hooks.call { connection.openSftp() }, hooks)
 
     private val listeners = ConcurrentHashMap.newKeySet<ForwardListener>()
+    private val watching = AtomicBoolean()
 
-    /** Wake blocked loopback accepts when the owning terminal exits. */
+    override fun listener(socket: ServerSocket, target: PortForwards.Target): ForwardListener =
+        DirectForwardListener(this, socket, target)
+
+    // A control route can drop with no channel reader active and every listener in accept().
+    // Use one passive waiter for the route, regardless of the number of ports.
+    private fun watchDisconnect() {
+        if (!watching.compareAndSet(false, true)) return
+        thread(isDaemon = true, name = "moke-fwd-disconnect") {
+            try {
+                if (!closed.get()) connection.waitDisconnected()
+            } catch (e: IllegalStateException) {
+                if (!closed.get()) throw e
+            } finally {
+                closeListeners()
+            }
+        }
+    }
+
+    private fun closeListeners() {
+        listeners.forEach { runCatching { it.close() } }
+    }
+
     fun whileConnected(listener: ForwardListener, listen: () -> Unit) {
         listeners.add(listener)
         try {
+            watchDisconnect()
             if (alive) listen()
         } finally {
             listeners.remove(listener)
@@ -43,7 +68,7 @@ internal class RustSshConnection(
         try {
             connection.use { it.disconnect() }
         } finally {
-            listeners.forEach { runCatching { it.close() } }
+            closeListeners()
         }
     }
 }

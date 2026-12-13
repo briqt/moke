@@ -32,18 +32,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-/** Real owners, connector and prompt flow with controlled sshj authentication; no remote service. */
+/** Exercise session owners and approval prompts with a controlled authentication worker. */
 @RunWith(AndroidJUnit4::class)
 class AuthenticationOwnerTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val context = inst.targetContext
     private val host = Host(host = "owner-check.example.test", username = "tester", authType = AuthType.TAILSCALE_SSH)
-
-    private val target = com.briqt.moke.data.Route.Ok(host.summary(), null, null)
-    private val access = com.briqt.moke.data.ConnectionAccess(
-        kotlinx.coroutines.sync.Mutex(), { 0L }, { null }, { target },
-        { error("Unexpected password request") }, { error("Unexpected key request") }, { error("Unexpected proxy request") },
-    )
 
     private class WaitingClient(private val holdClose: Boolean) : SSHClient() {
         val entered = CountDownLatch(1)
@@ -80,9 +74,15 @@ class AuthenticationOwnerTest {
         val done = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
         private val worker = Thread {
-            try { MoshControlConnector(context, access).authenticate(client, access.bind(target), false, owner) }
-            catch (t: Throwable) { failure.set(t) }
-            finally { done.countDown() }
+            try {
+                TailscaleSshAuth.authenticate(client, host.username, host.summary().displayName, owner)
+            } catch (t: TailscaleSshAuthFailure) {
+                failure.set(context.approvalFailure(t.kind, t.detail))
+            } catch (t: Throwable) {
+                failure.set(t)
+            } finally {
+                done.countDown()
+            }
         }.apply { start() }
 
         fun entered() = assertTrue(client.entered.await(3, TimeUnit.SECONDS))

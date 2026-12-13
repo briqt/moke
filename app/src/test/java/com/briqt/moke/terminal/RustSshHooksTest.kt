@@ -120,8 +120,8 @@ class RustSshHooksTest {
         try {
             SshConnector(context, access).connect(access.bind(route)).use { connection ->
                 val transport = object : ForwardCapable {
-                    override fun acquireForwardClient() = ShellForwardClient(connection)
-                    override fun releaseForwardClient() {}
+                    override fun acquireForwardClient() = connection
+                    override fun releaseForwardClient(client: ForwardClient) {}
                 }
                 val forwards = PortForwards(transport)
                 val endpoint = PortForwards.Target(target!!.substringAfterLast(':').toInt(),

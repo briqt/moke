@@ -7,9 +7,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.common.SSHException
-import net.schmizz.sshj.connection.channel.direct.Parameters
 
 /** A borrowed connection. Stopping one listener must not close the connection. */
 interface ForwardClient {
@@ -21,67 +18,44 @@ interface ForwardListener : AutoCloseable {
     fun listen()
 }
 
-internal class ControlForwardClient(private val client: SSHClient) : ForwardClient {
-    override val alive: Boolean get() = client.isConnected && client.isAuthenticated
+/** One loopback listener borrows the same direct-tcpip implementation on both transports. */
+internal class DirectForwardListener(
+    private val connection: RustSshConnection,
+    private val socket: ServerSocket,
+    private val target: PortForwards.Target,
+) : ForwardListener {
+    private val clients = ConcurrentHashMap.newKeySet<ForwardPipe>()
+    private val opening = AtomicReference<Socket?>()
 
-    override fun listener(socket: ServerSocket, target: PortForwards.Target): ForwardListener {
-        val params = Parameters(socket.inetAddress.hostAddress, socket.localPort, target.host, target.port)
-        val listener = client.newLocalPortForwarder(params, socket)
-        return object : ForwardListener {
-            override fun listen() {
-                while (alive && !socket.isClosed && !Thread.currentThread().isInterrupted) {
-                    try {
-                        listener.listen()
-                        return
-                    } catch (_: SSHException) {
-                        // A single refused channel must not retire a healthy listener.
+    override fun listen() {
+        connection.whileConnected(this) {
+            while (!socket.isClosed && connection.alive) {
+                val local = socket.accept()
+                opening.set(local)
+                val channel = try {
+                    if (socket.isClosed) {
+                        local.close()
+                        break
                     }
+                    connection.openDirectTcpip(target.host, target.port)
+                } catch (_: Exception) {
+                    local.close()
+                    continue
+                } finally {
+                    opening.set(null)
                 }
+                val pipe = ForwardPipe(local, channel) { clients.remove(it) }
+                clients.add(pipe)
+                if (socket.isClosed || !connection.alive) pipe.close() else pipe.start()
             }
-            override fun close() = listener.close()
         }
     }
-}
 
-/** Keep the loopback listener and its lifetime in PortForwards, borrowing the terminal's SSH route. */
-internal class ShellForwardClient(private val connection: RustSshConnection) : ForwardClient {
-    override val alive: Boolean get() = connection.alive
-
-    override fun listener(socket: ServerSocket, target: PortForwards.Target): ForwardListener =
-        object : ForwardListener {
-            private val clients = ConcurrentHashMap.newKeySet<ForwardPipe>()
-            private val opening = AtomicReference<Socket?>()
-
-            override fun listen() {
-                connection.whileConnected(this) {
-                    while (!socket.isClosed && alive) {
-                        val local = socket.accept()
-                        opening.set(local)
-                        val channel = try {
-                            if (socket.isClosed) {
-                                local.close()
-                                break
-                            }
-                            connection.openDirectTcpip(target.host, target.port)
-                        } catch (_: Exception) {
-                            local.close()
-                            continue
-                        } finally {
-                            opening.set(null)
-                        }
-                        val pipe = ForwardPipe(local, channel) { clients.remove(it) }
-                        clients.add(pipe)
-                        if (socket.isClosed || !alive) pipe.close() else pipe.start()
-                    }
-                }
-            }
-
-            override fun close() {
-                socket.close()
-                opening.getAndSet(null)?.close()
-                clients.forEach { it.close() }
-            }
-        }
+    override fun close() {
+        socket.close()
+        opening.getAndSet(null)?.close()
+        clients.forEach { it.close() }
+    }
 }
 
 private class ForwardPipe(

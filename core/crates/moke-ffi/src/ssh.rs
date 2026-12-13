@@ -316,6 +316,10 @@ impl SshConnection {
     pub fn alive(&self) -> bool {
         self.0.alive()
     }
+    /// Wait off the UI thread for either hop to end or for a local disconnect.
+    pub fn wait_disconnected(&self) {
+        block_on(self.0.wait_disconnected())
+    }
     pub fn open_shell(
         &self,
         pty: crate::SshPty,

@@ -136,9 +136,18 @@ struct ClientHandler {
     hooks: Arc<dyn SshHooks>,
     hop: Hop,
     stop: Stop,
+    disconnected: Stop,
     approval: Arc<AtomicBool>,
     banner_failed: Arc<AtomicBool>,
     kex: Arc<OnceLock<String>>,
+}
+
+impl Drop for ClientHandler {
+    fn drop(&mut self) {
+        // Both hops share this notification. A remote disconnect must not
+        // turn a channel's transport error into a local cancellation.
+        self.disconnected.cancel();
+    }
 }
 
 impl client::Handler for ClientHandler {
@@ -213,6 +222,7 @@ pub struct SshConnect {
     hooks: Arc<dyn SshHooks>,
     stop: Stop,
     jump_stop: Stop,
+    disconnected: Stop,
     started: AtomicBool,
 }
 
@@ -230,6 +240,7 @@ impl SshConnect {
             hooks,
             stop: Stop::new(),
             jump_stop: Stop::new(),
+            disconnected: Stop::new(),
             started: AtomicBool::new(false),
         }
     }
@@ -295,6 +306,7 @@ impl SshConnect {
             (self.login(stream, first, hop, &route.target).await?, None)
         };
         Ok(SshSession {
+            disconnected: self.disconnected.clone(),
             route,
             target,
             jump,
@@ -324,6 +336,7 @@ impl SshConnect {
             hooks: self.hooks.clone(),
             hop,
             stop: stop.clone(),
+            disconnected: self.disconnected.clone(),
             approval: approval.clone(),
             banner_failed: banner_failed.clone(),
             kex: kex.clone(),
@@ -368,6 +381,7 @@ struct Link {
 }
 
 pub struct SshSession {
+    disconnected: Stop,
     route: Route,
     target: Link,
     jump: Option<Link>,
@@ -376,8 +390,20 @@ pub struct SshSession {
 impl SshSession {
     pub fn alive(&self) -> bool {
         !self.route.target.stopped()
+            && !self.disconnected.stopped()
             && !self.target.handle.is_closed()
             && self.jump.as_ref().is_none_or(|j| !j.handle.is_closed())
+    }
+
+    /// Wait for either hop to end or for an explicit close, even on an idle
+    /// connection without a channel reader. Late waiters return immediately.
+    pub async fn wait_disconnected(&self) {
+        if self.alive() {
+            tokio::select! {
+                _ = self.route.target.cancelled() => {},
+                _ = self.disconnected.cancelled() => {},
+            }
+        }
     }
 
     /// Name of the initial key exchange negotiated with the final endpoint.

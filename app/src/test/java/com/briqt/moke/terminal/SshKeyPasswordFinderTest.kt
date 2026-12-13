@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import net.schmizz.sshj.userauth.password.PasswordFinder
+import net.schmizz.sshj.userauth.password.PasswordUtils
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -24,3 +26,6 @@ class SshKeyPasswordFinderTest {
         }
     }
 }
+
+internal fun keyPasswordFinder(passphrase: String): PasswordFinder? =
+    if (passphrase.isEmpty()) null else PasswordUtils.createOneOff(passphrase.toCharArray())

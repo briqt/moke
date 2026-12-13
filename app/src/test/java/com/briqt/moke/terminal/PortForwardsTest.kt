@@ -1,10 +1,6 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.data.Host
-import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.common.LoggerFactory
-import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
-import net.schmizz.sshj.connection.channel.direct.Parameters
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -204,23 +200,20 @@ class PortForwardsTest {
             client = TestClient()
         }
 
-        private inner class TestClient : SSHClient() {
-            @Volatile var alive = true
-            override fun isConnected(): Boolean = alive
-            override fun isAuthenticated(): Boolean = alive
+        private inner class TestClient : ForwardClient {
+            @Volatile override var alive = true
 
-            override fun newLocalPortForwarder(params: Parameters, socket: ServerSocket): LocalPortForwarder {
-                val target = PortForwards.Target(params.remotePort, params.remoteHost)
+            override fun listener(socket: ServerSocket, target: PortForwards.Target): ForwardListener {
                 beforeOpen(target)
                 opened += target
-                return object : LocalPortForwarder(connection, params, socket, LoggerFactory.DEFAULT) {
+                return object : ForwardListener {
                     override fun listen() { socket.accept().close() }
                     override fun close() { socket.close() }
                 }
             }
         }
 
-        override fun acquireForwardClient(): ForwardClient = ControlForwardClient(client).also { leases.incrementAndGet() }
-        override fun releaseForwardClient() { leases.decrementAndGet() }
+        override fun acquireForwardClient(): ForwardClient = client.also { leases.incrementAndGet() }
+        override fun releaseForwardClient(client: ForwardClient) { leases.decrementAndGet() }
     }
 }

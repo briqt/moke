@@ -22,22 +22,16 @@ import com.briqt.moke.core.uniffi.ptyWaitFor
 import com.termux.terminal.TerminalScrollToken
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
-import net.schmizz.sshj.SSHClient
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /**
  * mosh 传输（总纲 §5.5 的落地）：
- *  1. sshj 连上并执行 `mosh-server new`，解析 `MOSH CONNECT <udp_port> <base64_key>`（见 {@link MoshBootstrap}）。
+ *  1. SSH 连上并执行 `mosh-server new`，解析 `MOSH CONNECT <udp_port> <base64_key>`（见 {@link MoshBootstrap}）。
  *  2. 通过 Rust `moke-pty`（`libmoke_core.so` 异步信号安全 PTY 启动器）在**独立子进程**里以 PTY 运行随包的
  *     native `libmosh-client.so`（GPLv3，独立可执行文件，仅经 PTY/管道 IPC 交互，不与本应用代码链接）。
  *  3. PTY 主设备 fd 双向桥接到 {@link TerminalSession}；窗口尺寸经 ioctl(TIOCSWINSZ) 传递。
@@ -78,8 +72,6 @@ class MoshTransport internal constructor(
             execTmuxOwned(SshConnector(appContext, access), binding, command, bootstrapDialHost)
         }.getOrNull()
     }
-
-    /** 本次交给 `mosh-server … -- …` 的程序；null=远端默认 shell。 */
 
     private val appContext = context.applicationContext
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
@@ -357,104 +349,22 @@ class MoshTransport internal constructor(
      */
     override fun exec(command: String): String? {
         if (closed) return null
-        return runCatching {
-            withControlClient { client -> execTmuxChannel(client.execChannels(), command) }
-        }.getOrNull()
+        return runCatching { control.exec(command) }.getOrNull()
     }
 
-    // ---------- tmux 侧通道：空闲即回收的可复用控制连接 ----------
-
-    private val controlLock = ReentrantLock()
-    @Volatile private var control: MoshControlConnector.Connected? = null
-    private var controlIdleSince = 0L
-    /** 端口转发借用控制连接的次数（受 [controlLock] 保护）：大于 0 时不做空闲回收。 */
-    private var forwardHolds = 0
+    private val control = MoshControlConnector {
+        SshConnector(appContext, access).connect(
+            binding, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner,
+        )
+    }
 
     /** mosh-client 子进程起来时回调一次，在传输线程上调用——别在里面做阻塞工作。 */
     var onEstablished: (() -> Unit)? = null
 
-    // mosh 本身不转发 TCP，端口转发只能走 SSH 控制连接。借用期间它必须一直在，
-    // 这部分抵消了 mosh"不长期挂 TCP"的好处——只在确实有转发时才这样。
-    override fun acquireForwardClient(): ForwardClient? = controlLock.withLock {
-        if (closed) return null
-        runCatching { controlClient() }.getOrNull()?.let(::ControlForwardClient)?.also { forwardHolds++ }
-    }
+    override fun acquireForwardClient(): ForwardClient? =
+        if (closed) null else runCatching { control.acquire() }.getOrNull()
 
-    override fun releaseForwardClient() {
-        controlLock.withLock {
-            if (forwardHolds > 0) forwardHolds--
-            // 会话关了才归还（转发线程收尾慢于 close）：连接直接收掉，不再起回收线程。
-            if (closed) {
-                closeControl()
-                return
-            }
-            controlIdleSince = System.currentTimeMillis()
-            scheduleReap()
-        }
-    }
-    private var reaper: ScheduledExecutorService? = null
-
-    /**
-     * 在控制连接上跑一段，**空闲窗口内复用同一条连接**。
-     *
-     * 每次进终端页就会连着触发「探测 tmux + 附加确认（最多 8 轮）+ 下发滚动绑定」，逐条新建
-     * 意味着一次进页面打出十来次完整 SSH 登录：auth.log 难看，有 fail2ban / MaxStartups 的主机
-     * 还可能把自己封掉。反过来也不能长期挂着 TCP —— 那会抵消 mosh「关屏/换网不断线」的意义。
-     * 折中就是这里：忙的时候复用，空闲 [CONTROL_IDLE_MS] 后自动断开。
-     *
-     * 失效连接在下次调用时重建；绝不自动重放命令（失败不等于远端未执行）。
-     */
-    private fun <T> withControlClient(block: (SSHClient) -> T): T = controlLock.withLock {
-        check(!closed) { "transport closed" }
-        try {
-            block(controlClient())
-        } catch (t: Throwable) {
-            closeControl()
-            throw t
-        } finally {
-            controlIdleSince = System.currentTimeMillis()
-            scheduleReap()
-        }
-    }
-
-    private fun controlClient(): SSHClient {
-        control?.takeIf { it.client.isConnected && it.client.isAuthenticated }?.let { return it.client }
-        closeControl()
-        val c = MoshControlConnector(appContext, access).connect(binding, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner)
-        control = c
-        if (closed) {
-            closeControl()
-            error("transport closed during control connection")
-        }
-        return c.client
-    }
-
-    private fun closeControl() {
-        runCatching { control?.close() }
-        control = null
-    }
-
-    /** 空闲回收：拿不到锁说明正在用，改期再看，绝不打断进行中的命令。 */
-    private fun scheduleReap() {
-        if (closed) return
-        val exec = reaper ?: Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "moke-mosh-ctl-reaper").apply { isDaemon = true }
-        }.also { reaper = it }
-        runCatching {
-            exec.schedule({
-                if (controlLock.tryLock()) {
-                    try {
-                        if (closed || (forwardHolds == 0 && System.currentTimeMillis() - controlIdleSince >= CONTROL_IDLE_MS)) closeControl()
-                        else scheduleReap()
-                    } finally {
-                        controlLock.unlock()
-                    }
-                } else {
-                    scheduleReap()
-                }
-            }, CONTROL_IDLE_MS, TimeUnit.MILLISECONDS)
-        }
-    }
+    override fun releaseForwardClient(client: ForwardClient) = control.release(client)
 
     override fun write(data: ByteArray, offset: Int, count: Int) {
         if (!closed) inputQueue.write(data, offset, count)
@@ -503,15 +413,7 @@ class MoshTransport internal constructor(
         inputQueue.shutdownNow()
         loginThread?.interrupt()
         if (!auxiliaryStopped.compareAndSet(false, true)) return
-        // No main-thread sshj I/O or controlLock wait. A late connector checks closed after publishing.
-        Thread({
-            control?.abortSockets()
-            controlLock.withLock {
-                runCatching { reaper?.shutdownNow() }
-                reaper = null
-                closeControl()
-            }
-        }, "moke-mosh-ctl-close").start()
+        Thread({ control.close() }, "moke-mosh-ctl-close").start()
     }
 
     private fun feed(session: TerminalSession, msg: String) {
@@ -544,12 +446,6 @@ class MoshTransport internal constructor(
     companion object {
         /** mosh-server new 正常在一秒内打印 MOSH CONNECT 并脱离；超过即视为卡住。 */
         private const val BOOTSTRAP_TIMEOUT_SECONDS = 10L
-
-        /**
-         * 控制连接的空闲寿命。要盖住「进终端页」那一串连续动作（探测 → 最多 8 轮附加确认 →
-         * 滚动绑定 ≈ 10 秒）以及用户在面板上的连续操作，又不至于长期占着一条 TCP。
-         */
-        private const val CONTROL_IDLE_MS = 45_000L
 
         /** mosh 自身的退出序列：转义键 Ctrl-^ (0x1E) 后跟 `.`，让 mosh-client 通知远端 server 结束。 */
         internal val MOSH_QUIT_SEQUENCE = byteArrayOf(0x1E, '.'.code.toByte())

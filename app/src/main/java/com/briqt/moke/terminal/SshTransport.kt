@@ -81,9 +81,9 @@ class SshTransport internal constructor(
 
     // 端口转发直接借用会话自己的连接：它和会话同生共死，无需另外维持。
     override fun acquireForwardClient(): ForwardClient? =
-        ssh?.takeIf { established && !closed && it.alive }?.let(::ShellForwardClient)
+        ssh?.takeIf { established && !closed && it.alive }
 
-    override fun releaseForwardClient() {}
+    override fun releaseForwardClient(client: ForwardClient) {}
 
     override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         if (!resources.start()) {

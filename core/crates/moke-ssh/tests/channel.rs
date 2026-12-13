@@ -158,6 +158,14 @@ impl server::Handler for Server {
     }
 }
 
+fn peer_config() -> Arc<server::Config> {
+    Arc::new(server::Config {
+        keys: vec![Ed25519Keypair::from_seed(&[2; 32]).into()],
+        auth_rejection_time: Duration::ZERO,
+        ..Default::default()
+    })
+}
+
 fn with_session(check: impl AsyncFnOnce(SshSession)) {
     block_on(async {
         timeout(Duration::from_secs(8), async {
@@ -165,12 +173,7 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
             let port = listener.local_addr().unwrap().port();
             let task = tokio::spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
-                let config = server::Config {
-                    keys: vec![Ed25519Keypair::from_seed(&[2; 32]).into()],
-                    auth_rejection_time: Duration::ZERO,
-                    ..Default::default()
-                };
-                let run = server::run_stream(Arc::new(config), socket, Server::default())
+                let run = server::run_stream(peer_config(), socket, Server::default())
                     .await
                     .unwrap();
                 let _ = run.await;
@@ -240,6 +243,8 @@ fn transport_loss_is_not_channel_eof() {
     with_session(async |session| {
         let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
         shell.write(b"disconnect").await.unwrap();
+        session.wait_disconnected().await;
+        assert!(!session.alive());
         assert_eq!(
             shell.read(1).await.unwrap_err(),
             SshError::Io {
@@ -326,5 +331,115 @@ fn unread_terminal_does_not_block_forward_or_keepalives() {
             }
         );
         assert!(session.alive());
+    });
+}
+
+#[test]
+fn closing_a_channel_does_not_end_the_connection_but_closing_the_session_wakes_all_waiters() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        shell.close();
+        assert!(
+            timeout(Duration::from_millis(50), session.wait_disconnected())
+                .await
+                .is_err()
+        );
+        let close = async {
+            tokio::task::yield_now().await;
+            session.close();
+        };
+        tokio::join!(
+            session.wait_disconnected(),
+            session.wait_disconnected(),
+            close
+        );
+        assert!(!session.alive());
+        session.wait_disconnected().await;
+    });
+}
+
+// Run the target SSH endpoint inside the jump server's direct channel. Either
+// remote can now disconnect an otherwise idle route on demand.
+struct Jump(Option<tokio::sync::oneshot::Sender<server::Handle>>);
+
+impl server::Handler for Jump {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<server::Msg>,
+        _: &str,
+        _: u32,
+        _: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        let ready = self.0.take().unwrap();
+        tokio::spawn(async move {
+            let target =
+                server::run_stream(peer_config(), channel.into_stream(), Server::default())
+                    .await
+                    .unwrap();
+            let _ = ready.send(target.handle());
+            let _ = target.await;
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn either_remote_disconnect_wakes_an_idle_route_and_late_waiters() {
+    block_on(async {
+        for stop_jump in [true, false] {
+            timeout(Duration::from_secs(8), async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let hop = Target {
+                    host: "127.0.0.1".into(),
+                    port: listener.local_addr().unwrap().port(),
+                    user: "user".into(),
+                };
+                let (tx, target_handle) = tokio::sync::oneshot::channel();
+                let server = async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    server::run_stream(peer_config(), socket, Jump(Some(tx))).await
+                };
+                let connect = SshConnect::new(
+                    hop.clone(),
+                    Some(hop),
+                    ConnectOptions::default(),
+                    Arc::new(Peer),
+                );
+                let (jump, session) = tokio::join!(server, connect.connect());
+                let jump = jump.unwrap();
+                let session = session.unwrap();
+                let target = target_handle.await.unwrap();
+                assert!(session.alive());
+                let disconnect = async {
+                    let handle = if stop_jump { jump.handle() } else { target };
+                    tokio::task::yield_now().await;
+                    handle
+                        .disconnect(
+                            russh::Disconnect::ByApplication,
+                            String::new(),
+                            String::new(),
+                        )
+                        .await
+                        .unwrap();
+                };
+                tokio::join!(session.wait_disconnected(), disconnect);
+                assert!(!session.alive());
+                session.wait_disconnected().await;
+                session.close();
+                let _ = jump.await;
+            })
+            .await
+            .unwrap();
+        }
     });
 }

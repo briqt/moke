@@ -20,7 +20,7 @@ interface ForwardCapable {
     fun acquireForwardClient(): ForwardClient?
 
     /** 归还一次 [acquireForwardClient]。 */
-    fun releaseForwardClient()
+    fun releaseForwardClient(client: ForwardClient)
 }
 
 /**
@@ -74,14 +74,14 @@ class PortForwards(private val transport: ForwardCapable) {
         }
         val client = runCatching { transport.acquireForwardClient() }.getOrNull() ?: return fail(target, localPort)
         val socket = runCatching { bind(localPort) }.getOrElse {
-            transport.releaseForwardClient()
+            transport.releaseForwardClient(client)
             return fail(target, localPort)
         }
         val forwarder = runCatching {
             client.listener(socket, target)
         }.getOrElse {
             runCatching { socket.close() }
-            transport.releaseForwardClient()
+            transport.releaseForwardClient(client)
             return fail(target, localPort)
         }
         lateinit var r: Running
@@ -101,7 +101,7 @@ class PortForwards(private val transport: ForwardCapable) {
             if (owned) {
                 runCatching { forwarder.close() }
                 runCatching { socket.close() }
-                transport.releaseForwardClient()
+                transport.releaseForwardClient(client)
             }
         }, "moke-fwd-${target.port}").apply { isDaemon = true }
         r = Running(client, forwarder, socket, thread)
@@ -110,7 +110,7 @@ class PortForwards(private val transport: ForwardCapable) {
             val existing = activePort(target)
             if (closed || existing != null || !client.alive) {
                 runCatching { socket.close() }
-                transport.releaseForwardClient()
+                transport.releaseForwardClient(client)
                 if (closed) return null
                 return existing ?: fail(target, localPort)
             }
@@ -147,7 +147,7 @@ class PortForwards(private val transport: ForwardCapable) {
         r.thread.interrupt()
         runCatching { r.forwarder.close() }
         runCatching { r.socket.close() }
-        transport.releaseForwardClient()
+        transport.releaseForwardClient(r.client)
     }
 
     private fun activePort(target: Target): Int? = running[target]?.takeIf {
