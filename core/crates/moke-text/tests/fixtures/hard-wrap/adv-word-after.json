@@ -1,0 +1,40 @@
+{
+ "source": "Constructed: Address as wide as the screen, then a word: the whole is offered only beside the first row, and touching the word never yields it.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\nDone\r\n$ ",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|Done",
+  "-|$",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefghDone",
+   "inferred": true,
+   "first": "https://example.com/download/v1/abcdefgh",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ],
+    [
+     1,
+     0,
+     4
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

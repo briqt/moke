@@ -1,0 +1,65 @@
+{
+ "source": "Constructed: Two panes, each with an address at its edge and a word below.",
+ "columns": 49,
+ "height": 5,
+ "stream": "https://ex.com/aaaaaaaaa│https://ex.com/bbbbbbbbb\r\ndone                    │done\r\n                        │",
+ "rows": [
+  "-|https://ex.com/aaaaaaaaa│https://ex.com/bbbbbbbbb",
+  "-|done                    │done",
+  "-|                        │",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://ex.com/aaaaaaaaadone",
+   "inferred": true,
+   "first": "https://ex.com/aaaaaaaaa",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     24
+    ],
+    [
+     1,
+     0,
+     4
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     0,
+     24
+    ]
+   ]
+  },
+  {
+   "url": "https://ex.com/bbbbbbbbbdone",
+   "inferred": true,
+   "first": "https://ex.com/bbbbbbbbb",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     25,
+     49
+    ],
+    [
+     1,
+     25,
+     29
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     25,
+     49
+    ]
+   ]
+  }
+ ]
+}

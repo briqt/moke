@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Process table that cuts the command at the margin.",
+ "columns": 40,
+ "height": 5,
+ "stream": "  123 root curl https://example.com/abcd\r\n  124 root sleep 10\r\n  125 root bash",
+ "rows": [
+  "-|  123 root curl https://example.com/abcd",
+  "-|  124 root sleep 10",
+  "-|  125 root bash",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

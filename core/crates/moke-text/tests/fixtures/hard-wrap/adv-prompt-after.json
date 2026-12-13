@@ -1,0 +1,28 @@
+{
+ "source": "Constructed: Address at the margin, then an interpreter prompt.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\n>>>\r\n",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|>>>",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefgh",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

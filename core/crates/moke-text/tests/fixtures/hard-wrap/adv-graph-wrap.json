@@ -1,0 +1,35 @@
+{
+ "source": "Constructed: Commit graph with a | column and a soft-wrapped address.",
+ "columns": 40,
+ "height": 7,
+ "stream": "| * 111 x\r\n| * 222 y\r\n| * abc Fix https://example.org/o/r/issues/12345\r\n| * 333 z",
+ "rows": [
+  "-|| * 111 x",
+  "-|| * 222 y",
+  "W|| * abc Fix https://example.org/o/r/issu",
+  "-|es/12345",
+  "-|| * 333 z",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.org/o/r/issues/12345",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     2,
+     12,
+     40
+    ],
+    [
+     3,
+     0,
+     8
+    ]
+   ]
+  }
+ ]
+}

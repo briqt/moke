@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address shortened with an ellipsis inside a drawn box.",
+ "columns": 32,
+ "height": 5,
+ "stream": "╭──────────────────────────────╮\r\n│ see https://example.com/abc… │\r\n╰──────────────────────────────╯",
+ "rows": [
+  "-|╭──────────────────────────────╮",
+  "-|│ see https://example.com/abc… │",
+  "-|╰──────────────────────────────╯",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

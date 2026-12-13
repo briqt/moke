@@ -225,6 +225,7 @@ fn url_hit(
         forward,
         inferred: false,
         first_line: None,
+        join_at: None,
     }
 }
 
@@ -270,17 +271,50 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col))
         && let Some((cells, uri, forward)) = chain.line.link(chain.left, chain.right)
     {
-        let rows = chain.line.cells[cells.start].span.row..chain.line.cells[cells.end - 1].span.row;
+        let first_row = chain.line.cells[cells.start].span.row;
+        let last = &chain.line.cells[cells.end - 1];
         let boundary = chain
             .joins
             .iter()
-            .find(|(row, kind)| *kind == Join::Inferred && rows.contains(row))
+            .find(|(row, kind)| *kind == Join::Inferred && (first_row..last.span.row).contains(row))
             .map(|(row, _)| *row);
-        let alternative = boundary.and_then(|row| first_line(&chain.line, &cells, row, uri, caps));
-        let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
-        hit.inferred = boundary.is_some();
-        hit.first_line = alternative;
-        return Some(hit);
+        // The short last row of an inferred join is claimed only when it reads as address syntax
+        // or the row before it ends inside the address; a word, file name or path there is most
+        // likely output of its own.
+        let text_of = |row: i32| {
+            cells
+                .clone()
+                .filter(|i| chain.line.cells[*i].span.row == row)
+                .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
+                .collect::<String>()
+        };
+        let foreign_tail = boundary.is_some_and(|b| {
+            let tail = text_of(last.span.row);
+            snapshot.touch_row > b
+                && snapshot.touch_row == last.span.row
+                && last.span.end_col < chain.pane_end
+                && !tail.contains(['=', '&', '%', '?', '#'])
+                && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#'])
+        });
+        if !foreign_tail {
+            let alternative =
+                boundary.and_then(|row| first_line(&chain.line, &cells, row, uri, caps));
+            let join_at = boundary.map(|row| {
+                let start = chain.line.cells[cells.start].bytes.start;
+                let end = cells
+                    .clone()
+                    .filter(|i| chain.line.cells[*i].span.row <= row)
+                    .map(|i| chain.line.cells[i].bytes.end)
+                    .max()
+                    .unwrap_or(start);
+                chain.line.text[start..end].encode_utf16().count() as u32
+            });
+            let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
+            hit.inferred = boundary.is_some();
+            hit.first_line = alternative;
+            hit.join_at = join_at;
+            return Some(hit);
+        }
     }
     if let Some((bytes, entity, path)) = path::at(
         &line.text,
@@ -313,6 +347,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             actions,
             inferred: false,
             first_line: None,
+            join_at: None,
         });
     }
     let range = line.word();
@@ -339,5 +374,6 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         actions: free_selection_actions(),
         inferred: false,
         first_line: None,
+        join_at: None,
     })
 }

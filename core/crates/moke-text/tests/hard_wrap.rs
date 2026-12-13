@@ -31,6 +31,7 @@ fn full_rows_without_wrap_marker_join_by_inference_with_a_first_row_alternative(
             let hit = at(&lines, &[], 30, (r as i32, c as i32));
             assert_eq!(hit.url.as_deref(), Some(URL), "row {r} col {c}");
             assert!(hit.inferred);
+            assert_eq!(hit.join_at, Some(30));
             let first = hit.first_line.unwrap();
             assert_eq!(first.url, &URL[..30]);
             assert_eq!(first.spans.len(), 1);

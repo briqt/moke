@@ -1,0 +1,41 @@
+{
+ "source": "Constructed: Address wrapped inside a drawn box.",
+ "columns": 24,
+ "height": 6,
+ "stream": "╭──────────────────────╮\r\n│https://example.com/ab│\r\n│cdefgh                │\r\n╰──────────────────────╯",
+ "rows": [
+  "-|╭──────────────────────╮",
+  "-|│https://example.com/ab│",
+  "-|│cdefgh                │",
+  "-|╰──────────────────────╯",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/abcdefgh",
+   "inferred": true,
+   "first": "https://example.com/ab",
+   "action": "open",
+   "cells": [
+    [
+     1,
+     1,
+     23
+    ],
+    [
+     2,
+     1,
+     7
+    ]
+   ],
+   "touch": [
+    [
+     1,
+     1,
+     23
+    ]
+   ]
+  }
+ ]
+}

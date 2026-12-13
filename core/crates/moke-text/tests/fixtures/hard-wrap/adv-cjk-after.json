@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address at the margin, then CJK text: never joined, the address may be cut.",
+ "columns": 40,
+ "height": 5,
+ "stream": "文档：https://example.com/docs/abcdefghi\r\n了解更多\r\n",
+ "rows": [
+  "-|文档：https://example.com/docs/abcdefghi",
+  "-|了解更多",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

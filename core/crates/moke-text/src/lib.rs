@@ -134,6 +134,8 @@ pub struct TextHit {
     pub inferred: bool,
     /// For an inferred join, the address up to the first inferred row boundary.
     pub first_line: Option<LinkCandidate>,
+    /// For an inferred join, where in `url` (UTF-16 units) the first inferred row boundary lies.
+    pub join_at: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]

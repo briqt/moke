@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address ending in CJK letters at the margin: never joined, nothing opens.",
+ "columns": 40,
+ "height": 5,
+ "stream": "参见 https://zh.example.org/wiki/x中文维\r\n基百科\r\n",
+ "rows": [
+  "-|参见 https://zh.example.org/wiki/x中文维",
+  "-|基百科",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

@@ -13,7 +13,9 @@ pub(crate) fn delimiter(c: char) -> bool {
 fn unsafe_char(c: char) -> bool {
     c.is_control()
         || matches!(c, '\\' | '\u{061c}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2500}'..='\u{257f}')
+        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2500}'..='\u{257f}'
+        // An ellipsis marks text shortened for display.
+        | '\u{2026}')
 }
 
 /// The inner option is populated only for authorities that support local forwarding.

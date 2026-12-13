@@ -1,0 +1,35 @@
+{
+ "source": "Constructed: Service log prefix with a | column and a soft-wrapped address.",
+ "columns": 40,
+ "height": 7,
+ "stream": "web-1  | starting\r\nweb-1  | listening\r\nweb-1  | see https://example.com/abcdefghijklmn\r\nweb-1  | ok",
+ "rows": [
+  "-|web-1  | starting",
+  "-|web-1  | listening",
+  "W|web-1  | see https://example.com/abcdefg",
+  "-|hijklmn",
+  "-|web-1  | ok",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/abcdefghijklmn",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     2,
+     13,
+     40
+    ],
+    [
+     3,
+     0,
+     7
+    ]
+   ]
+  }
+ ]
+}

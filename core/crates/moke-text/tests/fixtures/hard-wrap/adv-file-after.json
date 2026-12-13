@@ -1,0 +1,40 @@
+{
+ "source": "Constructed: Address at the margin, then a file name.",
+ "columns": 40,
+ "height": 5,
+ "stream": "visit https://a.example/path/aaaaaaaaaaa\r\nfoo.txt\r\n",
+ "rows": [
+  "-|visit https://a.example/path/aaaaaaaaaaa",
+  "-|foo.txt",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://a.example/path/aaaaaaaaaaafoo.txt",
+   "inferred": true,
+   "first": "https://a.example/path/aaaaaaaaaaa",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     6,
+     40
+    ],
+    [
+     1,
+     0,
+     7
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     6,
+     40
+    ]
+   ]
+  }
+ ]
+}

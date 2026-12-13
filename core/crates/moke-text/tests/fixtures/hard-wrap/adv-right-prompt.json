@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address at the margin, then a prompt with right-hand text.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\n~/src                            10:32\r\n",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|~/src                            10:32",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

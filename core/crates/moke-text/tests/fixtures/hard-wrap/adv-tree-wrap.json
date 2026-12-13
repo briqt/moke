@@ -1,0 +1,35 @@
+{
+ "source": "Constructed: Tree drawing with a box column and a soft-wrapped address.",
+ "columns": 40,
+ "height": 7,
+ "stream": "├── a\r\n│   ├── b\r\n│   └── README https://example.com/abcdefghijklmnop\r\n└── c",
+ "rows": [
+  "-|├── a",
+  "-|│   ├── b",
+  "W|│   └── README https://example.com/abcde",
+  "-|fghijklmnop",
+  "-|└── c",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/abcdefghijklmnop",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     2,
+     15,
+     40
+    ],
+    [
+     3,
+     0,
+     11
+    ]
+   ]
+  }
+ ]
+}

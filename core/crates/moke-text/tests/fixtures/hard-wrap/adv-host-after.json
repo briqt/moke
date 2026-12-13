@@ -1,0 +1,40 @@
+{
+ "source": "Constructed: Address as wide as the screen, then a host-like word.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\nwww.evil.example/x\r\n$ ",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|www.evil.example/x",
+  "-|$",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefghwww.evil.example/x",
+   "inferred": true,
+   "first": "https://example.com/download/v1/abcdefgh",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ],
+    [
+     1,
+     0,
+     18
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

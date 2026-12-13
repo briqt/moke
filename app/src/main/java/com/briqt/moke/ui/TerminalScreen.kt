@@ -354,11 +354,10 @@ fun TerminalScreen(
         controller.canPreviewPath = { previewAvailable }
         controller.canForwardLink = { ts.forwards != null && ts.alive.value }
         controller.directoryEvidence = { currentDirectory() }
+        // A tap during a selection only ends the selection (the view does not report it as a tap).
         controller.onLinkTapped = { link ->
-            if (!view.isSelectingText) {
-                entityMenu = EntityMenuState(link, bound = false)
-                linkTapAt = android.os.SystemClock.elapsedRealtime()
-            }
+            entityMenu = EntityMenuState(link, bound = false)
+            linkTapAt = android.os.SystemClock.elapsedRealtime()
         }
         controller.onEntitySelected = { selected -> entityMenu = EntityMenuState(selected, bound = true) }
         controller.onEntityReleased = { selected -> if (entityMenu?.selection === selected) entityMenu = null }

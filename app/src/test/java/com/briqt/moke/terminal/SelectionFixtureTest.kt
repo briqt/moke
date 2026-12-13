@@ -117,7 +117,7 @@ class SelectionFixtureTest {
     @Test fun capturedLongAddressesOpenOnlyTheirAnnotatedTargets() {
         val caps = SelectionCaps(true, true, true)
         val files = hardWrapFixtures()
-        assertTrue(files.size >= 30)
+        assertTrue(files.size >= 50)
         var inferred = 0
         for (file in files) {
             val name = file.name
@@ -133,8 +133,9 @@ class SelectionFixtureTest {
                 assertEquals(name, rows.getString(r), if (row.wrapsNext) "W|${row.text}" else "-|${row.text.trimEnd()}")
             }
             val links = data.getJSONArray("links")
+            // Touching these cells must offer the link; its spans are "cells".
             fun owner(row: Int, col: Int): JSONObject? = (0 until links.length()).map(links::getJSONObject).firstOrNull { link ->
-                val cells = link.getJSONArray("cells")
+                val cells = link.optJSONArray("touch") ?: link.getJSONArray("cells")
                 (0 until cells.length()).any { i ->
                     val c = cells.getJSONArray(i)
                     c.getInt(0) == row && col >= c.getInt(1) && col < c.getInt(2)
@@ -145,6 +146,7 @@ class SelectionFixtureTest {
                 val link = owner(row, col)
                 if (link == null) {
                     assertNull("$name at $row,$col", hit.url)
+                    assertNull(hit.firstLine)
                     assertFalse(TextAction.OPEN in hit.actions || TextAction.FORWARD_OPEN in hit.actions)
                     continue
                 }

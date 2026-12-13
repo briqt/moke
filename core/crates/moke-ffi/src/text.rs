@@ -122,6 +122,7 @@ pub struct TextHit {
     pub actions: Vec<TextAction>,
     pub inferred: bool,
     pub first_line: Option<LinkCandidate>,
+    pub join_at: Option<u32>,
 }
 
 #[uniffi::remote(Record)]

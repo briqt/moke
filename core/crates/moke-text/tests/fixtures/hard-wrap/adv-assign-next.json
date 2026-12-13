@@ -1,0 +1,28 @@
+{
+ "source": "Constructed: Address at the margin, then a word holding another address: the first may be cut, only the second opens.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\nurl=https://b.example/x\r\n",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|url=https://b.example/x",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://b.example/x",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     1,
+     4,
+     23
+    ]
+   ]
+  }
+ ]
+}

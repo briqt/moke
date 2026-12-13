@@ -46,6 +46,58 @@ fn opens_query_value(tail: &str) -> bool {
     name_start.is_some_and(|i| i < body.len() && !body[i..].contains(['?', '&', '#', '=']))
 }
 
+/// A shell prompt alone at the pane edge: up to three prompt characters and nothing or a
+/// command after a blank.
+fn is_prompt(segment: &str) -> bool {
+    let sigils: String = segment
+        .chars()
+        .take_while(|c| "$#%>❯›»λ".contains(*c))
+        .collect();
+    let count = sigils.chars().count();
+    (1..=3).contains(&count)
+        && segment[sigils.len()..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+}
+
+fn horizontal_rule(segment: &str) -> bool {
+    let line = segment.trim();
+    line.chars().count() >= 2 && line.chars().all(horizontal)
+}
+
+/// The address characters that end the upper row at the pane edge.
+fn upper_tail(row: &Row, pane: &Range<i32>) -> String {
+    let mut chars = Vec::new();
+    let mut col = pane.end - 1;
+    while col >= pane.start {
+        let Some(cell) = row.cell(col) else { break };
+        match row.text[cell.bytes.clone()].chars().next() {
+            Some(c) if c.is_ascii() && url_char(c) => chars.push(c),
+            _ => break,
+        }
+        col = cell.start - 1;
+    }
+    chars.iter().rev().collect()
+}
+
+/// `http` / `https` split by the row boundary: the upper row ends with the start of the scheme and
+/// the next row starts with its rest.
+fn splits_scheme(tail: &str, rest: &str) -> bool {
+    let letters = tail.len()
+        - tail
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .len();
+    let scheme = format!("{}{rest}", &tail[tail.len() - letters..]);
+    ["http", "https"].iter().any(|s| {
+        scheme.len() >= s.len()
+            && scheme[scheme.len() - s.len()..].eq_ignore_ascii_case(s)
+            && (scheme.len() == s.len()
+                || !scheme[..scheme.len() - s.len()]
+                    .ends_with(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+    }) && rest.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 struct Cell {
     start: i32,
     end: i32,
@@ -138,6 +190,7 @@ pub(crate) struct Chain {
     pub right: TextEdge,
     /// Kind of each crossed boundary, keyed by the upper row.
     pub joins: Vec<(i32, Join)>,
+    pub pane_end: i32,
 }
 
 impl<'a> Grid<'a> {
@@ -276,12 +329,14 @@ impl<'a> Grid<'a> {
         Some(Hint { pane, first, joins })
     }
 
-    /// Whether the upper row `a` continues on the next row within `pane`; otherwise the evidence
-    /// for the address edge at this boundary.
-    fn join(&self, a: usize, pane: &Range<i32>) -> Result<Join, TextEdge> {
+    /// Whether the upper row `a` continues on the next row within `pane`. Otherwise the evidence
+    /// for the edge of an address that ends at the upper row's pane edge, and for one that starts
+    /// at the lower row's pane edge.
+    fn join(&self, a: usize, pane: &Range<i32>) -> Result<Join, (TextEdge, TextEdge)> {
+        use TextEdge::{Cut, Margin, Separated};
         let b = a + 1;
         if b >= self.rows.len() {
-            return Err(TextEdge::Cut);
+            return Err((Cut, Cut));
         }
         if let Some(hint) = &self.hint
             && hint.pane == *pane
@@ -291,7 +346,7 @@ impl<'a> Grid<'a> {
             return if hint.joins[a - hint.first] {
                 Ok(Join::Pane)
             } else {
-                Err(TextEdge::Separated)
+                Err((Separated, Separated))
             };
         }
         let (upper, lower) = (&self.rows[a], &self.rows[b]);
@@ -299,30 +354,52 @@ impl<'a> Grid<'a> {
             return Ok(Join::Wrap);
         }
         if self.pane(b, pane.start).as_ref() != Some(pane) {
-            return Err(TextEdge::Margin);
+            return Err((Margin, Margin));
         }
-        if !upper.char_at(pane.end - 1).is_some_and(url_char)
-            || !lower.char_at(pane.start).is_some_and(url_char)
-        {
-            return Err(TextEdge::Separated);
+        match upper.char_at(pane.end - 1) {
+            Some(c) if c.is_ascii() && url_char(c) => {}
+            // A letter outside ASCII may still be part of an address cut by the edge, but such
+            // rows are never joined by inference.
+            Some(c) if url_char(c) => return Err((Margin, Separated)),
+            // Nothing that could be a cut address touches the edge.
+            _ => return Err((Separated, Separated)),
+        }
+        let segment = lower.segment(pane).unwrap_or_default();
+        let content = segment.trim_start_matches(char::is_whitespace);
+        if segment.trim().is_empty() || is_prompt(&segment) || horizontal_rule(&segment) {
+            return Err((Separated, Separated));
         }
         let (run, end) = lower.leading_run(pane);
-        let prompt = end < pane.end
-            && lower.blank(end)
-            && run.chars().count() <= 2
-            && run.chars().all(|c| "$#%>".contains(c));
-        if prompt || (run.chars().count() >= 2 && run.chars().all(horizontal)) {
-            return Err(TextEdge::Separated);
+        let tail = upper_tail(upper, pane);
+        let opener = content.trim_start_matches(['(', '[', '<', '{', '"', '\'', '`']);
+        if starts_web_address(opener) && !(starts_web_address(&segment) && opens_query_value(&tail))
+        {
+            // The next row starts a new address.
+            return Err((Separated, Separated));
+        }
+        if run.is_empty() || !run.is_ascii() || content.len() != segment.len() {
+            // Not an address continuation, but the upper address may still be cut by the edge.
+            return Err((Margin, Separated));
         }
         if end < pane.end && !(end..pane.end).all(|col| lower.blank(col)) {
             // Words after the run: either the address ended on the upper row or it is cut.
-            return Err(TextEdge::Margin);
+            return Err((Margin, Margin));
         }
-        if starts_web_address(&run) {
-            let tail = upper.segment(pane).unwrap_or_default();
-            if !opens_query_value(tail.trim_end()) {
-                return Err(TextEdge::Separated);
-            }
+        if let Some(i) = run.find("://")
+            && !splits_scheme(&tail, &run[..i])
+        {
+            // An address of its own inside the next row's run.
+            return Err((Margin, Separated));
+        }
+        // An upper row ending in sentence punctuation continues only into a full row or into
+        // query syntax.
+        let continues = crate::url::trim_end(&tail).len() == tail.len()
+            || tail.ends_with(['/', '?', '&', '=', '#'])
+            || run.starts_with(['?', '&', '#'])
+            || end == pane.end
+            || run.contains(['=', '&', '%']);
+        if !continues {
+            return Err((Margin, Margin));
         }
         Ok(Join::Inferred)
     }
@@ -339,7 +416,7 @@ impl<'a> Grid<'a> {
             if top == 0 {
                 // Nothing above is known, but a row starting with an address starts it.
                 let (run, _) = self.rows[0].leading_run(&pane);
-                break if starts_web_address(&run) {
+                break if run.contains("://") {
                     TextEdge::Separated
                 } else {
                     TextEdge::Cut
@@ -350,7 +427,7 @@ impl<'a> Grid<'a> {
                     top -= 1;
                     joins.push((self.rows[top].row, kind));
                 }
-                Err(edge) => break edge,
+                Err((_, lower)) => break lower,
             }
         };
         let right = loop {
@@ -362,7 +439,7 @@ impl<'a> Grid<'a> {
                     joins.push((self.rows[bottom].row, kind));
                     bottom += 1;
                 }
-                Err(edge) => break edge,
+                Err((upper, _)) => break upper,
             }
         };
         joins.sort_by_key(|(row, _)| *row);
@@ -396,11 +473,17 @@ impl<'a> Grid<'a> {
             left,
             right,
             joins,
+            pane_end: pane.end,
         })
     }
 }
 
 fn dividers(rows: &[Row], i: usize, columns: i32) -> Vec<i32> {
+    // The terminal wrapped this row across its full width, so it cannot be split into panes;
+    // a `|` or box column here is log or tree decoration.
+    if rows[i].wraps || i.checked_sub(1).is_some_and(|p| rows[p].wraps) {
+        return Vec::new();
+    }
     let at = |r: Option<usize>, col: i32| r.and_then(|r| rows.get(r)).and_then(|r| r.char_at(col));
     (0..columns)
         .filter(|&col| match at(Some(i), col) {

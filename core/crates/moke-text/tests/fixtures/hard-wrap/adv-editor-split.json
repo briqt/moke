@@ -1,0 +1,15 @@
+{
+ "source": "Constructed: Editor split without wrapping: an address cut at the pane edge.",
+ "columns": 40,
+ "height": 6,
+ "stream": "x                              │y\r\nhttps://example.com/very/long/a│foo bar \r\n next line                     │z\r\n~                              │~",
+ "rows": [
+  "-|x                              │y",
+  "-|https://example.com/very/long/a│foo bar",
+  "-| next line                     │z",
+  "-|~                              │~",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

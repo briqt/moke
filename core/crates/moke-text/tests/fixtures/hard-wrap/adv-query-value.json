@@ -1,0 +1,33 @@
+{
+ "source": "Constructed: A query value that starts on the next row.",
+ "columns": 27,
+ "height": 5,
+ "stream": "https://example.org/a?next=\r\nhttps://example.net/b\r\n",
+ "rows": [
+  "-|https://example.org/a?next=",
+  "-|https://example.net/b",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.org/a?next=https://example.net/b",
+   "inferred": true,
+   "first": "https://example.org/a?next=",
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     27
+    ],
+    [
+     1,
+     0,
+     21
+    ]
+   ]
+  }
+ ]
+}

@@ -496,6 +496,7 @@
     <string name="link_forward_open">转发并打开</string>
     <string name="link_choice_whole">整段地址</string>
     <string name="link_choice_first_line">仅首行</string>
+    <string name="link_join_hint">这几行是按内容推断接起来的，请选择要用的地址。</string>
     <string name="path_directory_unknown">工作目录未知，仅可复制</string>
     <string name="path_directory_changed">工作目录已变化，请重新长按路径。</string>
     <string name="viewer_file_missing">文件不存在：%1$s</string>

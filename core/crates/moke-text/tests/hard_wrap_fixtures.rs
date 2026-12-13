@@ -35,8 +35,14 @@ fn every_touch_offers_only_its_annotated_address() {
                 let s = screen(&lines, &wraps, cols, (row, col));
                 let hit = recognize_selection(&s, ALL).unwrap();
                 touches += 1;
+                // Touching these cells must offer the link; its spans are `cells`.
                 let owner = links.iter().find(|l| {
-                    l["cells"].as_array().unwrap().iter().any(|c| {
+                    let touch = if l["touch"].is_array() {
+                        &l["touch"]
+                    } else {
+                        &l["cells"]
+                    };
+                    touch.as_array().unwrap().iter().any(|c| {
                         c[0].as_i64() == Some(row.into())
                             && (c[1].as_i64().unwrap()..c[2].as_i64().unwrap())
                                 .contains(&col.into())
@@ -44,6 +50,7 @@ fn every_touch_offers_only_its_annotated_address() {
                 });
                 let Some(link) = owner else {
                     assert_eq!(hit.url, None, "{file:?} at {row},{col}");
+                    assert_eq!(hit.first_line, None);
                     assert!(!hit.actions.contains(&TextAction::Open));
                     assert!(!hit.actions.contains(&TextAction::ForwardOpen));
                     continue;
@@ -81,7 +88,7 @@ fn every_touch_offers_only_its_annotated_address() {
             }
         }
     }
-    assert!(fixtures >= 30 && opens > 0 && inferred > 0);
+    assert!(fixtures >= 50 && opens > 0 && inferred > 0);
     println!(
         "{fixtures} fixtures, {touches} touches, {opens} open, {forwards} forward, {inferred} inferred"
     );

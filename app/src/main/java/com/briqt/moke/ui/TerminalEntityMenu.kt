@@ -33,7 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.TextAction
@@ -56,14 +61,35 @@ internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<
             (it == TextAction.FORWARD_OPEN && alive)
     }
     TextEntity.ABSOLUTE_PATH, TextEntity.RELATIVE_PATH -> hit.actions.filter {
-        it == TextAction.PREVIEW || it == TextAction.COPY || it == TextAction.SHARE
+        it == TextAction.PREVIEW || it == TextAction.COPY
     }
     TextEntity.TEXT -> emptyList()
 }
 
 /**
+ * The initial choice: none for a link joined by inference, so nothing is acted on before the user has read
+ * which address they want.
+ */
+internal fun entityMenuInitialChoice(hit: TextHit): Int = if (hit.inferred) -1 else 0
+
+/**
+ * The target text with the part that follows an inferred row join marked, so the user can see where the
+ * rows were put together.
+ */
+internal fun entityMenuText(hit: TextHit, choice: Int, joined: SpanStyle): AnnotatedString {
+    val title = entityMenuTitle(hit, choice.coerceAtLeast(0))
+    val at = hit.joinAt?.toInt()?.takeIf { choice <= 0 && hit.inferred && it in 1 until title.length }
+        ?: return AnnotatedString(title)
+    return buildAnnotatedString {
+        append(title.substring(0, at))
+        withStyle(joined) { append(title.substring(at)) }
+    }
+}
+
+/**
  * Menu for a recognized link or path: the complete target on one line (middle elided; long-press shows all of
- * it), and its actions. A link whose rows were joined by inference offers the whole address and its first row.
+ * it), and its actions. A link whose rows were joined by inference is shown in full with the join marked,
+ * and offers the whole address and its first row; neither is chosen in advance.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -75,8 +101,8 @@ internal fun EntityActionMenu(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var choice by remember(hit) { mutableIntStateOf(0) }
-    var expanded by remember(hit) { mutableStateOf(false) }
+    var choice by remember(hit) { mutableIntStateOf(entityMenuInitialChoice(hit)) }
+    var expanded by remember(hit) { mutableStateOf(hit.inferred) }
     val choices = hit.linkChoices
     Surface(
         color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.95f),
@@ -91,7 +117,13 @@ internal fun EntityActionMenu(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
-                val title = entityMenuTitle(hit, choice)
+                val title = entityMenuText(
+                    hit, choice,
+                    SpanStyle(
+                        background = MaterialTheme.colorScheme.inversePrimary.copy(alpha = 0.35f),
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                )
                 val textModifier = Modifier.weight(1f).padding(start = 8.dp)
                     .combinedClickable(onClick = { expanded = !expanded }, onLongClick = { expanded = !expanded })
                 if (expanded) {
@@ -117,13 +149,18 @@ internal fun EntityActionMenu(
                     modifier = Modifier.padding(start = 26.dp, top = 2.dp),
                 )
             }
-            if (choices.size > 1) {
+            if (hit.inferred) {
+                Text(
+                    stringResource(R.string.link_join_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(start = 26.dp, top = 2.dp),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 26.dp, top = 4.dp)) {
                     val chipColors = FilterChipDefaults.filterChipColors(
                         labelColor = MaterialTheme.colorScheme.inverseOnSurface,
                         selectedContainerColor = MaterialTheme.colorScheme.inversePrimary,
                     )
-                    listOf(R.string.link_choice_whole, R.string.link_choice_first_line).forEachIndexed { index, label ->
+                    listOf(R.string.link_choice_whole, R.string.link_choice_first_line).take(choices.size).forEachIndexed { index, label ->
                         FilterChip(
                             selected = choice == index,
                             onClick = { choice = index },
@@ -139,7 +176,7 @@ internal fun EntityActionMenu(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 val color = MaterialTheme.colorScheme.inversePrimary
-                for (action in entityMenuActions(hit, choice, alive)) {
+                for (action in entityMenuActions(hit, choice.coerceAtLeast(0), alive)) {
                     val label = when (action) {
                         TextAction.OPEN -> R.string.link_open
                         TextAction.FORWARD_OPEN -> R.string.link_forward_open
@@ -147,7 +184,9 @@ internal fun EntityActionMenu(
                         TextAction.SHARE -> R.string.selection_share
                         else -> R.string.copy_text
                     }
-                    TextButton(onClick = { onAction(action, choice) }) { Text(stringResource(label), color = color) }
+                    TextButton(onClick = { onAction(action, choice) }, enabled = choice >= 0) {
+                        Text(stringResource(label), color = if (choice >= 0) color else color.copy(alpha = 0.38f))
+                    }
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), modifier = Modifier.size(18.dp))
