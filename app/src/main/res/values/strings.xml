@@ -500,6 +500,8 @@
     <string name="fwd_local_port_invalid">Enter 1024–65535, or leave empty</string>
     <string name="fwd_open_failed">Could not forward port %1$d</string>
     <string name="link_forward_open">Forward &amp; open</string>
+    <string name="link_choice_whole">Whole address</string>
+    <string name="link_choice_first_line">First line only</string>
     <string name="menu_port_forward">Port forwarding</string>
     <string name="field_forward_ports">Forward ports</string>
     <string name="field_forward_ports_hint">5173, 8080</string>

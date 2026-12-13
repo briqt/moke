@@ -47,6 +47,14 @@ pub struct ExplicitLink {
 }
 
 #[uniffi::remote(Record)]
+pub struct PaneLines {
+    pub top_row: i32,
+    pub left_col: i32,
+    pub right_col: i32,
+    pub lines: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct TextSnapshot {
     pub stamp: SelectionStamp,
     pub columns: i32,
@@ -56,6 +64,8 @@ pub struct TextSnapshot {
     pub right: TextEdge,
     pub rows: Vec<TextRow>,
     pub explicit_links: Option<Vec<ExplicitLink>>,
+    pub grid: Option<Vec<TextRow>>,
+    pub pane_lines: Option<PaneLines>,
 }
 
 #[uniffi::remote(Enum)]
@@ -91,6 +101,14 @@ pub struct PathTarget {
 }
 
 #[uniffi::remote(Record)]
+pub struct LinkCandidate {
+    pub url: String,
+    pub forward: Option<ForwardEndpoint>,
+    pub spans: Vec<GridSpan>,
+    pub actions: Vec<TextAction>,
+}
+
+#[uniffi::remote(Record)]
 pub struct TextHit {
     pub stamp: SelectionStamp,
     pub spans: Vec<GridSpan>,
@@ -100,6 +118,8 @@ pub struct TextHit {
     pub url: Option<String>,
     pub forward: Option<ForwardEndpoint>,
     pub actions: Vec<TextAction>,
+    pub inferred: bool,
+    pub first_line: Option<LinkCandidate>,
 }
 
 #[uniffi::remote(Record)]

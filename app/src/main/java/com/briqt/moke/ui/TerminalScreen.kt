@@ -359,16 +359,16 @@ fun TerminalScreen(
         view.onSelectionFrame = Runnable {
             entityMenu?.let { if (!controller.current(it.selection)) entityMenu = null }
         }
-        controller.onContentAction = { action, selected ->
+        controller.onContentAction = { action, selected, choice ->
             openingContent?.cancel()
-            val url = selected.hit.copyText
+            val url = choice?.url ?: selected.hit.copyText
             if (action == TextAction.PREVIEW) {
                 selected.hit.path?.let { target -> openingContent = scope.launch { previewPath(target.spelling) } }
             }
             if (action == TextAction.OPEN) openUrl(context, url)
             if (action == TextAction.SHARE) shareText(context, url)
             if (action == TextAction.FORWARD_OPEN) {
-                val endpoint = selected.hit.forward
+                val endpoint = choice?.forward ?: selected.hit.forward
                 val forwards = ts.forwards
                 if (endpoint != null && forwards != null) {
                     val target = PortForwards.Target(endpoint.port.toInt(), endpoint.host)
@@ -693,10 +693,10 @@ fun TerminalScreen(
                         EntityActionMenu(
                             hit = link.hit,
                             alive = alive,
-                            onAction = { action ->
+                            onAction = { action, choice ->
                                 if (entityMenu === menu) {
                                     close()
-                                    controller.performContentAction(action, link)
+                                    controller.performContentAction(action, link, choice)
                                 }
                             },
                             onDismiss = ::close,

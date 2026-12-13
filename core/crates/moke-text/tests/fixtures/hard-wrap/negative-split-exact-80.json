@@ -1,0 +1,67 @@
+{
+ "source": "tmux vertical split; the right pane shows unrelated address-like text on the same rows. (exact, 80x30); captured from a real tmux 3.6 session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?1049h\u001b[22;0;0t\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[14;44H\u001b[?25l\u001b[1;41H│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[H$ demo-cli two n40a n40b\u001b[16X\r\nhttps://example.com/cb?code=2hbkdlq2uqmk\r\nhttps://example.org/x?id=ezf1k01wgwj0x5w\u001b[4;40H\u001b[1K\r$ \u001b[5;40H\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\u001b[1;42H$ demo-cli pathrun 4\u001b[K\u001b[2;42H/var/lib/example/cache/objects/01/a1b2c\u001b[3;42H3d4e5f60718293a4b5c6d7e8f9-segment-01/p\u001b[4;42Hayload.bin\u001b[K\u001b[5;42H/var/lib/example/cache/objects/02/a1b2c\u001b[6;42H3d4e5f60718293a4b5c6d7e8f9-segment-02/p\u001b[7;42Hayload.bin\u001b[K\u001b[8;42H/var/lib/example/cache/objects/03/a1b2c\u001b[9;42H3d4e5f60718293a4b5c6d7e8f9-segment-03/p\u001b[10;42Hayload.bin\u001b[K\u001b[11;42H/var/lib/example/cache/objects/04/a1b2c\u001b[12;42H3d4e5f60718293a4b5c6d7e8f9-segment-04/p\u001b[13;42Hayload.bin\u001b[K\u001b[14;42H$ \u001b[K\u001b[15;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[14;44H\b\b$ \u001b[K\u001b[4;1H$ \u001b[38X\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[14;44H\u001b[?25l\u001b[1;41H│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[H$ demo-cli two n40a n40b\u001b[16X\r\nhttps://example.com/cb?code=2hbkdlq2uqmk\r\nhttps://example.org/x?id=ezf1k01wgwj0x5w\u001b[4;40H\u001b[1K\r$ \u001b[5;40H\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\u001b[1;42H$ demo-cli pathrun 4\u001b[K\u001b[2;42H/var/lib/example/cache/objects/01/a1b2c\u001b[3;42H3d4e5f60718293a4b5c6d7e8f9-segment-01/p\u001b[4;42Hayload.bin\u001b[K\u001b[5;42H/var/lib/example/cache/objects/02/a1b2c\u001b[6;42H3d4e5f60718293a4b5c6d7e8f9-segment-02/p\u001b[7;42Hayload.bin\u001b[K\u001b[8;42H/var/lib/example/cache/objects/03/a1b2c\u001b[9;42H3d4e5f60718293a4b5c6d7e8f9-segment-03/p\u001b[10;42Hayload.bin\u001b[K\u001b[11;42H/var/lib/example/cache/objects/04/a1b2c\u001b[12;42H3d4e5f60718293a4b5c6d7e8f9-segment-04/p\u001b[13;42Hayload.bin\u001b[K\u001b[14;42H$ \u001b[K\u001b[15;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[14;44H",
+ "rows": [
+  "-|$ demo-cli two n40a n40b                │$ demo-cli pathrun 4",
+  "-|https://example.com/cb?code=2hbkdlq2uqmk│/var/lib/example/cache/objects/01/a1b2c",
+  "-|https://example.org/x?id=ezf1k01wgwj0x5w│3d4e5f60718293a4b5c6d7e8f9-segment-01/p",
+  "-|$                                       │ayload.bin",
+  "-|                                        │/var/lib/example/cache/objects/02/a1b2c",
+  "-|                                        │3d4e5f60718293a4b5c6d7e8f9-segment-02/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │/var/lib/example/cache/objects/03/a1b2c",
+  "-|                                        │3d4e5f60718293a4b5c6d7e8f9-segment-03/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │/var/lib/example/cache/objects/04/a1b2c",
+  "-|                                        │3d4e5f60718293a4b5c6d7e8f9-segment-04/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │$",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/cb?code=2hbkdlq2uqmk",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     40
+    ]
+   ]
+  },
+  {
+   "url": "https://example.org/x?id=ezf1k01wgwj0x5w",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     2,
+     0,
+     40
+    ]
+   ]
+  }
+ ],
+ "note": "tmux vertical split; the right pane shows unrelated address-like text on the same rows."
+}

@@ -2,20 +2,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::grid::{Grid, Join};
 use std::ops::Range;
 
-struct Glyph {
-    span: GridSpan,
-    bytes: Range<usize>,
+pub(crate) struct Glyph {
+    pub span: GridSpan,
+    pub bytes: Range<usize>,
 }
 
-struct Line {
+pub(crate) struct Line {
     text: String,
     cells: Vec<Glyph>,
     touch: usize,
 }
 
+type Link<'a> = (Range<usize>, &'a str, Option<ForwardEndpoint>);
+
 impl Line {
+    pub(crate) fn new(text: String, cells: Vec<Glyph>, touch: usize) -> Self {
+        Self { text, cells, touch }
+    }
+
     fn read(snapshot: &TextSnapshot) -> Option<Self> {
         if snapshot.rows.is_empty() || snapshot.rows.len() > 255 || snapshot.columns <= 0 {
             return None;
@@ -111,10 +118,7 @@ impl Line {
         start..end
     }
 
-    fn link(
-        &self,
-        snapshot: &TextSnapshot,
-    ) -> Option<(Range<usize>, &str, Option<ForwardEndpoint>)> {
+    fn link(&self, left_edge: TextEdge, right_edge: TextEdge) -> Option<Link<'_>> {
         let tap = &self.cells[self.touch].bytes;
         if tap.is_empty() || self.text[tap.clone()].chars().any(url::delimiter) {
             return None;
@@ -135,10 +139,10 @@ impl Line {
             return None;
         }
         let start = left + before_scheme.len();
-        if left == 0 && !matches!(snapshot.left, TextEdge::Start | TextEdge::Separated) {
+        if left == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
             return None;
         }
-        if right == self.text.len() && !matches!(snapshot.right, TextEdge::Separated) {
+        if right == self.text.len() && !matches!(right_edge, TextEdge::Separated) {
             return None;
         }
         let uri = url::trim_end(&self.text[start..right]);
@@ -189,28 +193,94 @@ impl Line {
     }
 }
 
+fn link_actions(forward: &Option<ForwardEndpoint>, caps: SelectionCaps) -> Vec<TextAction> {
+    let mut actions = Vec::new();
+    if caps.can_open {
+        if forward.is_none() {
+            actions.push(TextAction::Open);
+        } else if caps.can_forward {
+            actions.push(TextAction::ForwardOpen);
+        }
+    }
+    actions.extend([TextAction::CopyLink, TextAction::Share, TextAction::Paste]);
+    actions
+}
+
+fn url_hit(
+    snapshot: &TextSnapshot,
+    line: &Line,
+    cells: Range<usize>,
+    uri: &str,
+    forward: Option<ForwardEndpoint>,
+    caps: SelectionCaps,
+) -> TextHit {
+    TextHit {
+        stamp: snapshot.stamp.clone(),
+        spans: line.spans(cells, true),
+        copy_text: uri.into(),
+        entity: TextEntity::Url,
+        path: None,
+        url: Some(uri.into()),
+        actions: link_actions(&forward, caps),
+        forward,
+        inferred: false,
+        first_line: None,
+    }
+}
+
+/// The address up to the first inferred row boundary, when that differs and is valid itself.
+fn first_line(
+    line: &Line,
+    cells: &Range<usize>,
+    boundary: i32,
+    uri: &str,
+    caps: SelectionCaps,
+) -> Option<LinkCandidate> {
+    let last = cells
+        .clone()
+        .rfind(|i| line.cells[*i].span.row <= boundary)?;
+    let start = line.cells[cells.start].bytes.start;
+    let prefix = url::trim_end(&line.text[start..line.cells[last].bytes.end]);
+    if prefix == uri {
+        return None;
+    }
+    let forward = url::parse(prefix)?;
+    let covered = line.covering_cells(start..start + prefix.len())?;
+    Some(LinkCandidate {
+        url: prefix.into(),
+        spans: line.spans(covered, true),
+        actions: link_actions(&forward, caps),
+        forward,
+    })
+}
+
 pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Option<TextHit> {
     let line = Line::read(snapshot)?;
-    if let Some((cells, uri, forward)) = line.link(snapshot) {
-        let mut actions = Vec::new();
-        if caps.can_open {
-            if forward.is_none() {
-                actions.push(TextAction::Open);
-            } else if caps.can_forward {
-                actions.push(TextAction::ForwardOpen);
-            }
-        }
-        actions.extend([TextAction::CopyLink, TextAction::Share, TextAction::Paste]);
-        return Some(TextHit {
-            stamp: snapshot.stamp.clone(),
-            spans: line.spans(cells, true),
-            copy_text: uri.into(),
-            entity: TextEntity::Url,
-            path: None,
-            url: Some(uri.into()),
-            forward,
-            actions,
-        });
+    let grid = snapshot
+        .grid
+        .as_deref()
+        .and_then(|rows| Grid::read(rows, snapshot.columns, snapshot.pane_lines.as_ref()));
+    // A row split into panes mixes unrelated text; only the touched pane can hold the address.
+    let split = grid.as_ref().is_some_and(|g| g.splits(snapshot.touch_row));
+    if !split && let Some((cells, uri, forward)) = line.link(snapshot.left, snapshot.right) {
+        return Some(url_hit(snapshot, &line, cells, uri, forward, caps));
+    }
+    if let Some(chain) = grid
+        .as_ref()
+        .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col))
+        && let Some((cells, uri, forward)) = chain.line.link(chain.left, chain.right)
+    {
+        let rows = chain.line.cells[cells.start].span.row..chain.line.cells[cells.end - 1].span.row;
+        let boundary = chain
+            .joins
+            .iter()
+            .find(|(row, kind)| *kind == Join::Inferred && rows.contains(row))
+            .map(|(row, _)| *row);
+        let alternative = boundary.and_then(|row| first_line(&chain.line, &cells, row, uri, caps));
+        let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
+        hit.inferred = boundary.is_some();
+        hit.first_line = alternative;
+        return Some(hit);
     }
     if let Some((bytes, entity, path)) = path::at(
         &line.text,
@@ -234,6 +304,8 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             url: None,
             forward: None,
             actions,
+            inferred: false,
+            first_line: None,
         });
     }
     let range = line.word();
@@ -258,5 +330,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         url: None,
         forward: None,
         actions: free_selection_actions(),
+        inferred: false,
+        first_line: None,
     })
 }

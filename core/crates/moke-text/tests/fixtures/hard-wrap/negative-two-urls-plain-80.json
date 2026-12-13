@@ -1,0 +1,67 @@
+{
+ "source": "Two different addresses, each exactly as wide as the screen, on consecutive rows: never joined. (plain, 80x30); captured from a real shell session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?2004h$ demo-cli two n80a n80b\r\n\u001b[?2004l\rhttps://example.com/oauth/callback?code=hlwwb5kifmx6vtlwq5vqbet6mr4c14393sl6v6kr\r\nhttps://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg\r\n\u001b[?2004h$ ",
+ "rows": [
+  "-|$ demo-cli two n80a n80b",
+  "-|https://example.com/oauth/callback?code=hlwwb5kifmx6vtlwq5vqbet6mr4c14393sl6v6kr",
+  "-|https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+  "-|$",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/oauth/callback?code=hlwwb5kifmx6vtlwq5vqbet6mr4c14393sl6v6kr",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     80
+    ]
+   ]
+  },
+  {
+   "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     2,
+     0,
+     80
+    ]
+   ]
+  }
+ ],
+ "note": "Two different addresses, each exactly as wide as the screen, on consecutive rows: never joined."
+}

@@ -46,6 +46,18 @@ pub struct ExplicitLink {
     pub complete: bool,
 }
 
+/// Logical lines of one terminal pane as reported by the program that draws it, such as
+/// `tmux capture-pane -J`. Line `i` starts at the grid row after the rows of the lines before it,
+/// and every line occupies at least one row of `left_col..right_col`. The hint is used only when
+/// every line it lays out matches the snapshot grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneLines {
+    pub top_row: i32,
+    pub left_col: i32,
+    pub right_col: i32,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TextSnapshot {
     pub stamp: SelectionStamp,
@@ -56,6 +68,10 @@ pub struct TextSnapshot {
     pub right: TextEdge,
     pub rows: Vec<TextRow>,
     pub explicit_links: Option<Vec<ExplicitLink>>,
+    /// Consecutive complete physical rows around the touch, used to continue an address across
+    /// rows that carry no wrap marker.
+    pub grid: Option<Vec<TextRow>>,
+    pub pane_lines: Option<PaneLines>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +106,15 @@ pub struct PathTarget {
     pub column: Option<u32>,
 }
 
+/// An alternative address for the same selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCandidate {
+    pub url: String,
+    pub forward: Option<ForwardEndpoint>,
+    pub spans: Vec<GridSpan>,
+    pub actions: Vec<TextAction>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextHit {
     pub stamp: SelectionStamp,
@@ -100,6 +125,10 @@ pub struct TextHit {
     pub url: Option<String>,
     pub forward: Option<ForwardEndpoint>,
     pub actions: Vec<TextAction>,
+    /// The address continues across rows only by inference, without a wrap marker or pane lines.
+    pub inferred: bool,
+    /// For an inferred join, the address up to the first inferred row boundary.
+    pub first_line: Option<LinkCandidate>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +138,7 @@ pub struct SelectionCaps {
     pub can_sftp: bool,
 }
 
+mod grid;
 mod path;
 mod recognize;
 mod url;

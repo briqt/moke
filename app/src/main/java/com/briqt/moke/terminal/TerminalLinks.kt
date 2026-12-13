@@ -1,9 +1,29 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.ForwardEndpoint
+import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
+import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.recognizeSelection
 import com.termux.terminal.TerminalEmulator
+
+/** Evidence from outside the screen grid that a recognition may use. */
+internal data class SelectionEvidence(val paneLines: PaneLines? = null)
+
+/** One address the link menu can act on. */
+internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)
+
+/**
+ * The whole recognized address first; when its rows were joined by inference, also the address on its first
+ * row only, so the user picks with the full text in view.
+ */
+internal val TextHit.linkChoices: List<LinkChoice>
+    get() {
+        val whole = url ?: return emptyList()
+        return listOf(LinkChoice(whole, forward, actions)) +
+            listOfNotNull(firstLine?.let { LinkChoice(it.url, it.forward, it.actions) })
+    }
 
 object TerminalLinks {
     /** 操作条上显示的链接超过这个长度就省略中段，首尾都留着（尾部常是区分链接的那部分）。 */
@@ -16,9 +36,12 @@ object TerminalLinks {
         if (url.length <= DISPLAY_MAX) url else url.take(DISPLAY_HEAD) + "…" + url.takeLast(DISPLAY_TAIL)
 
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
-    internal fun hit(emulator: TerminalEmulator, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps): TextHit? {
+    internal fun hit(
+        emulator: TerminalEmulator, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,
+        evidence: SelectionEvidence = SelectionEvidence(),
+    ): TextHit? {
         val snapshot = emulator.textSnapshot(col, row) ?: return null
-        return recognizeSelection(snapshot.toCore(session, binding), caps)
+        return recognizeSelection(snapshot.toCore(session, binding, evidence.paneLines), caps)
     }
 }
 
@@ -29,7 +52,12 @@ internal class ContentSelection(
     private var row: Int,
     initial: TextHit,
     private var caps: SelectionCaps,
+    evidence: SelectionEvidence = SelectionEvidence(),
 ) {
+    /** The outside evidence this selection was recognized with. */
+    var evidence = evidence
+        private set
+
     var hit = initial
         private set
 
@@ -37,23 +65,28 @@ internal class ContentSelection(
 
     fun consume() { consumed = true }
 
-    fun refresh(current: TerminalEmulator?, session: String?, binding: Long, capabilities: SelectionCaps): Boolean {
+    fun refresh(
+        current: TerminalEmulator?, session: String?, binding: Long, capabilities: SelectionCaps,
+        currentEvidence: SelectionEvidence = SelectionEvidence(),
+    ): Boolean {
         val stamp = hit.stamp
         if (consumed || current !== emulator || session != stamp.sessionId || binding != stamp.binding ||
             emulator.screenEpoch != stamp.screenEpoch || emulator.isAlternateBufferActive != stamp.alternate ||
             emulator.screen.historyGeneration != stamp.generation) return false
         val delta = emulator.screen.historyShift - stamp.shift
         if (delta < 0 || delta > Int.MAX_VALUE) return false
-        if (delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities) return true
+        if (delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities && evidence == currentEvidence) return true
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.mRows) return false
-        val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities) ?: return false
+        val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence) ?: return false
         if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
+            next.inferred != hit.inferred || next.firstLine?.url != hit.firstLine?.url ||
             next.spans.size != hit.spans.size || hit.spans.zip(next.spans).any { (old, new) ->
                 old.row.toLong() - delta != new.row.toLong() || old.startCol != new.startCol || old.endCol != new.endCol
             }) return false
         row = shifted.toInt()
         caps = capabilities
+        evidence = currentEvidence
         hit = next
         return true
     }

@@ -1,0 +1,54 @@
+{
+ "source": "Address exactly as wide as the screen, then a shell prompt: the prompt is not part of it. (plain, 80x30); captured from a real shell session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?2004h$ demo-cli url n80b\r\n\u001b[?2004l\rhttps://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg\r\n\u001b[?2004h$ ",
+ "rows": [
+  "-|$ demo-cli url n80b",
+  "-|https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+  "-|$",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     80
+    ]
+   ]
+  }
+ ],
+ "note": "Address exactly as wide as the screen, then a shell prompt: the prompt is not part of it."
+}

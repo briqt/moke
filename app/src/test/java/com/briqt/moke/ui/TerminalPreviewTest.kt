@@ -111,7 +111,7 @@ class TerminalPreviewTest {
             controller.selectionSessionId = ts.id
             controller.view = view
             controller.canPreviewPath = { vm.canPreviewPath(ts) }
-            controller.onContentAction = { action, selection ->
+            controller.onContentAction = { action, selection, _ ->
                 assertEquals(TextAction.PREVIEW, action)
                 runBlocking { assertTrue(vm.openTerminalPreview(ts, selection.hit.path!!.spelling) { true }) }
             }

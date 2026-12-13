@@ -1,0 +1,128 @@
+{
+ "source": "tmux vertical split, sign-in address in one pane beside unrelated text (redraw-urlright, 80x30); captured from a real tmux 3.6 session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?1049h\u001b[22;0;0t\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[21;42H\u001b[?25l\u001b[1;41H│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[Hline 27 alpha bravo charlie delta echo f\u001b[2;40H\u001b[1K\roxtrot golf\r\nline 28 alpha bravo charlie delta echo f\u001b[4;40H\u001b[1K\roxtrot golf\r\nline 29 alpha bravo charlie delta echo f\u001b[6;40H\u001b[1K\roxtrot golf\r\nline 30 alpha bravo charlie delta echo f\u001b[8;40H\u001b[1K\roxtrot golf\r\nline 31 alpha bravo charlie delta echo f\u001b[10;40H\u001b[1K\roxtrot golf\r\nline 32 alpha bravo charlie delta echo f\u001b[12;40H\u001b[1K\roxtrot golf\r\nline 33 alpha bravo charlie delta echo f\u001b[14;40H\u001b[1K\roxtrot golf\r\nline 34 alpha bravo charlie delta echo f\u001b[16;40H\u001b[1K\roxtrot golf\r\nline 35 alpha bravo charlie delta echo f\u001b[18;40H\u001b[1K\roxtrot golf\r\nline 36 alpha bravo charlie delta echo f\u001b[20;40H\u001b[1K\roxtrot golf\r\nline 37 alpha bravo charlie delta echo f\u001b[22;40H\u001b[1K\roxtrot golf\r\nline 38 alpha bravo charlie delta echo f\u001b[24;40H\u001b[1K\roxtrot golf\r\nline 39 alpha bravo charlie delta echo f\u001b[26;40H\u001b[1K\roxtrot golf\r\nline 40 alpha bravo charlie delta echo f\u001b[28;40H\u001b[1K\roxtrot golf\u001b[29;40H\u001b[1K\r$ \u001b[1;42H$ demo-cli login u613\u001b[K\u001b[2;42HOpen this URL to sign in:\u001b[K\u001b[3;42Hhttps://accounts.example.com/o/oauth2/v\u001b[4;42H2/auth?client_id=454879791053-uhdadgnw6\u001b[5;42Hcreia90evhoham0n8h6bdzs.apps.example.co\u001b[6;42Hm&redirect_uri=http%3A%2F%2Flocalhost%3\u001b[7;42HA8085%2Foauth2callback&response_type=co\u001b[8;42Hde&scope=openid%20https%3A%2F%2Fwww.exa\u001b[9;42Hmple.com%2Fauth%2Fuserinfo.email%20http\u001b[10;42Hs%3A%2F%2Fwww.example.com%2Fauth%2Fuser\u001b[11;42Hinfo.profile%20https%3A%2F%2Fwww.exampl\u001b[12;42He.com%2Fauth%2Fcloud-platform%20https%3\u001b[13;42HA%2F%2Fwww.example.com%2Fauth%2Fdrive.r\u001b[14;42Headonly&state=MvXMq9BkaXgaR5eufzUKVf1PO\u001b[15;42HYmi8Wyy&code_challenge=3fG60E0XUH8V_Tjl\u001b[16;42Hn6x7DlkKksxzRmjn53laWp1Elwr&code_challe\u001b[17;42Hnge_method=S256&access_type=offline&pro\u001b[18;42Hmpt=consent&ui_locales=en-US\u001b[K\u001b[19;42H\u001b[K\nWaiting for authorization...\u001b[K\u001b[21;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:sleep*                                            \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[21;42H\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[21;42H\u001b[?25l\u001b[1;41H│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[Hline 27 alpha bravo charlie delta echo f\u001b[2;40H\u001b[1K\roxtrot golf\r\nline 28 alpha bravo charlie delta echo f\u001b[4;40H\u001b[1K\roxtrot golf\r\nline 29 alpha bravo charlie delta echo f\u001b[6;40H\u001b[1K\roxtrot golf\r\nline 30 alpha bravo charlie delta echo f\u001b[8;40H\u001b[1K\roxtrot golf\r\nline 31 alpha bravo charlie delta echo f\u001b[10;40H\u001b[1K\roxtrot golf\r\nline 32 alpha bravo charlie delta echo f\u001b[12;40H\u001b[1K\roxtrot golf\r\nline 33 alpha bravo charlie delta echo f\u001b[14;40H\u001b[1K\roxtrot golf\r\nline 34 alpha bravo charlie delta echo f\u001b[16;40H\u001b[1K\roxtrot golf\r\nline 35 alpha bravo charlie delta echo f\u001b[18;40H\u001b[1K\roxtrot golf\r\nline 36 alpha bravo charlie delta echo f\u001b[20;40H\u001b[1K\roxtrot golf\r\nline 37 alpha bravo charlie delta echo f\u001b[22;40H\u001b[1K\roxtrot golf\r\nline 38 alpha bravo charlie delta echo f\u001b[24;40H\u001b[1K\roxtrot golf\r\nline 39 alpha bravo charlie delta echo f\u001b[26;40H\u001b[1K\roxtrot golf\r\nline 40 alpha bravo charlie delta echo f\u001b[28;40H\u001b[1K\roxtrot golf\u001b[29;40H\u001b[1K\r$ \u001b[1;42H$ demo-cli login u613\u001b[K\u001b[2;42HOpen this URL to sign in:\u001b[K\u001b[3;42Hhttps://accounts.example.com/o/oauth2/v\u001b[4;42H2/auth?client_id=454879791053-uhdadgnw6\u001b[5;42Hcreia90evhoham0n8h6bdzs.apps.example.co\u001b[6;42Hm&redirect_uri=http%3A%2F%2Flocalhost%3\u001b[7;42HA8085%2Foauth2callback&response_type=co\u001b[8;42Hde&scope=openid%20https%3A%2F%2Fwww.exa\u001b[9;42Hmple.com%2Fauth%2Fuserinfo.email%20http\u001b[10;42Hs%3A%2F%2Fwww.example.com%2Fauth%2Fuser\u001b[11;42Hinfo.profile%20https%3A%2F%2Fwww.exampl\u001b[12;42He.com%2Fauth%2Fcloud-platform%20https%3\u001b[13;42HA%2F%2Fwww.example.com%2Fauth%2Fdrive.r\u001b[14;42Headonly&state=MvXMq9BkaXgaR5eufzUKVf1PO\u001b[15;42HYmi8Wyy&code_challenge=3fG60E0XUH8V_Tjl\u001b[16;42Hn6x7DlkKksxzRmjn53laWp1Elwr&code_challe\u001b[17;42Hnge_method=S256&access_type=offline&pro\u001b[18;42Hmpt=consent&ui_locales=en-US\u001b[K\u001b[19;42H\u001b[K\nWaiting for authorization...\u001b[K\u001b[21;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:sleep*                                            \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[21;42H",
+ "rows": [
+  "-|line 27 alpha bravo charlie delta echo f│$ demo-cli login u613",
+  "-|oxtrot golf                             │Open this URL to sign in:",
+  "-|line 28 alpha bravo charlie delta echo f│https://accounts.example.com/o/oauth2/v",
+  "-|oxtrot golf                             │2/auth?client_id=454879791053-uhdadgnw6",
+  "-|line 29 alpha bravo charlie delta echo f│creia90evhoham0n8h6bdzs.apps.example.co",
+  "-|oxtrot golf                             │m&redirect_uri=http%3A%2F%2Flocalhost%3",
+  "-|line 30 alpha bravo charlie delta echo f│A8085%2Foauth2callback&response_type=co",
+  "-|oxtrot golf                             │de&scope=openid%20https%3A%2F%2Fwww.exa",
+  "-|line 31 alpha bravo charlie delta echo f│mple.com%2Fauth%2Fuserinfo.email%20http",
+  "-|oxtrot golf                             │s%3A%2F%2Fwww.example.com%2Fauth%2Fuser",
+  "-|line 32 alpha bravo charlie delta echo f│info.profile%20https%3A%2F%2Fwww.exampl",
+  "-|oxtrot golf                             │e.com%2Fauth%2Fcloud-platform%20https%3",
+  "-|line 33 alpha bravo charlie delta echo f│A%2F%2Fwww.example.com%2Fauth%2Fdrive.r",
+  "-|oxtrot golf                             │eadonly&state=MvXMq9BkaXgaR5eufzUKVf1PO",
+  "-|line 34 alpha bravo charlie delta echo f│Ymi8Wyy&code_challenge=3fG60E0XUH8V_Tjl",
+  "-|oxtrot golf                             │n6x7DlkKksxzRmjn53laWp1Elwr&code_challe",
+  "-|line 35 alpha bravo charlie delta echo f│nge_method=S256&access_type=offline&pro",
+  "-|oxtrot golf                             │mpt=consent&ui_locales=en-US",
+  "-|line 36 alpha bravo charlie delta echo f│",
+  "-|oxtrot golf                             │Waiting for authorization...",
+  "-|line 37 alpha bravo charlie delta echo f│",
+  "-|oxtrot golf                             │",
+  "-|line 38 alpha bravo charlie delta echo f│",
+  "-|oxtrot golf                             │",
+  "-|line 39 alpha bravo charlie delta echo f│",
+  "-|oxtrot golf                             │",
+  "-|line 40 alpha bravo charlie delta echo f│",
+  "-|oxtrot golf                             │",
+  "-|$                                       │",
+  "-|[s] 0:sleep*                                            \"remote\" 12:00 01-Jan-27"
+ ],
+ "links": [
+  {
+   "url": "https://accounts.example.com/o/oauth2/v2/auth?client_id=454879791053-uhdadgnw6creia90evhoham0n8h6bdzs.apps.example.com&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Foauth2callback&response_type=code&scope=openid%20https%3A%2F%2Fwww.example.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2Fwww.example.com%2Fauth%2Fuserinfo.profile%20https%3A%2F%2Fwww.example.com%2Fauth%2Fcloud-platform%20https%3A%2F%2Fwww.example.com%2Fauth%2Fdrive.readonly&state=MvXMq9BkaXgaR5eufzUKVf1POYmi8Wyy&code_challenge=3fG60E0XUH8V_Tjln6x7DlkKksxzRmjn53laWp1Elwr&code_challenge_method=S256&access_type=offline&prompt=consent&ui_locales=en-US",
+   "inferred": true,
+   "first": "https://accounts.example.com/o/oauth2/v",
+   "action": "open",
+   "cells": [
+    [
+     2,
+     41,
+     80
+    ],
+    [
+     3,
+     41,
+     80
+    ],
+    [
+     4,
+     41,
+     80
+    ],
+    [
+     5,
+     41,
+     80
+    ],
+    [
+     6,
+     41,
+     80
+    ],
+    [
+     7,
+     41,
+     80
+    ],
+    [
+     8,
+     41,
+     80
+    ],
+    [
+     9,
+     41,
+     80
+    ],
+    [
+     10,
+     41,
+     80
+    ],
+    [
+     11,
+     41,
+     80
+    ],
+    [
+     12,
+     41,
+     80
+    ],
+    [
+     13,
+     41,
+     80
+    ],
+    [
+     14,
+     41,
+     80
+    ],
+    [
+     15,
+     41,
+     80
+    ],
+    [
+     16,
+     41,
+     80
+    ],
+    [
+     17,
+     41,
+     69
+    ]
+   ]
+  }
+ ]
+}

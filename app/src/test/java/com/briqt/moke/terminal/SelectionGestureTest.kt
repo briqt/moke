@@ -47,7 +47,7 @@ class SelectionGestureTest {
         view = TerminalView(activity, null)
         controller.view = view
         controller.onKeyboardRequest = { keyboard++; false }
-        controller.onContentAction = { _, link -> opened.add(link.hit.copyText) }
+        controller.onContentAction = { _, link, choice -> opened.add(choice?.url ?: link.hit.copyText) }
         view.setTerminalViewClient(controller)
         view.setTextSize(16)
         view.isFocusableInTouchMode = true
@@ -166,7 +166,7 @@ class SelectionGestureTest {
         var allowed = true
         controller.canPreviewPath = { allowed }
         val reads = mutableListOf<String>()
-        controller.onContentAction = { action, selected ->
+        controller.onContentAction = { action, selected, _ ->
             assertEquals(TextAction.PREVIEW, action)
             reads += checkNotNull(selected.hit.path).spelling
         }
@@ -248,5 +248,23 @@ class SelectionGestureTest {
         mode.invalidate()
         assertSame(selected, released)
         assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
+    }
+
+    @Test fun rowsJoinedByInferenceOfferTheWholeAddressAndItsFirstRow() {
+        val columns = view.mEmulator.mColumns
+        val url = "https://example.org/sign-in?state=" + "a".repeat(columns * 2)
+        val rows = url.chunked(columns)
+        var tapped: ContentSelection? = null
+        controller.onLinkTapped = { tapped = it }
+        // The program ends each row itself, so no row carries a wrap marker.
+        feed("\r\n" + rows.joinToString("\r\n") + "\r\n\r\ndone")
+        press(false)
+        val link = checkNotNull(tapped)
+        assertEquals(url, link.hit.url)
+        assertTrue(link.hit.inferred)
+        assertEquals(listOf(url, rows[0]), link.hit.linkChoices.map { it.url })
+        controller.performContentAction(TextAction.OPEN, link, choice = 1)
+        assertEquals(listOf(rows[0]), opened)
+        assertEquals(0, keyboard)
     }
 }

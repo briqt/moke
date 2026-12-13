@@ -1,6 +1,8 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod common;
+
 use moke_text::*;
 use serde_json::Value;
 
@@ -45,6 +47,8 @@ fn snapshot(lines: &[&str], columns: i32) -> TextSnapshot {
         right: TextEdge::Margin,
         rows,
         explicit_links: None,
+        grid: None,
+        pane_lines: None,
     }
 }
 
@@ -64,13 +68,15 @@ fn annotated_actions_and_spans() {
             .map(|s| s.as_str().unwrap())
             .collect::<Vec<_>>();
         let cols = f["columns"].as_i64().unwrap() as i32;
-        let mut s = snapshot(&lines, cols);
+        // The replayed screen has two empty rows below the annotated line.
+        let mut screen_lines = lines.clone();
+        screen_lines.extend(["", ""]);
+        let wraps: Vec<usize> = (0..lines.len() - 1).collect();
         let start = f["start"].as_i64().unwrap_or(-1) as i32;
         let end = f["end"].as_i64().unwrap_or(-1) as i32;
         let url = f["target"].as_str();
         for point in 0..cols * lines.len() as i32 {
-            s.touch_row = point / cols;
-            s.touch_col = point % cols;
+            let s = common::screen(&screen_lines, &wraps, cols, (point / cols, point % cols));
             let hit = recognize_selection(
                 &s,
                 SelectionCaps {
@@ -132,7 +138,7 @@ fn annotated_actions_and_spans() {
                     Some(PathTarget {
                         spelling: path.into(),
                         line: f["line"].as_u64().map(|n| n as u32),
-                        column: f["column"].as_u64().map(|n| n as u32)
+                        column: f["column"].as_u64().map(|n| n as u32),
                     })
                 );
                 let first = hit.spans.first().unwrap();

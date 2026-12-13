@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import com.briqt.moke.core.uniffi.ForwardEndpoint
 import com.briqt.moke.core.uniffi.GridSpan
+import com.briqt.moke.core.uniffi.LinkCandidate
 import com.briqt.moke.core.uniffi.SelectionStamp
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
@@ -23,8 +24,8 @@ class TerminalEntityMenuTest {
     private val span = listOf(GridSpan(0, 0, 10))
     private val linkActions = listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE)
 
-    private fun link(url: String, forward: ForwardEndpoint? = null, actions: List<TextAction> = linkActions) =
-        TextHit(stamp, span, url, TextEntity.URL, null, url, forward, actions)
+    private fun link(url: String, forward: ForwardEndpoint? = null, actions: List<TextAction> = linkActions, first: LinkCandidate? = null) =
+        TextHit(stamp, span, url, TextEntity.URL, null, url, forward, actions, first != null, first)
 
     @Test fun linksOpenInTheSystemBrowserOnly() {
         val intent = checkNotNull(browserIntent("https://example.org/a?b=c#d"))
@@ -49,17 +50,20 @@ class TerminalEntityMenuTest {
         assertEquals("https://example.org/", send.getStringExtra(Intent.EXTRA_TEXT))
     }
 
-    @Test fun linkMenuShowsTheAddressAndItsActions() {
+    @Test fun linkMenuShowsTheChosenAddressAndItsActions() {
         val whole = "https://example.org/a/very/long/address"
-        val hit = link(whole)
-        assertEquals(whole, entityMenuTitle(hit))
-        assertEquals(listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(hit, alive = true))
+        val first = LinkCandidate("https://example.org/a", null, span, linkActions)
+        val hit = link(whole, first = first)
+        assertEquals(whole, entityMenuTitle(hit, 0))
+        assertEquals(first.url, entityMenuTitle(hit, 1))
+        assertEquals(listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(hit, 0, alive = true))
+        assertEquals(listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(hit, 1, alive = true))
 
         val local = link(
             "http://localhost:5173/", ForwardEndpoint("localhost", 5173u),
             listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE),
         )
-        assertEquals(listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, alive = true))
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, alive = false))
+        assertEquals(listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = true))
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = false))
     }
 }

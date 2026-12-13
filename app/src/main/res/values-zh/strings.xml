@@ -494,6 +494,8 @@
     <string name="fwd_local_port_invalid">请输入 1024–65535，或留空</string>
     <string name="fwd_open_failed">无法转发端口 %1$d</string>
     <string name="link_forward_open">转发并打开</string>
+    <string name="link_choice_whole">整段地址</string>
+    <string name="link_choice_first_line">仅首行</string>
     <string name="menu_port_forward">端口转发</string>
     <string name="field_forward_ports">转发端口</string>
     <string name="field_forward_ports_hint">5173, 8080</string>

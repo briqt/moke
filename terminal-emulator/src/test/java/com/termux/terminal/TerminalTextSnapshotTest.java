@@ -63,4 +63,26 @@ public class TerminalTextSnapshotTest extends TerminalTestCase {
         mTerminal.reset();
         assertTrue(mTerminal.getScreen().getHistoryGeneration() > s.generation);
     }
+
+    public void testGridHoldsCompleteRowsAroundTheTouch() {
+        withTerminalSized(10, 4).enterString("0123456789\r\nabc\r\n去 http://x/");
+        TerminalTextSnapshot s = mTerminal.textSnapshot(1, 1);
+        assertEquals(4, s.grid.size());
+        for (int i = 0; i < s.grid.size(); i++) {
+            TerminalTextSnapshot.Row row = s.grid.get(i);
+            assertEquals(i, row.row);
+            assertEquals(0, row.startCol);
+            int width = 0;
+            byte[] layout = row.getLayout();
+            for (int k = 0; k < layout.length; k += 2) width += layout[k];
+            assertEquals(10, width);
+        }
+        assertEquals("0123456789", s.grid.get(0).text);
+        assertFalse(s.grid.get(0).wrapsNext);
+        assertTrue(s.grid.get(2).wrapsNext);
+        enterString("\r\n".repeat(200));
+        TerminalTextSnapshot far = mTerminal.textSnapshot(0, 3);
+        assertEquals(81, far.grid.size());
+        assertEquals(3, far.grid.get(far.grid.size() - 1).row);
+    }
 }

@@ -1,0 +1,54 @@
+{
+ "source": "Address exactly as wide as the screen, then a shell prompt: the prompt is not part of it. (tmuxlive, 80x30); captured from a real shell session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?1049h\u001b[22;0;0t\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[3;3H\u001b[?25l\u001b[H$ demo-cli url n80b\u001b[K\r\nhttps://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg\u001b[3;1H$ \u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[3;3H\r$ \u001b[K\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[3;3H\u001b[?25l\u001b[H$ demo-cli url n80b\u001b[K\r\nhttps://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg\u001b[3;1H$ \u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[3;3H",
+ "rows": [
+  "-|$ demo-cli url n80b",
+  "-|https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+  "-|$",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|",
+  "-|[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27"
+ ],
+ "links": [
+  {
+   "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
+   "inferred": false,
+   "first": null,
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     80
+    ]
+   ]
+  }
+ ],
+ "note": "Address exactly as wide as the screen, then a shell prompt: the prompt is not part of it."
+}

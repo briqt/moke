@@ -1,0 +1,129 @@
+{
+ "source": "tmux vertical split; the right pane shows unrelated address-like text on the same rows. (live, 80x30); captured from a real tmux 3.6 session.",
+ "columns": 80,
+ "height": 30,
+ "stream": "\u001b[?1049h\u001b[22;0;0t\u001b[?1h\u001b=\u001b[H\u001b[2J\u001b[?12l\u001b[?25h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1005l\u001b[?2004h\u001b[?2031h\u001b[?996n\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[c\u001b[>c\u001b[>q\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[1;44H\u001b[?25l\u001b[3D│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[1;40H\u001b[1K\u001b[H$ \u001b[2;40H\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\u001b[1;42H$ \u001b[K\u001b[2;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:tmux*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[1;44H\u001b[18t\u001b[14t\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[?1006l\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[1;1H\u001b[1;30r\u001b[?25l\u001b[1;41H│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[1;40H\u001b[1K\u001b[H$ \u001b[2;40H\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\u001b[1;42H$ \u001b[K\u001b[2;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[30m\u001b[42m\r\n[s] 0:tmux*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[1;44H\u001b[?25l\u001b[3D│\u001b[2;41H│\u001b[3;41H│\u001b[4;41H│\u001b[5;41H│\u001b[6;41H│\u001b[7;41H│\u001b[8;41H│\u001b[9;41H│\u001b[10;41H│\u001b[11;41H│\u001b[12;41H│\u001b[13;41H│\u001b[14;41H│\u001b[15;41H│\u001b[16;41H\u001b[32m│\u001b[17;41H│\u001b[18;41H│\u001b[19;41H│\u001b[20;41H│\u001b[21;41H│\u001b[22;41H│\u001b[23;41H│\u001b[24;41H│\u001b[25;41H│\u001b[26;41H│\u001b[27;41H│\u001b[28;41H│\u001b[29;41H│\u001b(B\u001b[m\u001b[30m\u001b[42m\r\n[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27\u001b(B\u001b[m\u001b[?12l\u001b[?25h\u001b[1;44H\u001b[3Gclear\u001b[36C\u001b[1;29r\u001b[2;40H\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\n\u001b[1K\u001b[1d\u001b[1K\u001b[1;30r\u001b[1;44H\u001b[H$ \u001b[41Cclear\u001b[2;42H\u001b[1;29r\u001b[2;42H\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\n\u001b[K\u001b[1d\u001b[K\u001b[1;30r\u001b[1;42H$ \u001b[3Gdemo-cli url u613\u001b[24C\r\nhttps://accounts.example.com/o/oauth2/v2\r\n/auth?client_id=454879791053-uhdadgnw6cr\r\neia90evhoham0n8h6bdzs.apps.example.com&r\r\nedirect_uri=http%3A%2F%2Flocalhost%3A808\r\n5%2Foauth2callback&response_type=code&sc\r\nope=openid%20https%3A%2F%2Fwww.example.c\r\nom%2Fauth%2Fuserinfo.email%20https%3A%2F\r\n%2Fwww.example.com%2Fauth%2Fuserinfo.pro\r\nfile%20https%3A%2F%2Fwww.example.com%2Fa\r\nuth%2Fcloud-platform%20https%3A%2F%2Fwww\r\n.example.com%2Fauth%2Fdrive.readonly&sta\r\nte=MvXMq9BkaXgaR5eufzUKVf1POYmi8Wyy&code\r\n_challenge=3fG60E0XUH8V_Tjln6x7DlkKksxzR\r\nmjn53laWp1Elwr&code_challenge_method=S25\r\n6&access_type=offline&prompt=consent&ui_\r\nlocales=en-US\u001b[1;44H\u001b[18;1H$ \u001b[1;44Hdemo-cli pathrun 8\u001b[2;42H/var/lib/example/cache/objects/01/a1b2c\u001b[3;42H3d4e5f60718293a4b5c6d7e8f9-segment-01/p\u001b[4;42Hayload.bin\u001b[5;42H/var/lib/example/cache/objects/02/a1b2c\u001b[6;42H3d4e5f60718293a4b5c6d7e8f9-segment-02/p\u001b[7;42Hayload.bin\u001b[8;42H/var/lib/example/cache/objects/03/a1b2c\u001b[9;42H3d4e5f60718293a4b5c6d7e8f9-segment-03/p\u001b[10;42Hayload.bin\u001b[11;42H/var/lib/example/cache/objects/04/a1b2c\u001b[12;42H3d4e5f60718293a4b5c6d7e8f9-segment-04/p\u001b[13;42Hayload.bin\u001b[14;42H/var/lib/example/cache/objects/05/a1b2c\u001b[15;42H3d4e5f60718293a4b5c6d7e8f9-segment-05/p\u001b[16;42Hayload.bin\u001b[17;42H/var/lib/example/cache/objects/06/a1b2c\u001b[18;42H3d4e5f60718293a4b5c6d7e8f9-segment-06/p\u001b[19;42Hayload.bin\u001b[20;42H/var/lib/example/cache/objects/07/a1b2c\u001b[21;42H3d4e5f60718293a4b5c6d7e8f9-segment-07/p\u001b[22;42Hayload.bin\u001b[23;42H/var/lib/example/cache/objects/08/a1b2c\u001b[24;42H3d4e5f60718293a4b5c6d7e8f9-segment-08/p\u001b[25;42Hayload.bin\u001b[26;42H$ ",
+ "rows": [
+  "-|$ demo-cli url u613                     │$ demo-cli pathrun 8",
+  "-|https://accounts.example.com/o/oauth2/v2│/var/lib/example/cache/objects/01/a1b2c",
+  "-|/auth?client_id=454879791053-uhdadgnw6cr│3d4e5f60718293a4b5c6d7e8f9-segment-01/p",
+  "-|eia90evhoham0n8h6bdzs.apps.example.com&r│ayload.bin",
+  "-|edirect_uri=http%3A%2F%2Flocalhost%3A808│/var/lib/example/cache/objects/02/a1b2c",
+  "-|5%2Foauth2callback&response_type=code&sc│3d4e5f60718293a4b5c6d7e8f9-segment-02/p",
+  "-|ope=openid%20https%3A%2F%2Fwww.example.c│ayload.bin",
+  "-|om%2Fauth%2Fuserinfo.email%20https%3A%2F│/var/lib/example/cache/objects/03/a1b2c",
+  "-|%2Fwww.example.com%2Fauth%2Fuserinfo.pro│3d4e5f60718293a4b5c6d7e8f9-segment-03/p",
+  "-|file%20https%3A%2F%2Fwww.example.com%2Fa│ayload.bin",
+  "-|uth%2Fcloud-platform%20https%3A%2F%2Fwww│/var/lib/example/cache/objects/04/a1b2c",
+  "-|.example.com%2Fauth%2Fdrive.readonly&sta│3d4e5f60718293a4b5c6d7e8f9-segment-04/p",
+  "-|te=MvXMq9BkaXgaR5eufzUKVf1POYmi8Wyy&code│ayload.bin",
+  "-|_challenge=3fG60E0XUH8V_Tjln6x7DlkKksxzR│/var/lib/example/cache/objects/05/a1b2c",
+  "-|mjn53laWp1Elwr&code_challenge_method=S25│3d4e5f60718293a4b5c6d7e8f9-segment-05/p",
+  "-|6&access_type=offline&prompt=consent&ui_│ayload.bin",
+  "-|locales=en-US                           │/var/lib/example/cache/objects/06/a1b2c",
+  "-|$                                       │3d4e5f60718293a4b5c6d7e8f9-segment-06/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │/var/lib/example/cache/objects/07/a1b2c",
+  "-|                                        │3d4e5f60718293a4b5c6d7e8f9-segment-07/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │/var/lib/example/cache/objects/08/a1b2c",
+  "-|                                        │3d4e5f60718293a4b5c6d7e8f9-segment-08/p",
+  "-|                                        │ayload.bin",
+  "-|                                        │$",
+  "-|                                        │",
+  "-|                                        │",
+  "-|                                        │",
+  "-|[s] 0:bash*                                             \"remote\" 12:00 01-Jan-27"
+ ],
+ "links": [
+  {
+   "url": "https://accounts.example.com/o/oauth2/v2/auth?client_id=454879791053-uhdadgnw6creia90evhoham0n8h6bdzs.apps.example.com&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Foauth2callback&response_type=code&scope=openid%20https%3A%2F%2Fwww.example.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2Fwww.example.com%2Fauth%2Fuserinfo.profile%20https%3A%2F%2Fwww.example.com%2Fauth%2Fcloud-platform%20https%3A%2F%2Fwww.example.com%2Fauth%2Fdrive.readonly&state=MvXMq9BkaXgaR5eufzUKVf1POYmi8Wyy&code_challenge=3fG60E0XUH8V_Tjln6x7DlkKksxzRmjn53laWp1Elwr&code_challenge_method=S256&access_type=offline&prompt=consent&ui_locales=en-US",
+   "inferred": true,
+   "first": "https://accounts.example.com/o/oauth2/v2",
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     40
+    ],
+    [
+     2,
+     0,
+     40
+    ],
+    [
+     3,
+     0,
+     40
+    ],
+    [
+     4,
+     0,
+     40
+    ],
+    [
+     5,
+     0,
+     40
+    ],
+    [
+     6,
+     0,
+     40
+    ],
+    [
+     7,
+     0,
+     40
+    ],
+    [
+     8,
+     0,
+     40
+    ],
+    [
+     9,
+     0,
+     40
+    ],
+    [
+     10,
+     0,
+     40
+    ],
+    [
+     11,
+     0,
+     40
+    ],
+    [
+     12,
+     0,
+     40
+    ],
+    [
+     13,
+     0,
+     40
+    ],
+    [
+     14,
+     0,
+     40
+    ],
+    [
+     15,
+     0,
+     40
+    ],
+    [
+     16,
+     0,
+     13
+    ]
+   ]
+  }
+ ],
+ "note": "tmux vertical split; the right pane shows unrelated address-like text on the same rows."
+}

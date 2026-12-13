@@ -7,7 +7,9 @@ import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectionFixtureTest {
@@ -21,15 +23,16 @@ class SelectionFixtureTest {
         checkNotNull(javaClass.getResource("/smart-selection/$name.json")).readText(),
     )
 
+    private val sink = object : TerminalOutput() {
+        override fun write(data: ByteArray, offset: Int, count: Int) {}
+        override fun titleChanged(oldTitle: String?, newTitle: String?) {}
+        override fun onCopyTextToClipboard(text: String?) {}
+        override fun onPasteTextFromClipboard() {}
+        override fun onBell() {}
+        override fun onColorsChanged() {}
+    }
+
     private fun replay(data: JSONObject): TerminalEmulator {
-        val sink = object : TerminalOutput() {
-            override fun write(data: ByteArray, offset: Int, count: Int) {}
-            override fun titleChanged(oldTitle: String?, newTitle: String?) {}
-            override fun onCopyTextToClipboard(text: String?) {}
-            override fun onPasteTextFromClipboard() {}
-            override fun onBell() {}
-            override fun onColorsChanged() {}
-        }
         val height = data.getJSONArray("rows").length() + 2
         return TerminalEmulator(sink, data.getInt("columns"), height, 10, 20, 1000, null).also {
             val bytes = data.getString("stream").toByteArray()
@@ -105,5 +108,54 @@ class SelectionFixtureTest {
         val changed = ticket(0)
         feed("\rhttps://example.net/")
         assertEquals(false, changed.refresh(emu, "session", 1, caps))
+    }
+
+    private fun hardWrapFixtures() = checkNotNull(javaClass.getResource("/hard-wrap")).toURI()
+        .let { java.io.File(it) }.listFiles { f -> f.name.endsWith(".json") }!!.sortedBy { it.name }
+
+    /** Real shell, tmux (full width and split panes) and mosh captures: grid, wrap markers and every touch. */
+    @Test fun capturedLongAddressesOpenOnlyTheirAnnotatedTargets() {
+        val caps = SelectionCaps(true, true, true)
+        val files = hardWrapFixtures()
+        assertTrue(files.size >= 30)
+        var inferred = 0
+        for (file in files) {
+            val name = file.name
+            val data = JSONObject(file.readText())
+            val cols = data.getInt("columns")
+            val height = data.getInt("height")
+            val emulator = TerminalEmulator(sink, cols, height, 10, 20, 1000, null)
+            data.getString("stream").toByteArray().let { emulator.append(it, it.size) }
+            val rows = data.getJSONArray("rows")
+            val grid = checkNotNull(emulator.textSnapshot(0, 0)).grid.filter { it.row >= 0 }
+            assertEquals(name, rows.length(), grid.size)
+            grid.forEachIndexed { r, row ->
+                assertEquals(name, rows.getString(r), if (row.wrapsNext) "W|${row.text}" else "-|${row.text.trimEnd()}")
+            }
+            val links = data.getJSONArray("links")
+            fun owner(row: Int, col: Int): JSONObject? = (0 until links.length()).map(links::getJSONObject).firstOrNull { link ->
+                val cells = link.getJSONArray("cells")
+                (0 until cells.length()).any { i ->
+                    val c = cells.getJSONArray(i)
+                    c.getInt(0) == row && col >= c.getInt(1) && col < c.getInt(2)
+                }
+            }
+            for (row in 0 until height) for (col in 0 until cols) {
+                val hit = checkNotNull(TerminalLinks.hit(emulator, col, row, "test", 1, caps), { "$name $row,$col" })
+                val link = owner(row, col)
+                if (link == null) {
+                    assertNull("$name at $row,$col", hit.url)
+                    assertFalse(TextAction.OPEN in hit.actions || TextAction.FORWARD_OPEN in hit.actions)
+                    continue
+                }
+                assertEquals("$name at $row,$col", link.getString("url"), hit.url)
+                assertEquals(name, link.getBoolean("inferred"), hit.inferred)
+                assertEquals(name, if (link.isNull("first")) null else link.getString("first"), hit.firstLine?.url)
+                val first = if (link.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
+                assertEquals(name, first, hit.actions.first())
+                if (hit.inferred) inferred++
+            }
+        }
+        assertTrue(inferred > 0)
     }
 }

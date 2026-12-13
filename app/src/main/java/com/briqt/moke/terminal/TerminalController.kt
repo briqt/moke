@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import com.briqt.moke.R
 import com.briqt.moke.localized
+import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
@@ -158,33 +159,48 @@ class TerminalController(
     internal var onEntitySelected: ((ContentSelection) -> Unit)? = null
     /** The selection stopped being that entity (handles moved): its menu goes away. */
     internal var onEntityReleased: ((ContentSelection) -> Unit)? = null
-    internal var onContentAction: ((TextAction, ContentSelection) -> Unit)? = null
+    internal var onContentAction: ((TextAction, ContentSelection, LinkChoice?) -> Unit)? = null
     internal var selectionSessionId: String? = null
     internal var canForwardLink: () -> Boolean = { false }
     internal var canPreviewPath: () -> Boolean = { false }
+    /**
+     * The pane's own logical lines (for example the multiplexer's joined capture of the visible pane). When it
+     * matches the screen it confirms which rows continue each other; null means rows are joined by wrap markers
+     * and inference only.
+     */
+    internal var paneLines: () -> PaneLines? = { null }
     private val freeActions by lazy { freeSelectionActions() }
 
     private fun caps() = SelectionCaps(onContentAction != null, canForwardLink(), canPreviewPath())
+    private fun evidence() = SelectionEvidence(paneLines = paneLines())
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
 
     private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {
         val emulator = v.mEmulator ?: return null
         val id = sessionId(v) ?: return null
         val capabilities = caps()
-        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities) ?: return null
-        return ContentSelection(emulator, col, row, hit, capabilities)
+        val known = evidence()
+        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities, known) ?: return null
+        return ContentSelection(emulator, col, row, hit, capabilities, known)
     }
 
     internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
-        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps())
+        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence())
     }
 
-    internal fun performContentAction(action: TextAction, link: ContentSelection) {
-        if (!current(link) || action !in link.hit.actions) return
+    /** [choice] indexes [linkChoices] for link actions; the action must still be offered for that address. */
+    internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
+        if (!current(link)) return
+        val target = link.hit.linkChoices.getOrNull(choice)
+        if (link.hit.url != null && target == null) return
+        if (action !in (target?.actions ?: link.hit.actions)) return
         link.consume()
-        if (action == TextAction.COPY_LINK || action == TextAction.COPY) setClipboard(link.hit.copyText)
-        else onContentAction?.invoke(action, link)
+        when (action) {
+            TextAction.COPY_LINK -> setClipboard(target?.url)
+            TextAction.COPY -> setClipboard(link.hit.copyText)
+            else -> onContentAction?.invoke(action, link, target)
+        }
     }
 
     override fun onSingleTapUp(e: MotionEvent?) {

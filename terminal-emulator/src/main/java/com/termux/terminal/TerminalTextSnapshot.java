@@ -10,6 +10,9 @@ public final class TerminalTextSnapshot {
     private static final int SIDE_LIMIT = 2048;
     private static final int SIDE_ROWS = 128;
     private static final int WORK_LIMIT = 32768;
+    /** Complete rows around the touch for continuing an address over rows without a wrap marker. */
+    private static final int GRID_SIDE_ROWS = 80;
+    private static final int GRID_WORK_LIMIT = 65536;
 
     public enum Edge { START, SEPARATED, MARGIN, CUT }
 
@@ -32,14 +35,17 @@ public final class TerminalTextSnapshot {
     }
 
     public final List<Row> rows;
+    /** Consecutive complete rows (all columns, from column 0) around the touch row. */
+    public final List<Row> grid;
     public final int columns, touchRow, touchCol;
     public final boolean alternate;
     public final long screenEpoch, generation, shift, version;
     public final Edge left, right;
 
-    private TerminalTextSnapshot(Reader reader, List<Row> rows, int row, int col, Edge left, Edge right) {
+    private TerminalTextSnapshot(Reader reader, List<Row> rows, List<Row> grid, int row, int col, Edge left, Edge right) {
         TerminalEmulator emulator = reader.emulator;
         this.rows = Collections.unmodifiableList(rows);
+        this.grid = Collections.unmodifiableList(grid);
         this.columns = emulator.mColumns;
         touchRow = row;
         touchCol = col;
@@ -67,7 +73,26 @@ public final class TerminalTextSnapshot {
         Collections.reverse(rows);
         rows.add(center.slice(start, end));
         Edge rightEdge = reader.extend(center, end, 1, right, rows);
-        return new TerminalTextSnapshot(reader, rows, row, col, leftEdge, rightEdge);
+        return new TerminalTextSnapshot(reader, rows, grid(emulator, row), row, col, leftEdge, rightEdge);
+    }
+
+    private static List<Row> grid(TerminalEmulator emulator, int row) {
+        Reader reader = new Reader(emulator);
+        reader.work = GRID_WORK_LIMIT;
+        List<Row> above = new ArrayList<>(), below = new ArrayList<>();
+        for (int r = row; r >= Math.max(reader.top, row - GRID_SIDE_ROWS); r--) {
+            Line line = reader.read(r);
+            if (line == null) break;
+            above.add(line.slice(0, line.count));
+        }
+        for (int r = row + 1; r < Math.min(emulator.mRows, row + GRID_SIDE_ROWS + 1) && !above.isEmpty(); r++) {
+            Line line = reader.read(r);
+            if (line == null) break;
+            below.add(line.slice(0, line.count));
+        }
+        Collections.reverse(above);
+        above.addAll(below);
+        return above;
     }
 
     private static final class Side {
