@@ -679,12 +679,8 @@ class TransferManager internal constructor(
                     allowOverwrite = write == UploadWrite.REPLACE,
                 )
             }
-        } catch (t: SftpStatusException) {
-            // EXCL closes the check/open race. A newly appeared file still requires explicit consent.
-            if (write == UploadWrite.EXCLUSIVE && runCatching { session.stat(task.remotePath) != null }.getOrDefault(false)) {
-                throw IllegalStateException(strings.overwriteRequired(), t)
-            }
-            throw t
+        } catch (t: SftpEntryExistsException) {
+            throw IllegalStateException(strings.overwriteRequired(), t)
         }
     }
 

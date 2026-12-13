@@ -65,3 +65,19 @@ internal fun writeContent(bytes: ByteArray, write: (Long, ByteArray) -> Unit) {
         pos = end
     }
 }
+
+/** Only a failed exclusive OPEN can be a name collision. Never relabel a later WRITE or CLOSE failure. */
+internal fun <T> openUpload(
+    modes: Set<SftpOpenMode>,
+    exists: () -> Boolean,
+    open: () -> T,
+): T = try {
+    open()
+} catch (error: SftpStatusException) {
+    if (SftpOpenMode.EXCL in modes && (error.statusCode == SftpStatus.FILE_ALREADY_EXISTS ||
+        (error.statusCode == SftpStatus.FAILURE && runCatching(exists).getOrDefault(false)))
+    ) {
+        throw SftpEntryExistsException(error.message.orEmpty())
+    }
+    throw error
+}

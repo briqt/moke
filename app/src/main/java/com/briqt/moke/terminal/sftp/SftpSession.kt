@@ -403,7 +403,9 @@ class SftpSession(
     ): Long {
         if (cancelled()) return offset
         val modes = uploadOpenModes(offset, allowOverwrite)
-        return client().open(remote, modes).use { file ->
+        val s = client()
+        val opened = openUpload(modes, { lstatOrNull(s, remote) != null }) { s.open(remote, modes) }
+        return opened.use { file ->
             uploadBlocks(source, offset, onProgress, cancelled, file::write)
         }
     }

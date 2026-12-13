@@ -6,6 +6,7 @@ import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class SftpBlocksTest {
@@ -61,6 +62,27 @@ class SftpBlocksTest {
         }
         assertEquals(end, stopped)
         assertEquals(source.size, sink.size())
+    }
+
+    @Test fun onlyAnExclusiveOpenCollisionAsksForOverwrite() {
+        val failure = SftpStatusException(SftpStatus.FAILURE, "write failed")
+        val exclusive = uploadOpenModes(0, false)
+        assertThrows(SftpEntryExistsException::class.java) {
+            openUpload<Unit>(exclusive, { true }) { throw failure }
+        }
+        for (modes in listOf(uploadOpenModes(1, false), uploadOpenModes(0, true))) {
+            assertSame(failure, assertThrows(SftpStatusException::class.java) {
+                openUpload<Unit>(modes, { true }) { throw failure }
+            })
+        }
+        for (failOnClose in listOf(true, false)) {
+            val error = assertThrows(SftpStatusException::class.java) {
+                openUpload(exclusive, { true }) {
+                    AutoCloseable { if (failOnClose) throw failure }
+                }.use { if (!failOnClose) throw failure }
+            }
+            assertSame(failure, error)
+        }
     }
 
     @Test fun editorWritesCoverEveryByteOnce() {
