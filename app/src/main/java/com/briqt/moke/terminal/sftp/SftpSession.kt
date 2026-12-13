@@ -411,19 +411,25 @@ class SftpSession(
         allowOverwrite: Boolean,
         rewindFrom: Long?,
         batch: UploadBatch,
+        confirmedTail: ByteArray? = null,
     ): Long {
         if (cancelled()) return offset
         val modes = uploadOpenModes(offset, allowOverwrite)
         val s = client()
-        if (rewindFrom != null && (!batch.canRewind(offset, rewindFrom) || s.lstat(remote).type != SftpFileType.REGULAR)) {
-            throw SftpEntryExistsException("Upload target changed")
+        if (rewindFrom != null) {
+            if (offset <= 0L || confirmedTail == null || !batch.canRewind(offset, rewindFrom) ||
+                lstatOrNull(s, remote)?.type != SftpFileType.REGULAR
+            ) throw UploadTargetChanged()
+            modes.add(SftpOpenMode.READ)
         }
         val opened = openUpload(modes, { lstatOrNull(s, remote) != null }) { s.open(remote, modes) }
         return opened.use { file ->
             if (rewindFrom != null) {
                 val attrs = file.fetchAttributes()
                 if (cancelled()) return offset
-                batch.rewind(offset, rewindFrom, attrs, file::setLength)
+                batch.rewind(offset, rewindFrom, attrs) {
+                    if (!file.rewindUpload(it, rewindFrom, checkNotNull(confirmedTail))) throw UploadTargetChanged()
+                }
             }
             uploadBlocks(source, offset, onProgress, cancelled) { pos, bytes ->
                 batch.write(pos, bytes, file::write)

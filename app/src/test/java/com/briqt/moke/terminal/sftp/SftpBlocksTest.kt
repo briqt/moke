@@ -89,7 +89,7 @@ class SftpBlocksTest {
         val batch = UploadBatch()
         val handle = SftpAttributes(size = offset + 12, mode = 0x81a4u)
         fun refuse(attrs: SftpAttributes) {
-            assertThrows(SftpEntryExistsException::class.java) {
+            assertThrows(UploadTargetChanged::class.java) {
                 batch.rewind(offset, handle.size, attrs) { error("unexpected truncation") }
             }
         }
@@ -106,6 +106,20 @@ class SftpBlocksTest {
         batch.rewind(offset, handle.size, handle) { lengths += it }
         assertEquals(listOf(offset), lengths)
         refuse(handle)
+    }
+
+    @Test fun rewindSamplesOnlyTheLastConfirmedBytesAndPreservesTheNextByte() {
+        for (checkpoint in listOf(1, 4095, 4096, 4097, 9999)) {
+            val input = source.inputStream()
+            val sample = positionUpload(input, checkpoint.toLong(), true) { stream, distance ->
+                assertEquals(distance, stream.skip(distance))
+            }
+            assertArrayEquals(source.copyOfRange(maxOf(0, checkpoint - 4096), checkpoint), sample)
+            assertEquals(source[checkpoint].toInt() and 255, input.read())
+        }
+        assertThrows(IOException::class.java) {
+            positionUpload(byteArrayOf(1).inputStream(), 2, true) { _, _ -> error("unexpected skip") }
+        }
     }
 
     @Test fun editorWritesCoverEveryByteOnce() {

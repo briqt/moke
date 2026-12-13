@@ -250,10 +250,16 @@ fn interrupted_write_recovers_only_from_the_confirmed_boundary() {
         let _ = relay.await;
 
         let (_resumed, resumed) = connect().await;
-        let file = resumed.open(&path, WRITE, None).await.unwrap();
+        let file = resumed.open(&path, READ | WRITE, None).await.unwrap();
         let size = file.stat().await.unwrap().size.unwrap();
         assert!((partial..data.len() as u64).contains(&size));
-        file.set_len(done).await.unwrap();
+        let sample = &data[checkpoint - 4096..checkpoint];
+        let mut different = sample.to_vec();
+        different[0] ^= 1;
+        assert!(!file.rewind_upload(done, size, &different).await.unwrap());
+        assert!(!file.rewind_upload(done, size + 1, sample).await.unwrap());
+        assert_eq!(file.stat().await.unwrap().size, Some(size));
+        assert!(file.rewind_upload(done, size, sample).await.unwrap());
         assert_eq!(file.stat().await.unwrap().size, Some(done));
         file.write_at(done, &data[checkpoint..]).await.unwrap();
         file.close().await.unwrap();
@@ -261,5 +267,24 @@ fn interrupted_write_recovers_only_from_the_confirmed_boundary() {
         assert_eq!(file.read_at(0, data.len() as u32 + 1).await.unwrap(), data);
         file.close().await.unwrap();
         resumed.remove(&path).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn same_length_replacement_is_not_truncated() {
+    block_on(async {
+        let (_session, client) = connect().await;
+        let path = unique_name();
+        let file = client.open(&path, EXCLUSIVE, None).await.unwrap();
+        file.write_at(0, b"new tail").await.unwrap();
+        file.close().await.unwrap();
+        let opened = client.open(&path, READ | WRITE, None).await.unwrap();
+        assert!(!opened.rewind_upload(3, 8, b"old").await.unwrap());
+        assert_eq!(opened.read_at(0, 8).await.unwrap(), b"new tail");
+        assert!(opened.rewind_upload(3, 8, b"new").await.unwrap());
+        assert_eq!(opened.read_at(0, 8).await.unwrap(), b"new");
+        opened.close().await.unwrap();
+        client.remove(&path).await.unwrap();
     });
 }

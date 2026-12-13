@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import com.briqt.moke.core.uniffi.uploadBatchBytes
+import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -83,6 +84,21 @@ internal fun <T> openUpload(
     throw error
 }
 
+internal class UploadTargetChanged : IOException("Upload target changed")
+
+/** Position the source at the checkpoint and retain its preceding bytes only for a tail repair. */
+internal fun positionUpload(
+    input: InputStream,
+    offset: Long,
+    rewind: Boolean,
+    skip: (InputStream, Long) -> Unit,
+): ByteArray? {
+    val length = if (rewind) minOf(4096L, offset).toInt() else 0
+    if (offset > length) skip(input, offset - length)
+    if (!rewind) return null
+    return ByteArray(length).also { DataInputStream(input).readFully(it) }
+}
+
 /** Kept only for a live upload. A longer remote file alone does not prove we wrote the extra bytes. */
 internal class UploadBatch {
     private var pending: LongRange? = null
@@ -99,7 +115,7 @@ internal class UploadBatch {
     /** Recheck the opened handle before shrinking only the unconfirmed tail. */
     fun rewind(offset: Long, expected: Long, attrs: SftpAttributes, truncate: (Long) -> Unit) {
         if (!canRewind(offset, expected) || attrs.type != SftpFileType.REGULAR || attrs.size != expected) {
-            throw SftpEntryExistsException("Upload target changed")
+            throw UploadTargetChanged()
         }
         truncate(offset)
         pending = null

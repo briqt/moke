@@ -134,6 +134,7 @@ class TransferManager internal constructor(
         fun downloadDestinationChanged(): String
         fun downloadDestinationUnverified(): String
         fun destinationChanged(): String
+        fun remoteChanged(): String
         fun remoteMissing(): String
         fun localUnwritable(): String
         fun overwriteRequired(): String
@@ -174,6 +175,7 @@ class TransferManager internal constructor(
         override fun downloadDestinationChanged(): String = context.localized(R.string.transfer_download_destination_changed)
         override fun downloadDestinationUnverified(): String = context.localized(R.string.transfer_download_destination_unverified)
         override fun destinationChanged(): String = context.localized(R.string.transfer_destination_changed)
+        override fun remoteChanged(): String = context.localized(R.string.viewer_conflict_title)
         override fun remoteMissing(): String = context.localized(R.string.transfer_remote_missing)
         override fun localUnwritable(): String = context.localized(R.string.transfer_local_unwritable)
         override fun overwriteRequired(): String = context.localized(R.string.transfer_overwrite_required)
@@ -671,7 +673,7 @@ class TransferManager internal constructor(
             ?: throw IllegalStateException(strings.localUnreadable())
         return try {
             input.use { stream ->
-                if (offset > 0L) skipExactly(stream, offset)
+                val tail = positionUpload(stream, offset, plan.rewindFrom != null, ::skipExactly)
                 session.uploadPlanned(
                     source = stream,
                     remote = task.remotePath,
@@ -681,8 +683,11 @@ class TransferManager internal constructor(
                     allowOverwrite = write == UploadWrite.REPLACE,
                     rewindFrom = plan.rewindFrom,
                     batch = permission.batch,
+                    confirmedTail = tail,
                 )
             }
+        } catch (t: UploadTargetChanged) {
+            throw IllegalStateException(strings.remoteChanged(), t)
         } catch (t: SftpEntryExistsException) {
             throw IllegalStateException(strings.overwriteRequired(), t)
         }

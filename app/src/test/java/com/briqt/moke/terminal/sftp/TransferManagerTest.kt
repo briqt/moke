@@ -47,6 +47,7 @@ class TransferManagerTest {
         override fun downloadDestinationChanged() = "download_changed"
         override fun downloadDestinationUnverified() = "download_unverified"
         override fun destinationChanged(): String = "changed"
+        override fun remoteChanged(): String = "remote_changed"
         override fun remoteMissing(): String = "missing"
         override fun localUnwritable(): String = "unwritable"
         override fun overwriteRequired(): String = "overwrite"

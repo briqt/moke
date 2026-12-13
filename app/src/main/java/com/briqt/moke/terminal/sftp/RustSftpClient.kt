@@ -63,6 +63,9 @@ internal class RustSftpFile(private val file: SftpFile, private val hooks: RustS
         hooks.call { file.writeAt(offset.toULong(), data) }
     }
 
+    fun rewindUpload(offset: Long, expected: Long, sample: ByteArray): Boolean =
+        hooks.call { file.rewindUpload(offset.toULong(), expected.toULong(), sample) }
+
     fun setLength(length: Long) {
         require(length >= 0)
         hooks.call { file.setLen(length.toULong()) }

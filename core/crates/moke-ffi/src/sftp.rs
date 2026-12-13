@@ -125,6 +125,15 @@ impl SftpFile {
         Ok(block_on(self.0.write_at(offset, &data))?)
     }
 
+    pub fn rewind_upload(
+        &self,
+        offset: u64,
+        expected: u64,
+        sample: Vec<u8>,
+    ) -> Result<bool, SshError> {
+        Ok(block_on(self.0.rewind_upload(offset, expected, &sample))?)
+    }
+
     pub fn set_len(&self, length: u64) -> Result<(), SshError> {
         Ok(block_on(self.0.set_len(length))?)
     }
