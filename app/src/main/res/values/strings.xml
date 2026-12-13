@@ -795,7 +795,9 @@
     <string name="attach_session_gone">The session is disconnected. Can\'t upload or insert.</string>
     <string name="attach_insert">Insert path</string>
     <string name="attach_copy">Copy path</string>
-    <string name="attach_copy_failed">Could not copy the paths. Try again.</string>
+    <string name="attach_insert_failed">Could not insert the path. Try again or copy it.</string>
+    <string name="attach_replace_receipt">Starting another upload replaces these paths.</string>
+    <string name="attach_copy_failed">Could not copy path. Try again.</string>
     <string name="attach_failed">Upload failed: %1$s</string>
     <string name="attach_unsafe_dir">The remote folder %1$s is not private to this account. Upload stopped.</string>
     <string name="attach_unreadable">Couldn\'t read the file to upload.</string>

@@ -190,7 +190,7 @@ class AttachmentUploads(
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
         if (tryInsert(ts, done.paths)) dismiss(ts, done)
-        else if (!canTake(ts)) toast(R.string.attach_session_gone)
+        else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
     }
 
     fun copy(ts: TermSession) = copy(ts) { text ->
@@ -235,6 +235,7 @@ class AttachmentUploads(
         }
         when {
             onRejected != null -> onRejected(problem)
+            (ts.attachments.value as? AttachmentStatus.Uploaded)?.inserted == false -> toast(problem)
             problem == R.string.attach_session_gone || problem == R.string.attach_busy -> toast(problem)
             else -> ts.attachments.value = AttachmentStatus.Failed(appContext.localized(problem), canRetry = false)
         }

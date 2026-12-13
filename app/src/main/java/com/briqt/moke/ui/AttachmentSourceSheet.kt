@@ -7,21 +7,31 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -50,17 +60,38 @@ internal fun AttachmentSourceSheet(
     val reason = observeAttachmentBlocker(ts, uploads)
     val status by ts.attachments.collectAsState()
     AttachmentSheet(onDismiss) {
-        Text(targetLabel)
-        val progress = status as? AttachmentStatus.Uploading
-        when {
-            progress != null -> AttachmentHint(attachmentMessage(progress))
-            reason != null -> AttachmentHint(stringResource(reason))
-            else -> {
-                (status as? AttachmentStatus.Uploaded)?.let { AttachmentHint(attachmentMessage(it)) }
-                AttachmentHint(stringResource(R.string.attach_source_hint))
-                SettingsGroup {
-                    NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
-                    NavRow(Icons.Filled.Description, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
+        Text(targetLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val progress = status as? AttachmentStatus.Uploading
+            val receipt = status as? AttachmentStatus.Uploaded
+            if (receipt != null) {
+                AttachmentHint(attachmentMessage(receipt))
+                if (!receipt.inserted) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            if (ts.attachments.value === receipt) uploads.insert(ts)
+                            if (ts.attachments.value == null) onDismiss()
+                        }) { Text(stringResource(R.string.attach_insert)) }
+                        TextButton(onClick = {
+                            if (ts.attachments.value === receipt) uploads.copy(ts)
+                            if (ts.attachments.value == null) onDismiss()
+                        }) { Text(stringResource(R.string.attach_copy)) }
+                    }
+                }
+            }
+            when {
+                progress != null -> AttachmentHint(attachmentMessage(progress))
+                reason != null -> AttachmentHint(stringResource(reason))
+                else -> {
+                    AttachmentHint(stringResource(R.string.attach_source_hint))
+                    if (receipt?.inserted == false) AttachmentHint(stringResource(R.string.attach_replace_receipt))
+                    SettingsGroup {
+                        NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
+                        NavRow(Icons.Filled.Description, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
+                    }
                 }
             }
         }

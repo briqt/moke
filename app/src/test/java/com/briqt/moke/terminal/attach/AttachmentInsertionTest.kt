@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.attach
 
 import android.app.Application
+import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.node.RootForTest
@@ -71,6 +73,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -244,6 +247,16 @@ class AttachmentInsertionTest {
         assertNull(ts.attachmentInput())
     }
 
+    @Test fun unreadablePastePreservesManualReceiptAndReportsFailure() {
+        ts.attachments.value = receipt
+        val inaccessible = listOf(Uri.parse("content://missing.example.org/file"))
+        for (announced in listOf(false, true)) {
+            uploads.offer(ts, inaccessible, announced)
+            assertSame(receipt, ts.attachments.value)
+            assertEquals(app.getString(R.string.attach_unreadable), ShadowToast.getTextOfLatestToast())
+        }
+    }
+
     @Test fun readyAndAcceptedAreBothRequiredToDismissTheReceipt() {
         ts.attachments.value = receipt
         assertTrue(uploads.canTake(ts))
@@ -251,11 +264,13 @@ class AttachmentInsertionTest {
         uploads.insert(ts)
         assertSame(receipt, ts.attachments.value)
         assertTrue(attempts.isEmpty())
+        assertEquals(app.getString(R.string.attach_insert_failed), ShadowToast.getTextOfLatestToast())
 
         ts.dataReady.value = true
         uploads.insert(ts)
         assertSame(receipt, ts.attachments.value)
         assertEquals(listOf("/dir/图.png /dir/b.txt "), attempts)
+        assertEquals(app.getString(R.string.attach_insert_failed), ShadowToast.getTextOfLatestToast())
 
         val enable = "\u001b[?2004h".toByteArray()
         session.emulator.append(enable, enable.size)
@@ -326,13 +341,13 @@ class AttachmentInsertionTest {
             activity.setContent {
                 root = LocalView.current as RootForTest
                 TerminalContentLayout(Modifier.height(152.dp), { 80 }, {}) {
+                    val status = ts.attachments.collectAsState().value
                     TerminalViewport(
                         modifier = Modifier.fillMaxSize(),
-                        hasAttachment = ts.attachments.collectAsState().value != null,
+                        hasAttachment = status != null,
                         terminal = { AndroidView({ view }, Modifier.fillMaxSize()) },
                         search = { Spacer(Modifier.height(60.dp)) },
                         attachment = {
-                            val status = ts.attachments.collectAsState().value
                             SideEffect { rendered = status }
                             status?.let {
                                 AttachmentOverlay(ts, uploads, it, canInsert = true, focused = true,
@@ -351,15 +366,27 @@ class AttachmentInsertionTest {
             val initial = view.width to view.height
             sizes.clear()
             resizes = 0
+            // Allow the flow collector, recomposition and subcomposition to take separate frames.
+            fun show(status: AttachmentStatus?) {
+                ts.attachments.value = status
+                repeat(30) {
+                    frames.idle()
+                    Snapshot.sendApplyNotifications()
+                    frames.idleFor(Duration.ofMillis(16))
+                    root.measureAndLayoutForTest()
+                    if (rendered === status) {
+                        root.updateSemanticsForTest()
+                        return
+                    }
+                }
+                assertSame(status, rendered)
+            }
             for (status in listOf(
                 AttachmentStatus.Confirm(3), AttachmentStatus.Uploading(2, 0, null),
                 AttachmentStatus.Uploading(2, 50, 100), receipt, receipt.copy(inserted = true),
                 AttachmentStatus.Failed("Failed ".repeat(40), true), null,
             )) {
-                ts.attachments.value = status
-                frames.idleFor(Duration.ofMillis(100))
-                root.measureAndLayoutForTest()
-                assertSame(status, rendered)
+                show(status)
                 if (status is AttachmentStatus.Confirm || status === receipt) {
                     fun descendants(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::descendants)
                     val nodes = descendants(root.semanticsOwner.rootSemanticsNode)
@@ -373,14 +400,12 @@ class AttachmentInsertionTest {
                 if (status != null) assertTrue("$status overlay=$overlayHeight viewport=${view.height}", overlayHeight in 1 until view.height)
                 assertEquals(initial, view.width to view.height)
             }
-            ts.attachments.value = receipt
+            show(receipt)
             frames.idleFor(Duration.ofMillis(3_200))
             assertSame(receipt, ts.attachments.value)
             val automatic = receipt.copy(inserted = true)
-            ts.attachments.value = automatic
-            frames.idleFor(Duration.ofMillis(100))
-            assertSame(automatic, rendered)
-            frames.idleFor(Duration.ofMillis(2_800))
+            show(automatic)
+            frames.idleFor(Duration.ofMillis(2_900))
             assertSame(automatic, ts.attachments.value)
             frames.idleFor(Duration.ofMillis(300))
             assertNull(ts.attachments.value)

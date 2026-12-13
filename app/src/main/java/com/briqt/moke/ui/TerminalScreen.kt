@@ -698,7 +698,7 @@ fun TerminalScreen(
                 onOpenTmux = { keyboard?.hide(); onOpenTmux() },
                 forwardCount = forwardEntries.size,
                 onOpenForwards = { keyboard?.hide(); showForwards = true },
-                onUpload = if (ts.keepAliveEligible) ({ showAttachmentSources = true }) else null,
+                onUpload = if (ts.keepAliveEligible) ({ keyboard?.hide(); showAttachmentSources = true }) else null,
                 onOpenSearch = {
                     panelOpen = false
                     showComposer = false
