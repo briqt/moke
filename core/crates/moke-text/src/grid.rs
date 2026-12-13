@@ -770,6 +770,46 @@ impl<'a> Grid<'a> {
         }
     }
 
+    /// Non-recursive layout check testing whether neighbor row `idx` is genuine aligned block
+    /// content (not a blank row, rule, prompt, unrelated standalone link, or new list item) and
+    /// ends within `[upper_end - 1, upper_end + 1]`.
+    fn neighbor_matches_right_margin(
+        &self,
+        anchor_a: usize,
+        pane: &Range<i32>,
+        upper_end: i32,
+        lower_start: i32,
+        idx: usize,
+        allow_link_line: bool,
+    ) -> Option<bool> {
+        if !self.pane_clean(idx, pane) || self.rows[idx].has_unconfirmed_border(pane) {
+            return None;
+        }
+        let upper_first = self.first_non_blank(anchor_a, pane);
+        let upper_body = self.list_body_col(anchor_a, pane);
+        let s = self.first_non_blank(idx, pane)?;
+        let e = self.last_non_blank_end(idx, pane);
+        if e <= s {
+            return None;
+        }
+        let seg = self.rows[idx].segment(&(s..e))?;
+        if horizontal_rule(&seg)
+            || is_prompt(&seg)
+            || !seg.chars().any(char::is_alphanumeric)
+            || (!allow_link_line && is_standalone_link_line(&seg))
+            || ((idx > anchor_a || upper_body.is_none()) && is_list_item(&seg))
+        {
+            return None;
+        }
+        let body = self.list_body_col(idx, pane);
+        let aligned = Some(s) == upper_first
+            || Some(s) == upper_body
+            || s == lower_start
+            || (body.is_some()
+                && (body == upper_first || body == upper_body || body == Some(lower_start)));
+        Some(aligned && (upper_end - 1..=upper_end + 1).contains(&e))
+    }
+
     /// Whether at least one neighboring real-content row in the same pane (`a-1`, `a-2`, or `b+1`,
     /// without crossing a blank row, rule, prompt, or unconfirmed border, and sharing the block's
     /// left alignment) also ends within `[upper_end - 1, upper_end + 1]`.
@@ -781,34 +821,16 @@ impl<'a> Grid<'a> {
         lower_start: i32,
     ) -> bool {
         let (_, origin_row) = self.traced_url_with_origin(a, pane, upper_end);
-        let upper_first = self.first_non_blank(a, pane);
-        let upper_body = self.list_body_col(a, pane);
         let near = |idx: usize| -> Option<bool> {
-            if !self.pane_clean(idx, pane) || self.rows[idx].has_unconfirmed_border(pane) {
-                return None;
-            }
-            let s = self.first_non_blank(idx, pane)?;
-            let e = self.last_non_blank_end(idx, pane);
-            if e <= s {
-                return None;
-            }
-            let seg = self.rows[idx].segment(&(s..e))?;
             let belongs_to_current_url = origin_row.is_some_and(|orig| (orig..a).contains(&idx));
-            if horizontal_rule(&seg)
-                || is_prompt(&seg)
-                || !seg.chars().any(char::is_alphanumeric)
-                || (!belongs_to_current_url && is_standalone_link_line(&seg))
-                || ((idx > a || upper_body.is_none()) && is_list_item(&seg))
-            {
-                return None;
-            }
-            let body = self.list_body_col(idx, pane);
-            let aligned = Some(s) == upper_first
-                || Some(s) == upper_body
-                || s == lower_start
-                || (body.is_some()
-                    && (body == upper_first || body == upper_body || body == Some(lower_start)));
-            Some(aligned && (upper_end - 1..=upper_end + 1).contains(&e))
+            self.neighbor_matches_right_margin(
+                a,
+                pane,
+                upper_end,
+                lower_start,
+                idx,
+                belongs_to_current_url,
+            )
         };
         if let Some(prev) = a.checked_sub(1) {
             match near(prev) {
@@ -871,33 +893,26 @@ impl<'a> Grid<'a> {
     }
 
     /// Checks without recursion whether wide right padding `p_prev > 4.min(width / 10)` on `prev`
-    /// is backed by a neighboring row (`prev - 1`, `prev - 2`, or `cur + 1`) ending near `prev_end`.
+    /// is backed by an aligned neighboring row (`prev - 1`, `prev - 2`, or `cur + 1`) ending near
+    /// `prev_end`, sharing the exact list-item and left-alignment rules of `has_repeated_right_margin`.
     fn has_upward_margin_neighbor(
         &self,
         prev: usize,
         cur: usize,
         pane: &Range<i32>,
         prev_end: i32,
+        lower_start: i32,
         prev_has_scheme: bool,
     ) -> bool {
         let ok = |idx: usize, allow_own_start: bool| -> Option<bool> {
-            if !self.pane_clean(idx, pane) || self.rows[idx].has_unconfirmed_border(pane) {
-                return None;
-            }
-            let s = self.first_non_blank(idx, pane)?;
-            let e = self.last_non_blank_end(idx, pane);
-            if e <= s {
-                return None;
-            }
-            let seg = self.rows[idx].segment(&(s..e))?;
-            if horizontal_rule(&seg)
-                || is_prompt(&seg)
-                || !seg.chars().any(char::is_alphanumeric)
-                || (!allow_own_start && is_standalone_link_line(&seg))
-            {
-                return None;
-            }
-            Some((prev_end - 1..=prev_end + 1).contains(&e))
+            self.neighbor_matches_right_margin(
+                prev,
+                pane,
+                prev_end,
+                lower_start,
+                idx,
+                allow_own_start,
+            )
         };
         if let Some(p1) = prev.checked_sub(1) {
             match ok(p1, !prev_has_scheme) {
@@ -944,10 +959,17 @@ impl<'a> Grid<'a> {
             {
                 break;
             }
+            // Even when `prev` and `cur` belong to one soft-wrapped or pane-reported logical line,
+            // the URL token on `cur` continues from `prev` only if it starts right at `pane.start`
+            // and `prev` has no trailing blank separating the two words at `pane.end`.
+            let prev_non_blank_end = self.last_non_blank_end(prev, pane);
+            if explicit_join && (cur_start != pane.start || prev_non_blank_end != pane.end) {
+                break;
+            }
             let prev_end = if explicit_join {
                 pane.end
             } else {
-                self.last_non_blank_end(prev, pane)
+                prev_non_blank_end
             };
             if prev_end <= pane.start || (!explicit_join && pane.end - prev_end > max_pad) {
                 break;
@@ -962,8 +984,12 @@ impl<'a> Grid<'a> {
                     '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}',
                     '\u{300a}', '\u{201c}', '\u{2018}',
                 ]);
+                let i_cur = cur_start - pane.start;
+                let indent_ok = i_cur == 0
+                    || ((1..=max_indent).contains(&i_cur)
+                        && self.matches_block_indent(prev, pane, cur_start));
                 if Some(cur_start) != self.first_non_blank(cur, pane)
-                    || cur_start - pane.start > max_indent
+                    || !indent_ok
                     || starts_web_address(cur_opener)
                 {
                     break;
@@ -980,7 +1006,6 @@ impl<'a> Grid<'a> {
                     break;
                 }
                 let p_prev = pane.end - prev_end;
-                let i_cur = cur_start - pane.start;
                 if p_prev > 0 || i_cur > 0 {
                     if tail.ends_with("..")
                         || tail.ends_with('~')
@@ -1008,6 +1033,7 @@ impl<'a> Grid<'a> {
                                 cur,
                                 pane,
                                 prev_end,
+                                cur_start,
                                 prev_has_scheme,
                             )
                         {
@@ -1791,6 +1817,14 @@ impl<'a> Grid<'a> {
         }
         let left = if full.steps.first().is_some_and(|s| s.0 == touch_row) {
             full.left
+        } else if t > 0
+            && full
+                .steps
+                .iter()
+                .any(|&(r, _, k)| r == self.rows[t - 1].row && matches!(k, Join::Pane | Join::Wrap))
+            && self.rows[t - 1].blank(pane.end - 1)
+        {
+            TextEdge::Separated
         } else {
             TextEdge::Margin
         };
@@ -1856,4 +1890,85 @@ fn dividers(rows: &[Row], i: usize, columns: i32) -> Vec<i32> {
             _ => false,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TextRow;
+
+    fn make_rows(lines: &[&str], columns: i32) -> Vec<TextRow> {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(idx, line)| {
+                let mut layout = Vec::new();
+                let mut used = 0i32;
+                for c in line.chars() {
+                    let w: u8 = if c.is_ascii() { 1 } else { 2 };
+                    layout.extend([w, c.len_utf16() as u8]);
+                    used += i32::from(w);
+                }
+                let pad = usize::try_from(columns - used).unwrap();
+                layout.extend([1, 1].repeat(pad));
+                TextRow {
+                    row: idx as i32,
+                    start_col: 0,
+                    wraps_next: false,
+                    text: format!("{line}{}", " ".repeat(pad)),
+                    layout,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn upward_margin_trace_keeps_internal_chain_steps_identical_across_all_starting_rows() {
+        // R6 Section 2: 27 cols, row 1 = `https://example.org/a` (21 cols, p=6),
+        // row 2 = `1234567890123456789%2` (21 cols, p=6), row 3 = `Fabc` (4 cols).
+        for (row0, expected_steps) in [
+            ("", vec![]),
+            ("- a new list item now", vec![]),
+            ("    a new line begins", vec![]),
+            (
+                "plain paragraph words",
+                vec![(1, 21, Join::Margin), (2, 21, Join::Margin)],
+            ),
+        ] {
+            let rows = make_rows(
+                &[
+                    row0,
+                    "https://example.org/a",
+                    "1234567890123456789%2",
+                    "Fabc",
+                    "",
+                ],
+                27,
+            );
+            let grid = Grid::read(&rows, 27, None).unwrap();
+            let s1 = grid.chain(1, 5).unwrap().steps;
+            let s2 = grid.chain(2, 2).unwrap().steps;
+            let s3 = grid.chain(3, 1).unwrap().steps;
+            assert_eq!(s1, expected_steps, "row0={row0:?} from row 1");
+            assert_eq!(s2, expected_steps, "row0={row0:?} from row 2");
+            assert_eq!(s3, expected_steps, "row0={row0:?} from row 3");
+        }
+
+        // Unmatched continuation indentation on row 2 (`    123456789012345%2`) also records zero
+        // internal seams regardless of whether `chain` starts on row 1, row 2, or row 3.
+        let indented_rows = make_rows(
+            &[
+                "plain paragraph words",
+                "https://example.org/a",
+                "    123456789012345%2",
+                "Fabc",
+                "",
+            ],
+            27,
+        );
+        let grid_ind = Grid::read(&indented_rows, 27, None).unwrap();
+        assert!(grid_ind.chain(1, 5).unwrap().steps.is_empty());
+        assert!(grid_ind.chain(2, 5).unwrap().steps.is_empty());
+        assert!(grid_ind.chain(3, 1).unwrap().steps.is_empty());
+    }
 }

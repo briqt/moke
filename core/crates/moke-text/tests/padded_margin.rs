@@ -1881,3 +1881,179 @@ fn tight_labeled_current_links_ignore_preceding_links_across_completions_failure
     assert_eq!(at(&unjoined_33, 33, (1, 2)).url, None);
     assert_eq!(at(&unjoined_33, 33, (2, 0)).url, None);
 }
+
+#[test]
+fn explicit_soft_wrap_and_pane_lines_preserve_word_boundaries_and_aligned_neighbors() {
+    #[derive(Clone, Copy)]
+    enum Row0Join {
+        SoftWrap,
+        HardWrap,
+        PaneReport,
+    }
+
+    let first = format!("{:>27}", "/tmp/demo");
+    let row1 = " 和 https://example.org/a";
+
+    let run_at = |lines: &[&str], mode: Row0Join, touch: (i32, i32)| -> TextHit {
+        let wraps: &[usize] = match mode {
+            Row0Join::SoftWrap => &[0],
+            Row0Join::HardWrap | Row0Join::PaneReport => &[],
+        };
+        let mut snap = screen(lines, wraps, 27, touch);
+        if matches!(mode, Row0Join::PaneReport) {
+            snap.pane_lines = Some(PaneLines {
+                top_row: 0,
+                left_col: 0,
+                right_col: 27,
+                lines: vec![format!("{first}{row1}")],
+            });
+        }
+        recognize_selection(&snap, ALL).unwrap()
+    };
+
+    for mode in [Row0Join::SoftWrap, Row0Join::HardWrap, Row0Join::PaneReport] {
+        // 1a. Short numeric tail `"12"`: all 21 link cells on row 1 (`4..25`) and both tail cells
+        // on row 2 (`0..2`) offer whole `"https://example.org/a12"` and candidate `"https://example.org/a"`.
+        let lines_short = [first.as_str(), row1, "12", ""];
+        let expected_spans_2 = vec![
+            GridSpan {
+                row: 1,
+                start_col: 4,
+                end_col: 25,
+            },
+            GridSpan {
+                row: 2,
+                start_col: 0,
+                end_col: 2,
+            },
+        ];
+        let mut touches_2: Vec<(i32, i32)> = (4..25).map(|c| (1, c)).collect();
+        touches_2.extend([(2, 0), (2, 1)]);
+        for touch in touches_2 {
+            let hit = run_at(&lines_short, mode, touch);
+            assert_eq!(hit.url.as_deref(), Some("https://example.org/a12"));
+            assert!(hit.inferred);
+            assert_eq!(hit.spans, expected_spans_2);
+            assert_eq!(hit.joins, [21]);
+            assert_eq!(
+                hit.candidates
+                    .iter()
+                    .map(|c| c.url.as_str())
+                    .collect::<Vec<_>>(),
+                ["https://example.org/a"]
+            );
+        }
+        // Touching `/tmp/demo` on row 0 never leaks into row 1's URL (and under SoftWrap keeps its AbsolutePath).
+        let row0_hit = run_at(&lines_short, mode, (0, 20));
+        assert_eq!(row0_hit.url, None);
+        if matches!(mode, Row0Join::SoftWrap) {
+            assert_eq!(row0_hit.entity, TextEntity::AbsolutePath);
+        }
+
+        // 1b. 23 digits + `%2` + `Fabc`: joins all 3 link rows with joins `[21, 46]`.
+        let lines_pct_ok = [
+            first.as_str(),
+            row1,
+            "12345678901234567890123%2",
+            "Fabc",
+            "",
+        ];
+        let expected_spans_3 = vec![
+            GridSpan {
+                row: 1,
+                start_col: 4,
+                end_col: 25,
+            },
+            GridSpan {
+                row: 2,
+                start_col: 0,
+                end_col: 25,
+            },
+            GridSpan {
+                row: 3,
+                start_col: 0,
+                end_col: 4,
+            },
+        ];
+        let mut touches_3: Vec<(i32, i32)> = (4..25).map(|c| (1, c)).collect();
+        touches_3.extend([(2, 1), (2, 20), (3, 0), (3, 2)]);
+        for touch in touches_3 {
+            let hit = run_at(&lines_pct_ok, mode, touch);
+            assert_eq!(
+                hit.url.as_deref(),
+                Some("https://example.org/a12345678901234567890123%2Fabc")
+            );
+            assert!(hit.inferred);
+            assert_eq!(hit.spans, expected_spans_3);
+            assert_eq!(hit.joins, [21, 46]);
+            assert_eq!(
+                hit.candidates
+                    .iter()
+                    .map(|c| c.url.as_str())
+                    .collect::<Vec<_>>(),
+                ["https://example.org/a"]
+            );
+        }
+
+        // 1c. 23 digits + `%2` + `ZZZ` / `""`: preserves confirmation prompt (`needs_confirm = true`, `!direct`).
+        for bad_tail in ["ZZZ", ""] {
+            let lines_pct_bad = [
+                first.as_str(),
+                row1,
+                "12345678901234567890123%2",
+                bad_tail,
+                "",
+            ];
+            for col in 4..25 {
+                let hit = run_at(&lines_pct_bad, mode, (1, col));
+                assert_eq!(hit.url.as_deref(), Some("https://example.org/a"));
+                assert_eq!(
+                    hit.spans,
+                    [GridSpan {
+                        row: 1,
+                        start_col: 4,
+                        end_col: 25,
+                    }]
+                );
+                assert!(!direct(&hit) && hit.needs_confirm && hit.candidates.is_empty());
+            }
+            assert_eq!(run_at(&lines_pct_bad, mode, (2, 1)).url, None);
+        }
+    }
+
+    // Trailing blank at the end of soft-wrapped row 0 (`"/tmp/demo "` ending at col 27) also
+    // separates `/tmp/demo` from col-0 `https://example.org/a` on row 1.
+    let first_trailing_space = format!("{:>26} ", "/tmp/demo");
+    let trailing_space_lines = [
+        first_trailing_space.as_str(),
+        "https://example.org/abcde",
+        "12",
+        "",
+    ];
+    let hit_ts =
+        recognize_selection(&screen(&trailing_space_lines, &[0], 27, (1, 8)), ALL).unwrap();
+    assert_eq!(hit_ts.url.as_deref(), Some("https://example.org/abcde12"));
+    assert!(hit_ts.inferred);
+
+    // Positive controls: genuinely unbroken soft-wrapped col-0 query values and split schemes still join.
+    let wrapped_query = ["https://a.example/go?next=x", "https://b.example/ok", ""];
+    let hit_wq = recognize_selection(&screen(&wrapped_query, &[0], 27, (0, 5)), ALL).unwrap();
+    assert_eq!(
+        hit_wq.url.as_deref(),
+        Some("https://a.example/go?next=xhttps://b.example/ok")
+    );
+    assert!(!hit_wq.inferred);
+
+    let wrapped_scheme = [
+        "See                   https",
+        "://example.org/abcdefghij",
+        "12",
+        "",
+    ];
+    let hit_ws = recognize_selection(&screen(&wrapped_scheme, &[0], 27, (1, 5)), ALL).unwrap();
+    assert_eq!(
+        hit_ws.url.as_deref(),
+        Some("https://example.org/abcdefghij12")
+    );
+    assert!(hit_ws.inferred);
+}
