@@ -33,7 +33,7 @@ class TerminalClipboardPasteTest {
 
         fixture.session.onPasteTextFromClipboard()
 
-        fixture.transport.assertSent("\u001b[200~", "first line\r第二行\rlast\r", "\u001b[201~")
+        fixture.transport.assertSent("\u001b[200~first line\r第二行\rlast\r\u001b[201~")
     }
 
     @Test
@@ -50,7 +50,7 @@ class TerminalClipboardPasteTest {
         clipboard.setPlainText("one\ntwo")
         fixture.output("\u001b[?2004h")
         fixture.session.onPasteTextFromClipboard()
-        fixture.transport.assertSent("\u001b[200~", "one\rtwo", "\u001b[201~")
+        fixture.transport.assertSent("\u001b[200~one\rtwo\u001b[201~")
         fixture.transport.clear()
 
         fixture.output("\u001b[?2004l")
@@ -60,7 +60,7 @@ class TerminalClipboardPasteTest {
 
         fixture.output("\u001b[?2004h")
         fixture.session.onPasteTextFromClipboard()
-        fixture.transport.assertSent("\u001b[200~", "one\rtwo", "\u001b[201~")
+        fixture.transport.assertSent("\u001b[200~one\rtwo\u001b[201~")
     }
 
     @Test
@@ -75,7 +75,7 @@ class TerminalClipboardPasteTest {
 
         fixture.output("\u001b[?2004h")
         fixture.session.onPasteTextFromClipboard()
-        fixture.transport.assertSent("\u001b[200~", sanitized, "\u001b[201~")
+        fixture.transport.assertSent("\u001b[200~${sanitized}\u001b[201~")
     }
 
     @Test
