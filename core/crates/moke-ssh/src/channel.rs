@@ -19,7 +19,8 @@ const MAX_READ: usize = 1024 * 1024;
 const FORWARD_LIMIT: usize = 1024 * 1024;
 // A terminal can fall behind during rendering and app transitions. Allow a
 // longer burst, but never silently splice output across a discarded region.
-const TERMINAL_LIMIT: usize = 32 * 1024 * 1024;
+const TERMINAL_LIMIT: usize = 128 * 1024 * 1024;
+const CHUNK_SIZE: usize = 64 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Character grid and total pixel dimensions.
@@ -47,8 +48,48 @@ fn reset() -> SshError {
 
 #[derive(Default)]
 struct Pending {
-    data: VecDeque<u8>,
+    chunks: VecDeque<Vec<u8>>,
+    offset: usize,
+    unread: usize,
     end: Option<End>,
+}
+
+// Keep allocations small even during large terminal bursts. Pack small
+// packets together and release consumed chunks without waiting for idle.
+impl Pending {
+    fn append(&mut self, mut data: &[u8]) {
+        self.unread += data.len();
+        while !data.is_empty() {
+            if self
+                .chunks
+                .back()
+                .is_none_or(|tail| tail.len() == CHUNK_SIZE)
+            {
+                self.chunks.push_back(Vec::with_capacity(CHUNK_SIZE));
+            }
+            let tail = self.chunks.back_mut().unwrap();
+            let count = data.len().min(CHUNK_SIZE - tail.len());
+            tail.extend_from_slice(&data[..count]);
+            data = &data[count..];
+        }
+    }
+
+    fn take(&mut self, max: usize) -> Vec<u8> {
+        let count = max.min(self.unread);
+        let mut bytes = Vec::with_capacity(count);
+        while bytes.len() < count {
+            let head = self.chunks.front().unwrap();
+            let n = (count - bytes.len()).min(head.len() - self.offset);
+            bytes.extend_from_slice(&head[self.offset..self.offset + n]);
+            self.offset += n;
+            if self.offset == head.len() {
+                self.chunks.pop_front();
+                self.offset = 0;
+            }
+        }
+        self.unread -= count;
+        bytes
+    }
 }
 
 /// The SSH transport replenishes its window on arrival. Its per-channel
@@ -65,19 +106,18 @@ impl Inbox {
             return Ok(());
         }
         let mut pending = self.state.lock().unwrap();
-        if pending.end.is_some() || data.len() > self.limit - pending.data.len() {
-            // Discard the unread prefix on overflow and return an explicit
-            // error. Previously delivered bytes must never look like a clean EOF.
-            pending.data = VecDeque::new();
+        if pending.end.is_some() {
             return Err(reset());
         }
-        let wake = pending.data.is_empty();
-        let needed = pending.data.len() + data.len();
-        if needed > pending.data.capacity() {
-            let extra = needed.next_power_of_two() - pending.data.len();
-            pending.data.reserve_exact(extra);
+        if data.len() > self.limit - pending.unread {
+            // Detach the backlog under the lock, then free it outside the lock.
+            let backlog = std::mem::take(&mut *pending);
+            drop(pending);
+            drop(backlog);
+            return Err(reset());
         }
-        pending.data.extend(data);
+        let wake = pending.unread == 0;
+        pending.append(data);
         drop(pending);
         if wake {
             self.changed.notify_waiters();
@@ -97,13 +137,8 @@ impl Inbox {
             let changed = self.changed.notified();
             {
                 let mut pending = self.state.lock().unwrap();
-                let count = max.min(pending.data.len());
-                if count != 0 {
-                    let bytes = pending.data.drain(..count).collect();
-                    if pending.data.is_empty() && pending.data.capacity() > FORWARD_LIMIT {
-                        pending.data = VecDeque::new();
-                    }
-                    return Ok(ChannelRead::Data(bytes));
+                if pending.unread != 0 {
+                    return Ok(ChannelRead::Data(pending.take(max)));
                 }
                 if let Some(end) = &pending.end {
                     return Ok(ChannelRead::Eof {
@@ -388,5 +423,26 @@ impl ByteStream {
 
     pub fn close(&self) {
         self.0.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragmented_reads_release_consumed_chunks_and_preserve_order() {
+        let mut pending = Pending::default();
+        let bytes: Vec<_> = (0..CHUNK_SIZE * 3 + 5).map(|i| i as u8).collect();
+        for packet in bytes[..CHUNK_SIZE + 9].chunks(37) {
+            pending.append(packet);
+        }
+        assert_eq!(pending.take(3), bytes[..3]);
+        pending.append(&bytes[CHUNK_SIZE + 9..]);
+        assert_eq!(pending.take(CHUNK_SIZE), bytes[3..CHUNK_SIZE + 3]);
+        assert_eq!(pending.chunks.len(), 3);
+        assert_eq!(pending.take(MAX_READ), bytes[CHUNK_SIZE + 3..]);
+        assert_eq!(pending.unread, 0);
+        assert!(pending.chunks.is_empty());
     }
 }

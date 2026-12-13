@@ -126,7 +126,8 @@ impl server::Handler for Server {
     ) -> Result<(), Self::Error> {
         match data {
             b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
-            b"flood" => session.data(id, vec![0; 34 * 1024 * 1024]),
+            b"flood" => session.data(id, vec![0; 3 * 1024 * 1024]),
+            b"terminal-flood" => session.data(id, vec![0; 130 * 1024 * 1024]),
             _ => {
                 self.echo = Some(id);
                 session.data(id, data.to_vec())
@@ -308,7 +309,7 @@ fn unread_terminal_does_not_block_forward_or_keepalives() {
             ChannelRead::Data(b"ready".to_vec())
         );
 
-        shell.write(b"flood").await.unwrap();
+        shell.write(b"terminal-flood").await.unwrap();
         assert_eq!(
             tunnel.read(32).await.unwrap(),
             ChannelRead::Data(b"pong".to_vec())
