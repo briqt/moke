@@ -6,13 +6,15 @@
 //! Text before a block is skipped; a block's `-----END <label>-----` line must start at the
 //! beginning of a line; body lines are trimmed and joined before base64 decoding.
 
+use zeroize::Zeroizing;
+
 use super::decode_base64;
 use super::text::trim_ascii_controls;
 
 pub(crate) struct PemBlock {
     pub(crate) label: String,
     pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Vec<u8>,
+    pub(crate) body: Zeroizing<Vec<u8>>,
 }
 
 impl PemBlock {
@@ -51,7 +53,7 @@ impl<'a> PemReader<'a> {
         };
         let end = format!("-----END {label}-----");
         let mut headers = Vec::new();
-        let mut body = String::new();
+        let mut body = Vec::new();
         loop {
             let Some(line) = self.lines.next() else {
                 return Err(Malformed);
@@ -66,9 +68,9 @@ impl<'a> PemReader<'a> {
             if line.starts_with(&end) {
                 break;
             }
-            body.push_str(trim_ascii_controls(line));
+            body.push(trim_ascii_controls(line));
         }
-        let body = decode_base64(&body).ok_or(Malformed)?;
+        let body = decode_base64(&Zeroizing::new(body.concat())).ok_or(Malformed)?;
         Ok(Some(PemBlock {
             label: label.to_owned(),
             headers,
@@ -93,9 +95,9 @@ mod tests {
         let a = reader.next_block().unwrap().unwrap();
         assert_eq!(a.label, "A B");
         assert_eq!(a.header("Proc-Type"), Some("4,ENCRYPTED"));
-        assert_eq!(a.body, b"ABC");
+        assert_eq!(a.body.as_slice(), b"ABC");
         let c = reader.next_block().unwrap().unwrap();
-        assert_eq!(c.body, b"D");
+        assert_eq!(c.body.as_slice(), b"D");
         assert!(reader.next_block().unwrap().is_none());
     }
 

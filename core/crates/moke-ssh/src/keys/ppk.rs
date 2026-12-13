@@ -62,7 +62,7 @@ pub(crate) fn has_safe_kdf(pem: &str, headers: &HashMap<String, String>) -> bool
 struct Parsed<'a> {
     version: u32,
     values: HashMap<&'a str, &'a str>,
-    public: Vec<u8>,
+    public: Zeroizing<Vec<u8>>,
     private: Zeroizing<Vec<u8>>,
 }
 
@@ -83,7 +83,8 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
             }
         } else if key == "Public-Lines" || key == "Private-Lines" {
             let count: usize = value.trim_end().parse().ok()?;
-            let mut b64 = Zeroizing::new(String::new());
+            let capacity = lines.clone().take(count).map(str::len).sum();
+            let mut b64 = Zeroizing::new(String::with_capacity(capacity));
             for _ in 0..count {
                 b64.push_str(lines.next()?);
             }
@@ -91,7 +92,7 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
             if key == "Public-Lines" {
                 public = Some(bytes);
             } else {
-                private = Some(Zeroizing::new(bytes));
+                private = Some(bytes);
             }
         } else {
             values.insert(key, value);
@@ -149,18 +150,19 @@ pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
 /// Decrypts and authenticates the private blob; a MAC mismatch means a wrong passphrase.
 fn decode_encrypted(pem: &str, passphrase: &str) -> Result<KeypairData, Fail> {
     // Normalize only line counts. Whitespace in comments or KDF values is significant.
-    let clean = Zeroizing::new(
-        pem.split_inclusive('\n')
-            .fold(String::new(), |mut text, line| {
-                if line.starts_with("Public-Lines: ") || line.starts_with("Private-Lines: ") {
-                    text.push_str(line.trim_end());
-                    text.push('\n');
-                } else {
-                    text.push_str(line);
-                }
-                text
-            }),
-    );
+    // Only the final line could gain a newline. Preallocate to avoid leaving
+    // private material in a buffer freed during growth.
+    let mut clean = Zeroizing::new(String::with_capacity(pem.len() + 1));
+    for line in pem.split_inclusive('\n') {
+        if line.starts_with("Public-Lines: ") || line.starts_with("Private-Lines: ") {
+            clean.push_str(line.trim_end());
+            clean.push('\n');
+        } else {
+            clean.push_str(line);
+        }
+    }
+    // The parser requires ownership of a String. Its passphrase copy and
+    // decryption buffers cannot be erased by the caller after the handoff.
     match PrivateKey::from_ppk(&clean, Some(passphrase.to_owned())) {
         Ok(key) => Ok(key.key_data().clone()),
         Err(error) if error.to_string().contains("incorrect MAC") => Err(Fail::Decrypt),

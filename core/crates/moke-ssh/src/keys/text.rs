@@ -8,6 +8,8 @@
 //! space separators and the ASCII control whitespace (including the four information
 //! separators), and length limits count UTF-16 code units.
 
+use zeroize::Zeroizing;
+
 /// Whitespace as the app has always defined it for trimming key text and comments.
 pub(crate) fn is_whitespace(c: char) -> bool {
     matches!(
@@ -47,15 +49,28 @@ pub(crate) fn utf16_len(s: &str) -> usize {
 }
 
 /// Removes everything that is not part of a base64 body.
-pub(crate) fn strip_whitespace(s: &str) -> String {
-    s.chars().filter(|c| !is_whitespace(*c)).collect()
+pub(crate) fn strip_whitespace(s: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(s.len()));
+    out.extend(s.chars().filter(|c| !is_whitespace(*c)));
+    out
 }
 
 /// Drops one leading byte order mark, unifies line endings to `\n` and trims the result.
 pub fn normalize_pem(pem: &str) -> String {
-    let pem = pem.strip_prefix('\u{feff}').unwrap_or(pem);
-    let pem = pem.replace("\r\n", "\n").replace('\r', "\n");
-    trim(&pem).to_owned()
+    // Both CR and LF are trimmed at the edges. Transform the remaining text
+    // directly into the returned allocation, with no intermediate PEM copies.
+    let pem = trim(pem.strip_prefix('\u{feff}').unwrap_or(pem));
+    let mut out = String::with_capacity(pem.len());
+    let mut chars = pem.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            chars.next_if_eq(&'\n');
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn is_comment_control(c: char) -> bool {
@@ -152,6 +167,8 @@ mod tests {
         assert_eq!(normalize_pem("\u{feff} \r\na\r\nb\rc \u{3000}"), "a\nb\nc");
         assert_eq!(normalize_pem("\u{1c}x\u{1f}"), "x");
         assert_eq!(normalize_pem("\u{85}x"), "\u{85}x");
+        assert_eq!(normalize_pem("\r\n𐀀\r\r\nb\n\r"), "𐀀\n\nb");
+        assert_eq!(normalize_pem("\u{feff}\u{feff}x"), "\u{feff}x");
     }
 
     #[test]

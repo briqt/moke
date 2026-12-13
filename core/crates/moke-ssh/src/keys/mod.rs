@@ -23,7 +23,7 @@ use ssh_key::encoding::{Encode, base64::Base64, base64::Encoding};
 use ssh_key::private::KeypairData;
 use ssh_key::public::KeyData;
 use ssh_key::{EcdsaCurve, HashAlg, LineEnding, PrivateKey};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub use generate::{GenerateError, generate};
 pub use text::{normalize_pem, sanitize_comment};
@@ -98,11 +98,11 @@ pub fn inspect(
     passphrase: &str,
     comment_override: Option<&str>,
 ) -> Result<KeyInfo, KeyError> {
-    let (normalized, loaded) = load_keypair(pem, passphrase)?;
+    let (mut normalized, loaded) = load_keypair(pem, passphrase)?;
     let public = PublicParts::of(&loaded.keypair).ok_or(KeyError::Invalid)?;
     let comment = comment_override.map_or(loaded.comment, sanitize_comment);
     Ok(KeyInfo {
-        private_key_pem: normalized,
+        private_key_pem: std::mem::take(&mut *normalized),
         public_key: public.line(&comment),
         fingerprint: public.fingerprint,
         algorithm_label: public.label,
@@ -112,7 +112,8 @@ pub fn inspect(
 
 /// Whether the key needs a passphrase. Malformed input counts as not encrypted.
 pub fn is_encrypted(pem: &str) -> bool {
-    text::utf16_len(pem) <= MAX_RAW_UTF16 && is_encrypted_normalized(&normalize_pem(pem))
+    text::utf16_len(pem) <= MAX_RAW_UTF16
+        && is_encrypted_normalized(&Zeroizing::new(normalize_pem(pem)))
 }
 
 /// A coarse format name for keys that could not be validated.
@@ -172,14 +173,13 @@ pub fn to_unencrypted_pem(pem: &str, passphrase: &str) -> Result<Zeroizing<Strin
 /// Decodes a private key for authentication. Accepts exactly what [`inspect`] accepts, with
 /// the same input and KDF bounds; `None` and an empty passphrase are the same.
 pub fn load_private_key(pem: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyError> {
-    let (mut normalized, loaded) = load_keypair(pem, passphrase.unwrap_or_default())?;
-    normalized.zeroize();
+    let (_, loaded) = load_keypair(pem, passphrase.unwrap_or_default())?;
     PublicParts::of(&loaded.keypair).ok_or(KeyError::Invalid)?;
     PrivateKey::new(loaded.keypair, loaded.comment.as_str()).map_err(|_| KeyError::Invalid)
 }
 
 /// Normalizes, bounds-checks and decodes a private key.
-pub(crate) fn load_keypair(pem: &str, passphrase: &str) -> Result<(String, Loaded), KeyError> {
+fn load_keypair(pem: &str, passphrase: &str) -> Result<(Zeroizing<String>, Loaded), KeyError> {
     if text::utf16_len(pem) > MAX_RAW_UTF16 {
         return Err(if text::is_blank(pem) {
             KeyError::Empty
@@ -187,7 +187,7 @@ pub(crate) fn load_keypair(pem: &str, passphrase: &str) -> Result<(String, Loade
             KeyError::Invalid
         });
     }
-    let normalized = normalize_pem(pem);
+    let normalized = Zeroizing::new(normalize_pem(pem));
     if normalized.is_empty() {
         return Err(KeyError::Empty);
     }
@@ -262,13 +262,15 @@ const MAX_DSA_Q_BITS: usize = 256;
 
 /// `p` and `q` within bounds and `0 < x < q`, all as big-endian magnitudes.
 pub(crate) fn dsa_bounds_ok(p: &[u8], q: &[u8], x: &[u8]) -> bool {
-    let strip = |v: &[u8]| -> Vec<u8> { v.iter().skip_while(|b| **b == 0).copied().collect() };
+    fn strip(v: &[u8]) -> &[u8] {
+        &v[v.iter().position(|b| *b != 0).unwrap_or(v.len())..]
+    }
     let (q, x) = (strip(q), strip(x));
-    let q_bits = bit_length(&q);
+    let q_bits = bit_length(q);
     bit_length(p) <= MAX_DSA_P_BITS
         && (1..=MAX_DSA_Q_BITS).contains(&q_bits)
         && !x.is_empty()
-        && (x.len(), x.as_slice()) < (q.len(), q.as_slice())
+        && (x.len(), x) < (q.len(), q)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,15 +324,20 @@ fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
 }
 
 /// Standard padded base64; ASCII whitespace is ignored.
-pub(crate) fn decode_base64(b64: &str) -> Option<Vec<u8>> {
-    let compact: Zeroizing<String> =
-        Zeroizing::new(b64.chars().filter(|c| !c.is_ascii_whitespace()).collect());
-    Base64::decode_vec(&compact).ok()
+pub(crate) fn decode_base64(b64: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut compact = Zeroizing::new(String::with_capacity(b64.len()));
+    compact.extend(b64.chars().filter(|c| !c.is_ascii_whitespace()));
+    // A decoder can partially fill its destination before rejecting malformed text.
+    let mut bytes = Zeroizing::new(vec![0; compact.len().div_ceil(4) * 3]);
+    let len = Base64::decode(compact.as_bytes(), &mut bytes).ok()?.len();
+    bytes.truncate(len);
+    Some(bytes)
 }
 
 fn pem_armor(label: &str, der: &[u8]) -> String {
     let b64 = Zeroizing::new(Base64::encode_string(der));
-    let mut out = format!("-----BEGIN {label}-----\n");
+    let mut out = String::with_capacity(b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 40);
+    out.push_str(&format!("-----BEGIN {label}-----\n"));
     for chunk in b64.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
         out.push('\n');

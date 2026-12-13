@@ -224,7 +224,7 @@ fn keypair_from_info(info: &PrivateKeyInfo<'_>) -> Option<KeypairData> {
 /// The first PEM block of the text, read as a private key.
 pub(crate) fn load_plain(pem: &str) -> Result<Loaded, Fail> {
     let block = PemReader::first(pem).ok().flatten().ok_or(Fail::Invalid)?;
-    let body = Zeroizing::new(block.body);
+    let body = block.body;
     let keypair = match block.label.as_str() {
         RSA_LABEL => parse_pkcs1(&body).and_then(|r| rsa_keypair(&r)),
         DSA_LABEL => parse_dsa_traditional(&body).and_then(|d| dsa_keypair(&d)),
@@ -239,7 +239,7 @@ pub(crate) fn load_plain(pem: &str) -> Result<Loaded, Fail> {
 /// anything else, so the caller falls back to format detection.
 pub(crate) fn load_plain_ed25519(pem: &str) -> Option<Result<Loaded, Fail>> {
     let block = PemReader::first(pem).ok()??;
-    let body = Zeroizing::new(block.body);
+    let body = block.body;
     if block.label != "PRIVATE KEY" {
         return None;
     }
@@ -297,10 +297,7 @@ fn has_valid_proc_type_envelope(pem: &str) -> bool {
     if iv.len() != block * 2 {
         return false;
     }
-    let b64: String = lines[start..end]
-        .iter()
-        .map(|l| strip_whitespace(l))
-        .collect();
+    let b64 = strip_whitespace(&Zeroizing::new(lines[start..end].concat()));
     !b64.is_empty()
         && decode_base64(&b64).is_some_and(|raw| !raw.is_empty() && raw.len().is_multiple_of(block))
 }

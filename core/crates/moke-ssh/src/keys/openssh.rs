@@ -25,7 +25,7 @@ fn body_bytes(pem: &str) -> Option<Zeroizing<Vec<u8>>> {
     if b64.is_empty() {
         return None;
     }
-    decode_base64(&b64).map(Zeroizing::new)
+    decode_base64(&b64)
 }
 
 /// The cipher name in the key header, if the text holds an `openssh-key-v1` body.
@@ -94,13 +94,13 @@ fn extract(pem: &str) -> Option<Zeroizing<Vec<u8>>> {
     if !begin.ends_with("OPENSSH PRIVATE KEY-----") {
         return None;
     }
-    let mut body = Zeroizing::new(String::new());
+    let mut body = Zeroizing::new(String::with_capacity(pem.len()));
     for line in lines {
         if line.starts_with("-----END") {
             if !line.ends_with("OPENSSH PRIVATE KEY-----") {
                 return None;
             }
-            return decode_base64(&strip_whitespace(&body)).map(Zeroizing::new);
+            return decode_base64(&strip_whitespace(&body));
         }
         body.push_str(line);
     }
