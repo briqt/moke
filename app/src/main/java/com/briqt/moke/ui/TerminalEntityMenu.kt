@@ -1,7 +1,7 @@
 package com.briqt.moke.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,18 +28,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
@@ -104,13 +104,11 @@ private fun linkChoiceLabels(hit: TextHit): List<String> =
         }
 
 /**
- * Menu for a recognized link or path: the complete target on one line (middle elided; long-press shows all of
- * it), and its actions. A link whose rows were joined by inference is shown in full with the joins marked,
- * and offers the whole address and the address up to each join; a link that may be cut at the edge is shown
- * in full with a note. Neither is chosen in advance. A path that can be previewed also names the connection
- * the preview reads from.
+ * Menu for a recognized link or path: the complete target, scrollable when long, and its actions. A link whose
+ * rows were joined by inference has the joins marked and offers the whole address and at most two shorter ones;
+ * a link that may be cut at the edge has a note. Neither is chosen in advance. A path that can be previewed
+ * also names the connection the preview reads from. [onInteract] reports any touch inside the menu.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun EntityActionMenu(
     hit: TextHit,
@@ -120,15 +118,21 @@ internal fun EntityActionMenu(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     previewTarget: String? = null,
+    onInteract: () -> Unit = {},
 ) {
     var choice by remember(hit) { mutableIntStateOf(entityMenuInitialChoice(hit)) }
-    var expanded by remember(hit) { mutableStateOf(hit.needsChoice) }
     val choices = hit.linkChoices
     Surface(
         color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.95f),
         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
         shape = MokeShapes.floating,
-        modifier = modifier.widthIn(max = MokeDimens.terminalControlsMaxWidth).fillMaxWidth(),
+        modifier = modifier.widthIn(max = MokeDimens.terminalControlsMaxWidth).fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    onInteract()
+                }
+            },
     ) {
         Column(modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 8.dp)) {
             Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(end = 10.dp)) {
@@ -144,23 +148,12 @@ internal fun EntityActionMenu(
                         textDecoration = TextDecoration.Underline,
                     ),
                 )
-                val textModifier = Modifier.weight(1f).padding(start = 8.dp)
-                    .combinedClickable(onClick = { expanded = !expanded }, onLongClick = { expanded = !expanded })
-                if (expanded) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = textModifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
-                    )
-                } else {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
-                        modifier = textModifier,
-                    )
-                }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f).padding(start = 8.dp).heightIn(max = 160.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
             }
             if (previewTarget != null && TextAction.PREVIEW in entityMenuActions(hit, 0, alive)) {
                 Text(

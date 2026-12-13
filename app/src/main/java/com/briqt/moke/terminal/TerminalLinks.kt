@@ -109,15 +109,6 @@ internal val TextHit.linkChoices: List<LinkChoice>
 internal val TextHit.needsChoice: Boolean get() = url != null && (inferred || mayBeCut)
 
 object TerminalLinks {
-    /** 操作条上显示的链接超过这个长度就省略中段，首尾都留着（尾部常是区分链接的那部分）。 */
-    private const val DISPLAY_MAX = 140
-    private const val DISPLAY_HEAD = 88
-    private const val DISPLAY_TAIL = 50
-
-    /** 给操作条显示用的链接文本；复制、打开仍用完整链接。 */
-    fun displayOf(url: String): String =
-        if (url.length <= DISPLAY_MAX) url else url.take(DISPLAY_HEAD) + "…" + url.takeLast(DISPLAY_TAIL)
-
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
     internal fun hit(
         emulator: TerminalEmulator, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,

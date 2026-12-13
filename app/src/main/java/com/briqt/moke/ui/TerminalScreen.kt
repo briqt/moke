@@ -281,12 +281,14 @@ fun TerminalScreen(
     // 当前滚屏位置（0 = 底部）：翻进历史时给一个「跳到底部」入口。
     // 此前回到底部只有两条路——反复滑，或随便敲个键（那会真的把字节发给远端）。
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
-    // 链接或路径的菜单：单击链接弹出（一段时间不操作自动收起）；长按选中时随选区存在。
+    // 链接或路径的菜单：单击链接弹出（从未触碰时一段时间后自动收起）；长按选中时随选区存在。
     var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
-    LaunchedEffect(entityMenu, linkTapAt) {
-        if (entityMenu?.bound == false) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
+    // Once the user reads, scrolls or picks in the menu it stays until they close it or act.
+    var entityMenuTouched by remember(ts.id) { mutableStateOf(false) }
+    LaunchedEffect(entityMenu, linkTapAt, entityMenuTouched) {
+        if (entityMenu?.bound == false && !entityMenuTouched) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
     }
 
     val controller = ts.controller
@@ -370,9 +372,13 @@ fun TerminalScreen(
         // A tap during a selection only ends the selection (the view does not report it as a tap).
         controller.onLinkTapped = { link ->
             entityMenu = EntityMenuState(link, bound = false)
+            entityMenuTouched = false
             linkTapAt = android.os.SystemClock.elapsedRealtime()
         }
-        controller.onEntitySelected = { selected -> entityMenu = EntityMenuState(selected, bound = true) }
+        controller.onEntitySelected = { selected ->
+            entityMenu = EntityMenuState(selected, bound = true)
+            entityMenuTouched = false
+        }
         controller.onEntityReleased = { selected -> if (entityMenu?.selection === selected) entityMenu = null }
         view.onSelectionFrame = Runnable {
             entityMenu?.let { if (!controller.current(it.selection)) entityMenu = null }
@@ -721,6 +727,7 @@ fun TerminalScreen(
                             hit = link.hit,
                             alive = alive,
                             previewTarget = previewTarget,
+                            onInteract = { entityMenuTouched = true },
                             directoryUnknown = link.hit.entity == TextEntity.RELATIVE_PATH &&
                                 link.hit.path?.resolved == null && previewAvailable,
                             onAction = { action, choice ->
@@ -1248,7 +1255,7 @@ private fun copyText(context: Context, text: String) {
     Toast.makeText(context, context.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
 }
 
-/** 链接操作条不操作时的自动收起时长。 */
+/** 单击弹出的链接菜单从未被触碰时的自动收起时长。 */
 private const val LINK_BAR_VISIBLE_MS = 8000L
 
 /** 「跳到底部」浮动按钮：仅在滚屏离开底部时淡入。 */

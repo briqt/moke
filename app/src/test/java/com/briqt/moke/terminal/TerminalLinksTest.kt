@@ -147,18 +147,6 @@ class TerminalLinksTest {
     }
 
     @Test
-    fun `link bar text keeps head and tail of a very long link`() {
-        val short = "https://github.com/briqt/moke/releases/tag/v0.1.21"
-        assertEquals(short, TerminalLinks.displayOf(short))
-        val long = "https://example.com/download?sig=" + "a".repeat(400) + "&end=TAIL"
-        val shown = TerminalLinks.displayOf(long)
-        assertTrue(shown.startsWith("https://example.com/download?sig="))
-        assertTrue(shown.endsWith("&end=TAIL"))
-        assertTrue(shown.contains('…'))
-        assertTrue(shown.length < long.length)
-    }
-
-    @Test
     fun `a real newline inside a url truncates at that newline`() {
         val emu = emulator(80, 6, "https://github.com/briqt/moke/\r\nreleases/tag/v0.1.21-rc.5\r\n")
         assertEquals("https://github.com/briqt/moke/", urlAt(emu, 4, 0))
