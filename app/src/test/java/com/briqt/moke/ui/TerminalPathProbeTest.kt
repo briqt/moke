@@ -100,6 +100,7 @@ class TerminalPathProbeTest {
     private fun observed(pane: TmuxPane, b: TmuxBinding = binding, generation: Long = 3) = TmuxPaneSnapshot(b, generation, pane)
 
     @Test fun aPaneDirectoryVouchesOnlyAloneInItsWindowWithItsShellShowing() {
+        assertFalse(TmuxPane("%1", "t", "/work", "bash").vouchesForOutput)
         val shell = TmuxPane("%1", "t", "/work", "bash", windowPanes = 1)
         val directory = TerminalDirectory.pane(observed(shell))!!
         assertTrue(directory.pane && directory.ready)
@@ -115,7 +116,7 @@ class TerminalPathProbeTest {
     }
 
     @Test fun aPaneDirectoryKeyHoldsTheStrongIdentityButNotTheGeneration() {
-        val shell = TmuxPane("%1", "t", "/work", "bash")
+        val shell = TmuxPane("%1", "t", "/work", "bash", windowPanes = 1)
         val key = TerminalDirectory.usablePaneKey(observed(shell))
         assertEquals(key, TerminalDirectory.usablePaneKey(observed(shell.copy(title = "new"), generation = 9)))
         // The same pane number and path through another server, session, client or owner is another pane.

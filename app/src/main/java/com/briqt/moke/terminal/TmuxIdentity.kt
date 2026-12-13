@@ -43,7 +43,7 @@ data class TmuxPane(
     val path: String?,
     val command: String? = null,
     val inMode: Boolean = false,
-    val windowPanes: Int = 1,
+    val windowPanes: Int = 0,
 ) {
     /** Whether the pane shows its shell itself: not a mode, and not another program such as a remote login. */
     val showsShell: Boolean

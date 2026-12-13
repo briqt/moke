@@ -243,8 +243,12 @@ fun TerminalScreen(
     // invalidating observation, a resize or leaving the page is taken again only from a newer observation.
     val panePublished by ts.controller.panePublished.collectAsState()
     val paneDirectory = remember(tmuxState, panePublished) { directoryEvidence()?.takeIf { it.pane } }
-    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready, panePublished) {
-        ts.controller.notePaneDirectory(paneDirectory?.key, paneDirectory?.ready == true)
+    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready, paneDirectory?.observed?.generation, panePublished) {
+        ts.controller.notePaneDirectory(
+            paneDirectory?.key,
+            paneDirectory?.ready == true,
+            paneDirectory?.observed?.generation ?: 0L,
+        )
     }
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
     val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)

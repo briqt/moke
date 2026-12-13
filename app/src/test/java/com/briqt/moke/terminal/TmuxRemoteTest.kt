@@ -669,7 +669,7 @@ class TmuxRemoteTest {
         val row = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|${encode(title)}|${encode(path)}|1|${encode("-bash")}|1"
         val good = ready().replace("CLIENT|456|1700000002|\$7|/dev/pts/8", row)
         val actual = TmuxRemote.parseObservation(good, "request_1")!!.clients.single()
-        assertEquals(TmuxPane("%9", title, path, "-bash", inMode = true), actual.pane)
+        assertEquals(TmuxPane("%9", title, path, "-bash", inMode = true, windowPanes = 1), actual.pane)
         assertEquals(1700000001L, actual.sessionCreated)
         assertEquals(TmuxClientId(456, 1700000002, "/dev/pts/8"), actual.identity)
         val empty = good.replace(row, "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|||0||3")
@@ -713,7 +713,7 @@ class TmuxRemoteTest {
             assertNotNull("Optional pane must not invalidate observation", actual)
             assertEquals(server, actual!!.server)
             assertEquals(target, actual.sessions.single().ref(server))
-            assertEquals(TmuxPane("%9", "current title", "/current", "bash"), actual.clients[0].pane)
+            assertEquals(TmuxPane("%9", "current title", "/current", "bash", windowPanes = 1), actual.clients[0].pane)
             assertEquals(TmuxClientId(457, 1700000003, "/dev/pts/9"), actual.clients[1].identity)
             assertEquals("\$7", actual.clients[1].sessionId)
             assertEquals(1700000001L, actual.clients[1].sessionCreated)

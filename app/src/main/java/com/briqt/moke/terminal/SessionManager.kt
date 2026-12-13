@@ -145,7 +145,8 @@ class TermSession(
 
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
     internal fun notePaneState(state: TmuxUiState = tmuxState.value) {
-        controller.notePanePublished(TerminalDirectory.usablePaneKey(state.currentPane?.takeIf { it.binding.scope == scopeKey }))
+        val observed = state.currentPane?.takeIf { it.binding.scope == scopeKey }
+        controller.notePanePublished(TerminalDirectory.usablePaneKey(observed), observed?.generation ?: 0L)
     }
 
     fun setCustomTitle(title: String?) { customTitle.value = SessionTitlePolicy.userValue(title) }

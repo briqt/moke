@@ -1507,7 +1507,7 @@ class TmuxCoordinatorTest {
 
     @Test fun freshPaneWaitsForThePollHoldingTheLockAndReadsAgain() = runBlocking {
         val f = Fixture()
-        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "t", "/cwd", "bash"))
+        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "t", "/cwd", "bash", windowPanes = 1))
         f.bridge.observation = observed(clients = listOf(ours))
         f.coordinator.refresh()
         val before = f.state.value.currentPane!!
@@ -1535,8 +1535,8 @@ class TmuxCoordinatorTest {
 
     @Test fun jointMetadataFollowsOnlyOwnedClientAndPublishesPaneTitleAndPathTogether() = runBlocking {
         val f = Fixture()
-        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "default-host", "/one|first"))
-        val theirs = otherClient.copy(sessionCreated = second.created, pane = TmuxPane("%2", "other task", "/two"))
+        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "default-host", "/one|first", windowPanes = 1))
+        val theirs = otherClient.copy(sessionCreated = second.created, pane = TmuxPane("%2", "other task", "/two", windowPanes = 1))
         f.bridge.observation = observed(clients = listOf(theirs, ours))
         f.coordinator.refresh()
         val firstPane = f.state.value.currentPane!!
@@ -1545,20 +1545,20 @@ class TmuxCoordinatorTest {
         assertEquals(first.ref(server), firstPane.binding.session)
         assertEquals(f.state.value.snapshot!!.generation, firstPane.generation)
         f.bridge.observation = observed(clients = listOf(theirs,
-            ours.copy(pane = TmuxPane("%3", "pane three", "/three"))))
+            ours.copy(pane = TmuxPane("%3", "pane three", "/three", windowPanes = 1))))
         f.coordinator.refresh()
-        assertEquals(TmuxPane("%3", "pane three", "/three"), f.state.value.currentPane!!.pane)
+        assertEquals(TmuxPane("%3", "pane three", "/three", windowPanes = 1), f.state.value.currentPane!!.pane)
         assertTrue(f.state.value.currentPane!!.generation > firstPane.generation)
         // A session switch is a new client context, even if the new title/path happen to match.
         f.bridge.observation = observed(clients = listOf(ours.copy(sessionId = second.id,
-            sessionCreated = second.created, pane = TmuxPane("%4", "new session", "/four"))))
+            sessionCreated = second.created, pane = TmuxPane("%4", "new session", "/four", windowPanes = 1))))
         f.coordinator.refresh()
         assertEquals(second.ref(server), f.state.value.currentPane!!.binding.session)
-        assertEquals(TmuxPane("%4", "new session", "/four"), f.state.value.currentPane!!.pane)
+        assertEquals(TmuxPane("%4", "new session", "/four", windowPanes = 1), f.state.value.currentPane!!.pane)
     }
 
     @Test fun paneBytesNeedMatchingOwnerServerClientSessionBirthAndScopeEvenWithParserSeam() = runBlocking {
-        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "title", "/cwd"))
+        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "title", "/cwd", windowPanes = 1))
         val good = observed(clients = listOf(ours))
         for (invalid in listOf(
             good.copy(owner = owner.copy(nonce = "b".repeat(32))),
@@ -1566,8 +1566,8 @@ class TmuxCoordinatorTest {
             good.copy(clients = listOf(ours.copy(sessionCreated = first.created + 1))),
             good.copy(clients = listOf(ours.copy(identity = client.identity.copy(tty = "not-a-tty")))),
             good.copy(clients = listOf(ours.copy(sessionCreated = null))),
-            good.copy(clients = listOf(ours.copy(pane = TmuxPane("%1", "bad\u001b", "/cwd")))),
-            good.copy(clients = listOf(ours.copy(pane = TmuxPane("%1", "title", "relative")))),
+            good.copy(clients = listOf(ours.copy(pane = TmuxPane("%1", "bad\u001b", "/cwd", windowPanes = 1)))),
+            good.copy(clients = listOf(ours.copy(pane = TmuxPane("%1", "title", "relative", windowPanes = 1)))),
         )) {
             val f = Fixture(injectObservation = true)
             f.bridge.observation = invalid
@@ -1591,10 +1591,10 @@ class TmuxCoordinatorTest {
     }
 
     @Test fun unrelatedClientsUnsafePaneTextCannotDisableVerifiedCurrentBindingOrExplicitManagement() = runBlocking {
-        for (pane in listOf(TmuxPane("%2", "bad title", "/other"), TmuxPane("%2", "bad title", "/other"),
-            TmuxPane("%2", "other", "/bad path"), TmuxPane("%2", "other", "/bad path"))) {
+        for (pane in listOf(TmuxPane("%2", "bad title", "/other", windowPanes = 1), TmuxPane("%2", "bad title", "/other", windowPanes = 1),
+            TmuxPane("%2", "other", "/bad path", windowPanes = 1), TmuxPane("%2", "other", "/bad path", windowPanes = 1))) {
             val f = Fixture()
-            val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "current", "/current"))
+            val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "current", "/current", windowPanes = 1))
             f.bridge.observation = observed(clients = listOf(ours, otherClient.copy(sessionCreated = second.created, pane = pane)))
             f.coordinator.refresh()
             assertEquals(TmuxPhase.READY, f.state.value.phase)
@@ -1616,11 +1616,11 @@ class TmuxCoordinatorTest {
 
     @Test fun ownedClientsUnsafeOptionalPaneWithdrawsMetadataButKeepsStrongBindingManageable() = runBlocking {
         val f = Fixture()
-        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "good", "/current"))
+        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "good", "/current", windowPanes = 1))
         f.bridge.observation = observed(clients = listOf(ours, otherClient))
         f.coordinator.refresh()
         assertNotNull(f.state.value.currentPane)
-        f.bridge.observation = observed(clients = listOf(ours.copy(pane = TmuxPane("%1", "bad title", "/current")), otherClient))
+        f.bridge.observation = observed(clients = listOf(ours.copy(pane = TmuxPane("%1", "bad title", "/current", windowPanes = 1)), otherClient))
         f.coordinator.refresh()
         assertTrue(f.state.value.snapshot!!.verified)
         assertTrue(f.state.value.canManage)
@@ -1635,7 +1635,7 @@ class TmuxCoordinatorTest {
     @Test fun failedOrOwnerChangedRefreshWithdrawsCurrentPaneInsteadOfReusingCachedBytes() = runBlocking {
         val f = Fixture()
         f.bridge.observation = observed(clients = listOf(client.copy(sessionCreated = first.created,
-            pane = TmuxPane("%1", "title", "/cwd"))))
+            pane = TmuxPane("%1", "title", "/cwd", windowPanes = 1))))
         f.coordinator.refresh()
         assertNotNull(f.state.value.currentPane)
         f.bridge.output = { null }
@@ -1653,7 +1653,7 @@ class TmuxCoordinatorTest {
         for (close in listOf(false, true)) {
             val f = Fixture()
             f.bridge.observation = observed(clients = listOf(client.copy(sessionCreated = first.created,
-                pane = TmuxPane("%1", "title", "/cwd"))))
+                pane = TmuxPane("%1", "title", "/cwd", windowPanes = 1))))
             f.coordinator.refresh()
             assertNotNull(f.state.value.currentPane)
             val entered = CompletableDeferred<Unit>()
@@ -1674,7 +1674,7 @@ class TmuxCoordinatorTest {
     @Test fun mergedRenameGenerationDiscardsPaneSampleAndRejectsSuspendedOlderPaneFrame() = runBlocking {
         val f = Fixture()
         f.bridge.observation = observed(clients = listOf(client.copy(sessionCreated = first.created,
-            pane = TmuxPane("%1", "old pane title", "/old"))))
+            pane = TmuxPane("%1", "old pane title", "/old", windowPanes = 1))))
         f.coordinator.refresh()
         val oldGeneration = f.state.value.currentPane!!.generation
         val entered = CompletableDeferred<Unit>()
@@ -1691,9 +1691,9 @@ class TmuxCoordinatorTest {
         assertEquals("renamed", f.state.value.currentBinding!!.session.name)
         f.bridge.beforeObserve = {}
         f.bridge.observation = observed(sessions = listOf(first.copy(name = "renamed"), second),
-            clients = listOf(client.copy(sessionCreated = first.created, pane = TmuxPane("%2", "new", "/new"))))
+            clients = listOf(client.copy(sessionCreated = first.created, pane = TmuxPane("%2", "new", "/new", windowPanes = 1))))
         f.coordinator.refresh()
-        assertEquals(TmuxPane("%2", "new", "/new"), f.state.value.currentPane!!.pane)
+        assertEquals(TmuxPane("%2", "new", "/new", windowPanes = 1), f.state.value.currentPane!!.pane)
     }
 
     @Test fun eofOnDifferentThreadCannotPublishAnAlreadyParsedAttachedFrame() {

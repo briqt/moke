@@ -228,64 +228,86 @@ class TerminalController(
     private val reports = ArrayList<DirectoryAnchor>()
     private var reportsVersion = 0L
 
-    /** Where output under a pane directory begins, and the pane invalidation count it was taken at. */
-    private class PaneAnchor(val anchor: DirectoryAnchor, val invalidation: Long)
-    private var paneAnchor: PaneAnchor? = null
-    /** No anchor is taken from a publication at or before this one; the screen changed under it since. */
-    private var paneReanchorAfter = -1L
+    /** Where output under a pane directory begins, and the invalidation and observation generation it came from. */
+    private class PaneAnchor(val anchor: DirectoryAnchor, val invalidation: Long, val generation: Long)
     private val paneLock = Any()
+    private var paneAnchor: PaneAnchor? = null
+    /** No anchor is taken from an observation at or before this generation; the screen or page changed since. */
+    private var paneReanchorAfter = 0L
     private var publishedPaneKey: String? = null
+    private var publishedPaneGeneration = 0L
     private var paneInvalidations = 0L
     private var panePublications = 0L
     private val panePublicationsState = MutableStateFlow(0L)
-    /** Counts multiplexer state publications, so the page can take an anchor from each new one. */
+    /** Counts multiplexer state publications, so the page sees every revocation and every new observation. */
     internal val panePublished: StateFlow<Long> = panePublicationsState.asStateFlow()
 
     /**
      * Every multiplexer state as it is published, on any thread: [key] is the pane directory key the state can
-     * vouch for, or null (several panes, a mode, another program, no current pane). Each change of the key, and
-     * each state that cannot vouch, invalidates the current anchor for good, even when a later state looks the
-     * same again, so a short-lived state is never lost to a consumer that only sees the latest one.
+     * vouch for, with the [generation] of the successful observation it comes from, or null when the state cannot
+     * vouch (several panes, a mode, another program, no current pane). Any ineligible state or change of key
+     * revokes the current anchor for good; re-publishing the same observation generation (for example when
+     * toggling `refreshing` or updating routes) never counts as a newer observation.
      */
-    internal fun notePanePublished(key: String?) = synchronized(paneLock) {
-        if (key == null || key != publishedPaneKey) paneInvalidations++
-        publishedPaneKey = key
+    internal fun notePanePublished(key: String?, generation: Long) = synchronized(paneLock) {
+        val usable = key?.takeIf { generation > 0L }
+        if (usable == null || usable != publishedPaneKey || generation < publishedPaneGeneration) {
+            paneInvalidations++
+            paneReanchorAfter = maxOf(paneReanchorAfter, publishedPaneGeneration)
+        }
+        publishedPaneKey = usable
+        if (usable != null && generation >= publishedPaneGeneration) {
+            publishedPaneGeneration = generation
+        }
         panePublicationsState.value = ++panePublications
     }
 
     /**
      * The multiplexer's active pane directory as the page last saw it ([key] null when there is none). Output
      * below the cursor position when a directory is first seen, while the observation can vouch for the screen,
-     * is taken to be written under it, until an observation invalidates it.
+     * is taken to be written under it, until an observation invalidates it. Rebuilding an anchor after a screen
+     * rebuild, leaving the page or an invalidating state requires a strictly newer observation [generation].
      */
-    internal fun notePaneDirectory(key: String?, ready: Boolean) {
+    internal fun notePaneDirectory(key: String?, ready: Boolean, generation: Long) {
         val emulator = view?.mEmulator
-        val (published, invalidation, publications) = synchronized(paneLock) {
-            Triple(publishedPaneKey, paneInvalidations, panePublications)
+        synchronized(paneLock) {
+            val held = currentPaneAnchorLocked(emulator)
+            // Seen again unchanged: output since the anchor stays under it.
+            if (held != null && ready && key == held.anchor.key) return
+            paneAnchor = if (
+                key == null || !ready || emulator == null ||
+                key != publishedPaneKey || generation != publishedPaneGeneration ||
+                generation <= paneReanchorAfter
+            ) {
+                null
+            } else {
+                PaneAnchor(DirectoryAnchor.at(key, emulator), paneInvalidations, generation)
+            }
         }
-        val held = currentPaneAnchor(emulator)
-        // Seen again unchanged: output since the anchor stays under it.
-        if (held != null && ready && key == held.anchor.key) return
-        paneAnchor = if (key == null || !ready || emulator == null || key != published || publications <= paneReanchorAfter) {
-            null
-        } else PaneAnchor(DirectoryAnchor.at(key, emulator), invalidation)
     }
 
     /** The pane anchor while it holds; an invalidated anchor, or one from a rebuilt screen, is dropped for good. */
-    private fun currentPaneAnchor(emulator: TerminalEmulator?): PaneAnchor? {
+    private fun currentPaneAnchor(emulator: TerminalEmulator?): PaneAnchor? = synchronized(paneLock) {
+        currentPaneAnchorLocked(emulator)
+    }
+
+    private fun currentPaneAnchorLocked(emulator: TerminalEmulator?): PaneAnchor? {
         val held = paneAnchor ?: return null
-        val invalidation = synchronized(paneLock) { paneInvalidations }
-        if (held.invalidation == invalidation && emulator != null && held.anchor.row(emulator) != null) return held
+        if (held.invalidation == paneInvalidations && emulator != null && held.anchor.row(emulator) != null) return held
         paneAnchor = null
-        // A resize or another screen: anchor again only from an observation published after this.
-        if (held.invalidation == invalidation) paneReanchorAfter = synchronized(paneLock) { panePublications }
+        // A resize or another screen: anchor again only from a strictly newer successful observation.
+        if (held.invalidation == paneInvalidations) {
+            paneReanchorAfter = maxOf(paneReanchorAfter, publishedPaneGeneration, held.generation)
+        }
         return null
     }
 
-    /** The page went away: directory anchors and cached evidence are rebuilt from new observations. */
+    /** The page went away: directory anchors and cached evidence are rebuilt only from newer observations. */
     internal fun forgetPaneDirectory() {
-        paneAnchor = null
-        paneReanchorAfter = synchronized(paneLock) { panePublications }
+        synchronized(paneLock) {
+            paneAnchor = null
+            paneReanchorAfter = maxOf(paneReanchorAfter, publishedPaneGeneration)
+        }
         evidenceCache = null
     }
 
