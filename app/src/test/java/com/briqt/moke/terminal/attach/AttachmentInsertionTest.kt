@@ -10,6 +10,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.test.core.app.ApplicationProvider
@@ -35,6 +42,7 @@ import com.briqt.moke.ui.PickerDecision
 import com.briqt.moke.ui.Screen
 import com.briqt.moke.ui.TerminalContentLayout
 import com.briqt.moke.ui.TerminalViewport
+import com.briqt.moke.ui.attachmentAtTop
 import com.briqt.moke.ui.blocker
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
@@ -200,6 +208,13 @@ class AttachmentInsertionTest {
         assertSame(latest, ts.attachments.value)
     }
 
+    @Test fun scrollingBackAlwaysLeavesTheJumpButtonEdgeClear() {
+        assertTrue(attachmentAtTop(receipt, bottomOccupied = false, topRow = -5, cursorAtBottom = false))
+        assertTrue(attachmentAtTop(receipt, bottomOccupied = true, topRow = 0, cursorAtBottom = false))
+        assertTrue(attachmentAtTop(receipt, bottomOccupied = false, topRow = 0, cursorAtBottom = true))
+        assertTrue(!attachmentAtTop(receipt, bottomOccupied = false, topRow = 0, cursorAtBottom = false))
+    }
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun overlaysDoNotResizeTheTerminalOrItsTransport() {
@@ -214,39 +229,58 @@ class AttachmentInsertionTest {
         val sizes = mutableListOf<Pair<Int, Int>>()
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sizes += view.width to view.height }
         var rendered: AttachmentStatus? = null
+        lateinit var root: RootForTest
+        var overlayHeight = 0
         val frames = shadowOf(Looper.getMainLooper())
         try {
             activity.setContent {
-                TerminalContentLayout(Modifier.fillMaxSize(), { 80 }, {}) {
+                root = LocalView.current as RootForTest
+                TerminalContentLayout(Modifier.height(152.dp), { 80 }, {}) {
                     TerminalViewport(
                         modifier = Modifier.fillMaxSize(),
+                        hasAttachment = ts.attachments.collectAsState().value != null,
                         terminal = { AndroidView({ view }, Modifier.fillMaxSize()) },
-                        search = {},
+                        search = { Spacer(Modifier.height(60.dp)) },
                         attachment = {
                             val status = ts.attachments.collectAsState().value
                             SideEffect { rendered = status }
                             status?.let {
-                                AttachmentOverlay(ts, uploads, it, canInsert = true, focused = true)
+                                AttachmentOverlay(ts, uploads, it, canInsert = true, focused = true,
+                                    modifier = Modifier.onSizeChanged { size -> overlayHeight = size.height })
                             }
                         },
-                        bottom = {},
+                        // A panel can occupy the entire viewport while the search bar is open.
+                        bottom = { Spacer(Modifier.fillMaxSize()) },
                     )
                     Spacer(Modifier.height(48.dp))
                 }
             }
             frames.idleFor(Duration.ofMillis(250))
             assertTrue(view.height > 0 && view.width > 0)
+            root.measureAndLayoutForTest()
             val initial = view.width to view.height
             sizes.clear()
             resizes = 0
             for (status in listOf(
-                AttachmentStatus.Confirm(2), AttachmentStatus.Uploading(2, 0, null),
+                AttachmentStatus.Confirm(3), AttachmentStatus.Uploading(2, 0, null),
                 AttachmentStatus.Uploading(2, 50, 100), receipt, receipt.copy(inserted = true),
                 AttachmentStatus.Failed("Failed ".repeat(40), true), null,
             )) {
                 ts.attachments.value = status
                 frames.idleFor(Duration.ofMillis(100))
+                root.measureAndLayoutForTest()
                 assertSame(status, rendered)
+                if (status is AttachmentStatus.Confirm || status === receipt) {
+                    fun descendants(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::descendants)
+                    val nodes = descendants(root.semanticsOwner.rootSemanticsNode)
+                    val scroll = nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }.single()
+                    assertTrue("Short cards must allow scrolling to actions", scroll.maxValue() > 0)
+                    val buttons = nodes.filter { SemanticsActions.OnClick in it.config }
+                    assertEquals(if (status === receipt) 3 else 2, buttons.size)
+                    val right = buttons.maxOf { it.positionInRoot.x + it.size.width }
+                    assertTrue("Actions must reach the end of the card", right >= view.width - 8 * root.density.density)
+                }
+                if (status != null) assertTrue("$status overlay=$overlayHeight viewport=${view.height}", overlayHeight in 1 until view.height)
                 assertEquals(initial, view.width to view.height)
             }
             ts.attachments.value = receipt

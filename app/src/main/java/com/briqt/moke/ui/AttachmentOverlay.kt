@@ -2,14 +2,17 @@ package com.briqt.moke.ui
 
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -45,10 +48,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** Search and bottom tools take priority. Only the already measured terminal supplies space. */
+/** Keep the bottom controls out of the attachment measurement and draw them behind the receipt. */
 @Composable
 internal fun TerminalViewport(
     modifier: Modifier,
+    hasAttachment: Boolean,
     terminal: @Composable BoxScope.() -> Unit,
     search: @Composable BoxScope.() -> Unit,
     attachment: @Composable BoxScope.() -> Unit,
@@ -56,15 +60,22 @@ internal fun TerminalViewport(
 ) {
     Box(modifier) {
         terminal()
-        Column(Modifier.matchParentSize()) {
-            Box(Modifier.fillMaxWidth(), content = search)
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                if (maxHeight >= 64.dp) attachment()
+        Box(Modifier.matchParentSize(), content = bottom)
+        BoxWithConstraints(Modifier.matchParentSize()) {
+            // Even a very short viewport needs a scrollable strip below the search field.
+            val reserve = if (hasAttachment) minOf(48.dp, maxHeight / 2) else 0.dp
+            val searchLimit = maxHeight - reserve
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().heightIn(max = searchLimit), content = search)
+                Box(Modifier.fillMaxWidth().weight(1f), content = attachment)
             }
-            Box(Modifier.fillMaxWidth(), content = bottom)
         }
     }
 }
+
+/** Scrolling into history leaves the bottom edge free for the jump button, even for a persistent receipt. */
+internal fun attachmentAtTop(status: AttachmentStatus, bottomOccupied: Boolean, topRow: Int, cursorAtBottom: Boolean) =
+    bottomOccupied || topRow < 0 || cursorAtBottom || (status is AttachmentStatus.Uploaded && status.inserted)
 
 @Composable
 internal fun AttachmentOverlay(
@@ -109,7 +120,11 @@ internal fun AttachmentOverlay(
                         color = if (status is AttachmentStatus.Failed) colors.error else colors.onSurface,
                     )
                 }
-                FlowRow(modifier = if (separateActions) Modifier.fillMaxWidth() else Modifier) {
+                FlowRow(
+                    modifier = if (separateActions) Modifier.fillMaxWidth() else Modifier,
+                    horizontalArrangement = Arrangement.End,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     when (status) {
                         is AttachmentStatus.Confirm -> {
                             TextButton(onClick = { uploads.dismiss(ts, status) }) { Text(stringResource(R.string.action_cancel)) }

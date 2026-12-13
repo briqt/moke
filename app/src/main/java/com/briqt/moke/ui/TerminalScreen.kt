@@ -13,7 +13,6 @@ import com.briqt.moke.core.uniffi.TextEntity
 import androidx.compose.ui.layout.onSizeChanged
 import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.toRowSpans
-import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -740,6 +739,7 @@ fun TerminalScreen(
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalCutout)
                         .onSizeChanged { viewportHeightPx = it.height },
+                    hasAttachment = hasAttachment,
                     terminal = {
                         AndroidView(
                             factory = { view },
@@ -758,7 +758,7 @@ fun TerminalScreen(
                         // 「跳到底部」：只在真的翻进历史时出现。翻到几百行深处后，回底部原本只能反复滑动，
                         // 或者随便敲个键——但敲键会把字节真发给远端，在别人的 shell 里不是无害动作。
                         JumpToBottomButton(
-                            visible = topRow < 0 && !hasAttachment && !panelOpen && !showComposer && entityMenu == null,
+                            visible = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
                             onClick = { controller.scrollToBottom() },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
                         )
@@ -795,7 +795,10 @@ fun TerminalScreen(
                     attachment = {
                         val status = attachment
                         if (status != null) {
-                            val top = panelOpen || entityMenu != null || (status is AttachmentStatus.Uploaded && status.inserted)
+                            val top = attachmentAtTop(
+                                status, panelOpen || entityMenu != null, topRow,
+                                cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.mRows - 1 } == true,
+                            )
                             AttachmentOverlay(
                                 ts, attachmentUploads, status,
                                 canInsert = alive && dataReady && !connectFailed,
