@@ -28,12 +28,15 @@ fn is_zero_width_cluster_char(c: char) -> bool {
     matches!(
         c,
         '\u{00ad}'
-            | '\u{034f}'
+            | '\u{0300}'..='\u{036f}'
             | '\u{061c}'
+            | '\u{180b}'..='\u{180e}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
+            | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
+            | '\u{e0100}'..='\u{e01ef}'
     )
 }
 
@@ -798,5 +801,262 @@ fn mixed_margin_and_full_width_chains_validate_tails_and_per_candidate_actions()
             hit.candidates[1].actions,
             [TextAction::CopyLink, TextAction::Paste]
         );
+    }
+}
+
+#[test]
+fn adjacent_pane_open_brackets_never_alter_authority_permissions() {
+    // R2-M1: 60-column split pane with `│` at column 29. Changing the right pane from `other` to
+    // `(other` must leave the left pane's recognition, uncertainty flags, and full action list
+    // completely invariant.
+    for right0 in ["other", "(other"] {
+        let paren_rows = [
+            format!("{:29}│ {right0}", ""),
+            format!("{:29}│ hello", "https://docs.example.org)"),
+            format!("{:29}│ ", ""),
+        ];
+        let refs: Vec<&str> = paren_rows.iter().map(String::as_str).collect();
+        let hit = at(&refs, 60, (1, 10));
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://docs.example.org"),
+            "{right0}"
+        );
+        assert!(hit.may_be_cut, "{right0}: {hit:?}");
+        assert!(!hit.needs_confirm, "{right0}: {hit:?}");
+        assert_eq!(
+            hit.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{right0}"
+        );
+
+        // `https://docs.example.org。)` is 24 + 2 + 1 = 27 columns -> pad 2 spaces to reach col 29.
+        let dot_rows = [
+            format!("{:29}│ {right0}", ""),
+            "https://docs.example.org。)  │ hello".to_string(),
+            format!("{:29}│ ", ""),
+        ];
+        let dot_refs: Vec<&str> = dot_rows.iter().map(String::as_str).collect();
+        let dot_hit = at(&dot_refs, 60, (1, 10));
+        assert_eq!(dot_hit.url, None, "{right0}: {dot_hit:?}");
+        assert_eq!(dot_hit.entity, TextEntity::Text, "{right0}");
+        assert_eq!(
+            dot_hit.actions,
+            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            "{right0}"
+        );
+    }
+
+    // Single-row unconfirmed `|` also isolates prior prose brackets across the bar.
+    let unconfirmed_bar = at(&["(left | https://docs.example.org)   ", ""], 60, (0, 14));
+    assert_eq!(
+        unconfirmed_bar.url.as_deref(),
+        Some("https://docs.example.org")
+    );
+    assert!(unconfirmed_bar.may_be_cut);
+    assert_eq!(
+        unconfirmed_bar.actions,
+        [TextAction::CopyLink, TextAction::Paste]
+    );
+}
+
+#[test]
+fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() {
+    // R2-M2a: U+2028 / U+2029 merged onto preceding `'l'` must NOT split the token to manufacture
+    // a clean left boundary for a second glued `https://b.test/y`.
+    for sep in ['\u{2028}', '\u{2029}'] {
+        let line = format!("https://a.test/x?url=evil{sep}https://b.test/y");
+        let s = zero_width_screen(&[&line, ""], 80, (0, 33));
+        let hit = recognize_selection(&s, ALL).unwrap();
+        assert!(!direct(&hit), "{sep:?}: {hit:?}");
+        assert!(hit.needs_confirm || hit.may_be_cut, "{sep:?}: {hit:?}");
+    }
+
+    // R2-M2b: Variation selectors (U+E0100, U+FE00, U+FE0F) attached to ASCII inside or at the end
+    // of a URL prevent direct open (and force copy-only when glued onto a bare host).
+    for vs in ['\u{e0100}', '\u{fe00}', '\u{fe0f}'] {
+        let labeled = format!("官网：https://docs.example.org/abc{vs}def");
+        let s_labeled = zero_width_screen(&[&labeled, ""], 80, (0, 14));
+        let hit_labeled = recognize_selection(&s_labeled, ALL).unwrap();
+        assert!(!direct(&hit_labeled), "{vs:?}: {hit_labeled:?}");
+        assert!(hit_labeled.needs_confirm, "{vs:?}: {hit_labeled:?}");
+
+        let plain = format!("https://docs.example.org/abc{vs}def");
+        let s_plain = zero_width_screen(&[&plain, ""], 80, (0, 10));
+        let hit_plain = recognize_selection(&s_plain, ALL).unwrap();
+        assert!(!direct(&hit_plain), "{vs:?}: {hit_plain:?}");
+        assert!(hit_plain.needs_confirm, "{vs:?}: {hit_plain:?}");
+
+        let host_vs = format!("https://docs.example.org{vs}");
+        let s_host = zero_width_screen(&[&host_vs, ""], 80, (0, 10));
+        let hit_host = recognize_selection(&s_host, ALL).unwrap();
+        assert_eq!(hit_host.url, None, "{vs:?}: {hit_host:?}");
+        assert_eq!(hit_host.entity, TextEntity::Text, "{vs:?}");
+    }
+
+    // Positive controls: normal combining acute mark and space-separated emoji still open directly.
+    let s_combining =
+        zero_width_screen(&["https://docs.example.org/caf\u{0301}e", ""], 80, (0, 10));
+    let hit_combining = recognize_selection(&s_combining, ALL).unwrap();
+    assert!(direct(&hit_combining), "{hit_combining:?}");
+
+    let s_emoji = zero_width_screen(
+        &["\u{26a0}\u{fe0f} 官网：https://docs.example.org", ""],
+        80,
+        (0, 14),
+    );
+    let hit_emoji = recognize_selection(&s_emoji, ALL).unwrap();
+    assert_eq!(hit_emoji.url.as_deref(), Some("https://docs.example.org"));
+    assert!(direct(&hit_emoji), "{hit_emoji:?}");
+}
+
+#[test]
+fn three_row_margin_chains_with_split_percent_escapes_join_symmetrically_or_flag_uncertainty() {
+    // R2-M3a: 28 cols, middle row ends in `%2` or `%`, completed by row 2 (`Fabc` / `2Fabc`).
+    for (rows, expected_joins) in [
+        (
+            [
+                "https://example.org/gu-sta",
+                "rted?token=1234567891234%2",
+                "Fabc",
+                "",
+            ],
+            vec![26u32, 52],
+        ),
+        (
+            [
+                "https://example.org/gu-sta",
+                "rted?token=12345678912345%",
+                "2Fabc",
+                "",
+            ],
+            vec![26u32, 52],
+        ),
+    ] {
+        let expected_url = if rows[1].ends_with("%2") {
+            "https://example.org/gu-started?token=1234567891234%2Fabc"
+        } else {
+            "https://example.org/gu-started?token=12345678912345%2Fabc"
+        };
+        for touch in [(0, 9), (1, 0), (1, 24), (2, 0), (2, 3)] {
+            let hit = at(&rows, 28, touch);
+            assert_eq!(hit.url.as_deref(), Some(expected_url), "{rows:?} {touch:?}");
+            assert!(hit.inferred);
+            assert_eq!(hit.joins, expected_joins, "{rows:?} {touch:?}");
+            // Never offers an invalid `%` or `%2` intermediate string as a candidate.
+            assert_eq!(
+                hit.candidates
+                    .iter()
+                    .map(|c| c.url.as_str())
+                    .collect::<Vec<_>>(),
+                ["https://example.org/gu-sta"],
+                "{rows:?} {touch:?}"
+            );
+        }
+    }
+
+    // R2-M3b: When row 2 fails to complete the escape (non-hex `ZZZ` or EOF), row 0 never upgrades
+    // to a direct-open short fragment, and row 1 never offers an unparseable `%2` link.
+    for broken in [
+        vec![
+            "https://example.org/gu-sta",
+            "rted?token=1234567891234%2",
+            "ZZZ",
+            "",
+        ],
+        vec!["https://example.org/gu-sta", "rted?token=1234567891234%2"],
+    ] {
+        let hit0 = at(&broken, 28, (0, 9));
+        assert!(!direct(&hit0), "{broken:?}: {hit0:?}");
+        assert!(
+            hit0.needs_confirm || hit0.may_be_cut,
+            "{broken:?}: {hit0:?}"
+        );
+        let hit1 = at(&broken, 28, (1, 0));
+        assert_eq!(hit1.url, None, "{broken:?}: {hit1:?}");
+    }
+}
+
+#[test]
+fn general_standalone_paths_digit_commands_unconfirmed_fullwidth_bars_and_mixed_tails_behave_cleanly()
+ {
+    // R2-S1a: General absolute paths, dotfiles, extensionless relative paths, and digit-bearing
+    // commands stay separate and keep their own entity on row 1.
+    let upper = "https://example.org/docs/a";
+    for (next, expected_entity) in [
+        ("/app/config", TextEntity::AbsolutePath),
+        ("/.env", TextEntity::AbsolutePath),
+        ("/README.md", TextEntity::AbsolutePath),
+        ("src/Makefile", TextEntity::RelativePath),
+        ("python3", TextEntity::Text),
+    ] {
+        let rows = [upper, next, ""];
+        let hit0 = at(&rows, 28, (0, 8));
+        assert_eq!(hit0.url.as_deref(), Some(upper), "{next}");
+        assert!(!hit0.inferred, "{next}: {hit0:?}");
+        let hit1 = at(&rows, 28, (1, 1));
+        assert_eq!(hit1.url, None, "{next}: {hit1:?}");
+        assert_eq!(hit1.entity, expected_entity, "{next}: {hit1:?}");
+    }
+
+    // R2-S1b: 33 cols, `https://example.org/getting-sta` + `rted/index.html` keeps row 1 reachable
+    // as a RelativePath while holding row 0 for confirmation rather than direct-opening a fragment.
+    let ambiguous_path = ["https://example.org/getting-sta", "rted/index.html", ""];
+    let hit_upper = at(&ambiguous_path, 33, (0, 10));
+    assert_eq!(
+        hit_upper.url.as_deref(),
+        Some("https://example.org/getting-sta")
+    );
+    assert!(!direct(&hit_upper), "{hit_upper:?}");
+    assert!(hit_upper.needs_confirm, "{hit_upper:?}");
+    let hit_lower = at(&ambiguous_path, 33, (1, 2));
+    assert_eq!(hit_lower.entity, TextEntity::RelativePath);
+    assert_eq!(
+        hit_lower.path.as_ref().map(|p| p.spelling.as_str()),
+        Some("rted/index.html")
+    );
+
+    // R2-S2a: 32-col full-width unconfirmed `|` never wraps across the bar back to col 0.
+    let bar_32 = ["left|right", "log | https://example.org/docs/a", "x=42", ""];
+    let hit_bar32 = at(&bar_32, 32, (1, 12));
+    assert_ne!(
+        hit_bar32.url.as_deref(),
+        Some("https://example.org/docs/ax=42")
+    );
+    assert!(!hit_bar32.inferred);
+    assert_eq!(hit_bar32.url, None);
+    assert_eq!(at(&bar_32, 32, (2, 0)).url, None);
+
+    // R2-S2b: A new list item below does not fabricate repeated-margin evidence for the paragraph above.
+    let with_list = [
+        "https://example.org/docs/a",
+        "bcdef",
+        "- a new list item for test",
+        "",
+    ];
+    assert_eq!(
+        at(&with_list, 33, (0, 8)).url.as_deref(),
+        Some("https://example.org/docs/a")
+    );
+    assert!(!at(&with_list, 33, (0, 8)).inferred);
+    assert_eq!(at(&with_list, 33, (1, 0)).url, None);
+
+    // R2-S3: Mixed `Margin` + full-width `Inferred` chain with valid tail `rted` hits symmetrically
+    // from row 0, row 1, AND row 2.
+    let mixed_valid = [
+        "https://example.org/docs/a",
+        "bxxxxxxxxxxxxxxxxgetting-sta",
+        "rted",
+        "",
+    ];
+    for touch in [(0, 8), (1, 5), (2, 0), (2, 3)] {
+        let hit = at(&mixed_valid, 28, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://example.org/docs/abxxxxxxxxxxxxxxxxgetting-started"),
+            "{touch:?}"
+        );
+        assert!(hit.inferred);
+        assert_eq!(hit.joins, [26, 54], "{touch:?}");
     }
 }

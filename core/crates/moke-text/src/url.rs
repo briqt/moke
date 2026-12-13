@@ -10,6 +10,13 @@ pub(crate) fn delimiter(c: char) -> bool {
         | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}')
 }
 
+pub(crate) fn variation_selector(c: char) -> bool {
+    matches!(
+        c,
+        '\u{180b}'..='\u{180d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
 pub(crate) fn bidi_control(c: char) -> bool {
     matches!(
         c,

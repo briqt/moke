@@ -165,7 +165,7 @@ const PROSE_BRACKETS: [(char, char); 8] = [
     ('\u{ff08}', '\u{ff09}'),
 ];
 
-fn push_prose_brackets(text: &str, stack: &mut Vec<char>) {
+pub(crate) fn push_prose_brackets(text: &str, stack: &mut Vec<char>) {
     for c in text.chars() {
         if let Some((_, close)) = PROSE_BRACKETS.iter().find(|(o, _)| *o == c) {
             stack.push(*close);
@@ -189,28 +189,6 @@ fn matched_by_prior_openers(mut stack: Vec<char>, closers: &str) -> bool {
         }
     }
     true
-}
-
-fn prior_grid_openers(snapshot: &TextSnapshot, first_row: i32) -> Vec<char> {
-    let Some(rows) = snapshot.grid.as_deref() else {
-        return Vec::new();
-    };
-    let Some(pos) = rows.iter().position(|r| r.row == first_row) else {
-        return Vec::new();
-    };
-    let start = pos.saturating_sub(4);
-    let mut slice_start = pos;
-    for idx in (start..pos).rev() {
-        if rows[idx].text.trim().is_empty() {
-            break;
-        }
-        slice_start = idx;
-    }
-    let mut stack = Vec::new();
-    for row in &rows[slice_start..pos] {
-        push_prose_brackets(&row.text, &mut stack);
-    }
-    stack
 }
 
 /// Whether every bracket in `text` is closed in order.
@@ -463,14 +441,25 @@ impl Line {
         let right = self.text[tap.end..]
             .find(stop)
             .map_or(self.text.len(), |i| tap.end + i);
-        // The unbroken run of text around the address. Trimming punctuation or stopping at a truncation
-        // marker such as `>` or `...` does not make an address that runs into the edge complete.
-        let token = self.text[..tap.start]
-            .rfind(char::is_whitespace)
-            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8())
-            ..self.text[tap.end..]
-                .find(char::is_whitespace)
-                .map_or(self.text.len(), |i| tap.end + i);
+        // The unbroken run of visible glyph cells around the address. A zero-width separator such
+        // as U+2028/U+2029 attached to a preceding visible glyph does not occupy its own blank
+        // column and must never cut the token to manufacture a clean left boundary.
+        let is_visible_space_cell = |idx: usize| -> bool {
+            let bytes = &self.cells[idx].bytes;
+            !bytes.is_empty()
+                && self.text[bytes.clone()]
+                    .chars()
+                    .all(|c| c.is_whitespace() && !url::invisible_control(c))
+        };
+        let mut tok_first = self.touch;
+        while tok_first > 0 && !is_visible_space_cell(tok_first - 1) {
+            tok_first -= 1;
+        }
+        let mut tok_end = self.touch + 1;
+        while tok_end < self.cells.len() && !is_visible_space_cell(tok_end) {
+            tok_end += 1;
+        }
+        let token = self.cells[tok_first].bytes.start..self.cells[tok_end - 1].bytes.end;
         let schemes = schemes(&self.text, left..right);
         let first = *schemes.first()?;
         // A pane border touching the address can hide its left-hand context.
@@ -507,7 +496,10 @@ impl Line {
             return None;
         }
         let mut open_stack = prior_openers.to_vec();
-        push_prose_brackets(&self.text[..start], &mut open_stack);
+        let prose_prefix_start = self.text[..start]
+            .rfind(|c| c == '|' || matches!(c, '\u{2500}'..='\u{257f}'))
+            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8());
+        push_prose_brackets(&self.text[prose_prefix_start..start], &mut open_stack);
         let mut after = self.text[end..].chars();
         let next = after.next();
         let following = after.next();
@@ -617,7 +609,7 @@ impl Line {
         let full_token = &self.text[token.clone()];
         if full_token
             .chars()
-            .any(|c| c.is_control() || url::invisible_control(c))
+            .any(|c| c.is_control() || url::invisible_control(c) || url::variation_selector(c))
         {
             return false;
         }
@@ -700,7 +692,7 @@ impl Line {
             || !balanced(text)
             || text
                 .chars()
-                .any(|c| c.is_control() || url::invisible_control(c))
+                .any(|c| c.is_control() || url::invisible_control(c) || url::variation_selector(c))
         {
             return false;
         }
@@ -935,11 +927,12 @@ fn prefix_at(
 
 fn chain_url_hit(
     snapshot: &TextSnapshot,
+    grid: &Grid<'_>,
     chain: &Chain,
     caps: SelectionCaps,
 ) -> Option<(TextHit, bool)> {
     let first_chain_row = chain.line.cells.first()?.span.row;
-    let prior_openers = prior_grid_openers(snapshot, first_chain_row);
+    let prior_openers = grid.prior_pane_openers(first_chain_row, snapshot.touch_col);
     let found = chain
         .line
         .link(chain.left, chain.right, chain.bordered, &prior_openers)?;
@@ -1002,6 +995,7 @@ fn chain_url_hit(
         .iter()
         .any(|(row, kind)| *row == last.span.row - 1 && *kind == Join::Inferred);
     let foreign_tail = last_join_full_width
+        && !chain.margin_verified_tail
         && snapshot.touch_row == last.span.row
         && last.span.end_col < chain.pane_end
         && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
@@ -1039,9 +1033,9 @@ fn chain_url_hit(
     Some((hit, crossed_non_wrap))
 }
 
-/// Whether `found` on the single logical `line` ends right at a non-wrap continuation seam that
-/// `raw_chain` already established before failing at a later row or unseparated end.
-fn single_line_reaches_failed_chain_seam(line: &Line, cells: &Range<usize>, chain: &Chain) -> bool {
+/// Returns `(seam_failed, suspect_seam)` when `found` on the single logical `line` ends right at
+/// an established continuation seam that failed later, or at an ambiguous margin/path boundary.
+fn single_line_seam_risks(line: &Line, cells: &Range<usize>, chain: &Chain) -> (bool, bool) {
     let last_cell = &line.cells[cells.end - 1];
     let last_row = last_cell.span.row;
     let mut token_end_col = last_cell.span.end_col;
@@ -1049,21 +1043,25 @@ fn single_line_reaches_failed_chain_seam(line: &Line, cells: &Range<usize>, chai
         if cell.span.row != last_row {
             break;
         }
-        if line.text[cell.bytes.clone()]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
+        if !cell.bytes.is_empty()
+            && line.text[cell.bytes.clone()]
+                .chars()
+                .all(|c| c.is_whitespace() && !url::invisible_control(c))
         {
             break;
         }
         token_end_col = cell.span.end_col;
     }
-    chain.steps.iter().any(|&(step_row, upper_end, kind)| {
+    let seam_failed = chain.steps.iter().any(|&(step_row, upper_end, kind)| {
         kind != Join::Wrap
             && step_row == last_row
             && last_cell.span.end_col <= upper_end
             && token_end_col == upper_end
-    })
+    });
+    let suspect_seam = chain.suspect_seams.iter().any(|&(seam_row, upper_end)| {
+        seam_row == last_row && last_cell.span.end_col <= upper_end && token_end_col == upper_end
+    });
+    (seam_failed, suspect_seam)
 }
 
 pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Option<TextHit> {
@@ -1077,9 +1075,10 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
     let raw_chain = grid
         .as_ref()
         .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col));
-    let chained = raw_chain
+    let chained = grid
         .as_ref()
-        .and_then(|c| chain_url_hit(snapshot, c, caps));
+        .zip(raw_chain.as_ref())
+        .and_then(|(g, c)| chain_url_hit(snapshot, g, c, caps));
     if split {
         if let Some((hit, _)) = chained {
             return Some(hit);
@@ -1088,20 +1087,20 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         if let Some((hit, true)) = chained {
             return Some(hit);
         }
-        let prior_openers = line
-            .cells
-            .first()
-            .map(|c| prior_grid_openers(snapshot, c.span.row))
+        let prior_openers = grid
+            .as_ref()
+            .zip(line.cells.first())
+            .map(|(g, c)| g.prior_pane_openers(c.span.row, snapshot.touch_col))
             .unwrap_or_default();
         if let Some(found) = line.link(snapshot.left, snapshot.right, false, &prior_openers) {
-            let seam_failed = raw_chain
-                .as_ref()
-                .is_some_and(|c| single_line_reaches_failed_chain_seam(&line, &found.cells, c));
+            let (seam_failed, suspect_seam) = raw_chain.as_ref().map_or((false, false), |c| {
+                single_line_seam_risks(&line, &found.cells, c)
+            });
             let seam_cut = seam_failed
                 && raw_chain
                     .as_ref()
                     .is_some_and(|c| c.maybe_cut || !matches!(c.right, TextEdge::Separated));
-            let certain = found.certain && !seam_failed;
+            let certain = found.certain && !seam_failed && !suspect_seam;
             let right_cut = found.right_cut || seam_cut;
             let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
             apply_uncertainty(&mut hit, certain, right_cut, found.has_bidi);

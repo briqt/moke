@@ -10,7 +10,8 @@
 //! address, prompt, rule, list item, or standalone file/diagnostic path.
 
 use crate::recognize::{
-    Glyph, Line, authority_of, is_closing_wrapper, schemes, sentence_mark, unbalanced_close,
+    Glyph, Line, authority_of, is_closing_wrapper, push_prose_brackets, schemes, sentence_mark,
+    unbalanced_close,
 };
 use crate::{GridSpan, PaneLines, TextEdge, TextRow};
 use std::ops::Range;
@@ -118,31 +119,83 @@ fn is_path_line_diagnostic(run: &str) -> bool {
     }
 }
 
-/// Whether `clean` looks like a standalone Unix absolute path or source/config relative file path
-/// (e.g. `/etc/passwd`, `src/main.rs`) rather than a wrapped URL tail.
-fn is_standalone_file_path(clean: &str) -> bool {
-    if clean.contains(['?', '&', '=', '#', '%']) || clean.contains("//") {
+/// Number of hex digits needed to complete a trailing `%` or `%[0-9A-Fa-f]` escape at the end of `s`.
+fn incomplete_trailing_pct_needed(s: &str) -> usize {
+    if s.ends_with('%') {
+        2
+    } else if s.len() >= 2
+        && s.as_bytes()[s.len() - 2] == b'%'
+        && s.as_bytes()[s.len() - 1].is_ascii_hexdigit()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Whether `clean` satisfies `path.rs`'s standalone `AbsolutePath` or `RelativePath` syntax so the
+/// lower row's own path entity should remain reachable rather than being glued onto an upper URL.
+fn is_standalone_file_path(clean: &str, right_pad: i32, left_indent: i32) -> bool {
+    if clean.is_empty()
+        || clean.contains(['?', '&', '=', '#', '%', ':'])
+        || clean.contains("//")
+        || clean.ends_with('.')
+    {
         return false;
     }
-    const UNIX_ROOTS: [&str; 20] = [
-        "/etc/", "/var/", "/usr/", "/home/", "/tmp/", "/opt/", "/proc/", "/sys/", "/dev/",
-        "/root/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/srv/", "/mnt/", "/run/", "/work/",
-        "/sdcard/", "/data/",
-    ];
-    if UNIX_ROOTS.iter().any(|p| clean.starts_with(p)) {
+    let valid_chars = clean.char_indices().all(|(idx, c)| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '_' | '+' | '-' | '/' | '\'')
+            || (c == '~' && idx == 0 && clean.starts_with("~/"))
+    });
+    if !valid_chars {
+        return false;
+    }
+    let name = clean.strip_suffix('/').unwrap_or(clean);
+    if name.is_empty() || matches!(name, "." | ".." | "~") {
+        return false;
+    }
+    if let Some(rest) = name.strip_prefix('/') {
+        if right_pad > 0 {
+            return true;
+        }
+        // Across an unpadded full-width seam (`p == 0`), only treat `/...` as an independent file
+        // path when it carries multi-segment or file/dotfile structure.
+        return rest.contains('/') || rest.starts_with('.') || rest.contains('.');
+    }
+    if ["~/", "./", "../"].iter().any(|p| name.starts_with(p)) {
         return true;
     }
-    if let Some((dir, base)) = clean.rsplit_once('/')
-        && !dir.is_empty()
-        && let Some((stem, ext)) = base.rsplit_once('.')
-        && !stem.is_empty()
-        && (1..=8).contains(&ext.len())
-        && ext.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    if !name.contains('/') {
+        return false;
+    }
+    if name.split('/').all(|part| {
+        part.strip_prefix(['v', 'V'])
+            .unwrap_or(part)
+            .chars()
+            .all(|c| c.is_numeric() || matches!(c, '.' | '-'))
+    }) {
+        return false;
+    }
+    if let Some((first, second)) = name.split_once('/')
+        && !second.contains('/')
+        && (!name.contains(|c: char| c.is_ascii_alphabetic())
+            || (first.chars().count() == 1 && second.chars().count() == 1))
     {
+        return false;
+    }
+    if left_indent == 0 {
         return true;
     }
-    false
+    // Indented continuations (e.g. wrapped bullet body `    th/to/file`) only yield to a relative
+    // path when the basename itself looks like a concrete file or dotfile.
+    let (_, base) = name.rsplit_once('/').unwrap_or(("", name));
+    base.starts_with('.')
+        || base.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && (1..=8).contains(&ext.len())
+                && ext.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        })
 }
 
 /// Common standalone shell commands and status words that should not be glued onto an upper line
@@ -449,6 +502,11 @@ pub(crate) struct Chain {
     pub joins: Vec<(i32, Join)>,
     /// Upper row, participating upper end column, and join kind for each crossed boundary.
     pub steps: Vec<(i32, i32, Join)>,
+    /// Upper `(row, upper_end)` boundaries where margin continuation stopped at an ambiguous path,
+    /// requiring user confirmation on single-row fallback.
+    pub suspect_seams: Vec<(i32, i32)>,
+    /// Every full-width `Join::Inferred` seam in this chain has already been verified by `join_margin`.
+    pub margin_verified_tail: bool,
     pub pane_end: i32,
     /// A pane border follows the right end of every row.
     pub bordered: bool,
@@ -695,7 +753,11 @@ impl<'a> Grid<'a> {
                 return None;
             }
             let seg = self.rows[idx].segment(&(s..e))?;
-            if horizontal_rule(&seg) || is_prompt(&seg) || !seg.chars().any(char::is_alphanumeric) {
+            if horizontal_rule(&seg)
+                || is_prompt(&seg)
+                || !seg.chars().any(char::is_alphanumeric)
+                || ((idx > a || upper_body.is_none()) && is_list_item(&seg))
+            {
                 return None;
             }
             let body = self.list_body_col(idx, pane);
@@ -961,9 +1023,12 @@ impl<'a> Grid<'a> {
         if lower_clean.is_empty() {
             return None;
         }
-        if !raw_url.ends_with('=') && is_standalone_file_path(lower_clean) {
+        if !raw_url.ends_with('=') && is_standalone_file_path(lower_clean, p, i) {
             return None;
         }
+        let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
+        let intra_break = has_intra_word_break(last_seg);
+        let is_cmd = is_standalone_command_or_status(lower_clean);
         if end_col < upper_end - 1 {
             let first_byte = lower_clean.as_bytes()[0];
             let starts_lower_or_digit =
@@ -971,11 +1036,15 @@ impl<'a> Grid<'a> {
             let unfinished_upper =
                 incomplete_hex_needed > 0 || raw_url.ends_with(['-', '_', '?', '&', '=', '#', '%']);
             let strong_lower = lower_clean.contains(['/', '-', '_', '=', '&', '%', '?', '#'])
-                || (starts_lower_or_digit
+                || (!is_cmd
+                    && starts_lower_or_digit
                     && lower_clean.bytes().any(|b| b.is_ascii_digit())
-                    && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric()));
-            let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
-            let intra_break = has_intra_word_break(last_seg);
+                    && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && (intra_break
+                        || repeated_pad
+                        || i > 0
+                        || lower_clean.len() >= 8
+                        || lower_clean.bytes().filter(|b| b.is_ascii_digit()).count() >= 2));
             let upper_supports_word = intra_break
                 || ((repeated_pad || i > 0) && !last_seg.is_empty())
                 || (last_seg.len() >= 6 && last_seg.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -983,16 +1052,45 @@ impl<'a> Grid<'a> {
                 && starts_lower_or_digit
                 && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric())
                 && upper_supports_word
-                && (intra_break || repeated_pad || !is_standalone_command_or_status(lower_clean));
+                && (intra_break || repeated_pad || !is_cmd);
             if !unfinished_upper && !strong_lower && !lower_word {
                 return None;
             }
         }
 
-        let joined_url = format!("{raw_url}{lower_clean}");
-        let joined_forward = crate::url::parse(&joined_url)?;
-        if authority_of(&joined_url) != authority_of(check_url) || joined_forward != upper_forward {
-            return None;
+        let tail_hex_needed = incomplete_trailing_pct_needed(lower_clean);
+        if tail_hex_needed > 0 {
+            if !(end_col..pane.end).all(|col| lower.pad_blank(col)) {
+                return None;
+            }
+            let stem_end = lower_clean.len() - (3 - tail_hex_needed);
+            let lower_stem = &lower_clean[..stem_end];
+            let lookahead_hex = self.peek_completing_hex(b, pane, end_col, tail_hex_needed);
+            let stem_has_url_evidence = intra_break
+                || incomplete_hex_needed > 0
+                || raw_url.ends_with(['-', '_', '?', '&', '=', '#'])
+                || lower_stem.contains(['/', '?', '&', '=', '#']);
+            if lookahead_hex.is_none() && !stem_has_url_evidence {
+                return None;
+            }
+            let check_joined = match lookahead_hex {
+                Some(hex) => format!("{raw_url}{lower_clean}{hex}"),
+                None => format!("{raw_url}{lower_stem}"),
+            };
+            let joined_forward = crate::url::parse(crate::url::trim_end(&check_joined))?;
+            if authority_of(&check_joined) != authority_of(check_url)
+                || joined_forward != upper_forward
+            {
+                return None;
+            }
+        } else {
+            let joined_url = format!("{raw_url}{lower_clean}");
+            let joined_forward = crate::url::parse(&joined_url)?;
+            if authority_of(&joined_url) != authority_of(check_url)
+                || joined_forward != upper_forward
+            {
+                return None;
+            }
         }
 
         Some(Joined {
@@ -1000,6 +1098,140 @@ impl<'a> Grid<'a> {
             upper_end,
             lower_start,
         })
+    }
+
+    /// Bounded 1-row lookahead checking whether row `b + 1` starts with `needed` ASCII hex digits
+    /// within the same pane/margin geometry to complete a `%` or `%X` escape at the end of row `b`.
+    fn peek_completing_hex(
+        &self,
+        b: usize,
+        pane: &Range<i32>,
+        b_end_col: i32,
+        needed: usize,
+    ) -> Option<String> {
+        let c = b + 1;
+        let width = pane.end - pane.start;
+        if c >= self.rows.len()
+            || self.pane(c, pane.start).as_ref() != Some(pane)
+            || !self.pane_clean(c, pane)
+            || self.rows[c].has_unconfirmed_border(pane)
+        {
+            return None;
+        }
+        let next_start = self.first_non_blank(c, pane)?;
+        let p_b = pane.end - b_end_col;
+        let i_c = next_start - pane.start;
+        let pad_ok = p_b == 0
+            || (1..=4.min(width / 10)).contains(&p_b)
+            || ((1..=12.min(width / 4)).contains(&p_b)
+                && b_end_col >= pane.start + (width * 3 / 4)
+                && self.has_repeated_right_margin(b, pane, b_end_col, next_start));
+        let indent_ok = i_c == 0
+            || ((1..=8.min(width / 5)).contains(&i_c)
+                && self.matches_block_indent(b, pane, next_start));
+        if !pad_ok || !indent_ok {
+            return None;
+        }
+        let seg = self.rows[c].segment(&(next_start..pane.end))?;
+        if seg.len() < needed || !seg.as_bytes()[..needed].iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        Some(seg[..needed].to_string())
+    }
+
+    /// Whether row `a` ending at `upper_end` has an intra-word break right before a standalone
+    /// lowercase relative path on row `a + 1` (e.g. `https://example.org/getting-sta` + `rted/index.html`),
+    /// making single-row direct open unsafe without user confirmation.
+    fn has_ambiguous_path_seam(&self, a: usize, pane: &Range<i32>, upper_end: i32) -> bool {
+        let b = a + 1;
+        let width = pane.end - pane.start;
+        if width < 24
+            || b >= self.rows.len()
+            || !self.pane_clean(a, pane)
+            || !self.pane_clean(b, pane)
+            || self.rows[a].has_unconfirmed_border(pane)
+            || self.rows[b].has_unconfirmed_border(pane)
+        {
+            return false;
+        }
+        let Some(lower_start) = self.first_non_blank(b, pane) else {
+            return false;
+        };
+        let p = pane.end - upper_end;
+        let i = lower_start - pane.start;
+        let pad_ok = (1..=4.min(width / 10)).contains(&p)
+            || ((1..=12.min(width / 4)).contains(&p)
+                && upper_end >= pane.start + (width * 3 / 4)
+                && self.has_repeated_right_margin(a, pane, upper_end, lower_start));
+        let indent_ok = i == 0
+            || ((1..=8.min(width / 5)).contains(&i)
+                && self.matches_block_indent(a, pane, lower_start));
+        if !pad_ok || !indent_ok {
+            return false;
+        }
+        let traced = self.traced_url_before(a, pane, upper_end);
+        let Some(&first) = schemes(&traced, 0..traced.len()).first() else {
+            return false;
+        };
+        let raw_url = &traced[first..];
+        if !crate::url::authority_ends(raw_url) {
+            return false;
+        }
+        let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
+        if !has_intra_word_break(last_seg) && !raw_url.ends_with(['-', '_']) {
+            return false;
+        }
+        let (run, _) = self.rows[b].ascii_url_run(lower_start..pane.end);
+        if run.is_empty() || is_path_line_diagnostic(&run) {
+            return false;
+        }
+        let clean = crate::url::trim_end(&run);
+        clean.contains('/')
+            && !clean.starts_with(['/', '.', '~'])
+            && clean
+                .as_bytes()
+                .first()
+                .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+            && is_standalone_file_path(clean, p, i)
+    }
+
+    /// Collects unclosed prose opening brackets from preceding continuous content rows strictly
+    /// within the same verified `pane`, stopping at blank pane slices, rules, prompts, or borders.
+    pub(crate) fn prior_pane_openers(&self, first_row: i32, touch_col: i32) -> Vec<char> {
+        let Some(pos) = self.index(first_row) else {
+            return Vec::new();
+        };
+        let Some(pane) = self.pane(pos, touch_col) else {
+            return Vec::new();
+        };
+        if !self.pane_clean(pos, &pane) || self.rows[pos].has_unconfirmed_border(&pane) {
+            return Vec::new();
+        }
+        let limit = pos.saturating_sub(4);
+        let mut slice_start = pos;
+        for idx in (limit..pos).rev() {
+            if self.pane(idx, pane.start).as_ref() != Some(&pane)
+                || !self.pane_clean(idx, &pane)
+                || self.rows[idx].has_unconfirmed_border(&pane)
+            {
+                break;
+            }
+            let Some(seg) = self.rows[idx].segment(&pane) else {
+                break;
+            };
+            let trimmed = seg.trim();
+            if trimmed.is_empty() || horizontal_rule(trimmed) || is_prompt(seg.trim_start()) {
+                break;
+            }
+            slice_start = idx;
+        }
+        let mut stack = Vec::new();
+        for row in &self.rows[slice_start..pos] {
+            if let Some(seg) = row.segment(&pane) {
+                push_prose_brackets(&seg, &mut stack);
+            }
+        }
+        stack
     }
 
     /// Lays the reported lines over the grid; any mismatch discards the whole hint.
@@ -1115,6 +1347,9 @@ impl<'a> Grid<'a> {
             // Nothing that could be a cut address touches the edge.
             _ => return Err(Stop::new(Separated, Separated)),
         }
+        if upper.has_unconfirmed_border(pane) || lower.has_unconfirmed_border(pane) {
+            return Err(Stop::new(Margin, Separated));
+        }
         let segment = lower.segment(pane).unwrap_or_default();
         let content = segment.trim_start_matches(char::is_whitespace);
         // The row below is empty, a prompt or a rule: the upper address may have ended there, or been
@@ -1219,7 +1454,9 @@ impl<'a> Grid<'a> {
         // In a mixed chain that includes any `Join::Margin` seam, validate every `Join::Inferred`
         // seam with the same margin/tail rules so diagnostics or unrelated words after a full
         // continuation row are never swallowed and touch points stay symmetric across rows.
+        let mut margin_verified_tail = false;
         if steps.iter().any(|(_, s)| s.kind == Join::Margin) {
+            margin_verified_tail = true;
             let mut pos = 0;
             while pos < steps.len() {
                 let (idx, step) = steps[pos];
@@ -1244,6 +1481,17 @@ impl<'a> Grid<'a> {
                     }
                 }
                 pos += 1;
+            }
+            if !steps.iter().any(|(_, s)| s.kind == Join::Margin) {
+                margin_verified_tail = false;
+            }
+        }
+
+        let mut suspect_seams = Vec::new();
+        if stopped {
+            let bottom_end = self.last_non_blank_end(bottom, &pane);
+            if bottom_end < pane.end && self.has_ambiguous_path_seam(bottom, &pane, bottom_end) {
+                suspect_seams.push((self.rows[bottom].row, bottom_end));
             }
         }
 
@@ -1302,6 +1550,8 @@ impl<'a> Grid<'a> {
             right,
             joins,
             steps: step_triples,
+            suspect_seams,
+            margin_verified_tail,
             pane_end: pane.end,
             bordered: pane.end < self.columns,
             maybe_cut,

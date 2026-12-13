@@ -114,24 +114,64 @@ fn every_touch_offers_only_its_annotated_address() {
                             );
                         }
                     }
-                    assert!(
-                        cand.actions == [TextAction::CopyLink, TextAction::Paste]
-                            || cand.actions
-                                == [
-                                    TextAction::Open,
-                                    TextAction::CopyLink,
-                                    TextAction::Share,
-                                    TextAction::Paste,
-                                ]
-                            || cand.actions
-                                == [
-                                    TextAction::ForwardOpen,
-                                    TextAction::CopyLink,
-                                    TextAction::Share,
-                                    TextAction::Paste,
-                                ],
-                        "{file:?} at {row},{col}: {cand:?}"
-                    );
+                    let bare_authority = cand
+                        .url
+                        .split_once("://")
+                        .is_some_and(|(_, rest)| !rest.contains(['/', '?', '#']));
+                    let last_span = cand.spans.last().unwrap();
+                    let next_cell_is_border = lines
+                        .get(last_span.row as usize)
+                        .and_then(|r| {
+                            let mut c_col = 0i32;
+                            for ch in r.chars() {
+                                let w = if ch.is_ascii()
+                                    || ('\u{2500}'..='\u{257f}').contains(&ch)
+                                    || matches!(ch, '…' | '•' | '·' | '◦' | '▪' | '▸')
+                                {
+                                    1
+                                } else {
+                                    2
+                                };
+                                if c_col == last_span.end_col {
+                                    return Some(
+                                        ch == '|' || ('\u{2500}'..='\u{257f}').contains(&ch),
+                                    );
+                                }
+                                c_col += w;
+                            }
+                            None
+                        })
+                        .unwrap_or(false);
+                    let touches_pane_edge = last_span.end_col == cols || next_cell_is_border;
+                    if bare_authority && touches_pane_edge {
+                        assert_eq!(
+                            cand.actions,
+                            [TextAction::CopyLink, TextAction::Paste],
+                            "{file:?} at {row},{col}: {cand:?}"
+                        );
+                    } else if cand.forward.is_some() {
+                        assert_eq!(
+                            cand.actions,
+                            [
+                                TextAction::ForwardOpen,
+                                TextAction::CopyLink,
+                                TextAction::Share,
+                                TextAction::Paste,
+                            ],
+                            "{file:?} at {row},{col}: {cand:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            cand.actions,
+                            [
+                                TextAction::Open,
+                                TextAction::CopyLink,
+                                TextAction::Share,
+                                TextAction::Paste,
+                            ],
+                            "{file:?} at {row},{col}: {cand:?}"
+                        );
+                    }
                 }
                 if link["action"] == "copy" {
                     // The host or port may be cut: it can be copied, never opened.
