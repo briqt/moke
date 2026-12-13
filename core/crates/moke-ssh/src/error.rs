@@ -147,6 +147,24 @@ impl From<russh_sftp::client::error::Error> for SshError {
             E::Timeout => Self::Io {
                 kind: IoKind::Timeout,
             },
+            // The SFTP reader reports transport EOF by dropping the pending
+            // reply senders. File EOF is a separate, successful STATUS reply.
+            E::UnexpectedBehavior(ref message) | E::IO(ref message)
+                if matches!(
+                    message.as_str(),
+                    "sender dropped"
+                        | "session closed"
+                        | "Unexpected EOF on stream"
+                        | "EOF"
+                        | "unexpected end of file"
+                        | "failed to fill whole buffer"
+                ) || message.starts_with("SendError: ")
+                    || message.starts_with("RecvError: ") =>
+            {
+                Self::Io {
+                    kind: IoKind::Reset,
+                }
+            }
             E::IO(_) => Self::Io {
                 kind: IoKind::Other,
             },
@@ -216,6 +234,31 @@ mod tests {
             SshError::from(russh::Error::Kex),
             SshError::Protocol { .. }
         ));
+    }
+
+    #[test]
+    fn sftp_disconnect_is_retryable_but_malformed_packets_are_not() {
+        use russh_sftp::client::error::Error as E;
+        for failure in [
+            E::UnexpectedBehavior("sender dropped".into()),
+            E::UnexpectedBehavior("session closed".into()),
+            E::from(io::Error::from(io::ErrorKind::UnexpectedEof)),
+            E::UnexpectedBehavior("Unexpected EOF on stream".into()),
+            E::from(tokio::sync::mpsc::error::SendError(())),
+        ] {
+            assert_eq!(
+                SshError::from(failure),
+                SshError::Io {
+                    kind: IoKind::Reset
+                }
+            );
+        }
+        for failure in [
+            E::UnexpectedPacket,
+            E::UnexpectedBehavior("Duplicate version".into()),
+        ] {
+            assert!(matches!(SshError::from(failure), SshError::Protocol { .. }));
+        }
     }
 
     #[test]
