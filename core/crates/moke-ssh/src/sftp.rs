@@ -4,6 +4,9 @@
 //! SFTP v3 on one authenticated route. File operations use explicit offsets and
 //! acknowledge a complete batch before advancing the caller's transfer checkpoint.
 
+mod protocol;
+
+use protocol::{SftpTransport, TransportStatus};
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -72,6 +75,7 @@ fn single_name(name: Name) -> Result<String, SshError> {
 }
 
 struct State {
+    transport: TransportStatus,
     raw: RawSftpSession,
     connection: Stop,
     jump: Stop,
@@ -84,6 +88,7 @@ struct State {
 impl State {
     fn new(
         raw: RawSftpSession,
+        transport: TransportStatus,
         connection: Stop,
         jump: Stop,
         limits: Limits,
@@ -95,6 +100,7 @@ impl State {
         raw.set_timeout(idle_secs * WINDOW as u64);
         Self {
             raw,
+            transport,
             connection,
             jump,
             closed: Stop::new(),
@@ -120,7 +126,7 @@ impl State {
             biased;
             _ = self.connection.cancelled() => Err(SshError::Cancelled),
             _ = self.closed.cancelled() => Err(SshError::Cancelled),
-            result = operation => result,
+            result = operation => result.map_err(|error| self.transport.classify(error)),
         }
     }
 }
@@ -141,15 +147,20 @@ impl SftpClient {
                 _ => return Err(SshError::protocol("SFTP subsystem unavailable")),
             }
         }
-        let mut raw = RawSftpSession::new(channel.into_stream());
+        let (stream, transport) = SftpTransport::new(channel.into_stream());
+        let mut raw = RawSftpSession::new(stream);
         raw.set_timeout(TIMEOUT_SECS);
-        let version = raw.init().await?;
+        let version = raw.init().await.map_err(|e| transport.classify(e.into()))?;
         if version.version != VERSION {
             return Err(SshError::protocol("unsupported SFTP version"));
         }
         let supports = |name: &str| version.extensions.get(name).is_some_and(|v| v == "1");
         let limits = if supports(extensions::LIMITS) {
-            let limits = Limits::from(raw.limits().await?);
+            let limits = Limits::from(
+                raw.limits()
+                    .await
+                    .map_err(|e| transport.classify(e.into()))?,
+            );
             raw.set_limits(limits);
             limits
         } else {
@@ -157,6 +168,7 @@ impl SftpClient {
         };
         Ok(Self(Arc::new(State::new(
             raw,
+            transport,
             connection,
             jump,
             limits,

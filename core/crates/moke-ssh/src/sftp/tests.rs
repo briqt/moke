@@ -16,6 +16,7 @@ async fn request(peer: &mut DuplexStream) -> Packet {
 
 async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
     let (stream, mut peer) = duplex(128 * 1024);
+    let (stream, transport) = SftpTransport::new(stream);
     let raw = RawSftpSession::new(stream);
     raw.set_timeout(2);
     let (version, ()) = tokio::join!(raw.init(), async {
@@ -25,6 +26,7 @@ async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
     assert_eq!(version.unwrap().version, VERSION);
     let state = Arc::new(State::new(
         raw,
+        transport,
         Stop::new(),
         Stop::new(),
         Limits {
