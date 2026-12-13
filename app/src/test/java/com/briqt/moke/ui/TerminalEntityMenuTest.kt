@@ -1,8 +1,16 @@
 package com.briqt.moke.ui
 
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
+import java.util.Locale
 import android.app.Application
 import android.content.Intent
 import android.view.View
@@ -287,18 +295,42 @@ class TerminalEntityMenuTest {
         assertFalse(confirmSession1.confirmed)
     }
 
-    @Test fun compact200DpViewportWithSearchBarClearanceMeasuresCardWithinBounds() {
-        for (viewportDp in listOf(200, 260)) {
-            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+    private fun collectTaggedNodes(node: SemanticsNode, out: MutableMap<String, SemanticsNode>) {
+        node.config.getOrNull(SemanticsProperties.TestTag)?.let { out[it] = node }
+        for (child in node.children) {
+            collectTaggedNodes(child, out)
+        }
+    }
+
+    @Test fun compactViewportsIncluding140DpBoundaryKeepTitleCloseSegmentedAndActionButtonsNonZero() {
+        val cases = listOf(
+            Triple(135, 300, 1.0f),
+            Triple(139, 300, 1.0f),
+            Triple(140, 300, 1.0f),
+            Triple(140, 300, 1.35f),
+            Triple(141, 300, 1.0f),
+            Triple(160, 320, 1.0f),
+            Triple(200, 360, 1.0f),
+        )
+        for ((cardMaxDp, widthDp, fontScale) in cases) {
+            val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+            val baseCtx = controller.get()
+            baseCtx.resources.configuration.apply {
+                setLocale(Locale.ENGLISH)
+                this.fontScale = fontScale
+            }
+            val activity = controller.setup().get()
             val density = activity.resources.displayMetrics.density
-            val widthPx = (360 * density).toInt()
-            val heightPx = (viewportDp * density).toInt()
+            val widthPx = (widthDp * density).toInt()
+            val heightPx = (cardMaxDp * density).toInt()
 
             val veryLongUrl = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(16)
             val firstRow = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
             val multiHit = link(veryLongUrl, candidates = listOf(firstRow), spans = span + GridSpan(1, 0, 20))
             val session = EntityMenuSession(multiHit).apply { selectChoice(0) }
             var cardSize = IntSize.Zero
+            var dismissed = 0
+            val actionsTriggered = mutableListOf<Pair<TextAction, Int>>()
 
             val composeView = ComposeView(activity).apply {
                 setContent {
@@ -310,11 +342,11 @@ class TerminalEntityMenuTest {
                                 directoryUnknown = false,
                                 canPaste = true,
                                 announcesUpload = true,
-                                onAction = { _, _ -> },
-                                onDismiss = {},
+                                onAction = { action, idx -> actionsTriggered += action to idx },
+                                onDismiss = { dismissed++ },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .padding(start = 12.dp, end = 12.dp, top = 78.dp, bottom = 8.dp)
+                                    .height(cardMaxDp.dp)
                                     .onSizeChanged { cardSize = it },
                             )
                         }
@@ -327,10 +359,38 @@ class TerminalEntityMenuTest {
                 View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
             )
             composeView.layout(0, 0, widthPx, heightPx)
-            assertEquals(heightPx, composeView.measuredHeight)
-            assertTrue("viewport=$viewportDp cardSize=$cardSize", cardSize.width > 0 && cardSize.height > 0)
-            assertTrue("viewport=$viewportDp cardSize=$cardSize", cardSize.height <= heightPx)
-            assertTrue((composeView as ViewGroup).childCount > 0)
+
+            val label = "cardMaxDp=$cardMaxDp widthDp=$widthDp fontScale=$fontScale"
+            assertTrue("$label cardSize=$cardSize", cardSize.width > 0 && cardSize.height in 1..heightPx)
+
+            val root = composeView.getChildAt(0) as RootForTest
+            val tagged = mutableMapOf<String, SemanticsNode>()
+            collectTaggedNodes(root.semanticsOwner.unmergedRootSemanticsNode, tagged)
+
+            val requiredTags = listOf(
+                "entity_menu_title",
+                "entity_menu_close",
+                "entity_menu_choice_0",
+                "entity_menu_choice_1",
+                "entity_menu_paste",
+                "entity_menu_action_COPY_LINK",
+                "entity_menu_action_SHARE",
+                "entity_menu_action_OPEN",
+            )
+            val minControlPx = (20 * density).toInt()
+            for (tag in requiredTags) {
+                val node = checkNotNull(tagged[tag]) { "$label missing tag $tag (found=${tagged.keys})" }
+                assertTrue(
+                    "$label tag=$tag size=${node.size}",
+                    node.size.width > 0 && node.size.height >= minControlPx,
+                )
+            }
+
+            // Close and Open semantic actions remain directly invocable.
+            assertTrue(tagged.getValue("entity_menu_close").config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(label, 1, dismissed)
+            assertTrue(tagged.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(label, listOf(TextAction.OPEN to 0), actionsTriggered)
         }
     }
 }

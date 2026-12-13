@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -269,6 +270,7 @@ private fun EntitySegmentedChoices(
             SegmentedButton(
                 selected = selectedIndex == index,
                 onClick = { onSelect(index) },
+                modifier = Modifier.testTag("entity_menu_choice_$index"),
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = baseShape),
                 icon = {},
                 border = SegmentedButtonDefaults.borderStroke(color = mokeFieldBorderColor()),
@@ -330,8 +332,14 @@ internal fun EntityActionMenu(
             .widthIn(max = MokeDimens.terminalControlsMaxWidth)
             .fillMaxWidth(),
     ) {
-        // Reserve action and close button space first; fall back to whole-card scroll only on extreme short viewports.
-        val compactViewport = maxHeight < 140.dp
+        // Bound the URL text scroll box proportionally to available viewport height (never below 38.dp
+        // and never above 136.dp) while allowing the outer card Column to scroll smoothly whenever total
+        // content exceeds maxHeight. Neither the header/close row nor the action controls can collapse to 0.
+        val urlMaxHeight = if (maxHeight.value.isFinite()) {
+            (maxHeight * 0.42f).coerceIn(38.dp, 136.dp)
+        } else {
+            136.dp
+        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -348,21 +356,20 @@ internal fun EntityActionMenu(
                     }
                 },
         ) {
-            val columnBase = Modifier.padding(
-                start = 12.dp,
-                end = 6.dp,
-                top = 6.dp,
-                bottom = if (showBottomRow) 4.dp else 10.dp,
-            )
             Column(
-                modifier = if (compactViewport) columnBase.verticalScroll(cardFallbackScroll) else columnBase,
+                modifier = Modifier
+                    .verticalScroll(cardFallbackScroll)
+                    .padding(
+                        start = 12.dp,
+                        end = 6.dp,
+                        top = 6.dp,
+                        bottom = if (showBottomRow) 4.dp else 10.dp,
+                    ),
             ) {
-                val headerModifier = if (compactViewport) {
-                    Modifier.fillMaxWidth()
-                } else {
-                    Modifier.fillMaxWidth().weight(1f, fill = false)
-                }
-                Row(verticalAlignment = Alignment.Top, modifier = headerModifier) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                ) {
                     Icon(
                         if (hit.entity == TextEntity.URL) Icons.Filled.Link else Icons.Filled.Description,
                         contentDescription = null,
@@ -377,20 +384,22 @@ internal fun EntityActionMenu(
                             textDecoration = TextDecoration.Underline,
                         ),
                     )
-                    val textModifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp, top = 5.dp, end = 4.dp)
-                        .let { base ->
-                            if (compactViewport) base else base.heightIn(max = 136.dp).verticalScroll(titleScroll)
-                        }
                     Text(
                         title,
                         fontFamily = MokeMono,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = textModifier,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp, top = 5.dp, end = 4.dp)
+                            .heightIn(min = 24.dp, max = urlMaxHeight)
+                            .verticalScroll(titleScroll)
+                            .testTag("entity_menu_title"),
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp).testTag("entity_menu_close"),
+                    ) {
                         Icon(
                             Icons.Filled.Close,
                             contentDescription = stringResource(R.string.action_close),
@@ -443,7 +452,10 @@ internal fun EntityActionMenu(
                     ) {
                         if (canPaste) {
                             val pasteLabel = if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
-                            TextButton(onClick = onPaste) {
+                            TextButton(
+                                onClick = onPaste,
+                                modifier = Modifier.testTag("entity_menu_paste"),
+                            ) {
                                 Text(
                                     stringResource(pasteLabel),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -471,21 +483,29 @@ internal fun EntityActionMenu(
                                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                     ),
-                                    modifier = Modifier.padding(start = 2.dp),
+                                    modifier = Modifier
+                                        .padding(start = 2.dp)
+                                        .testTag("entity_menu_action_${action.name}"),
                                 ) {
                                     Text(stringResource(label))
                                 }
                             } else {
-                                TextButton(onClick = { onAction(action, state.actionChoiceIndex) }) {
+                                TextButton(
+                                    onClick = { onAction(action, state.actionChoiceIndex) },
+                                    modifier = Modifier.testTag("entity_menu_action_${action.name}"),
+                                ) {
                                     Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                         }
                         if (state.showConfirmToOpen) {
-                            TextButton(onClick = {
-                                session.confirmAddress()
-                                onInteract()
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    session.confirmAddress()
+                                    onInteract()
+                                },
+                                modifier = Modifier.testTag("entity_menu_confirm"),
+                            ) {
                                 Text(
                                     stringResource(R.string.link_confirm_open),
                                     color = MaterialTheme.colorScheme.onSurface,

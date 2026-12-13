@@ -7,6 +7,22 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.briqt.moke.ui.EntityActionMenu
+import com.briqt.moke.ui.EntityMenuSession
+import com.briqt.moke.ui.theme.MokeTheme
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -755,6 +771,81 @@ class SelectionGestureTest {
         cm.setPrimaryClip(imageClip(imageB))
         controller.pasteFromSelection(beforeTextToFileSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
+        uploads.clear()
+
+        // 5. R2-M4 end-to-end Compose integration: menu opens focused with image A -> window loses focus ->
+        // clipboard changes to same-MIME image B -> window regains focus -> clicking "Upload and paste" in
+        // Compose MUST NOT re-mint upload consent and MUST downgrade announcedUpload to false (Confirm).
+        cm.setPrimaryClip(imageClip(imageA))
+        feed("\r\nhttps://example.org/docs end")
+        var selectedForCompose: ContentSelection? = null
+        controller.onEntitySelected = { selectedForCompose = it }
+        press(true)
+        val menuSelection = checkNotNull(selectedForCompose)
+
+        val compActivity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        var windowFocused by mutableStateOf(true)
+        val pasteSession = controller.createBoundPasteSession(bound = true, initiallyFocused = true)
+        val session = EntityMenuSession(menuSelection.hit)
+        val composeView = ComposeView(compActivity).apply {
+            setContent {
+                MokeTheme(darkTheme = true) {
+                    val clipVersion by controller.clipboardVersion.collectAsState()
+                    val pasteState = remember(pasteSession, windowFocused, clipVersion) {
+                        pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
+                    }
+                    EntityActionMenu(
+                        session = session,
+                        alive = true,
+                        directoryUnknown = false,
+                        canPaste = pasteState.canPaste,
+                        announcesUpload = pasteState.announcesUpload,
+                        onPaste = { controller.pasteFromSelection(pasteState.token) },
+                        onAction = { _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        compActivity.setContentView(composeView, FrameLayout.LayoutParams(800, 500))
+        fun measureCompose() {
+            main.idle()
+            composeView.measure(
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+            )
+            composeView.layout(0, 0, 800, 500)
+        }
+        measureCompose()
+
+        // Lose window focus, swap image A -> same-MIME image B, then regain window focus and recompose.
+        windowFocused = false
+        measureCompose()
+        cm.setPrimaryClip(imageClip(imageB))
+        windowFocused = true
+        measureCompose()
+
+        fun findTag(node: SemanticsNode, target: String): SemanticsNode? {
+            if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
+            for (child in node.children) {
+                findTag(child, target)?.let { return it }
+            }
+            return null
+        }
+        val root = composeView.getChildAt(0) as RootForTest
+        val pasteNode = checkNotNull(findTag(root.semanticsOwner.unmergedRootSemanticsNode, "entity_menu_paste"))
+        assertTrue(pasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+        assertEquals(listOf(listOf(imageB) to false), uploads)
+        uploads.clear()
+
+        // Also verify a menu opened while unfocused never mints upload consent when focus arrives later.
+        cm.setPrimaryClip(imageClip(imageA))
+        val unfocusedSession = controller.createBoundPasteSession(bound = true, initiallyFocused = false)
+        val afterFocusState = unfocusedSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
+        assertTrue(afterFocusState.announcesUpload)
+        assertNull(afterFocusState.token)
+        controller.pasteFromSelection(afterFocusState.token)
+        assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 
     @Test fun scrollPreservesChosenCandidateAndRefreshValidatesActionSetsAndTapHighlights() {
@@ -763,7 +854,16 @@ class SelectionGestureTest {
         controller.onEntitySelected = { shown = it }
         feed("官方文档：https://portal.example.org/docs/getting-sta   \r\nrted\r\n")
 
-        // Single-tap temporary highlight spans work when not in selection mode and clear when selection starts.
+        // Single-tap temporary highlight spans clear and notify mokeOnUserInput on terminal input (R2-N2).
+        var unboundMenuOpen = true
+        view.mokeOnUserInput = Runnable { unboundMenuOpen = false }
+        view.setTapHighlightSpans(intArrayOf(0, 10, 52, 1, 0, 3))
+        assertArrayEquals(intArrayOf(0, 10, 52, 1, 0, 3), view.tapHighlightSpans)
+        view.mokePrepareForUserInput()
+        assertNull(view.tapHighlightSpans)
+        assertFalse(unboundMenuOpen)
+        view.mokeOnUserInput = null
+
         view.setTapHighlightSpans(intArrayOf(0, 10, 52, 1, 0, 3))
         assertArrayEquals(intArrayOf(0, 10, 52, 1, 0, 3), view.tapHighlightSpans)
 
@@ -772,18 +872,36 @@ class SelectionGestureTest {
         assertNull(view.tapHighlightSpans)
 
         val selected = checkNotNull(shown)
-        val session = com.briqt.moke.ui.EntityMenuSession(selected.hit)
+        val session = EntityMenuSession(selected.hit)
         session.selectChoice(1)
         controller.updateEntitySelection(selected, choice = 1)
         assertArrayEquals(intArrayOf(0, 10, 52), view.selectionSpans)
 
         // Scroll output so rows 0..1 move into scrollback history; refresh + syncHit preserve choice = 1.
-        feed("\r\n".repeat(7))
+        // Force a draw/syncViewport pass so TerminalView shifts its cursor selectors by the exact same delta.
+        val shiftLines = 7
+        feed("\r\n".repeat(shiftLines))
+        view.draw(android.graphics.Canvas())
         assertTrue(controller.current(selected))
         session.syncHit(selected.hit)
         assertEquals(1, session.choice)
-        assertTrue(selected.hit.spans.first().row < 0)
+        val expectedRow0 = selected.hit.spans.first().row
+        assertTrue(expectedRow0 < 0)
+        assertArrayEquals(intArrayOf(expectedRow0, 10, 52), view.selectionSpans)
         assertEquals("https://portal.example.org/docs/getting-sta", view.selectedText)
+
+        // R2-S3: Switch back to "Whole address" (choice = 0) AFTER scrolling and assert exact shifted handle coords.
+        session.selectChoice(0)
+        controller.updateEntitySelection(selected, choice = 0)
+        assertArrayEquals(intArrayOf(expectedRow0, 10, 52, expectedRow0 + 1, 0, 3), view.selectionSpans)
+        val sel = IntArray(4)
+        cursors().getSelectors(sel)
+        assertArrayEquals(intArrayOf(expectedRow0, expectedRow0 + 1, 10, 3), sel)
+        assertEquals("https://portal.example.org/docs/getting-started", view.selectedText)
+
+        // Switch back to choice = 1 and copy.
+        session.selectChoice(1)
+        controller.updateEntitySelection(selected, choice = 1)
         controller.performContentAction(TextAction.COPY_LINK, selected, choice = session.choice)
         val cm = view.context.getSystemService(ClipboardManager::class.java)
         assertEquals("https://portal.example.org/docs/getting-sta", cm.primaryClip?.getItemAt(0)?.text)

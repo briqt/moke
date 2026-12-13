@@ -353,6 +353,7 @@ fun TerminalScreen(
         view.setMokeScrollMode(swipeMode.ordinal)
         view.mokeOnUserInput = Runnable {
             ts.noteUserInput()
+            if (entityMenu?.bound == false) entityMenu = null
             swipeMode = ScrollMode.SMART
             view.setMokeScrollMode(ScrollMode.SMART.ordinal)
         }
@@ -380,14 +381,25 @@ fun TerminalScreen(
         // A tap during a selection only ends the selection (the view does not report it as a tap).
         controller.onLinkTapped = { link ->
             panelOpen = false
-            entityMenu = EntityMenuState(link, bound = false)
+            entityMenu = EntityMenuState(
+                selection = link,
+                bound = false,
+                pasteSession = controller.createBoundPasteSession(bound = false, initiallyFocused = false),
+            )
             entityMenuTouched = false
             linkTapAt = android.os.SystemClock.elapsedRealtime()
         }
         controller.onEntitySelected = { selected ->
             panelOpen = false
             boundSelectionOwner = selected
-            entityMenu = EntityMenuState(selected, bound = true)
+            entityMenu = EntityMenuState(
+                selection = selected,
+                bound = true,
+                pasteSession = controller.createBoundPasteSession(
+                    bound = true,
+                    initiallyFocused = composeView.hasWindowFocus(),
+                ),
+            )
             entityMenuTouched = false
         }
         controller.onEntityReleased = { selected ->
@@ -777,18 +789,8 @@ fun TerminalScreen(
                         val link = menu.selection
                         val session = menu.session
                         val hit = session.hit
-                        val initialPaste = remember(menu, windowFocused) {
-                            if (menu.bound) controller.selectionPasteState(mintConsentToken = true)
-                            else TerminalController.SelectionPasteState(canPaste = false, announcesUpload = false)
-                        }
                         val pasteState = remember(menu, windowFocused, clipVersion) {
-                            if (!menu.bound) {
-                                TerminalController.SelectionPasteState(canPaste = false, announcesUpload = false)
-                            } else if (initialPaste.token != null && initialPaste.token.generation == clipVersion) {
-                                initialPaste
-                            } else {
-                                controller.selectionPasteState(mintConsentToken = false)
-                            }
+                            menu.pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
                         }
                         val anchorTop = entityMenuAnchorsTop(
                             spans = session.activeSpans,
@@ -1358,6 +1360,7 @@ private fun openUrl(context: Context, url: String) = openWebUrl(context, url)
 private class EntityMenuState(
     val selection: ContentSelection,
     val bound: Boolean,
+    val pasteSession: TerminalController.BoundPasteSession,
     val session: EntityMenuSession = EntityMenuSession(selection.hit),
 )
 

@@ -464,6 +464,46 @@ class TerminalController(
         return SelectionPasteState(canPaste = canPaste, announcesUpload = announcesUpload, token = token)
     }
 
+    /**
+     * Mints at most one [PasteConsentToken] for the lifetime of a single bound selection menu instance
+     * (and only if the window had focus when that menu opened). Focus loss or any clipboard mutation
+     * permanently revokes upload consent for that menu instance while keeping [canPaste] and the button
+     * label live without reading `primaryClip`.
+     */
+    internal class BoundPasteSession(
+        private val controller: TerminalController,
+        private val bound: Boolean,
+        initiallyFocused: Boolean,
+    ) {
+        private val initial: SelectionPasteState = if (bound) {
+            controller.selectionPasteState(mintConsentToken = initiallyFocused)
+        } else {
+            SelectionPasteState(canPaste = false, announcesUpload = false, token = null)
+        }
+        private var consentRevoked: Boolean = !initiallyFocused || initial.token == null
+
+        fun currentState(windowFocused: Boolean, clipVersion: Long): SelectionPasteState {
+            if (!bound) return SelectionPasteState(canPaste = false, announcesUpload = false, token = null)
+            if (!windowFocused) {
+                consentRevoked = true
+            }
+            val token = initial.token
+            if (!consentRevoked && token != null && token.generation == clipVersion) {
+                val live = controller.selectionPasteState(mintConsentToken = false)
+                if (live.announcesUpload) {
+                    return SelectionPasteState(canPaste = live.canPaste, announcesUpload = true, token = token)
+                }
+                consentRevoked = true
+                return live
+            }
+            consentRevoked = true
+            return controller.selectionPasteState(mintConsentToken = false)
+        }
+    }
+
+    internal fun createBoundPasteSession(bound: Boolean, initiallyFocused: Boolean = true): BoundPasteSession =
+        BoundPasteSession(this, bound = bound, initiallyFocused = initiallyFocused)
+
     /** Pastes from the active selection menu; upload consent holds only when [token] still matches the single read clip. */
     internal fun pasteFromSelection(token: PasteConsentToken? = null) {
         val session = view?.currentSession ?: return
