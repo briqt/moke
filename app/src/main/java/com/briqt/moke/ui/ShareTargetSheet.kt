@@ -100,11 +100,12 @@ private fun ShareFileSummary(request: ShareUpload) {
             }
         }
     }
+    val files = pluralStringResource(R.plurals.share_title, count, count)
     val name = summary?.name
     val label = when {
-        name == null -> pluralStringResource(R.plurals.share_title, count, count)
+        name == null -> files
         count == 1 -> name
-        else -> stringResource(R.string.share_files_named, name, count)
+        else -> stringResource(R.string.share_files_named, name, files)
     }
     val size = summary?.bytes?.let { " · " + Formatter.formatShortFileSize(context, it) }.orEmpty()
     Text(label + size, style = MaterialTheme.typography.bodyLarge)

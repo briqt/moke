@@ -808,7 +808,7 @@
         <item quantity="one">%1$d file</item>
         <item quantity="other">%1$d files</item>
     </plurals>
-    <string name="share_files_named">%1$s and others (%2$d files)</string>
+    <string name="share_files_named">%1$s and others (%2$s total)</string>
     <string name="share_upload_hint">Uploads to a temporary folder on the remote host and tries to insert the paths without pressing Enter.</string>
     <string name="share_submit">Upload and insert paths</string>
     <string name="share_no_session">No sessions available. Connect to SSH or mosh, then choose attachments from the terminal.</string>
