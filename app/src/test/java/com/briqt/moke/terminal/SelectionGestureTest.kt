@@ -231,7 +231,7 @@ class SelectionGestureTest {
         assertEquals(1, keyboard)
     }
 
-    @Test fun pageMenuOwnsLinkActionsWhileTheFloatingBarKeepsPaste() {
+    @Test fun entityMenuSuppressesDuplicateActionModeUntilHandleIsDragged() {
         val url = "https://example.org/docs"
         var shown: ContentSelection? = null
         var released: ContentSelection? = null
@@ -241,24 +241,45 @@ class SelectionGestureTest {
         press(true)
         val selected = checkNotNull(shown)
         assertEquals(url, selected.hit.url)
+        assertTrue(view.isSelectingText)
         val cursors = cursors()
-        val mode = checkNotNull(cursors.actionMode)
-        assertEquals(1, mode.menu.size())
-        assertNotNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
-        controller.performContentAction(TextAction.SHARE, selected)
+        // No duplicate native ActionMode paste bubble while EntityActionMenu owns the selection.
+        assertNull(cursors.actionMode)
+        assertArrayEquals(intArrayOf(1, 0, url.length - 1), view.selectionSpans)
+
+        // Integrated paste works directly through TerminalController without a native ActionMode
+        // and exits selection mode on user input.
+        assertFalse(controller.selectionPasteState().canPaste)
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText("", "pasted-cmd"))
+        assertTrue(controller.selectionPasteState().canPaste)
+        controller.pasteFromSelection(announcedUpload = false)
+        assertEquals("pasted-cmd", output.toString("UTF-8"))
+        assertFalse(view.isSelectingText)
+        output.reset()
+
+        // Re-select the link, share it, and verify handle drag releases EntityActionMenu & activates ActionMode.
+        shown = null
+        press(true)
+        val reselected = checkNotNull(shown)
+        assertNull(cursors.actionMode)
+        controller.performContentAction(TextAction.SHARE, reselected)
         assertEquals(listOf(url), opened)
+
         val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
             .get(cursors) as TextSelectionHandleView
         cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
-        mode.invalidate()
-        assertSame(selected, released)
+        assertSame(reselected, released)
+        assertNull(view.selectionSpans)
+        val mode = checkNotNull(cursors.actionMode)
         assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNotNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertNotNull(mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(mode.menu.findItem(TextAction.OPEN.ordinal + 1))
     }
 
-    @Test fun copyOnlyLinkOmitsShareWhileFloatingSelectionKeepsPaste() {
+    @Test fun copyOnlyAndUncertainLinksSupportImmediateOneTapCopyWithoutNativeActionMode() {
         var shown: ContentSelection? = null
-        controller.canForwardLink = { false }
-        controller.onEntitySelected = { shown = it }
         for (text in listOf("http://127.0.0.1:8080/view end", "https://docs.example.org:80...  end")) {
             setup()
             shown = null
@@ -270,13 +291,47 @@ class SelectionGestureTest {
             val selected = checkNotNull(shown)
             assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), selected.hit.actions)
             assertEquals(listOf(TextAction.COPY_LINK), com.briqt.moke.ui.entityMenuActions(selected.hit, 0, alive = true))
-            val menu = checkNotNull(cursors().actionMode).menu
-            assertEquals(1, menu.size())
-            assertNotNull(menu.findItem(TextAction.PASTE.ordinal + 1))
+            assertNull(cursors().actionMode)
             controller.performContentAction(TextAction.SHARE, selected, choice = 0)
             assertTrue(opened.isEmpty())
+            // 1-tap copy with explicit choice = 0 copies immediately.
+            controller.performContentAction(TextAction.COPY_LINK, selected, choice = 0)
+            val clip = view.context.getSystemService(ClipboardManager::class.java).primaryClip
+            assertEquals(selected.hit.url, clip?.getItemAt(0)?.text)
             view.dismissTextSelectionMode()
         }
+    }
+
+    @Test fun candidateSwitchUpdatesPerRowHighlightSpansHandlesAndSelectedText() {
+        // Resize emulator to exact 56-column TUI layout and long-press the padded wrapped URL.
+        view.mEmulator.resize(56, 8, 10, 20)
+        var shown: ContentSelection? = null
+        controller.onEntitySelected = { shown = it }
+        feed("官方文档：https://portal.example.org/docs/getting-sta   \r\nrted\r\n")
+        val point = view.getPointX(15).toFloat()
+        val downEvent = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, point, view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downEvent) } finally { downEvent.recycle() }
+
+        val selected = checkNotNull(shown)
+        assertTrue(selected.hit.inferred)
+        assertEquals("https://portal.example.org/docs/getting-started", selected.hit.url)
+        assertNull(cursors().actionMode)
+        assertArrayEquals(intArrayOf(0, 10, 52, 1, 0, 3), view.selectionSpans)
+
+        // Switching to candidate 1 ("First line only") updates spans, handle selectors, and selectedText.
+        controller.updateEntitySelection(selected, choice = 1)
+        assertArrayEquals(intArrayOf(0, 10, 52), view.selectionSpans)
+        val sel = IntArray(4)
+        cursors().getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 0, 10, 52), sel)
+        assertEquals("https://portal.example.org/docs/getting-sta", view.selectedText)
+
+        // Switching back to candidate 0 ("Whole address") restores both rows.
+        controller.updateEntitySelection(selected, choice = 0)
+        assertArrayEquals(intArrayOf(0, 10, 52, 1, 0, 3), view.selectionSpans)
+        cursors().getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 1, 10, 3), sel)
+        assertEquals("https://portal.example.org/docs/getting-started", view.selectedText)
     }
 
     @Test fun rowsJoinedByInferenceOfferTheWholeAddressAndItsFirstRow() {

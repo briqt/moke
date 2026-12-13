@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.DirectoryEvidence
 import com.briqt.moke.core.uniffi.ForwardEndpoint
+import com.briqt.moke.core.uniffi.GridSpan
 import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
@@ -92,8 +93,25 @@ internal class DirectoryAnchor(
     }
 }
 
-/** One address the link menu can act on. */
-internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)
+/** One address the link menu can act on, including its exact per-row grid spans. */
+internal data class LinkChoice(
+    val url: String,
+    val forward: ForwardEndpoint?,
+    val actions: List<TextAction>,
+    val spans: List<GridSpan>,
+)
+
+/** Flat triples `[row, startCol, endColInclusive, ...]` for [com.termux.view.TerminalRenderer]. */
+internal fun List<GridSpan>.toRowSpans(): IntArray {
+    val out = IntArray(size * 3)
+    forEachIndexed { index, span ->
+        val base = index * 3
+        out[base] = span.row
+        out[base + 1] = span.startCol
+        out[base + 2] = (span.endCol - 1).coerceAtLeast(span.startCol)
+    }
+    return out
+}
 
 /**
  * The whole recognized address first; when its rows were joined by inference, also at most two shorter ones (up
@@ -102,11 +120,12 @@ internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, v
 internal val TextHit.linkChoices: List<LinkChoice>
     get() {
         val whole = url ?: return emptyList()
-        return listOf(LinkChoice(whole, forward, actions)) + candidates.map { LinkChoice(it.url, it.forward, it.actions) }
+        return listOf(LinkChoice(whole, forward, actions, spans)) +
+            candidates.map { LinkChoice(it.url, it.forward, it.actions, it.spans) }
     }
 
-/** Whether the user must pick an address before any action: it was joined by inference or may be cut. */
-internal val TextHit.needsChoice: Boolean get() = url != null && (inferred || mayBeCut)
+/** Whether the user must explicitly confirm or choose before external open/share. */
+internal val TextHit.needsChoice: Boolean get() = url != null && (inferred || mayBeCut || needsConfirm)
 
 object TerminalLinks {
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
@@ -153,12 +172,18 @@ internal class ContentSelection(
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.mRows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence) ?: return false
+        fun spansShifted(oldSpans: List<GridSpan>, newSpans: List<GridSpan>): Boolean =
+            oldSpans.size == newSpans.size && oldSpans.zip(newSpans).all { (old, new) ->
+                old.row.toLong() - delta == new.row.toLong() && old.startCol == new.startCol && old.endCol == new.endCol
+            }
         if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
-            next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut ||
-            next.candidates.map { it.url } != hit.candidates.map { it.url } ||
-            next.spans.size != hit.spans.size || hit.spans.zip(next.spans).any { (old, new) ->
-                old.row.toLong() - delta != new.row.toLong() || old.startCol != new.startCol || old.endCol != new.endCol
-            }) return false
+            next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut || next.needsConfirm != hit.needsConfirm ||
+            next.joins != hit.joins ||
+            next.candidates.size != hit.candidates.size ||
+            hit.candidates.zip(next.candidates).any { (old, new) ->
+                old.url != new.url || old.forward != new.forward || !spansShifted(old.spans, new.spans)
+            } ||
+            !spansShifted(hit.spans, next.spans)) return false
         row = shifted.toInt()
         caps = capabilities
         evidence = currentEvidence

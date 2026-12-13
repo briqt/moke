@@ -374,6 +374,40 @@ class TerminalController(
         }
     }
 
+    internal data class SelectionPasteState(val canPaste: Boolean, val announcesUpload: Boolean)
+
+    internal fun selectionPasteState(): SelectionPasteState {
+        val canPaste = clipboard.hasPrimaryClip()
+        val announcesUpload = canPaste && canUploadAttachments() &&
+            Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription)
+        return SelectionPasteState(canPaste = canPaste, announcesUpload = announcesUpload)
+    }
+
+    /** Pastes from the active selection menu; upload consent holds only when [announcedUpload] matches the clip. */
+    internal fun pasteFromSelection(announcedUpload: Boolean) {
+        val session = view?.currentSession ?: return
+        paste(session, announcedUpload && canUploadAttachments() &&
+            Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription))
+    }
+
+    /** Updates the highlighted per-row spans and selection handles when the user picks a candidate in the menu. */
+    internal fun updateEntitySelection(link: ContentSelection, choice: Int) {
+        val v = view ?: return
+        if (!current(link)) return
+        val target = link.hit.linkChoices.getOrNull(choice.coerceAtLeast(0))
+        val spans = target?.spans ?: link.hit.spans
+        val first = spans.firstOrNull() ?: return
+        val last = spans.lastOrNull() ?: return
+        v.updateEntitySelection(
+            first.row,
+            first.startCol,
+            last.row,
+            (last.endCol - 1).coerceAtLeast(last.startCol),
+            spans.toRowSpans(),
+            target?.url ?: link.hit.copyText,
+        )
+    }
+
     override fun onSingleTapUp(e: MotionEvent?) {
         val v = view ?: return
         val link = if (e != null && v.isGridTouch(e)) {
@@ -412,8 +446,11 @@ class TerminalController(
         // Links and paths get their own menu with the full target; the floating bar keeps paste reachable.
         val entityMenu = selected != null && entity != null && onEntitySelected != null
         if (entityMenu) onEntitySelected?.invoke(selected)
+        val entitySpans = entity?.spans?.toRowSpans()
         return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
-            last?.row ?: row, last?.endCol?.minus(1) ?: column, entity?.copyText) {
+            last?.row ?: row, last?.endCol?.minus(1)?.coerceAtLeast(last.startCol) ?: column, entity?.copyText) {
+            override fun hostShowsActions() = entityMenu
+            override fun rowSpans() = entitySpans
             override fun isCurrent() = selected != null && current(selected)
             override fun actions(free: Boolean): List<SelectionContent.Item> {
                 if (free && entityMenu) onEntityReleased?.invoke(selected)

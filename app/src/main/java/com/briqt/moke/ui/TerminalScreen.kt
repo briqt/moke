@@ -375,11 +375,13 @@ fun TerminalScreen(
         controller.directoryEvidence = { currentDirectory() }
         // A tap during a selection only ends the selection (the view does not report it as a tap).
         controller.onLinkTapped = { link ->
+            panelOpen = false
             entityMenu = EntityMenuState(link, bound = false)
             entityMenuTouched = false
             linkTapAt = android.os.SystemClock.elapsedRealtime()
         }
         controller.onEntitySelected = { selected ->
+            panelOpen = false
             entityMenu = EntityMenuState(selected, bound = true)
             entityMenuTouched = false
         }
@@ -722,6 +724,15 @@ fun TerminalScreen(
                     // 画在面板之后：面板开着时点链接，操作条不能被盖住。
                     entityMenu?.let { menu ->
                         val link = menu.selection
+                        val pasteState = remember(menu, windowFocused) {
+                            if (menu.bound) controller.selectionPasteState()
+                            else TerminalController.SelectionPasteState(canPaste = false, announcesUpload = false)
+                        }
+                        val anchorTop = entityMenuAnchorsTop(
+                            spans = link.hit.spans,
+                            topRow = topRow,
+                            visibleRows = view.mEmulator?.mRows ?: 0,
+                        )
                         fun close() {
                             if (entityMenu !== menu) return
                             entityMenu = null
@@ -731,6 +742,20 @@ fun TerminalScreen(
                             hit = link.hit,
                             alive = alive,
                             previewTarget = previewTarget,
+                            canPaste = pasteState.canPaste,
+                            announcesUpload = pasteState.announcesUpload,
+                            onPaste = {
+                                if (entityMenu === menu) {
+                                    val upload = pasteState.announcesUpload
+                                    close()
+                                    controller.pasteFromSelection(upload)
+                                }
+                            },
+                            onChoiceChanged = { choice ->
+                                if (entityMenu === menu && menu.bound) {
+                                    controller.updateEntitySelection(link, choice)
+                                }
+                            },
                             onInteract = { entityMenuTouched = true },
                             directoryUnknown = link.hit.entity == TextEntity.RELATIVE_PATH &&
                                 link.hit.path?.resolved == null && previewAvailable,
@@ -741,7 +766,13 @@ fun TerminalScreen(
                                 }
                             },
                             onDismiss = ::close,
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            modifier = if (anchorTop) {
+                                Modifier.align(Alignment.TopCenter)
+                                    .padding(start = 12.dp, end = 12.dp, top = if (searchOpen) 76.dp else 10.dp)
+                            } else {
+                                Modifier.align(Alignment.BottomCenter)
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                            },
                         )
                     }
                 }

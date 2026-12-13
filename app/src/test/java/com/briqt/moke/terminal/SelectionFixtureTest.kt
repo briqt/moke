@@ -160,6 +160,7 @@ class SelectionFixtureTest {
                 val candidates = link.getJSONArray("candidates").let { a -> List(a.length()) { a.getString(it) } }
                 assertEquals(name, candidates, hit.candidates.map { it.url })
                 assertEquals(name, link.optBoolean("may_be_cut", false), hit.mayBeCut)
+                assertEquals(name, link.optBoolean("needs_confirm", false), hit.needsConfirm)
                 val first = when (link.getString("action")) {
                     "forward" -> TextAction.FORWARD_OPEN
                     // The host or port may be cut: it can be copied, never opened.
