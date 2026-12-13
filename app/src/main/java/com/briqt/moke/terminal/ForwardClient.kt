@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -67,6 +68,15 @@ private class ForwardPipe(
     private val remaining = AtomicInteger(2)
 
     fun start() {
+        try {
+            // Both pumps can be inside local socket I/O when the remote stream is evicted.
+            channel.observeEviction(::close)
+        } catch (_: IllegalStateException) {
+            // Listener shutdown may already have released the native handle.
+            close()
+            return
+        }
+        if (closed.get()) return
         pump {
             socket.getInputStream().copyTo(channel.outputStream, 32 * 1024)
             channel.shutdownWrite()
@@ -86,11 +96,21 @@ private class ForwardPipe(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        finished(this)
         try {
-            socket.close()
+            // Whichever path wins close must signal truncated output, including
+            // a pump that observed the failure before the eviction callback ran.
+            if (channel.evicted) socket.setSoLinger(true, 0)
+        } catch (_: IOException) {
+            // Still release the socket if it no longer accepts option changes.
         } finally {
-            channel.close()
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // The other endpoint may have closed concurrently.
+            } finally {
+                finished(this)
+                channel.close()
+            }
         }
     }
 }

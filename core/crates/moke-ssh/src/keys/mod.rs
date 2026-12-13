@@ -226,7 +226,7 @@ fn is_encrypted_normalized(pem: &str) -> bool {
             .is_some_and(|e| !e.eq_ignore_ascii_case("none"))
     };
     match detect(pem) {
-        Format::Ppk => return ppk_encrypted(),
+        Format::Ppk => return ppk::loaded_encryption(pem).unwrap_or_else(ppk_encrypted),
         Format::OpenSsh => {
             if let Some(cipher) = openssh::loaded_cipher_name(pem) {
                 return cipher != "none";

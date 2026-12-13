@@ -3,6 +3,8 @@
 
 //! Blocking channel operations. Reads and writes may run on separate platform threads.
 
+use std::sync::Arc;
+
 use crate::SshError;
 use moke_ssh::{self as ssh, runtime::block_on};
 
@@ -62,11 +64,24 @@ impl SshShell {
     }
 }
 
+#[uniffi::export(foreign)]
+pub trait SshStreamObserver: Send + Sync {
+    fn on_eviction(&self);
+}
+
 #[derive(uniffi::Object)]
 pub struct SshStream(pub(crate) ssh::ByteStream);
 
 #[uniffi::export]
 impl SshStream {
+    pub fn observe_eviction(&self, observer: Arc<dyn SshStreamObserver>) {
+        self.0.on_eviction(move || observer.on_eviction());
+    }
+
+    pub fn evicted(&self) -> bool {
+        self.0.evicted()
+    }
+
     pub fn read(&self, max: u32) -> Result<SshChannelRead, SshError> {
         Ok(block_on(self.0.read(max))?.into())
     }

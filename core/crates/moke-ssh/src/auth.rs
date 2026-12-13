@@ -68,15 +68,22 @@ impl Authentication {
 
     async fn derive<T: Send + 'static>(
         &self,
+        encrypted: bool,
         work: impl FnOnce() -> Result<T, SshError> + Send + 'static,
     ) -> Result<T, SshError> {
         let stop = self.stop.clone();
         let disconnected = self.disconnected.clone();
         let derive = async move {
-            let permit = DERIVATION_SLOT
-                .acquire()
-                .await
-                .map_err(|_| SshError::Cancelled)?;
+            let permit = if encrypted {
+                Some(
+                    DERIVATION_SLOT
+                        .acquire()
+                        .await
+                        .map_err(|_| SshError::Cancelled)?,
+                )
+            } else {
+                None
+            };
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 // Cancellation can race both the permit and the blocking pool's queue.
@@ -118,7 +125,7 @@ impl Authentication {
             None
         };
         let key = self
-            .derive(move || {
+            .derive(crate::keys::is_encrypted(&pem), move || {
                 crate::keys::load_private_key(&pem, Some(&passphrase))
                     .map(Arc::new)
                     .map_err(|_| SshError::AuthFailed)
@@ -248,6 +255,7 @@ mod tests {
     use crate::runtime::block_on;
     use russh::{client, keys::PublicKeyOrCertificate, server};
     use ssh_key::private::Ed25519Keypair;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Peer;
     impl client::Handler for Peer {
@@ -330,7 +338,7 @@ mod tests {
             let (release, gate) = std::sync::mpsc::channel();
             let worker = tokio::spawn(async move {
                 running
-                    .derive(move || {
+                    .derive(true, move || {
                         started.send(()).unwrap();
                         gate.recv_timeout(Duration::from_secs(10)).unwrap();
                         Ok(())
@@ -349,8 +357,12 @@ mod tests {
             assert_eq!(DERIVATION_SLOT.available_permits(), 0);
 
             let queued = Authentication::new(Stop::new(), Stop::new());
-            let pending =
-                queued.derive(|| -> Result<(), SshError> { panic!("cancelled work ran") });
+            let ran = Arc::new(AtomicBool::new(false));
+            let observed = ran.clone();
+            let pending = queued.derive(true, move || {
+                observed.store(true, Ordering::Release);
+                Ok(())
+            });
             tokio::pin!(pending);
             assert!(
                 timeout(Duration::from_millis(10), &mut pending)
@@ -363,14 +375,49 @@ mod tests {
             release.send(()).unwrap();
 
             let next = Authentication::new(Stop::new(), Stop::new());
-            next.derive(|| Ok(())).await.unwrap();
+            next.derive(true, || Ok(())).await.unwrap();
+            assert!(!ran.load(Ordering::Acquire));
             next.disconnected.cancel();
             assert_eq!(
-                next.derive(|| Ok(())).await,
+                next.derive(true, || Ok(())).await,
                 Err(SshError::Io {
                     kind: IoKind::Reset
                 })
             );
+        });
+    }
+
+    #[test]
+    fn plain_keys_do_not_wait_for_an_encrypted_key_derivation() {
+        block_on(async {
+            let _busy = DERIVATION_SLOT.acquire().await.unwrap();
+            let mut auth = Authentication::new(Stop::new(), Stop::new());
+            for pem in [
+                include_str!("../tests/fixtures/keys/corpus/ossh-ed25519-plain"),
+                include_str!("../tests/fixtures/keys/corpus/ppk3-ed25519-plain"),
+                include_str!("../tests/fixtures/keys/corpus/p8-ecdsa384-plain"),
+                include_str!("../tests/fixtures/keys/corpus/pem-rsa2048-plain"),
+            ] {
+                timeout(
+                    Duration::from_secs(2),
+                    auth.load(Hop::Target, pem.into(), Some("unused".into())),
+                )
+                .await
+                .expect("plain key waited for a derivation permit")
+                .unwrap();
+            }
+
+            let encrypted = include_str!("../tests/fixtures/keys/corpus/ppk3-ed25519-enc");
+            let shadowed = format!("{encrypted}\nencryption: none");
+            assert!(crate::keys::is_encrypted(&shadowed));
+            let pending = auth.load(Hop::Target, shadowed, Some("pw-test".into()));
+            tokio::pin!(pending);
+            assert!(
+                timeout(Duration::from_millis(30), &mut pending)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
         });
     }
 

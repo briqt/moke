@@ -185,7 +185,7 @@ internal class RustSshHooks(
                 SshIoKind.UNREACHABLE -> NoRouteToHostException(context.localized(R.string.net_err_target_unreachable))
                 SshIoKind.UNKNOWN_HOST -> UnknownHostException(context.localized(R.string.ssh_unknown_host))
                 SshIoKind.RESET -> SocketException(context.localized(R.string.ssh_connection_reset))
-                SshIoKind.OTHER -> SocketException(context.localized(R.string.session_connect_failed))
+                SshIoKind.OTHER -> failed()
             }
             is SshException.HostKeyRejected, is SshException.HostKeyChanged ->
                 IOException(hostKeyNotice ?: context.localized(R.string.hostkey_changed_rejected))

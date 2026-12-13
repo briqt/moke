@@ -12,6 +12,7 @@ import kotlin.concurrent.withLock
 
 internal interface ControlConnection : ForwardClient, AutoCloseable {
     val exec: SshExec
+    fun ping(): Boolean
 }
 
 /**
@@ -29,7 +30,6 @@ internal class MoshControlConnector(
     private var closed = false
     private var busy = false
     private var forwardHolds = 0
-    private var retireWhenIdle = false
     private var timer: ScheduledFuture<*>? = null
     private val reaper = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "moke-mosh-ctl-reaper").apply { isDaemon = true }
@@ -41,13 +41,25 @@ internal class MoshControlConnector(
         } catch (failure: IOException) {
             // A channel refusal is a server reply. A transport failure can leave a stale socket looking alive.
             if (failure is SocketException || failure is SocketTimeoutException || failure is UnknownHostException) {
-                synchronized(lock) { retireWhenIdle = true }
+                checkRoute(connection)
             }
             throw failure
         }
-        // A completed command on a pinned route also clears an earlier timeout, regardless of exit status.
-        synchronized(lock) { retireWhenIdle = outcome == SshExecOutcome.StillOpen }
+        if (outcome == SshExecOutcome.StillOpen) checkRoute(connection)
         outcome.tmuxOutput()
+    }
+
+    // Never replay the failed command. Protect a borrowed route only if the
+    // server still answers; a silent socket can look connected for minutes.
+    private fun checkRoute(connection: ControlConnection) {
+        val borrowed = synchronized(lock) { current === connection && forwardHolds > 0 }
+        if (borrowed && connection.ping()) return
+        synchronized(lock) {
+            if (current !== connection) return
+            current = null
+            forwardHolds = 0
+        }
+        connection.close()
     }
 
     fun acquire(): ControlConnection = withConnection { connection ->
@@ -62,8 +74,8 @@ internal class MoshControlConnector(
         synchronized(lock) {
             if (connection !== current || forwardHolds == 0) return
             forwardHolds--
-            settleIfIdle()
-        }?.close()
+            scheduleIfIdle()
+        }
     }
 
     private fun <T> withConnection(block: (ControlConnection) -> T): T = calls.withLock {
@@ -79,7 +91,6 @@ internal class MoshControlConnector(
                     check(!closed)
                     current = null
                     forwardHolds = 0
-                    retireWhenIdle = false
                 }
                 cached?.close()
                 val fresh = connect()
@@ -97,8 +108,8 @@ internal class MoshControlConnector(
         } finally {
             synchronized(lock) {
                 busy = false
-                settleIfIdle()
-            }?.close()
+                scheduleIfIdle()
+            }
         }
     }
 
@@ -107,14 +118,9 @@ internal class MoshControlConnector(
         timer = null
     }
 
-    /** Called under lock. Return a stale route for immediate teardown outside the lock. */
-    private fun settleIfIdle(): ControlConnection? {
-        if (closed || busy || forwardHolds != 0 || current == null) return null
+    private fun scheduleIfIdle() {
+        if (closed || busy || forwardHolds != 0 || current == null) return
         cancelExpiry()
-        if (retireWhenIdle) {
-            retireWhenIdle = false
-            return current.also { current = null }
-        }
         // A cancelled timer may already be waiting on the lock. Check its identity before retiring a route.
         lateinit var task: ScheduledFuture<*>
         task = reaper.schedule({
@@ -126,7 +132,6 @@ internal class MoshControlConnector(
             idle?.close()
         }, idleMillis, TimeUnit.MILLISECONDS)
         timer = task
-        return null
     }
 
     override fun close() {

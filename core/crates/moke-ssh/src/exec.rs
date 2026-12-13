@@ -103,7 +103,9 @@ fn close_channel(channel: Channel<client::Msg>) {
     let (reader, writer) = channel.split();
     drop(reader);
     runtime::runtime().spawn(async move {
-        let _ = timeout(Duration::from_secs(1), writer.close()).await;
+        // The caller has already returned. Allow a congested sender to recover
+        // while still bounding the lifetime of this detached task.
+        let _ = timeout(Duration::from_secs(30), writer.close()).await;
     });
 }
 

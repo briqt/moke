@@ -4,6 +4,7 @@ import com.briqt.moke.core.uniffi.SshChannelRead
 import com.briqt.moke.core.uniffi.SshPty
 import com.briqt.moke.core.uniffi.SshShell
 import com.briqt.moke.core.uniffi.SshStream
+import com.briqt.moke.core.uniffi.SshStreamObserver
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,6 +61,12 @@ internal class RustDirectStream(private val stream: SshStream, private val hooks
             }
         }
     }
+
+    fun observeEviction(abort: () -> Unit) = stream.observeEviction(object : SshStreamObserver {
+        override fun onEviction() = abort()
+    })
+
+    val evicted: Boolean get() = stream.evicted()
 
     fun shutdownWrite() = hooks.call { stream.shutdownWrite() }
 

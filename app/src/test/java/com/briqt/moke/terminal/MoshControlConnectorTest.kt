@@ -14,12 +14,18 @@ import org.junit.Test
 class MoshControlConnectorTest {
     private class Connection(
         private val openFailure: IOException? = null,
+        private val pong: Boolean = true,
         private val command: (String) -> SshExecOutcome = { SshExecOutcome.Closed(0, it, null) },
     ) : ControlConnection {
         @Volatile override var alive = true
         val closed = CountDownLatch(1)
         val closes = AtomicInteger()
         val calls = AtomicInteger()
+        val probes = AtomicInteger()
+        override fun ping(): Boolean {
+            probes.incrementAndGet()
+            return pong
+        }
         override val exec = SshExec {
             openFailure?.let { throw it }
             object : SshExecChannel {
@@ -56,6 +62,7 @@ class MoshControlConnectorTest {
                 if (expected == null) assertNull(control.exec("first"))
                 else assertSame(expected, assertThrows(IOException::class.java) { control.exec("first") })
                 assertEquals(if (expected === timeout) 0 else 1, first.calls.get())
+                assertEquals(0, first.probes.get())
                 assertEquals(1, first.closes.get())
                 assertEquals(0, replacement.calls.get())
                 assertEquals("next", control.exec("next"))
@@ -83,7 +90,25 @@ class MoshControlConnectorTest {
         }
     }
 
-    @Test fun aTimeoutNeverTearsDownBorrowedForwards() {
+    @Test fun silentBorrowedRouteIsClosedAndLateReleasesDoNotUnpinItsReplacement() {
+        val stale = Connection(openFailure = SocketTimeoutException(), pong = false)
+        val next = Connection()
+        val routes = ArrayDeque(listOf(stale, next))
+        MoshControlConnector { routes.removeFirst() }.use { control ->
+            val old = control.acquire()
+            assertThrows(SocketTimeoutException::class.java) { control.exec("timeout") }
+            assertEquals(1, stale.probes.get())
+            assertEquals(1, stale.closes.get())
+            assertEquals(0, next.calls.get())
+            assertEquals("fresh", control.exec("fresh"))
+            val lease = control.acquire()
+            control.release(old)
+            assertTrue(lease.alive)
+            control.release(lease)
+        }
+    }
+
+    @Test fun aTimeoutPreservesBorrowedForwardsWhenTheServerAnswers() {
         val pinned = Connection { SshExecOutcome.StillOpen }
         MoshControlConnector { pinned }.use { control ->
             val one = control.acquire()
@@ -94,12 +119,13 @@ class MoshControlConnectorTest {
             assertTrue(pinned.alive)
             assertEquals(0, pinned.closes.get())
             control.release(two)
-            assertEquals(1, pinned.closes.get())
+            assertEquals(1, pinned.probes.get())
+            assertEquals(0, pinned.closes.get())
         }
         assertEquals(1, pinned.closes.get())
     }
 
-    @Test fun aLaterResponseClearsSuspicionWhileAForwardIsPinned() {
+    @Test fun aResponsiveForwardRouteCanRunTheNextCommand() {
         val pinned = Connection {
             if (it == "slow") throw SocketTimeoutException()
             SshExecOutcome.Closed(0, it, null)

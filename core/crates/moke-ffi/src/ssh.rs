@@ -316,6 +316,9 @@ impl SshConnection {
     pub fn alive(&self) -> bool {
         self.0.alive()
     }
+    pub fn ping(&self) -> bool {
+        block_on(self.0.ping())
+    }
     /// Wait off the UI thread for either hop to end or for a local disconnect.
     pub fn wait_disconnected(&self) {
         block_on(self.0.wait_disconnected())

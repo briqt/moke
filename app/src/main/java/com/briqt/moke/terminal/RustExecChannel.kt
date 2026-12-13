@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import android.util.Log
 import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshExecHandle
 import com.briqt.moke.terminal.sftp.RustSftpClient
@@ -18,6 +19,8 @@ internal class RustSshConnection(
 
     @Volatile private var watcherEnded = false
     override val alive: Boolean get() = !closed.get() && !watcherEnded && runCatching { connection.alive() }.getOrDefault(false)
+
+    override fun ping(): Boolean = alive && runCatching { connection.ping() }.getOrDefault(false)
 
     fun openShell(size: TerminalWindowSize, command: String?): RustShell =
         RustShell(hooks.call { connection.openShell(size.pty(), command) }, hooks)
@@ -43,7 +46,7 @@ internal class RustSshConnection(
             try {
                 if (!closed.get()) connection.waitDisconnected()
             } catch (_: Exception) {
-                // A failed wait can no longer protect a listener blocked in accept().
+                if (!closed.get()) Log.w("moke", "SSH disconnect watcher failed")
             } finally {
                 watcherEnded = true
                 closeListeners()

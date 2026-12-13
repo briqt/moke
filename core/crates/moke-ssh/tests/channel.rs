@@ -3,7 +3,8 @@
 
 //! Scripted channel messages for failure and timing cases independent of system tools.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moke_ssh::{
@@ -19,6 +20,37 @@ const PTY: Pty = Pty {
     px: 720,
     py: 640,
 };
+
+const MIB: usize = 1024 * 1024;
+const BLOCK: usize = 32 * 1024;
+const FORWARD_BURST: usize = 12 * MIB;
+const SHELL_BURST: usize = 32 * MIB;
+
+fn burst(session: &mut server::Session, id: ChannelId, len: usize) -> Result<(), russh::Error> {
+    for block in 0..len / BLOCK {
+        session.data(id, vec![(block % 251) as u8; BLOCK])?;
+    }
+    Ok(())
+}
+
+fn verify_chunk(chunk: ChannelRead, count: &mut usize) {
+    let ChannelRead::Data(data) = chunk else {
+        panic!("unexpected EOF")
+    };
+    assert!(!data.is_empty());
+    let mut remaining = data.as_slice();
+    while !remaining.is_empty() {
+        let n = remaining.len().min(BLOCK - *count % BLOCK);
+        let expected = (*count / BLOCK % 251) as u8;
+        assert!(
+            remaining[..n].iter().all(|&b| b == expected),
+            "wrong bytes at {}",
+            *count
+        );
+        remaining = &remaining[n..];
+        *count += n;
+    }
+}
 
 struct Peer;
 
@@ -37,6 +69,7 @@ impl SshHooks for Peer {
 #[derive(Default)]
 struct Server {
     echo: Option<ChannelId>,
+    controls: Option<Arc<Credits>>,
 }
 
 impl server::Handler for Server {
@@ -58,7 +91,7 @@ impl server::Handler for Server {
 
     async fn channel_open_direct_tcpip(
         &mut self,
-        _: Channel<server::Msg>,
+        channel: Channel<server::Msg>,
         _: &str,
         _: u32,
         _: &str,
@@ -66,6 +99,9 @@ impl server::Handler for Server {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if let Some(controls) = &self.controls {
+            controls.streams.lock().unwrap().push(channel.id());
+        }
         reply.accept().await;
         Ok(())
     }
@@ -125,9 +161,14 @@ impl server::Handler for Server {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         match data {
+            b"pause" => {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Ok(())
+            }
             b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
-            b"flood" => session.data(id, vec![0; 3 * 1024 * 1024]),
-            b"terminal-flood" => session.data(id, vec![0; 130 * 1024 * 1024]),
+            b"flood" => burst(session, id, 18 * MIB),
+            b"forward-burst" => burst(session, id, FORWARD_BURST),
+            b"terminal-flood" => burst(session, id, SHELL_BURST),
             _ => {
                 self.echo = Some(id);
                 session.data(id, data.to_vec())
@@ -239,6 +280,19 @@ fn cancelling_pending_reads_does_not_close_the_other_channel() {
 }
 
 #[test]
+fn a_silent_route_can_look_alive_but_fails_the_bounded_probe() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        assert!(session.ping().await);
+        shell.write(b"pause").await.unwrap();
+        assert!(!session.ping().await);
+        assert!(session.alive());
+        session.close();
+        assert!(!session.ping().await);
+    });
+}
+
+#[test]
 fn transport_loss_is_not_channel_eof() {
     with_session(async |session| {
         let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
@@ -283,11 +337,19 @@ fn unread_forward_does_not_block_terminal_or_keepalives() {
             ChannelRead::Data(b"ready".to_vec())
         );
 
+        let other = session.open_direct_tcpip("test", 80).await.unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tunnel.on_eviction(move || {
+            let _ = tx.send(());
+        });
         tunnel.write(b"flood").await.unwrap();
         assert_eq!(
             shell.read(32).await.unwrap(),
             ChannelRead::Data(b"pong".to_vec())
         );
+        rx.await.unwrap();
+        assert!(tunnel.evicted());
+        assert!(!other.evicted());
         shell.write(b"input").await.unwrap();
         assert_eq!(
             shell.read(32).await.unwrap(),
@@ -299,39 +361,88 @@ fn unread_forward_does_not_block_terminal_or_keepalives() {
                 kind: IoKind::Reset
             }
         );
+        other.write(b"still open").await.unwrap();
+        assert_eq!(
+            other.read(32).await.unwrap(),
+            ChannelRead::Data(b"still open".to_vec())
+        );
         assert!(session.alive());
     });
 }
 
 #[test]
-fn unread_terminal_does_not_block_forward_or_keepalives() {
+fn a_briefly_paused_forward_delivers_the_whole_burst() {
     with_session(async |session| {
-        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
         let tunnel = session.open_direct_tcpip("test", 80).await.unwrap();
-        tunnel.write(b"ready").await.unwrap();
+        tunnel.write(b"forward-burst").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut count = 0;
+        while count < FORWARD_BURST {
+            verify_chunk(tunnel.read(32768).await.unwrap(), &mut count);
+        }
+        assert_eq!(count, FORWARD_BURST);
+        tunnel.write(b"after").await.unwrap();
         assert_eq!(
             tunnel.read(32).await.unwrap(),
-            ChannelRead::Data(b"ready".to_vec())
+            ChannelRead::Data(b"after".to_vec())
         );
-
-        shell.write(b"terminal-flood").await.unwrap();
-        assert_eq!(
-            tunnel.read(32).await.unwrap(),
-            ChannelRead::Data(b"pong".to_vec())
-        );
-        tunnel.write(b"input").await.unwrap();
-        assert_eq!(
-            tunnel.read(32).await.unwrap(),
-            ChannelRead::Data(b"input".to_vec())
-        );
-        assert_eq!(
-            shell.read(1).await.unwrap_err(),
-            SshError::Io {
-                kind: IoKind::Reset
-            }
-        );
-        assert!(session.alive());
     });
+}
+
+async fn paused_terminal_recovers(session: SshSession) {
+    let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+    let tunnel = session.open_direct_tcpip("test", 80).await.unwrap();
+    tunnel.write(b"ready").await.unwrap();
+    assert_eq!(
+        tunnel.read(32).await.unwrap(),
+        ChannelRead::Data(b"ready".to_vec())
+    );
+
+    shell.write(b"terminal-flood").await.unwrap();
+    let mut count = 0;
+    verify_chunk(shell.read(32768).await.unwrap(), &mut count);
+    // Pause long enough to fill the terminal buffer and block the session
+    // reader. During that pause, the forward may slow down but must survive.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let forward = async {
+        tunnel.write(b"forward-burst").await.unwrap();
+        let mut received = 0;
+        while received < FORWARD_BURST {
+            verify_chunk(tunnel.read(32768).await.unwrap(), &mut received);
+        }
+        assert_eq!(received, FORWARD_BURST);
+    };
+    let resume = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while count < SHELL_BURST {
+            verify_chunk(shell.read(32768).await.unwrap(), &mut count);
+        }
+        assert_eq!(count, SHELL_BURST);
+    };
+    tokio::join!(forward, resume);
+    tunnel.write(b"after").await.unwrap();
+    assert_eq!(
+        tunnel.read(32).await.unwrap(),
+        ChannelRead::Data(b"after".to_vec())
+    );
+    shell.write(b"echo").await.unwrap();
+    assert_eq!(
+        shell.read(32).await.unwrap(),
+        ChannelRead::Data(b"echo".to_vec())
+    );
+    assert!(session.alive());
+}
+
+#[test]
+fn terminal_backpressure_preserves_output_and_forward() {
+    with_session(paused_terminal_recovers);
+}
+
+#[test]
+fn terminal_backpressure_through_jump_preserves_output_and_forward() {
+    block_on(with_jump(false, None, async |session, _, _| {
+        paused_terminal_recovers(session).await;
+    }));
 }
 
 #[test]
@@ -360,7 +471,20 @@ fn closing_a_channel_does_not_end_the_connection_but_closing_the_session_wakes_a
 
 // Run the target SSH endpoint inside the jump server's direct channel. Either
 // remote can now disconnect an otherwise idle route on demand.
-struct Jump(Option<tokio::sync::oneshot::Sender<server::Handle>>);
+struct Jump {
+    ready: Option<tokio::sync::oneshot::Sender<server::Handle>>,
+    fragmented: bool,
+    controls: Option<Arc<Credits>>,
+    delay_grant: bool,
+}
+
+#[derive(Default)]
+struct Credits {
+    streams: Mutex<Vec<ChannelId>>,
+    armed: AtomicBool,
+    due: tokio::sync::Notify,
+    withhold: bool,
+}
 
 impl server::Handler for Jump {
     type Error = russh::Error;
@@ -380,66 +504,289 @@ impl server::Handler for Jump {
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
-        let ready = self.0.take().unwrap();
+        let ready = self.ready.take().unwrap();
+        let fragmented = self.fragmented;
+        let server = Server {
+            controls: self.controls.clone(),
+            ..Default::default()
+        };
         tokio::spawn(async move {
-            let target =
-                server::run_stream(peer_config(), channel.into_stream(), Server::default())
-                    .await
-                    .unwrap();
+            let target = if fragmented {
+                // Split each 32 KiB echo into at least 128 messages, enough
+                // to fill the jump channel's queue before a window adjustment.
+                let (input, mut output) = tokio::io::split(channel.into_stream());
+                let (tx, rx) = tokio::io::duplex(1024 * 1024);
+                tokio::spawn(async move {
+                    let mut fragments = tokio::io::BufReader::with_capacity(256, rx);
+                    let _ = tokio::io::copy_buf(&mut fragments, &mut output).await;
+                });
+                server::run_stream(peer_config(), tokio::io::join(input, tx), server).await
+            } else {
+                server::run_stream(peer_config(), channel.into_stream(), server).await
+            }
+            .unwrap();
             let _ = ready.send(target.handle());
             let _ = target.await;
         });
         Ok(())
     }
+
+    fn adjust_window(&mut self, _: ChannelId, current: u32) -> u32 {
+        if let Some(controls) = &self.controls
+            && controls.armed.swap(false, Ordering::AcqRel)
+        {
+            controls.due.notify_one();
+            if controls.withhold {
+                // The next adjustment requires remaining credit < target / 2.
+                // A target of one suppresses all further grants.
+                return 1;
+            }
+            self.delay_grant = true;
+        }
+        current
+    }
+
+    async fn data(
+        &mut self,
+        _: ChannelId,
+        _: &[u8],
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if std::mem::take(&mut self.delay_grant) {
+            // Hold the queued WINDOW_ADJUST before the server flushes it.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Ok(())
+    }
+}
+
+async fn with_jump(
+    fragmented: bool,
+    controls: Option<Arc<Credits>>,
+    check: impl AsyncFnOnce(SshSession, server::Handle, server::Handle),
+) {
+    timeout(Duration::from_secs(43), async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop = Target {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            user: "user".into(),
+        };
+        let (tx, target) = tokio::sync::oneshot::channel();
+        let server = async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut config = peer_config();
+            if fragmented || controls.is_some() {
+                Arc::get_mut(&mut config).unwrap().window_size = 64 * 1024;
+            }
+            server::run_stream(
+                config,
+                socket,
+                Jump {
+                    ready: Some(tx),
+                    fragmented,
+                    controls,
+                    delay_grant: false,
+                },
+            )
+            .await
+        };
+        let connect = SshConnect::new(
+            hop.clone(),
+            Some(hop),
+            ConnectOptions::default(),
+            Arc::new(Peer),
+        );
+        let (jump, session) = tokio::join!(server, connect.connect());
+        let jump = jump.unwrap();
+        let session = session.unwrap();
+        assert!(session.alive());
+        check(session, jump.handle(), target.await.unwrap()).await;
+        let _ = jump.await;
+    })
+    .await
+    .unwrap();
 }
 
 #[test]
 fn either_remote_disconnect_wakes_an_idle_route_and_late_waiters() {
-    block_on(async {
-        for stop_jump in [true, false] {
-            timeout(Duration::from_secs(8), async {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let hop = Target {
-                    host: "127.0.0.1".into(),
-                    port: listener.local_addr().unwrap().port(),
-                    user: "user".into(),
+    for stop_jump in [true, false] {
+        block_on(with_jump(false, None, async |session, jump, target| {
+            let disconnect = async {
+                let handle = if stop_jump { jump } else { target };
+                tokio::task::yield_now().await;
+                handle
+                    .disconnect(
+                        russh::Disconnect::ByApplication,
+                        String::new(),
+                        String::new(),
+                    )
+                    .await
+                    .unwrap();
+            };
+            tokio::join!(session.wait_disconnected(), disconnect);
+            assert!(!session.alive());
+            session.wait_disconnected().await;
+            session.close();
+        }));
+    }
+}
+
+#[test]
+fn upload_and_echo_through_a_small_jump_window() {
+    block_on(with_jump(true, None, async |session, _, _| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        let payload: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let receive = async {
+            let mut count = 0;
+            while count < payload.len() {
+                let ChannelRead::Data(data) = shell.read(32768).await.unwrap() else {
+                    panic!("early EOF")
                 };
-                let (tx, target_handle) = tokio::sync::oneshot::channel();
-                let server = async move {
-                    let (socket, _) = listener.accept().await.unwrap();
-                    server::run_stream(peer_config(), socket, Jump(Some(tx))).await
-                };
-                let connect = SshConnect::new(
-                    hop.clone(),
-                    Some(hop),
-                    ConnectOptions::default(),
-                    Arc::new(Peer),
-                );
-                let (jump, session) = tokio::join!(server, connect.connect());
-                let jump = jump.unwrap();
-                let session = session.unwrap();
-                let target = target_handle.await.unwrap();
-                assert!(session.alive());
-                let disconnect = async {
-                    let handle = if stop_jump { jump.handle() } else { target };
-                    tokio::task::yield_now().await;
-                    handle
-                        .disconnect(
-                            russh::Disconnect::ByApplication,
-                            String::new(),
-                            String::new(),
-                        )
-                        .await
-                        .unwrap();
-                };
-                tokio::join!(session.wait_disconnected(), disconnect);
-                assert!(!session.alive());
-                session.wait_disconnected().await;
-                session.close();
-                let _ = jump.await;
-            })
-            .await
-            .unwrap();
-        }
+                assert_eq!(data, payload[count..count + data.len()]);
+                count += data.len();
+            }
+        };
+        let (result, ()) = tokio::join!(shell.write(&payload), receive);
+        result.unwrap();
+        session.close();
+    }));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    Delayed,
+    Overload,
+    Withheld,
+    Cancel,
+}
+
+fn pressure(grant: Grant) {
+    let credits = Arc::new(Credits {
+        withhold: matches!(grant, Grant::Withheld | Grant::Cancel),
+        ..Default::default()
     });
+    block_on(with_jump(
+        false,
+        Some(credits.clone()),
+        async |session, _, target| {
+            const DOWNLOADS: usize = 6;
+            let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+            let mut streams = Vec::new();
+            for _ in 0..DOWNLOADS {
+                streams.push(session.open_direct_tcpip("test", 80).await.unwrap());
+            }
+            let ids = credits.streams.lock().unwrap().clone();
+            assert_eq!(ids.len(), DOWNLOADS);
+            credits.armed.store(true, Ordering::Release);
+
+            let upload = async {
+                for i in 0..1024 {
+                    shell.write(&vec![(i % 251) as u8; BLOCK]).await?;
+                }
+                Ok::<_, SshError>(())
+            };
+            let echo = async {
+                let mut count = 0;
+                while count < 1024 * BLOCK {
+                    verify_chunk(shell.read(BLOCK as u32).await?, &mut count);
+                }
+                assert_eq!(count, 1024 * BLOCK);
+                Ok::<_, SshError>(())
+            };
+            let download = async {
+                credits.due.notified().await;
+                // Deliver 16 MiB per stream in ordered waves. Six 1 MiB
+                // waves fit the reserve; six 2 MiB waves can exhaust it.
+                let blocks = if grant == Grant::Delayed {
+                    MIB / BLOCK
+                } else {
+                    2 * MIB / BLOCK
+                };
+                let mut counts = [0; DOWNLOADS];
+                for first in (0..16 * MIB / BLOCK).step_by(blocks) {
+                    for block in first..first + blocks {
+                        for id in &ids {
+                            target
+                                .data(*id, vec![(block % 251) as u8; BLOCK])
+                                .await
+                                .expect("target send failed");
+                        }
+                    }
+                    for (stream, count) in streams.iter().zip(&mut counts) {
+                        let end = (first + blocks) * BLOCK;
+                        while *count < end {
+                            verify_chunk(stream.read(BLOCK as u32).await?, count);
+                        }
+                        assert_eq!(*count, end);
+                    }
+                }
+                Ok::<_, SshError>(())
+            };
+
+            let start = std::time::Instant::now();
+            let traffic = async { tokio::try_join!(upload, echo, download) };
+            tokio::pin!(traffic);
+            match grant {
+                Grant::Delayed | Grant::Overload | Grant::Withheld => {
+                    match traffic.await {
+                        Ok(_) => {
+                            assert!(grant != Grant::Withheld);
+                            assert!(start.elapsed() >= Duration::from_millis(250));
+                            assert!(session.alive());
+                        }
+                        Err(SshError::Io {
+                            kind: IoKind::Reset,
+                        }) if grant != Grant::Delayed => {
+                            assert!(
+                                (29..=40).contains(&start.elapsed().as_secs()),
+                                "unexpected reset at {:?}",
+                                start.elapsed()
+                            );
+                            session.wait_disconnected().await;
+                            assert!(!session.alive());
+                        }
+                        Err(error) => panic!("unexpected transfer failure: {error:?}"),
+                    }
+                    session.close();
+                }
+                Grant::Cancel => {
+                    assert!(timeout(Duration::from_secs(1), &mut traffic).await.is_err());
+                    assert!(!credits.armed.load(Ordering::Acquire));
+                    let closing = std::time::Instant::now();
+                    session.close();
+                    assert!(closing.elapsed() < Duration::from_millis(100));
+                    assert_eq!(
+                        timeout(Duration::from_secs(1), traffic)
+                            .await
+                            .unwrap()
+                            .unwrap_err(),
+                        SshError::Cancelled
+                    );
+                }
+            }
+        },
+    ));
+}
+
+#[test]
+fn delayed_jump_credit_preserves_concurrent_upload_echo_and_downloads() {
+    pressure(Grant::Delayed);
+}
+
+#[test]
+fn closing_a_jump_with_no_credit_releases_blocked_transfers() {
+    pressure(Grant::Cancel);
+}
+
+#[test]
+#[ignore = "waits for the full 30 second jump safety timeout"]
+fn exhausted_jump_reserve_without_credit_times_out() {
+    pressure(Grant::Withheld);
+}
+
+#[test]
+#[ignore = "can take the full 30 second jump safety timeout"]
+fn overloaded_jump_with_delayed_credit_finishes_or_disconnects() {
+    pressure(Grant::Overload);
 }

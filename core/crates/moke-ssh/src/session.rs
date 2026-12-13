@@ -298,7 +298,7 @@ impl SshConnect {
             .await??;
             let target = self
                 .login(
-                    channel.into_stream(),
+                    crate::channel::jump_stream(channel, route.jump.clone()),
                     &self.target,
                     Hop::Target,
                     &route.target,
@@ -418,6 +418,19 @@ impl SshSession {
             tokio::select! {
                 _ = self.route.target.cancelled() => {},
                 _ = self.disconnected.cancelled() => {},
+            }
+        }
+    }
+
+    /// Probe a suspect control route. Do not impose a missed-heartbeat policy
+    /// on idle sessions or wait for a blocked transport after cancellation.
+    pub async fn ping(&self) -> bool {
+        tokio::select! {
+            biased;
+            _ = self.wait_disconnected() => false,
+            reply = timeout(Duration::from_secs(3), self.target.handle.send_ping()) => {
+                // A dropped reply sender can also end the wait during teardown.
+                matches!(reply, Ok(Ok(()))) && self.alive()
             }
         }
     }

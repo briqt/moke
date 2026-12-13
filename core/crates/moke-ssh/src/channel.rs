@@ -2,24 +2,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pull-based terminal and forwarding channels. The SSH reader never calls the
-//! platform. A stalled channel is closed at its buffer limit, so it cannot
-//! block packet delivery or keepalive replies on the rest of the connection.
+//! platform. Terminals apply bounded backpressure. Forwarding channels keep
+//! draining independently and shed an overloaded stream at the memory limit.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex as StateLock};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StateLock, Weak};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client::Msg};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{IoKind, SshError, runtime, session::Stop};
 
 const MAX_READ: usize = 1024 * 1024;
-const FORWARD_LIMIT: usize = 1024 * 1024;
-// A terminal can fall behind during rendering and app transitions. Allow a
-// longer burst, but never silently splice output across a discarded region.
-const TERMINAL_LIMIT: usize = 128 * 1024 * 1024;
+const FORWARD_LIMIT: usize = 16 * 1024 * 1024;
+static FORWARDS: ForwardBudget = ForwardBudget::new(64 * 1024 * 1024);
+const TERMINAL_LIMIT: usize = 2 * 1024 * 1024;
+const JUMP_LIMIT: usize = 512 * 1024;
+// Leave room for window adjustments behind in-flight encrypted output when
+// the inner session cannot read until its current write makes progress.
+const JUMP_WRITE_LIMIT: usize = 8 * 1024 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
@@ -52,6 +60,8 @@ struct Pending {
     offset: usize,
     unread: usize,
     end: Option<End>,
+    // Only the jump stream uses poll_read; application readers use Notify.
+    reader: Option<Waker>,
 }
 
 // Keep allocations small even during large terminal bursts. Pack small
@@ -112,41 +122,177 @@ impl Pending {
     }
 }
 
-/// The SSH transport replenishes its window on arrival. Its per-channel
-/// receiver must always be drained, even if nobody calls read() for a while.
-struct Inbox {
+// Serialize admissions, never reads or channel I/O. Account for each byte
+// until it is consumed, evicted or dropped with the last unread handle.
+struct ForwardBudget {
     limit: usize,
-    state: StateLock<Pending>,
-    changed: Notify,
+    used: AtomicUsize,
+    streams: StateLock<Vec<Weak<Inbox>>>,
 }
 
-impl Inbox {
-    fn push(&self, data: &[u8]) -> Result<(), SshError> {
-        if data.is_empty() {
-            return Ok(());
+impl ForwardBudget {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+            streams: StateLock::new(Vec::new()),
         }
-        let mut pending = self.state.lock().unwrap();
+    }
+
+    fn push(&self, inbox: &Inbox, data: &[u8]) -> Result<(), SshError> {
+        let streams = self.streams.lock().unwrap();
+        let pending = inbox.state.lock().unwrap();
         if pending.end.is_some() {
             return Err(reset());
         }
-        if data.len() > self.limit - pending.unread {
-            // Detach the backlog under the lock, then free it outside the lock.
-            let backlog = std::mem::take(&mut *pending);
-            drop(pending);
-            drop(backlog);
+        let projected = pending.unread + data.len();
+        if projected > FORWARD_LIMIT {
+            self.evict(inbox, pending);
             return Err(reset());
         }
-        let wake = pending.unread == 0;
-        pending.append(data);
+        while self.used.load(Ordering::Relaxed) + data.len() > self.limit {
+            let mut largest = projected;
+            let mut victim = None;
+            for other in streams.iter().filter_map(Weak::upgrade) {
+                if std::ptr::eq(inbox, &*other) {
+                    continue;
+                }
+                let size = other.state.lock().unwrap().unread;
+                if size > largest {
+                    largest = size;
+                    victim = Some(other);
+                }
+            }
+            // A reader may have made space during the scan.
+            if self.used.load(Ordering::Relaxed) + data.len() <= self.limit {
+                break;
+            }
+            let Some(other) = victim else {
+                self.evict(inbox, pending);
+                return Err(reset());
+            };
+            let queue = other.state.lock().unwrap();
+            if queue.unread == largest {
+                self.evict(&other, queue);
+            }
+        }
+        self.used.fetch_add(data.len(), Ordering::Relaxed);
+        inbox.append(pending, data);
+        Ok(())
+    }
+
+    fn evict(&self, inbox: &Inbox, mut pending: std::sync::MutexGuard<'_, Pending>) {
+        let old = std::mem::take(&mut *pending);
+        self.used.fetch_sub(old.unread, Ordering::Relaxed);
+        // Publish eviction before a racing reader can observe the reset.
+        inbox.evicted.cancel();
+        pending.end = Some(Err(reset()));
         drop(pending);
-        if wake {
-            self.changed.notify_waiters();
+        inbox.changed.notify_waiters();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Flow {
+    Terminal,
+    Jump,
+    Forward(&'static ForwardBudget),
+}
+
+struct Inbox {
+    flow: Flow,
+    state: StateLock<Pending>,
+    changed: Notify,
+    space: Notify,
+    writing: AtomicBool,
+    evicted: Stop,
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        if let Flow::Forward(budget) = self.flow {
+            budget
+                .used
+                .fetch_sub(self.state.get_mut().unwrap().unread, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Inbox {
+    fn new(flow: Flow) -> Arc<Self> {
+        let inbox = Arc::new(Self {
+            flow,
+            state: StateLock::default(),
+            changed: Notify::new(),
+            space: Notify::new(),
+            writing: AtomicBool::new(false),
+            evicted: Stop::new(),
+        });
+        if let Flow::Forward(budget) = flow {
+            let mut streams = budget.streams.lock().unwrap();
+            streams.retain(|stream| stream.strong_count() > 0);
+            streams.push(Arc::downgrade(&inbox));
+        }
+        inbox
+    }
+
+    async fn push(&self, mut data: &[u8]) -> Result<(), SshError> {
+        if let Flow::Forward(budget) = self.flow {
+            return budget.push(self, data);
+        }
+        while !data.is_empty() {
+            let space = self.space.notified();
+            let waiting_on_write = self.writing.load(Ordering::Acquire);
+            let limit = match self.flow {
+                Flow::Terminal => TERMINAL_LIMIT,
+                Flow::Jump if waiting_on_write => JUMP_WRITE_LIMIT,
+                Flow::Jump => JUMP_LIMIT,
+                Flow::Forward(_) => unreachable!(),
+            };
+            {
+                let pending = self.state.lock().unwrap();
+                if pending.end.is_some() {
+                    return Err(reset());
+                }
+                let count = limit.saturating_sub(pending.unread).min(data.len());
+                if count > 0 {
+                    self.append(pending, &data[..count]);
+                    data = &data[count..];
+                    continue;
+                }
+            }
+            if waiting_on_write {
+                // Only a stuck outer write with its entire reserve exhausted
+                // can time out. A slow terminal can wait indefinitely.
+                timeout(Duration::from_secs(30), space).await?;
+            } else {
+                space.await;
+            }
         }
         Ok(())
     }
 
+    fn append(&self, mut pending: std::sync::MutexGuard<'_, Pending>, data: &[u8]) {
+        let wake = pending.unread == 0;
+        pending.append(data);
+        let reader = pending.reader.take();
+        drop(pending);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+        if wake {
+            self.changed.notify_waiters();
+        }
+    }
+
     fn finish(&self, result: End) {
-        self.state.lock().unwrap().end.get_or_insert(result);
+        let mut pending = self.state.lock().unwrap();
+        pending.end.get_or_insert(result);
+        let reader = pending.reader.take();
+        drop(pending);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
         self.changed.notify_waiters();
     }
 
@@ -158,7 +304,13 @@ impl Inbox {
             {
                 let mut pending = self.state.lock().unwrap();
                 if pending.unread != 0 {
-                    return Ok(ChannelRead::Data(pending.take(max)));
+                    let bytes = pending.take(max);
+                    if let Flow::Forward(budget) = self.flow {
+                        budget.used.fetch_sub(bytes.len(), Ordering::Relaxed);
+                    } else {
+                        self.space.notify_one();
+                    }
+                    return Ok(ChannelRead::Data(bytes));
                 }
                 if let Some(end) = &pending.end {
                     return Ok(ChannelRead::Eof {
@@ -187,13 +339,9 @@ struct Pump {
 }
 
 impl Stream {
-    fn pair(channel: Channel<Msg>, connection: Stop, limit: usize) -> (Self, Pump) {
+    fn pair(channel: Channel<Msg>, connection: Stop, flow: Flow) -> (Self, Pump) {
         let (channel, writer) = channel.split();
-        let inbox = Arc::new(Inbox {
-            limit,
-            state: StateLock::default(),
-            changed: Notify::new(),
-        });
+        let inbox = Inbox::new(flow);
         let stream = Self {
             connection,
             closed: Stop::new(),
@@ -212,11 +360,13 @@ impl Stream {
         let peer_closed = self.peer_closed.clone();
         let writer = self.writer.clone();
         let close_sent = self.close_sent.clone();
+        let evicted = self.inbox.evicted.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = connection.cancelled() => Err(SshError::Cancelled),
                 _ = closed.cancelled() => Err(SshError::Cancelled),
+                _ = evicted.cancelled() => Err(reset()),
                 result = pump.drain(shell) => result,
             };
             let failed = result.is_err();
@@ -314,7 +464,7 @@ impl Pump {
                 Some(ChannelMsg::Success) => return Ok(()),
                 Some(ChannelMsg::WindowAdjusted { .. }) => {}
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                    self.inbox.push(&data)?;
+                    self.inbox.push(&data).await?;
                 }
                 None | Some(ChannelMsg::Close) => return Err(reset()),
                 _ => return Err(SshError::protocol("terminal request refused")),
@@ -334,9 +484,9 @@ impl Pump {
                 },
             };
             match msg {
-                Some(ChannelMsg::Data { data }) => self.inbox.push(&data)?,
+                Some(ChannelMsg::Data { data }) => self.inbox.push(&data).await?,
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) if shell => {
-                    self.inbox.push(&data)?;
+                    self.inbox.push(&data).await?;
                 }
                 Some(ChannelMsg::ExitStatus { exit_status }) if shell => {
                     status = Some(exit_status);
@@ -365,6 +515,90 @@ impl Pump {
     }
 }
 
+/// A nested SSH session can spend an entire window waiting for writes. Keep
+/// draining the outer channel independently so its window updates can arrive.
+pub(crate) fn jump_stream(
+    channel: Channel<Msg>,
+    connection: Stop,
+) -> impl AsyncRead + AsyncWrite + Unpin + Send {
+    let (stream, pump) = Stream::pair(channel, connection, Flow::Jump);
+    let writer = stream.writer.make_writer();
+    let closed = stream.peer_closed.clone();
+    stream.start(pump, false);
+    JumpStream {
+        stream,
+        writer: Box::pin(writer),
+        closed: Box::pin(async move { closed.cancelled().await }),
+    }
+}
+
+struct JumpStream {
+    stream: Stream,
+    writer: Pin<Box<dyn AsyncWrite + Send>>,
+    closed: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl AsyncRead for JumpStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut pending = self.stream.inbox.state.lock().unwrap();
+        if pending.unread != 0 || buf.remaining() == 0 {
+            let count = buf.remaining().min(pending.unread);
+            pending.consume(count, |bytes| buf.put_slice(bytes));
+            self.stream.inbox.space.notify_one();
+            Poll::Ready(Ok(()))
+        } else if let Some(end) = &pending.end {
+            Poll::Ready(
+                end.as_ref()
+                    .map(|_| ())
+                    .map_err(|_| io::ErrorKind::ConnectionReset.into()),
+            )
+        } else {
+            pending.reader = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+impl JumpStream {
+    // A writer can be asleep with no remaining credit when the peer exits.
+    fn peer_closed(&mut self, cx: &mut Context<'_>) -> bool {
+        self.stream.peer_closed.stopped() || self.closed.as_mut().poll(cx).is_ready()
+    }
+}
+
+impl AsyncWrite for JumpStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.peer_closed(cx) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        let result = self.writer.as_mut().poll_write(cx, buf);
+        let inbox = &self.stream.inbox;
+        if inbox.writing.swap(result.is_pending(), Ordering::AcqRel) != result.is_pending() {
+            inbox.space.notify_one();
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.writer.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.peer_closed(cx) {
+            return Poll::Ready(Ok(()));
+        }
+        self.writer.as_mut().poll_shutdown(cx)
+    }
+}
+
 pub struct ShellChannel(Stream);
 
 impl ShellChannel {
@@ -374,7 +608,7 @@ impl ShellChannel {
         pty: Pty,
         command: Option<&str>,
     ) -> Result<Self, SshError> {
-        let (stream, mut pump) = Stream::pair(channel, connection, TERMINAL_LIMIT);
+        let (stream, mut pump) = Stream::pair(channel, connection, Flow::Terminal);
         stream
             .writer
             .request_pty(
@@ -424,9 +658,30 @@ pub struct ByteStream(Stream);
 
 impl ByteStream {
     pub(crate) fn new(channel: Channel<Msg>, connection: Stop) -> Self {
-        let (stream, pump) = Stream::pair(channel, connection, FORWARD_LIMIT);
+        let (stream, pump) = Stream::pair(channel, connection, Flow::Forward(&FORWARDS));
         stream.start(pump, false);
         Self(stream)
+    }
+
+    /// A local TCP peer may have both copy directions blocked in socket I/O.
+    /// Notify its owner independently, even if eviction raced registration.
+    pub fn on_eviction(&self, notify: impl FnOnce() + Send + 'static) {
+        let evicted = self.0.inbox.evicted.clone();
+        let closed = self.0.closed.clone();
+        let connection = self.0.connection.clone();
+        runtime::runtime().spawn(async move {
+            tokio::select! {
+                biased;
+                _ = evicted.cancelled() => { tokio::task::spawn_blocking(notify); }
+                _ = closed.cancelled() => {}
+                _ = connection.cancelled() => {}
+            }
+        });
+    }
+
+    /// A copy failure can reach the owner before the asynchronous notification.
+    pub fn evicted(&self) -> bool {
+        self.0.inbox.evicted.stopped()
     }
 
     pub async fn read(&self, max: u32) -> Result<ChannelRead, SshError> {
@@ -449,6 +704,27 @@ impl ByteStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_budget_evicts_only_the_largest_and_releases_unread_bytes() {
+        static BUDGET: ForwardBudget = ForwardBudget::new(20);
+        runtime::block_on(async {
+            let a = Inbox::new(Flow::Forward(&BUDGET));
+            let b = Inbox::new(Flow::Forward(&BUDGET));
+            let c = Inbox::new(Flow::Forward(&BUDGET));
+            a.push(&[1; 12]).await.unwrap();
+            b.push(&[2; 5]).await.unwrap();
+            c.push(&[3; 4]).await.unwrap();
+            assert_eq!(a.read(1).await.unwrap_err(), reset());
+            assert!(a.evicted.stopped());
+            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 9);
+            assert_eq!(b.read(2).await.unwrap(), ChannelRead::Data(vec![2; 2]));
+            drop(b);
+            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 4);
+            assert_eq!(c.push(&[3; 17]).await.unwrap_err(), reset());
+            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
+        });
+    }
 
     #[test]
     fn short_packets_use_small_allocations_and_transfer_ownership() {

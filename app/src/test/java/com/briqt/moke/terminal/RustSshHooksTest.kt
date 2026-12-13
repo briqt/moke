@@ -53,6 +53,7 @@ class RustSshHooksTest {
     // The native callback table is process-wide, but each test class loader has its own handle map.
     @Before fun registerCallbacks() {
         com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks.register(com.briqt.moke.core.uniffi.UniffiLib)
+        com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshStreamObserver.register(com.briqt.moke.core.uniffi.UniffiLib)
     }
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
@@ -227,13 +228,15 @@ class RustSshHooksTest {
             SshIoKind.RESET to SocketException::class.java,
             SshIoKind.UNREACHABLE to NoRouteToHostException::class.java,
             SshIoKind.UNKNOWN_HOST to UnknownHostException::class.java,
-            SshIoKind.OTHER to SocketException::class.java,
         )
         for ((kind, type) in kinds) {
             val error = hooks.translate(SshException.Io(kind))
             assertEquals(type, error.javaClass)
             assertEquals(RecoveryKind.RETRY, error.networkRecovery()?.kind)
         }
+        val other = hooks.translate(SshException.Io(SshIoKind.OTHER))
+        assertEquals(java.io.IOException::class.java, other.javaClass)
+        assertNull(other.networkRecovery())
         val dial = hooks.translate(SshException.Dial("PROXY_AUTH")) as NetworkException
         assertEquals(network, dial.network)
         assertEquals(RecoveryKind.EDIT_NETWORK, dial.networkRecovery()?.kind)

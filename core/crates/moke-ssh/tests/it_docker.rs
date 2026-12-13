@@ -95,6 +95,7 @@ fn run(session: &SshSession, command: &str) -> ExecOutcome {
 
 fn check_login(session: SshSession) {
     assert!(session.alive());
+    assert!(block_on(session.ping()));
     assert_eq!(
         run(&session, "echo ok"),
         ExecOutcome::Closed {
@@ -106,6 +107,7 @@ fn check_login(session: SshSession) {
     session.close();
     session.close();
     assert!(!session.alive());
+    assert!(!block_on(session.ping()));
     assert!(matches!(
         block_on(session.open_exec()),
         Err(SshError::Cancelled)

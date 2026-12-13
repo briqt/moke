@@ -108,9 +108,17 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
 }
 
 impl Parsed<'_> {
+    fn encrypted(&self) -> Option<bool> {
+        match self.values.get("Encryption").copied()? {
+            "none" => Some(false),
+            "aes256-cbc" => Some(true),
+            _ => None,
+        }
+    }
+
     /// Argon2 parameters as the decryptor will read them, whenever it would run Argon2.
     fn kdf_ok(&self) -> bool {
-        if self.values.get("Encryption") != Some(&"aes256-cbc") {
+        if self.encrypted() != Some(true) {
             return true;
         }
         if self.version != 3 && !self.values.contains_key("Key-Derivation") {
@@ -125,6 +133,12 @@ impl Parsed<'_> {
     }
 }
 
+/// Match the loader's case-sensitive field, even when a later header with
+/// different capitalization would override it in the display header map.
+pub(crate) fn loaded_encryption(pem: &str) -> Option<bool> {
+    parse(pem)?.encrypted()
+}
+
 /// KDF bounds of the file as [`load`] reads it; text it cannot read passes, as loading fails anyway.
 pub(crate) fn has_safe_loaded_kdf(pem: &str) -> bool {
     parse(pem).is_none_or(|parsed| parsed.kdf_ok())
@@ -136,10 +150,10 @@ pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
     if !parsed.kdf_ok() {
         return Err(Fail::Invalid);
     }
-    let keypair = match parsed.values.get("Encryption").copied() {
-        Some("none") => decode_plain(&parsed.public, &parsed.private).ok_or(Fail::Invalid)?,
-        Some("aes256-cbc") => decode_encrypted(pem, passphrase)?,
-        _ => return Err(Fail::Invalid),
+    let keypair = if parsed.encrypted().ok_or(Fail::Invalid)? {
+        decode_encrypted(pem, passphrase)?
+    } else {
+        decode_plain(&parsed.public, &parsed.private).ok_or(Fail::Invalid)?
     };
     let comment = headers(pem)
         .and_then(|h| h.get("comment").map(|c| sanitize_comment(c)))
