@@ -67,6 +67,7 @@ internal class RustDirectStream(private val stream: SshStream, private val hooks
     })
 
     val evicted: Boolean get() = stream.evicted()
+    val peerClosedCleanly: Boolean get() = stream.peerClosedCleanly()
 
     fun shutdownWrite() = hooks.call { stream.shutdownWrite() }
 

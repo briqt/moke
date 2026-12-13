@@ -165,6 +165,13 @@ impl server::Handler for Server {
                 tokio::time::sleep(Duration::from_secs(11)).await;
                 Ok(())
             }
+            b"early-eof" | b"early-close" => {
+                session.data(id, vec![0x41; 64 * 1024])?;
+                if data == b"early-eof" {
+                    session.eof(id)?;
+                }
+                session.close(id)
+            }
             b"eof-only" => session.eof(id),
             b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
             b"flood" => burst(session, id, 18 * MIB),
@@ -330,6 +337,41 @@ fn completed_command_returns_without_waiting_for_channel_close() {
 }
 
 #[test]
+fn peer_close_during_upload_keeps_buffered_response_and_accepts_shutdown() {
+    with_session(async |session| {
+        for request in [b"early-eof".as_slice(), b"early-close"] {
+            let stream = session.open_direct_tcpip("test", 80).await.unwrap();
+            stream.write(request).await.unwrap();
+            // Synchronize with the channel close before consuming the response.
+            while stream.write(b"body").await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+            assert!(stream.peer_closed_cleanly());
+            stream.shutdown_write().await.unwrap();
+            let mut response = Vec::new();
+            while let ChannelRead::Data(bytes) = stream.read(4096).await.unwrap() {
+                response.extend(bytes);
+            }
+            assert_eq!(response, vec![0x41; 64 * 1024]);
+            stream.finish();
+            assert!(session.alive());
+        }
+    });
+}
+
+#[test]
+fn lost_transport_does_not_turn_a_failed_upload_into_a_peer_close() {
+    with_session(async |session| {
+        let stream = session.open_direct_tcpip("test", 80).await.unwrap();
+        stream.write(b"disconnect").await.unwrap();
+        session.wait_disconnected().await;
+        assert!(stream.read(1).await.is_err());
+        assert!(!stream.peer_closed_cleanly());
+        assert!(stream.shutdown_write().await.is_err());
+    });
+}
+
+#[test]
 fn completed_forward_waits_for_peer_close_after_drop_but_eventually_closes() {
     with_session(async |session| {
         let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
@@ -417,6 +459,8 @@ fn unread_forward_does_not_block_terminal_or_keepalives() {
         );
         rx.await.unwrap();
         assert!(tunnel.evicted());
+        assert!(!tunnel.peer_closed_cleanly());
+        assert!(tunnel.shutdown_write().await.is_err());
         assert!(!other.evicted());
         shell.write(b"input").await.unwrap();
         assert_eq!(
@@ -434,6 +478,45 @@ fn unread_forward_does_not_block_terminal_or_keepalives() {
             other.read(32).await.unwrap(),
             ChannelRead::Data(b"still open".to_vec())
         );
+        assert!(session.alive());
+    });
+}
+
+#[test]
+fn channel_closes_survive_a_congested_session_queue() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        let marker = session.open_direct_tcpip("test", 80).await.unwrap();
+        marker.write(b"ready").await.unwrap();
+        assert_eq!(
+            marker.read(32).await.unwrap(),
+            ChannelRead::Data(b"ready".to_vec())
+        );
+        let mut streams = Vec::new();
+        for _ in 0..24 {
+            streams.push(session.open_direct_tcpip("test", 80).await.unwrap());
+        }
+
+        // Stall the session reader, then enqueue more CLOSEs than the
+        // shared sender can hold. Each peer CLOSE produces one pong.
+        shell.write(b"terminal-flood").await.unwrap();
+        let mut count = 0;
+        verify_chunk(shell.read(32768).await.unwrap(), &mut count);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let expected = b"pong".repeat(streams.len());
+        drop(streams);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        while count < SHELL_BURST {
+            verify_chunk(shell.read(32768).await.unwrap(), &mut count);
+        }
+        let mut markers = Vec::new();
+        while markers.len() < expected.len() {
+            let ChannelRead::Data(data) = marker.read(1024).await.unwrap() else {
+                panic!("marker stream closed early")
+            };
+            markers.extend(data);
+        }
+        assert_eq!(markers, expected);
         assert!(session.alive());
     });
 }

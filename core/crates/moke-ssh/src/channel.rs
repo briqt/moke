@@ -63,6 +63,8 @@ struct Pending {
     offset: usize,
     unread: usize,
     end: Option<End>,
+    // EOF alone still permits writes. Only a protocol CLOSE ends both directions.
+    received_close: bool,
     // Only the jump stream uses poll_read; application readers use Notify.
     reader: Option<Waker>,
 }
@@ -366,6 +368,16 @@ struct Pump {
     inbox: Arc<Inbox>,
 }
 
+async fn close_writer(connection: &Stop, writer: &ChannelWriteHalf<Msg>) {
+    // The reader is already gone. Let a congested session drain its command
+    // queue, but never hold the writer after the route has been cancelled.
+    tokio::select! {
+        biased;
+        _ = connection.cancelled() => {}
+        _ = timeout(Duration::from_secs(30), writer.close()) => {}
+    }
+}
+
 impl Stream {
     fn pair(channel: Channel<Msg>, connection: Stop, flow: Flow) -> (Self, Pump) {
         let (channel, writer) = channel.split();
@@ -416,7 +428,7 @@ impl Stream {
             drop(pump);
             peer_closed.cancel();
             if failed && !connection.stopped() && close_sent.cancel_once() {
-                let _ = timeout(Duration::from_secs(1), writer.close()).await;
+                close_writer(&connection, &writer).await;
             }
         });
     }
@@ -466,24 +478,41 @@ impl Stream {
         .await
     }
 
+    fn peer_closed_cleanly(&self) -> bool {
+        let pending = self.inbox.state.lock().unwrap();
+        pending.received_close
+            && matches!(pending.end, Some(Ok(None)))
+            && !self.inbox.evicted.stopped()
+            && !self.connection.stopped()
+            && !self.closed.stopped()
+    }
+
     async fn shutdown_write(&self) -> Result<(), SshError> {
-        self.send(async {
-            let mut sent_eof = self.sent_eof.lock().await;
-            if !*sent_eof {
-                self.writer.eof().await?;
-                *sent_eof = true;
-            }
-            Ok(())
-        })
-        .await
+        let result = self
+            .send(async {
+                let mut sent_eof = self.sent_eof.lock().await;
+                if !*sent_eof {
+                    self.writer.eof().await?;
+                    *sent_eof = true;
+                }
+                Ok(())
+            })
+            .await;
+        // A peer may close immediately after its response. No EOF is owed
+        // to a closed channel, and its already queued output is still valid.
+        if result.is_err() && self.peer_closed_cleanly() {
+            return Ok(());
+        }
+        result
     }
 
     fn close(&self) {
         if self.closed.cancel_once() && !self.connection.stopped() && self.close_sent.cancel_once()
         {
             let writer = self.writer.clone();
+            let connection = self.connection.clone();
             runtime::runtime().spawn(async move {
-                let _ = timeout(Duration::from_secs(1), writer.close()).await;
+                close_writer(&connection, &writer).await;
             });
         }
     }
@@ -548,7 +577,10 @@ impl Pump {
                     // A forwarded TCP peer can still receive our remaining bytes.
                     self.inbox.finish(Ok(None));
                 }
-                Some(ChannelMsg::Close) => return Ok(status),
+                Some(ChannelMsg::Close) => {
+                    self.inbox.state.lock().unwrap().received_close = true;
+                    return Ok(status);
+                }
                 Some(_) => {}
                 // Losing the session task without a protocol close is a disconnect.
                 None => return Err(reset()),
@@ -728,6 +760,11 @@ impl ByteStream {
         self.0.inbox.evicted.stopped()
     }
 
+    /// A failed upload must not discard the response to a completed request.
+    pub fn peer_closed_cleanly(&self) -> bool {
+        self.0.peer_closed_cleanly()
+    }
+
     pub async fn read(&self, max: u32) -> Result<ChannelRead, SshError> {
         self.0.read(max).await
     }
@@ -740,15 +777,15 @@ impl ByteStream {
         self.0.shutdown_write().await
     }
 
-    /// Hand a fully drained, half-closed stream to its existing receiver task.
-    /// Missing EOF, unread data and explicit cancellation close immediately.
+    /// Hand a drained stream to its receiver after both EOFs or peer CLOSE.
+    /// Unread data and explicit cancellation close immediately.
     pub fn finish(&self) {
         let sent_eof = self.0.sent_eof.try_lock().is_ok_and(|sent| *sent);
         let drained = {
             let pending = self.0.inbox.state.lock().unwrap();
             pending.unread == 0 && matches!(pending.end, Some(Ok(None)))
         };
-        if sent_eof && drained && !self.evicted() {
+        if drained && (sent_eof || self.peer_closed_cleanly()) && !self.evicted() {
             self.0.finished.cancel();
         } else {
             self.close();

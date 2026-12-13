@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.NoHandle
 import com.briqt.moke.core.uniffi.SshApprovalKind
+import com.briqt.moke.core.uniffi.SshChannelRead
 import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshCredential
 import com.briqt.moke.core.uniffi.SshException
@@ -12,6 +13,8 @@ import com.briqt.moke.core.uniffi.SshHop
 import com.briqt.moke.core.uniffi.SshHostKeyInfo
 import com.briqt.moke.core.uniffi.SshHostKeyVerdict
 import com.briqt.moke.core.uniffi.SshIoKind
+import com.briqt.moke.core.uniffi.SshStream
+import com.briqt.moke.core.uniffi.SshStreamObserver
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
@@ -26,6 +29,7 @@ import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.terminal.sftp.SftpStatus
 import com.briqt.moke.terminal.sftp.SftpStatusException
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
+import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.Socket
@@ -161,6 +165,70 @@ class RustSshHooksTest {
             }
         } finally {
             HostKeyPrompt.autoTrust = savedTrust
+        }
+    }
+
+    @Test fun earlyResponseIsDeliveredBeforeCleanEofEvenWhenUploadingFails() {
+        val body = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        val header = "HTTP/1.1 413 Content Too Large\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        val reply = header.toByteArray() + body
+        val uploadStopped = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val stream = object : SshStream(NoHandle) {
+            var offset = 0
+            override fun write(data: ByteArray) { throw IOException("peer closed") }
+            override fun peerClosedCleanly(): Boolean {
+                uploadStopped.countDown()
+                return true
+            }
+            override fun read(max: UInt): SshChannelRead {
+                check(uploadStopped.await(3, TimeUnit.SECONDS))
+                if (offset == reply.size) return SshChannelRead.Eof(null)
+                val end = minOf(offset + max.toInt(), reply.size)
+                return SshChannelRead.Data(reply.copyOfRange(offset, end)).also { offset = end }
+            }
+            override fun observeEviction(observer: SshStreamObserver) {}
+            override fun evicted() = false
+            override fun finish() = finished.countDown()
+            override fun cancel() {}
+        }
+        withForwardedSocket({ stream }) { client ->
+            val post = "POST / HTTP/1.1\r\nContent-Length: 134217728\r\n\r\n"
+            client.getOutputStream().write(post.toByteArray() + ByteArray(256 * 1024))
+            client.shutdownOutput()
+            assertArrayEquals(reply, client.getInputStream().readBytes())
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun rejectedChannelCannotLookLikeAnEmptySuccessfulResponse() {
+        withForwardedSocket({ throw IOException("refused") }) { client ->
+            assertThrows(SocketException::class.java) { client.getInputStream().read() }
+        }
+    }
+
+    private fun withForwardedSocket(open: () -> SshStream, checkClient: (Socket) -> Unit) {
+        val done = CountDownLatch(1)
+        val native = object : SshConnection(NoHandle) {
+            override fun alive() = true
+            override fun disconnect() = done.countDown()
+            override fun waitDisconnected() = done.await()
+            override fun openDirectTcpip(host: String, port: UShort): SshStream = open()
+        }
+        RustSshConnection(native, hooks).use { connection ->
+            val forwards = PortForwards(object : ForwardCapable {
+                override fun acquireForwardClient() = connection
+                override fun releaseForwardClient(client: ForwardClient) {}
+            })
+            try {
+                val port = checkNotNull(forwards.start(PortForwards.Target(80)))
+                Socket("127.0.0.1", port).use { client ->
+                    client.soTimeout = 5000
+                    checkClient(client)
+                }
+            } finally {
+                forwards.stopAll()
+            }
         }
     }
 

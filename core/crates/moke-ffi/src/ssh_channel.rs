@@ -82,6 +82,10 @@ impl SshStream {
         self.0.evicted()
     }
 
+    pub fn peer_closed_cleanly(&self) -> bool {
+        self.0.peer_closed_cleanly()
+    }
+
     pub fn read(&self, max: u32) -> Result<SshChannelRead, SshError> {
         Ok(block_on(self.0.read(max))?.into())
     }

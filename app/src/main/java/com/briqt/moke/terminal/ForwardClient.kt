@@ -37,12 +37,12 @@ internal class DirectForwardListener(
                 opening.set(local)
                 val channel = try {
                     if (socket.isClosed) {
-                        local.close()
+                        local.abort()
                         break
                     }
                     connection.openDirectTcpip(target.host, target.port)
                 } catch (_: Exception) {
-                    local.close()
+                    local.abort()
                     continue
                 } finally {
                     opening.set(null)
@@ -56,8 +56,26 @@ internal class DirectForwardListener(
 
     override fun close() {
         socket.close()
-        opening.getAndSet(null)?.close()
+        opening.getAndSet(null)?.abort()
         clients.forEach { it.close() }
+    }
+}
+
+/** A failed open or a truncated response must not look like a clean EOF. */
+private fun Socket.abort() {
+    try {
+        setSoLinger(true, 0)
+    } catch (_: IOException) {
+        // Still close if a concurrent stop already retired the socket.
+    }
+    closeQuietly()
+}
+
+private fun Socket.closeQuietly() {
+    try {
+        close()
+    } catch (_: IOException) {
+        // The other endpoint may have closed concurrently.
     }
 }
 
@@ -71,6 +89,7 @@ private class ForwardPipe(
     private val closed = AtomicBoolean()
     private val remaining = AtomicInteger(2)
     @Volatile private var remoteEof = false
+    @Volatile private var earlyResponse = false
 
     fun start() {
         try {
@@ -82,22 +101,68 @@ private class ForwardPipe(
             return
         }
         if (closed.get()) return
-        pump {
-            socket.getInputStream().copyTo(channel.outputStream, 32 * 1024)
-            channel.shutdownWrite()
-        }
+        pump(::upload)
         pump {
             channel.inputStream.copyTo(socket.getOutputStream(), 32 * 1024)
             remoteEof = true
-            socket.shutdownOutput()
+            try {
+                socket.shutdownOutput()
+            } catch (_: IOException) {
+                // The client may have closed after receiving the final byte.
+            }
+        }
+    }
+
+    private fun upload() {
+        val input = socket.getInputStream()
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            // A local read failure always aborts. Only a failed remote write
+            // can mean that a complete early response still needs draining.
+            val n = input.read(buffer)
+            try {
+                if (n < 0) {
+                    channel.shutdownWrite()
+                    return
+                }
+                channel.outputStream.write(buffer, 0, n)
+            } catch (failure: IOException) {
+                if (!channel.peerClosedCleanly) throw failure
+                earlyResponse = true
+                return
+            }
         }
     }
 
     // Either side may finish sending first and continue to receive the response.
     private fun pump(copy: () -> Unit) {
         thread(isDaemon = true, name = "moke-fwd-stream") {
-            if (runCatching(copy).isFailure) close()
-            else if (remaining.decrementAndGet() == 0) release(completed = true)
+            if (runCatching(copy).isFailure) {
+                close()
+            } else if (remaining.decrementAndGet() == 0) {
+                if (earlyResponse) drainRequestTail()
+                release(completed = true)
+            }
+        }
+    }
+
+    // Closing with unread request bytes can reset TCP even without SO_LINGER.
+    // The response FIN has already been queued. Let the client observe it and
+    // stop uploading, without keeping a worker forever if it ignores the FIN.
+    private fun drainRequestTail() {
+        if (!socket.isOutputShutdown) return
+        try {
+            val input = socket.getInputStream()
+            val buffer = ByteArray(32 * 1024)
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (!closed.get()) {
+                val leftMillis = (deadline - System.nanoTime()) / 1_000_000L
+                if (leftMillis <= 0) return
+                socket.soTimeout = leftMillis.toInt()
+                if (input.read(buffer) < 0) return
+            }
+        } catch (_: IOException) {
+            // The client disconnected or the bounded drain timed out.
         }
     }
 
@@ -110,18 +175,10 @@ private class ForwardPipe(
             // failed read. Only a fully copied remote EOF permits a clean FIN.
             val evicted = channel.evicted
             if (evicted) Log.w("moke", "Forward buffer eviction: type=direct-tcpip count=${evictionCount.incrementAndGet()}")
-            if (evicted || !remoteEof) socket.setSoLinger(true, 0)
-        } catch (_: IOException) {
-            // Still release the socket if it no longer accepts option changes.
+            if (evicted || !remoteEof) socket.abort() else socket.closeQuietly()
         } finally {
-            try {
-                socket.close()
-            } catch (_: IOException) {
-                // The other endpoint may have closed concurrently.
-            } finally {
-                finished(this)
-                if (completed) channel.finish() else channel.close()
-            }
+            finished(this)
+            if (completed) channel.finish() else channel.close()
         }
     }
 }
