@@ -90,7 +90,8 @@ fn an_ellipsis_before_padding_or_a_border_is_a_cut() {
         assert_eq!(hit.url.as_deref(), Some(expected), "{line}");
         assert!(direct(&hit), "{line}: {hit:?}");
     }
-    // A border right after the address, with or without one blank.
+    // A border right after the address, with or without one blank; two or more blanks mean the
+    // address ended before the pane or box margin.
     for line in [
         "\u{2502}https://docs.example.org/x\u{2502} y",
         "\u{2502} https://docs.example.org/x \u{2502} y",
@@ -98,6 +99,11 @@ fn an_ellipsis_before_padding_or_a_border_is_a_cut() {
     ] {
         assert!(!direct(&at(&[line, ""], 40, (0, 8))), "{line}");
     }
+    assert!(direct(&at(
+        &["\u{2502} https://docs.example.org/x   \u{2502} y", ""],
+        45,
+        (0, 8)
+    )));
 }
 
 #[test]
@@ -117,12 +123,17 @@ fn a_host_that_does_not_round_trip_is_never_opened() {
 
 #[test]
 fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
-    let outer = "https://a.test/r?next=(https://b.test/b)";
-    let line = format!("see {outer} ok");
-    for col in [4, 10, 30, 40] {
-        let hit = at(&[&line, ""], 60, (0, col));
-        assert_eq!(hit.url.as_deref(), Some(outer), "{col}");
-        assert!(direct(&hit));
+    for outer in [
+        "https://a.test/r?next=(https://b.test/b)",
+        "https://a.test/r?url=https://b.test/b",
+        "https://a.test/r?x=1&url=https://b.test/b",
+    ] {
+        let line = format!("see {outer} ok");
+        for col in [4, 10, 28, (4 + outer.len() - 2) as i32] {
+            let hit = at(&[&line, ""], 60, (0, col));
+            assert_eq!(hit.url.as_deref(), Some(outer), "{outer} at {col}");
+            assert!(direct(&hit), "{outer} at {col}: {hit:?}");
+        }
     }
     // A list of addresses in one value is kept whole, but not opened without asking.
     for list in [
@@ -138,14 +149,21 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             assert!(!direct(&hit), "{list} at {col}: {hit:?}");
         }
     }
-    // Two addresses glued together by a scheme character (`.`, `+`, `-`, letter, digit) are never
-    // opened directly at any width, including soft-wrapped rows.
+    // Two addresses glued together by a scheme character (`.`, `+`, `-`, letter, digit), or a
+    // second address after `#`, a second `?`, or a nested query's `&name=`, are never opened
+    // directly at any width, including soft-wrapped rows.
     for glued in [
         "https://a.test/a.https://b.test/b",
         "https://a.test/a+https://b.test/b",
         "https://a.test/a-https://b.test/b",
         "https://a.test/axhttps://b.test/b",
         "https://a.test/a1HTTP://b.test/b",
+        "https://a.test/#frag?url=https://b.test/b",
+        "https://a.test/#frag?x=1&url=https://b.test/b",
+        "https://a.test/x?page=1#frag?url=https://b.test/b",
+        "https://a.test/r?a=1?url=https://b.test/b",
+        "https://a.test/r?a=https://b.test/x?k=1&url=https://c.test/c",
+        "https://a.test/r?a=https://b.test/b&url=https://c.test/c",
     ] {
         for width in [20usize, 24, 40, 70, 120] {
             let rows = chunks(glued, width);
@@ -335,20 +353,31 @@ fn web_literal_offsets(text: &str) -> Vec<usize> {
     out
 }
 
-fn valid_query_value_start(head: &str) -> bool {
-    let Some((_, query)) = head.split_once('?') else {
-        return false;
-    };
-    if query.contains('#') {
+/// Independent RFC-3986 component check for an unbracketed embedded URL prefix: the prefix must
+/// contain only the outer URL's own `://`, have no `#` fragment at all, and have its query (from
+/// the sole `?` before the embedded URL) end with `&name=` (or start with `name=`).
+fn is_top_level_query_param_prefix(head: &str) -> bool {
+    if head.matches("://").count() != 1 {
         return false;
     }
-    let item = query.rsplit(['?', '&']).next().unwrap_or("");
-    item.strip_suffix('=').is_some_and(|name| {
-        !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-    })
+    // In RFC 3986, `#` starts the fragment regardless of whether `?` appeared earlier or appears later.
+    if head.split_once('#').is_some() {
+        return false;
+    }
+    let parts: Vec<&str> = head.split('?').collect();
+    if parts.len() != 2 {
+        return false;
+    }
+    let last_param = parts[1].split('&').next_back().unwrap_or("");
+    match last_param.split_once('=') {
+        Some((name, "")) => {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        }
+        _ => false,
+    }
 }
 
 /// Any address offered to open directly is a contiguous part of the source and meets the allow-list,
@@ -362,6 +391,7 @@ fn every_direct_address_meets_the_allow_list() {
         "https://en.wikipedia.org/wiki/Foo_(bar)",
         "http://127.0.0.1:8080/x",
         "https://a.test/r?next=https://b.test/b",
+        "https://a.test/r?x=1&url=https://b.test/b",
         "https://example.com",
         "https://docs.example\u{3002}org/x",
         "https://docs.example\u{3002}%6frg/x",
@@ -373,6 +403,10 @@ fn every_direct_address_meets_the_allow_list() {
         "https://a.test/a-http://b.test/b",
         "https://a.test/a9HTTPS://b.test/b",
         "https://a.test/r?list=https://b.test/b+https://c.test/c",
+        "https://a.test/#frag?url=https://b.test/b",
+        "https://a.test/#frag?x=1&url=https://b.test/b",
+        "https://a.test/r?a=1?url=https://b.test/b",
+        "https://a.test/r?a=https://b.test/x?k=1&url=https://c.test/c",
     ];
     let before = [
         "", "", "(", "[", "<", "\"", "'", "url=", "|", "\u{2502}", "x", "see:", "\u{ff08}", "a|",
@@ -406,6 +440,8 @@ fn every_direct_address_meets_the_allow_list() {
         "+https://b.test/b",
         "-http://b.test/b",
         "xHTTPS://b.test/b",
+        "#frag?url=https://b.test/b",
+        "?a=1?url=https://b.test/b",
         ")[b](https://b.test/b)",
     ];
     let lead = ["", "see ", "  ", "\u{2502} ", "| "];
@@ -489,7 +525,7 @@ fn every_direct_address_meets_the_allow_list() {
                         '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
                     ]);
                     assert!(
-                        valid_query_value_start(head) || in_brackets,
+                        is_top_level_query_param_prefix(head) || in_brackets,
                         "{what} embedded web literal at {pos} (head={head:?})"
                     );
                 } else {

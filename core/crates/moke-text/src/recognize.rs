@@ -78,15 +78,19 @@ fn all_schemes(text: &str, range: Range<usize>) -> Vec<usize> {
 }
 
 /// Whether `head` (from the start of an outer address up to an embedded scheme) ends right at the
-/// value start of a query parameter (`?name=` or `&name=`, before any `#`).
+/// value start of a top-level query parameter (`?name=` or `&name=`, with no `#`, no extra `?`,
+/// and no earlier embedded `://` in the query).
 fn query_value_start(head: &str) -> bool {
+    if head.contains('#') {
+        return false;
+    }
     let Some((_, query)) = head.split_once('?') else {
         return false;
     };
-    if query.contains('#') {
+    if query.contains("://") {
         return false;
     }
-    let item = query.rsplit(['?', '&']).next().unwrap_or("");
+    let item = query.rsplit('&').next().unwrap_or("");
     item.strip_suffix('=').is_some_and(|name| {
         !name.is_empty()
             && name
@@ -461,7 +465,9 @@ impl Line {
     }
 
     /// Whether a border (a box line or a vertical bar) follows `offset` on its row, after at most one
-    /// blank; `at_end` tells whether a border follows the end of the text.
+    /// blank; `at_end` tells whether a border follows the end of the text. Two or more blanks before
+    /// a border mean the token ended before the pane or box margin (such as a short address in the
+    /// left pane of a vertical split), rather than running up against it.
     fn border_near(&self, offset: usize, at_end: bool) -> bool {
         let index = self.cells.partition_point(|c| c.bytes.start < offset);
         let row = index
