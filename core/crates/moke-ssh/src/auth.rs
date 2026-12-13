@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse as Challenge};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::PrivateKeyWithHashAlg;
 use tokio::time::timeout;
+use zeroize::Zeroizing;
 
 use crate::{Credential, SshError, TailscaleAuthKind};
 
@@ -39,10 +40,14 @@ pub(crate) async fn authenticate<H: Handler>(
         match credential {
             Credential::Password(password) => authenticate_password(handle, user, password).await,
             Credential::Key { pem, passphrase } => {
-                let key =
-                    tokio::task::spawn_blocking(move || load_key(&pem, passphrase.as_deref()))
-                        .await
-                        .map_err(|_| SshError::AuthFailed)??;
+                let pem = Zeroizing::new(pem);
+                let passphrase = Zeroizing::new(passphrase);
+                let key = tokio::task::spawn_blocking(move || {
+                    crate::keys::load_private_key(&pem, passphrase.as_deref())
+                })
+                .await
+                .map_err(|_| SshError::AuthFailed)?
+                .map_err(|_| SshError::AuthFailed)?;
                 let hash = if key.algorithm().is_rsa() {
                     handle.best_supported_rsa_hash().await?.flatten()
                 } else {
@@ -58,10 +63,6 @@ pub(crate) async fn authenticate<H: Handler>(
         }
     })
     .await?
-}
-
-fn load_key(pem: &str, passphrase: Option<&str>) -> Result<PrivateKey, SshError> {
-    russh::keys::decode_secret_key(pem, passphrase).map_err(|_| SshError::AuthFailed)
 }
 
 async fn authenticate_password<H: Handler>(

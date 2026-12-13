@@ -60,6 +60,7 @@ pub(crate) fn has_safe_kdf(pem: &str, headers: &HashMap<String, String>) -> bool
 }
 
 struct Parsed<'a> {
+    version: u32,
     values: HashMap<&'a str, &'a str>,
     public: Vec<u8>,
     private: Zeroizing<Vec<u8>>,
@@ -77,9 +78,11 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
         };
         let (key, value) = (&line[..sep], &line[sep + 2..]);
         if let Some(v) = key.strip_prefix(MAGIC) {
-            version = Some(v.parse::<u32>().ok()?);
+            if version.replace(v.parse::<u32>().ok()?).is_some() {
+                return None;
+            }
         } else if key == "Public-Lines" || key == "Private-Lines" {
-            let count: usize = value.parse().ok()?;
+            let count: usize = value.trim_end().parse().ok()?;
             let mut b64 = Zeroizing::new(String::new());
             for _ in 0..count {
                 b64.push_str(lines.next()?);
@@ -96,6 +99,7 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
     }
     matches!(version, Some(2 | 3)).then_some(())?;
     Some(Parsed {
+        version: version?,
         values,
         public: public?,
         private: private?,
@@ -104,12 +108,11 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
 
 impl Parsed<'_> {
     /// Argon2 parameters as the decryptor will read them, whenever it would run Argon2.
-    fn kdf_ok(&self, pem: &str) -> bool {
+    fn kdf_ok(&self) -> bool {
         if self.values.get("Encryption") != Some(&"aes256-cbc") {
             return true;
         }
-        let v3 = pem.starts_with("PuTTY-User-Key-File-3:");
-        if !v3 && !self.values.contains_key("Key-Derivation") {
+        if self.version != 3 && !self.values.contains_key("Key-Derivation") {
             return true;
         }
         let int = |name: &str| self.values.get(name).and_then(|v| v.parse::<i32>().ok());
@@ -123,13 +126,13 @@ impl Parsed<'_> {
 
 /// KDF bounds of the file as [`load`] reads it; text it cannot read passes, as loading fails anyway.
 pub(crate) fn has_safe_loaded_kdf(pem: &str) -> bool {
-    parse(pem).is_none_or(|parsed| parsed.kdf_ok(pem))
+    parse(pem).is_none_or(|parsed| parsed.kdf_ok())
 }
 
 pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
     let parsed = parse(pem).ok_or(Fail::Invalid)?;
     // Bounds are checked again on exactly the values the decryptor will use.
-    if !parsed.kdf_ok(pem) {
+    if !parsed.kdf_ok() {
         return Err(Fail::Invalid);
     }
     let keypair = match parsed.values.get("Encryption").copied() {
@@ -145,7 +148,20 @@ pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
 
 /// Decrypts and authenticates the private blob; a MAC mismatch means a wrong passphrase.
 fn decode_encrypted(pem: &str, passphrase: &str) -> Result<KeypairData, Fail> {
-    match PrivateKey::from_ppk(pem, Some(passphrase.to_owned())) {
+    // Normalize only line counts. Whitespace in comments or KDF values is significant.
+    let clean = Zeroizing::new(
+        pem.split_inclusive('\n')
+            .fold(String::new(), |mut text, line| {
+                if line.starts_with("Public-Lines: ") || line.starts_with("Private-Lines: ") {
+                    text.push_str(line.trim_end());
+                    text.push('\n');
+                } else {
+                    text.push_str(line);
+                }
+                text
+            }),
+    );
+    match PrivateKey::from_ppk(&clean, Some(passphrase.to_owned())) {
         Ok(key) => Ok(key.key_data().clone()),
         Err(error) if error.to_string().contains("incorrect MAC") => Err(Fail::Decrypt),
         Err(_) => Err(Fail::Invalid),

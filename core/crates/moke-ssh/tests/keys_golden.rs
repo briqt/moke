@@ -146,9 +146,6 @@ fn every_accepted_key_round_trips_through_plain_export() {
     for case in golden["cases"].as_array().unwrap() {
         let file = case["file"].as_str().unwrap();
         let passphrase = case["passphrase"].as_str().unwrap();
-        if passphrase == "wrong-pass" {
-            continue;
-        }
         let pem = read(&format!("corpus/{file}"));
         let info = match keys::inspect(&pem, passphrase, None) {
             Ok(info) => info,
@@ -174,6 +171,18 @@ fn every_accepted_key_round_trips_through_plain_export() {
         let key = keys::load_private_key(&pem, Some(passphrase)).unwrap();
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         assert_eq!(fingerprint, info.fingerprint, "{file}");
+        let message = b"authentication key check";
+        let signed = key.sign("moke", HashAlg::Sha512, message);
+        // A security-key file contains only a handle. Without its token the
+        // correct result is refusal, even though the public key is available.
+        if info.public_key.starts_with("sk-") {
+            assert!(signed.is_err(), "{file}");
+            continue;
+        }
+        let signature = signed.unwrap_or_else(|e| panic!("{file}: {e}"));
+        key.public_key()
+            .verify("moke", message, &signature)
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
     }
 }
 
@@ -358,4 +367,28 @@ fn rsa_4096_generation_time() {
         keys::generate(KeyAlgorithm::Rsa4096, "", "").unwrap();
     }
     println!("RSA-4096 mean over {runs}: {:?}", start.elapsed() / runs);
+}
+
+#[test]
+fn ppk_line_counts_allow_trailing_whitespace() {
+    for (file, passphrase) in [
+        ("ppk2-rsa2048-plain", None),
+        ("ppk3-rsa2048-enc", Some("pw-test")),
+    ] {
+        let pem = read(&format!("corpus/{file}"));
+        let expected = keys::load_private_key(&pem, passphrase).unwrap();
+        let changed = pem
+            .lines()
+            .map(|line| {
+                if line.starts_with("Public-Lines: ") {
+                    format!("{line} \t")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let actual = keys::load_private_key(&changed, passphrase).unwrap();
+        assert_eq!(actual.public_key(), expected.public_key());
+    }
 }

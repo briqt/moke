@@ -23,7 +23,7 @@ use ssh_key::encoding::{Encode, base64::Base64, base64::Encoding};
 use ssh_key::private::KeypairData;
 use ssh_key::public::KeyData;
 use ssh_key::{EcdsaCurve, HashAlg, LineEnding, PrivateKey};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub use generate::{GenerateError, generate};
 pub use text::{normalize_pem, sanitize_comment};
@@ -172,7 +172,8 @@ pub fn to_unencrypted_pem(pem: &str, passphrase: &str) -> Result<Zeroizing<Strin
 /// Decodes a private key for authentication. Accepts exactly what [`inspect`] accepts, with
 /// the same input and KDF bounds; `None` and an empty passphrase are the same.
 pub fn load_private_key(pem: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyError> {
-    let (_, loaded) = load_keypair(pem, passphrase.unwrap_or_default())?;
+    let (mut normalized, loaded) = load_keypair(pem, passphrase.unwrap_or_default())?;
+    normalized.zeroize();
     PublicParts::of(&loaded.keypair).ok_or(KeyError::Invalid)?;
     PrivateKey::new(loaded.keypair, loaded.comment.as_str()).map_err(|_| KeyError::Invalid)
 }

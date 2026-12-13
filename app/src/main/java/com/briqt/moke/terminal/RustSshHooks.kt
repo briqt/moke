@@ -19,7 +19,6 @@ import com.briqt.moke.data.AuthenticationMaterial
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.ConnectionBinding
 import com.briqt.moke.data.HostSummary
-import com.briqt.moke.data.normalizeKeyPem
 import com.briqt.moke.localized
 import com.briqt.moke.net.DialTicket
 import com.briqt.moke.net.NetworkException
@@ -31,7 +30,6 @@ import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.Base64
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 
@@ -148,11 +146,7 @@ internal class RustSshHooks(
                     SshCredential.None
                 }
                 is AuthenticationMaterial.Password -> SshCredential.Password(material.value)
-                is AuthenticationMaterial.Key -> try {
-                    sshKeyCredential(material.pem, material.passphrase)
-                } catch (_: Exception) {
-                    throw IOException(context.localized(R.string.ssh_auth_failed))
-                }
+                is AuthenticationMaterial.Key -> SshCredential.Key(material.pem, material.passphrase)
             }
         }
     }
@@ -216,34 +210,5 @@ internal class RustSshHooks(
             } else CancellationException()
             is SshException.Protocol -> IOException(context.localized(R.string.ssh_protocol_error))
         }
-    }
-}
-
-/**
- * Convert the bounded loader's key to in-memory PKCS#8. Only temporary byte arrays are
- * cleared here. The PEM String and copies made by UniFFI are not explicitly erased.
- */
-internal fun sshKeyCredential(pem: String, passphrase: String): SshCredential.Key {
-    val der = SshKeys.loadKeyProvider(normalizeKeyPem(pem), passphrase)?.private?.encoded
-        ?: throw IOException("Unsupported private key format")
-    try {
-        val body = Base64.getMimeEncoder(64, byteArrayOf(10)).encode(der)
-        try {
-            val header = "-----BEGIN PRIVATE KEY-----\n".toByteArray()
-            val footer = "\n-----END PRIVATE KEY-----\n".toByteArray()
-            val bytes = ByteArray(header.size + body.size + footer.size)
-            try {
-                header.copyInto(bytes)
-                body.copyInto(bytes, header.size)
-                footer.copyInto(bytes, header.size + body.size)
-                return SshCredential.Key(bytes.decodeToString(), null)
-            } finally {
-                bytes.fill(0)
-            }
-        } finally {
-            body.fill(0)
-        }
-    } finally {
-        der.fill(0)
     }
 }

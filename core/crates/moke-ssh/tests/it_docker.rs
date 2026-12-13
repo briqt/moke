@@ -165,6 +165,28 @@ fn encrypted_private_keys() {
 }
 
 #[test]
+#[ignore = "needs MOKE_SSH_IT_KEYS with the corpus public keys and ssh-dss enabled"]
+fn imported_keys_authenticate_on_the_session_path() {
+    fn key(file: &str) -> Credential {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keys/corpus");
+        Credential::Key {
+            pem: std::fs::read_to_string(dir.join(file)).unwrap(),
+            passphrase: Some("pw-test".to_owned()),
+        }
+    }
+    for hooks in [
+        Hooks::new(|| key("ppk3-rsa2048-enc")),
+        Hooks::new(|| key("ppk2-rsa2048-enc")),
+        Hooks::new(|| key("pem-dsa-enc")),
+        Hooks::new(|| key("ossh-ed25519-enc")),
+    ] {
+        check_login(hooks.connect("MOKE_SSH_IT_KEYS", None).unwrap());
+        assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Target]);
+    }
+}
+
+#[test]
 #[ignore = "needs MOKE_SSH_IT and MOKE_SSH_IT_JUMP with different host keys"]
 fn changed_host_key_stops_before_credentials() {
     let hooks = Hooks::password();
