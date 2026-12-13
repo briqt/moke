@@ -28,6 +28,8 @@ pub struct UploadPlan {
     pub offset: i64,
     /// None requires explicit confirmation before opening either stream.
     pub write: Option<UploadWrite>,
+    /// If present, verify this length on the open handle before discarding the unacknowledged tail.
+    pub rewind_from: Option<i64>,
 }
 
 #[uniffi::remote(Enum)]
@@ -81,6 +83,11 @@ pub fn plan_download(
         remote_mtime,
         directory,
     )
+}
+
+#[uniffi::export]
+pub fn upload_batch_bytes() -> i64 {
+    domain::UPLOAD_BATCH_BYTES
 }
 
 #[uniffi::export]

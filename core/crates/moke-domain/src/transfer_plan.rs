@@ -91,9 +91,12 @@ pub struct UploadPlan {
     pub offset: i64,
     /// None requires explicit confirmation before opening either stream.
     pub write: Option<UploadWrite>,
+    /// If present, verify this length on the open handle before discarding the unacknowledged tail.
+    pub rewind_from: Option<i64>,
 }
 
-/// A resumed transfer must never create or truncate a file, even with prior consent.
+/// Resume opens an existing file without CREATE or TRUNCATE. Any tail repair
+/// must use the verified handle after the source is positioned.
 pub fn upload_write(offset: i64, allow_overwrite: bool) -> UploadWrite {
     if offset > 0 {
         UploadWrite::Resume
@@ -104,6 +107,9 @@ pub fn upload_write(offset: i64, allow_overwrite: bool) -> UploadWrite {
     }
 }
 
+/// Maximum outstanding upload in one call to the native file writer.
+pub const UPLOAD_BATCH_BYTES: i64 = 512 * 1024;
+
 pub fn plan_upload(
     done: i64,
     total: i64,
@@ -111,15 +117,27 @@ pub fn plan_upload(
     remote_size: Option<i64>,
     allow_overwrite: bool,
 ) -> UploadPlan {
+    // A first attempt has no positive checkpoint authorizing an existing file.
+    let rewind_from = remote_size.filter(|&size| {
+        done > 0
+            && size > done
+            && size - done <= UPLOAD_BATCH_BYTES
+            && (total < 0 || size <= total)
+            && (local_size < 0 || size <= local_size)
+    });
     let resume = done > 0
-        && remote_size == Some(done)
+        && (remote_size == Some(done) || rewind_from.is_some())
         && (total < 0 || (done < total && (local_size < 0 || local_size == total)));
     let offset = if resume { done } else { 0 };
     let write = match upload_write(offset, allow_overwrite) {
         UploadWrite::Exclusive if remote_size.is_some() => None,
         mode => Some(mode),
     };
-    UploadPlan { offset, write }
+    UploadPlan {
+        offset,
+        write,
+        rewind_from: if resume { rewind_from } else { None },
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

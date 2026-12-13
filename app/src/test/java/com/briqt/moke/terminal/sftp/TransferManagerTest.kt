@@ -104,7 +104,7 @@ class TransferManagerTest {
             assertEquals(TransferState.FAILED, failed.state)
             assertEquals(589_824L, failed.done)
             assertTrue(TransferTask.canResumeUpload(failed, 589_824L, first.total))
-            assertFalse(TransferTask.canResumeUpload(failed, 589_825L, first.total))
+            assertTrue(TransferTask.canResumeUpload(failed, 589_825L, first.total))
         } finally {
             scope.cancel()
         }
@@ -555,7 +555,7 @@ class TransferManagerTest {
                 val writes = AtomicInteger()
                 val manager = TransferManager(null, scope, MemoryStore(), { okRoute }, TestStrings) { task, _, allowed, _ ->
                     calls.incrementAndGet()
-                    val plan = task.uploadPlan(100, 50, allowed)
+                    val plan = task.uploadPlan(100, 40, allowed)
                     if (plan.write == null) throw IOException(TestStrings.overwriteRequired())
                     writes.incrementAndGet()
                     100L to null

@@ -85,6 +85,29 @@ class SftpBlocksTest {
         }
     }
 
+    @Test fun onlyAnInterruptedWriteCanAuthorizeARewindOnTheSameLengthHandle() {
+        val batch = UploadBatch()
+        val handle = SftpAttributes(size = offset + 12, mode = 0x81a4u)
+        fun refuse(attrs: SftpAttributes) {
+            assertThrows(SftpEntryExistsException::class.java) {
+                batch.rewind(offset, handle.size, attrs) { error("unexpected truncation") }
+            }
+        }
+        refuse(handle)
+        batch.write(offset, source) { _, _ -> }
+        refuse(handle)
+        assertThrows(IOException::class.java) {
+            batch.write(offset, ByteArray(13)) { _, _ -> throw IOException("interrupted") }
+        }
+        refuse(handle.copy(size = handle.size + 1))
+        refuse(handle.copy(mode = 0xa1ffu))
+        assertEquals(false, batch.canRewind(offset, offset + 14))
+        val lengths = mutableListOf<Long>()
+        batch.rewind(offset, handle.size, handle) { lengths += it }
+        assertEquals(listOf(offset), lengths)
+        refuse(handle)
+    }
+
     @Test fun editorWritesCoverEveryByteOnce() {
         val sink = ByteArrayOutputStream()
         writeContent(byteArrayOf()) { _, _ -> error("unexpected empty write") }

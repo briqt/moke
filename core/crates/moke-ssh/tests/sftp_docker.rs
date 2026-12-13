@@ -34,6 +34,10 @@ impl SshHooks for Fixture {
 
 async fn connect() -> (SshSession, SftpClient) {
     let addr = std::env::var("MOKE_SSH_IT").unwrap();
+    connect_at(&addr).await
+}
+
+async fn connect_at(addr: &str) -> (SshSession, SftpClient) {
     let (host, port) = addr.rsplit_once(':').unwrap();
     let target = Target {
         host: host.trim_matches(['[', ']']).into(),
@@ -175,5 +179,87 @@ fn explicit_offsets_and_resume_after_abort() {
         );
         file.close().await.unwrap();
         client.remove(&path).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn interrupted_write_recovers_only_from_the_confirmed_boundary() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{sleep, timeout};
+
+    block_on(async {
+        // Throttle the upload only after the first checkpoint. Observe actual
+        // file length on a separate connection, independent of wire framing.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let throttle = Arc::new(AtomicBool::new(false));
+        let slow = throttle.clone();
+        let relay = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut server = TcpStream::connect(std::env::var("MOKE_SSH_IT").unwrap())
+                .await
+                .unwrap();
+            let (mut from_client, mut to_client) = client.split();
+            let (mut from_server, mut to_server) = server.split();
+            let upload = async {
+                let mut buf = [0; 8192];
+                while let Ok(n @ 1..) = from_client.read(&mut buf).await {
+                    if slow.load(Ordering::Acquire) {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    if to_server.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = upload => {}
+                _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
+            }
+        });
+        let (session, client) = connect_at(&address).await;
+        let (_observer, observer) = connect().await;
+        let path = unique_name();
+        let checkpoint = 65_543;
+        let data: Vec<u8> = (0..checkpoint + 524_288).map(|i| (i % 251) as u8).collect();
+        let file = client.open(&path, EXCLUSIVE, None).await.unwrap();
+        file.write_at(0, &data[..checkpoint]).await.unwrap();
+        let done = checkpoint as u64;
+        throttle.store(true, Ordering::Release);
+        let (write, partial) = timeout(Duration::from_secs(8), async {
+            tokio::join!(file.write_at(done, &data[checkpoint..]), async {
+                loop {
+                    let size = observer.stat(&path).await.unwrap().size.unwrap();
+                    if size > done {
+                        assert!(size < data.len() as u64);
+                        client.abort();
+                        return size;
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(write, Err(SshError::Cancelled));
+        assert!(!session.alive());
+        relay.abort();
+        let _ = relay.await;
+
+        let (_resumed, resumed) = connect().await;
+        let file = resumed.open(&path, WRITE, None).await.unwrap();
+        let size = file.stat().await.unwrap().size.unwrap();
+        assert!((partial..data.len() as u64).contains(&size));
+        file.set_len(done).await.unwrap();
+        assert_eq!(file.stat().await.unwrap().size, Some(done));
+        file.write_at(done, &data[checkpoint..]).await.unwrap();
+        file.close().await.unwrap();
+        let file = resumed.open(&path, READ, None).await.unwrap();
+        assert_eq!(file.read_at(0, data.len() as u32 + 1).await.unwrap(), data);
+        file.close().await.unwrap();
+        resumed.remove(&path).await.unwrap();
     });
 }

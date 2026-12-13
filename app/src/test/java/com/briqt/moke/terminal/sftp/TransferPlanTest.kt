@@ -70,6 +70,7 @@ class TransferPlanTest {
                     val transfer = task.copy(direction = TransferDirection.UPLOAD, done = number(1), total = number(2))
                     val plan = transfer.uploadPlan(number(3), f[4].takeUnless { it == "-" }?.toLong(), flag(5))
                     assertEquals(line, number(6), plan.offset)
+                    assertEquals(line, f.getOrNull(8)?.toLong(), plan.rewindFrom)
                     assertEquals(line, f[7], plan.write?.name ?: "CONFIRM")
                     val expected = when (plan.write) {
                         null -> continue

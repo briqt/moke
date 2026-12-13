@@ -204,7 +204,9 @@ class TransferManager internal constructor(
 
     private var pump: Job? = null
     private val pumpLock = Any()
-    private data class UploadPermission(val destination: UploadDestination, val allowOverwrite: Boolean)
+    private class UploadPermission(val destination: UploadDestination, val allowOverwrite: Boolean) {
+        val batch = UploadBatch()
+    }
     // A restored task has no implicit overwrite permission. Existing task JSON stays unchanged.
     private val uploadPermissions = ConcurrentHashMap<String, UploadPermission>()
 
@@ -594,7 +596,7 @@ class TransferManager internal constructor(
             try {
                 val pos = when (runningTask.direction) {
                     TransferDirection.DOWNLOAD -> runDownload(runningTask, session, callbacks)
-                    TransferDirection.UPLOAD -> runUpload(runningTask, session, permission?.allowOverwrite == true, callbacks)
+                    TransferDirection.UPLOAD -> runUpload(runningTask, session, checkNotNull(permission), callbacks)
                 }
                 finishAttempt(attempt, pos)
             } catch (t: Throwable) {
@@ -654,13 +656,13 @@ class TransferManager internal constructor(
     private fun runUpload(
         task: TransferTask,
         session: SftpSession,
-        allowOverwrite: Boolean,
+        permission: UploadPermission,
         callbacks: AttemptCallbacks,
     ): Long {
         val source = Uri.parse(task.localUri)
         val localSize = queryNameSize(source).second
         val remote = session.stat(task.remotePath)
-        val plan = task.uploadPlan(localSize, remote?.size, allowOverwrite)
+        val plan = task.uploadPlan(localSize, remote?.size, permission.allowOverwrite)
         val write = plan.write ?: throw IllegalStateException(strings.overwriteRequired())
         val offset = plan.offset
         if (callbacks.isAborted) return offset
@@ -670,13 +672,15 @@ class TransferManager internal constructor(
         return try {
             input.use { stream ->
                 if (offset > 0L) skipExactly(stream, offset)
-                session.upload(
+                session.uploadPlanned(
                     source = stream,
                     remote = task.remotePath,
                     offset = offset,
                     onProgress = callbacks::reportProgress,
                     cancelled = { callbacks.isAborted },
                     allowOverwrite = write == UploadWrite.REPLACE,
+                    rewindFrom = plan.rewindFrom,
+                    batch = permission.batch,
                 )
             }
         } catch (t: SftpEntryExistsException) {

@@ -86,6 +86,7 @@ fn transfer_contract() {
                 let remote = (f[4] != "-").then(|| number(4));
                 let result = plan_upload(number(1), number(2), number(3), remote, flag(5));
                 assert_eq!(result.offset, number(6), "{line}");
+                assert_eq!(result.rewind_from, f.get(8).map(|_| number(8)), "{line}");
                 let write = match f[7] {
                     "EXCLUSIVE" => Some(UploadWrite::Exclusive),
                     "REPLACE" => Some(UploadWrite::Replace),

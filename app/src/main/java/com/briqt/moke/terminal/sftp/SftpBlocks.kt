@@ -1,11 +1,12 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.uploadBatchBytes
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
 /** Bound each native transfer independently of the on-wire packet size. */
-internal const val SFTP_BLOCK_BYTES = 512 * 1024
+internal val SFTP_BLOCK_BYTES = uploadBatchBytes().toInt()
 
 internal fun downloadBlocks(
     sink: OutputStream,
@@ -80,4 +81,27 @@ internal fun <T> openUpload(
         throw SftpEntryExistsException(error.message.orEmpty())
     }
     throw error
+}
+
+/** Kept only for a live upload. A longer remote file alone does not prove we wrote the extra bytes. */
+internal class UploadBatch {
+    private var pending: LongRange? = null
+
+    fun write(offset: Long, bytes: ByteArray, send: (Long, ByteArray) -> Unit) {
+        pending = offset..Math.addExact(offset, bytes.size.toLong())
+        send(offset, bytes)
+        pending = null
+    }
+
+    fun canRewind(offset: Long, size: Long): Boolean =
+        pending?.let { it.first == offset && size > offset && size <= it.last } == true
+
+    /** Recheck the opened handle before shrinking only the unconfirmed tail. */
+    fun rewind(offset: Long, expected: Long, attrs: SftpAttributes, truncate: (Long) -> Unit) {
+        if (!canRewind(offset, expected) || attrs.type != SftpFileType.REGULAR || attrs.size != expected) {
+            throw SftpEntryExistsException("Upload target changed")
+        }
+        truncate(offset)
+        pending = null
+    }
 }

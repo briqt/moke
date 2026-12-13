@@ -73,13 +73,13 @@ class TransferResumeTest {
     )
 
     @Test
-    fun `上传续传要求远端已有字节正好等于断点`() {
+    fun `上传续传允许回退未确认的单个批次`() {
         val t = upload(done = 500, total = 1000)
         assertTrue(TransferTask.canResumeUpload(t, remoteExisting = 500, localSize = 1000))
         // 少了：上次的写没落盘
         assertFalse(TransferTask.canResumeUpload(t, remoteExisting = 400, localSize = 1000))
-        // 多了：有别人在写同一个文件
-        assertFalse(TransferTask.canResumeUpload(t, remoteExisting = 700, localSize = 1000))
+        assertTrue(TransferTask.canResumeUpload(t, remoteExisting = 700, localSize = 1000))
+        assertFalse(TransferTask.canResumeUpload(t, remoteExisting = 1001, localSize = 1000))
     }
 
     @Test
