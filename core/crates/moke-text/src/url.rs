@@ -10,12 +10,42 @@ pub(crate) fn delimiter(c: char) -> bool {
         | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}')
 }
 
+pub(crate) fn bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+pub(crate) fn invisible_control(c: char) -> bool {
+    bidi_control(c)
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200d}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
 fn unsafe_char(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\\' | '\u{061c}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2500}'..='\u{257f}'
-        // An ellipsis marks text shortened for display.
-        | '\u{2026}')
+        || invisible_control(c)
+        || matches!(
+            c,
+            '\\' | '\u{2500}'
+                ..='\u{257f}'
+                // An ellipsis marks text shortened for display.
+                | '\u{2026}'
+        )
 }
 
 /// The inner option is populated for every loopback authority: such an address can only be reached through

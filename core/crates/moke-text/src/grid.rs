@@ -7,7 +7,7 @@
 //! program that drew the pane (when the caller supplies them), a wrap marker on a full-width row,
 //! full-width inference (`p == 0, i == 0`), or content-margin inference (`p > 0 || i > 0`) within
 //! a TUI's right padding or block indentation. Inference never swallows a row that starts a new
-//! address, prompt, rule, list item, or diagnostic path.
+//! address, prompt, rule, list item, or standalone file/diagnostic path.
 
 use crate::recognize::{
     Glyph, Line, authority_of, is_closing_wrapper, schemes, sentence_mark, unbalanced_close,
@@ -118,6 +118,116 @@ fn is_path_line_diagnostic(run: &str) -> bool {
     }
 }
 
+/// Whether `clean` looks like a standalone Unix absolute path or source/config relative file path
+/// (e.g. `/etc/passwd`, `src/main.rs`) rather than a wrapped URL tail.
+fn is_standalone_file_path(clean: &str) -> bool {
+    if clean.contains(['?', '&', '=', '#', '%']) || clean.contains("//") {
+        return false;
+    }
+    const UNIX_ROOTS: [&str; 20] = [
+        "/etc/", "/var/", "/usr/", "/home/", "/tmp/", "/opt/", "/proc/", "/sys/", "/dev/",
+        "/root/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/srv/", "/mnt/", "/run/", "/work/",
+        "/sdcard/", "/data/",
+    ];
+    if UNIX_ROOTS.iter().any(|p| clean.starts_with(p)) {
+        return true;
+    }
+    if let Some((dir, base)) = clean.rsplit_once('/')
+        && !dir.is_empty()
+        && let Some((stem, ext)) = base.rsplit_once('.')
+        && !stem.is_empty()
+        && (1..=8).contains(&ext.len())
+        && ext.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    false
+}
+
+/// Common standalone shell commands and status words that should not be glued onto an upper line
+/// without strong intra-word seam or repeated-margin evidence.
+fn is_standalone_command_or_status(word: &str) -> bool {
+    matches!(
+        word,
+        "done"
+            | "ok"
+            | "yes"
+            | "no"
+            | "true"
+            | "false"
+            | "null"
+            | "none"
+            | "error"
+            | "warn"
+            | "warning"
+            | "info"
+            | "note"
+            | "todo"
+            | "pass"
+            | "passed"
+            | "fail"
+            | "failed"
+            | "total"
+            | "exit"
+            | "quit"
+            | "help"
+            | "ls"
+            | "cd"
+            | "cp"
+            | "mv"
+            | "rm"
+            | "cat"
+            | "pwd"
+            | "echo"
+            | "grep"
+            | "find"
+            | "curl"
+            | "wget"
+            | "ssh"
+            | "scp"
+            | "sftp"
+            | "mosh"
+            | "tmux"
+            | "git"
+            | "make"
+            | "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "node"
+            | "python"
+            | "python3"
+            | "bash"
+            | "zsh"
+            | "sh"
+            | "sudo"
+            | "whoami"
+            | "id"
+            | "ps"
+            | "top"
+            | "kill"
+            | "tail"
+            | "head"
+            | "less"
+            | "more"
+            | "vim"
+            | "nvim"
+            | "nano"
+    )
+}
+
+/// Whether the last path/query/fragment segment of `raw_url` shows an intra-word break (such as
+/// `getting-sta` or `client_id` with at least 2 alphanumeric chars after an internal delimiter).
+fn has_intra_word_break(last_seg: &str) -> bool {
+    if let Some(pos) = last_seg.rfind(['-', '_', '=', '&', '%', '~', '.']) {
+        let after = &last_seg[pos + 1..];
+        after.len() >= 2 && after.bytes().all(|b| b.is_ascii_alphanumeric())
+    } else {
+        false
+    }
+}
+
 fn brackets_closed(text: &str) -> bool {
     let mut round = 0i32;
     let mut square = 0i32;
@@ -217,6 +327,24 @@ impl Row<'_> {
         })
     }
 
+    /// Whether any cell inside `range` holds an unconfirmed ASCII `|` or box-drawing character.
+    fn has_unconfirmed_border(&self, range: &Range<i32>) -> bool {
+        let mut col = range.start;
+        while col < range.end {
+            let Some(cell) = self.cell(col) else {
+                return true;
+            };
+            if self.text[cell.bytes.clone()]
+                .chars()
+                .any(|c| c == '|' || matches!(c, '\u{2500}'..='\u{257f}'))
+            {
+                return true;
+            }
+            col = cell.end;
+        }
+        false
+    }
+
     /// Text of `range` columns; None when a glyph straddles either boundary.
     fn segment(&self, range: &Range<i32>) -> Option<String> {
         if range.is_empty() {
@@ -282,7 +410,7 @@ pub(crate) enum Join {
     Pane,
     /// Full-width pane join (`p == 0 && i == 0`).
     Inferred,
-    /// Content-margin padded or indented join (`p > 0 || i > 0`).
+    /// Content-margin padded or indented join (`p > 0 || i > 0`, or validated continuation thereof).
     Margin,
 }
 
@@ -319,6 +447,8 @@ pub(crate) struct Chain {
     pub right: TextEdge,
     /// Kind of each crossed boundary, keyed by the upper row.
     pub joins: Vec<(i32, Join)>,
+    /// Upper row, participating upper end column, and join kind for each crossed boundary.
+    pub steps: Vec<(i32, i32, Join)>,
     pub pane_end: i32,
     /// A pane border follows the right end of every row.
     pub bordered: bool,
@@ -543,18 +673,38 @@ impl<'a> Grid<'a> {
         }
     }
 
-    /// Whether at least one neighboring non-blank row in the same pane (`a-1`, `a-2`, or `b+1`,
-    /// without crossing a blank row) also ends within `[upper_end - 1, upper_end + 1]`.
-    fn has_repeated_right_margin(&self, a: usize, pane: &Range<i32>, upper_end: i32) -> bool {
+    /// Whether at least one neighboring real-content row in the same pane (`a-1`, `a-2`, or `b+1`,
+    /// without crossing a blank row, rule, prompt, or unconfirmed border, and sharing the block's
+    /// left alignment) also ends within `[upper_end - 1, upper_end + 1]`.
+    fn has_repeated_right_margin(
+        &self,
+        a: usize,
+        pane: &Range<i32>,
+        upper_end: i32,
+        lower_start: i32,
+    ) -> bool {
+        let upper_first = self.first_non_blank(a, pane);
+        let upper_body = self.list_body_col(a, pane);
         let near = |idx: usize| -> Option<bool> {
-            if !self.pane_clean(idx, pane) {
+            if !self.pane_clean(idx, pane) || self.rows[idx].has_unconfirmed_border(pane) {
                 return None;
             }
+            let s = self.first_non_blank(idx, pane)?;
             let e = self.last_non_blank_end(idx, pane);
-            if e <= pane.start {
+            if e <= s {
                 return None;
             }
-            Some((upper_end - 1..=upper_end + 1).contains(&e))
+            let seg = self.rows[idx].segment(&(s..e))?;
+            if horizontal_rule(&seg) || is_prompt(&seg) || !seg.chars().any(char::is_alphanumeric) {
+                return None;
+            }
+            let body = self.list_body_col(idx, pane);
+            let aligned = Some(s) == upper_first
+                || Some(s) == upper_body
+                || s == lower_start
+                || (body.is_some()
+                    && (body == upper_first || body == upper_body || body == Some(lower_start)));
+            Some(aligned && (upper_end - 1..=upper_end + 1).contains(&e))
         };
         if let Some(prev) = a.checked_sub(1) {
             match near(prev) {
@@ -581,6 +731,7 @@ impl<'a> Grid<'a> {
         let mut count = 0usize;
         if let Some(prev) = a.checked_sub(1)
             && self.pane_clean(prev, pane)
+            && !self.rows[prev].has_unconfirmed_border(pane)
             && self.first_non_blank(prev, pane).is_some()
         {
             if self.first_non_blank(prev, pane) == Some(s)
@@ -590,6 +741,7 @@ impl<'a> Grid<'a> {
             }
             if let Some(prev2) = a.checked_sub(2)
                 && self.pane_clean(prev2, pane)
+                && !self.rows[prev2].has_unconfirmed_border(pane)
                 && (self.first_non_blank(prev2, pane) == Some(s)
                     || self.list_body_col(prev2, pane) == Some(s))
             {
@@ -600,6 +752,7 @@ impl<'a> Grid<'a> {
         if count > 0
             && after_lower < self.rows.len()
             && self.pane_clean(after_lower, pane)
+            && !self.rows[after_lower].has_unconfirmed_border(pane)
             && self.first_non_blank(after_lower, pane) == Some(s)
         {
             count += 1;
@@ -623,7 +776,7 @@ impl<'a> Grid<'a> {
                 break;
             }
             let prev = cur - 1;
-            if !self.pane_clean(prev, pane) {
+            if !self.pane_clean(prev, pane) || self.rows[prev].has_unconfirmed_border(pane) {
                 break;
             }
             let prev_end = if *pane == (0..self.columns) && self.rows[prev].wraps {
@@ -647,7 +800,7 @@ impl<'a> Grid<'a> {
     }
 
     /// Checks whether row `a` (ending at `upper_end`) continues onto row `a + 1` (starting at
-    /// `lower_start`) via content-margin inference (`p > 0 || i > 0`).
+    /// `lower_start`) via content-margin inference.
     fn join_margin(
         &self,
         a: usize,
@@ -663,12 +816,17 @@ impl<'a> Grid<'a> {
         if !self.pane_clean(a, pane) || !self.pane_clean(b, pane) {
             return None;
         }
+        let (upper, lower) = (&self.rows[a], &self.rows[b]);
+        // Never infer across rows holding unconfirmed `|` or box-drawing characters inside `pane`.
+        if upper.has_unconfirmed_border(pane) || lower.has_unconfirmed_border(pane) {
+            return None;
+        }
         let p = pane.end - upper_end;
         let i = lower_start - pane.start;
         let narrow_pad = (1..=4.min(width / 10)).contains(&p);
         let repeated_pad = (1..=12.min(width / 4)).contains(&p)
             && upper_end >= pane.start + (width * 3 / 4)
-            && self.has_repeated_right_margin(a, pane, upper_end);
+            && self.has_repeated_right_margin(a, pane, upper_end, lower_start);
         if !(p == 0 || narrow_pad || repeated_pad) {
             return None;
         }
@@ -678,7 +836,6 @@ impl<'a> Grid<'a> {
         {
             return None;
         }
-        let (upper, lower) = (&self.rows[a], &self.rows[b]);
         if !upper
             .char_at(upper_end - 1)
             .is_some_and(|c| c.is_ascii() && url_char(c))
@@ -705,9 +862,8 @@ impl<'a> Grid<'a> {
         let first = *starts.first()?;
         let mut current = first;
         for &next in &starts[1..] {
-            if let Some(cut) = unbalanced_close(&traced[current..next]) {
+            if unbalanced_close(&traced[current..next]).is_some() {
                 current = next;
-                let _ = cut;
             }
         }
         let raw_url = &traced[current..];
@@ -729,10 +885,12 @@ impl<'a> Grid<'a> {
         } else {
             (raw_url, 0usize)
         };
-        if !crate::url::authority_ends(check_url) {
+        if !crate::url::authority_ends(check_url)
+            && !(p == 0 && i == 0 && content.starts_with(['/', '?', '#']))
+        {
             return None;
         }
-        let upper_forward = crate::url::parse(check_url)?;
+        let upper_forward = crate::url::parse(crate::url::trim_end(check_url))?;
 
         let (run, end_col) = lower.ascii_url_run(lower_start..pane.end);
         if run.is_empty()
@@ -803,20 +961,30 @@ impl<'a> Grid<'a> {
         if lower_clean.is_empty() {
             return None;
         }
+        if !raw_url.ends_with('=') && is_standalone_file_path(lower_clean) {
+            return None;
+        }
         if end_col < upper_end - 1 {
             let first_byte = lower_clean.as_bytes()[0];
             let starts_lower_or_digit =
                 first_byte.is_ascii_lowercase() || first_byte.is_ascii_digit();
-            let strong_seam = incomplete_hex_needed > 0
-                || raw_url.ends_with(['/', '-', '_', '.', '~', '?', '&', '=', '#', '%'])
-                || lower_clean.contains(['/', '-', '_', '=', '&', '%', '?', '#'])
+            let unfinished_upper =
+                incomplete_hex_needed > 0 || raw_url.ends_with(['-', '_', '?', '&', '=', '#', '%']);
+            let strong_lower = lower_clean.contains(['/', '-', '_', '=', '&', '%', '?', '#'])
                 || (starts_lower_or_digit
                     && lower_clean.bytes().any(|b| b.is_ascii_digit())
                     && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric()));
+            let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
+            let intra_break = has_intra_word_break(last_seg);
+            let upper_supports_word = intra_break
+                || ((repeated_pad || i > 0) && !last_seg.is_empty())
+                || (last_seg.len() >= 6 && last_seg.bytes().all(|b| b.is_ascii_alphanumeric()));
             let lower_word = (2..=24).contains(&lower_clean.len())
                 && starts_lower_or_digit
-                && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric());
-            if !strong_seam && !lower_word {
+                && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric())
+                && upper_supports_word
+                && (intra_break || repeated_pad || !is_standalone_command_or_status(lower_clean));
+            if !unfinished_upper && !strong_lower && !lower_word {
                 return None;
             }
         }
@@ -1009,7 +1177,7 @@ impl<'a> Grid<'a> {
         let pane = self.pane(t, touch_col)?;
         let (mut top, mut bottom) = (t, t);
         let mut steps: Vec<(usize, Joined)> = Vec::new();
-        let left = loop {
+        let mut left = loop {
             if bottom - top + 1 >= MAX_CHAIN {
                 break TextEdge::Cut;
             }
@@ -1031,7 +1199,7 @@ impl<'a> Grid<'a> {
             }
         };
         let mut stopped = false;
-        let right = loop {
+        let mut right = loop {
             if bottom - top + 1 >= MAX_CHAIN {
                 break TextEdge::Cut;
             }
@@ -1047,6 +1215,38 @@ impl<'a> Grid<'a> {
             }
         };
         steps.sort_by_key(|(idx, _)| *idx);
+
+        // In a mixed chain that includes any `Join::Margin` seam, validate every `Join::Inferred`
+        // seam with the same margin/tail rules so diagnostics or unrelated words after a full
+        // continuation row are never swallowed and touch points stay symmetric across rows.
+        if steps.iter().any(|(_, s)| s.kind == Join::Margin) {
+            let mut pos = 0;
+            while pos < steps.len() {
+                let (idx, step) = steps[pos];
+                if step.kind == Join::Inferred {
+                    if self
+                        .join_margin(idx, &pane, step.upper_end, step.lower_start)
+                        .is_some()
+                    {
+                        // Keep `Join::Inferred` on `p == 0 && i == 0` full-width seams so candidate
+                        // truncation checks know the upper row touched `pane.end`.
+                    } else if t <= idx {
+                        steps.truncate(pos);
+                        bottom = idx;
+                        stopped = true;
+                        right = TextEdge::Separated;
+                        break;
+                    } else {
+                        steps.drain(..=pos);
+                        top = idx + 1;
+                        left = TextEdge::Separated;
+                        continue;
+                    }
+                }
+                pos += 1;
+            }
+        }
+
         let maybe_cut = stopped && !self.rows[bottom].blank(pane.end - 1);
         let mut text = String::new();
         let mut cells = Vec::new();
@@ -1088,6 +1288,10 @@ impl<'a> Grid<'a> {
                 });
             }
         }
+        let step_triples: Vec<(i32, i32, Join)> = steps
+            .iter()
+            .map(|(idx, step)| (self.rows[*idx].row, step.upper_end, step.kind))
+            .collect();
         let joins = steps
             .into_iter()
             .map(|(idx, step)| (self.rows[idx].row, step.kind))
@@ -1097,6 +1301,7 @@ impl<'a> Grid<'a> {
             left,
             right,
             joins,
+            steps: step_triples,
             pane_end: pane.end,
             bordered: pane.end < self.columns,
             maybe_cut,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::grid::{Grid, Join};
+use crate::grid::{Chain, Grid, Join};
 use std::ops::Range;
 
 pub(crate) struct Glyph {
@@ -24,8 +24,10 @@ struct Found<'a> {
     /// The address, or the unbroken text it ends in, runs to the end of the text, so it may continue past
     /// the edge.
     reaches_edge: bool,
-    /// There is truncation evidence at the right end of the address.
+    /// There is truncation or unclosed-authority evidence at the right end of the address.
     right_cut: bool,
+    /// The unbroken token around the address contains a bidirectional control character.
+    has_bidi: bool,
     /// Its extent is certain by every rule of `Line::certain`.
     certain: bool,
 }
@@ -150,6 +152,67 @@ const BRACKETS: [(char, char); 8] = [
     ('\u{ff08}', '\u{ff09}'),
 ];
 
+/// Bracket pairs that can wrap multi-word prose across spaces or wrapped lines (excluding `<...>`
+/// so shell redirections or comparisons like `a < b` never pair with a trailing `>`).
+const PROSE_BRACKETS: [(char, char); 8] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('\u{300c}', '\u{300d}'),
+    ('\u{300e}', '\u{300f}'),
+    ('\u{300a}', '\u{300b}'),
+    ('\u{3010}', '\u{3011}'),
+    ('\u{ff08}', '\u{ff09}'),
+];
+
+fn push_prose_brackets(text: &str, stack: &mut Vec<char>) {
+    for c in text.chars() {
+        if let Some((_, close)) = PROSE_BRACKETS.iter().find(|(o, _)| *o == c) {
+            stack.push(*close);
+        } else if PROSE_BRACKETS.iter().any(|(_, close)| *close == c) && stack.last() == Some(&c) {
+            stack.pop();
+        }
+    }
+}
+
+fn is_prose_closer(c: char) -> bool {
+    PROSE_BRACKETS.iter().any(|(_, close)| *close == c)
+}
+
+fn matched_by_prior_openers(mut stack: Vec<char>, closers: &str) -> bool {
+    if closers.is_empty() {
+        return false;
+    }
+    for c in closers.chars() {
+        if !is_prose_closer(c) || stack.pop() != Some(c) {
+            return false;
+        }
+    }
+    true
+}
+
+fn prior_grid_openers(snapshot: &TextSnapshot, first_row: i32) -> Vec<char> {
+    let Some(rows) = snapshot.grid.as_deref() else {
+        return Vec::new();
+    };
+    let Some(pos) = rows.iter().position(|r| r.row == first_row) else {
+        return Vec::new();
+    };
+    let start = pos.saturating_sub(4);
+    let mut slice_start = pos;
+    for idx in (start..pos).rev() {
+        if rows[idx].text.trim().is_empty() {
+            break;
+        }
+        slice_start = idx;
+    }
+    let mut stack = Vec::new();
+    for row in &rows[slice_start..pos] {
+        push_prose_brackets(&row.text, &mut stack);
+    }
+    stack
+}
+
 /// Whether every bracket in `text` is closed in order.
 fn balanced(text: &str) -> bool {
     let mut open = Vec::new();
@@ -214,37 +277,63 @@ fn fullwidth_clause_punct(c: char) -> bool {
     )
 }
 
+fn prose_cjk_or_letter(c: char) -> bool {
+    cjk_char(c)
+        || (!c.is_ascii()
+            && c.is_alphabetic()
+            && !('\u{ff00}'..='\u{ffef}').contains(&c)
+            && !url::invisible_control(c))
+}
+
+/// Whether `mark` followed by `rest` inside the same unbroken token is a clean sentence mark or
+/// full-width clause punctuation continuing into genuine non-ASCII prose (never ASCII, full-width
+/// digits/Latin/punctuation lookalikes `\u{ff00}..=\u{ffef}`, or invisible/control characters).
+fn prose_after_clause_mark(mark: char, rest: &str) -> bool {
+    if !sentence_mark(mark) {
+        return false;
+    }
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return true;
+    };
+    !mark.is_ascii()
+        && mark != '\u{3001}'
+        && prose_cjk_or_letter(first)
+        && chars.all(|c| {
+            fullwidth_clause_punct(c)
+                || (!c.is_ascii()
+                    && !c.is_control()
+                    && !url::invisible_control(c)
+                    && !('\u{ff00}'..='\u{ffef}').contains(&c))
+        })
+}
+
 /// Clean non-ASCII CJK prose or label/clause punctuation immediately before `address`:
-/// - contains no `://`, `@`, `/`, `=`, `|`, `\`, or control characters;
+/// - contains no `://`, `@`, `/`, `=`, `|`, `\`, or control/invisible characters;
 /// - either ends with full-width punctuation (`：`, `，`, `。`, `、`, `；`, `！`, `？`) or ASCII `:`
 ///   after non-ASCII CJK/letter label characters (no glued ASCII alphanumerics right before scheme),
 /// - or consists of non-ASCII CJK characters directly preceding literal `http://` or `https://`.
 fn clean_cjk_prefix(before: &str, address: &str) -> bool {
     if before.is_empty()
         || before.contains("://")
-        || before
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '@' | '/' | '=' | '|' | '\\'))
+        || before.chars().any(|c| {
+            c.is_control() || url::invisible_control(c) || matches!(c, '@' | '/' | '=' | '|' | '\\')
+        })
     {
         return false;
     }
     if let Some(stem) = before.strip_suffix(':') {
-        return !stem.is_empty()
-            && stem
-                .chars()
-                .all(|c| cjk_char(c) || (!c.is_ascii() && c.is_alphabetic()));
+        return !stem.is_empty() && stem.chars().all(prose_cjk_or_letter);
     }
     if let Some(last) = before.chars().next_back()
         && fullwidth_clause_punct(last)
     {
         let stem = &before[..before.len() - last.len_utf8()];
         return !stem.is_empty()
+            && stem.chars().any(prose_cjk_or_letter)
             && stem
                 .chars()
-                .any(|c| cjk_char(c) || (!c.is_ascii() && c.is_alphabetic()))
-            && stem.chars().all(|c| {
-                cjk_char(c) || fullwidth_clause_punct(c) || (!c.is_ascii() && c.is_alphabetic())
-            });
+                .all(|c| prose_cjk_or_letter(c) || fullwidth_clause_punct(c));
     }
     (address.starts_with("http://") || address.starts_with("https://"))
         && before.chars().next_back().is_some_and(cjk_char)
@@ -360,6 +449,7 @@ impl Line {
         left_edge: TextEdge,
         right_edge: TextEdge,
         border_after_end: bool,
+        prior_openers: &[char],
     ) -> Option<Found<'_>> {
         let tap = &self.cells[self.touch].bytes;
         let stop = |c: char| url::delimiter(c) || c == '|';
@@ -416,24 +506,47 @@ impl Line {
         if tap.start < start || tap.end > uri_end {
             return None;
         }
+        let mut open_stack = prior_openers.to_vec();
+        push_prose_brackets(&self.text[..start], &mut open_stack);
         let mut after = self.text[end..].chars();
         let next = after.next();
         let following = after.next();
         // An apostrophe inside a word, or a full-width dot inside the host that does not end the sentence
         // (browsers read it as a label separator), leaves only part of the address before it.
-        if end == right
-            && ((next == Some('\'')
+        if end == right {
+            if next == Some('\'')
                 && uri.ends_with(char::is_alphanumeric)
-                && following.is_some_and(char::is_alphanumeric))
-                || (next.is_some_and(url::host_dot)
-                    && !url::authority_ends(uri)
-                    && following.is_some_and(|c| !c.is_whitespace() && !is_closing_wrapper(c))))
-        {
-            return None;
+                && following.is_some_and(char::is_alphanumeric)
+            {
+                return None;
+            }
+            if next.is_some_and(url::host_dot)
+                && !url::authority_ends(uri)
+                && following.is_some_and(|c| !c.is_whitespace())
+            {
+                let paired_sentence_close = next == Some('\u{3002}')
+                    && matched_by_prior_openers(
+                        open_stack.clone(),
+                        &self.text[end + '\u{3002}'.len_utf8()..token.end],
+                    );
+                if !paired_sentence_close {
+                    return None;
+                }
+            }
         }
         let forward = url::parse(uri)?;
-        let right_cut =
+        let has_bidi = self.text[token.clone()].chars().any(url::bidi_control);
+        let base_cut =
             self.right_may_be_cut(token.clone(), start..uri_end, right_edge, border_after_end);
+        let authority_cut = !url::authority_ends(uri)
+            && !self.authority_right_complete(
+                token.clone(),
+                start..uri_end,
+                base_cut,
+                has_bidi,
+                &open_stack,
+            );
+        let right_cut = base_cut || has_bidi || authority_cut;
         let certain = !right_cut
             && self.certain(
                 token.clone(),
@@ -448,6 +561,7 @@ impl Line {
             forward,
             reaches_edge,
             right_cut,
+            has_bidi,
             certain,
         })
     }
@@ -470,7 +584,9 @@ impl Line {
             .map_or(token.end, |i| address.end + i);
         let subtoken = &self.text[address.start..subtoken_end];
         let after = &self.text[address.end..subtoken_end];
-        if url::host_only(&self.text[address.clone()]) && after.starts_with(':') {
+        if url::host_only(&self.text[address.clone()])
+            && (after.starts_with(':') || after == "\u{ff1a}")
+        {
             return true;
         }
         if self.text[address].ends_with('~')
@@ -484,6 +600,91 @@ impl Line {
         self.border_near(subtoken_end, border_after_end)
     }
 
+    /// Whitelist proving that a bare authority (`!url::authority_ends`) genuinely ended its host
+    /// and port on the right rather than stopping at a full-width port, full-width host tail, or
+    /// unpaired delimiter such as `https://docs.example.org>`.
+    fn authority_right_complete(
+        &self,
+        token: Range<usize>,
+        address: Range<usize>,
+        base_cut: bool,
+        has_bidi: bool,
+        open_stack: &[char],
+    ) -> bool {
+        if base_cut || has_bidi {
+            return false;
+        }
+        let full_token = &self.text[token.clone()];
+        if full_token
+            .chars()
+            .any(|c| c.is_control() || url::invisible_control(c))
+        {
+            return false;
+        }
+        let before = &self.text[token.start..address.start];
+        let after = &self.text[address.end..token.end];
+        if after.is_empty() {
+            return true;
+        }
+        if after.contains('|') {
+            return false;
+        }
+        let address_text = &self.text[address];
+        let post_ok = |post: &str| -> bool {
+            if post.is_empty() {
+                return true;
+            }
+            let Some(mark) = post.chars().next() else {
+                return true;
+            };
+            mark != ':'
+                && mark != '\u{ff1a}'
+                && prose_after_clause_mark(mark, &post[mark.len_utf8()..])
+        };
+
+        // 1. Paired wrapper opened right before the address in the same token (`<...>`, `(...)`,
+        // `"..."`, `（...。）`).
+        let tail = after.strip_prefix('\u{3002}').unwrap_or(after);
+        if let Some(open) = before.chars().next_back()
+            && let Some(close) = closer(open)
+            && let Some(post) = tail.strip_prefix(close)
+        {
+            let quotes_ok = if matches!(open, '"' | '\'' | '`') {
+                !post.contains(open)
+            } else {
+                balanced(full_token)
+            };
+            if quotes_ok && post_ok(post) {
+                return true;
+            }
+        }
+
+        // 2. Closing prose brackets matched by an earlier opener on this line or immediately
+        // preceding non-blank grid rows (`(…官网是\nhttps://www.example.tech。)`).
+        let closer_bytes: usize = tail
+            .chars()
+            .take_while(|c| is_prose_closer(*c))
+            .map(char::len_utf8)
+            .sum();
+        if closer_bytes > 0
+            && matched_by_prior_openers(open_stack.to_vec(), &tail[..closer_bytes])
+            && post_ok(&tail[closer_bytes..])
+        {
+            return true;
+        }
+
+        // 3. Clean sentence or full-width clause punctuation (never a port colon).
+        let Some(mark) = after.chars().next() else {
+            return true;
+        };
+        let rest = &after[mark.len_utf8()..];
+        if url::host_only(address_text) && (mark == ':' || (mark == '\u{ff1a}' && rest.is_empty()))
+        {
+            return false;
+        }
+        prose_after_clause_mark(mark, rest)
+    }
+
     /// Whether the extent of `address` within the unbroken `token` is certain, so it may be opened
     /// without asking.
     fn certain(
@@ -495,7 +696,12 @@ impl Line {
         border_after_end: bool,
     ) -> bool {
         let text = &self.text[token.clone()];
-        if text.contains('|') || !balanced(text) {
+        if text.contains('|')
+            || !balanced(text)
+            || text
+                .chars()
+                .any(|c| c.is_control() || url::invisible_control(c))
+        {
             return false;
         }
         if token.start == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
@@ -520,28 +726,20 @@ impl Line {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
             });
             let cjk_before = clean_cjk_prefix(before, address_text);
-            // After it, nothing or one sentence mark; a full-width clause mark may run on into
-            // non-ASCII prose, as in Chinese text without spaces, never into an ASCII extension.
-            let mut rest = after.chars();
-            let ends = match rest.next() {
+            let ends = match after.chars().next() {
                 None => true,
-                Some(mark) if sentence_mark(mark) => match rest.next() {
-                    None => true,
-                    Some(next) => {
-                        !mark.is_ascii()
-                            && mark != '\u{3001}'
-                            && !next.is_ascii()
-                            && next.is_alphanumeric()
-                            && rest.all(|c| !c.is_ascii())
-                    }
-                },
-                Some(_) => false,
+                Some(mark) => {
+                    let rest = &after[mark.len_utf8()..];
+                    !(url::host_only(address_text)
+                        && (mark == ':' || (mark == '\u{ff1a}' && rest.is_empty())))
+                        && prose_after_clause_mark(mark, rest)
+                }
             };
             if !(before.is_empty() || label || cjk_before) || !ends {
                 return false;
             }
         }
-        if url::host_only(address_text) && after.starts_with(':') {
+        if url::host_only(address_text) && (after.starts_with(':') || after == "\u{ff1a}") {
             return false;
         }
         if address_text.ends_with('~') || text.ends_with(['~', '…']) || text.ends_with("..") {
@@ -674,12 +872,13 @@ fn url_hit(
 }
 
 /// Separates actual right-end truncation risk (`may_be_cut`) from non-cut context ambiguity
-/// (`needs_confirm`), stripping `OPEN`/`SHARE` to copy-only only when the host or port itself may
-/// be truncated.
-fn apply_uncertainty(hit: &mut TextHit, certain: bool, may_be_cut: bool) {
-    hit.may_be_cut = may_be_cut;
-    hit.needs_confirm = !certain && !may_be_cut;
-    if may_be_cut && hit.url.as_deref().is_some_and(|u| !url::authority_ends(u)) {
+/// (`needs_confirm`), stripping `OPEN`/`SHARE` to copy-only when the host or port itself may be
+/// truncated or when bidirectional control characters appear in the token.
+fn apply_uncertainty(hit: &mut TextHit, certain: bool, may_be_cut: bool, has_bidi: bool) {
+    let cut = may_be_cut || has_bidi;
+    hit.may_be_cut = cut;
+    hit.needs_confirm = !certain && !cut;
+    if has_bidi || (cut && hit.url.as_deref().is_some_and(|u| !url::authority_ends(u))) {
         hit.actions = copy_only();
     }
 }
@@ -689,35 +888,61 @@ pub(crate) fn authority_of(url: &str) -> Option<&str> {
         .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
 }
 
-/// The address up to an inferred row boundary, when that is valid itself.
+/// The address up to an inferred row boundary, when that is valid itself, with actions computed
+/// from that prefix's own end boundary.
 fn prefix_at(
-    line: &Line,
+    chain: &Chain,
     cells: &Range<usize>,
     boundary: i32,
+    join_kind: Join,
+    has_bidi: bool,
     caps: SelectionCaps,
 ) -> Option<LinkCandidate> {
+    let line = &chain.line;
     let last = cells
         .clone()
         .rfind(|i| line.cells[*i].span.row <= boundary)?;
     let start = line.cells[cells.start].bytes.start;
-    let prefix = url::trim_end(&line.text[start..line.cells[last].bytes.end]);
+    let raw_end = line.cells[last].bytes.end;
+    let raw_prefix = &line.text[start..raw_end];
+    let prefix = url::trim_end(raw_prefix);
     let forward = url::parse(prefix)?;
     let covered = line.covering_cells(start..start + prefix.len())?;
+    let spans = line.spans(covered, true);
+    let end_col = line.cells[last].span.end_col;
+    let after = &raw_prefix[prefix.len()..];
+    let boundary_cut = has_bidi
+        || (end_col == chain.pane_end && join_kind == Join::Inferred)
+        || (chain.bordered && chain.pane_end - end_col <= 1)
+        || (url::host_only(prefix) && after.starts_with([':', '\u{ff1a}']))
+        || prefix.ends_with('~')
+        || after.starts_with("..")
+        || after.starts_with('…')
+        || raw_prefix.ends_with(['~', '…'])
+        || raw_prefix.ends_with("..");
+    let actions = if has_bidi || (boundary_cut && !url::authority_ends(raw_prefix)) {
+        copy_only()
+    } else {
+        link_actions(&forward, caps)
+    };
     Some(LinkCandidate {
         url: prefix.into(),
-        spans: line.spans(covered, true),
-        actions: link_actions(&forward, caps),
+        spans,
+        actions,
         forward,
     })
 }
 
 fn chain_url_hit(
     snapshot: &TextSnapshot,
-    grid: &Grid<'_>,
+    chain: &Chain,
     caps: SelectionCaps,
 ) -> Option<(TextHit, bool)> {
-    let chain = grid.chain(snapshot.touch_row, snapshot.touch_col)?;
-    let found = chain.line.link(chain.left, chain.right, chain.bordered)?;
+    let first_chain_row = chain.line.cells.first()?.span.row;
+    let prior_openers = prior_grid_openers(snapshot, first_chain_row);
+    let found = chain
+        .line
+        .link(chain.left, chain.right, chain.bordered, &prior_openers)?;
     let (cells, uri, forward) = (found.cells, found.uri, found.forward);
     let first_row = chain.line.cells[cells.start].span.row;
     let last = &chain.line.cells[cells.end - 1];
@@ -732,7 +957,9 @@ fn chain_url_hit(
         .filter(|(row, kind)| kind.is_inferred() && (first_row..last.span.row).contains(row))
         .collect();
     // Every content-margin (`Join::Margin`) continuation must keep the exact same authority and
-    // forwarding endpoint as the upper prefix before the join.
+    // forwarding endpoint as the upper prefix before the join. Check `authority_ends` before
+    // `trim_end` so an upper row ending in `?` (e.g. `https://docs.example.org?` + `key=value`)
+    // preserves its terminated authority.
     for &(row, kind) in &inferred {
         if kind == Join::Margin {
             let last_cell = cells
@@ -740,7 +967,7 @@ fn chain_url_hit(
                 .rfind(|i| chain.line.cells[*i].span.row <= row)?;
             let start = chain.line.cells[cells.start].bytes.start;
             let raw_prefix = &chain.line.text[start..chain.line.cells[last_cell].bytes.end];
-            let check_prefix = if let Some(stem) = raw_prefix.strip_suffix('%') {
+            let raw_without_pct = if let Some(stem) = raw_prefix.strip_suffix('%') {
                 stem
             } else if raw_prefix.len() >= 2
                 && raw_prefix.as_bytes()[raw_prefix.len() - 2] == b'%'
@@ -748,11 +975,12 @@ fn chain_url_hit(
             {
                 &raw_prefix[..raw_prefix.len() - 2]
             } else {
-                url::trim_end(raw_prefix)
+                raw_prefix
             };
-            let prefix_forward = url::parse(check_prefix)?;
-            if !url::authority_ends(check_prefix)
-                || authority_of(check_prefix) != authority_of(uri)
+            let clean_prefix = url::trim_end(raw_without_pct);
+            let prefix_forward = url::parse(clean_prefix)?;
+            if !url::authority_ends(raw_without_pct)
+                || authority_of(clean_prefix) != authority_of(uri)
                 || prefix_forward != forward
             {
                 return None;
@@ -781,13 +1009,9 @@ fn chain_url_hit(
     if foreign_tail {
         return None;
     }
-    let inferred_rows: Vec<i32> = inferred.iter().map(|(row, _)| *row).collect();
     let mut candidates: Vec<LinkCandidate> = Vec::new();
-    for row in [inferred_rows.last(), inferred_rows.first()]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(c) = prefix_at(&chain.line, &cells, *row, caps)
+    for (row, kind) in [inferred.last(), inferred.first()].into_iter().flatten() {
+        if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.has_bidi, caps)
             && c.url != uri
             && candidates.iter().all(|p| p.url != c.url)
         {
@@ -795,9 +1019,9 @@ fn chain_url_hit(
         }
     }
     let start = chain.line.cells[cells.start].bytes.start;
-    let joins = inferred_rows
+    let joins = inferred
         .iter()
-        .filter_map(|row| {
+        .filter_map(|(row, _)| {
             let end = cells
                 .clone()
                 .filter(|i| chain.line.cells[*i].span.row <= *row)
@@ -807,12 +1031,39 @@ fn chain_url_hit(
         })
         .collect();
     let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
-    hit.inferred = !inferred_rows.is_empty();
+    hit.inferred = !inferred.is_empty();
     hit.candidates = candidates;
     hit.joins = joins;
     let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut;
-    apply_uncertainty(&mut hit, found.certain, may_be_cut);
+    apply_uncertainty(&mut hit, found.certain, may_be_cut, found.has_bidi);
     Some((hit, crossed_non_wrap))
+}
+
+/// Whether `found` on the single logical `line` ends right at a non-wrap continuation seam that
+/// `raw_chain` already established before failing at a later row or unseparated end.
+fn single_line_reaches_failed_chain_seam(line: &Line, cells: &Range<usize>, chain: &Chain) -> bool {
+    let last_cell = &line.cells[cells.end - 1];
+    let last_row = last_cell.span.row;
+    let mut token_end_col = last_cell.span.end_col;
+    for cell in &line.cells[cells.end..] {
+        if cell.span.row != last_row {
+            break;
+        }
+        if line.text[cell.bytes.clone()]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+        {
+            break;
+        }
+        token_end_col = cell.span.end_col;
+    }
+    chain.steps.iter().any(|&(step_row, upper_end, kind)| {
+        kind != Join::Wrap
+            && step_row == last_row
+            && last_cell.span.end_col <= upper_end
+            && token_end_col == upper_end
+    })
 }
 
 pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Option<TextHit> {
@@ -823,7 +1074,12 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         .and_then(|rows| Grid::read(rows, snapshot.columns, snapshot.pane_lines.as_ref()));
     // A row split into panes mixes unrelated text; only the touched pane can hold the address.
     let split = grid.as_ref().is_some_and(|g| g.splits(snapshot.touch_row));
-    let chained = grid.as_ref().and_then(|g| chain_url_hit(snapshot, g, caps));
+    let raw_chain = grid
+        .as_ref()
+        .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col));
+    let chained = raw_chain
+        .as_ref()
+        .and_then(|c| chain_url_hit(snapshot, c, caps));
     if split {
         if let Some((hit, _)) = chained {
             return Some(hit);
@@ -832,9 +1088,23 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         if let Some((hit, true)) = chained {
             return Some(hit);
         }
-        if let Some(found) = line.link(snapshot.left, snapshot.right, false) {
+        let prior_openers = line
+            .cells
+            .first()
+            .map(|c| prior_grid_openers(snapshot, c.span.row))
+            .unwrap_or_default();
+        if let Some(found) = line.link(snapshot.left, snapshot.right, false, &prior_openers) {
+            let seam_failed = raw_chain
+                .as_ref()
+                .is_some_and(|c| single_line_reaches_failed_chain_seam(&line, &found.cells, c));
+            let seam_cut = seam_failed
+                && raw_chain
+                    .as_ref()
+                    .is_some_and(|c| c.maybe_cut || !matches!(c.right, TextEdge::Separated));
+            let certain = found.certain && !seam_failed;
+            let right_cut = found.right_cut || seam_cut;
             let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
-            apply_uncertainty(&mut hit, found.certain, found.right_cut);
+            apply_uncertainty(&mut hit, certain, right_cut, found.has_bidi);
             return Some(hit);
         }
         if let Some((hit, false)) = chained {

@@ -1,7 +1,8 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Content-margin hard-wrap continuation, CJK prefix certainty, and `may_be_cut` vs `needs_confirm`.
+//! Content-margin hard-wrap continuation, CJK prefix certainty, authority right-boundary safety,
+//! zero-width/bidi controls, and `may_be_cut` vs `needs_confirm`.
 
 mod common;
 
@@ -23,6 +24,83 @@ fn direct(hit: &TextHit) -> bool {
         )
 }
 
+fn is_zero_width_cluster_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
+fn cluster_cell_width(c: char) -> u8 {
+    if c.is_ascii()
+        || ('\u{2500}'..='\u{257f}').contains(&c)
+        || matches!(c, '…' | '•' | '·' | '◦' | '▪' | '▸')
+    {
+        1
+    } else {
+        2
+    }
+}
+
+/// Builds a snapshot where zero-width format/bidi characters merge their UTF-16 length into the
+/// preceding terminal cell, matching the terminal emulator's grapheme layout.
+fn zero_width_screen(lines: &[&str], columns: i32, touch: (i32, i32)) -> TextSnapshot {
+    let grid: Vec<TextRow> = lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let mut layout: Vec<u8> = Vec::new();
+            let mut col = 0i32;
+            for c in line.chars() {
+                if is_zero_width_cluster_char(c) && !layout.is_empty() {
+                    let last = layout.len() - 1;
+                    layout[last] = layout[last].checked_add(c.len_utf16() as u8).unwrap();
+                } else {
+                    let w = cluster_cell_width(c);
+                    layout.extend([w, c.len_utf16() as u8]);
+                    col += i32::from(w);
+                }
+            }
+            let padding = usize::try_from(columns - col).unwrap();
+            layout.extend([1, 1].repeat(padding));
+            TextRow {
+                row: idx as i32,
+                start_col: 0,
+                wraps_next: false,
+                text: format!("{line}{}", " ".repeat(padding)),
+                layout,
+            }
+        })
+        .collect();
+    let t = touch.0 as usize;
+    let left = if t == 0 {
+        TextEdge::Start
+    } else if grid[t - 1].text.ends_with(' ') {
+        TextEdge::Separated
+    } else {
+        TextEdge::Margin
+    };
+    TextSnapshot {
+        stamp: stamp(),
+        columns,
+        touch_row: touch.0,
+        touch_col: touch.1,
+        left,
+        right: TextEdge::Margin,
+        rows: vec![grid[t].clone()],
+        explicit_links: None,
+        grid: Some(grid),
+        pane_lines: None,
+        directories: Vec::new(),
+    }
+}
+
 #[test]
 fn real_world_56_column_tui_screen_handles_cjk_labels_and_padded_wrap() {
     let lines = [
@@ -39,6 +117,15 @@ fn real_world_56_column_tui_screen_handles_cjk_labels_and_padded_wrap() {
         let hit = at(&lines, 56, (0, col));
         assert_eq!(hit.url.as_deref(), Some("https://docs.example.org"));
         assert!(direct(&hit), "col {col}: {hit:?}");
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
         assert_eq!(
             hit.spans,
             [GridSpan {
@@ -101,6 +188,15 @@ fn real_world_56_column_tui_screen_handles_cjk_labels_and_padded_wrap() {
     let hit_tight = at(&tight, 56, (1, 8));
     assert_eq!(hit_tight.url.as_deref(), Some("https://www.example.tech"));
     assert!(!hit_tight.may_be_cut);
+    assert_eq!(
+        hit_tight.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
 }
 
 #[test]
@@ -223,11 +319,13 @@ fn indented_list_and_paragraph_continuations_exclude_indent_blanks() {
         "",
     ];
     for touch in [(0, 14), (1, 2), (1, 5)] {
-        let hit = at(&para_lines, 58, touch);
+        let hit = at(&para_lines, 57, touch);
         assert_eq!(
             hit.url.as_deref(),
-            Some("https://docs.example.org/guides/getting-started")
+            Some("https://docs.example.org/guides/getting-started"),
+            "{touch:?}"
         );
+        assert!(hit.inferred);
         assert_eq!(
             hit.spans,
             [
@@ -244,11 +342,14 @@ fn indented_list_and_paragraph_continuations_exclude_indent_blanks() {
             ]
         );
     }
+    assert_eq!(at(&para_lines, 57, (1, 0)).url, None);
+    assert_eq!(at(&para_lines, 57, (1, 1)).url, None);
 }
 
 #[test]
 fn repeated_wider_block_margin_joins_only_with_neighbor_evidence() {
-    // `W = 56`, `E = 48` (`p = 8`): row 0 also wraps at col 48, confirming the 8-column box margin.
+    // 56-col screen where content block wraps at col 48 (`p = 8`), evidenced by row 0 also ending
+    // at col 48 (`24 * 2 = 48 >= 56 * 3 / 4 = 42`).
     let with_neighbor = [
         "说明文字说明文字说明文字说明文字说明文字说明文字",
         "文档：https://docs.example.org/guides/getting-st",
@@ -315,6 +416,32 @@ fn standalone_next_lines_and_host_boundaries_never_falsely_join_across_padding()
         assert!(direct(&hit), "{next}: {hit:?}");
     }
 
+    // S1: Standalone file paths, shell commands, and status words on row 1 preserve their own
+    // entity instead of being swallowed onto an upper URL without intra-word break evidence.
+    let short_upper = "https://example.org/docs/a";
+    for (next, expected_entity) in [
+        ("src/main.rs", TextEntity::RelativePath),
+        ("/etc/passwd", TextEntity::AbsolutePath),
+        ("done", TextEntity::Text),
+        ("ls", TextEntity::Text),
+        ("whoami", TextEntity::Text),
+    ] {
+        let lines = [short_upper, next, ""];
+        let upper_hit = at(&lines, 28, (0, 8));
+        assert_eq!(upper_hit.url.as_deref(), Some(short_upper), "{next}");
+        assert!(!upper_hit.inferred, "{next}: {upper_hit:?}");
+        let lower_hit = at(&lines, 28, (1, 1));
+        assert_eq!(lower_hit.url, None, "{next}: {lower_hit:?}");
+        assert_eq!(lower_hit.entity, expected_entity, "{next}: {lower_hit:?}");
+    }
+    let slash_upper = ["https://example.org/docs/", "Done", ""];
+    assert_eq!(
+        at(&slash_upper, 27, (0, 8)).url.as_deref(),
+        Some("https://example.org/docs/")
+    );
+    assert!(!at(&slash_upper, 27, (0, 8)).inferred);
+    assert_eq!(at(&slash_upper, 27, (1, 0)).url, None);
+
     // Diagnostic on row 1 stays recognized as a relative path with line number.
     let diag_hit = at(&[upper, "src/main.rs:12", ""], 56, (1, 4));
     assert_eq!(diag_hit.entity, TextEntity::RelativePath);
@@ -340,15 +467,15 @@ fn split_panes_keep_padded_inference_strictly_inside_touched_pane() {
     // Left pane `[0, 28)` (`W = 28`), divider `│` at col 28, right pane `[29, 57)`.
     // Row 0 left ends at col 26 (`p = 2 <= min(4, 28/10) = 2`).
     let lines = [
-        "https://example.org/docs/a  │right-pane-output",
-        "bcdef                       │https://other.example.org",
+        "https://example.org/gu-sta  │right-pane-output",
+        "rted                        │https://other.example.org",
         "                            │done",
     ];
-    for touch in [(0, 4), (0, 25), (1, 0), (1, 4)] {
+    for touch in [(0, 4), (0, 25), (1, 0), (1, 3)] {
         let hit = at(&lines, 57, touch);
         assert_eq!(
             hit.url.as_deref(),
-            Some("https://example.org/docs/abcdef"),
+            Some("https://example.org/gu-started"),
             "{touch:?}"
         );
         assert!(hit.inferred);
@@ -363,7 +490,7 @@ fn split_panes_keep_padded_inference_strictly_inside_touched_pane() {
                 GridSpan {
                     row: 1,
                     start_col: 0,
-                    end_col: 5,
+                    end_col: 4,
                 },
             ]
         );
@@ -404,4 +531,272 @@ fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
     assert!(host_cut.may_be_cut);
     assert!(!host_cut.needs_confirm);
     assert_eq!(host_cut.actions, [TextAction::CopyLink, TextAction::Paste]);
+}
+
+#[test]
+fn fullwidth_ports_and_unclosed_authority_right_boundaries_stay_copy_only_or_text() {
+    let copy_only = [TextAction::CopyLink, TextAction::Paste];
+
+    // M1a: Full-width colon + full-width port digits must NEVER direct-open or forward default port.
+    for (line, expected_url) in [
+        ("官网：http://localhost：８０８０", "http://localhost"),
+        (
+            "官网：https://docs.example.org：８０８０",
+            "https://docs.example.org",
+        ),
+        ("http://localhost:80８０", "http://localhost:80"),
+        (
+            "https://docs.example.orgＦＯＯ.com",
+            "https://docs.example.org",
+        ),
+        ("https://docs.example.org>", "https://docs.example.org"),
+        ("https://docs.example.org)", "https://docs.example.org"),
+        ("https://docs.example.org：", "https://docs.example.org"),
+    ] {
+        let col = line.find("http").unwrap() as i32 + 4;
+        // Adjust col for wide CJK prefix characters (`官网：` = 3 * 2 = 6 cols vs 9 bytes).
+        let touch_col = if line.starts_with("官网：") {
+            14
+        } else {
+            col
+        };
+        let hit = at(&[line, ""], 80, (0, touch_col));
+        assert_eq!(hit.url.as_deref(), Some(expected_url), "{line}");
+        assert!(hit.may_be_cut, "{line}: {hit:?}");
+        assert!(!hit.needs_confirm, "{line}: {hit:?}");
+        assert_eq!(hit.actions, copy_only, "{line}: {hit:?}");
+    }
+
+    // M1b: Unpaired quote/path after full-width dot inside host falls back to plain Text.
+    let bad_dot = at(&["https://docs.example.org。'org/path", ""], 80, (0, 14));
+    assert_eq!(bad_dot.url, None);
+    assert_eq!(bad_dot.entity, TextEntity::Text);
+
+    let unpaired_dot_close = at(&["https://docs.example.org。)", ""], 80, (0, 14));
+    assert_eq!(unpaired_dot_close.url, None);
+
+    // Properly paired angle brackets and full-width parentheses remain direct-openable.
+    for (line, touch_col, expected) in [
+        ("<https://docs.example.org>", 8, "https://docs.example.org"),
+        (
+            "（https://www.example.tech。）",
+            8,
+            "https://www.example.tech",
+        ),
+    ] {
+        let hit = at(&[line, ""], 80, (0, touch_col));
+        assert_eq!(hit.url.as_deref(), Some(expected), "{line}");
+        assert!(!hit.may_be_cut, "{line}: {hit:?}");
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ],
+            "{line}"
+        );
+    }
+    assert!(direct(&at(&["<https://docs.example.org>", ""], 80, (0, 8))));
+}
+
+#[test]
+fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
+    // M2a: U+2060 WORD JOINER merged into `'c'` inside URL path is rejected by url::parse.
+    let s_in_url = zero_width_screen(
+        &["官网：https://docs.example.org/abc\u{2060}def", ""],
+        80,
+        (0, 14),
+    );
+    let hit_in_url = recognize_selection(&s_in_url, ALL).unwrap();
+    assert_eq!(hit_in_url.url, None);
+    assert_eq!(hit_in_url.entity, TextEntity::Text);
+    assert!(!direct(&hit_in_url));
+
+    // M2b: U+2060 WORD JOINER merged into `'网'` in the same-token prefix prevents direct open.
+    let s_in_prefix = zero_width_screen(
+        &["官网\u{2060}：https://docs.example.org/abcdef", ""],
+        80,
+        (0, 14),
+    );
+    let hit_in_prefix = recognize_selection(&s_in_prefix, ALL).unwrap();
+    assert_eq!(
+        hit_in_prefix.url.as_deref(),
+        Some("https://docs.example.org/abcdef")
+    );
+    assert!(hit_in_prefix.needs_confirm);
+    assert!(!direct(&hit_in_prefix));
+
+    // M2c: U+202E RIGHT-TO-LEFT OVERRIDE merged into `'问'` in same-token suffix forces copy-only.
+    for line in [
+        "官网：https://docs.example.org，访问\u{202e}",
+        "官网：https://docs.example.org/abcdef，访问\u{202e}",
+    ] {
+        let s_bidi = zero_width_screen(&[line, ""], 80, (0, 14));
+        let hit_bidi = recognize_selection(&s_bidi, ALL).unwrap();
+        assert!(hit_bidi.url.is_some(), "{line}");
+        assert!(hit_bidi.may_be_cut, "{line}: {hit_bidi:?}");
+        assert!(!hit_bidi.needs_confirm, "{line}: {hit_bidi:?}");
+        assert_eq!(
+            hit_bidi.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn query_mark_authority_and_failed_continuation_seams_never_misclassify_first_row() {
+    // M3a: 27 cols, `https://docs.example.org?` + `key=value` preserves joined query candidate
+    // symmetrically from both rows.
+    let query_lines = ["https://docs.example.org?", "key=value", ""];
+    for touch in [(0, 12), (1, 0), (1, 8)] {
+        let hit = at(&query_lines, 27, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://docs.example.org?key=value"),
+            "{touch:?}"
+        );
+        assert!(hit.inferred);
+        assert_eq!(
+            hit.candidates
+                .iter()
+                .map(|c| c.url.as_str())
+                .collect::<Vec<_>>(),
+            ["https://docs.example.org"]
+        );
+    }
+
+    // M3b: 28 cols, `https://example.org/docs/a` + full 28-col `xyz...` followed by `"a b"` or EOF:
+    // even when the full chain cannot verify its right end, row 0 must NEVER upgrade to direct-open.
+    let full_second = "xyz1234567890123456789012345";
+    assert_eq!(full_second.len(), 28);
+
+    let with_blank = ["https://example.org/docs/a", full_second, ""];
+    let ok_hit = at(&with_blank, 28, (0, 8));
+    assert_eq!(
+        ok_hit.url.as_deref(),
+        Some("https://example.org/docs/axyz1234567890123456789012345")
+    );
+    assert!(ok_hit.inferred);
+
+    for tail_case in [
+        vec!["https://example.org/docs/a", full_second, "a b"],
+        vec!["https://example.org/docs/a", full_second],
+    ] {
+        let hit0 = at(&tail_case, 28, (0, 8));
+        assert!(!direct(&hit0), "{tail_case:?}: {hit0:?}");
+        assert!(hit0.may_be_cut, "{tail_case:?}: {hit0:?}");
+        let hit1 = at(&tail_case, 28, (1, 5));
+        assert!(!direct(&hit1), "{tail_case:?}: {hit1:?}");
+    }
+}
+
+#[test]
+fn unconfirmed_dividers_and_horizontal_rules_do_not_fabricate_margin_joins() {
+    // S2a: 2-row unconfirmed ASCII `|` or single-row `│` divider never wraps back to col 0.
+    let two_bar = ["left|right", "log | https://example.org/docs/a", "x=42", ""];
+    let hit_bar = at(&two_bar, 34, (1, 12));
+    assert_eq!(hit_bar.url.as_deref(), Some("https://example.org/docs/a"));
+    assert!(!hit_bar.inferred);
+    assert_eq!(at(&two_bar, 34, (2, 0)).url, None);
+
+    let one_box = ["log │ https://example.org/docs/a", "x=42", ""];
+    let hit_box = at(&one_box, 34, (0, 12));
+    assert_eq!(hit_box.url.as_deref(), Some("https://example.org/docs/a"));
+    assert!(!hit_box.inferred);
+    assert_eq!(at(&one_box, 34, (1, 0)).url, None);
+
+    // S2b: A 26-char `---` horizontal rule does not count as repeated prose margin at 33 cols (`p = 7`),
+    // whereas an aligned 26-col real content line does.
+    let with_rule = [
+        "https://example.org/docs/a",
+        "bcdef",
+        "--------------------------",
+        "",
+    ];
+    assert_eq!(
+        at(&with_rule, 33, (0, 8)).url.as_deref(),
+        Some("https://example.org/docs/a")
+    );
+    assert!(!at(&with_rule, 33, (0, 8)).inferred);
+    assert_eq!(at(&with_rule, 33, (1, 0)).url, None);
+
+    let with_prose = [
+        "https://example.org/docs/a",
+        "bcdef",
+        "another 26-col content row",
+        "",
+    ];
+    assert_eq!(
+        at(&with_prose, 33, (0, 8)).url.as_deref(),
+        Some("https://example.org/docs/abcdef")
+    );
+    assert!(at(&with_prose, 33, (0, 8)).inferred);
+}
+
+#[test]
+fn mixed_margin_and_full_width_chains_validate_tails_and_per_candidate_actions() {
+    // S3a: 28 cols, `Join::Margin` (row 0 -> row 1) + full-width row 1 + diagnostic or command on
+    // row 2 never swallows row 2, and rows 0 & 1 agree symmetrically.
+    let full_mid = "bxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    assert_eq!(full_mid.len(), 28);
+    for (row2, row2_entity) in [
+        ("src/main.rs:12", TextEntity::Text),
+        ("tail", TextEntity::Text),
+    ] {
+        let lines = ["https://example.org/docs/a", full_mid, row2, ""];
+        let expected_two_row = format!("https://example.org/docs/a{full_mid}");
+        for touch in [(0, 8), (1, 0), (1, 20)] {
+            let hit = at(&lines, 28, touch);
+            assert_eq!(
+                hit.url.as_deref(),
+                Some(expected_two_row.as_str()),
+                "{row2} {touch:?}"
+            );
+            assert!(hit.inferred);
+            assert!(hit.may_be_cut);
+            assert_eq!(hit.joins, [26]);
+        }
+        let tail_hit = at(&lines, 28, (2, 2));
+        assert_eq!(tail_hit.url, None, "{row2}");
+        assert_eq!(tail_hit.entity, row2_entity, "{row2}");
+    }
+
+    // S3b: 24 cols, full-width bare host on row 0 + padded path on row 1 + short tail on row 2:
+    // the row-0 bare-authority candidate touching col 24 is copy-only, while row 0+1 and whole open.
+    let three_rows = [
+        "https://docs.example.org",
+        "/abcdefghijklmnopqrstu",
+        "yz",
+        "",
+    ];
+    for touch in [(0, 8), (1, 4), (2, 0)] {
+        let hit = at(&three_rows, 24, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://docs.example.org/abcdefghijklmnopqrstuyz"),
+            "{touch:?}"
+        );
+        assert_eq!(hit.candidates.len(), 2);
+        assert_eq!(
+            hit.candidates[0].url,
+            "https://docs.example.org/abcdefghijklmnopqrstu"
+        );
+        assert_eq!(
+            hit.candidates[0].actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+        assert_eq!(hit.candidates[1].url, "https://docs.example.org");
+        assert_eq!(
+            hit.candidates[1].actions,
+            [TextAction::CopyLink, TextAction::Paste]
+        );
+    }
 }

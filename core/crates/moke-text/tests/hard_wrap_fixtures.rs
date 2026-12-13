@@ -96,6 +96,43 @@ fn every_touch_offers_only_its_annotated_address() {
                     })
                     .collect();
                 assert_eq!(hit.spans, spans);
+                for cand in &hit.candidates {
+                    assert!(
+                        !cand.spans.is_empty() && cand.spans.len() < hit.spans.len(),
+                        "{file:?} at {row},{col}: {cand:?}"
+                    );
+                    for (idx, span) in cand.spans.iter().enumerate() {
+                        let full = &hit.spans[idx];
+                        assert_eq!(span.row, full.row, "{file:?} at {row},{col}");
+                        assert_eq!(span.start_col, full.start_col, "{file:?} at {row},{col}");
+                        if idx + 1 < cand.spans.len() {
+                            assert_eq!(span.end_col, full.end_col, "{file:?} at {row},{col}");
+                        } else {
+                            assert!(
+                                span.start_col < span.end_col && span.end_col <= full.end_col,
+                                "{file:?} at {row},{col}: {cand:?}"
+                            );
+                        }
+                    }
+                    assert!(
+                        cand.actions == [TextAction::CopyLink, TextAction::Paste]
+                            || cand.actions
+                                == [
+                                    TextAction::Open,
+                                    TextAction::CopyLink,
+                                    TextAction::Share,
+                                    TextAction::Paste,
+                                ]
+                            || cand.actions
+                                == [
+                                    TextAction::ForwardOpen,
+                                    TextAction::CopyLink,
+                                    TextAction::Share,
+                                    TextAction::Paste,
+                                ],
+                        "{file:?} at {row},{col}: {cand:?}"
+                    );
+                }
                 if link["action"] == "copy" {
                     // The host or port may be cut: it can be copied, never opened.
                     assert!(hit.may_be_cut);
