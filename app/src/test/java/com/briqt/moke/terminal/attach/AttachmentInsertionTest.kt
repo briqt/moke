@@ -413,6 +413,7 @@ class AttachmentInsertionTest {
             assertEquals(0, resizes)
         } finally {
             owner.pause().stop().destroy()
+            frames.idleFor(Duration.ofMillis(50))
         }
     }
 }

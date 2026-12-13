@@ -292,6 +292,7 @@ fun TerminalScreen(
     var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
     var boundSelectionOwner by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
     var searchBarHeightPx by remember(ts.id) { mutableIntStateOf(0) }
+    var attachmentHeightPx by remember(ts.id) { mutableIntStateOf(0) }
     var viewportHeightPx by remember(ts.id) { mutableIntStateOf(0) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
@@ -734,6 +735,25 @@ fun TerminalScreen(
             ) {
                 val attachment by ts.attachments.collectAsState()
                 val hasAttachment = attachment != null
+                LaunchedEffect(hasAttachment) {
+                    if (!hasAttachment) attachmentHeightPx = 0
+                }
+                val entityAnchorsTop = entityMenu?.let { menu ->
+                    entityMenuAnchorsTop(
+                        spans = menu.session.activeSpans,
+                        topRow = topRow,
+                        visibleRows = view.mEmulator?.mRows ?: 0,
+                    )
+                }
+                val attachmentIsAtTop = attachment?.let { status ->
+                    attachmentAtTop(
+                        status = status,
+                        bottomOccupied = panelOpen,
+                        topRow = topRow,
+                        cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.mRows - 1 } == true,
+                        entityAnchorsTop = entityAnchorsTop,
+                    )
+                } == true
                 TerminalViewport(
                     modifier = Modifier
                         .fillMaxSize()
@@ -795,16 +815,97 @@ fun TerminalScreen(
                     attachment = {
                         val status = attachment
                         if (status != null) {
-                            val top = attachmentAtTop(
-                                status, panelOpen || entityMenu != null, topRow,
-                                cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.mRows - 1 } == true,
-                            )
                             AttachmentOverlay(
                                 ts, attachmentUploads, status,
                                 canInsert = alive && dataReady && !connectFailed,
                                 focused = windowFocused,
-                                modifier = Modifier.align(if (top) Alignment.TopCenter else Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.align(if (attachmentIsAtTop) Alignment.TopCenter else Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .onSizeChanged { attachmentHeightPx = it.height },
+                            )
+                        }
+                    },
+                    entity = {
+                        // 单击或长按命中链接/路径后的操作卡：画在面板与附件层之上，且与附件浮层优先对侧停靠。
+                        val clipVersion by controller.clipboardVersion.collectAsState()
+                        entityMenu?.let { menu ->
+                            val link = menu.selection
+                            val session = menu.session
+                            val hit = session.hit
+                            val pasteState = remember(menu, windowFocused, clipVersion) {
+                                menu.pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
+                            }
+                            val anchorTop = entityAnchorsTop ?: true
+                            val stackedTopObstacle = searchOpen || (anchorTop && hasAttachment && attachmentIsAtTop)
+                            val topClearanceDp = with(LocalDensity.current) {
+                                val searchDp = if (searchOpen) {
+                                    if (searchBarHeightPx > 0) searchBarHeightPx.toDp() else 58.dp
+                                } else 0.dp
+                                val attachDp = if (anchorTop && hasAttachment && attachmentIsAtTop) {
+                                    (if (attachmentHeightPx > 0) attachmentHeightPx.toDp() else 52.dp) + 8.dp
+                                } else 0.dp
+                                entityMenuSearchClearance(
+                                    searchOpen = stackedTopObstacle,
+                                    searchBarHeight = searchDp + attachDp,
+                                    viewportHeight = if (viewportHeightPx > 0) viewportHeightPx.toDp() else 0.dp,
+                                )
+                            }
+                            val bottomClearanceDp = with(LocalDensity.current) {
+                                if (!anchorTop && hasAttachment && !attachmentIsAtTop) {
+                                    val attachDp = if (attachmentHeightPx > 0) attachmentHeightPx.toDp() else 52.dp
+                                    entityMenuSearchClearance(
+                                        searchOpen = true,
+                                        searchBarHeight = attachDp,
+                                        viewportHeight = if (viewportHeightPx > 0) viewportHeightPx.toDp() else 0.dp,
+                                    )
+                                } else 12.dp
+                            }
+                            fun close() {
+                                if (entityMenu !== menu) return
+                                boundSelectionOwner = null
+                                entityMenu = null
+                                view.setTapHighlightSpans(null)
+                                if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
+                            }
+                            EntityActionMenu(
+                                session = session,
+                                alive = alive,
+                                previewTarget = previewTarget,
+                                canPaste = pasteState.canPaste,
+                                announcesUpload = pasteState.announcesUpload,
+                                onPaste = {
+                                    if (entityMenu === menu) {
+                                        val token = menu.pasteSession.activeToken()
+                                        close()
+                                        controller.pasteFromSelection(token)
+                                    }
+                                },
+                                onChoiceChanged = { choice ->
+                                    if (entityMenu === menu) {
+                                        if (menu.bound) {
+                                            controller.updateEntitySelection(link, choice)
+                                        } else {
+                                            view.setTapHighlightSpans(session.activeSpans.toRowSpans())
+                                        }
+                                    }
+                                },
+                                onInteract = { entityMenuTouched = true },
+                                directoryUnknown = hit.entity == TextEntity.RELATIVE_PATH &&
+                                    hit.path?.resolved == null && previewAvailable,
+                                onAction = { action, choice ->
+                                    if (entityMenu === menu) {
+                                        close()
+                                        controller.performContentAction(action, link, choice)
+                                    }
+                                },
+                                onDismiss = ::close,
+                                modifier = if (anchorTop) {
+                                    Modifier.align(Alignment.TopCenter)
+                                        .padding(start = 12.dp, end = 12.dp, top = topClearanceDp, bottom = 8.dp)
+                                } else {
+                                    Modifier.align(Alignment.BottomCenter)
+                                        .padding(start = 12.dp, end = 12.dp, top = topClearanceDp, bottom = bottomClearanceDp)
+                                },
                             )
                         }
                     },
@@ -830,76 +931,6 @@ fun TerminalScreen(
                         onDismiss = { panelOpen = false },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
-                    // 单击命中链接后的操作条：一步可达，但不直接跳走（误触一下就离开终端太粗暴）。
-                    // 画在面板之后：面板开着时点链接，操作条不能被盖住。
-                    val clipVersion by controller.clipboardVersion.collectAsState()
-                    entityMenu?.let { menu ->
-                        val link = menu.selection
-                        val session = menu.session
-                        val hit = session.hit
-                        val pasteState = remember(menu, windowFocused, clipVersion) {
-                            menu.pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
-                        }
-                        val anchorTop = entityMenuAnchorsTop(
-                            spans = session.activeSpans,
-                            topRow = topRow,
-                            visibleRows = view.mEmulator?.mRows ?: 0,
-                        )
-                        val searchClearanceDp = with(LocalDensity.current) {
-                            entityMenuSearchClearance(
-                                searchOpen = searchOpen,
-                                searchBarHeight = if (searchBarHeightPx > 0) searchBarHeightPx.toDp() else 0.dp,
-                                viewportHeight = if (viewportHeightPx > 0) viewportHeightPx.toDp() else 0.dp,
-                            )
-                        }
-                        fun close() {
-                            if (entityMenu !== menu) return
-                            boundSelectionOwner = null
-                            entityMenu = null
-                            view.setTapHighlightSpans(null)
-                            if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
-                        }
-                        EntityActionMenu(
-                            session = session,
-                            alive = alive,
-                            previewTarget = previewTarget,
-                            canPaste = pasteState.canPaste,
-                            announcesUpload = pasteState.announcesUpload,
-                            onPaste = {
-                                if (entityMenu === menu) {
-                                    val token = menu.pasteSession.activeToken()
-                                    close()
-                                    controller.pasteFromSelection(token)
-                                }
-                            },
-                            onChoiceChanged = { choice ->
-                                if (entityMenu === menu) {
-                                    if (menu.bound) {
-                                        controller.updateEntitySelection(link, choice)
-                                    } else {
-                                        view.setTapHighlightSpans(session.activeSpans.toRowSpans())
-                                    }
-                                }
-                            },
-                            onInteract = { entityMenuTouched = true },
-                            directoryUnknown = hit.entity == TextEntity.RELATIVE_PATH &&
-                                hit.path?.resolved == null && previewAvailable,
-                            onAction = { action, choice ->
-                                if (entityMenu === menu) {
-                                    close()
-                                    controller.performContentAction(action, link, choice)
-                                }
-                            },
-                            onDismiss = ::close,
-                            modifier = if (anchorTop) {
-                                Modifier.align(Alignment.TopCenter)
-                                    .padding(start = 12.dp, end = 12.dp, top = searchClearanceDp, bottom = 8.dp)
-                            } else {
-                                Modifier.align(Alignment.BottomCenter)
-                                    .padding(start = 12.dp, end = 12.dp, top = searchClearanceDp, bottom = 12.dp)
-                            },
-                        )
-                    }
                 }
             }
 

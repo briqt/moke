@@ -56,6 +56,7 @@ class AttachmentSheetTest {
             check(nodes(root.semanticsOwner.unmergedRootSemanticsNode))
         } finally {
             activity.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
             manager.sessions.value.forEach { manager.close(it.id) }
         }
     }

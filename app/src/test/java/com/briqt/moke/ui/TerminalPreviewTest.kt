@@ -5,8 +5,13 @@ import android.os.Looper
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
-import com.briqt.moke.data.CredentialCrypto
+import com.briqt.moke.R
+import com.briqt.moke.terminal.sftp.SftpStatus
+import com.briqt.moke.terminal.sftp.SftpStatusException
 import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.TextEntity
+import com.briqt.moke.data.CredentialCrypto
+import com.briqt.moke.localized
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.NetworkEntry
@@ -76,7 +81,7 @@ class PreviewTestSftp {
         connect()
         operations.add(path)
         when (path) {
-            "/missing" -> throw IOException("missing")
+            "/missing" -> throw SftpStatusException(SftpStatus.NO_SUCH_FILE, "no such file")
             "/directory" -> throw IOException("Target is a directory")
             "/private" -> throw IOException("Permission denied")
             "/restricted" -> throw IOException("Authentication failed")
@@ -113,7 +118,7 @@ class TerminalPreviewTest {
             controller.canPreviewPath = { vm.canPreviewPath(ts) }
             controller.onContentAction = { action, selection, _ ->
                 assertEquals(TextAction.PREVIEW, action)
-                runBlocking { assertTrue(vm.openTerminalPreview(ts, selection.hit.path!!.spelling) { true }) }
+                runBlocking { assertTrue(vm.openTerminalPreview(ts, selection.hit.path!!.resolved!!) { true }) }
             }
             view.setTerminalViewClient(controller)
             view.setTextSize(16)
@@ -159,10 +164,12 @@ class TerminalPreviewTest {
             }
             assertTrue(vm.openTerminalPreview(ts, "/missing") { true })
             awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), vm.fileViewerState.value.error)
             vm.filesPauseForRecovery()
             assertEquals(listOf("/work/a", "/work/a", "/missing"), ops.toList())
             assertTrue(vm.openTerminalPreview(ts, "/missing", retry = true) { true })
             awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+            assertEquals(app.localized(R.string.viewer_file_missing, "/missing"), vm.fileViewerState.value.error)
             assertEquals(listOf("/work/a", "/work/a", "/missing", "/missing"), ops.toList())
             for (path in listOf("/directory", "/private", "/restricted")) {
                 assertTrue(vm.openTerminalPreview(ts, path) { true })
@@ -182,6 +189,94 @@ class TerminalPreviewTest {
             assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
             assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
             assertEquals(before, ops.toList())
+        } finally {
+            vm.closeFiles()
+            vm.sessions.close(ts.id)
+        }
+    }
+
+    @Test fun relativePathResolvesAgainstMatchingOsc7ReportsAndReconfirmsDirectory(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val vm = MokeViewModel(app)
+        val host = Host(id = "rel-target", host = "target.example")
+        assertTrue(app.hostStore.save(listOf(host)))
+        val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
+        val ts = vm.sessions.open(route.host, route.jump, route.network, ephemeral = true)
+        val ops = PreviewTestSftp.operations
+        ops.clear()
+        PreviewTestSftp.connections.set(0)
+        val rejected = AtomicInteger()
+        suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
+            while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
+        }
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val view = TerminalView(activity, null)
+            val controller = ts.controller
+            controller.selectionSessionId = ts.id
+            controller.view = view
+            controller.canPreviewPath = { vm.canPreviewPath(ts) }
+            controller.directoryEvidence = { vm.terminalDirectory(ts) }
+            controller.onContentAction = { action, selected, _ ->
+                assertEquals(TextAction.PREVIEW, action)
+                val file = checkNotNull(selected.hit.path?.resolved)
+                val relative = selected.hit.entity == TextEntity.RELATIVE_PATH
+                val directory = selected.evidence.source.takeIf { relative }
+                val evidence = selected.evidence
+                val anchored = { directory?.pane != true || controller.anchorHolds(evidence) }
+                runBlocking {
+                    if (directory != null && (!vm.confirmTerminalDirectory(ts, directory) || !anchored())) {
+                        rejected.incrementAndGet()
+                    } else {
+                        assertTrue(vm.openTerminalPreview(ts, file) { true })
+                    }
+                }
+            }
+            view.setTerminalViewClient(controller)
+            view.setTextSize(16)
+            view.isFocusableInTouchMode = true
+            activity.setContentView(view)
+            view.attachSession(ts.session)
+            shadowOf(Looper.getMainLooper()).idle()
+            ts.dataReady.value = true
+            "\u001b]7;file://target.example/work\u0007src/main.rs:12:5 \r\n\u001b]7;file://target.example/work\u0007"
+                .toByteArray()
+                .let { view.mEmulator.append(it, it.size) }
+            awaitState { vm.terminalDirectory(ts)?.key != null }
+
+            fun longPressRow0(): android.view.Menu {
+                val event = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(4).toFloat(), view.getPointY(0) + 1f, 0)
+                try { view.startTextSelectionMode(event) } finally { event.recycle() }
+                val cursors = TerminalView::class.java.getDeclaredMethod("getTextSelectionCursorController")
+                    .apply { isAccessible = true }.invoke(view) as TextSelectionCursorController
+                return checkNotNull(cursors.actionMode).menu
+            }
+
+            val menu = longPressRow0()
+            assertNotNull(menu.findItem(TextAction.PREVIEW.ordinal + 1))
+            menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+            awaitState { vm.fileViewerState.value.content != null }
+            assertEquals(listOf("/work/src/main.rs"), ops.toList())
+            assertEquals(0, rejected.get())
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(350))
+
+            val capturedEvidence = checkNotNull(vm.terminalDirectory(ts))
+            assertTrue(vm.confirmTerminalDirectory(ts, capturedEvidence))
+
+            // Layer 1: if a newer OSC 7 directory arrives in the terminal stream after selection starts,
+            // selection refresh invalidates the stale action before onContentAction is even invoked.
+            val staleMenu = longPressRow0()
+            assertNotNull(staleMenu.findItem(TextAction.PREVIEW.ordinal + 1))
+            "\u001b]7;file://target.example/other\u0007".toByteArray().let { view.mEmulator.append(it, it.size) }
+            awaitState { vm.terminalDirectory(ts)?.path == "/other" }
+            staleMenu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+            assertEquals(0, rejected.get())
+            assertEquals(listOf("/work/src/main.rs"), ops.toList())
+
+            // Layer 2: once the session route changes, confirmTerminalDirectory rejects the captured evidence.
+            assertTrue(app.hostStore.save(listOf(host.copy(port = 2222))))
+            awaitState { !vm.canPreviewPath(ts) }
+            assertFalse(vm.confirmTerminalDirectory(ts, capturedEvidence))
         } finally {
             vm.closeFiles()
             vm.sessions.close(ts.id)

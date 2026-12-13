@@ -783,7 +783,8 @@ class SelectionGestureTest {
         press(true)
         val menuSelection = checkNotNull(selectedForCompose)
 
-        val compActivity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val compController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val compActivity = compController.get()
         var windowFocused by mutableStateOf(true)
         val pasteSession = controller.createBoundPasteSession(bound = true, initiallyFocused = true)
         val session = EntityMenuSession(menuSelection.hit)
@@ -837,6 +838,8 @@ class SelectionGestureTest {
         assertTrue(pasteNode.config[SemanticsActions.OnClick].action!!.invoke())
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
+        compController.pause().stop().destroy()
+        main.idleFor(java.time.Duration.ofMillis(50))
 
         // Also verify a menu opened while unfocused never mints upload consent when focus arrives later.
         cm.setPrimaryClip(imageClip(imageA))

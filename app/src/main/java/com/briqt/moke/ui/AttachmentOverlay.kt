@@ -58,6 +58,27 @@ internal fun TerminalViewport(
     attachment: @Composable BoxScope.() -> Unit,
     bottom: @Composable BoxScope.() -> Unit,
 ) {
+    TerminalViewport(
+        modifier = modifier,
+        hasAttachment = hasAttachment,
+        terminal = terminal,
+        search = search,
+        attachment = attachment,
+        entity = {},
+        bottom = bottom,
+    )
+}
+
+@Composable
+internal fun TerminalViewport(
+    modifier: Modifier,
+    hasAttachment: Boolean,
+    terminal: @Composable BoxScope.() -> Unit,
+    search: @Composable BoxScope.() -> Unit,
+    attachment: @Composable BoxScope.() -> Unit,
+    entity: @Composable BoxScope.() -> Unit,
+    bottom: @Composable BoxScope.() -> Unit,
+) {
     Box(modifier) {
         terminal()
         Box(Modifier.matchParentSize(), content = bottom)
@@ -70,12 +91,22 @@ internal fun TerminalViewport(
                 Box(Modifier.fillMaxWidth().weight(1f), content = attachment)
             }
         }
+        Box(Modifier.matchParentSize(), content = entity)
     }
 }
 
 /** Scrolling into history leaves the bottom edge free for the jump button, even for a persistent receipt. */
-internal fun attachmentAtTop(status: AttachmentStatus, bottomOccupied: Boolean, topRow: Int, cursorAtBottom: Boolean) =
-    bottomOccupied || topRow < 0 || cursorAtBottom || (status is AttachmentStatus.Uploaded && status.inserted)
+internal fun attachmentAtTop(
+    status: AttachmentStatus,
+    bottomOccupied: Boolean,
+    topRow: Int,
+    cursorAtBottom: Boolean,
+    entityAnchorsTop: Boolean? = null,
+) = when {
+    entityAnchorsTop == true && !bottomOccupied -> false
+    entityAnchorsTop == false -> true
+    else -> bottomOccupied || topRow < 0 || cursorAtBottom || (status is AttachmentStatus.Uploaded && status.inserted)
+}
 
 @Composable
 internal fun AttachmentOverlay(

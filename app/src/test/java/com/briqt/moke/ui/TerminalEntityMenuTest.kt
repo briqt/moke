@@ -407,6 +407,8 @@ class TerminalEntityMenuTest {
             assertEquals(label, 1, dismissed)
             assertTrue(tagged.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(label, listOf(TextAction.OPEN to 0), actionsTriggered)
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
         }
     }
 
@@ -582,6 +584,8 @@ class TerminalEntityMenuTest {
             assertEquals("anchorTop=$anchorTop", listOf(TextAction.OPEN to 0), actionsTriggered)
             recomposer.cancel()
             recomposerScope.cancel()
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
         }
     }
 }
