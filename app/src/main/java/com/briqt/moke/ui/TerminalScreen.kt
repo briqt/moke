@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
@@ -171,7 +172,10 @@ fun TerminalScreen(
     onTmuxNew: suspend (String) -> Boolean,
     onOpenFiles: () -> Unit,
     canPreviewPath: Boolean,
-    onPreviewPath: suspend (String) -> Unit,
+    /** Absolute file and, for a relative spelling, the working directory it was resolved against. */
+    onPreviewPath: suspend (String, String?) -> Unit,
+    /** Absolute working directory the session can vouch for without a remote probe, or null. */
+    directoryEvidence: () -> String? = { null },
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
     attachmentUploads: AttachmentUploads? = null,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
@@ -228,6 +232,7 @@ fun TerminalScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewAvailable by rememberUpdatedState(canPreviewPath)
     val previewPath by rememberUpdatedState(onPreviewPath)
+    val currentDirectory by rememberUpdatedState(directoryEvidence)
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
     val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
     LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
@@ -348,6 +353,7 @@ fun TerminalScreen(
         controller.selectionSessionId = ts.id
         controller.canPreviewPath = { previewAvailable }
         controller.canForwardLink = { ts.forwards != null && ts.alive.value }
+        controller.directoryEvidence = { currentDirectory() }
         controller.onLinkTapped = { link ->
             if (!view.isSelectingText) {
                 entityMenu = EntityMenuState(link, bound = false)
@@ -363,7 +369,11 @@ fun TerminalScreen(
             openingContent?.cancel()
             val url = choice?.url ?: selected.hit.copyText
             if (action == TextAction.PREVIEW) {
-                selected.hit.path?.let { target -> openingContent = scope.launch { previewPath(target.spelling) } }
+                val file = selected.hit.path?.resolved
+                if (file != null) {
+                    val directory = selected.evidence.directory.takeIf { selected.hit.entity == TextEntity.RELATIVE_PATH }
+                    openingContent = scope.launch { previewPath(file, directory) }
+                }
             }
             if (action == TextAction.OPEN) openUrl(context, url)
             if (action == TextAction.SHARE) shareText(context, url)
@@ -409,6 +419,7 @@ fun TerminalScreen(
                 controller.onContentAction = null
                 controller.canForwardLink = { false }
                 controller.canPreviewPath = { false }
+                controller.directoryEvidence = { null }
                 controller.onLinkTapped = null
                 controller.onEntitySelected = null
                 controller.onEntityReleased = null
@@ -693,6 +704,8 @@ fun TerminalScreen(
                         EntityActionMenu(
                             hit = link.hit,
                             alive = alive,
+                            directoryUnknown = link.hit.entity == TextEntity.RELATIVE_PATH &&
+                                link.hit.path?.resolved == null && previewAvailable,
                             onAction = { action, choice ->
                                 if (entityMenu === menu) {
                                     close()

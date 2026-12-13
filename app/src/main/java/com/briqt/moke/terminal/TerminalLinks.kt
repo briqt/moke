@@ -9,7 +9,7 @@ import com.briqt.moke.core.uniffi.recognizeSelection
 import com.termux.terminal.TerminalEmulator
 
 /** Evidence from outside the screen grid that a recognition may use. */
-internal data class SelectionEvidence(val paneLines: PaneLines? = null)
+internal data class SelectionEvidence(val directory: String? = null, val paneLines: PaneLines? = null)
 
 /** One address the link menu can act on. */
 internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)
@@ -41,7 +41,7 @@ object TerminalLinks {
         evidence: SelectionEvidence = SelectionEvidence(),
     ): TextHit? {
         val snapshot = emulator.textSnapshot(col, row) ?: return null
-        return recognizeSelection(snapshot.toCore(session, binding, evidence.paneLines), caps)
+        return recognizeSelection(snapshot.toCore(session, binding, evidence.directory, evidence.paneLines), caps)
     }
 }
 

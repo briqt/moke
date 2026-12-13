@@ -72,6 +72,8 @@ pub struct TextSnapshot {
     /// rows that carry no wrap marker.
     pub grid: Option<Vec<TextRow>>,
     pub pane_lines: Option<PaneLines>,
+    /// Absolute working directory established by session evidence, for relative paths.
+    pub directory: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,9 @@ pub struct PathTarget {
     pub spelling: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+    /// Absolute file to preview: the spelling itself, or a relative spelling joined to the
+    /// snapshot directory.
+    pub resolved: Option<String>,
 }
 
 /// An alternative address for the same selection.
@@ -143,6 +148,7 @@ mod path;
 mod recognize;
 mod url;
 
+pub use path::resolve_relative;
 pub use recognize::recognize_selection;
 pub use url::forward_endpoint;
 

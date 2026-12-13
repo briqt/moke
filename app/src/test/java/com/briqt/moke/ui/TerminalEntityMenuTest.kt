@@ -5,6 +5,7 @@ import android.content.Intent
 import com.briqt.moke.core.uniffi.ForwardEndpoint
 import com.briqt.moke.core.uniffi.GridSpan
 import com.briqt.moke.core.uniffi.LinkCandidate
+import com.briqt.moke.core.uniffi.PathTarget
 import com.briqt.moke.core.uniffi.SelectionStamp
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
@@ -65,5 +66,18 @@ class TerminalEntityMenuTest {
         )
         assertEquals(listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = true))
         assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = false))
+    }
+
+    @Test fun pathMenuShowsTheResolvedFile() {
+        val relative = TextHit(
+            stamp, span, "src/main.rs:12", TextEntity.RELATIVE_PATH,
+            PathTarget("src/main.rs", 12u, null, "/work/demo/src/main.rs"), null, null,
+            listOf(TextAction.PREVIEW, TextAction.COPY, TextAction.PASTE), false, null,
+        )
+        assertEquals("/work/demo/src/main.rs", entityMenuTitle(relative, 0))
+        assertEquals(listOf(TextAction.PREVIEW, TextAction.COPY), entityMenuActions(relative, 0, alive = true))
+        val unknown = relative.copy(path = relative.path!!.copy(resolved = null), actions = listOf(TextAction.COPY, TextAction.PASTE))
+        assertEquals("src/main.rs:12", entityMenuTitle(unknown, 0))
+        assertEquals(listOf(TextAction.COPY), entityMenuActions(unknown, 0, alive = true))
     }
 }

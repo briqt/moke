@@ -49,6 +49,7 @@ fn snapshot(lines: &[&str], columns: i32) -> TextSnapshot {
         explicit_links: None,
         grid: None,
         pane_lines: None,
+        directory: None,
     }
 }
 
@@ -139,6 +140,7 @@ fn annotated_actions_and_spans() {
                         spelling: path.into(),
                         line: f["line"].as_u64().map(|n| n as u32),
                         column: f["column"].as_u64().map(|n| n as u32),
+                        resolved: abs.then(|| path.into()),
                     })
                 );
                 let first = hit.spans.first().unwrap();
@@ -353,4 +355,54 @@ fn quoted_colons_and_combining_suffixes_are_copied_verbatim() {
         recognize_selection(&s, caps).unwrap().copy_text,
         "/tmp/e\u{0301}.txt"
     );
+}
+
+#[test]
+fn relative_paths_preview_only_with_a_directory() {
+    let mut s = common::screen(&["error in src/main.rs:12:5: oops"], &[], 40, (0, 12));
+    let hit = recognize_selection(&s, common::ALL).unwrap();
+    assert_eq!(hit.entity, TextEntity::RelativePath);
+    assert_eq!(hit.path.as_ref().unwrap().resolved, None);
+    assert_eq!(hit.actions, [TextAction::Copy, TextAction::Paste]);
+    s.directory = Some("/work/demo/".into());
+    let hit = recognize_selection(&s, common::ALL).unwrap();
+    assert_eq!(
+        hit.path.unwrap().resolved.as_deref(),
+        Some("/work/demo/src/main.rs")
+    );
+    assert_eq!(
+        hit.actions,
+        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
+    );
+    let no_sftp = SelectionCaps {
+        can_sftp: false,
+        ..common::ALL
+    };
+    assert_eq!(
+        recognize_selection(&s, no_sftp).unwrap().actions,
+        [TextAction::Copy, TextAction::Paste]
+    );
+    let mut home = common::screen(&["cat ~/notes.txt now"], &[], 40, (0, 6));
+    home.directory = Some("/work".into());
+    let hit = recognize_selection(&home, common::ALL).unwrap();
+    assert_eq!(hit.entity, TextEntity::RelativePath);
+    assert_eq!(hit.path.unwrap().resolved, None);
+
+    for (dir, spelling, expected) in [
+        ("/", "a/b", Some("/a/b")),
+        ("/w", "./a", Some("/w/a")),
+        ("/w", ".//a", Some("/w/a")),
+        ("/w", "../a", Some("/w/../a")),
+        ("/w", "~/a", None),
+        ("w", "a/b", None),
+        ("//srv/w", "a/b", None),
+        ("/w", "/abs", None),
+        ("/w", "./", None),
+    ] {
+        assert_eq!(
+            resolve_relative(dir, spelling).as_deref(),
+            expected,
+            "{dir} {spelling}"
+        );
+    }
 }

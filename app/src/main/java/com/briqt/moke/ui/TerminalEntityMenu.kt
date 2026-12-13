@@ -43,10 +43,10 @@ import com.briqt.moke.terminal.linkChoices
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeShapes
 
-/** The full target the menu shows on top: the chosen address, or the path as printed. */
+/** The full target the menu shows on top: the chosen address, or the absolute file a path resolves to. */
 internal fun entityMenuTitle(hit: TextHit, choice: Int): String = when (hit.entity) {
     TextEntity.URL -> hit.linkChoices.getOrNull(choice)?.url ?: hit.copyText
-    else -> hit.copyText
+    else -> hit.path?.resolved ?: hit.copyText
 }
 
 /** Menu buttons in order. Paste stays on the selection's own floating bar. */
@@ -70,6 +70,7 @@ internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<
 internal fun EntityActionMenu(
     hit: TextHit,
     alive: Boolean,
+    directoryUnknown: Boolean,
     onAction: (TextAction, Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -108,6 +109,13 @@ internal fun EntityActionMenu(
                         modifier = textModifier,
                     )
                 }
+            }
+            if (directoryUnknown) {
+                Text(
+                    stringResource(R.string.path_directory_unknown),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(start = 26.dp, top = 2.dp),
+                )
             }
             if (choices.size > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 26.dp, top = 4.dp)) {

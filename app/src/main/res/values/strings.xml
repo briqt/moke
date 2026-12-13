@@ -502,6 +502,9 @@
     <string name="link_forward_open">Forward &amp; open</string>
     <string name="link_choice_whole">Whole address</string>
     <string name="link_choice_first_line">First line only</string>
+    <string name="path_directory_unknown">Working directory unknown; copy only</string>
+    <string name="path_directory_changed">The working directory has changed. Long-press the path again.</string>
+    <string name="viewer_file_missing">File not found: %1$s</string>
     <string name="menu_port_forward">Port forwarding</string>
     <string name="field_forward_ports">Forward ports</string>
     <string name="field_forward_ports_hint">5173, 8080</string>

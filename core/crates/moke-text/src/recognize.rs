@@ -290,8 +290,15 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         |i| line.attached_mark(i),
     ) && let Some(cells) = line.covering_cells(bytes.clone())
     {
+        let mut path = path;
+        if entity == TextEntity::RelativePath {
+            path.resolved = snapshot
+                .directory
+                .as_deref()
+                .and_then(|dir| resolve_relative(dir, &path.spelling));
+        }
         let mut actions = Vec::new();
-        if caps.can_sftp && entity == TextEntity::AbsolutePath {
+        if caps.can_sftp && path.resolved.is_some() {
             actions.push(TextAction::Preview);
         }
         actions.extend([TextAction::Copy, TextAction::Paste]);

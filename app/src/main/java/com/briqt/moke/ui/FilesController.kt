@@ -39,6 +39,7 @@ import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
 import com.briqt.moke.terminal.sftp.ViewerFormat
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
+import com.briqt.moke.terminal.sftp.isMissingSftpPath
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.terminal.sftp.validateEntryRename
 import java.io.File
@@ -590,7 +591,11 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val rec = t.networkRecovery()
                 work.commit(ticket) {
                     val notice = ticket.page.connection.consumeNotice()
-                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                    val base = if (isMissingSftpPath(t)) {
+                        appContext.localized(R.string.viewer_file_missing, targetPath)
+                    } else {
+                        t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                    }
                     _viewerState.update {
                         it.copy(
                             loading = false,
@@ -1166,6 +1171,26 @@ internal fun resolveRefreshedDocMode(
 
 internal fun defaultDocMode(content: RemoteFileContent): DocViewMode =
     previewMode(content.textKind(), null, DocViewMode.SOURCE)
+
+/**
+ * The working directory for relative paths in [from]'s output, by the same tiers and eligibility as the Files
+ * page's starting directory, using only evidence already on the device: the verified tmux pane path, else the
+ * connection's OSC 7 hint. When the Files page would instead probe the shell over a new connection, the answer
+ * is null rather than a weaker hint. Never a home or recent directory.
+ */
+internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): String? {
+    val tmux = from.tmuxState.value
+    if (!from.alive.value || !from.dataReady.value || tmux.targetChanged || from.scopeKey.targetStamp != targetStamp) return null
+    val path = if (tmux.currentBinding != null) {
+        TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.pane?.path
+    } else {
+        val tc = from.transport as? TmuxConnection
+        val probesShell = tc != null && tmux.presence !is TmuxPresence.Ended && !tc.tmuxNonce.isNullOrBlank() &&
+            tc.tmuxObserverCapability != TmuxObserverCapability.Unsupported
+        if (probesShell) null else from.oscFileHint.value
+    }
+    return path?.takeIf { it.startsWith('/') && !it.startsWith("//") }
+}
 
 /** A directory hint may cross connections only within the exact source route and witnessed object. */
 internal object TerminalPathProbe {

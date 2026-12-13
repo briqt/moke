@@ -168,7 +168,7 @@ class SelectionGestureTest {
         val reads = mutableListOf<String>()
         controller.onContentAction = { action, selected, _ ->
             assertEquals(TextAction.PREVIEW, action)
-            reads += checkNotNull(selected.hit.path).spelling
+            reads += checkNotNull(selected.hit.path?.resolved)
         }
         controller.onLinkTapped = { fail("A path cannot open the link bar") }
         feed("\r\n/work/src/file.rs:12:5 ")
@@ -266,5 +266,31 @@ class SelectionGestureTest {
         controller.performContentAction(TextAction.OPEN, link, choice = 1)
         assertEquals(listOf(rows[0]), opened)
         assertEquals(0, keyboard)
+    }
+
+    @Test fun relativePathPreviewsOnlyWithDirectoryEvidence() {
+        val reads = mutableListOf<String?>()
+        controller.canPreviewPath = { true }
+        controller.onContentAction = { action, selected, _ ->
+            assertEquals(TextAction.PREVIEW, action)
+            reads += selected.hit.path?.resolved
+            reads += selected.evidence.directory
+        }
+        var directory: String? = null
+        controller.directoryEvidence = { directory }
+        feed("\r\n(src/file.rs:12:5) ")
+        press(true)
+        assertNull(checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1))
+        view.dismissTextSelectionMode()
+        directory = "/work/demo"
+        press(true)
+        val menu = checkNotNull(cursors().actionMode).menu
+        // The directory moved after the menu was shown: the stale target is dropped.
+        directory = "/work/other"
+        menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        assertTrue(reads.isEmpty())
+        press(true)
+        checkNotNull(cursors().actionMode).menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        assertEquals(listOf("/work/other/src/file.rs", "/work/other"), reads)
     }
 }

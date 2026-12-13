@@ -66,6 +66,7 @@ pub struct TextSnapshot {
     pub explicit_links: Option<Vec<ExplicitLink>>,
     pub grid: Option<Vec<TextRow>>,
     pub pane_lines: Option<PaneLines>,
+    pub directory: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -98,6 +99,7 @@ pub struct PathTarget {
     pub spelling: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+    pub resolved: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -137,6 +139,11 @@ pub fn recognize_selection(snapshot: TextSnapshot, caps: SelectionCaps) -> Optio
 #[uniffi::export]
 pub fn forward_endpoint(url: String) -> Option<ForwardEndpoint> {
     moke_text::forward_endpoint(&url)
+}
+
+#[uniffi::export]
+pub fn resolve_relative_path(directory: String, spelling: String) -> Option<String> {
+    moke_text::resolve_relative(&directory, &spelling)
 }
 
 #[uniffi::export]

@@ -718,8 +718,13 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         canPreviewPath = remember(ts, hostsState, networksState, keysState, vm.sessions.networkEpoch(ts.network?.id)) {
                             vm.canPreviewPath(ts)
                         },
-                        onPreviewPath = { path ->
-                            if (vm.openTerminalPreview(ts, path) { screen === s }) {
+                        directoryEvidence = { vm.terminalDirectory(ts) },
+                        onPreviewPath = { path, directory ->
+                            if (directory != null && !vm.confirmTerminalDirectory(ts, directory)) {
+                                if (screen === s) {
+                                    android.widget.Toast.makeText(context, R.string.path_directory_changed, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (vm.openTerminalPreview(ts, path) { screen === s }) {
                                 screen = Screen.FileViewer.FromTerminal(ts.host.id, s, path)
                             } else if (screen === s) {
                                 android.widget.Toast.makeText(context, R.string.terminal_preview_unavailable, android.widget.Toast.LENGTH_SHORT).show()

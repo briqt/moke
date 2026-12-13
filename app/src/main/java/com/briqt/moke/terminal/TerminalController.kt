@@ -163,6 +163,8 @@ class TerminalController(
     internal var selectionSessionId: String? = null
     internal var canForwardLink: () -> Boolean = { false }
     internal var canPreviewPath: () -> Boolean = { false }
+    /** Absolute working directory the session can vouch for right now, or null. */
+    internal var directoryEvidence: () -> String? = { null }
     /**
      * The pane's own logical lines (for example the multiplexer's joined capture of the visible pane). When it
      * matches the screen it confirms which rows continue each other; null means rows are joined by wrap markers
@@ -172,7 +174,7 @@ class TerminalController(
     private val freeActions by lazy { freeSelectionActions() }
 
     private fun caps() = SelectionCaps(onContentAction != null, canForwardLink(), canPreviewPath())
-    private fun evidence() = SelectionEvidence(paneLines = paneLines())
+    private fun evidence() = SelectionEvidence(directoryEvidence(), paneLines())
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
 
     private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {

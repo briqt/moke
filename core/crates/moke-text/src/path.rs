@@ -94,6 +94,28 @@ fn classify(path: &str, located: bool) -> Option<TextEntity> {
     Some(TextEntity::RelativePath)
 }
 
+/// Joins a relative path spelling to an absolute working directory without touching the file
+/// system: `./` is dropped, `..` is kept for the server to resolve, and `~/` is never expanded.
+pub fn resolve_relative(directory: &str, spelling: &str) -> Option<String> {
+    if !directory.starts_with('/')
+        || directory.starts_with("//")
+        || directory.chars().any(char::is_control)
+        || spelling.is_empty()
+        || spelling.starts_with(['/', '~'])
+    {
+        return None;
+    }
+    let mut relative = spelling;
+    while let Some(rest) = relative.strip_prefix("./") {
+        relative = rest.trim_start_matches('/');
+    }
+    if relative.is_empty() {
+        return None;
+    }
+    let base = directory.trim_end_matches('/');
+    Some(format!("{base}/{relative}"))
+}
+
 pub(crate) fn at(
     text: &str,
     tap: &Range<usize>,
@@ -174,6 +196,7 @@ pub(crate) fn at(
             spelling: path.into(),
             line,
             column,
+            resolved: (entity == TextEntity::AbsolutePath).then(|| path.into()),
         },
     ))
 }

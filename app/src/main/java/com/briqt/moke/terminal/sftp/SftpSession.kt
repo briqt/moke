@@ -34,6 +34,9 @@ internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
     failure !is TailscaleSshAuthException && failure !is CancellationException
 
 /** True when an SFTP status error came from a live server response rather than a broken transport. */
+internal fun isMissingSftpPath(t: Throwable): Boolean =
+    generateSequence(t) { it.cause }.take(8).any { it is SftpStatusException && it.statusCode == SftpStatus.NO_SUCH_FILE }
+
 internal fun isLiveServerSftpStatus(t: Throwable): Boolean =
     t is SftpStatusException &&
         t.statusCode != SftpStatus.NO_CONNECTION &&

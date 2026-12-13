@@ -91,6 +91,7 @@ pub fn screen(lines: &[&str], wraps: &[usize], columns: i32, touch: (i32, i32)) 
         explicit_links: None,
         grid: Some(grid),
         pane_lines: None,
+        directory: None,
     }
 }
 
