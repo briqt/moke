@@ -55,6 +55,13 @@ pub struct PaneLines {
 }
 
 #[uniffi::remote(Record)]
+pub struct DirectoryEvidence {
+    pub path: String,
+    pub from_row: i32,
+    pub single_pane: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct TextSnapshot {
     pub stamp: SelectionStamp,
     pub columns: i32,
@@ -66,7 +73,7 @@ pub struct TextSnapshot {
     pub explicit_links: Option<Vec<ExplicitLink>>,
     pub grid: Option<Vec<TextRow>>,
     pub pane_lines: Option<PaneLines>,
-    pub directory: Option<String>,
+    pub directory: Option<DirectoryEvidence>,
 }
 
 #[uniffi::remote(Enum)]

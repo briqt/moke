@@ -17,6 +17,7 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.terminal.TerminalDirectory
 import com.briqt.moke.terminal.TmuxBinding
 import com.briqt.moke.terminal.TmuxConnection
 import com.briqt.moke.terminal.TmuxObserverCapability
@@ -1178,18 +1179,20 @@ internal fun defaultDocMode(content: RemoteFileContent): DocViewMode =
  * connection's OSC 7 hint. When the Files page would instead probe the shell over a new connection, the answer
  * is null rather than a weaker hint. Never a home or recent directory.
  */
-internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): String? {
+internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): TerminalDirectory? {
     val tmux = from.tmuxState.value
     if (!from.alive.value || !from.dataReady.value || tmux.targetChanged || from.scopeKey.targetStamp != targetStamp) return null
-    val path = if (tmux.currentBinding != null) {
-        TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.pane?.path
-    } else {
-        val tc = from.transport as? TmuxConnection
-        val probesShell = tc != null && tmux.presence !is TmuxPresence.Ended && !tc.tmuxNonce.isNullOrBlank() &&
-            tc.tmuxObserverCapability != TmuxObserverCapability.Unsupported
-        if (probesShell) null else from.oscFileHint.value
+    fun usable(path: String?) = path?.takeIf { it.startsWith('/') && !it.startsWith("//") }
+    if (tmux.currentBinding != null) {
+        val pane = TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.pane ?: return null
+        val path = usable(pane.path) ?: return null
+        return TerminalDirectory(path, pane = true, key = "${pane.id}\u0000$path")
     }
-    return path?.takeIf { it.startsWith('/') && !it.startsWith("//") }
+    val tc = from.transport as? TmuxConnection
+    val probesShell = tc != null && tmux.presence !is TmuxPresence.Ended && !tc.tmuxNonce.isNullOrBlank() &&
+        tc.tmuxObserverCapability != TmuxObserverCapability.Unsupported
+    if (probesShell) return null
+    return usable(from.oscFileHint.value)?.let { TerminalDirectory(it, pane = false) }
 }
 
 /** A directory hint may cross connections only within the exact source route and witnessed object. */

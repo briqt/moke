@@ -359,12 +359,20 @@ fn quoted_colons_and_combining_suffixes_are_copied_verbatim() {
 
 #[test]
 fn relative_paths_preview_only_with_a_directory() {
-    let mut s = common::screen(&["error in src/main.rs:12:5: oops"], &[], 40, (0, 12));
+    let dir = |path: &str, from_row: i32, single_pane: bool| {
+        Some(DirectoryEvidence {
+            path: path.into(),
+            from_row,
+            single_pane,
+        })
+    };
+    let lines = ["$ make", "error in src/main.rs:12:5: oops", "$ "];
+    let mut s = common::screen(&lines, &[], 40, (1, 12));
     let hit = recognize_selection(&s, common::ALL).unwrap();
     assert_eq!(hit.entity, TextEntity::RelativePath);
     assert_eq!(hit.path.as_ref().unwrap().resolved, None);
     assert_eq!(hit.actions, [TextAction::Copy, TextAction::Paste]);
-    s.directory = Some("/work/demo/".into());
+    s.directory = dir("/work/demo/", 0, false);
     let hit = recognize_selection(&s, common::ALL).unwrap();
     assert_eq!(
         hit.path.unwrap().resolved.as_deref(),
@@ -382,8 +390,68 @@ fn relative_paths_preview_only_with_a_directory() {
         recognize_selection(&s, no_sftp).unwrap().actions,
         [TextAction::Copy, TextAction::Paste]
     );
+    // Output written before the directory took effect belongs to an earlier directory.
+    s.directory = dir("/work/demo", 2, false);
+    assert_eq!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved,
+        None
+    );
+    // A multiplexer pane's directory needs a screen without other panes.
+    s.directory = dir("/work/demo", 0, true);
+    assert!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved
+            .is_some()
+    );
+    let split = [
+        "$ make                │$ top",
+        "error src/main.rs:12  │load 0.1",
+        "$                     │",
+    ];
+    let mut s = common::screen(&split, &[], 40, (1, 8));
+    s.directory = dir("/work/demo", 0, true);
+    assert_eq!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved,
+        None
+    );
+    let stacked = [
+        "error in src/main.rs:1 x",
+        "────────────────────────",
+        "$ top",
+    ];
+    let mut s = common::screen(&stacked, &[], 40, (0, 12));
+    s.directory = dir("/work/demo", 0, true);
+    assert_eq!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved,
+        None
+    );
+    s.directory = dir("/work/demo", 0, false);
+    assert!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved
+            .is_some()
+    );
+
     let mut home = common::screen(&["cat ~/notes.txt now"], &[], 40, (0, 6));
-    home.directory = Some("/work".into());
+    home.directory = dir("/work", 0, false);
     let hit = recognize_selection(&home, common::ALL).unwrap();
     assert_eq!(hit.entity, TextEntity::RelativePath);
     assert_eq!(hit.path.unwrap().resolved, None);

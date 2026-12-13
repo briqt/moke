@@ -68,20 +68,20 @@ class SelectionGestureTest {
         view.onScreenUpdated()
     }
 
-    private fun event(action: Int) {
+    private fun event(action: Int, row: Int = 1) {
         val now = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) down = now
         val x = view.mRenderer.fontWidth * 3.5f
-        val y = view.getPointY(1) + view.mRenderer.fontLineSpacing / 2f
+        val y = view.getPointY(row) + view.mRenderer.fontLineSpacing / 2f
         val e = MotionEvent.obtain(down, now, action, x, y, 0)
         e.source = InputDevice.SOURCE_TOUCHSCREEN
         try { view.onTouchEvent(e) } finally { e.recycle() }
     }
 
-    private fun press(long: Boolean) {
-        event(MotionEvent.ACTION_DOWN)
+    private fun press(long: Boolean, row: Int = 1) {
+        event(MotionEvent.ACTION_DOWN, row)
         if (long) main.idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
-        event(MotionEvent.ACTION_UP)
+        event(MotionEvent.ACTION_UP, row)
         main.idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 20L))
     }
 
@@ -268,29 +268,41 @@ class SelectionGestureTest {
         assertEquals(0, keyboard)
     }
 
-    @Test fun relativePathPreviewsOnlyWithDirectoryEvidence() {
+    @Test fun relativePathPreviewsOnlyOutputWrittenUnderTheDirectory() {
         val reads = mutableListOf<String?>()
         controller.canPreviewPath = { true }
         controller.onContentAction = { action, selected, _ ->
             assertEquals(TextAction.PREVIEW, action)
             reads += selected.hit.path?.resolved
-            reads += selected.evidence.directory
+            reads += selected.evidence.source?.key
         }
-        var directory: String? = null
+        var directory: TerminalDirectory? = null
         controller.directoryEvidence = { directory }
+        fun previewItem(row: Int): android.view.MenuItem? {
+            press(true, row)
+            return checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1)
+        }
         feed("\r\n(src/file.rs:12:5) ")
-        press(true)
-        assertNull(checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1))
+        assertNull(previewItem(1))
         view.dismissTextSelectionMode()
-        directory = "/work/demo"
-        press(true)
-        val menu = checkNotNull(cursors().actionMode).menu
-        // The directory moved after the menu was shown: the stale target is dropped.
-        directory = "/work/other"
-        menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
-        assertTrue(reads.isEmpty())
-        press(true)
+        // Reported at the next prompt: only output after it is relative to the directory.
+        directory = TerminalDirectory("/work/demo", pane = false)
+        feed("\r\n\u001b]7;file://box/work/demo\u0007$ make\r\n(src/file.rs:12:5) ")
+        assertNull(previewItem(1))
+        view.dismissTextSelectionMode()
+        checkNotNull(previewItem(3))
         checkNotNull(cursors().actionMode).menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
-        assertEquals(listOf("/work/other/src/file.rs", "/work/other"), reads)
+        assertEquals(listOf("/work/demo/src/file.rs", "/work/demo"), reads)
+        // The same directory reported again at the next prompt keeps that output previewable.
+        feed("\r\n\u001b]7;file://box/work/demo\u0007$ ")
+        checkNotNull(previewItem(3))
+        // A directory change after the menu was shown drops the stale target, and the earlier output is
+        // copy only from then on.
+        directory = TerminalDirectory("/work/other", pane = false)
+        feed("cd ../other\r\n\u001b]7;file://box/work/other\u0007$ ")
+        cursors().actionMode?.menu?.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        view.dismissTextSelectionMode()
+        assertEquals(2, reads.size)
+        assertNull(previewItem(3))
     }
 }

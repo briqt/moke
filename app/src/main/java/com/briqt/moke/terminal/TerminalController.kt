@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import com.briqt.moke.R
 import com.briqt.moke.localized
+import com.briqt.moke.core.uniffi.DirectoryEvidence
 import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
@@ -19,6 +20,7 @@ import com.briqt.moke.core.uniffi.freeSelectionActions
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.ClipPaste
+import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -67,7 +69,14 @@ class TerminalController(
     // ---------- TerminalSessionClient ----------
     override fun onTextChanged(changedSession: TerminalSession) { onActivity?.invoke(); view?.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) { onTitle(changedSession.title) }
-    override fun onDirectoryChanged(session: TerminalSession, uri: String) { onDirectory(uri) }
+    override fun onDirectoryChanged(session: TerminalSession, uri: String) {
+        // Reported as it is parsed, so the cursor is where output under the new directory begins. The same
+        // directory reported again at the next prompt keeps the earlier position.
+        val path = OscDirectoryReport.parse(uri)?.path
+        val emulator = session.emulator
+        if (path != null && path != oscAnchor?.key && emulator != null) oscAnchor = DirectoryAnchor.at(path, emulator)
+        onDirectory(uri)
+    }
     override fun onSessionFinished(finishedSession: TerminalSession) { onFinished(finishedSession.exitStatus) }
 
     /** Whether this session is the one the user is looking at; remote clipboard writes count only then. */
@@ -163,8 +172,20 @@ class TerminalController(
     internal var selectionSessionId: String? = null
     internal var canForwardLink: () -> Boolean = { false }
     internal var canPreviewPath: () -> Boolean = { false }
-    /** Absolute working directory the session can vouch for right now, or null. */
-    internal var directoryEvidence: () -> String? = { null }
+    /** Working directory the session can vouch for right now, or null. */
+    internal var directoryEvidence: () -> TerminalDirectory? = { null }
+    private var oscAnchor: DirectoryAnchor? = null
+    private var paneAnchor: DirectoryAnchor? = null
+
+    /**
+     * The multiplexer's active pane directory as last observed ([key] null when there is none). Output below the
+     * cursor position at the first observation of a directory is taken to be written under it.
+     */
+    internal fun notePaneDirectory(key: String?) {
+        if (key == paneAnchor?.key) return
+        val emulator = view?.mEmulator
+        paneAnchor = if (key == null || emulator == null) null else DirectoryAnchor.at(key, emulator)
+    }
     /**
      * The pane's own logical lines (for example the multiplexer's joined capture of the visible pane). When it
      * matches the screen it confirms which rows continue each other; null means rows are joined by wrap markers
@@ -174,21 +195,33 @@ class TerminalController(
     private val freeActions by lazy { freeSelectionActions() }
 
     private fun caps() = SelectionCaps(onContentAction != null, canForwardLink(), canPreviewPath())
-    private fun evidence() = SelectionEvidence(directoryEvidence(), paneLines())
+    private var evidenceCache: Pair<List<Any?>, SelectionEvidence>? = null
+
+    /** Recomputed when the screen content, the history position or a directory anchor changes. */
+    private fun evidence(emulator: TerminalEmulator?): SelectionEvidence {
+        val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift, oscAnchor, paneAnchor)
+        evidenceCache?.let { (cached, value) -> if (cached == key) return value }
+        val source = directoryEvidence()
+        val anchor = (if (source?.pane == true) paneAnchor else oscAnchor)?.takeIf { it.key == source?.key }
+        val row = emulator?.let { anchor?.row(it) }
+        val directory = if (source != null && row != null) DirectoryEvidence(source.path, row, source.pane) else null
+        return SelectionEvidence(directory, paneLines(), source.takeIf { directory != null })
+            .also { evidenceCache = key to it }
+    }
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
 
     private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {
         val emulator = v.mEmulator ?: return null
         val id = sessionId(v) ?: return null
         val capabilities = caps()
-        val known = evidence()
+        val known = evidence(emulator)
         val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities, known) ?: return null
         return ContentSelection(emulator, col, row, hit, capabilities, known)
     }
 
     internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
-        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence())
+        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator))
     }
 
     /** [choice] indexes [linkChoices] for link actions; the action must still be offered for that address. */

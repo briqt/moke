@@ -326,10 +326,17 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
     {
         let mut path = path;
         if entity == TextEntity::RelativePath {
+            // Only output written after the directory took effect, on a screen showing the pane
+            // the directory belongs to, is relative to it.
+            let first_row = line.cells[cells.start].span.row;
             path.resolved = snapshot
                 .directory
-                .as_deref()
-                .and_then(|dir| resolve_relative(dir, &path.spelling));
+                .as_ref()
+                .filter(|d| {
+                    first_row >= d.from_row
+                        && (!d.single_pane || grid.as_ref().is_some_and(|g| !g.has_panes()))
+                })
+                .and_then(|d| resolve_relative(&d.path, &path.spelling));
         }
         let mut actions = Vec::new();
         if caps.can_sftp && path.resolved.is_some() {

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.DirectoryEvidence
 import com.briqt.moke.core.uniffi.ForwardEndpoint
 import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
@@ -8,8 +9,44 @@ import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.recognizeSelection
 import com.termux.terminal.TerminalEmulator
 
+/**
+ * A working directory the session can vouch for. [pane] marks a multiplexer pane's directory; [key] changes
+ * whenever the directory or the pane it belongs to changes.
+ */
+data class TerminalDirectory(val path: String, val pane: Boolean, val key: String = path)
+
 /** Evidence from outside the screen grid that a recognition may use. */
-internal data class SelectionEvidence(val directory: String? = null, val paneLines: PaneLines? = null)
+internal data class SelectionEvidence(
+    val directory: DirectoryEvidence? = null,
+    val paneLines: PaneLines? = null,
+    /** Where [directory] came from, for confirming it again before acting. */
+    val source: TerminalDirectory? = null,
+)
+
+/** Where on screen output under a directory begins: the cursor position when the directory was first seen. */
+internal class DirectoryAnchor(
+    val key: String,
+    private val emulator: TerminalEmulator,
+    private val row: Int,
+    private val shift: Long,
+    private val generation: Long,
+    private val alternate: Boolean,
+) {
+    /** The anchor's current row, or null once the screen it was taken on is gone or rebuilt. */
+    fun row(current: TerminalEmulator): Int? {
+        if (current !== emulator || current.isAlternateBufferActive != alternate ||
+            current.screen.historyGeneration != generation) return null
+        val moved = current.screen.historyShift - shift
+        return if (moved < 0 || moved > Int.MAX_VALUE) null else (row - moved).toInt()
+    }
+
+    companion object {
+        fun at(key: String, emulator: TerminalEmulator) = DirectoryAnchor(
+            key, emulator, emulator.cursorRow, emulator.screen.historyShift, emulator.screen.historyGeneration,
+            emulator.isAlternateBufferActive,
+        )
+    }
+}
 
 /** One address the link menu can act on. */
 internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)

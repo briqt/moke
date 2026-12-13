@@ -172,10 +172,10 @@ fun TerminalScreen(
     onTmuxNew: suspend (String) -> Boolean,
     onOpenFiles: () -> Unit,
     canPreviewPath: Boolean,
-    /** Absolute file and, for a relative spelling, the working directory it was resolved against. */
+    /** Absolute file and, for a relative spelling, the key of the directory evidence it was resolved against. */
     onPreviewPath: suspend (String, String?) -> Unit,
-    /** Absolute working directory the session can vouch for without a remote probe, or null. */
-    directoryEvidence: () -> String? = { null },
+    /** Working directory the session can vouch for without a remote probe, or null. */
+    directoryEvidence: () -> com.briqt.moke.terminal.TerminalDirectory? = { null },
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
     attachmentUploads: AttachmentUploads? = null,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
@@ -233,6 +233,9 @@ fun TerminalScreen(
     val previewAvailable by rememberUpdatedState(canPreviewPath)
     val previewPath by rememberUpdatedState(onPreviewPath)
     val currentDirectory by rememberUpdatedState(directoryEvidence)
+    // Output below the cursor when a pane directory is first observed is taken to be written under it.
+    val paneDirectory = remember(tmuxState) { directoryEvidence()?.takeIf { it.pane }?.key }
+    LaunchedEffect(ts.id, paneDirectory) { ts.controller.notePaneDirectory(paneDirectory) }
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
     val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
     LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
@@ -370,7 +373,7 @@ fun TerminalScreen(
             if (action == TextAction.PREVIEW) {
                 val file = selected.hit.path?.resolved
                 if (file != null) {
-                    val directory = selected.evidence.directory.takeIf { selected.hit.entity == TextEntity.RELATIVE_PATH }
+                    val directory = selected.evidence.source?.key.takeIf { selected.hit.entity == TextEntity.RELATIVE_PATH }
                     openingContent = scope.launch { previewPath(file, directory) }
                 }
             }

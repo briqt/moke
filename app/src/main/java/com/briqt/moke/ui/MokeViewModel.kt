@@ -1116,13 +1116,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     internal fun canPreviewPath(ts: TermSession): Boolean = sessions.previewRoute(ts, routeOf(ts.host.id)) != null
 
     /** Working directory for relative paths in this session's output, from evidence already on the device. */
-    internal fun terminalDirectory(ts: TermSession): String? {
+    internal fun terminalDirectory(ts: TermSession): com.briqt.moke.terminal.TerminalDirectory? {
         val route = sessions.previewRoute(ts, routeOf(ts.host.id)) ?: return null
         return localDirectoryEvidence(ts, com.briqt.moke.data.TmuxTargetStamp.of(route.host, route.jump, route.network))
     }
 
     /** Re-observes the evidence a relative path was resolved against; false when it no longer holds. */
-    internal suspend fun confirmTerminalDirectory(ts: TermSession, directory: String): Boolean {
+    internal suspend fun confirmTerminalDirectory(ts: TermSession, directoryKey: String): Boolean {
         if (ts.tmuxState.value.currentBinding != null) {
             try {
                 ts.tmuxCoordinator.refresh()
@@ -1132,7 +1132,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 return false
             }
         }
-        return terminalDirectory(ts) == directory
+        return terminalDirectory(ts)?.key == directoryKey
     }
 
     internal suspend fun openTerminalPreview(

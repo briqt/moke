@@ -271,6 +271,23 @@ impl<'a> Grid<'a> {
             .filter(|i| *i < self.rows.len())
     }
 
+    /// Whether any row shows a vertical pane border or a horizontal rule that may be one.
+    pub fn has_panes(&self) -> bool {
+        !self.dividers.iter().all(Vec::is_empty)
+            || self.rows.iter().any(|row| {
+                let mut run = 0;
+                row.cells.iter().any(|cell| {
+                    let c = row.text[cell.bytes.clone()].chars().next();
+                    run = if c.is_some_and(|c| matches!(c, '─' | '━' | '═')) {
+                        run + 1
+                    } else {
+                        0
+                    };
+                    run >= 4
+                })
+            })
+    }
+
     pub fn splits(&self, row: i32) -> bool {
         self.index(row)
             .is_some_and(|i| !self.dividers[i].is_empty())
