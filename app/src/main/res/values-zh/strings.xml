@@ -757,6 +757,11 @@
     <string name="host_section_target">基本与路由</string>
     <string name="host_section_auth">身份与会话</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
+    <string name="attach_menu">上传附件</string>
+    <string name="attach_source_hint">选好后上传到远端临时目录，完成后尝试插入路径，不发送回车</string>
+    <string name="attach_images">选择图片</string>
+    <string name="attach_documents">选择文件</string>
+    <string name="attach_picker_failed">无法打开文件选择器。</string>
     <string name="attach_paste_upload">上传并粘贴</string>
     <plurals name="attach_uploading">
         <item quantity="other">正在上传 %1$d 个文件 · %2$s</item>

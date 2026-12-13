@@ -11,26 +11,34 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.briqt.moke.ui.AttachmentOverlay
-import com.briqt.moke.ui.TerminalContentLayout
-import com.briqt.moke.ui.TerminalViewport
-import com.termux.view.TerminalView
-import java.time.Duration
-import org.robolectric.Robolectric
-import org.robolectric.annotation.GraphicsMode
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
-import com.briqt.moke.R
-import com.briqt.moke.ui.blocker
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.TmuxBinding
+import com.briqt.moke.terminal.TmuxClientId
 import com.briqt.moke.terminal.TmuxIntent
+import com.briqt.moke.terminal.TmuxOwnerProof
+import com.briqt.moke.terminal.TmuxPane
+import com.briqt.moke.terminal.TmuxPaneSnapshot
 import com.briqt.moke.terminal.TmuxScope
 import com.briqt.moke.terminal.TmuxScripts
+import com.briqt.moke.terminal.TmuxServerId
+import com.briqt.moke.terminal.TmuxSessionRef
+import com.briqt.moke.ui.AttachmentOverlay
+import com.briqt.moke.ui.AttachmentPick
+import com.briqt.moke.ui.PickerDecision
+import com.briqt.moke.ui.Screen
+import com.briqt.moke.ui.TerminalContentLayout
+import com.briqt.moke.ui.TerminalViewport
+import com.briqt.moke.ui.blocker
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
+import com.termux.view.TerminalView
+import java.time.Duration
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,9 +49,11 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -90,6 +100,38 @@ class AttachmentInsertionTest {
         assertEquals(R.string.attach_upload_in_progress, uploads.blocker(ts))
         ts.connectFailed.value = true
         assertEquals(R.string.attach_session_gone, uploads.blocker(ts))
+    }
+
+    @Test fun pickerReturnRequiresTheSameLiveVisitAndRouteButInputOnlySuppressesInsertion() {
+        val page = Screen.Terminal(ts.id)
+        ts.dataReady.value = true
+        val pick = AttachmentPick(ts, page)
+        assertEquals(PickerDecision.INSERT_IF_UNCHANGED, pick.decision(ts, page, true, true))
+        assertEquals(PickerDecision.REJECT, pick.decision(ts, Screen.Terminal(ts.id), true, true))
+        assertEquals(PickerDecision.REJECT, pick.decision(target().apply { dataReady.value = true }, page, true, true))
+        assertEquals(PickerDecision.REJECT, pick.decision(ts, page, false, true))
+        assertEquals(PickerDecision.UPLOAD_ONLY, pick.decision(ts, page, true, false))
+        ts.noteUserInput()
+        assertEquals(PickerDecision.UPLOAD_ONLY, pick.decision(ts, page, true, true))
+        ts.dataReady.value = false
+        assertEquals(PickerDecision.REJECT, pick.decision(ts, page, true, true))
+    }
+
+    @Test fun paneRefreshIsSafeButSwitchingAwayOrLosingEvidenceIsSticky() {
+        val owner = TmuxOwnerProof("nonce", 55, 1000, 44, "/dev/pts/4")
+        val server = TmuxServerId(101, 1234, "/socket")
+        val binding = TmuxBinding(ts.scopeKey, owner, TmuxClientId(201, 1200, owner.tty), TmuxSessionRef(server, "a", 1, "a"))
+        val pane = TmuxPaneSnapshot(binding, 1, TmuxPane("%1", "title", "/"))
+        val tracker = ts.attachmentPanes
+        val first = tracker.observe(pane)
+        assertEquals(first, tracker.observe(pane.copy(generation = 2)))
+        tracker.observe(pane.copy(pane = pane.pane.copy(id = "%2")))
+        val returned = tracker.observe(pane)
+        assertTrue(returned > first)
+        tracker.observe(null)
+        assertTrue(tracker.observe(pane) > returned)
+        ts.tmuxState.value = ts.tmuxState.value.copy(lastBinding = binding)
+        assertNull(ts.attachmentInput())
     }
 
     @Test fun readyAndAcceptedAreBothRequiredToDismissTheReceipt() {

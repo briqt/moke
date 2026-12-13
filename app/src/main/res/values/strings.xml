@@ -769,6 +769,11 @@
     <string name="host_section_target">Target &amp; routing</string>
     <string name="host_section_auth">Authentication &amp; session</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
+    <string name="attach_menu">Upload attachments</string>
+    <string name="attach_source_hint">Selected files will upload to a temporary folder on the remote host. Moke will try to insert the paths without pressing Enter.</string>
+    <string name="attach_images">Choose images</string>
+    <string name="attach_documents">Choose files</string>
+    <string name="attach_picker_failed">Could not open the file picker.</string>
     <string name="attach_paste_upload">Upload and paste</string>
     <plurals name="attach_uploading">
         <item quantity="one">Uploading %1$d file · %2$s</item>

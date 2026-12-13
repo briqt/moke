@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -183,7 +184,8 @@ fun TerminalScreen(
     /** Working directory the session can vouch for without a remote probe, or null. */
     directoryEvidence: () -> com.briqt.moke.terminal.TerminalDirectory? = { null },
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
-    attachmentUploads: AttachmentUploads? = null,
+    attachmentUploads: AttachmentUploads,
+    onPickAttachments: (images: Boolean) -> Unit,
     onRecover: (NetworkRecovery) -> Unit = { recovery ->
         when (recovery.kind) {
             RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> recovery.network?.let(onLoginNetwork)
@@ -214,6 +216,7 @@ fun TerminalScreen(
     }
     val tmuxTargetLabel = tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, tmuxRoute)
     val showTmux = tmuxSheetVisible
+    var showAttachmentSources by remember(ts) { mutableStateOf(false) }
     var showForwards by remember(ts.id) { mutableStateOf(false) }
     val forwardEntries by (ts.forwards?.entries ?: NO_FORWARDS).collectAsState()
     // 键盘模式选择弹窗 / 关闭会话二次确认弹窗。
@@ -663,6 +666,17 @@ fun TerminalScreen(
         }
     }
 
+    if (showAttachmentSources) {
+        AttachmentSourceSheet(
+            ts, attachmentUploads, tmuxTargetLabel,
+            onChoose = { images ->
+                showAttachmentSources = false
+                onPickAttachments(images)
+            },
+            onDismiss = { showAttachmentSources = false },
+        )
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.systemBars,
         topBar = {
@@ -678,6 +692,7 @@ fun TerminalScreen(
                 onOpenTmux = { keyboard?.hide(); onOpenTmux() },
                 forwardCount = forwardEntries.size,
                 onOpenForwards = { keyboard?.hide(); showForwards = true },
+                onUpload = if (ts.keepAliveEligible) ({ showAttachmentSources = true }) else null,
                 onOpenSearch = {
                     panelOpen = false
                     showComposer = false
@@ -712,7 +727,7 @@ fun TerminalScreen(
                     .background(Color(schemeBgColor(schemeId))),
             ) {
                 val attachment by ts.attachments.collectAsState()
-                val hasAttachment = attachmentUploads != null && attachment != null
+                val hasAttachment = attachment != null
                 TerminalViewport(
                     modifier = Modifier
                         .fillMaxSize()
@@ -772,7 +787,7 @@ fun TerminalScreen(
                     },
                     attachment = {
                         val status = attachment
-                        if (status != null && attachmentUploads != null) {
+                        if (status != null) {
                             val top = panelOpen || entityMenu != null || (status is AttachmentStatus.Uploaded && status.inserted)
                             AttachmentOverlay(
                                 ts, attachmentUploads, status,
@@ -1180,6 +1195,7 @@ private fun TerminalTopBar(
     forwardCount: Int,
     onOpenForwards: () -> Unit,
     onOpenSearch: () -> Unit,
+    onUpload: (() -> Unit)?,
     onFontSize: (Float) -> Unit,
     onInput: () -> Unit,
     onToggleExtraKeys: () -> Unit,
@@ -1279,6 +1295,11 @@ private fun TerminalTopBar(
                         onClick = { menuOpen = false; onOpenSearch() },
                     )
                     if (!isTelnet) {
+                        if (onUpload != null) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.attach_menu)) },
+                            leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(20.dp)) },
+                            onClick = { menuOpen = false; onUpload() },
+                        )
                         // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_port_forward)) },

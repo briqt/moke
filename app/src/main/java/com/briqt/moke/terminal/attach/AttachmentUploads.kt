@@ -68,7 +68,8 @@ class AttachmentUploads(
 ) {
     private val appContext = context.applicationContext
     private val batches = ConcurrentHashMap<String, Batch>()
-    private val sources = ConcurrentHashMap<String, List<Uri>>()
+    private class Source(val uris: List<Uri>, val input: AttachmentInput?)
+    private val sources = ConcurrentHashMap<String, Source>()
     private val pending = ConcurrentHashMap<String, List<Uri>>()
 
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
@@ -128,12 +129,15 @@ class AttachmentUploads(
     }
 
     /** Returns false when the session cannot take files now; the reason is shown to the user. */
-    fun start(ts: TermSession, uris: List<Uri>, onRejected: ((Int) -> Unit)? = null): Boolean {
+    internal fun start(
+        ts: TermSession,
+        uris: List<Uri>,
+        onRejected: ((Int) -> Unit)? = null,
+        input: AttachmentInput? = ts.attachmentInput(),
+    ): Boolean {
         if (!admissible(ts, uris, onRejected)) return false
         pending.remove(ts.id)
-        sources[ts.id] = uris
-        val inputBefore = ts.userInputCount
-        val paneBefore = paneOf(ts)
+        sources[ts.id] = Source(uris, input)
         val batch = Batch()
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
@@ -142,7 +146,7 @@ class AttachmentUploads(
             if (!batches.remove(ts.id, batch)) return@launch
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
-                    ts.userInputCount == inputBefore && paneOf(ts) == paneBefore && tryInsert(ts, paths)
+                    input != null && ts.attachmentInput() == input && tryInsert(ts, paths)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
                 ts.attachments.value = when (error) {
@@ -157,9 +161,9 @@ class AttachmentUploads(
     }
 
     fun retry(ts: TermSession) {
-        val uris = sources[ts.id] ?: return
+        val source = sources[ts.id] ?: return
         ts.attachments.value = null
-        start(ts, uris)
+        start(ts, source.uris, input = source.input)
     }
 
     fun cancel(ts: TermSession) {
@@ -233,8 +237,6 @@ class AttachmentUploads(
         }
         return false
     }
-
-    private fun paneOf(ts: TermSession) = ts.tmuxState.value.currentPane?.let { it.binding to it.pane.id }
 
     private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): Pair<String, List<String>> {
         val directory = attachmentDirectory(ts.host.username) ?: throw AttachmentProblem(R.string.attach_no_user)

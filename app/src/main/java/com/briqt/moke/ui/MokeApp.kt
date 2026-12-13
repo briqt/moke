@@ -110,6 +110,7 @@ sealed interface Screen {
 @Composable
 fun MokeApp(vm: MokeViewModel = viewModel()) {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    val pickAttachments = rememberAttachmentPicker(vm) { screen as? Screen.Terminal }
     var homeTab by remember { mutableStateOf(HomeTab.Connections) }
     val navigationScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -734,6 +735,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                         },
                         onOpenFiles = { openSessionFiles(ts.host, ts, ts.id, Screen.Terminal(ts.id)) },
                         attachmentUploads = vm.sessions.attachmentUploads,
+                        onPickAttachments = { pickAttachments(ts, it) },
                     )
                     // One visit-scoped owner for automatic choice and explicit management. A query
                     // only updates tmuxState; it can never open another sheet or restore a dismissal.
