@@ -19,6 +19,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.data.Host
@@ -48,7 +51,12 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import com.termux.view.TerminalView
 import java.time.Duration
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -124,6 +132,88 @@ class AttachmentInsertionTest {
         assertEquals(PickerDecision.UPLOAD_ONLY, pick.decision(ts, page, true, true))
         ts.dataReady.value = false
         assertEquals(PickerDecision.REJECT, pick.decision(ts, page, true, true))
+    }
+
+    @Test fun abandonedPickerCanBeReplacedAndLateResultsCannotClaimItsSuccessor() = runBlocking {
+        val page = Screen.Terminal(ts.id)
+        val abandoned = AttachmentPick(ts, page)
+        val pending = MutableStateFlow<AttachmentPick?>(abandoned)
+        abandoned.launchOnce(pending, { true }) {}
+        abandoned.launchOnce(pending, { true }) { error("Relaunched after recreation") }
+        val replacement = AttachmentPick(ts, page)
+        assertTrue(abandoned.token != replacement.token)
+        pending.value = replacement
+        val lifecycle = testLifecycle()
+        abandoned.finish(pending, lifecycle, { true }, { null }) { _, _ -> error("Stale callback") }
+        assertSame(replacement, pending.value)
+        replacement.launchOnce(pending, { true }) {}
+        replacement.finish(pending, lifecycle, { true }, { null }) { _, auto -> assertTrue(auto) }
+        assertNull(pending.value)
+    }
+
+    @Test fun failedOrCancelledPickerLaunchReleasesOnlyItsOwnRequest(): Unit = runBlocking {
+        val page = Screen.Terminal(ts.id)
+        val pick = AttachmentPick(ts, page)
+        val pending = MutableStateFlow<AttachmentPick?>(pick)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            pick.launchOnce(pending, { awaitCancellation() }) { error("Cancelled") }
+        }
+        job.cancelAndJoin()
+        assertNull(pending.value)
+        pending.value = pick
+        val failure = runCatching { pick.launchOnce(pending, { true }) { throw SecurityException() } }
+        assertTrue(failure.exceptionOrNull() is SecurityException)
+        assertNull(pending.value)
+        val next = AttachmentPick(ts, page)
+        pending.value = pick
+        pick.launchOnce(pending, { pending.value = next; true }) { error("Changed during validation") }
+        assertSame(next, pending.value)
+    }
+
+    @Test fun supersedingDuringPaneOrRouteCheckDropsTheOldResult() = runBlocking {
+        val page = Screen.Terminal(ts.id)
+        for (replaceDuringPane in listOf(true, false)) {
+            val pick = AttachmentPick(ts, page)
+            val next = AttachmentPick(ts, page)
+            val pending = MutableStateFlow<AttachmentPick?>(pick)
+            pick.finish(pending, testLifecycle(),
+                verifyPane = { if (replaceDuringPane) pending.value = next; true },
+                checkTarget = {
+                    assertTrue(!replaceDuringPane)
+                    pending.value = next
+                    null
+                },
+            ) { _, _ -> error("A newer picker owns this result") }
+            assertSame(next, pending.value)
+        }
+    }
+
+    @Test fun losingForegroundDuringVerificationDisablesInsertionEvenAfterResuming() = runBlocking {
+        for (resume in listOf(false, true)) {
+            val pick = AttachmentPick(ts, Screen.Terminal(ts.id))
+            val pending = MutableStateFlow<AttachmentPick?>(pick)
+            val lifecycle = testLifecycle()
+            var delivered: Boolean? = null
+            pick.finish(pending, lifecycle,
+                verifyPane = {
+                    lifecycle.currentState = Lifecycle.State.STARTED
+                    true
+                },
+                checkTarget = {
+                    if (resume) lifecycle.currentState = Lifecycle.State.RESUMED
+                    null
+                },
+            ) { _, auto -> delivered = auto }
+            assertEquals(false, delivered)
+            assertNull(pending.value)
+        }
+    }
+
+    private fun testLifecycle(): LifecycleRegistry {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        return owner.lifecycle.apply { currentState = Lifecycle.State.RESUMED }
     }
 
     @Test fun openingAnEditorEvenBrieflyLeavesOnlyManualInsertion() {

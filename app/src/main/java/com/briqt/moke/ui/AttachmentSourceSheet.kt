@@ -12,11 +12,18 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withResumed
 import com.briqt.moke.R
@@ -24,6 +31,11 @@ import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.attach.attachmentInput
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -58,9 +70,12 @@ internal fun AttachmentSourceSheet(
 internal enum class PickerDecision { REJECT, UPLOAD_ONLY, INSERT_IF_UNCHANGED }
 
 /** A visit survives the system picker pause. Navigating to even the same ID creates another visit. */
-internal class AttachmentPick(val session: TermSession, val visit: Screen.Terminal) {
+internal class AttachmentPick(val session: TermSession, val visit: Screen.Terminal, val imagesOnly: Boolean = false) {
+    val token = UUID.randomUUID().toString()
     private val route = session.scopeKey
     val input = session.attachmentInput()
+    private var launched = false
+    private var handlingResult = false
 
     fun decision(current: TermSession?, page: Screen.Terminal?, routeMatches: Boolean, paneVerified: Boolean): PickerDecision {
         if (page !== visit || visit.sessionId != session.id || current !== session || !routeMatches ||
@@ -68,6 +83,50 @@ internal class AttachmentPick(val session: TermSession, val visit: Screen.Termin
         ) return PickerDecision.REJECT
         return if (paneVerified && input != null && input == current.attachmentInput()) PickerDecision.INSERT_IF_UNCHANGED
         else PickerDecision.UPLOAD_ONLY
+    }
+
+    /** Only a successful handoff may leave a request waiting for a result across recreation. */
+    suspend fun launchOnce(
+        pending: MutableStateFlow<AttachmentPick?>,
+        validate: suspend () -> Boolean,
+        launch: () -> Unit,
+    ) {
+        if (launched || pending.value !== this) return
+        try {
+            if (!validate() || pending.value !== this) return
+            currentCoroutineContext().ensureActive()
+            launch()
+            launched = true
+        } finally {
+            if (!launched) pending.compareAndSet(this, null)
+        }
+    }
+
+    /** The expected picker pause ends at resume. Losing foreground during either check is sticky. */
+    suspend fun finish(
+        pending: MutableStateFlow<AttachmentPick?>,
+        lifecycle: Lifecycle,
+        verifyPane: suspend () -> Boolean,
+        checkTarget: suspend () -> Int?,
+        deliver: (reason: Int?, allowInsertion: Boolean) -> Unit,
+    ) {
+        if (handlingResult || pending.value !== this) return
+        handlingResult = true
+        var paused = false
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) paused = true }
+        try {
+            lifecycle.withResumed { lifecycle.addObserver(observer) }
+            if (pending.value !== this) return
+            val verified = verifyPane()
+            if (pending.value !== this) return
+            val reason = checkTarget()
+            currentCoroutineContext().ensureActive()
+            if (pending.value !== this) return
+            deliver(reason, verified && !paused && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        } finally {
+            lifecycle.removeObserver(observer)
+            pending.compareAndSet(this, null)
+        }
     }
 }
 
@@ -78,56 +137,79 @@ internal fun rememberAttachmentPicker(
     currentPage: () -> Screen.Terminal?,
 ): (TermSession, Boolean) -> Unit {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val manager = vm.sessions
+    val pending = vm.pendingAttachmentPick
+    val active by pending.collectAsState()
+    var launching by remember { mutableStateOf(false) }
     fun notice(message: Int) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    fun result(uris: List<Uri>) {
-        val request = vm.pendingAttachmentPick
-        vm.pendingAttachmentPick = null
-        if (uris.isEmpty()) return
-        if (request == null) return notice(R.string.attach_changed)
-        scope.launch {
-            lifecycle.withResumed { }
+
+    // A distinct registry key keeps a late result from a superseded picker out of a newer request.
+    val request = active
+    key(request?.token) {
+        val scope = rememberCoroutineScope()
+        fun result(uris: List<Uri>) {
+            if (request == null || pending.value !== request) return
+            if (uris.isEmpty()) {
+                pending.compareAndSet(request, null)
+                return
+            }
             val ts = request.session
             if (currentPage() !== request.visit || manager.get(ts.id) !== ts || vm.shareUpload.value != null) {
-                return@launch notice(R.string.attach_changed)
+                pending.compareAndSet(request, null)
+                return notice(R.string.attach_changed)
             }
-            // Polling pauses while the picker is foreground. Verify a managed pane with a new read.
-            val paneVerified = request.input?.managed != true || withTimeoutOrNull(5_000) {
-                ts.tmuxCoordinator.freshPane()
-            } != null
-            val reason = manager.checkAttachmentTarget(ts)
-            if (reason == R.string.attach_upload_in_progress) return@launch notice(reason)
-            val decision = request.decision(manager.get(ts.id), currentPage(), reason == null, paneVerified)
-            if (decision == PickerDecision.REJECT || vm.shareUpload.value != null) return@launch notice(R.string.attach_changed)
-            manager.attachmentUploads.start(
-                ts, uris.distinct(), onRejected = ::notice,
-                input = request.input.takeIf { decision == PickerDecision.INSERT_IF_UNCHANGED },
-            )
+            scope.launch {
+                request.finish(
+                    pending, lifecycle,
+                    verifyPane = {
+                        // Polling pauses while the picker is foreground. Require a fresh managed pane.
+                        request.input?.managed != true || withTimeoutOrNull(5_000) {
+                            ts.tmuxCoordinator.freshPane()
+                        } != null
+                    },
+                    checkTarget = { manager.checkAttachmentTarget(ts) },
+                ) { reason, allowInsertion ->
+                    if (reason == R.string.attach_upload_in_progress) return@finish notice(reason)
+                    val decision = request.decision(manager.get(ts.id), currentPage(), reason == null, allowInsertion)
+                    if (decision == PickerDecision.REJECT || vm.shareUpload.value != null) return@finish notice(R.string.attach_changed)
+                    manager.attachmentUploads.start(
+                        ts, uris.distinct(), onRejected = ::notice,
+                        input = request.input.takeIf { decision == PickerDecision.INSERT_IF_UNCHANGED },
+                    )
+                }
+            }
+        }
+        val images = rememberLauncherForActivityResult(PickMultipleVisualMedia(), ::result)
+        val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), ::result)
+        LaunchedEffect(request) {
+            if (request == null) return@LaunchedEffect
+            try {
+                request.launchOnce(pending, validate = {
+                    val reason = manager.checkAttachmentTarget(request.session)
+                    if (pending.value !== request) return@launchOnce false
+                    val valid = reason == null && currentPage() === request.visit && vm.shareUpload.value == null &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    if (!valid) notice(reason ?: R.string.attach_changed)
+                    valid
+                }) {
+                    if (request.imagesOnly) images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                    else files.launch(arrayOf("*/*"))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                notice(R.string.attach_picker_failed)
+            } finally {
+                launching = false
+            }
         }
     }
-    val images = rememberLauncherForActivityResult(PickMultipleVisualMedia(), ::result)
-    val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), ::result)
     return choose@{ ts, imagesOnly ->
+        if (launching) return@choose
         val page = currentPage()
-        if (page?.sessionId != ts.id || vm.pendingAttachmentPick != null) return@choose notice(R.string.attach_changed)
-        val request = AttachmentPick(ts, page)
-        vm.pendingAttachmentPick = request
-        scope.launch {
-            val reason = manager.checkAttachmentTarget(ts)
-            if (request !== vm.pendingAttachmentPick) return@launch
-            if (reason != null || currentPage() !== page || vm.shareUpload.value != null) {
-                vm.pendingAttachmentPick = null
-                return@launch notice(reason ?: R.string.attach_changed)
-            }
-            try {
-                if (imagesOnly) images.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
-                else files.launch(arrayOf("*/*"))
-            } catch (_: RuntimeException) {
-                vm.pendingAttachmentPick = null
-                notice(R.string.attach_picker_failed)
-            }
-        }
+        if (page?.sessionId != ts.id) return@choose notice(R.string.attach_changed)
+        launching = true
+        pending.value = AttachmentPick(ts, page, imagesOnly)
     }
 }
