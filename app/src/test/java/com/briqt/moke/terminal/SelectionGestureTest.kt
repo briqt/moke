@@ -250,6 +250,30 @@ class SelectionGestureTest {
         assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
     }
 
+    @Test fun copyOnlyLinkOmitsShareWhileFloatingSelectionKeepsPaste() {
+        var shown: ContentSelection? = null
+        controller.canForwardLink = { false }
+        controller.onEntitySelected = { shown = it }
+        for (text in listOf("http://127.0.0.1:8080/view end", "https://docs.example.org:80...  end")) {
+            setup()
+            shown = null
+            opened.clear()
+            controller.canForwardLink = { false }
+            controller.onEntitySelected = { shown = it }
+            feed("\r\n$text")
+            press(true)
+            val selected = checkNotNull(shown)
+            assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), selected.hit.actions)
+            assertEquals(listOf(TextAction.COPY_LINK), com.briqt.moke.ui.entityMenuActions(selected.hit, 0, alive = true))
+            val menu = checkNotNull(cursors().actionMode).menu
+            assertEquals(1, menu.size())
+            assertNotNull(menu.findItem(TextAction.PASTE.ordinal + 1))
+            controller.performContentAction(TextAction.SHARE, selected, choice = 0)
+            assertTrue(opened.isEmpty())
+            view.dismissTextSelectionMode()
+        }
+    }
+
     @Test fun rowsJoinedByInferenceOfferTheWholeAddressAndItsFirstRow() {
         val columns = view.mEmulator.mColumns
         val url = "https://example.org/sign-in?state=" + "a".repeat(columns * 2)

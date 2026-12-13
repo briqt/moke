@@ -69,7 +69,23 @@ class TerminalEntityMenuTest {
             listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE),
         )
         assertEquals(listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = true))
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE), entityMenuActions(local, 0, alive = false))
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(local, 0, alive = false))
+    }
+
+    @Test fun copyOnlyLinksNeverOfferShareEvenAfterPickingACandidate() {
+        val copyOnly = listOf(TextAction.COPY_LINK, TextAction.PASTE)
+        val cutHost = link("https://docs.example.org", actions = copyOnly, mayBeCut = true)
+        assertEquals(-1, entityMenuInitialChoice(cutHost))
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(cutHost, 0, alive = true))
+
+        val unforwardable = link("http://127.0.0.1:8080/", ForwardEndpoint("127.0.0.1", 8080u), actions = copyOnly)
+        assertEquals(0, entityMenuInitialChoice(unforwardable))
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(unforwardable, 0, alive = true))
+
+        val copyCandidate = LinkCandidate("http://127.0.0.1:8080", ForwardEndpoint("127.0.0.1", 8080u), span, copyOnly)
+        val joined = link("http://127.0.0.1:8080/app", ForwardEndpoint("127.0.0.1", 8080u), actions = copyOnly, candidates = listOf(copyCandidate))
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(joined, 0, alive = true))
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(joined, 1, alive = true))
     }
 
     @Test fun pathMenuShowsTheResolvedFile() {

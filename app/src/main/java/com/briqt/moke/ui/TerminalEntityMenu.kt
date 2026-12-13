@@ -57,11 +57,16 @@ internal fun entityMenuTitle(hit: TextHit, choice: Int): String = when (hit.enti
     else -> hit.path?.resolved ?: hit.copyText
 }
 
-/** Menu buttons in order. Paste stays on the selection's own floating bar. */
+/** Menu buttons in order. Paste stays on the selection's own floating bar; copy-only links omit Share. */
 internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<TextAction> = when (hit.entity) {
-    TextEntity.URL -> hit.linkChoices.getOrNull(choice)?.actions.orEmpty().filter {
-        it == TextAction.OPEN || it == TextAction.COPY_LINK || it == TextAction.SHARE ||
-            (it == TextAction.FORWARD_OPEN && alive)
+    TextEntity.URL -> {
+        val offered = hit.linkChoices.getOrNull(choice)?.actions.orEmpty()
+        val canOpen = TextAction.OPEN in offered || (alive && TextAction.FORWARD_OPEN in offered)
+        offered.filter {
+            it == TextAction.OPEN || it == TextAction.COPY_LINK ||
+                (it == TextAction.FORWARD_OPEN && alive) ||
+                (it == TextAction.SHARE && canOpen)
+        }
     }
     TextEntity.ABSOLUTE_PATH, TextEntity.RELATIVE_PATH -> hit.actions.filter {
         it == TextAction.PREVIEW || it == TextAction.COPY
