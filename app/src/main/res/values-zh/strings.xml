@@ -500,9 +500,10 @@
     <plurals name="link_choice_first_rows">
         <item quantity="other">前 %d 行</item>
     </plurals>
-    <string name="link_cut_hint">地址顶到了屏幕边缘，可能被截断，请确认后再用。</string>
+    <string name="link_cut_hint">地址在末尾或边界处可能不完整，请核对后再用。</string>
+    <string name="link_incomplete_copy_hint">地址或端口可能不完整，仅可复制。</string>
     <string name="link_ambiguous_hint">地址边界存在歧义，打开前请核对。</string>
-    <string name="link_confirm_open">核对可打开</string>
+    <string name="link_confirm_open">核对地址…</string>
     <string name="path_preview_target">从 %1$s 预览</string>
     <string name="path_directory_unknown">工作目录未知，仅可复制</string>
     <string name="path_directory_changed">工作目录已变化，请重新长按路径。</string>

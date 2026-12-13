@@ -388,7 +388,7 @@ public class TextSelectionCursorController implements CursorController {
 
         if (wasEntity) {
             if (content != null) {
-                content.actions(true);
+                content.onFreeSelection();
             }
             if (mActionMode == null) {
                 setActionModeCallBacks();

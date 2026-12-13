@@ -818,6 +818,7 @@ public final class TerminalView extends View {
     private void syncViewport() {
         TerminalBuffer screen = mEmulator.getScreen();
         if (mViewportBuffer != screen) {
+            mTapHighlightSpans = null;
             if (isSelectingText()) forceStopTextSelection();
             mViewportBuffer = screen;
             mViewport = mViewports.computeIfAbsent(screen, ignored -> new ScrollViewport());
@@ -830,6 +831,7 @@ public final class TerminalView extends View {
                 mViewport.restore(mapped[1] + mViewport.fraction(), false, screen.getHistoryShift(),
                     screen.getHistoryGeneration(), screen.getActiveTranscriptRows());
             }
+            mTapHighlightSpans = null;
             forceStopTextSelection();
         }
         long delta = mViewport.observe(screen.getHistoryShift(), screen.getHistoryGeneration(), screen.getActiveTranscriptRows());
@@ -841,6 +843,18 @@ public final class TerminalView extends View {
                 int[] selection = new int[4];
                 mTextSelectionCursorController.getSelectors(selection);
                 if (selection[0] < -screen.getActiveTranscriptRows()) forceStopTextSelection();
+            }
+        } else if (mTapHighlightSpans != null) {
+            if (delta == Long.MIN_VALUE || delta > Integer.MAX_VALUE) {
+                mTapHighlightSpans = null;
+            } else if (delta > 0) {
+                int shift = (int) delta;
+                for (int i = 0; i + 2 < mTapHighlightSpans.length; i += 3) {
+                    mTapHighlightSpans[i] -= shift;
+                }
+                if (mTapHighlightSpans[0] < -screen.getActiveTranscriptRows()) {
+                    mTapHighlightSpans = null;
+                }
             }
         }
         mTopRow = mViewport.topRow();
@@ -1474,6 +1488,9 @@ public final class TerminalView extends View {
                 mTextSelectionCursorController.getSelectors(sel);
                 selSpans = mTextSelectionCursorController.getSelectionSpans();
             }
+            if (selSpans == null && !isSelectingText()) {
+                selSpans = mTapHighlightSpans;
+            }
 
             mRenderer.render(mEmulator, canvas, mTopRow, (float) mViewport.fraction(),
                 sel[0], sel[1], sel[2], sel[3], selSpans, mMokeSearchHighlight);
@@ -1845,6 +1862,29 @@ public final class TerminalView extends View {
         }
     }
 
+    private int[] mTapHighlightSpans;
+
+    public void setTapHighlightSpans(@Nullable int[] rowSpans) {
+        int[] next = rowSpans != null && rowSpans.length >= 3 && rowSpans.length % 3 == 0
+            ? rowSpans.clone()
+            : null;
+        if (!java.util.Arrays.equals(mTapHighlightSpans, next)) {
+            mTapHighlightSpans = next;
+            invalidate();
+        }
+    }
+
+    @Nullable
+    public int[] getTapHighlightSpans() {
+        return !isSelectingText() && mTapHighlightSpans != null ? mTapHighlightSpans.clone() : null;
+    }
+
+    public void validateSelectionContent() {
+        if (mTextSelectionCursorController != null) {
+            mTextSelectionCursorController.validateContent();
+        }
+    }
+
     @Nullable
     public int[] getSelectionSpans() {
         return isSelectingText() && mTextSelectionCursorController != null
@@ -1892,6 +1932,7 @@ public final class TerminalView extends View {
             return;
         }
 
+        mTapHighlightSpans = null;
         cancelScrollMotion();
         mGestureRecognizer.claimSelection();
         syncViewport();
@@ -1916,8 +1957,12 @@ public final class TerminalView extends View {
     }
 
     private void forceStopTextSelection() {
+        boolean hadTap = mTapHighlightSpans != null;
+        mTapHighlightSpans = null;
         if (mTextSelectionCursorController != null && mTextSelectionCursorController.hide(true)) {
             mClient.copyModeChanged(false);
+            invalidate();
+        } else if (hadTap) {
             invalidate();
         }
     }

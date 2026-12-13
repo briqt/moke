@@ -10,7 +10,9 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
+import androidx.compose.ui.layout.onSizeChanged
 import com.briqt.moke.terminal.ContentSelection
+import com.briqt.moke.terminal.toRowSpans
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.PortForwards
@@ -287,6 +289,8 @@ fun TerminalScreen(
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
     // 链接或路径的菜单：单击链接弹出（从未触碰时一段时间后自动收起）；长按选中时随选区存在。
     var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
+    var boundSelectionOwner by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
+    var searchBarHeightPx by remember(ts.id) { mutableIntStateOf(0) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
     // Once the user reads, scrolls or picks in the menu it stays until they close it or act.
@@ -382,12 +386,22 @@ fun TerminalScreen(
         }
         controller.onEntitySelected = { selected ->
             panelOpen = false
+            boundSelectionOwner = selected
             entityMenu = EntityMenuState(selected, bound = true)
             entityMenuTouched = false
         }
-        controller.onEntityReleased = { selected -> if (entityMenu?.selection === selected) entityMenu = null }
+        controller.onEntityReleased = { selected ->
+            if (boundSelectionOwner === selected) boundSelectionOwner = null
+            if (entityMenu?.selection === selected) entityMenu = null
+        }
         view.onSelectionFrame = Runnable {
-            entityMenu?.let { if (!controller.current(it.selection)) entityMenu = null }
+            entityMenu?.let { menu ->
+                if (!controller.current(menu.selection)) {
+                    entityMenu = null
+                } else {
+                    menu.session.syncHit(menu.selection.hit)
+                }
+            }
         }
         controller.onContentAction = { action, selected, choice ->
             openingContent?.cancel()
@@ -422,6 +436,7 @@ fun TerminalScreen(
         selectingText = view.isSelectingText
         controller.onCopyModeChanged = { active ->
             selectingText = active
+            if (!active) boundSelectionOwner = null
             // A tapped link's menu yields to a new selection; a selection's menu ends with it.
             if (entityMenu?.bound != active) entityMenu = null
         }
@@ -584,7 +599,41 @@ fun TerminalScreen(
         view.requestFocus()
     }
     LaunchedEffect(ts.id, searchOpen, searchQuery) {
+        if (!searchOpen) searchBarHeightPx = 0
         view.setMokeSearchQuery(if (searchOpen) searchQuery else "")
+    }
+    // Keep TerminalView's bound entity selection and single-tap highlight synchronized with entityMenu,
+    // so clearing entityMenu (for example when opening Search) never leaves orphan selection handles.
+    LaunchedEffect(entityMenu, entityMenu?.session?.choice, entityMenu?.session?.hit) {
+        val current = entityMenu
+        if (current == null) {
+            view.setTapHighlightSpans(null)
+            if (boundSelectionOwner != null) {
+                boundSelectionOwner = null
+                if (view.isSelectingText) view.dismissTextSelectionMode()
+            }
+        } else if (current.bound) {
+            boundSelectionOwner = current.selection
+            view.setTapHighlightSpans(null)
+        } else {
+            if (boundSelectionOwner != null) {
+                boundSelectionOwner = null
+                if (view.isSelectingText) view.dismissTextSelectionMode()
+            }
+            view.setTapHighlightSpans(current.session.activeSpans.toRowSpans())
+        }
+    }
+    LaunchedEffect(windowFocused) {
+        if (windowFocused) {
+            view.validateSelectionContent()
+            entityMenu?.let { menu ->
+                if (!controller.current(menu.selection)) {
+                    entityMenu = null
+                } else {
+                    menu.session.syncHit(menu.selection.hit)
+                }
+            }
+        }
     }
     // 返回键先收起浮在终端上的东西，再离开终端页。
     BackHandler(enabled = selectingText || entityMenu != null || panelOpen || searchOpen) {
@@ -669,7 +718,8 @@ fun TerminalScreen(
                             onRequestKeyboard = requestKeyboard,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .onSizeChanged { searchBarHeightPx = it.height },
                         )
                     }
                     // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
@@ -722,43 +772,66 @@ fun TerminalScreen(
                     )
                     // 单击命中链接后的操作条：一步可达，但不直接跳走（误触一下就离开终端太粗暴）。
                     // 画在面板之后：面板开着时点链接，操作条不能被盖住。
+                    val clipVersion by controller.clipboardVersion.collectAsState()
                     entityMenu?.let { menu ->
                         val link = menu.selection
-                        val pasteState = remember(menu, windowFocused) {
-                            if (menu.bound) controller.selectionPasteState()
+                        val session = menu.session
+                        val hit = session.hit
+                        val initialPaste = remember(menu, windowFocused) {
+                            if (menu.bound) controller.selectionPasteState(mintConsentToken = true)
                             else TerminalController.SelectionPasteState(canPaste = false, announcesUpload = false)
                         }
+                        val pasteState = remember(menu, windowFocused, clipVersion) {
+                            if (!menu.bound) {
+                                TerminalController.SelectionPasteState(canPaste = false, announcesUpload = false)
+                            } else if (initialPaste.token != null && initialPaste.token.generation == clipVersion) {
+                                initialPaste
+                            } else {
+                                controller.selectionPasteState(mintConsentToken = false)
+                            }
+                        }
                         val anchorTop = entityMenuAnchorsTop(
-                            spans = link.hit.spans,
+                            spans = session.activeSpans,
                             topRow = topRow,
                             visibleRows = view.mEmulator?.mRows ?: 0,
                         )
+                        val searchClearanceDp = if (searchOpen) {
+                            with(LocalDensity.current) {
+                                if (searchBarHeightPx > 0) searchBarHeightPx.toDp() + 20.dp else 78.dp
+                            }
+                        } else 10.dp
                         fun close() {
                             if (entityMenu !== menu) return
+                            boundSelectionOwner = null
                             entityMenu = null
+                            view.setTapHighlightSpans(null)
                             if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
                         }
                         EntityActionMenu(
-                            hit = link.hit,
+                            session = session,
                             alive = alive,
                             previewTarget = previewTarget,
                             canPaste = pasteState.canPaste,
                             announcesUpload = pasteState.announcesUpload,
                             onPaste = {
                                 if (entityMenu === menu) {
-                                    val upload = pasteState.announcesUpload
+                                    val token = pasteState.token
                                     close()
-                                    controller.pasteFromSelection(upload)
+                                    controller.pasteFromSelection(token)
                                 }
                             },
                             onChoiceChanged = { choice ->
-                                if (entityMenu === menu && menu.bound) {
-                                    controller.updateEntitySelection(link, choice)
+                                if (entityMenu === menu) {
+                                    if (menu.bound) {
+                                        controller.updateEntitySelection(link, choice)
+                                    } else {
+                                        view.setTapHighlightSpans(session.activeSpans.toRowSpans())
+                                    }
                                 }
                             },
                             onInteract = { entityMenuTouched = true },
-                            directoryUnknown = link.hit.entity == TextEntity.RELATIVE_PATH &&
-                                link.hit.path?.resolved == null && previewAvailable,
+                            directoryUnknown = hit.entity == TextEntity.RELATIVE_PATH &&
+                                hit.path?.resolved == null && previewAvailable,
                             onAction = { action, choice ->
                                 if (entityMenu === menu) {
                                     close()
@@ -768,10 +841,10 @@ fun TerminalScreen(
                             onDismiss = ::close,
                             modifier = if (anchorTop) {
                                 Modifier.align(Alignment.TopCenter)
-                                    .padding(start = 12.dp, end = 12.dp, top = if (searchOpen) 76.dp else 10.dp)
+                                    .padding(start = 12.dp, end = 12.dp, top = searchClearanceDp, bottom = 8.dp)
                             } else {
                                 Modifier.align(Alignment.BottomCenter)
-                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                    .padding(start = 12.dp, end = 12.dp, top = searchClearanceDp, bottom = 12.dp)
                             },
                         )
                     }
@@ -1282,7 +1355,11 @@ private val NO_FORWARDS = kotlinx.coroutines.flow.MutableStateFlow(emptyList<Por
 private fun openUrl(context: Context, url: String) = openWebUrl(context, url)
 
 /** 链接或路径菜单的状态；[bound] 为真时随长按选区存在，否则是单击弹出、会自动收起的。 */
-private class EntityMenuState(val selection: ContentSelection, val bound: Boolean)
+private class EntityMenuState(
+    val selection: ContentSelection,
+    val bound: Boolean,
+    val session: EntityMenuSession = EntityMenuSession(selection.hit),
+)
 
 private fun copyText(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

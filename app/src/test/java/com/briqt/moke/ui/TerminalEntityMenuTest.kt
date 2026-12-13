@@ -1,7 +1,22 @@
 package com.briqt.moke.ui
 
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import android.app.Application
 import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
+import com.briqt.moke.ui.theme.MokeTheme
+import org.robolectric.Robolectric
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.ForwardEndpoint
 import com.briqt.moke.core.uniffi.GridSpan
@@ -114,7 +129,7 @@ class TerminalEntityMenuTest {
         assertEquals(listOf(TextAction.COPY_LINK), entityMenuActions(cutHost, 0, alive = true))
         val cutHostState = entityMenuPresentation(cutHost, choice = 0, confirmed = false, alive = true)
         assertFalse(cutHostState.showSegmentedChoices)
-        assertEquals(R.string.link_cut_hint, cutHostState.hintRes)
+        assertEquals(R.string.link_incomplete_copy_hint, cutHostState.hintRes)
         assertFalse(cutHostState.showConfirmToOpen)
         assertEquals(listOf(TextAction.COPY_LINK), cutHostState.visibleActions)
         assertEquals(0, cutHostState.actionChoiceIndex)
@@ -218,5 +233,104 @@ class TerminalEntityMenuTest {
 
         // Long link starting at row 0 with more room below than above stays at bottom.
         assertFalse(entityMenuAnchorsTop(listOf(GridSpan(0, 0, 40), GridSpan(14, 0, 10)), topRow = 0, visibleRows = 24))
+    }
+
+    @Test fun entityMenuSessionPreservesChoiceAndConfirmationAcrossScrollAndResetsOnNewInstance() {
+        val wholeSpans = listOf(GridSpan(1, 10, 53), GridSpan(2, 0, 4))
+        val firstSpans = listOf(GridSpan(1, 10, 53))
+        val wholeUrl = "https://docs.example.org/guides/getting-started"
+        val firstUrl = "https://docs.example.org/guides/getting-sta"
+        val hitInitial = link(
+            wholeUrl,
+            candidates = listOf(LinkCandidate(firstUrl, null, firstSpans, linkActions)),
+            spans = wholeSpans,
+        )
+
+        // Pick "First line only" (choice = 1), then scroll by 1 row (rows 1,2 -> 0,1; shift 0 -> 1).
+        val session1 = EntityMenuSession(hitInitial)
+        assertEquals(-1, session1.choice)
+        assertEquals(wholeSpans, session1.activeSpans)
+        session1.selectChoice(1)
+        assertEquals(1, session1.choice)
+        assertEquals(firstSpans, session1.activeSpans)
+
+        val shiftedWholeSpans = listOf(GridSpan(0, 10, 53), GridSpan(1, 0, 4))
+        val shiftedFirstSpans = listOf(GridSpan(0, 10, 53))
+        val hitScrolled = hitInitial.copy(
+            stamp = stamp.copy(shift = 1, version = 2),
+            spans = shiftedWholeSpans,
+            candidates = listOf(LinkCandidate(firstUrl, null, shiftedFirstSpans, linkActions)),
+        )
+        session1.syncHit(hitScrolled)
+        assertEquals(1, session1.choice)
+        assertEquals(shiftedFirstSpans, session1.activeSpans)
+        assertEquals(firstUrl, entityMenuTitle(session1.hit, session1.choice))
+
+        // Re-selecting the exact same stationary address creates a fresh session that does NOT inherit choice = 1.
+        val session2 = EntityMenuSession(hitScrolled)
+        assertEquals(-1, session2.choice)
+        assertEquals(shiftedWholeSpans, session2.activeSpans)
+
+        // Single needsConfirm address preserves confirmed = true across scroll, but resets on a fresh session
+        // or when capability changes alter the offered action set.
+        val ambiguous = link("a=b=https://docs.example.org", needsConfirm = true)
+        val confirmSession1 = EntityMenuSession(ambiguous)
+        assertFalse(confirmSession1.confirmed)
+        confirmSession1.confirmAddress()
+        assertTrue(confirmSession1.confirmed)
+        confirmSession1.syncHit(ambiguous.copy(stamp = stamp.copy(shift = 2), spans = listOf(GridSpan(-2, 0, 10))))
+        assertTrue(confirmSession1.confirmed)
+        assertFalse(EntityMenuSession(ambiguous).confirmed)
+
+        val downgraded = ambiguous.copy(actions = listOf(TextAction.COPY_LINK, TextAction.PASTE))
+        confirmSession1.syncHit(downgraded)
+        assertFalse(confirmSession1.confirmed)
+    }
+
+    @Test fun compact200DpViewportWithSearchBarClearanceMeasuresCardWithinBounds() {
+        for (viewportDp in listOf(200, 260)) {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            val density = activity.resources.displayMetrics.density
+            val widthPx = (360 * density).toInt()
+            val heightPx = (viewportDp * density).toInt()
+
+            val veryLongUrl = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(16)
+            val firstRow = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
+            val multiHit = link(veryLongUrl, candidates = listOf(firstRow), spans = span + GridSpan(1, 0, 20))
+            val session = EntityMenuSession(multiHit).apply { selectChoice(0) }
+            var cardSize = IntSize.Zero
+
+            val composeView = ComposeView(activity).apply {
+                setContent {
+                    MokeTheme(darkTheme = true) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            EntityActionMenu(
+                                session = session,
+                                alive = true,
+                                directoryUnknown = false,
+                                canPaste = true,
+                                announcesUpload = true,
+                                onAction = { _, _ -> },
+                                onDismiss = {},
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(start = 12.dp, end = 12.dp, top = 78.dp, bottom = 8.dp)
+                                    .onSizeChanged { cardSize = it },
+                            )
+                        }
+                    }
+                }
+            }
+            activity.setContentView(composeView, FrameLayout.LayoutParams(widthPx, heightPx))
+            composeView.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+            )
+            composeView.layout(0, 0, widthPx, heightPx)
+            assertEquals(heightPx, composeView.measuredHeight)
+            assertTrue("viewport=$viewportDp cardSize=$cardSize", cardSize.width > 0 && cardSize.height > 0)
+            assertTrue("viewport=$viewportDp cardSize=$cardSize", cardSize.height <= heightPx)
+            assertTrue((composeView as ViewGroup).childCount > 0)
+        }
     }
 }

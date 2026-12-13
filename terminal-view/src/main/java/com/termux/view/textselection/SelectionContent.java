@@ -38,6 +38,9 @@ public abstract class SelectionContent {
         return null;
     }
 
+    /** Notifies the host once when handle dragging transitions an entity selection into free selection. */
+    public void onFreeSelection() {}
+
     public abstract boolean isCurrent();
     public abstract List<Item> actions(boolean free);
     public abstract void perform(int id, boolean free, String selectedText);

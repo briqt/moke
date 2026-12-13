@@ -3,7 +3,10 @@ package com.briqt.moke.terminal
 import android.app.Activity
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.pm.ProviderInfo
+import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -235,8 +238,9 @@ class SelectionGestureTest {
         val url = "https://example.org/docs"
         var shown: ContentSelection? = null
         var released: ContentSelection? = null
+        var releaseCount = 0
         controller.onEntitySelected = { shown = it }
-        controller.onEntityReleased = { released = it }
+        controller.onEntityReleased = { releaseCount++; released = it }
         feed("\r\n$url end")
         press(true)
         val selected = checkNotNull(shown)
@@ -253,12 +257,12 @@ class SelectionGestureTest {
         val cm = view.context.getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("", "pasted-cmd"))
         assertTrue(controller.selectionPasteState().canPaste)
-        controller.pasteFromSelection(announcedUpload = false)
+        controller.pasteFromSelection()
         assertEquals("pasted-cmd", output.toString("UTF-8"))
         assertFalse(view.isSelectingText)
         output.reset()
 
-        // Re-select the link, share it, and verify handle drag releases EntityActionMenu & activates ActionMode.
+        // Re-select the link, share it, and verify handle drag releases EntityActionMenu ONCE & activates ActionMode.
         shown = null
         press(true)
         val reselected = checkNotNull(shown)
@@ -269,9 +273,12 @@ class SelectionGestureTest {
         val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
             .get(cursors) as TextSelectionHandleView
         cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
-        assertSame(reselected, released)
-        assertNull(view.selectionSpans)
         val mode = checkNotNull(cursors.actionMode)
+        mode.invalidate()
+        cursors.render()
+        assertSame(reselected, released)
+        assertEquals(1, releaseCount)
+        assertNull(view.selectionSpans)
         assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
         assertNotNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
         assertNotNull(mode.menu.findItem(TextAction.SHARE.ordinal + 1))
@@ -693,5 +700,135 @@ class SelectionGestureTest {
         pane = pane.copy(windowPanes = 2)
         coordinator.refresh()
         assertNull(previewed(9))
+    }
+
+    @Test fun uploadPasteConsentBindsToExactClipboardGenerationAndDowngradesOnAnySwap() {
+        val pm = shadowOf(view.context.applicationContext.packageManager)
+        pm.addOrUpdateProvider(ProviderInfo().apply {
+            authority = "com.example.gallery.provider"
+            packageName = "com.example.gallery"
+            name = "com.example.gallery.Provider"
+        })
+        val imageA = Uri.parse("content://com.example.gallery.provider/images/a.png")
+        val imageB = Uri.parse("content://com.example.gallery.provider/images/b.png")
+        fun imageClip(vararg uris: Uri): ClipData =
+            ClipData(ClipDescription("photo", arrayOf("image/png")), ClipData.Item(uris.first())).also { c ->
+                uris.drop(1).forEach { c.addItem(ClipData.Item(it)) }
+            }
+
+        val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
+        controller.canUploadAttachments = { true }
+        controller.onAttachments = { uris, announced -> uploads += uris to announced }
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
+
+        // 1. Unchanged image A keeps announcedUpload = true.
+        cm.setPrimaryClip(imageClip(imageA))
+        val consentA = controller.selectionPasteState()
+        assertTrue(consentA.canPaste && consentA.announcesUpload)
+        assertNotNull(consentA.token)
+        controller.pasteFromSelection(consentA.token)
+        assertEquals(listOf(listOf(imageA) to true), uploads)
+        uploads.clear()
+
+        // 2. Same-MIME replacement (image A -> image B) while menu stays open downgrades announcedUpload to false.
+        cm.setPrimaryClip(imageClip(imageA))
+        val beforeSameMimeSwap = controller.selectionPasteState()
+        assertTrue(beforeSameMimeSwap.announcesUpload)
+        cm.setPrimaryClip(imageClip(imageB))
+        controller.pasteFromSelection(beforeSameMimeSwap.token)
+        assertEquals(listOf(listOf(imageB) to false), uploads)
+        uploads.clear()
+
+        // 3. Single file -> multiple files replacement while menu stays open downgrades announcedUpload to false.
+        cm.setPrimaryClip(imageClip(imageA))
+        val beforeMultiSwap = controller.selectionPasteState()
+        cm.setPrimaryClip(imageClip(imageA, imageB))
+        controller.pasteFromSelection(beforeMultiSwap.token)
+        assertEquals(listOf(listOf(imageA, imageB) to false), uploads)
+        uploads.clear()
+
+        // 4. Plain text -> file replacement while menu stays open downgrades announcedUpload to false.
+        cm.setPrimaryClip(ClipData.newPlainText("note", "echo ok"))
+        val beforeTextToFileSwap = controller.selectionPasteState()
+        assertFalse(beforeTextToFileSwap.announcesUpload)
+        assertNull(beforeTextToFileSwap.token)
+        cm.setPrimaryClip(imageClip(imageB))
+        controller.pasteFromSelection(beforeTextToFileSwap.token)
+        assertEquals(listOf(listOf(imageB) to false), uploads)
+    }
+
+    @Test fun scrollPreservesChosenCandidateAndRefreshValidatesActionSetsAndTapHighlights() {
+        view.mEmulator.resize(56, 8, 10, 20)
+        var shown: ContentSelection? = null
+        controller.onEntitySelected = { shown = it }
+        feed("官方文档：https://portal.example.org/docs/getting-sta   \r\nrted\r\n")
+
+        // Single-tap temporary highlight spans work when not in selection mode and clear when selection starts.
+        view.setTapHighlightSpans(intArrayOf(0, 10, 52, 1, 0, 3))
+        assertArrayEquals(intArrayOf(0, 10, 52, 1, 0, 3), view.tapHighlightSpans)
+
+        val downEvent = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(15).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downEvent) } finally { downEvent.recycle() }
+        assertNull(view.tapHighlightSpans)
+
+        val selected = checkNotNull(shown)
+        val session = com.briqt.moke.ui.EntityMenuSession(selected.hit)
+        session.selectChoice(1)
+        controller.updateEntitySelection(selected, choice = 1)
+        assertArrayEquals(intArrayOf(0, 10, 52), view.selectionSpans)
+
+        // Scroll output so rows 0..1 move into scrollback history; refresh + syncHit preserve choice = 1.
+        feed("\r\n".repeat(7))
+        assertTrue(controller.current(selected))
+        session.syncHit(selected.hit)
+        assertEquals(1, session.choice)
+        assertTrue(selected.hit.spans.first().row < 0)
+        assertEquals("https://portal.example.org/docs/getting-sta", view.selectedText)
+        controller.performContentAction(TextAction.COPY_LINK, selected, choice = session.choice)
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
+        assertEquals("https://portal.example.org/docs/getting-sta", cm.primaryClip?.getItemAt(0)?.text)
+        view.dismissTextSelectionMode()
+
+        // ContentSelection.refresh rejects a selection whose offered action set changed (e.g. forwarding lost).
+        setup()
+        var forwardable = true
+        controller.canForwardLink = { forwardable }
+        controller.onEntitySelected = { shown = it }
+        feed("\r\nhttp://localhost:5173/app end")
+        press(true)
+        val localLink = checkNotNull(shown)
+        assertTrue(TextAction.FORWARD_OPEN in localLink.hit.actions)
+        forwardable = false
+        assertFalse(controller.current(localLink))
+    }
+
+    @Test fun headlessNativeActionModeWithholdsUnconfirmedExternalActionsWhileKeepingSafeCopy() {
+        // Without a Compose entityMenu host (`onEntitySelected == null`), an ambiguous single-candidate URL
+        // offers COPY_LINK + PASTE (never unconfirmed OPEN or SHARE), and COPY_LINK copies cleanly.
+        controller.onEntitySelected = null
+        feed("\r\na=b=https://docs.example.org   ")
+        val down1 = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(10).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(down1) } finally { down1.recycle() }
+        val mode1 = checkNotNull(cursors().actionMode)
+        assertNull(mode1.menu.findItem(TextAction.OPEN.ordinal + 1))
+        assertNull(mode1.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNotNull(mode1.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
+        assertNotNull(mode1.menu.findItem(TextAction.PASTE.ordinal + 1))
+        mode1.menu.performIdentifierAction(TextAction.COPY_LINK.ordinal + 1, 0)
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
+        assertEquals("https://docs.example.org", cm.primaryClip?.getItemAt(0)?.text)
+
+        // For a multi-candidate inferred join without a candidate picker UI, only PASTE is offered until handles drag.
+        setup()
+        controller.onEntitySelected = null
+        view.mEmulator.resize(56, 8, 10, 20)
+        feed("官方文档：https://portal.example.org/docs/getting-sta   \r\nrted\r\n")
+        val down2 = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(15).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(down2) } finally { down2.recycle() }
+        val mode2 = checkNotNull(cursors().actionMode)
+        assertNull(mode2.menu.findItem(TextAction.OPEN.ordinal + 1))
+        assertNull(mode2.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(mode2.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
+        assertNotNull(mode2.menu.findItem(TextAction.PASTE.ordinal + 1))
     }
 }

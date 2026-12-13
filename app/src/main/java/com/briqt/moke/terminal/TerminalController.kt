@@ -46,6 +46,52 @@ class TerminalController(
 
     private val appContext = context.applicationContext
     private val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val clipGeneration = java.util.concurrent.atomic.AtomicLong(1L)
+    private val _clipboardVersion = MutableStateFlow(1L)
+    internal val clipboardVersion: StateFlow<Long> = _clipboardVersion.asStateFlow()
+
+    private class WeakClipListener(
+        private val manager: ClipboardManager,
+        owner: TerminalController,
+    ) : ClipboardManager.OnPrimaryClipChangedListener {
+        private val ref = java.lang.ref.WeakReference(owner)
+        override fun onPrimaryClipChanged() {
+            val controller = ref.get()
+            if (controller != null) {
+                controller.noteClipboardChanged()
+            } else {
+                try { manager.removePrimaryClipChangedListener(this) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private val appClipListener = WeakClipListener(clipboard, this)
+    private val contextClipListener: WeakClipListener?
+    private val clipListenerRegistered: Boolean
+
+    init {
+        var ok = runCatching {
+            clipboard.addPrimaryClipChangedListener(appClipListener)
+            true
+        }.getOrDefault(false)
+        val ctxClipboard = runCatching {
+            context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()
+        contextClipListener = if (ctxClipboard != null && ctxClipboard !== clipboard) {
+            WeakClipListener(ctxClipboard, this).also { listener ->
+                ok = runCatching {
+                    ctxClipboard.addPrimaryClipChangedListener(listener)
+                    true
+                }.getOrDefault(false) || ok
+            }
+        } else null
+        clipListenerRegistered = ok
+    }
+
+    private fun noteClipboardChanged() {
+        val next = clipGeneration.incrementAndGet()
+        _clipboardVersion.value = next
+    }
 
     var view: TerminalView? = null
 
@@ -153,11 +199,24 @@ class TerminalController(
     internal var onAttachments: ((List<Uri>, Boolean) -> Unit)? = null
     internal var canUploadAttachments: () -> Boolean = { false }
 
-    override fun onPasteTextFromClipboard(session: TerminalSession?) = paste(session, announcedUpload = false)
+    override fun onPasteTextFromClipboard(session: TerminalSession?) = paste(session, token = null)
 
-    private fun paste(session: TerminalSession?, announcedUpload: Boolean) {
+    private fun paste(session: TerminalSession?, token: PasteConsentToken?) {
         session?.emulator ?: return
+        val genBefore = clipGeneration.get()
         val clip = clipboard.primaryClip ?: return
+        val genAfter = clipGeneration.get()
+        val desc = clip.description
+        val announcedUpload = token != null &&
+            clipListenerRegistered &&
+            canUploadAttachments() &&
+            genBefore == token.generation &&
+            genAfter == token.generation &&
+            desc != null &&
+            Attachments.clipLooksLikeFiles(desc) &&
+            desc.timestamp == token.timestamp &&
+            desc.label?.toString() == token.label &&
+            List(desc.mimeTypeCount) { desc.getMimeType(it) } == token.mimeTypes
         when (val paste = Attachments.fromClip(appContext, clip)) {
             is ClipPaste.Files -> onAttachments?.invoke(paste.uris, announcedUpload) ?: toast(R.string.attach_telnet)
             // Never paste a content:// address as text: it means nothing on the remote side.
@@ -374,20 +433,41 @@ class TerminalController(
         }
     }
 
-    internal data class SelectionPasteState(val canPaste: Boolean, val announcesUpload: Boolean)
+    /** Binds an "Upload and paste" menu label to the exact clipboard generation and description shown to the user. */
+    internal data class PasteConsentToken(
+        val generation: Long,
+        val timestamp: Long,
+        val label: String?,
+        val mimeTypes: List<String>,
+    )
 
-    internal fun selectionPasteState(): SelectionPasteState {
-        val canPaste = clipboard.hasPrimaryClip()
-        val announcesUpload = canPaste && canUploadAttachments() &&
-            Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription)
-        return SelectionPasteState(canPaste = canPaste, announcesUpload = announcesUpload)
+    internal data class SelectionPasteState(
+        val canPaste: Boolean,
+        val announcesUpload: Boolean,
+        val token: PasteConsentToken? = null,
+    )
+
+    internal fun selectionPasteState(mintConsentToken: Boolean = true): SelectionPasteState {
+        val genBefore = clipGeneration.get()
+        val desc = clipboard.primaryClipDescription
+        val canPaste = desc != null || clipboard.hasPrimaryClip()
+        val genAfter = clipGeneration.get()
+        val announcesUpload = canPaste && canUploadAttachments() && Attachments.clipLooksLikeFiles(desc)
+        val token = if (mintConsentToken && announcesUpload && clipListenerRegistered && desc != null && genBefore == genAfter) {
+            PasteConsentToken(
+                generation = genBefore,
+                timestamp = desc.timestamp,
+                label = desc.label?.toString(),
+                mimeTypes = List(desc.mimeTypeCount) { desc.getMimeType(it) },
+            )
+        } else null
+        return SelectionPasteState(canPaste = canPaste, announcesUpload = announcesUpload, token = token)
     }
 
-    /** Pastes from the active selection menu; upload consent holds only when [announcedUpload] matches the clip. */
-    internal fun pasteFromSelection(announcedUpload: Boolean) {
+    /** Pastes from the active selection menu; upload consent holds only when [token] still matches the single read clip. */
+    internal fun pasteFromSelection(token: PasteConsentToken? = null) {
         val session = view?.currentSession ?: return
-        paste(session, announcedUpload && canUploadAttachments() &&
-            Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription))
+        paste(session, token)
     }
 
     /** Updates the highlighted per-row spans and selection handles when the user picks a candidate in the menu. */
@@ -426,8 +506,8 @@ class TerminalController(
         val first = hit?.spans?.firstOrNull()
         val last = hit?.spans?.lastOrNull()
         val session = view.currentSession
-        // The menu says "Upload and paste" only for what looks like files; the tap is the user's consent to that.
-        val announcesUpload = canUploadAttachments() && Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription)
+        // The menu says "Upload and paste" only for what looks like files; the tap is the user's consent to that exact clip.
+        val initialPaste = selectionPasteState()
         val items = TextAction.entries.associateWith { action ->
             val title = when (action) {
                 TextAction.PREVIEW -> R.string.viewer_mode_preview
@@ -435,7 +515,7 @@ class TerminalController(
                 TextAction.FORWARD_OPEN -> R.string.link_forward_open
                 TextAction.COPY_LINK -> R.string.link_copy
                 TextAction.COPY -> R.string.copy_text
-                TextAction.PASTE -> if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
+                TextAction.PASTE -> if (initialPaste.announcesUpload) R.string.attach_paste_upload else R.string.paste_text
                 TextAction.SHARE -> R.string.selection_share
             }
             SelectionContent.Item(action.ordinal + 1, view.context.getString(title), action == TextAction.PASTE,
@@ -452,25 +532,50 @@ class TerminalController(
             override fun hostShowsActions() = entityMenu
             override fun rowSpans() = entitySpans
             override fun isCurrent() = selected != null && current(selected)
-            override fun actions(free: Boolean): List<SelectionContent.Item> {
-                if (free && entityMenu) onEntityReleased?.invoke(selected)
-                return when {
-                    free || selected == null -> ordinary
-                    entityMenu -> listOf(items.getValue(TextAction.PASTE))
-                    else -> selected.hit.actions.map(items::getValue)
+            override fun onFreeSelection() {
+                if (entityMenu) onEntityReleased?.invoke(selected)
+            }
+
+            override fun actions(free: Boolean): List<SelectionContent.Item> = when {
+                free || selected == null -> ordinary
+                entityMenu -> listOf(items.getValue(TextAction.PASTE))
+                selected.hit.needsChoice -> {
+                    // Without a Compose confirmation/candidate host, never offer unconfirmed OPEN or SHARE.
+                    val safe = if (selected.hit.linkChoices.size == 1 && TextAction.COPY_LINK in selected.hit.actions) {
+                        listOf(TextAction.COPY_LINK, TextAction.PASTE)
+                    } else {
+                        listOf(TextAction.PASTE)
+                    }
+                    safe.map(items::getValue)
                 }
+                else -> selected.hit.actions.map(items::getValue)
             }
 
             override fun perform(id: Int, free: Boolean, selectedText: String) {
                 if (this@TerminalController.view !== view || view.currentSession !== session) return
                 when (val action = TextAction.entries.getOrNull(id - 1) ?: return) {
                     TextAction.COPY -> setClipboard(selectedText)
-                    // Consent holds only if the clipboard still looks like what the menu described.
-                    TextAction.PASTE -> paste(session, announcesUpload && Attachments.clipLooksLikeFiles(clipboard.primaryClipDescription))
+                    TextAction.PASTE -> paste(session, initialPaste.token)
                     TextAction.SHARE -> {
-                        val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_TEXT, selectedText)
-                        view.context.startActivity(Intent.createChooser(share, null))
+                        if (!free && selected != null && selected.hit.url != null) {
+                            if (selected.hit.needsChoice) return
+                            if (onContentAction != null) {
+                                performContentAction(TextAction.SHARE, selected, choice = 0)
+                            } else if (current(selected) && TextAction.SHARE in selected.hit.actions) {
+                                selected.consume()
+                                val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, selected.hit.copyText)
+                                view.context.startActivity(Intent.createChooser(share, null))
+                            }
+                        } else {
+                            val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, selectedText)
+                            view.context.startActivity(Intent.createChooser(share, null))
+                        }
+                    }
+                    TextAction.COPY_LINK -> if (!free && selected != null) {
+                        val safeChoice = if (selected.hit.linkChoices.size == 1) 0 else null
+                        performContentAction(TextAction.COPY_LINK, selected, choice = safeChoice)
                     }
                     else -> if (!free && selected != null) performContentAction(action, selected)
                 }

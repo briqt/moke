@@ -177,11 +177,12 @@ internal class ContentSelection(
                 old.row.toLong() - delta == new.row.toLong() && old.startCol == new.startCol && old.endCol == new.endCol
             }
         if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
+            next.actions != hit.actions ||
             next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut || next.needsConfirm != hit.needsConfirm ||
             next.joins != hit.joins ||
             next.candidates.size != hit.candidates.size ||
             hit.candidates.zip(next.candidates).any { (old, new) ->
-                old.url != new.url || old.forward != new.forward || !spansShifted(old.spans, new.spans)
+                old.url != new.url || old.forward != new.forward || old.actions != new.actions || !spansShifted(old.spans, new.spans)
             } ||
             !spansShifted(hit.spans, next.spans)) return false
         row = shifted.toInt()

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,13 +36,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.pluralStringResource
@@ -96,6 +98,57 @@ internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<
 internal fun entityMenuInitialChoice(hit: TextHit): Int =
     if (hit.entity == TextEntity.URL && hit.linkChoices.size >= 2) -1 else 0
 
+/**
+ * Instance-scoped UI state for one opened entity menu:
+ * - Preserves [choice] and [confirmed] when scrolling or content-version updates shift [TextHit] via [syncHit];
+ * - Resets cleanly whenever a fresh menu instance opens (even on the exact same stationary address).
+ */
+internal class EntityMenuSession(initialHit: TextHit) {
+    var hit by mutableStateOf(initialHit)
+        private set
+
+    var choice by mutableIntStateOf(entityMenuInitialChoice(initialHit))
+        private set
+
+    var confirmed by mutableStateOf(false)
+        private set
+
+    val activeSpans: List<GridSpan>
+        get() = hit.linkChoices.getOrNull(choice)?.spans ?: hit.spans
+
+    fun selectChoice(index: Int) {
+        val count = hit.linkChoices.size.coerceAtLeast(1)
+        if (index in -1 until count) {
+            choice = index
+        }
+    }
+
+    fun confirmAddress() {
+        confirmed = true
+    }
+
+    fun syncHit(refreshed: TextHit) {
+        if (refreshed === hit) return
+        val oldChoices = hit.linkChoices
+        val newChoices = refreshed.linkChoices
+        val equivalent = oldChoices.size == newChoices.size &&
+            oldChoices.zip(newChoices).all { (a, b) ->
+                a.url == b.url && a.forward == b.forward && a.actions == b.actions
+            } &&
+            hit.entity == refreshed.entity &&
+            hit.mayBeCut == refreshed.mayBeCut &&
+            hit.needsConfirm == refreshed.needsConfirm &&
+            hit.inferred == refreshed.inferred
+        hit = refreshed
+        if (!equivalent) {
+            choice = entityMenuInitialChoice(refreshed)
+            confirmed = false
+        } else if (choice >= newChoices.size && newChoices.isNotEmpty()) {
+            choice = entityMenuInitialChoice(refreshed)
+        }
+    }
+}
+
 /** Orders visible entity buttons with secondary actions first and the primary open/preview action rightmost. */
 private fun orderedEntityButtons(actions: List<TextAction>): List<TextAction> {
     val secondary = actions.filter {
@@ -135,14 +188,15 @@ internal fun entityMenuPresentation(
         )
     }
     val offered = entityMenuActions(hit, 0, alive)
+    val canOpen = offered.any { it == TextAction.OPEN || it == TextAction.FORWARD_OPEN }
     val needsConfirm = hit.entity == TextEntity.URL && (hit.mayBeCut || hit.needsConfirm || hit.inferred)
     val hintRes = when {
         hit.entity != TextEntity.URL -> null
+        hit.mayBeCut && !canOpen -> R.string.link_incomplete_copy_hint
         hit.mayBeCut -> R.string.link_cut_hint
         hit.needsConfirm || hit.inferred -> R.string.link_ambiguous_hint
         else -> null
     }
-    val canOpen = offered.any { it == TextAction.OPEN || it == TextAction.FORWARD_OPEN }
     val awaitingConfirm = needsConfirm && canOpen && !confirmed
     val visible = if (awaitingConfirm) {
         offered.filter { it == TextAction.COPY_LINK }
@@ -239,7 +293,7 @@ private fun EntitySegmentedChoices(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EntityActionMenu(
-    hit: TextHit,
+    session: EntityMenuSession,
     alive: Boolean,
     directoryUnknown: Boolean,
     onAction: (TextAction, Int) -> Unit,
@@ -252,159 +306,192 @@ internal fun EntityActionMenu(
     onChoiceChanged: (Int) -> Unit = {},
     onInteract: () -> Unit = {},
 ) {
-    var choice by remember(hit) { mutableIntStateOf(entityMenuInitialChoice(hit)) }
-    var confirmed by remember(hit) { mutableStateOf(false) }
+    val hit = session.hit
+    val choice = session.choice
+    val confirmed = session.confirmed
     val choices = hit.linkChoices
     val state = entityMenuPresentation(hit, choice, confirmed, alive)
     val showBottomRow = canPaste || state.visibleActions.isNotEmpty() || state.showConfirmToOpen
+    val titleScroll = rememberScrollState()
+    val cardFallbackScroll = rememberScrollState()
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = MokeShapes.card,
-        shadowElevation = 4.dp,
+    LaunchedEffect(session, choice) {
+        titleScroll.scrollTo(0)
+        cardFallbackScroll.scrollTo(0)
+    }
+    LaunchedEffect(titleScroll.isScrollInProgress, cardFallbackScroll.isScrollInProgress) {
+        if (titleScroll.isScrollInProgress || cardFallbackScroll.isScrollInProgress) {
+            onInteract()
+        }
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .widthIn(max = MokeDimens.terminalControlsMaxWidth)
-            .fillMaxWidth()
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    onInteract()
-                }
-            },
+            .fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(
+        // Reserve action and close button space first; fall back to whole-card scroll only on extreme short viewports.
+        val compactViewport = maxHeight < 140.dp
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = MokeShapes.card,
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.hasFocus) onInteract() }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        onInteract()
+                    }
+                },
+        ) {
+            val columnBase = Modifier.padding(
                 start = 12.dp,
                 end = 6.dp,
                 top = 6.dp,
                 bottom = if (showBottomRow) 4.dp else 10.dp,
-            ),
-        ) {
-            Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
-                Icon(
-                    if (hit.entity == TextEntity.URL) Icons.Filled.Link else Icons.Filled.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 7.dp).size(18.dp),
-                )
-                val title = entityMenuText(
-                    hit,
-                    choice,
-                    SpanStyle(
-                        background = MaterialTheme.colorScheme.surfaceVariant,
-                        textDecoration = TextDecoration.Underline,
-                    ),
-                )
-                Text(
-                    title,
-                    fontFamily = MokeMono,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
+            )
+            Column(
+                modifier = if (compactViewport) columnBase.verticalScroll(cardFallbackScroll) else columnBase,
+            ) {
+                val headerModifier = if (compactViewport) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth().weight(1f, fill = false)
+                }
+                Row(verticalAlignment = Alignment.Top, modifier = headerModifier) {
+                    Icon(
+                        if (hit.entity == TextEntity.URL) Icons.Filled.Link else Icons.Filled.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 7.dp).size(18.dp),
+                    )
+                    val title = entityMenuText(
+                        hit,
+                        choice,
+                        SpanStyle(
+                            background = MaterialTheme.colorScheme.surfaceVariant,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                    )
+                    val textModifier = Modifier
                         .weight(1f)
                         .padding(start = 8.dp, top = 5.dp, end = 4.dp)
-                        .heightIn(max = 136.dp)
-                        .verticalScroll(rememberScrollState()),
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        .let { base ->
+                            if (compactViewport) base else base.heightIn(max = 136.dp).verticalScroll(titleScroll)
+                        }
+                    Text(
+                        title,
+                        fontFamily = MokeMono,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = textModifier,
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (previewTarget != null && TextAction.PREVIEW in entityMenuActions(hit, 0, alive)) {
+                    Text(
+                        stringResource(R.string.path_preview_target, previewTarget),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
                     )
                 }
-            }
-            if (previewTarget != null && TextAction.PREVIEW in entityMenuActions(hit, 0, alive)) {
-                Text(
-                    stringResource(R.string.path_preview_target, previewTarget),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
-                )
-            }
-            if (directoryUnknown) {
-                Text(
-                    stringResource(R.string.path_directory_unknown),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
-                )
-            }
-            if (state.hintRes != null) {
-                Text(
-                    stringResource(state.hintRes),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
-                )
-            }
-            if (state.showSegmentedChoices) {
-                EntitySegmentedChoices(
-                    options = linkChoiceLabels(hit).take(choices.size),
-                    selectedIndex = choice,
-                    onSelect = { index ->
-                        choice = index
-                        onChoiceChanged(index)
-                    },
-                    modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 6.dp),
-                )
-            }
-            if (showBottomRow) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 2.dp),
-                ) {
-                    if (canPaste) {
-                        val pasteLabel = if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
-                        TextButton(onClick = onPaste) {
-                            Text(
-                                stringResource(pasteLabel),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                    }
-                    for (action in state.visibleActions) {
-                        val label = when (action) {
-                            TextAction.OPEN -> R.string.link_open
-                            TextAction.FORWARD_OPEN -> R.string.link_forward_open
-                            TextAction.PREVIEW -> R.string.viewer_mode_preview
-                            TextAction.SHARE -> R.string.selection_share
-                            else -> R.string.copy_text
-                        }
-                        val isPrimary = action == TextAction.OPEN ||
-                            action == TextAction.FORWARD_OPEN ||
-                            action == TextAction.PREVIEW
-                        if (isPrimary) {
-                            FilledTonalButton(
-                                onClick = { onAction(action, state.actionChoiceIndex) },
-                                shape = MokeShapes.control,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                ),
-                                modifier = Modifier.padding(start = 2.dp),
-                            ) {
-                                Text(stringResource(label))
+                if (directoryUnknown) {
+                    Text(
+                        stringResource(R.string.path_directory_unknown),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
+                    )
+                }
+                if (state.hintRes != null) {
+                    Text(
+                        stringResource(state.hintRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
+                    )
+                }
+                if (state.showSegmentedChoices) {
+                    EntitySegmentedChoices(
+                        options = linkChoiceLabels(hit).take(choices.size),
+                        selectedIndex = choice,
+                        onSelect = { index ->
+                            session.selectChoice(index)
+                            onInteract()
+                            onChoiceChanged(index)
+                        },
+                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 6.dp),
+                    )
+                }
+                if (showBottomRow) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 2.dp),
+                    ) {
+                        if (canPaste) {
+                            val pasteLabel = if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
+                            TextButton(onClick = onPaste) {
+                                Text(
+                                    stringResource(pasteLabel),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                        } else {
-                            TextButton(onClick = { onAction(action, state.actionChoiceIndex) }) {
-                                Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.weight(1f))
+                        }
+                        for (action in state.visibleActions) {
+                            val label = when (action) {
+                                TextAction.OPEN -> R.string.link_open
+                                TextAction.FORWARD_OPEN -> R.string.link_forward_open
+                                TextAction.PREVIEW -> R.string.viewer_mode_preview
+                                TextAction.SHARE -> R.string.selection_share
+                                else -> R.string.copy_text
+                            }
+                            val isPrimary = action == TextAction.OPEN ||
+                                action == TextAction.FORWARD_OPEN ||
+                                action == TextAction.PREVIEW
+                            if (isPrimary) {
+                                FilledTonalButton(
+                                    onClick = { onAction(action, state.actionChoiceIndex) },
+                                    shape = MokeShapes.control,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    ),
+                                    modifier = Modifier.padding(start = 2.dp),
+                                ) {
+                                    Text(stringResource(label))
+                                }
+                            } else {
+                                TextButton(onClick = { onAction(action, state.actionChoiceIndex) }) {
+                                    Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
+                                }
                             }
                         }
-                    }
-                    if (state.showConfirmToOpen) {
-                        TextButton(onClick = { confirmed = true }) {
-                            Text(
-                                stringResource(R.string.link_confirm_open),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                            )
+                        if (state.showConfirmToOpen) {
+                            TextButton(onClick = {
+                                session.confirmAddress()
+                                onInteract()
+                            }) {
+                                Text(
+                                    stringResource(R.string.link_confirm_open),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
