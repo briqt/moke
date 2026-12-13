@@ -52,7 +52,7 @@ class TmuxCoordinatorTest {
             if (pane == null) append("${p}CLIENT|${it.identity.pid}|${it.identity.created}|${it.sessionId}|${it.identity.tty}\n")
             else {
                 fun encode(value: String) = value.replace("%", "%25").replace("|", "%7C")
-                append("${p}CLIENT_PANE|${it.identity.pid}|${it.identity.created}|${it.sessionId}|${it.sessionCreated}|${it.identity.tty}|${pane.id}|${encode(pane.title)}|${encode(pane.path.orEmpty())}|${if (pane.inMode) 1 else 0}|${encode(pane.command.orEmpty())}\n")
+                append("${p}CLIENT_PANE|${it.identity.pid}|${it.identity.created}|${it.sessionId}|${it.sessionCreated}|${it.identity.tty}|${pane.id}|${encode(pane.title)}|${encode(pane.path.orEmpty())}|${if (pane.inMode) 1 else 0}|${encode(pane.command.orEmpty())}|${pane.windowPanes}\n")
             }
         }
         append("${p}KIND|${o.kind}\n${p}END|$request|0\n")

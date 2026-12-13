@@ -50,6 +50,8 @@ pub struct TmuxWirePane {
     pub command: Option<String>,
     /// The pane shows a mode (such as scrollback) instead of its program's screen.
     pub in_mode: bool,
+    /// Panes in the client's current window.
+    pub window_panes: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,7 +416,7 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
             }
             "CLIENT_PANE" => {
                 let p: Vec<&str> = value.split('|').collect();
-                if p.len() != 10 || !session_id(p[2]) || !tty(p[4]) || !pane_id(p[5]) {
+                if p.len() != 11 || !session_id(p[2]) || !tty(p[4]) || !pane_id(p[5]) {
                     return None;
                 }
                 let in_mode = match p[8] {
@@ -428,6 +430,7 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
                     tty: p[4].to_owned(),
                 };
                 let session_created = positive(p[3])?;
+                let window_panes = u32::try_from(positive(p[10])?).ok()?;
                 let title = decode_pane_field(p[6])?;
                 let path = decode_pane_field(p[7])?;
                 let command = decode_pane_field(p[9])?;
@@ -443,6 +446,7 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
                     path: (!path.is_empty()).then_some(path),
                     command: (!command.is_empty()).then_some(command),
                     in_mode,
+                    window_panes,
                 });
                 clients.push(TmuxWireClient {
                     identity,

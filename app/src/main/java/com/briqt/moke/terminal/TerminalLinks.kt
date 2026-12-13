@@ -11,11 +11,19 @@ import com.termux.terminal.TerminalEmulator
 
 /**
  * A working directory the session can vouch for. [pane] marks a multiplexer pane's directory; [key] changes
- * whenever the directory or the pane it belongs to changes. [ready] is false while the pane's directory is
- * known but cannot vouch for the screen right now: the pane shows a mode such as scrollback, or a program other
- * than a shell (possibly a login elsewhere) runs in it.
+ * whenever the directory or the pane it belongs to changes, including the server, session and client it was
+ * observed through. [ready] is false while the pane's directory is known but cannot vouch for the screen right
+ * now: the window has other panes, the pane shows a mode such as scrollback, or a program other than a shell
+ * (possibly a login elsewhere) runs in it. [observed] is the observation a pane directory comes from, kept for
+ * checking it again with a new read before acting.
  */
-data class TerminalDirectory(val path: String, val pane: Boolean, val key: String = path, val ready: Boolean = true) {
+data class TerminalDirectory(
+    val path: String,
+    val pane: Boolean,
+    val key: String = path,
+    val ready: Boolean = true,
+    val observed: TmuxPaneSnapshot? = null,
+) {
     companion object {
         /**
          * The session's own shell reports its directory at each prompt; the paths come from those reports, so
@@ -23,6 +31,25 @@ data class TerminalDirectory(val path: String, val pane: Boolean, val key: Strin
          */
         fun reports(path: String) = TerminalDirectory(path, pane = false, key = REPORTS_KEY)
         private const val REPORTS_KEY = "\u0000reports"
+
+        /** The directory of an observed pane, or null when it reports none that is absolute. */
+        fun pane(observed: TmuxPaneSnapshot): TerminalDirectory? {
+            val path = observed.pane.path?.takeIf { it.startsWith('/') && !it.startsWith("//") } ?: return null
+            return TerminalDirectory(path, pane = true, key = paneKey(observed, path), ready = observed.pane.vouchesForOutput,
+                observed = observed)
+        }
+
+        /**
+         * The key a pane directory may anchor output under, or null when the observation cannot vouch for the
+         * screen. Computed the same way wherever the observation is seen.
+         */
+        fun usablePaneKey(observed: TmuxPaneSnapshot?): String? = observed?.let(::pane)?.takeIf { it.ready }?.key
+
+        private fun paneKey(observed: TmuxPaneSnapshot, path: String): String {
+            val binding = observed.binding
+            return listOf(binding.scope, binding.server, binding.session.id, binding.session.created, binding.owner,
+                binding.client, observed.pane.id, path).joinToString("\u0000")
+        }
     }
 }
 

@@ -666,20 +666,20 @@ class TmuxRemoteTest {
         fun encode(value: String) = value.replace("%", "%25").replace("|", "%7C")
         val title = "default-host | 中文 %7C #{session_name} #(touch bad) ' ; $(bad)"
         val path = "/home/中文 | percent%7C/' folder"
-        val row = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|${encode(title)}|${encode(path)}|1|${encode("-bash")}"
+        val row = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|${encode(title)}|${encode(path)}|1|${encode("-bash")}|1"
         val good = ready().replace("CLIENT|456|1700000002|\$7|/dev/pts/8", row)
         val actual = TmuxRemote.parseObservation(good, "request_1")!!.clients.single()
         assertEquals(TmuxPane("%9", title, path, "-bash", inMode = true), actual.pane)
         assertEquals(1700000001L, actual.sessionCreated)
         assertEquals(TmuxClientId(456, 1700000002, "/dev/pts/8"), actual.identity)
-        val empty = good.replace(row, "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|||0|")
-        assertEquals(TmuxPane("%9", "", null), TmuxRemote.parseObservation(empty, "request_1")!!.clients.single().pane)
+        val empty = good.replace(row, "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|||0||3")
+        assertEquals(TmuxPane("%9", "", null, windowPanes = 3), TmuxRemote.parseObservation(empty, "request_1")!!.clients.single().pane)
     }
 
     @Test fun `joint pane rows still reject malformed escaping wire controls identity mismatch and frame splicing`() {
         val prefix = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|"
         fun withRow(row: String) = ready().replace("CLIENT|456|1700000002|\$7|/dev/pts/8", row)
-        val good = withRow(prefix + "title|/cwd|0|bash")
+        val good = withRow(prefix + "title|/cwd|0|bash|1")
         val badRows = listOf(
             prefix + "title|/cwd|extra", prefix + "raw|pipe|/cwd",
             prefix + "bad%|/cwd", prefix + "bad%0A|/cwd", prefix + "bad%7c|/cwd", prefix + "bad%20|/cwd",
@@ -688,7 +688,8 @@ class TmuxRemoteTest {
             (prefix + "title|/cwd").replace("|1700000001|", "|1700000003|"),
             (prefix + "title|/cwd").replace("|%9|", "|9|"),
             (prefix + "title|/cwd").replace("|%9|", "|%12345678901|"),
-        ).map { "$it|0|bash" } + listOf(prefix + "title|/cwd|2|bash", prefix + "title|/cwd|0|ba%sh", prefix + "title|/cwd|0")
+        ).map { "$it|0|bash|1" } + listOf(prefix + "title|/cwd|2|bash|1", prefix + "title|/cwd|0|ba%sh|1", prefix + "title|/cwd|0",
+            prefix + "title|/cwd|0|bash", prefix + "title|/cwd|0|bash|0", prefix + "title|/cwd|0|bash|x", prefix + "title|/cwd|0|bash|1|1")
         assertNotNull(TmuxRemote.parseObservation(good, "request_1"))
         badRows.forEach { assertNull(it, TmuxRemote.parseObservation(withRow(it), "request_1")) }
         assertNull(TmuxRemote.parseObservation(good + good, "request_1"))
@@ -699,13 +700,13 @@ class TmuxRemoteTest {
     }
 
     @Test fun `unsafe optional pane text degrades only that client and preserves exact identities`() {
-        val ours = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|current title|/current|0|bash"
+        val ours = "CLIENT_PANE|456|1700000002|\$7|1700000001|/dev/pts/8|%9|current title|/current|0|bash|1"
         val unrelated = "CLIENT_PANE|457|1700000003|\$7|1700000001|/dev/pts/9|%10|"
         val invalidFields = listOf(
             "bad title|/other", "bad title|/other", "other title|/bad path", "other title|/bad path",
             "other title|relative", "x".repeat(SESSION_TITLE_LIMIT + 1) + "|/other",
             "%25".repeat(SESSION_TITLE_LIMIT + 1) + "|/other", "other title|/" + "x".repeat(SESSION_PATH_LIMIT),
-        ).map { "$it|0|bash" } + "other title|/other|0|bad\u2028command"
+        ).map { "$it|0|bash|1" } + "other title|/other|0|bad\u2028command|1"
         for (fields in invalidFields) {
             val output = ready().replace("CLIENT|456|1700000002|\$7|/dev/pts/8", "$ours\n$p$unrelated$fields")
             val actual = TmuxRemote.parseObservation(output, "request_1")
@@ -747,7 +748,7 @@ class TmuxRemoteTest {
         assertTrue(format.contains("${p}CLIENT_PANE|#{client_pid}|#{client_created}|#{session_id}|#{session_created}|#{client_tty}|#{pane_id}|"))
         assertTrue(format.contains("#{s/[|]/%7C/:#{s/%/%25/:pane_title}}"))
         assertTrue(format.contains("#{s/[|]/%7C/:#{s/%/%25/:pane_current_path}}"))
-        assertTrue(format.contains("|#{?pane_in_mode,1,0}|#{s/[|]/%7C/:#{s/%/%25/:pane_current_command}}"))
+        assertTrue(format.contains("|#{?pane_in_mode,1,0}|#{s/[|]/%7C/:#{s/%/%25/:pane_current_command}}|#{window_panes}"))
         for (field in listOf("pane_title", "pane_current_path", "pane_current_command")) {
             assertTrue(format.contains("#{m/r:[[:cntrl:]],#{$field}}"))
             assertTrue(format.contains("#{n:$field},4096"))

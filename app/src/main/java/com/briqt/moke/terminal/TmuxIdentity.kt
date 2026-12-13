@@ -34,7 +34,8 @@ fun TmuxSession.ref(server: TmuxServerId) = TmuxSessionRef(server, id, created, 
 data class TmuxClientId(val pid: Long, val created: Long, val tty: String)
 /**
  * All fields come from one list-clients format evaluation for this actual client. [command] is the pane's
- * foreground program; [inMode] marks a pane showing a mode such as scrollback instead of that program.
+ * foreground program; [inMode] marks a pane showing a mode such as scrollback instead of that program;
+ * [windowPanes] counts the panes of the client's current window.
  */
 data class TmuxPane(
     val id: String,
@@ -42,10 +43,17 @@ data class TmuxPane(
     val path: String?,
     val command: String? = null,
     val inMode: Boolean = false,
+    val windowPanes: Int = 1,
 ) {
     /** Whether the pane shows its shell itself: not a mode, and not another program such as a remote login. */
     val showsShell: Boolean
         get() = !inMode && command?.removePrefix("-")?.substringAfterLast('/') in SHELLS
+
+    /**
+     * Whether output on the screen can be taken as written under [path]: the pane is the only one in its
+     * window, so everything on the screen is its output, and it shows its shell.
+     */
+    val vouchesForOutput: Boolean get() = showsShell && windowPanes == 1
 
     private companion object {
         val SHELLS = setOf(

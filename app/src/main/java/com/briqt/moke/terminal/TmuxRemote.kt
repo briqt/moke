@@ -36,7 +36,7 @@ object TmuxRemote {
         val ordinary = "${P}CLIENT|$identity|#{client_tty}"
         val pane = "${P}CLIENT_PANE|$identity|#{session_created}|#{client_tty}|#{pane_id}|" +
             paneField("pane_title") + "|" + paneField("pane_current_path") + "|#{?pane_in_mode,1,0}|" +
-            paneField("pane_current_command")
+            paneField("pane_current_command") + "|#{window_panes}"
         val safe = "#{&&:#{&&:${validPaneField("pane_title", SESSION_TITLE_LIMIT)}," +
             "${validPaneField("pane_current_path", SESSION_PATH_LIMIT)}}," +
             "${validPaneField("pane_current_command", SESSION_TITLE_LIMIT)}}"

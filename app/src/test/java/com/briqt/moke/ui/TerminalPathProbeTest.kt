@@ -96,4 +96,36 @@ class TerminalPathProbeTest {
         assertFalse(TerminalPathProbe.stillCurrentPane(sample,
             TerminalPathProbe.capturePane(source, source.targetStamp, paneState(generation = 2))))
     }
+
+    private fun observed(pane: TmuxPane, b: TmuxBinding = binding, generation: Long = 3) = TmuxPaneSnapshot(b, generation, pane)
+
+    @Test fun aPaneDirectoryVouchesOnlyAloneInItsWindowWithItsShellShowing() {
+        val shell = TmuxPane("%1", "t", "/work", "bash", windowPanes = 1)
+        val directory = TerminalDirectory.pane(observed(shell))!!
+        assertTrue(directory.pane && directory.ready)
+        assertEquals("/work", directory.path)
+        assertNotNull(TerminalDirectory.usablePaneKey(observed(shell)))
+        // Output in another pane of the window (for example below a rule) is copy only.
+        for (pane in listOf(shell.copy(windowPanes = 2), shell.copy(command = "ssh"), shell.copy(inMode = true))) {
+            assertFalse(TerminalDirectory.pane(observed(pane))!!.ready)
+            assertNull(TerminalDirectory.usablePaneKey(observed(pane)))
+        }
+        assertNull(TerminalDirectory.pane(observed(shell.copy(path = "relative"))))
+        assertNull(TerminalDirectory.usablePaneKey(null))
+    }
+
+    @Test fun aPaneDirectoryKeyHoldsTheStrongIdentityButNotTheGeneration() {
+        val shell = TmuxPane("%1", "t", "/work", "bash")
+        val key = TerminalDirectory.usablePaneKey(observed(shell))
+        assertEquals(key, TerminalDirectory.usablePaneKey(observed(shell.copy(title = "new"), generation = 9)))
+        // The same pane number and path through another server, session, client or owner is another pane.
+        val other = server.copy(pid = 91)
+        for (b in listOf(binding.copy(session = session.ref(other)), binding.copy(session = session.copy(created = 1).ref(server)),
+            binding.copy(client = client.copy(pid = 81)), binding.copy(owner = owner.copy(pid = 71)),
+            binding.copy(scope = source.copy(connectionId = "connection-b")))) {
+            assertNotEquals(key, TerminalDirectory.usablePaneKey(observed(shell, b)))
+        }
+        assertNotEquals(key, TerminalDirectory.usablePaneKey(observed(shell.copy(id = "%2"))))
+        assertNotEquals(key, TerminalDirectory.usablePaneKey(observed(shell.copy(path = "/other"))))
+    }
 }

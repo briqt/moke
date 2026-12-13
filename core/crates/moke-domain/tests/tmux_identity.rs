@@ -50,6 +50,7 @@ fn frame() -> TmuxWireObservation {
                 path: Some("/home/u".into()),
                 command: Some("bash".into()),
                 in_mode: false,
+                window_panes: 1,
             }),
         }],
         term: None,

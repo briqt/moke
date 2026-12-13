@@ -1175,8 +1175,9 @@ internal fun defaultDocMode(content: RemoteFileContent): DocViewMode =
 
 /**
  * The working directory for relative paths in [from]'s output, by the same tiers and eligibility as the Files
- * page's starting directory, using only evidence already on the device: the verified tmux pane path, else the
- * shell's own directory reports (OSC 7). When the Files page would instead probe the shell over a new
+ * page's starting directory, using only evidence already on the device: the verified tmux pane path (vouching
+ * for the screen only while the pane is alone in its window and shows its shell), else the shell's own
+ * directory reports (OSC 7). When the Files page would instead probe the shell over a new
  * connection, the answer is null rather than a weaker hint. Never a home or recent directory.
  */
 internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): TerminalDirectory? {
@@ -1184,9 +1185,7 @@ internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): Ter
     if (!from.alive.value || !from.dataReady.value || tmux.targetChanged || from.scopeKey.targetStamp != targetStamp) return null
     fun usable(path: String?) = path?.takeIf { it.startsWith('/') && !it.startsWith("//") }
     if (tmux.currentBinding != null) {
-        val pane = TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.pane ?: return null
-        val path = usable(pane.path) ?: return null
-        return TerminalDirectory(path, pane = true, key = "${pane.id}\u0000$path", ready = pane.showsShell)
+        return TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.let { TerminalDirectory.pane(it) }
     }
     val tc = from.transport as? TmuxConnection
     val probesShell = tc != null && tmux.presence !is TmuxPresence.Ended && !tc.tmuxNonce.isNullOrBlank() &&

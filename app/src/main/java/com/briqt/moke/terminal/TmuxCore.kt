@@ -27,8 +27,8 @@ internal fun TmuxOwnerProof.core() = TmuxWireOwner(nonce, pid, uid, startedTicks
 internal fun TmuxWireOwner.proof() = TmuxOwnerProof(nonce, pid, uid, startedTicks, tty)
 internal fun TmuxClientId.core() = TmuxWireClientId(pid, created, tty)
 internal fun TmuxWireClientId.clientId() = TmuxClientId(pid, created, tty)
-internal fun TmuxPane.core() = TmuxWirePane(id, title, path, command, inMode)
-internal fun TmuxWirePane.pane() = TmuxPane(id, title, path, command, inMode)
+internal fun TmuxPane.core() = TmuxWirePane(id, title, path, command, inMode, windowPanes.coerceAtLeast(0).toUInt())
+internal fun TmuxWirePane.pane() = TmuxPane(id, title, path, command, inMode, windowPanes.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
 internal fun TmuxClient.core() = TmuxWireClient(identity.core(), sessionId, sessionCreated, pane?.core())
 internal fun TmuxWireClient.client() = TmuxClient(identity.clientId(), sessionId, sessionCreated, pane?.pane())
 
