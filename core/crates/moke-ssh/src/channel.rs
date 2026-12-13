@@ -2,19 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pull-based terminal and forwarding channels. The SSH reader never calls the
-//! platform. Each channel drains bursts into its own bounded, lossless buffer.
+//! platform. A stalled channel is closed at its buffer limit, so it cannot
+//! block packet delivery or keepalive replies on the rest of the connection.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex as StateLock};
 use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client::Msg};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{IoKind, SshError, runtime, session::Stop};
 
-const BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_READ: usize = 1024 * 1024;
+const FORWARD_LIMIT: usize = 1024 * 1024;
+// A terminal can fall behind during rendering and app transitions. Allow a
+// longer burst, but never silently splice output across a discarded region.
+const TERMINAL_LIMIT: usize = 32 * 1024 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Character grid and total pixel dimensions.
@@ -40,53 +45,134 @@ fn reset() -> SshError {
     }
 }
 
+#[derive(Default)]
+struct Pending {
+    data: VecDeque<u8>,
+    end: Option<End>,
+}
+
+/// The SSH transport replenishes its window on arrival. Its per-channel
+/// receiver must always be drained, even if nobody calls read() for a while.
+struct Inbox {
+    limit: usize,
+    state: StateLock<Pending>,
+    changed: Notify,
+}
+
+impl Inbox {
+    fn push(&self, data: &[u8]) -> Result<(), SshError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut pending = self.state.lock().unwrap();
+        if pending.end.is_some() || data.len() > self.limit - pending.data.len() {
+            // Discard the unread prefix on overflow and return an explicit
+            // error. Previously delivered bytes must never look like a clean EOF.
+            pending.data = VecDeque::new();
+            return Err(reset());
+        }
+        let wake = pending.data.is_empty();
+        let needed = pending.data.len() + data.len();
+        if needed > pending.data.capacity() {
+            let extra = needed.next_power_of_two() - pending.data.len();
+            pending.data.reserve_exact(extra);
+        }
+        pending.data.extend(data);
+        drop(pending);
+        if wake {
+            self.changed.notify_waiters();
+        }
+        Ok(())
+    }
+
+    fn finish(&self, result: End) {
+        self.state.lock().unwrap().end.get_or_insert(result);
+        self.changed.notify_waiters();
+    }
+
+    async fn read(&self, max: usize) -> Result<ChannelRead, SshError> {
+        loop {
+            // Subscribe before checking the queue so a concurrent push cannot
+            // slip between observing an empty queue and starting the wait.
+            let changed = self.changed.notified();
+            {
+                let mut pending = self.state.lock().unwrap();
+                let count = max.min(pending.data.len());
+                if count != 0 {
+                    let bytes = pending.data.drain(..count).collect();
+                    if pending.data.is_empty() && pending.data.capacity() > FORWARD_LIMIT {
+                        pending.data = VecDeque::new();
+                    }
+                    return Ok(ChannelRead::Data(bytes));
+                }
+                if let Some(end) = &pending.end {
+                    return Ok(ChannelRead::Eof {
+                        exit_status: end.clone()?,
+                    });
+                }
+            }
+            changed.await;
+        }
+    }
+}
+
 struct Stream {
     connection: Stop,
     closed: Stop,
     peer_closed: Stop,
-    reader: Mutex<DuplexStream>,
-    end: Arc<OnceLock<End>>,
+    inbox: Arc<Inbox>,
+    close_sent: Stop,
     writer: Arc<ChannelWriteHalf<Msg>>,
     sent_eof: Mutex<bool>,
 }
 
 struct Pump {
     channel: ChannelReadHalf,
-    output: DuplexStream,
+    inbox: Arc<Inbox>,
 }
 
 impl Stream {
-    fn pair(channel: Channel<Msg>, connection: Stop) -> (Self, Pump) {
+    fn pair(channel: Channel<Msg>, connection: Stop, limit: usize) -> (Self, Pump) {
         let (channel, writer) = channel.split();
-        let (reader, output) = duplex(BUFFER_BYTES);
+        let inbox = Arc::new(Inbox {
+            limit,
+            state: StateLock::default(),
+            changed: Notify::new(),
+        });
         let stream = Self {
             connection,
             closed: Stop::new(),
             peer_closed: Stop::new(),
-            reader: Mutex::new(reader),
-            end: Arc::new(OnceLock::new()),
+            inbox: inbox.clone(),
+            close_sent: Stop::new(),
             writer: Arc::new(writer),
             sent_eof: Mutex::new(false),
         };
-        (stream, Pump { channel, output })
+        (stream, Pump { channel, inbox })
     }
 
     fn start(&self, mut pump: Pump, shell: bool) {
         let connection = self.connection.clone();
         let closed = self.closed.clone();
         let peer_closed = self.peer_closed.clone();
-        let end = self.end.clone();
+        let writer = self.writer.clone();
+        let close_sent = self.close_sent.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = connection.cancelled() => Err(SshError::Cancelled),
                 _ = closed.cancelled() => Err(SshError::Cancelled),
-                result = pump.drain(shell, &end) => result,
+                result = pump.drain(shell) => result,
             };
-            // Store the outcome before dropping the producing end. A reader
-            // sees queued bytes first and the final status on its next read.
-            let _ = end.set(result);
+            let failed = result.is_err();
+            pump.inbox.finish(result);
+            // Drop the receiver before asking the session to send CLOSE: the
+            // session may already be waiting to send us another packet.
+            drop(pump);
             peer_closed.cancel();
+            if failed && !connection.stopped() && close_sent.cancel_once() {
+                let _ = timeout(Duration::from_secs(1), writer.close()).await;
+            }
         });
     }
 
@@ -103,19 +189,10 @@ impl Stream {
     }
 
     async fn read(&self, max: u32) -> Result<ChannelRead, SshError> {
-        if max == 0 || max as usize > BUFFER_BYTES {
+        if max == 0 || max as usize > MAX_READ {
             return Err(SshError::protocol("invalid channel read size"));
         }
-        self.active(async {
-            let mut reader = self.reader.lock().await;
-            let mut bytes = Vec::with_capacity(max as usize);
-            if reader.read_buf(&mut bytes).await? != 0 {
-                return Ok(ChannelRead::Data(bytes));
-            }
-            let exit_status = self.end.get().cloned().ok_or_else(reset)??;
-            Ok(ChannelRead::Eof { exit_status })
-        })
-        .await
+        self.active(self.inbox.read(max as usize)).await
     }
 
     // A peer close must also wake a writer blocked waiting for window credit.
@@ -157,7 +234,8 @@ impl Stream {
     }
 
     fn close(&self) {
-        if self.closed.cancel_once() && !self.connection.stopped() {
+        if self.closed.cancel_once() && !self.connection.stopped() && self.close_sent.cancel_once()
+        {
             let writer = self.writer.clone();
             runtime::runtime().spawn(async move {
                 let _ = timeout(Duration::from_secs(1), writer.close()).await;
@@ -181,7 +259,7 @@ impl Pump {
                 Some(ChannelMsg::Success) => return Ok(()),
                 Some(ChannelMsg::WindowAdjusted { .. }) => {}
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                    self.output.write_all(&data).await?;
+                    self.inbox.push(&data)?;
                 }
                 None | Some(ChannelMsg::Close) => return Err(reset()),
                 _ => return Err(SshError::protocol("terminal request refused")),
@@ -189,7 +267,7 @@ impl Pump {
         }
     }
 
-    async fn drain(&mut self, shell: bool, end: &OnceLock<End>) -> End {
+    async fn drain(&mut self, shell: bool) -> End {
         let mut status = None;
         let mut deadline = None;
         loop {
@@ -201,20 +279,27 @@ impl Pump {
                 },
             };
             match msg {
-                Some(ChannelMsg::Data { data }) => self.output.write_all(&data).await?,
+                Some(ChannelMsg::Data { data }) => self.inbox.push(&data)?,
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) if shell => {
-                    self.output.write_all(&data).await?;
+                    self.inbox.push(&data)?;
                 }
-                Some(ChannelMsg::ExitStatus { exit_status }) if shell => status = Some(exit_status),
+                Some(ChannelMsg::ExitStatus { exit_status }) if shell => {
+                    status = Some(exit_status);
+                    if deadline.is_some() {
+                        return Ok(status);
+                    }
+                }
                 Some(ChannelMsg::Eof) if shell => {
+                    if status.is_some() {
+                        return Ok(status);
+                    }
                     // Exit status often follows EOF. Do not wait indefinitely
                     // for a peer which never sends the final channel close.
                     deadline.get_or_insert_with(|| Instant::now() + EXIT_WAIT);
                 }
                 Some(ChannelMsg::Eof) => {
                     // A forwarded TCP peer can still receive our remaining bytes.
-                    let _ = end.set(Ok(None));
-                    self.output.shutdown().await?;
+                    self.inbox.finish(Ok(None));
                 }
                 Some(ChannelMsg::Close) => return Ok(status),
                 Some(_) => {}
@@ -234,7 +319,7 @@ impl ShellChannel {
         pty: Pty,
         command: Option<&str>,
     ) -> Result<Self, SshError> {
-        let (stream, mut pump) = Stream::pair(channel, connection);
+        let (stream, mut pump) = Stream::pair(channel, connection, TERMINAL_LIMIT);
         stream
             .writer
             .request_pty(
@@ -284,7 +369,7 @@ pub struct ByteStream(Stream);
 
 impl ByteStream {
     pub(crate) fn new(channel: Channel<Msg>, connection: Stop) -> Self {
-        let (stream, pump) = Stream::pair(channel, connection);
+        let (stream, pump) = Stream::pair(channel, connection, FORWARD_LIMIT);
         stream.start(pump, false);
         Self(stream)
     }

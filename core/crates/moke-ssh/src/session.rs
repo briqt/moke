@@ -311,6 +311,8 @@ impl SshConnect {
         let config = Arc::new(client::Config {
             preferred: crate::hostkey::preferred(),
             keepalive_interval: self.options.keepalive.then_some(KEEPALIVE),
+            // Keep idle routes alive without declaring them dead after a
+            // missed reply. A suspended client may resume much later.
             keepalive_max: 0,
             nodelay: true,
             ..Default::default()

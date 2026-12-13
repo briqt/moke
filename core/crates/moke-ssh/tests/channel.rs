@@ -34,7 +34,12 @@ impl SshHooks for Peer {
     }
 }
 
-impl server::Handler for Peer {
+#[derive(Default)]
+struct Server {
+    echo: Option<ChannelId>,
+}
+
+impl server::Handler for Server {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
@@ -44,6 +49,20 @@ impl server::Handler for Peer {
     async fn channel_open_session(
         &mut self,
         _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<server::Msg>,
+        _: &str,
+        _: u32,
+        _: &str,
+        _: u32,
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
@@ -84,6 +103,16 @@ impl server::Handler for Peer {
                 session.exit_status_request(id, 19)?;
                 session.close(id)
             }
+            b"eof-first" | b"status-first" => {
+                session.channel_success(id)?;
+                if data == b"eof-first" {
+                    session.eof(id)?;
+                    session.exit_status_request(id, 23)
+                } else {
+                    session.exit_status_request(id, 23)?;
+                    session.eof(id)
+                }
+            }
             b"pending" => session.channel_success(id),
             _ => session.channel_failure(id),
         }
@@ -91,11 +120,40 @@ impl server::Handler for Peer {
 
     async fn data(
         &mut self,
-        _: ChannelId,
-        _: &[u8],
+        id: ChannelId,
+        data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        session.disconnect(russh::Disconnect::ByApplication, "", "en")
+        match data {
+            b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
+            b"flood" => session.data(id, vec![0; 34 * 1024 * 1024]),
+            _ => {
+                self.echo = Some(id);
+                session.data(id, data.to_vec())
+            }
+        }
+    }
+
+    async fn channel_close(
+        &mut self,
+        id: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(echo) = self.echo
+            && echo != id
+        {
+            // A marker is sent only after the blocked channel has been closed
+            // by the client and a subsequent server keepalive has been answered.
+            let (ping, pong) = tokio::sync::oneshot::channel();
+            session.send_ping(ping)?;
+            let handle = session.handle();
+            tokio::spawn(async move {
+                if pong.await.is_ok() {
+                    let _ = handle.data(echo, b"pong".as_slice()).await;
+                }
+            });
+        }
+        Ok(())
     }
 }
 
@@ -111,7 +169,7 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
                     auth_rejection_time: Duration::ZERO,
                     ..Default::default()
                 };
-                let run = server::run_stream(Arc::new(config), socket, Peer)
+                let run = server::run_stream(Arc::new(config), socket, Server::default())
                     .await
                     .unwrap();
                 let _ = run.await;
@@ -187,5 +245,85 @@ fn transport_loss_is_not_channel_eof() {
                 kind: IoKind::Reset
             }
         );
+    });
+}
+
+#[test]
+fn completed_command_returns_without_waiting_for_channel_close() {
+    with_session(async |session| {
+        for order in ["status-first", "eof-first"] {
+            let shell = session.open_shell(PTY, Some(order)).await.unwrap();
+            let exit = timeout(Duration::from_secs(1), shell.read(1))
+                .await
+                .expect("both EOF and exit status arrived");
+            assert_eq!(
+                exit.unwrap(),
+                ChannelRead::Eof {
+                    exit_status: Some(23)
+                }
+            );
+        }
+    });
+}
+
+#[test]
+fn unread_forward_does_not_block_terminal_or_keepalives() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        let tunnel = session.open_direct_tcpip("test", 80).await.unwrap();
+        shell.write(b"ready").await.unwrap();
+        assert_eq!(
+            shell.read(32).await.unwrap(),
+            ChannelRead::Data(b"ready".to_vec())
+        );
+
+        tunnel.write(b"flood").await.unwrap();
+        assert_eq!(
+            shell.read(32).await.unwrap(),
+            ChannelRead::Data(b"pong".to_vec())
+        );
+        shell.write(b"input").await.unwrap();
+        assert_eq!(
+            shell.read(32).await.unwrap(),
+            ChannelRead::Data(b"input".to_vec())
+        );
+        assert_eq!(
+            tunnel.read(1).await.unwrap_err(),
+            SshError::Io {
+                kind: IoKind::Reset
+            }
+        );
+        assert!(session.alive());
+    });
+}
+
+#[test]
+fn unread_terminal_does_not_block_forward_or_keepalives() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        let tunnel = session.open_direct_tcpip("test", 80).await.unwrap();
+        tunnel.write(b"ready").await.unwrap();
+        assert_eq!(
+            tunnel.read(32).await.unwrap(),
+            ChannelRead::Data(b"ready".to_vec())
+        );
+
+        shell.write(b"flood").await.unwrap();
+        assert_eq!(
+            tunnel.read(32).await.unwrap(),
+            ChannelRead::Data(b"pong".to_vec())
+        );
+        tunnel.write(b"input").await.unwrap();
+        assert_eq!(
+            tunnel.read(32).await.unwrap(),
+            ChannelRead::Data(b"input".to_vec())
+        );
+        assert_eq!(
+            shell.read(1).await.unwrap_err(),
+            SshError::Io {
+                kind: IoKind::Reset
+            }
+        );
+        assert!(session.alive());
     });
 }
