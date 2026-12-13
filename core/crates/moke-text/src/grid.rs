@@ -35,6 +35,45 @@ pub(crate) fn url_char(c: char) -> bool {
     c.is_alphanumeric() || "/:@!$&'()*+,;=-._~%?#[]".contains(c)
 }
 
+/// Whether a trimmed pane row segment `seg` is a standalone bare, bracketed, or labeled web link
+/// (such as `https://...`, `<https://...>`, `官网：https://...`, `URL: https://...`, or
+/// `url=https://...`), whose right end reflects that address rather than a prose wrap column.
+fn is_standalone_link_line(seg: &str) -> bool {
+    let opener = seg.trim_start_matches([
+        '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
+        '\u{201c}', '\u{2018}',
+    ]);
+    if starts_web_address(opener) {
+        return true;
+    }
+    let Some(&first) = schemes(seg, 0..seg.len()).first() else {
+        return false;
+    };
+    if seg[first..].chars().any(char::is_whitespace) {
+        return false;
+    }
+    let before = seg[..first].trim_end_matches([
+        ' ', '\t', '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}',
+        '\u{300a}', '\u{201c}', '\u{2018}',
+    ]);
+    if before.is_empty() {
+        return true;
+    }
+    if let Some(name) = before.strip_suffix([':', '='])
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return true;
+    }
+    !before.contains("://")
+        && !before.contains(['@', '/', '=', '|', '\\'])
+        && (before.ends_with([
+            '\u{ff1a}', '\u{ff0c}', '\u{3002}', '\u{3001}', '\u{ff1b}', '\u{ff01}', '\u{ff1f}', ':',
+        ]) || before.chars().next_back().is_some_and(|c| !c.is_ascii()))
+}
+
 fn starts_web_address(run: &str) -> bool {
     ["http://", "https://"].iter().any(|scheme| {
         run.get(..scheme.len())
@@ -741,6 +780,7 @@ impl<'a> Grid<'a> {
         upper_end: i32,
         lower_start: i32,
     ) -> bool {
+        let (_, origin_row) = self.traced_url_with_origin(a, pane, upper_end);
         let upper_first = self.first_non_blank(a, pane);
         let upper_body = self.list_body_col(a, pane);
         let near = |idx: usize| -> Option<bool> {
@@ -753,14 +793,11 @@ impl<'a> Grid<'a> {
                 return None;
             }
             let seg = self.rows[idx].segment(&(s..e))?;
-            let opener = seg.trim_start_matches([
-                '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
-                '\u{201c}', '\u{2018}',
-            ]);
+            let belongs_to_current_url = origin_row.is_some_and(|orig| (orig..a).contains(&idx));
             if horizontal_rule(&seg)
                 || is_prompt(&seg)
                 || !seg.chars().any(char::is_alphanumeric)
-                || starts_web_address(opener)
+                || (!belongs_to_current_url && is_standalone_link_line(&seg))
                 || ((idx > a || upper_body.is_none()) && is_list_item(&seg))
             {
                 return None;
@@ -828,25 +865,41 @@ impl<'a> Grid<'a> {
     }
 
     /// Traces the contiguous ASCII `url_char` text ending at `upper_end` on row `a` across any
-    /// already-joined upper rows in `pane`.
+    /// already-joined upper rows in `pane`, together with the row index where the active URL begins.
     fn traced_url_before(&self, a: usize, pane: &Range<i32>, upper_end: i32) -> String {
+        self.traced_url_with_origin(a, pane, upper_end).0
+    }
+
+    fn traced_url_with_origin(
+        &self,
+        a: usize,
+        pane: &Range<i32>,
+        upper_end: i32,
+    ) -> (String, Option<usize>) {
         let width = pane.end - pane.start;
         let max_pad = 12.min(width / 4);
         let max_indent = 8.min(width / 5);
         let (first_tail, mut cur_start) = upper_tail_at(&self.rows[a], pane.start..upper_end);
-        let mut parts = vec![first_tail];
+        let mut parts: Vec<(usize, String)> = vec![(a, first_tail)];
         let mut cur = a;
         while cur > 0 && parts.len() < MAX_MARGIN_TRACE {
-            if Some(cur_start) != self.first_non_blank(cur, pane)
+            let cur_tail = &parts.last().unwrap().1;
+            let cur_opener = cur_tail.trim_start_matches([
+                '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
+                '\u{201c}', '\u{2018}',
+            ]);
+            let prev = cur - 1;
+            let soft_wrapped = *pane == (0..self.columns) && self.rows[prev].wraps;
+            if (!soft_wrapped && starts_web_address(cur_opener))
+                || Some(cur_start) != self.first_non_blank(cur, pane)
                 || cur_start - pane.start > max_indent
             {
                 break;
             }
-            let prev = cur - 1;
             if !self.pane_clean(prev, pane) || self.rows[prev].has_unconfirmed_border(pane) {
                 break;
             }
-            let prev_end = if *pane == (0..self.columns) && self.rows[prev].wraps {
+            let prev_end = if soft_wrapped {
                 pane.end
             } else {
                 self.last_non_blank_end(prev, pane)
@@ -858,12 +911,32 @@ impl<'a> Grid<'a> {
             if tail.is_empty() {
                 break;
             }
-            parts.push(tail);
+            parts.push((prev, tail));
             cur_start = start_col;
             cur = prev;
         }
         parts.reverse();
-        parts.concat()
+        let mut traced = String::new();
+        let mut ranges: Vec<(usize, Range<usize>)> = Vec::with_capacity(parts.len());
+        for (row_idx, part) in parts {
+            let start = traced.len();
+            traced.push_str(&part);
+            ranges.push((row_idx, start..traced.len()));
+        }
+        let starts = schemes(&traced, 0..traced.len());
+        let origin = starts.first().copied().map(|first| {
+            let mut current = first;
+            for &next in &starts[1..] {
+                if unbalanced_close(&traced[current..next]).is_some() {
+                    current = next;
+                }
+            }
+            ranges
+                .iter()
+                .find(|(_, r)| r.contains(&current))
+                .map_or(a, |(idx, _)| *idx)
+        });
+        (traced, origin)
     }
 
     /// Checks whether row `a` (ending at `upper_end`) continues onto row `a + 1` (starting at
@@ -1079,10 +1152,10 @@ impl<'a> Grid<'a> {
             let lookahead_hex = self.peek_completing_hex(b, pane, end_col, tail_hex_needed);
             let stem_has_url_evidence = intra_break
                 || incomplete_hex_needed > 0
-                || raw_url.ends_with(['-', '_', '?', '&', '=', '#'])
+                || raw_url.ends_with(['/', '-', '_', '?', '&', '=', '#'])
                 || lower_stem.contains(['/', '?', '&', '=', '#'])
-                || (upper_supports_word_seam
-                    && lower_stem.bytes().any(|b| b.is_ascii_alphabetic()));
+                || ((upper_supports_word_seam || end_col >= upper_end - 1)
+                    && lower_stem.bytes().any(|b| b.is_ascii_alphanumeric()));
             if lookahead_hex.is_none() && !stem_has_url_evidence {
                 return None;
             }

@@ -1513,3 +1513,181 @@ fn uncompleted_middle_percent_escapes_and_percent_completed_paths_and_neighbor_u
     assert_eq!(n2.url.as_deref(), Some("https://example.org/docs/b"));
     assert!(!n2.inferred && n2.candidates.is_empty(), "{n2:?}");
 }
+
+#[test]
+fn digit_percent_seams_keep_origin_margin_support_and_labeled_neighbor_links_do_not_bleed() {
+    // Helper running a 29-col content block across single-pane (29 cols), left split pane
+    // (60 cols, divider at col 29), and right split pane (36 cols, divider at col 6).
+    let layouts = |r0: &str, r1: &str, r2: &str| -> Vec<(i32, i32, Vec<String>)> {
+        let pad29 = |s: &str| format!("{s:<29}");
+        vec![
+            (
+                29,
+                0,
+                vec![
+                    r0.to_string(),
+                    r1.to_string(),
+                    r2.to_string(),
+                    String::new(),
+                ],
+            ),
+            (
+                60,
+                0,
+                vec![
+                    format!("{}│ other", pad29(r0)),
+                    format!("{}│ other", pad29(r1)),
+                    format!("{}│ other", pad29(r2)),
+                    format!("{}│ other", " ".repeat(29)),
+                ],
+            ),
+            (
+                36,
+                7,
+                vec![
+                    format!("left  │{}", pad29(r0)),
+                    format!("left  │{}", pad29(r1)),
+                    format!("left  │{}", pad29(r2)),
+                    format!("left  │{}", " ".repeat(29)),
+                ],
+            ),
+        ]
+    };
+
+    // R4-M1 valid completions (rows 1..3 of the R4 table):
+    // 1) 24 digits + `%2` (26 cols, p=3, supported by row 0's origin margin p=2) + `Fabc`
+    // 2) 25 digits + `%`  (26 cols, p=3, supported by row 0's origin margin p=2) + `2Fabc`
+    // 3) 25 digits + `%2` (27 cols, p=2) + `Fabc`
+    let r0 = "https://example.org/records";
+    for (r1, r2, expected_url, expected_joins) in [
+        (
+            "123456789012345678901234%2",
+            "Fabc",
+            "https://example.org/records123456789012345678901234%2Fabc",
+            vec![27u32, 53],
+        ),
+        (
+            "1234567890123456789012345%",
+            "2Fabc",
+            "https://example.org/records1234567890123456789012345%2Fabc",
+            vec![27u32, 53],
+        ),
+        (
+            "1234567890123456789012345%2",
+            "Fabc",
+            "https://example.org/records1234567890123456789012345%2Fabc",
+            vec![27u32, 54],
+        ),
+    ] {
+        for (cols, base, owned_rows) in layouts(r0, r1, r2) {
+            let rows: Vec<&str> = owned_rows.iter().map(String::as_str).collect();
+            let expected_spans = vec![
+                GridSpan {
+                    row: 0,
+                    start_col: base,
+                    end_col: base + r0.len() as i32,
+                },
+                GridSpan {
+                    row: 1,
+                    start_col: base,
+                    end_col: base + r1.len() as i32,
+                },
+                GridSpan {
+                    row: 2,
+                    start_col: base,
+                    end_col: base + r2.len() as i32,
+                },
+            ];
+            let mut touches: Vec<(i32, i32)> = (0..27).map(|c| (0, base + c)).collect();
+            touches.extend([(1, base + 1), (1, base + 20), (2, base), (2, base + 2)]);
+            for touch in touches {
+                let hit = at(&rows, cols, touch);
+                assert_eq!(
+                    hit.url.as_deref(),
+                    Some(expected_url),
+                    "cols={cols} base={base} r1={r1} touch={touch:?}"
+                );
+                assert!(hit.inferred);
+                assert_eq!(hit.spans, expected_spans);
+                assert_eq!(hit.joins, expected_joins);
+                assert_eq!(
+                    hit.candidates
+                        .iter()
+                        .map(|c| c.url.as_str())
+                        .collect::<Vec<_>>(),
+                    [r0]
+                );
+            }
+        }
+    }
+
+    // R4-M1 uncompleted percent escapes on pure-digit and alphanumeric middle rows (rows 4..5 of
+    // the R4 table, plus 24-digit p=3 and short `/id` variants): row 0 must NEVER direct-open across
+    // any of the 81 touch points per case, and row 1 must NEVER offer a broken `%` / `%2` candidate.
+    for (upper, r1) in [
+        (r0, "1234567890123456789012345%2"),
+        (r0, "123456789012345678901234%2"),
+        (r0, "a234567890123456789012345%2"),
+        ("https://docs.example.org/id", "1234567890123456789012345%2"),
+    ] {
+        for bad_r2 in ["ZZZ", ""] {
+            for (cols, base, owned_rows) in layouts(upper, r1, bad_r2) {
+                let rows: Vec<&str> = owned_rows.iter().map(String::as_str).collect();
+                for offset in 0..27 {
+                    let hit0 = at(&rows, cols, (0, base + offset));
+                    assert_eq!(hit0.url.as_deref(), Some(upper));
+                    assert!(
+                        !direct(&hit0) && hit0.needs_confirm && hit0.candidates.is_empty(),
+                        "cols={cols} base={base} upper={upper} r1={r1} r2={bad_r2:?} col={offset}: {hit0:?}"
+                    );
+                }
+                let hit1 = at(&rows, cols, (1, base + 1));
+                assert_eq!(
+                    hit1.url, None,
+                    "cols={cols} base={base} r1={r1} r2={bad_r2:?}: {hit1:?}"
+                );
+                assert!(hit1.candidates.is_empty());
+            }
+        }
+    }
+
+    // Non-blocking polish: 33-col labeled neighbor URLs (below OR above) do not supply fake
+    // repeated-right-margin evidence for an unrelated short URL + `bcdef`, while keeping their own hit.
+    for (labeled, expected_labeled_url, touch_col) in [
+        ("官网：https://example.org/", "https://example.org/", 12),
+        ("URL: https://example.org/x", "https://example.org/x", 12),
+        ("url=https://example.org/ab", "https://example.org/ab", 12),
+    ] {
+        let below = ["https://example.org/docs/a", "bcdef", labeled, ""];
+        let hit_top = at(&below, 33, (0, 8));
+        assert_eq!(
+            hit_top.url.as_deref(),
+            Some("https://example.org/docs/a"),
+            "{labeled}"
+        );
+        assert!(
+            !hit_top.inferred && hit_top.candidates.is_empty(),
+            "{labeled}: {hit_top:?}"
+        );
+        assert_eq!(at(&below, 33, (1, 0)).url, None, "{labeled}");
+        let hit_lbl = at(&below, 33, (2, touch_col));
+        assert_eq!(
+            hit_lbl.url.as_deref(),
+            Some(expected_labeled_url),
+            "{labeled}"
+        );
+
+        let above = [labeled, "https://example.org/docs/a", "bcdef", ""];
+        let hit_mid = at(&above, 33, (1, 8));
+        assert_eq!(
+            hit_mid.url.as_deref(),
+            Some("https://example.org/docs/a"),
+            "above {labeled}"
+        );
+        assert!(
+            !hit_mid.inferred && hit_mid.candidates.is_empty(),
+            "above {labeled}: {hit_mid:?}"
+        );
+        assert_eq!(at(&above, 33, (2, 0)).url, None, "above {labeled}");
+    }
+}
