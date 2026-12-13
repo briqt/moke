@@ -80,6 +80,11 @@ fn every_touch_offers_only_its_annotated_address() {
                     link["may_be_cut"].as_bool().unwrap_or(false),
                     "{file:?} at {row},{col}"
                 );
+                assert_eq!(
+                    hit.needs_confirm,
+                    link["needs_confirm"].as_bool().unwrap_or(false),
+                    "{file:?} at {row},{col}"
+                );
                 let spans: Vec<GridSpan> = link["cells"]
                     .as_array()
                     .unwrap()

@@ -132,6 +132,7 @@ pub struct TextHit {
     pub candidates: Vec<LinkCandidate>,
     pub joins: Vec<u32>,
     pub may_be_cut: bool,
+    pub needs_confirm: bool,
 }
 
 #[uniffi::remote(Record)]

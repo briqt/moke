@@ -3,13 +3,15 @@
 
 //! Continues a touched address over complete physical rows that carry no wrap marker.
 //!
-//! A row boundary is crossed in three ways, strongest first: pane lines reported by the
-//! program that drew the pane (when the caller supplies them), a wrap marker on a full-width row, or inference. Inference
-//! requires the upper row to be filled to the pane edge with an address character and the
-//! lower row to continue the address from the pane edge with nothing else on it, and it never
-//! swallows a row that starts a new address.
+//! A row boundary is crossed in four ways, strongest first: pane lines reported by the
+//! program that drew the pane (when the caller supplies them), a wrap marker on a full-width row,
+//! full-width inference (`p == 0, i == 0`), or content-margin inference (`p > 0 || i > 0`) within
+//! a TUI's right padding or block indentation. Inference never swallows a row that starts a new
+//! address, prompt, rule, list item, or diagnostic path.
 
-use crate::recognize::{Glyph, Line};
+use crate::recognize::{
+    Glyph, Line, authority_of, is_closing_wrapper, schemes, sentence_mark, unbalanced_close,
+};
 use crate::{GridSpan, PaneLines, TextEdge, TextRow};
 use std::ops::Range;
 
@@ -17,6 +19,8 @@ const MAX_ROWS: usize = 255;
 const MAX_TEXT: usize = 1 << 18;
 /// Rows a single address may cover, above and below the touch together.
 const MAX_CHAIN: usize = 160;
+/// Maximum rows traced upward when checking content-margin inference.
+const MAX_MARGIN_TRACE: usize = 16;
 
 fn vertical(c: char) -> bool {
     "│┃║├┤┼┠┨╂╟╢╫┝┥┿".contains(c)
@@ -74,19 +78,87 @@ fn horizontal_rule(segment: &str) -> bool {
     line.chars().count() >= 2 && line.chars().all(horizontal)
 }
 
-/// The address characters that end the upper row at the pane edge.
-fn upper_tail(row: &Row, pane: &Range<i32>) -> String {
+fn is_bullet_char(c: char) -> bool {
+    matches!(c, '•' | '·' | '◦' | '▪' | '▸')
+}
+
+fn is_list_item(content: &str) -> bool {
+    let mut chars = content.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if is_bullet_char(first) {
+        return true;
+    }
+    if matches!(first, '-' | '*' | '+') {
+        return chars.next().is_some_and(char::is_whitespace);
+    }
+    let digits = content.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=3).contains(&digits) {
+        let rest = &content[digits..];
+        if rest.starts_with('\u{3001}') {
+            return true;
+        }
+        if let Some(after) = rest.strip_prefix(['.', ')']) {
+            return after.chars().next().is_some_and(char::is_whitespace);
+        }
+    }
+    false
+}
+
+fn is_path_line_diagnostic(run: &str) -> bool {
+    let clean = crate::url::trim_end(run);
+    if let Some((head, rest)) = clean.split_once(':') {
+        !head.is_empty()
+            && !clean.starts_with(['?', '&', '#'])
+            && !head.contains(['?', '&', '='])
+            && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
+fn brackets_closed(text: &str) -> bool {
+    let mut round = 0i32;
+    let mut square = 0i32;
+    for b in text.bytes() {
+        match b {
+            b'(' => round += 1,
+            b')' => round -= 1,
+            b'[' => square += 1,
+            b']' => square -= 1,
+            _ => {}
+        }
+    }
+    round <= 0 && square <= 0
+}
+
+/// The address characters that end the upper row at `end_col` (within `start_col..end_col`),
+/// along with the column where that contiguous run starts.
+fn upper_tail_at(row: &Row, range: Range<i32>) -> (String, i32) {
     let mut chars = Vec::new();
-    let mut col = pane.end - 1;
-    while col >= pane.start {
+    let mut col = range.end - 1;
+    let mut start = range.end;
+    while col >= range.start {
         let Some(cell) = row.cell(col) else { break };
+        if cell.start < range.start {
+            break;
+        }
         match row.text[cell.bytes.clone()].chars().next() {
-            Some(c) if c.is_ascii() && url_char(c) => chars.push(c),
+            Some(c) if c.is_ascii() && url_char(c) => {
+                chars.push(c);
+                start = cell.start;
+            }
             _ => break,
         }
         col = cell.start - 1;
     }
-    chars.iter().rev().collect()
+    (chars.iter().rev().collect(), start)
+}
+
+/// The address characters that end the upper row at the pane edge.
+fn upper_tail(row: &Row, pane: &Range<i32>) -> String {
+    upper_tail_at(row, pane.clone()).0
 }
 
 /// `http` / `https` split by the row boundary: the upper row ends with the start of the scheme and
@@ -137,16 +209,27 @@ impl Row<'_> {
         self.char_at(col).is_none_or(char::is_whitespace)
     }
 
-    /// Text of the pane columns; None when a glyph straddles the pane edge.
-    fn segment(&self, pane: &Range<i32>) -> Option<String> {
-        let first = self.cell(pane.start)?;
-        let last = self.cell(pane.end - 1)?;
-        if first.start != pane.start || last.end != pane.end {
+    /// Plain 1-column space padding cell (or wrap pad), never full-width whitespace or tabs.
+    fn pad_blank(&self, col: i32) -> bool {
+        self.cell(col).is_some_and(|cell| {
+            cell.end - cell.start == 1
+                && (cell.bytes.is_empty() || &self.text[cell.bytes.clone()] == " ")
+        })
+    }
+
+    /// Text of `range` columns; None when a glyph straddles either boundary.
+    fn segment(&self, range: &Range<i32>) -> Option<String> {
+        if range.is_empty() {
+            return Some(String::new());
+        }
+        let first = self.cell(range.start)?;
+        let last = self.cell(range.end - 1)?;
+        if first.start != range.start || last.end != range.end {
             return None;
         }
         let mut text = String::new();
-        let mut col = pane.start;
-        while col < pane.end {
+        let mut col = range.start;
+        while col < range.end {
             let cell = self.cell(col)?;
             text.push_str(&self.text[cell.bytes.clone()]);
             col = cell.end;
@@ -154,11 +237,11 @@ impl Row<'_> {
         Some(text)
     }
 
-    /// The run of address characters from the pane's left edge, and whether it fills the pane.
-    fn leading_run(&self, pane: &Range<i32>) -> (String, i32) {
+    /// The run of address characters from `range.start`, and the column where it ends.
+    fn leading_run(&self, range: &Range<i32>) -> (String, i32) {
         let mut run = String::new();
-        let mut col = pane.start;
-        while col < pane.end {
+        let mut col = range.start;
+        while col < range.end {
             let Some(cell) = self.cell(col) else { break };
             let text = &self.text[cell.bytes.clone()];
             if text.is_empty() || !text.chars().next().is_some_and(url_char) {
@@ -169,13 +252,51 @@ impl Row<'_> {
         }
         (run, col)
     }
+
+    /// Contiguous visible ASCII `url_char` run starting at `range.start`.
+    fn ascii_url_run(&self, range: Range<i32>) -> (String, i32) {
+        let mut run = String::new();
+        let mut col = range.start;
+        while col < range.end {
+            let Some(cell) = self.cell(col) else { break };
+            if cell.start != col || cell.end > range.end {
+                break;
+            }
+            let text = &self.text[cell.bytes.clone()];
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii() && url_char(c) => {
+                    run.push(c);
+                    col = cell.end;
+                }
+                _ => break,
+            }
+        }
+        (run, col)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Join {
     Wrap,
     Pane,
+    /// Full-width pane join (`p == 0 && i == 0`).
     Inferred,
+    /// Content-margin padded or indented join (`p > 0 || i > 0`).
+    Margin,
+}
+
+impl Join {
+    pub(crate) fn is_inferred(self) -> bool {
+        matches!(self, Self::Inferred | Self::Margin)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Joined {
+    kind: Join,
+    upper_end: i32,
+    lower_start: i32,
 }
 
 struct Hint {
@@ -338,6 +459,381 @@ impl<'a> Grid<'a> {
         Some(left..right)
     }
 
+    fn pane_clean(&self, idx: usize, pane: &Range<i32>) -> bool {
+        if self.pane(idx, pane.start).as_ref() != Some(pane) {
+            return false;
+        }
+        let row = &self.rows[idx];
+        row.cell(pane.start).is_some_and(|c| c.start == pane.start)
+            && row.cell(pane.end - 1).is_some_and(|c| c.end == pane.end)
+    }
+
+    fn first_non_blank(&self, idx: usize, pane: &Range<i32>) -> Option<i32> {
+        let row = &self.rows[idx];
+        let mut col = pane.start;
+        while col < pane.end && row.pad_blank(col) {
+            col += 1;
+        }
+        (col < pane.end).then_some(col)
+    }
+
+    fn last_non_blank_end(&self, idx: usize, pane: &Range<i32>) -> i32 {
+        let row = &self.rows[idx];
+        let mut col = pane.end;
+        while col > pane.start && row.pad_blank(col - 1) {
+            col -= 1;
+        }
+        col
+    }
+
+    /// If row `idx` starts with a bullet or numbered list marker within `pane`, returns the column
+    /// where the item's body begins.
+    fn list_body_col(&self, idx: usize, pane: &Range<i32>) -> Option<i32> {
+        let start = self.first_non_blank(idx, pane)?;
+        let end = self.last_non_blank_end(idx, pane);
+        if start >= end {
+            return None;
+        }
+        let row = &self.rows[idx];
+        let first_cell = row.cell(start)?;
+        let first_char = row.text[first_cell.bytes.clone()].chars().next()?;
+        if is_bullet_char(first_char) || matches!(first_char, '-' | '*' | '+') {
+            let mut col = first_cell.end;
+            if col >= end || !row.pad_blank(col) {
+                return None;
+            }
+            while col < end && row.pad_blank(col) {
+                col += 1;
+            }
+            return (col < end).then_some(col);
+        }
+        let mut col = start;
+        let mut digits = 0;
+        while col < end && digits < 3 {
+            let cell = row.cell(col)?;
+            let text = &row.text[cell.bytes.clone()];
+            if text.len() == 1 && text.as_bytes()[0].is_ascii_digit() {
+                digits += 1;
+                col = cell.end;
+            } else {
+                break;
+            }
+        }
+        if digits == 0 || col >= end {
+            return None;
+        }
+        let punct = row.cell(col)?;
+        let punct_char = row.text[punct.bytes.clone()].chars().next()?;
+        col = punct.end;
+        if matches!(punct_char, '.' | ')') {
+            if col >= end || !row.pad_blank(col) {
+                return None;
+            }
+            while col < end && row.pad_blank(col) {
+                col += 1;
+            }
+            (col < end).then_some(col)
+        } else if punct_char == '\u{3001}' {
+            while col < end && row.pad_blank(col) {
+                col += 1;
+            }
+            (col < end).then_some(col)
+        } else {
+            None
+        }
+    }
+
+    /// Whether at least one neighboring non-blank row in the same pane (`a-1`, `a-2`, or `b+1`,
+    /// without crossing a blank row) also ends within `[upper_end - 1, upper_end + 1]`.
+    fn has_repeated_right_margin(&self, a: usize, pane: &Range<i32>, upper_end: i32) -> bool {
+        let near = |idx: usize| -> Option<bool> {
+            if !self.pane_clean(idx, pane) {
+                return None;
+            }
+            let e = self.last_non_blank_end(idx, pane);
+            if e <= pane.start {
+                return None;
+            }
+            Some((upper_end - 1..=upper_end + 1).contains(&e))
+        };
+        if let Some(prev) = a.checked_sub(1) {
+            match near(prev) {
+                Some(true) => return true,
+                Some(false) => {
+                    if let Some(prev2) = a.checked_sub(2)
+                        && near(prev2) == Some(true)
+                    {
+                        return true;
+                    }
+                }
+                None => {}
+            }
+        }
+        let next = a + 2;
+        next < self.rows.len() && near(next) == Some(true)
+    }
+
+    /// Whether indent column `s` matches the upper block's content column.
+    fn matches_block_indent(&self, a: usize, pane: &Range<i32>, s: i32) -> bool {
+        if self.first_non_blank(a, pane) == Some(s) || self.list_body_col(a, pane) == Some(s) {
+            return true;
+        }
+        let mut count = 0usize;
+        if let Some(prev) = a.checked_sub(1)
+            && self.pane_clean(prev, pane)
+            && self.first_non_blank(prev, pane).is_some()
+        {
+            if self.first_non_blank(prev, pane) == Some(s)
+                || self.list_body_col(prev, pane) == Some(s)
+            {
+                count += 1;
+            }
+            if let Some(prev2) = a.checked_sub(2)
+                && self.pane_clean(prev2, pane)
+                && (self.first_non_blank(prev2, pane) == Some(s)
+                    || self.list_body_col(prev2, pane) == Some(s))
+            {
+                count += 1;
+            }
+        }
+        let after_lower = a + 2;
+        if count > 0
+            && after_lower < self.rows.len()
+            && self.pane_clean(after_lower, pane)
+            && self.first_non_blank(after_lower, pane) == Some(s)
+        {
+            count += 1;
+        }
+        count >= 2
+    }
+
+    /// Traces the contiguous ASCII `url_char` text ending at `upper_end` on row `a` across any
+    /// already-joined upper rows in `pane`.
+    fn traced_url_before(&self, a: usize, pane: &Range<i32>, upper_end: i32) -> String {
+        let width = pane.end - pane.start;
+        let max_pad = 12.min(width / 4);
+        let max_indent = 8.min(width / 5);
+        let (first_tail, mut cur_start) = upper_tail_at(&self.rows[a], pane.start..upper_end);
+        let mut parts = vec![first_tail];
+        let mut cur = a;
+        while cur > 0 && parts.len() < MAX_MARGIN_TRACE {
+            if Some(cur_start) != self.first_non_blank(cur, pane)
+                || cur_start - pane.start > max_indent
+            {
+                break;
+            }
+            let prev = cur - 1;
+            if !self.pane_clean(prev, pane) {
+                break;
+            }
+            let prev_end = if *pane == (0..self.columns) && self.rows[prev].wraps {
+                pane.end
+            } else {
+                self.last_non_blank_end(prev, pane)
+            };
+            if prev_end <= pane.start || pane.end - prev_end > max_pad {
+                break;
+            }
+            let (tail, start_col) = upper_tail_at(&self.rows[prev], pane.start..prev_end);
+            if tail.is_empty() {
+                break;
+            }
+            parts.push(tail);
+            cur_start = start_col;
+            cur = prev;
+        }
+        parts.reverse();
+        parts.concat()
+    }
+
+    /// Checks whether row `a` (ending at `upper_end`) continues onto row `a + 1` (starting at
+    /// `lower_start`) via content-margin inference (`p > 0 || i > 0`).
+    fn join_margin(
+        &self,
+        a: usize,
+        pane: &Range<i32>,
+        upper_end: i32,
+        lower_start: i32,
+    ) -> Option<Joined> {
+        let b = a + 1;
+        let width = pane.end - pane.start;
+        if width < 24 || upper_end <= pane.start || lower_start >= pane.end {
+            return None;
+        }
+        if !self.pane_clean(a, pane) || !self.pane_clean(b, pane) {
+            return None;
+        }
+        let p = pane.end - upper_end;
+        let i = lower_start - pane.start;
+        let narrow_pad = (1..=4.min(width / 10)).contains(&p);
+        let repeated_pad = (1..=12.min(width / 4)).contains(&p)
+            && upper_end >= pane.start + (width * 3 / 4)
+            && self.has_repeated_right_margin(a, pane, upper_end);
+        if !(p == 0 || narrow_pad || repeated_pad) {
+            return None;
+        }
+        if i > 0
+            && !((1..=8.min(width / 5)).contains(&i)
+                && self.matches_block_indent(a, pane, lower_start))
+        {
+            return None;
+        }
+        let (upper, lower) = (&self.rows[a], &self.rows[b]);
+        if !upper
+            .char_at(upper_end - 1)
+            .is_some_and(|c| c.is_ascii() && url_char(c))
+        {
+            return None;
+        }
+        let content = lower.segment(&(lower_start..pane.end))?;
+        if content.trim().is_empty()
+            || is_prompt(&content)
+            || horizontal_rule(&content)
+            || is_list_item(&content)
+        {
+            return None;
+        }
+        let opener = content.trim_start_matches([
+            '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
+            '\u{201c}', '\u{2018}',
+        ]);
+        if starts_web_address(opener) {
+            return None;
+        }
+        let traced = self.traced_url_before(a, pane, upper_end);
+        let starts = schemes(&traced, 0..traced.len());
+        let first = *starts.first()?;
+        let mut current = first;
+        for &next in &starts[1..] {
+            if let Some(cut) = unbalanced_close(&traced[current..next]) {
+                current = next;
+                let _ = cut;
+            }
+        }
+        let raw_url = &traced[current..];
+        let (scheme, _) = raw_url.split_once("://")?;
+        if !crate::url::web_scheme(scheme)
+            || raw_url.len() < 16
+            || raw_url.ends_with("..")
+            || raw_url.ends_with('~')
+        {
+            return None;
+        }
+        let (check_url, incomplete_hex_needed) = if let Some(stem) = raw_url.strip_suffix('%') {
+            (stem, 2usize)
+        } else if raw_url.len() >= 2
+            && raw_url.as_bytes()[raw_url.len() - 2] == b'%'
+            && raw_url.as_bytes()[raw_url.len() - 1].is_ascii_hexdigit()
+        {
+            (&raw_url[..raw_url.len() - 2], 1usize)
+        } else {
+            (raw_url, 0usize)
+        };
+        if !crate::url::authority_ends(check_url) {
+            return None;
+        }
+        let upper_forward = crate::url::parse(check_url)?;
+
+        let (run, end_col) = lower.ascii_url_run(lower_start..pane.end);
+        if run.is_empty()
+            || run.contains("://")
+            || run.contains("//")
+            || is_path_line_diagnostic(&run)
+        {
+            return None;
+        }
+        if incomplete_hex_needed > 0
+            && (run.len() < incomplete_hex_needed
+                || !run.as_bytes()[..incomplete_hex_needed]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit))
+        {
+            return None;
+        }
+        if !raw_url.ends_with('=')
+            && (run.starts_with("./") || run.starts_with("../") || run.starts_with("~/"))
+        {
+            return None;
+        }
+
+        // Everything from `end_col` to `pane.end` must be blank, or at most one trailing sentence
+        // mark and closing wrappers right after `run` followed only by blanks.
+        let mut col = end_col;
+        let mut saw_blank = false;
+        let mut marks = 0usize;
+        while col < pane.end {
+            if lower.pad_blank(col) {
+                saw_blank = true;
+                col += 1;
+                continue;
+            }
+            if saw_blank {
+                return None;
+            }
+            let cell = lower.cell(col)?;
+            let mut chars = lower.text[cell.bytes.clone()].chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if sentence_mark(c) && marks == 0 {
+                marks += 1;
+            } else if !is_closing_wrapper(c) {
+                return None;
+            }
+            col = cell.end;
+        }
+
+        let no_punct = traced.trim_end_matches(['.', ',', ';', ':', '!']);
+        if no_punct.ends_with([')', ']'])
+            && brackets_closed(no_punct)
+            && !run.starts_with(['?', '&', '#'])
+        {
+            return None;
+        }
+        let sentence_continues = crate::url::trim_end(raw_url).len() == raw_url.len()
+            || raw_url.ends_with(['/', '?', '&', '=', '#'])
+            || run.starts_with(['?', '&', '#'])
+            || run.contains(['=', '&', '%']);
+        if !sentence_continues {
+            return None;
+        }
+
+        let lower_clean = crate::url::trim_end(&run);
+        if lower_clean.is_empty() {
+            return None;
+        }
+        if end_col < upper_end - 1 {
+            let first_byte = lower_clean.as_bytes()[0];
+            let starts_lower_or_digit =
+                first_byte.is_ascii_lowercase() || first_byte.is_ascii_digit();
+            let strong_seam = incomplete_hex_needed > 0
+                || raw_url.ends_with(['/', '-', '_', '.', '~', '?', '&', '=', '#', '%'])
+                || lower_clean.contains(['/', '-', '_', '=', '&', '%', '?', '#'])
+                || (starts_lower_or_digit
+                    && lower_clean.bytes().any(|b| b.is_ascii_digit())
+                    && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric()));
+            let lower_word = (2..=24).contains(&lower_clean.len())
+                && starts_lower_or_digit
+                && lower_clean.bytes().all(|b| b.is_ascii_alphanumeric());
+            if !strong_seam && !lower_word {
+                return None;
+            }
+        }
+
+        let joined_url = format!("{raw_url}{lower_clean}");
+        let joined_forward = crate::url::parse(&joined_url)?;
+        if authority_of(&joined_url) != authority_of(check_url) || joined_forward != upper_forward {
+            return None;
+        }
+
+        Some(Joined {
+            kind: Join::Margin,
+            upper_end,
+            lower_start,
+        })
+    }
+
     /// Lays the reported lines over the grid; any mismatch discards the whole hint.
     fn verify(&self, hint: &PaneLines) -> Option<Hint> {
         let pane = hint.left_col..hint.right_col;
@@ -401,7 +897,7 @@ impl<'a> Grid<'a> {
     /// Whether the upper row `a` continues on the next row within `pane`. Otherwise the evidence
     /// for the edge of an address that ends at the upper row's pane edge, and for one that starts
     /// at the lower row's pane edge.
-    fn join(&self, a: usize, pane: &Range<i32>) -> Result<Join, Stop> {
+    fn join(&self, a: usize, pane: &Range<i32>) -> Result<Joined, Stop> {
         use TextEdge::{Cut, Margin, Separated};
         let b = a + 1;
         if b >= self.rows.len() {
@@ -413,17 +909,35 @@ impl<'a> Grid<'a> {
             && b - hint.first < hint.joins.len()
         {
             if hint.joins[a - hint.first] {
-                return Ok(Join::Pane);
+                return Ok(Joined {
+                    kind: Join::Pane,
+                    upper_end: pane.end,
+                    lower_start: pane.start,
+                });
             }
             // Its own line, though the program may still have cut it at the edge.
             return Err(Stop::new(Separated, Separated));
         }
         let (upper, lower) = (&self.rows[a], &self.rows[b]);
         if *pane == (0..self.columns) && upper.wraps {
-            return Ok(Join::Wrap);
+            return Ok(Joined {
+                kind: Join::Wrap,
+                upper_end: pane.end,
+                lower_start: pane.start,
+            });
         }
         if self.pane(b, pane.start).as_ref() != Some(pane) {
             return Err(Stop::new(Margin, Margin));
+        }
+        let upper_end = self.last_non_blank_end(a, pane);
+        let lower_start = self.first_non_blank(b, pane).unwrap_or(pane.end);
+        if upper_end < pane.end {
+            if lower_start < pane.end
+                && let Some(joined) = self.join_margin(a, pane, upper_end, lower_start)
+            {
+                return Ok(joined);
+            }
+            return Err(Stop::new(Separated, Separated));
         }
         match upper.char_at(pane.end - 1) {
             Some(c) if c.is_ascii() && url_char(c) => {}
@@ -440,14 +954,20 @@ impl<'a> Grid<'a> {
         if segment.trim().is_empty() || is_prompt(&segment) || horizontal_rule(&segment) {
             return Err(Stop::new(Separated, Separated));
         }
-        let (run, end) = lower.leading_run(pane);
-        let tail = upper_tail(upper, pane);
         let opener = content.trim_start_matches(['(', '[', '<', '{', '"', '\'', '`']);
         if starts_web_address(opener) {
             // The next row starts a new address. Without a wrap marker or the pane's own lines it is
             // taken as one even after an open query value such as `?next=`.
             return Err(Stop::new(Separated, Separated));
         }
+        if lower_start > pane.start {
+            if let Some(joined) = self.join_margin(a, pane, upper_end, lower_start) {
+                return Ok(joined);
+            }
+            return Err(Stop::new(Margin, Separated));
+        }
+        let (run, end) = lower.leading_run(pane);
+        let tail = upper_tail(upper, pane);
         if run.is_empty() || !run.is_ascii() || content.len() != segment.len() {
             // Not an address continuation, but the upper address may still be cut by the edge.
             return Err(Stop::new(Margin, Separated));
@@ -477,14 +997,18 @@ impl<'a> Grid<'a> {
         if !continues {
             return Err(Stop::new(Margin, Margin));
         }
-        Ok(Join::Inferred)
+        Ok(Joined {
+            kind: Join::Inferred,
+            upper_end: pane.end,
+            lower_start: pane.start,
+        })
     }
 
     pub fn chain(&self, touch_row: i32, touch_col: i32) -> Option<Chain> {
         let t = self.index(touch_row)?;
         let pane = self.pane(t, touch_col)?;
         let (mut top, mut bottom) = (t, t);
-        let mut joins = Vec::new();
+        let mut steps: Vec<(usize, Joined)> = Vec::new();
         let left = loop {
             if bottom - top + 1 >= MAX_CHAIN {
                 break TextEdge::Cut;
@@ -499,9 +1023,9 @@ impl<'a> Grid<'a> {
                 };
             }
             match self.join(top - 1, &pane) {
-                Ok(kind) => {
+                Ok(step) => {
                     top -= 1;
-                    joins.push((self.rows[top].row, kind));
+                    steps.push((top, step));
                 }
                 Err(stop) => break stop.lower,
             }
@@ -512,8 +1036,8 @@ impl<'a> Grid<'a> {
                 break TextEdge::Cut;
             }
             match self.join(bottom, &pane) {
-                Ok(kind) => {
-                    joins.push((self.rows[bottom].row, kind));
+                Ok(step) => {
+                    steps.push((bottom, step));
                     bottom += 1;
                 }
                 Err(stop) => {
@@ -522,18 +1046,33 @@ impl<'a> Grid<'a> {
                 }
             }
         };
-        joins.sort_by_key(|(row, _)| *row);
+        steps.sort_by_key(|(idx, _)| *idx);
         let maybe_cut = stopped && !self.rows[bottom].blank(pane.end - 1);
         let mut text = String::new();
         let mut cells = Vec::new();
         let mut touch = None;
-        for row in &self.rows[top..=bottom] {
-            let first = row.cell(pane.start)?;
-            let last = row.cell(pane.end - 1)?;
-            if first.start != pane.start || last.end != pane.end {
+        for (offset, row) in self.rows[top..=bottom].iter().enumerate() {
+            let idx = top + offset;
+            let slice_start = if idx == top {
+                pane.start
+            } else {
+                steps[offset - 1].1.lower_start
+            };
+            let slice_end = if idx == bottom {
+                pane.end
+            } else {
+                steps[offset].1.upper_end
+            };
+            if slice_start >= slice_end {
                 return None;
             }
-            for cell in &row.cells[row.at[pane.start as usize]..=row.at[(pane.end - 1) as usize]] {
+            let first = row.cell(slice_start)?;
+            let last = row.cell(slice_end - 1)?;
+            if first.start != slice_start || last.end != slice_end {
+                return None;
+            }
+            for cell in &row.cells[row.at[slice_start as usize]..=row.at[(slice_end - 1) as usize]]
+            {
                 if row.row == touch_row && (cell.start..cell.end).contains(&touch_col) {
                     touch = Some(cells.len());
                 }
@@ -549,6 +1088,10 @@ impl<'a> Grid<'a> {
                 });
             }
         }
+        let joins = steps
+            .into_iter()
+            .map(|(idx, step)| (self.rows[idx].row, step.kind))
+            .collect();
         Some(Chain {
             line: Line::new(text, cells, touch?),
             left,

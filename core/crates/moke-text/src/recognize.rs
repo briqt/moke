@@ -24,6 +24,8 @@ struct Found<'a> {
     /// The address, or the unbroken text it ends in, runs to the end of the text, so it may continue past
     /// the edge.
     reaches_edge: bool,
+    /// There is truncation evidence at the right end of the address.
+    right_cut: bool,
     /// Its extent is certain by every rule of `Line::certain`.
     certain: bool,
 }
@@ -34,7 +36,7 @@ fn scheme_char(c: char) -> bool {
 
 /// Where each address starts within `range`: the first scheme of any kind, then every later `http` or
 /// `https` scheme.
-fn schemes(text: &str, range: Range<usize>) -> Vec<usize> {
+pub(crate) fn schemes(text: &str, range: Range<usize>) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut from = range.start;
     while let Some(i) = text[from..range.end].find("://") {
@@ -118,6 +120,25 @@ fn closer(open: char) -> Option<char> {
     })
 }
 
+pub(crate) fn is_closing_wrapper(c: char) -> bool {
+    matches!(
+        c,
+        ')' | ']'
+            | '}'
+            | '>'
+            | '"'
+            | '\''
+            | '`'
+            | '\u{201d}'
+            | '\u{2019}'
+            | '\u{300d}'
+            | '\u{300f}'
+            | '\u{300b}'
+            | '\u{3011}'
+            | '\u{ff09}'
+    )
+}
+
 const BRACKETS: [(char, char); 8] = [
     ('(', ')'),
     ('[', ']'),
@@ -143,7 +164,7 @@ fn balanced(text: &str) -> bool {
 }
 
 /// Where `text` closes a round or square bracket it did not open.
-fn unbalanced_close(text: &str) -> Option<usize> {
+pub(crate) fn unbalanced_close(text: &str) -> Option<usize> {
     let mut depth = 0i32;
     for (i, c) in text.char_indices() {
         match c {
@@ -156,7 +177,7 @@ fn unbalanced_close(text: &str) -> Option<usize> {
     None
 }
 
-fn sentence_mark(c: char) -> bool {
+pub(crate) fn sentence_mark(c: char) -> bool {
     matches!(
         c,
         '.' | ','
@@ -172,6 +193,64 @@ fn sentence_mark(c: char) -> bool {
             | '\u{ff1f}'
             | '\u{3001}'
     )
+}
+
+fn cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3040}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7af}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{323af}'
+    )
+}
+
+fn fullwidth_clause_punct(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ff1a}' | '\u{ff0c}' | '\u{3002}' | '\u{3001}' | '\u{ff1b}' | '\u{ff01}' | '\u{ff1f}'
+    )
+}
+
+/// Clean non-ASCII CJK prose or label/clause punctuation immediately before `address`:
+/// - contains no `://`, `@`, `/`, `=`, `|`, `\`, or control characters;
+/// - either ends with full-width punctuation (`：`, `，`, `。`, `、`, `；`, `！`, `？`) or ASCII `:`
+///   after non-ASCII CJK/letter label characters (no glued ASCII alphanumerics right before scheme),
+/// - or consists of non-ASCII CJK characters directly preceding literal `http://` or `https://`.
+fn clean_cjk_prefix(before: &str, address: &str) -> bool {
+    if before.is_empty()
+        || before.contains("://")
+        || before
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '@' | '/' | '=' | '|' | '\\'))
+    {
+        return false;
+    }
+    if let Some(stem) = before.strip_suffix(':') {
+        return !stem.is_empty()
+            && stem
+                .chars()
+                .all(|c| cjk_char(c) || (!c.is_ascii() && c.is_alphabetic()));
+    }
+    if let Some(last) = before.chars().next_back()
+        && fullwidth_clause_punct(last)
+    {
+        let stem = &before[..before.len() - last.len_utf8()];
+        return !stem.is_empty()
+            && stem
+                .chars()
+                .any(|c| cjk_char(c) || (!c.is_ascii() && c.is_alphabetic()))
+            && stem.chars().all(|c| {
+                cjk_char(c) || fullwidth_clause_punct(c) || (!c.is_ascii() && c.is_alphabetic())
+            });
+    }
+    (address.starts_with("http://") || address.starts_with("https://"))
+        && before.chars().next_back().is_some_and(cjk_char)
+        && before
+            .chars()
+            .all(|c| cjk_char(c) || fullwidth_clause_punct(c))
 }
 
 impl Line {
@@ -348,39 +427,65 @@ impl Line {
                 && following.is_some_and(char::is_alphanumeric))
                 || (next.is_some_and(url::host_dot)
                     && !url::authority_ends(uri)
-                    && following.is_some_and(|c| !c.is_whitespace())))
+                    && following.is_some_and(|c| !c.is_whitespace() && !is_closing_wrapper(c))))
         {
             return None;
         }
         let forward = url::parse(uri)?;
-        let certain = self.certain(
-            token.clone(),
-            start..uri_end,
-            left_edge,
-            right_edge,
-            border_after_end,
-        );
+        let right_cut =
+            self.right_may_be_cut(token.clone(), start..uri_end, right_edge, border_after_end);
+        let certain = !right_cut
+            && self.certain(
+                token.clone(),
+                start..uri_end,
+                left_edge,
+                right_edge,
+                border_after_end,
+            );
         Some(Found {
             cells: self.covering_cells(start..uri_end)?,
             uri,
             forward,
             reaches_edge,
+            right_cut,
             certain,
         })
     }
 
+    /// Whether there is truncation evidence at the URL's right end: running into an unseparated
+    /// right edge, an explicit truncation suffix (`..`, `…`, `~`), a bare colon right after a
+    /// host without port (`https://host:`), or a nearby pane/box border within at most one blank.
+    fn right_may_be_cut(
+        &self,
+        token: Range<usize>,
+        address: Range<usize>,
+        right_edge: TextEdge,
+        border_after_end: bool,
+    ) -> bool {
+        if token.end == self.text.len() && !matches!(right_edge, TextEdge::Separated) {
+            return true;
+        }
+        let subtoken_end = self.text[address.end..token.end]
+            .find('|')
+            .map_or(token.end, |i| address.end + i);
+        let subtoken = &self.text[address.start..subtoken_end];
+        let after = &self.text[address.end..subtoken_end];
+        if url::host_only(&self.text[address.clone()]) && after.starts_with(':') {
+            return true;
+        }
+        if self.text[address].ends_with('~')
+            || after.starts_with("..")
+            || after.starts_with('…')
+            || subtoken.ends_with(['~', '…'])
+            || subtoken.ends_with("..")
+        {
+            return true;
+        }
+        self.border_near(subtoken_end, border_after_end)
+    }
+
     /// Whether the extent of `address` within the unbroken `token` is certain, so it may be opened
-    /// without asking. Every rule must hold:
-    /// - the token starts after a blank or at a known line start, and ends before a blank that is not
-    ///   at the edge; the address fills it, apart from a `name=` or `name:` label before it and one
-    ///   sentence mark after it (a full-width one may run on into text such as Chinese prose), or it is
-    ///   wrapped in a bracket or quote pair;
-    /// - the token holds no vertical bar and its brackets are balanced;
-    /// - any other scheme in the token is inside a bracket pair, or a query value after `=`, within the
-    ///   address, or the address is wrapped in a pair of its own;
-    /// - no truncation marker (`...`, `…`, `~`) ends the token, and no border follows it closely.
-    ///
-    /// The host itself is checked by [`url::parse`], which accepts only ASCII labels.
+    /// without asking.
     fn certain(
         &self,
         token: Range<usize>,
@@ -401,6 +506,7 @@ impl Line {
         }
         let before = &self.text[token.start..address.start];
         let after = &self.text[address.end..token.end];
+        let address_text = &self.text[address.clone()];
         let wrapped = before
             .chars()
             .next_back()
@@ -413,6 +519,7 @@ impl Line {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
             });
+            let cjk_before = clean_cjk_prefix(before, address_text);
             // After it, nothing or one sentence mark; a full-width clause mark may run on into
             // non-ASCII prose, as in Chinese text without spaces, never into an ASCII extension.
             let mut rest = after.chars();
@@ -430,19 +537,14 @@ impl Line {
                 },
                 Some(_) => false,
             };
-            if !(before.is_empty() || label) || !ends {
+            if !(before.is_empty() || label || cjk_before) || !ends {
                 return false;
             }
         }
-        // A bare colon right after a host with no port (`https://docs.example.org:`) may be a port
-        // whose digits were cut off; a colon after a path or an explicit port is ordinary punctuation.
-        if url::host_only(&self.text[address.clone()]) && after.starts_with(':') {
+        if url::host_only(address_text) && after.starts_with(':') {
             return false;
         }
-        if self.text[address.clone()].ends_with('~')
-            || text.ends_with(['~', '…'])
-            || text.ends_with("..")
-        {
+        if address_text.ends_with('~') || text.ends_with(['~', '…']) || text.ends_with("..") {
             return false;
         }
         // Schemes other than the address's own, including `http(s)://` glued onto letters, digits,
@@ -465,9 +567,7 @@ impl Line {
     }
 
     /// Whether a border (a box line or a vertical bar) follows `offset` on its row, after at most one
-    /// blank; `at_end` tells whether a border follows the end of the text. Two or more blanks before
-    /// a border mean the token ended before the pane or box margin (such as a short address in the
-    /// left pane of a vertical split), rather than running up against it.
+    /// blank; `at_end` tells whether a border follows the end of the text.
     fn border_near(&self, offset: usize, at_end: bool) -> bool {
         let index = self.cells.partition_point(|c| c.bytes.start < offset);
         let row = index
@@ -569,16 +669,24 @@ fn url_hit(
         candidates: Vec::new(),
         joins: Vec::new(),
         may_be_cut: false,
+        needs_confirm: false,
     }
 }
 
-/// The extent of the address is not certain: the user has to pick it explicitly, and when even its host or
-/// port may be cut or wrong it can only be copied.
-fn mark_uncertain(hit: &mut TextHit) {
-    hit.may_be_cut = true;
-    if hit.url.as_deref().is_some_and(|u| !url::authority_ends(u)) {
+/// Separates actual right-end truncation risk (`may_be_cut`) from non-cut context ambiguity
+/// (`needs_confirm`), stripping `OPEN`/`SHARE` to copy-only only when the host or port itself may
+/// be truncated.
+fn apply_uncertainty(hit: &mut TextHit, certain: bool, may_be_cut: bool) {
+    hit.may_be_cut = may_be_cut;
+    hit.needs_confirm = !certain && !may_be_cut;
+    if may_be_cut && hit.url.as_deref().is_some_and(|u| !url::authority_ends(u)) {
         hit.actions = copy_only();
     }
+}
+
+pub(crate) fn authority_of(url: &str) -> Option<&str> {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
 }
 
 /// The address up to an inferred row boundary, when that is valid itself.
@@ -603,6 +711,110 @@ fn prefix_at(
     })
 }
 
+fn chain_url_hit(
+    snapshot: &TextSnapshot,
+    grid: &Grid<'_>,
+    caps: SelectionCaps,
+) -> Option<(TextHit, bool)> {
+    let chain = grid.chain(snapshot.touch_row, snapshot.touch_col)?;
+    let found = chain.line.link(chain.left, chain.right, chain.bordered)?;
+    let (cells, uri, forward) = (found.cells, found.uri, found.forward);
+    let first_row = chain.line.cells[cells.start].span.row;
+    let last = &chain.line.cells[cells.end - 1];
+    let crossed_non_wrap = chain
+        .joins
+        .iter()
+        .any(|(row, kind)| *kind != Join::Wrap && (first_row..last.span.row).contains(row));
+    let inferred: Vec<(i32, Join)> = chain
+        .joins
+        .iter()
+        .copied()
+        .filter(|(row, kind)| kind.is_inferred() && (first_row..last.span.row).contains(row))
+        .collect();
+    // Every content-margin (`Join::Margin`) continuation must keep the exact same authority and
+    // forwarding endpoint as the upper prefix before the join.
+    for &(row, kind) in &inferred {
+        if kind == Join::Margin {
+            let last_cell = cells
+                .clone()
+                .rfind(|i| chain.line.cells[*i].span.row <= row)?;
+            let start = chain.line.cells[cells.start].bytes.start;
+            let raw_prefix = &chain.line.text[start..chain.line.cells[last_cell].bytes.end];
+            let check_prefix = if let Some(stem) = raw_prefix.strip_suffix('%') {
+                stem
+            } else if raw_prefix.len() >= 2
+                && raw_prefix.as_bytes()[raw_prefix.len() - 2] == b'%'
+                && raw_prefix.as_bytes()[raw_prefix.len() - 1].is_ascii_hexdigit()
+            {
+                &raw_prefix[..raw_prefix.len() - 2]
+            } else {
+                url::trim_end(raw_prefix)
+            };
+            let prefix_forward = url::parse(check_prefix)?;
+            if !url::authority_ends(check_prefix)
+                || authority_of(check_prefix) != authority_of(uri)
+                || prefix_forward != forward
+            {
+                return None;
+            }
+        }
+    }
+    // For an unpadded full-width (`Join::Inferred`) join, the short last row is claimed on direct
+    // touch only when it reads as address syntax or the row before it ends inside the address.
+    // Content-margin (`Join::Margin`) joins already pass the strict short-tail & margin guards, so
+    // touching either row returns the exact same candidates symmetrically.
+    let text_of = |row: i32| {
+        cells
+            .clone()
+            .filter(|i| chain.line.cells[*i].span.row == row)
+            .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
+            .collect::<String>()
+    };
+    let last_join_full_width = inferred
+        .iter()
+        .any(|(row, kind)| *row == last.span.row - 1 && *kind == Join::Inferred);
+    let foreign_tail = last_join_full_width
+        && snapshot.touch_row == last.span.row
+        && last.span.end_col < chain.pane_end
+        && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
+        && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
+    if foreign_tail {
+        return None;
+    }
+    let inferred_rows: Vec<i32> = inferred.iter().map(|(row, _)| *row).collect();
+    let mut candidates: Vec<LinkCandidate> = Vec::new();
+    for row in [inferred_rows.last(), inferred_rows.first()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(c) = prefix_at(&chain.line, &cells, *row, caps)
+            && c.url != uri
+            && candidates.iter().all(|p| p.url != c.url)
+        {
+            candidates.push(c);
+        }
+    }
+    let start = chain.line.cells[cells.start].bytes.start;
+    let joins = inferred_rows
+        .iter()
+        .filter_map(|row| {
+            let end = cells
+                .clone()
+                .filter(|i| chain.line.cells[*i].span.row <= *row)
+                .map(|i| chain.line.cells[i].bytes.end)
+                .max()?;
+            u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
+        })
+        .collect();
+    let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
+    hit.inferred = !inferred_rows.is_empty();
+    hit.candidates = candidates;
+    hit.joins = joins;
+    let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut;
+    apply_uncertainty(&mut hit, found.certain, may_be_cut);
+    Some((hit, crossed_non_wrap))
+}
+
 pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Option<TextHit> {
     let line = Line::read(snapshot)?;
     let grid = snapshot
@@ -611,76 +823,21 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         .and_then(|rows| Grid::read(rows, snapshot.columns, snapshot.pane_lines.as_ref()));
     // A row split into panes mixes unrelated text; only the touched pane can hold the address.
     let split = grid.as_ref().is_some_and(|g| g.splits(snapshot.touch_row));
-    if !split && let Some(found) = line.link(snapshot.left, snapshot.right, false) {
-        let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
-        if !found.certain {
-            mark_uncertain(&mut hit);
+    let chained = grid.as_ref().and_then(|g| chain_url_hit(snapshot, g, caps));
+    if split {
+        if let Some((hit, _)) = chained {
+            return Some(hit);
         }
-        return Some(hit);
-    }
-    if let Some(chain) = grid
-        .as_ref()
-        .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col))
-        && let Some(found) = chain.line.link(chain.left, chain.right, chain.bordered)
-    {
-        let (cells, uri, forward) = (found.cells, found.uri, found.forward);
-        let first_row = chain.line.cells[cells.start].span.row;
-        let last = &chain.line.cells[cells.end - 1];
-        let inferred: Vec<i32> = chain
-            .joins
-            .iter()
-            .filter(|(row, kind)| {
-                *kind == Join::Inferred && (first_row..last.span.row).contains(row)
-            })
-            .map(|(row, _)| *row)
-            .collect();
-        // The short last row of an inferred join is claimed only when it reads as address syntax
-        // or the row before it ends inside the address; a word, file name or path there is most
-        // likely output of its own.
-        let text_of = |row: i32| {
-            cells
-                .clone()
-                .filter(|i| chain.line.cells[*i].span.row == row)
-                .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
-                .collect::<String>()
-        };
-        let foreign_tail = inferred.contains(&(last.span.row - 1))
-            && snapshot.touch_row == last.span.row
-            && last.span.end_col < chain.pane_end
-            && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
-            && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
-        if !foreign_tail {
-            // Besides the whole address, at most two shorter ones: up to the last row filled to the
-            // edge, and the first row alone. A boundary between two filled rows is the least likely end,
-            // and a long list of near-identical prefixes is hard to tell apart on a phone.
-            let mut candidates: Vec<LinkCandidate> = Vec::new();
-            for row in [inferred.last(), inferred.first()].into_iter().flatten() {
-                if let Some(c) = prefix_at(&chain.line, &cells, *row, caps)
-                    && c.url != uri
-                    && candidates.iter().all(|p| p.url != c.url)
-                {
-                    candidates.push(c);
-                }
-            }
-            let start = chain.line.cells[cells.start].bytes.start;
-            let joins = inferred
-                .iter()
-                .filter_map(|row| {
-                    let end = cells
-                        .clone()
-                        .filter(|i| chain.line.cells[*i].span.row <= *row)
-                        .map(|i| chain.line.cells[i].bytes.end)
-                        .max()?;
-                    u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
-                })
-                .collect();
-            let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
-            hit.inferred = !inferred.is_empty();
-            hit.candidates = candidates;
-            hit.joins = joins;
-            if (chain.maybe_cut && found.reaches_edge) || !found.certain {
-                mark_uncertain(&mut hit);
-            }
+    } else {
+        if let Some((hit, true)) = chained {
+            return Some(hit);
+        }
+        if let Some(found) = line.link(snapshot.left, snapshot.right, false) {
+            let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
+            apply_uncertainty(&mut hit, found.certain, found.right_cut);
+            return Some(hit);
+        }
+        if let Some((hit, false)) = chained {
             return Some(hit);
         }
     }
@@ -725,6 +882,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             candidates: Vec::new(),
             joins: Vec::new(),
             may_be_cut: false,
+            needs_confirm: false,
         });
     }
     let range = line.word();
@@ -753,5 +911,6 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         candidates: Vec::new(),
         joins: Vec::new(),
         may_be_cut: false,
+        needs_confirm: false,
     })
 }

@@ -96,6 +96,11 @@ fn annotated_actions_and_spans() {
                     f["may_be_cut"].as_bool().unwrap_or(false),
                     "{file:?} at {point}"
                 );
+                assert_eq!(
+                    hit.needs_confirm,
+                    f["needs_confirm"].as_bool().unwrap_or(false),
+                    "{file:?} at {point}"
+                );
                 let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
                     .map(|row| GridSpan {
                         row,

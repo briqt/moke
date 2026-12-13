@@ -1,0 +1,62 @@
+{
+ "source": "Constructed: 56-column TUI box with 3-column right margin, CJK labels, host-only link, padded hard-wrapped path, and full-width closing punctuation.",
+ "columns": 56,
+ "height": 6,
+ "stream": "• 官网首页：https://portal.example.org\r\n官方文档：https://portal.example.org/docs/getting-sta\r\nrted\r\n(…官网是\r\nhttps://www.example.tech 。)\r\n",
+ "rows": [
+  "-|• 官网首页：https://portal.example.org",
+  "-|官方文档：https://portal.example.org/docs/getting-sta",
+  "-|rted",
+  "-|(…官网是",
+  "-|https://www.example.tech 。)",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://portal.example.org",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     12,
+     38
+    ]
+   ]
+  },
+  {
+   "url": "https://portal.example.org/docs/getting-started",
+   "inferred": true,
+   "candidates": [
+    "https://portal.example.org/docs/getting-sta"
+   ],
+   "action": "open",
+   "cells": [
+    [
+     1,
+     10,
+     53
+    ],
+    [
+     2,
+     0,
+     4
+    ]
+   ]
+  },
+  {
+   "url": "https://www.example.tech",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     4,
+     0,
+     24
+    ]
+   ]
+  }
+ ]
+}

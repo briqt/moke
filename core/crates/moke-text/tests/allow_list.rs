@@ -16,6 +16,7 @@ fn at(lines: &[&str], columns: i32, touch: (i32, i32)) -> TextHit {
 fn direct(hit: &TextHit) -> bool {
     hit.url.is_some()
         && !hit.may_be_cut
+        && !hit.needs_confirm
         && !hit.inferred
         && matches!(
             hit.actions.first(),

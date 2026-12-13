@@ -24,7 +24,10 @@ pub fn stamp() -> SelectionStamp {
 }
 
 fn width(c: char) -> u8 {
-    if c.is_ascii() || ('\u{2500}'..='\u{257f}').contains(&c) || c == '…' {
+    if c.is_ascii()
+        || ('\u{2500}'..='\u{257f}').contains(&c)
+        || matches!(c, '…' | '•' | '·' | '◦' | '▪' | '▸')
+    {
         1
     } else {
         2

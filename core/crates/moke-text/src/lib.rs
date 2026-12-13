@@ -150,11 +150,13 @@ pub struct TextHit {
     pub candidates: Vec<LinkCandidate>,
     /// Where in `url` (UTF-16 units) each inferred row boundary lies.
     pub joins: Vec<u32>,
-    /// The extent of the address is not certain, for example it runs into an edge without a wrap marker,
-    /// sits next to a vertical bar, a truncation marker or a border, or shares its token with other text
-    /// or addresses. It has to be picked explicitly; when even its host or port may be cut or wrong, the
-    /// actions only copy it. Only an address meeting every rule of the allow-list is offered without this.
+    /// There is truncation evidence at the right end of the address: it runs into an edge without a wrap
+    /// marker, ends in a truncation marker or bare host colon, or sits right before a pane or box border.
+    /// When even its host or port may be cut, the actions only copy it.
     pub may_be_cut: bool,
+    /// The address is not truncated at its right end, but its context or boundary is ambiguous (for example
+    /// glued text or multiple unbracketed addresses in one token), so opening it requires confirmation.
+    pub needs_confirm: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
