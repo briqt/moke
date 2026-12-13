@@ -1,5 +1,9 @@
 package com.briqt.moke.terminal
 
+import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -25,12 +29,26 @@ internal class MoshControlConnector(
     private var closed = false
     private var busy = false
     private var forwardHolds = 0
+    private var retireWhenIdle = false
     private var timer: ScheduledFuture<*>? = null
     private val reaper = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "moke-mosh-ctl-reaper").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
 
-    fun exec(command: String): String? = withConnection { execTmuxChannel(it.exec, command) }
+    fun exec(command: String): String? = withConnection { connection ->
+        val outcome = try {
+            runTmuxCommand(connection.exec, command)
+        } catch (failure: IOException) {
+            // A channel refusal is a server reply. A transport failure can leave a stale socket looking alive.
+            if (failure is SocketException || failure is SocketTimeoutException || failure is UnknownHostException) {
+                synchronized(lock) { retireWhenIdle = true }
+            }
+            throw failure
+        }
+        // A completed command on a pinned route also clears an earlier timeout, regardless of exit status.
+        synchronized(lock) { retireWhenIdle = outcome == SshExecOutcome.StillOpen }
+        outcome.tmuxOutput()
+    }
 
     fun acquire(): ControlConnection = withConnection { connection ->
         synchronized(lock) {
@@ -40,10 +58,12 @@ internal class MoshControlConnector(
         connection
     }
 
-    fun release(connection: ForwardClient) = synchronized(lock) {
-        if (connection !== current || forwardHolds == 0) return@synchronized
-        forwardHolds--
-        scheduleIfIdle()
+    fun release(connection: ForwardClient) {
+        synchronized(lock) {
+            if (connection !== current || forwardHolds == 0) return
+            forwardHolds--
+            settleIfIdle()
+        }?.close()
     }
 
     private fun <T> withConnection(block: (ControlConnection) -> T): T = calls.withLock {
@@ -59,6 +79,7 @@ internal class MoshControlConnector(
                     check(!closed)
                     current = null
                     forwardHolds = 0
+                    retireWhenIdle = false
                 }
                 cached?.close()
                 val fresh = connect()
@@ -72,13 +93,12 @@ internal class MoshControlConnector(
                 }
                 fresh
             }
-            // A rejected channel must not tear down healthy forwards. Never replay a command.
             block(connection)
         } finally {
             synchronized(lock) {
                 busy = false
-                scheduleIfIdle()
-            }
+                settleIfIdle()
+            }?.close()
         }
     }
 
@@ -87,10 +107,15 @@ internal class MoshControlConnector(
         timer = null
     }
 
-    /** A cancelled timer may already be waiting on the lock. Check its identity before retiring a route. */
-    private fun scheduleIfIdle() {
-        if (closed || busy || forwardHolds != 0 || current == null) return
+    /** Called under lock. Return a stale route for immediate teardown outside the lock. */
+    private fun settleIfIdle(): ControlConnection? {
+        if (closed || busy || forwardHolds != 0 || current == null) return null
         cancelExpiry()
+        if (retireWhenIdle) {
+            retireWhenIdle = false
+            return current.also { current = null }
+        }
+        // A cancelled timer may already be waiting on the lock. Check its identity before retiring a route.
         lateinit var task: ScheduledFuture<*>
         task = reaper.schedule({
             val idle = synchronized(lock) {
@@ -101,6 +126,7 @@ internal class MoshControlConnector(
             idle?.close()
         }, idleMillis, TimeUnit.MILLISECONDS)
         timer = task
+        return null
     }
 
     override fun close() {

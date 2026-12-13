@@ -65,10 +65,15 @@ impl Pending {
                 .back()
                 .is_none_or(|tail| tail.len() == CHUNK_SIZE)
             {
-                self.chunks.push_back(Vec::with_capacity(CHUNK_SIZE));
+                self.chunks
+                    .push_back(Vec::with_capacity(data.len().min(CHUNK_SIZE)));
             }
             let tail = self.chunks.back_mut().unwrap();
             let count = data.len().min(CHUNK_SIZE - tail.len());
+            let needed = tail.len() + count;
+            if needed > tail.capacity() {
+                tail.reserve_exact(needed.next_power_of_two() - tail.len());
+            }
             tail.extend_from_slice(&data[..count]);
             data = &data[count..];
         }
@@ -76,11 +81,27 @@ impl Pending {
 
     fn take(&mut self, max: usize) -> Vec<u8> {
         let count = max.min(self.unread);
+        if self.offset == 0
+            && self
+                .chunks
+                .front()
+                .is_some_and(|chunk| chunk.len() == count)
+        {
+            self.unread -= count;
+            return self.chunks.pop_front().unwrap();
+        }
         let mut bytes = Vec::with_capacity(count);
-        while bytes.len() < count {
+        self.consume(count, |part| bytes.extend_from_slice(part));
+        bytes
+    }
+
+    fn consume(&mut self, count: usize, mut copy: impl FnMut(&[u8])) {
+        let mut remaining = count;
+        while remaining != 0 {
             let head = self.chunks.front().unwrap();
-            let n = (count - bytes.len()).min(head.len() - self.offset);
-            bytes.extend_from_slice(&head[self.offset..self.offset + n]);
+            let n = remaining.min(head.len() - self.offset);
+            copy(&head[self.offset..self.offset + n]);
+            remaining -= n;
             self.offset += n;
             if self.offset == head.len() {
                 self.chunks.pop_front();
@@ -88,7 +109,6 @@ impl Pending {
             }
         }
         self.unread -= count;
-        bytes
     }
 }
 
@@ -429,6 +449,19 @@ impl ByteStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_packets_use_small_allocations_and_transfer_ownership() {
+        let mut pending = Pending::default();
+        pending.append(b"echo");
+        let first = pending.chunks.front().unwrap();
+        assert_eq!(first.capacity(), 4);
+        let ptr = first.as_ptr();
+        let bytes = pending.take(1024);
+        assert_eq!(bytes.as_ptr(), ptr);
+        assert_eq!(bytes, b"echo");
+        assert_eq!(pending.unread, 0);
+    }
 
     #[test]
     fn fragmented_reads_release_consumed_chunks_and_preserve_order() {

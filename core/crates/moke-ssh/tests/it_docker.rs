@@ -209,6 +209,21 @@ fn jump_authenticates_each_hop_once() {
 }
 
 #[test]
+#[ignore = "needs MOKE_SSH_IT_ED25519 authorized on both JUMP and BEHIND"]
+fn shared_jump_key_still_checks_credentials_at_each_hop() {
+    let hooks = Hooks::new(|| Credential::Key {
+        pem: std::fs::read_to_string(var("MOKE_SSH_IT_ED25519")).unwrap(),
+        passphrase: Some(var("MOKE_SSH_IT_PASSPHRASE")),
+    });
+    check_login(
+        hooks
+            .connect("MOKE_SSH_IT_BEHIND", Some("MOKE_SSH_IT_JUMP"))
+            .unwrap(),
+    );
+    assert_eq!(*hooks.reads.lock().unwrap(), [Hop::Jump, Hop::Target]);
+}
+
+#[test]
 #[ignore = "needs MOKE_SSH_IT_LEGACY limited to group14-sha1, aes128-cbc and hmac-sha1"]
 fn legacy_server_accepts_a_command() {
     let session = Hooks::password()
@@ -250,7 +265,13 @@ fn commands_are_bounded_and_single_use() {
         }
     );
     let channel = block_on(session.open_exec()).unwrap();
-    let late = block_on(channel.run("sleep 2", Duration::from_millis(50), false)).unwrap();
+    // Expire with output in flight, then immediately reuse the same session.
+    let late = block_on(channel.run(
+        "head -c 67108864 /dev/zero; sleep 2",
+        Duration::from_millis(100),
+        false,
+    ))
+    .unwrap();
     assert_eq!(late, ExecOutcome::StillOpen);
     assert!(block_on(channel.run("echo retry", Duration::from_secs(1), false)).is_err());
     check_login(session);

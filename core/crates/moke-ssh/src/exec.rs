@@ -99,9 +99,11 @@ impl Drop for ExecChannel {
 }
 
 fn close_channel(channel: Channel<client::Msg>) {
-    // Do not let a congested session extend a command deadline.
+    // Unblock the session reader before queuing CLOSE on a busy connection.
+    let (reader, writer) = channel.split();
+    drop(reader);
     runtime::runtime().spawn(async move {
-        let _ = timeout(Duration::from_secs(1), channel.close()).await;
+        let _ = timeout(Duration::from_secs(1), writer.close()).await;
     });
 }
 

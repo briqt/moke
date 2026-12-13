@@ -16,7 +16,8 @@ internal class RustSshConnection(
     private val closed = AtomicBoolean()
     override val exec = SshExec { RustExecChannel(hooks.call { connection.openExec() }, hooks) }
 
-    override val alive: Boolean get() = !closed.get() && runCatching { connection.alive() }.getOrDefault(false)
+    @Volatile private var watcherEnded = false
+    override val alive: Boolean get() = !closed.get() && !watcherEnded && runCatching { connection.alive() }.getOrDefault(false)
 
     fun openShell(size: TerminalWindowSize, command: String?): RustShell =
         RustShell(hooks.call { connection.openShell(size.pty(), command) }, hooks)
@@ -41,16 +42,23 @@ internal class RustSshConnection(
         thread(isDaemon = true, name = "moke-fwd-disconnect") {
             try {
                 if (!closed.get()) connection.waitDisconnected()
-            } catch (e: IllegalStateException) {
-                if (!closed.get()) throw e
+            } catch (_: Exception) {
+                // A failed wait can no longer protect a listener blocked in accept().
             } finally {
+                watcherEnded = true
                 closeListeners()
             }
         }
     }
 
     private fun closeListeners() {
-        listeners.forEach { runCatching { it.close() } }
+        for (listener in listeners) {
+            try {
+                listener.close()
+            } catch (_: Exception) {
+                // One failed close must not strand the other listeners.
+            }
+        }
     }
 
     fun whileConnected(listener: ForwardListener, listen: () -> Unit) {

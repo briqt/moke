@@ -6,61 +6,179 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_lc_rs::{constant_time, hmac, rand};
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse as Challenge};
-use russh::keys::PrivateKeyWithHashAlg;
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
-use crate::{Credential, SshError, TailscaleAuthKind};
+use crate::{Credential, Hop, IoKind, SshError, TailscaleAuthKind, session::Stop};
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(crate) async fn authenticate<H: Handler>(
-    handle: &mut Handle<H>,
-    user: &str,
-    credential: Credential,
-    auth_timeout: Duration,
-) -> Result<(), SshError> {
-    match credential {
-        Credential::Password(password) => {
-            timeout(auth_timeout, authenticate_password(handle, user, password)).await?
+// A single encrypted key can require hundreds of MiB. A cancelled waiter
+// must not release a running derivation's permit while its worker is still busy.
+static DERIVATION_SLOT: Semaphore = Semaphore::const_new(1);
+
+/// Lives only on the connection attempt, never on the authenticated session.
+pub(crate) struct Authentication {
+    stop: Stop,
+    disconnected: Stop,
+    jump_key: Option<JumpKey>,
+}
+
+struct JumpKey {
+    key: Arc<PrivateKey>,
+    secret: hmac::Key,
+    tag: hmac::Tag,
+}
+
+// Compare both inputs without retaining the PEM or the passphrase between hops.
+// A fresh secret makes the tag usable only within this one attempt.
+fn key_tag(secret: &hmac::Key, pem: &str, passphrase: &str) -> hmac::Tag {
+    let mut mac = hmac::Context::with_key(secret);
+    mac.update(&(pem.len() as u64).to_be_bytes());
+    mac.update(pem.as_bytes());
+    mac.update(passphrase.as_bytes());
+    mac.sign()
+}
+
+fn check_active(stop: &Stop, disconnected: &Stop) -> Result<(), SshError> {
+    if stop.stopped() {
+        Err(SshError::Cancelled)
+    } else if disconnected.stopped() {
+        Err(SshError::Io {
+            kind: IoKind::Reset,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+impl Authentication {
+    pub(crate) fn new(stop: Stop, disconnected: Stop) -> Self {
+        Self {
+            stop,
+            disconnected,
+            jump_key: None,
         }
-        Credential::Key { pem, passphrase } => {
-            // Bounded local key derivation must not consume the peer's response time.
-            let pem = Zeroizing::new(pem);
-            let passphrase = Zeroizing::new(passphrase);
-            let key = tokio::task::spawn_blocking(move || {
-                crate::keys::load_private_key(&pem, passphrase.as_deref())
+    }
+
+    async fn derive<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, SshError> + Send + 'static,
+    ) -> Result<T, SshError> {
+        let stop = self.stop.clone();
+        let disconnected = self.disconnected.clone();
+        let derive = async move {
+            let permit = DERIVATION_SLOT
+                .acquire()
+                .await
+                .map_err(|_| SshError::Cancelled)?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                // Cancellation can race both the permit and the blocking pool's queue.
+                check_active(&stop, &disconnected)?;
+                work()
             })
             .await
             .map_err(|_| SshError::AuthFailed)?
-            .map_err(|_| SshError::AuthFailed)?;
-            timeout(auth_timeout, async {
-                let hash = if key.algorithm().is_rsa() {
-                    handle.best_supported_rsa_hash().await?.flatten()
-                } else {
-                    None
-                };
-                let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                match handle.authenticate_publickey(user, key).await? {
-                    AuthResult::Success => Ok(()),
-                    AuthResult::Failure { .. } => Err(SshError::AuthFailed),
-                }
-            })
-            .await?
+        };
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Err(SshError::Cancelled),
+            _ = self.disconnected.cancelled() => Err(SshError::Io { kind: IoKind::Reset }),
+            result = derive => result,
         }
-        Credential::None => {
-            // The approval banner and disconnect text can contain a private link.
-            let kind = match timeout(APPROVAL_TIMEOUT, handle.authenticate_none(user)).await {
-                Ok(Ok(AuthResult::Success)) => return Ok(()),
-                Ok(_) => TailscaleAuthKind::Rejected,
-                Err(_) => TailscaleAuthKind::TimedOut,
-            };
-            Err(SshError::TailscaleAuth {
-                kind,
-                detail: String::new(),
+    }
+
+    async fn load(
+        &mut self,
+        hop: Hop,
+        pem: String,
+        passphrase: Option<String>,
+    ) -> Result<Arc<PrivateKey>, SshError> {
+        let pem = Zeroizing::new(pem);
+        let passphrase = Zeroizing::new(passphrase.unwrap_or_default());
+        check_active(&self.stop, &self.disconnected)?;
+        if let Some(jump) = self.jump_key.take() {
+            let current = key_tag(&jump.secret, &pem, &passphrase);
+            if constant_time::verify_slices_are_equal(current.as_ref(), jump.tag.as_ref()).is_ok() {
+                return Ok(jump.key);
+            }
+        }
+        let tag = if hop == Hop::Jump {
+            let secret = hmac::Key::generate(hmac::HMAC_SHA256, &rand::SystemRandom::new())
+                .map_err(|_| SshError::AuthFailed)?;
+            let tag = key_tag(&secret, &pem, &passphrase);
+            Some((secret, tag))
+        } else {
+            None
+        };
+        let key = self
+            .derive(move || {
+                crate::keys::load_private_key(&pem, Some(&passphrase))
+                    .map(Arc::new)
+                    .map_err(|_| SshError::AuthFailed)
             })
+            .await?;
+        if let Some((secret, tag)) = tag {
+            self.jump_key = Some(JumpKey {
+                key: key.clone(),
+                secret,
+                tag,
+            });
+        }
+        Ok(key)
+    }
+
+    pub(crate) async fn authenticate<H: Handler>(
+        &mut self,
+        handle: &mut Handle<H>,
+        user: &str,
+        hop: Hop,
+        credential: Credential,
+        auth_timeout: Duration,
+    ) -> Result<(), SshError> {
+        if !matches!(credential, Credential::Key { .. }) {
+            self.jump_key = None;
+        }
+        match credential {
+            Credential::Password(password) => {
+                timeout(auth_timeout, authenticate_password(handle, user, password)).await?
+            }
+            Credential::Key { pem, passphrase } => {
+                // Bounded local key derivation must not consume the peer's response time.
+                let key = self.load(hop, pem, passphrase).await?;
+                check_active(&self.stop, &self.disconnected)?;
+                timeout(auth_timeout, async {
+                    let hash = if key.algorithm().is_rsa() {
+                        handle.best_supported_rsa_hash().await?.flatten()
+                    } else {
+                        None
+                    };
+                    let key = PrivateKeyWithHashAlg::new(key, hash);
+                    match handle.authenticate_publickey(user, key).await? {
+                        AuthResult::Success => Ok(()),
+                        AuthResult::Failure { .. } => Err(SshError::AuthFailed),
+                    }
+                })
+                .await?
+            }
+            Credential::None => {
+                // The approval banner and disconnect text can contain a private link.
+                let kind = match timeout(APPROVAL_TIMEOUT, handle.authenticate_none(user)).await {
+                    Ok(Ok(AuthResult::Success)) => return Ok(()),
+                    Ok(_) => TailscaleAuthKind::Rejected,
+                    Err(_) => TailscaleAuthKind::TimedOut,
+                };
+                Err(SshError::TailscaleAuth {
+                    kind,
+                    detail: String::new(),
+                })
+            }
         }
     }
 }
@@ -127,7 +245,7 @@ fn password_prompt(prompt: &str, echo: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IoKind, runtime::block_on};
+    use crate::runtime::block_on;
     use russh::{client, keys::PublicKeyOrCertificate, server};
     use ssh_key::private::Ed25519Keypair;
 
@@ -171,16 +289,25 @@ mod tests {
                 pem: include_str!("../tests/fixtures/keys/corpus/ossh-ed25519-enc").into(),
                 passphrase: Some(pass.into()),
             };
+            let mut auth = Authentication::new(Stop::new(), Stop::new());
             // A wrong passphrase is a local failure even if the network budget is zero.
             assert_eq!(
-                authenticate(&mut client, "user", credential("wrong"), Duration::ZERO).await,
+                auth.authenticate(
+                    &mut client,
+                    "user",
+                    Hop::Target,
+                    credential("wrong"),
+                    Duration::ZERO
+                )
+                .await,
                 Err(SshError::AuthFailed)
             );
             // A valid key still has to meet the peer's response deadline.
             assert_eq!(
-                authenticate(
+                auth.authenticate(
                     &mut client,
                     "user",
+                    Hop::Target,
                     credential("pw-test"),
                     Duration::from_millis(10)
                 )
@@ -191,6 +318,88 @@ mod tests {
             );
             drop(client);
             let _ = timeout(Duration::from_secs(3), server).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn cancellation_does_not_release_a_busy_worker_or_run_a_queued_derivation() {
+        block_on(async {
+            let running = Authentication::new(Stop::new(), Stop::new());
+            let cancel = running.stop.clone();
+            let (started, entered) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            let worker = tokio::spawn(async move {
+                running
+                    .derive(move || {
+                        started.send(()).unwrap();
+                        gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Ok(())
+                    })
+                    .await
+            });
+            entered.await.unwrap();
+            cancel.cancel();
+            assert_eq!(
+                timeout(Duration::from_secs(2), worker)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(SshError::Cancelled)
+            );
+            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
+
+            let queued = Authentication::new(Stop::new(), Stop::new());
+            let pending =
+                queued.derive(|| -> Result<(), SshError> { panic!("cancelled work ran") });
+            tokio::pin!(pending);
+            assert!(
+                timeout(Duration::from_millis(10), &mut pending)
+                    .await
+                    .is_err()
+            );
+            queued.stop.cancel();
+            assert_eq!(pending.await, Err(SshError::Cancelled));
+            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
+            release.send(()).unwrap();
+
+            let next = Authentication::new(Stop::new(), Stop::new());
+            next.derive(|| Ok(())).await.unwrap();
+            next.disconnected.cancel();
+            assert_eq!(
+                next.derive(|| Ok(())).await,
+                Err(SshError::Io {
+                    kind: IoKind::Reset
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn jump_key_is_reused_once_only_for_identical_credentials() {
+        block_on(async {
+            let pem = include_str!("../tests/fixtures/keys/corpus/ppk2-ed25519-enc");
+            let pass = || Some("pw-test".to_owned());
+            let mut auth = Authentication::new(Stop::new(), Stop::new());
+            let jump = auth.load(Hop::Jump, pem.into(), pass()).await.unwrap();
+            let target = auth.load(Hop::Target, pem.into(), pass()).await.unwrap();
+            assert!(Arc::ptr_eq(&jump, &target));
+            assert!(auth.jump_key.is_none());
+
+            let next = auth.load(Hop::Jump, pem.into(), pass()).await.unwrap();
+            assert!(!Arc::ptr_eq(&jump, &next));
+            assert_eq!(
+                auth.load(Hop::Target, pem.into(), Some("wrong".into()))
+                    .await
+                    .err(),
+                Some(SshError::AuthFailed)
+            );
+            assert!(auth.jump_key.is_none());
+
+            let jump = auth.load(Hop::Jump, pem.into(), pass()).await.unwrap();
+            let other = include_str!("../tests/fixtures/keys/corpus/pem-rsa2048-enc");
+            let target = auth.load(Hop::Target, other.into(), pass()).await.unwrap();
+            assert_ne!(jump.public_key(), target.public_key());
+            assert!(auth.jump_key.is_none());
         });
     }
 

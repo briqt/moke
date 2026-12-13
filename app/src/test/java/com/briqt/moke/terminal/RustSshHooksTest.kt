@@ -3,7 +3,9 @@ package com.briqt.moke.terminal
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.NoHandle
 import com.briqt.moke.core.uniffi.SshApprovalKind
+import com.briqt.moke.core.uniffi.SshConnection
 import com.briqt.moke.core.uniffi.SshCredential
 import com.briqt.moke.core.uniffi.SshException
 import com.briqt.moke.core.uniffi.SshHop
@@ -30,6 +32,9 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -156,6 +161,40 @@ class RustSshHooksTest {
         }
     }
 
+    @Test fun failedDisconnectWaitStopsListenersWithoutAnUncaughtDaemonException() {
+        val listening = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val uncaught = AtomicReference<Throwable?>()
+        val watcher = AtomicReference<Thread>()
+        val native = object : SshConnection(NoHandle) {
+            override fun alive() = true
+            override fun disconnect() {}
+            override fun waitDisconnected() {
+                val thread = Thread.currentThread()
+                thread.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, error -> uncaught.set(error) }
+                watcher.set(thread)
+                check(listening.await(3, TimeUnit.SECONDS))
+                throw IllegalStateException("wait failed")
+            }
+        }
+        val listener = object : ForwardListener {
+            override fun listen() {
+                listening.countDown()
+                assertTrue(stopped.await(3, TimeUnit.SECONDS))
+            }
+            override fun close() { stopped.countDown() }
+        }
+        RustSshConnection(native, hooks).use { connection ->
+            connection.whileConnected(listener, listener::listen)
+            val thread = checkNotNull(watcher.get())
+            thread.join(3_000)
+            assertFalse(thread.isAlive)
+            assertNull(uncaught.get())
+            assertFalse(connection.alive)
+            connection.whileConnected(listener) { fail("second listener cannot wait without a watcher") }
+        }
+    }
+
     @Test fun dialErrorPreservesTheNetworkDiagnosticForTheMatchingFailureOnly() {
         val original = NetworkException("PROXY_REFUSED", network, "reply 403")
         val code = requireNotNull(hooks.recordDialError(original))
@@ -188,6 +227,7 @@ class RustSshHooksTest {
             SshIoKind.RESET to SocketException::class.java,
             SshIoKind.UNREACHABLE to NoRouteToHostException::class.java,
             SshIoKind.UNKNOWN_HOST to UnknownHostException::class.java,
+            SshIoKind.OTHER to SocketException::class.java,
         )
         for ((kind, type) in kinds) {
             val error = hooks.translate(SshException.Io(kind))

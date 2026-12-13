@@ -280,8 +280,11 @@ impl SshConnect {
         self.before_dial(hop).await?;
         let stream = dial::dial(first, hop, self.hooks.clone(), CONNECT_TIMEOUT).await?;
         stream.set_nodelay(true)?;
+        let mut auth = auth::Authentication::new(self.stop.clone(), self.disconnected.clone());
         let (target, jump) = if hop == Hop::Jump {
-            let jump = self.login(stream, first, hop, &route.jump).await?;
+            let jump = self
+                .login(stream, first, hop, &route.jump, &mut auth)
+                .await?;
             self.before_dial(Hop::Target).await?;
             let channel = timeout(
                 CONNECT_TIMEOUT,
@@ -299,11 +302,16 @@ impl SshConnect {
                     &self.target,
                     Hop::Target,
                     &route.target,
+                    &mut auth,
                 )
                 .await?;
             (target, Some(jump))
         } else {
-            (self.login(stream, first, hop, &route.target).await?, None)
+            (
+                self.login(stream, first, hop, &route.target, &mut auth)
+                    .await?,
+                None,
+            )
         };
         Ok(SshSession {
             disconnected: self.disconnected.clone(),
@@ -319,6 +327,7 @@ impl SshConnect {
         endpoint: &Target,
         hop: Hop,
         stop: &Stop,
+        auth: &mut auth::Authentication,
     ) -> Result<Link, SshError> {
         let config = Arc::new(client::Config {
             preferred: crate::hostkey::preferred(),
@@ -362,8 +371,15 @@ impl SshConnect {
         .await
         .map_err(|_| SshError::Callback)??;
         approval.store(matches!(credential, Credential::None), Ordering::Release);
-        let result =
-            auth::authenticate(&mut handle, &endpoint.user, credential, HANDSHAKE_TIMEOUT).await;
+        let result = auth
+            .authenticate(
+                &mut handle,
+                &endpoint.user,
+                hop,
+                credential,
+                HANDSHAKE_TIMEOUT,
+            )
+            .await;
         if banner_failed.load(Ordering::Acquire) {
             return Err(SshError::Callback);
         }
