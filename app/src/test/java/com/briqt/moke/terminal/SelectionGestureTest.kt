@@ -846,6 +846,21 @@ class SelectionGestureTest {
         assertNull(afterFocusState.token)
         controller.pasteFromSelection(afterFocusState.token)
         assertEquals(listOf(listOf(imageA) to false), uploads)
+        uploads.clear()
+
+        // 6. Same-frame focus bounce (`false -> true`) before Compose observes `windowFocused = false`:
+        // synchronous `pasteSession.revoke()` + `activeToken()` still revokes upload consent immediately.
+        cm.setPrimaryClip(imageClip(imageA))
+        val bounceSession = controller.createBoundPasteSession(bound = true, initiallyFocused = true)
+        assertNotNull(bounceSession.activeToken())
+        bounceSession.revoke() // synchronous OnWindowFocusChangeListener(false)
+        // Recomposition later runs only with windowFocused = true (never saw false), and activeToken() is null.
+        assertNull(bounceSession.activeToken())
+        val afterBounceState = bounceSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
+        assertTrue(afterBounceState.announcesUpload)
+        assertNull(afterBounceState.token)
+        controller.pasteFromSelection(bounceSession.activeToken())
+        assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 
     @Test fun scrollPreservesChosenCandidateAndRefreshValidatesActionSetsAndTapHighlights() {

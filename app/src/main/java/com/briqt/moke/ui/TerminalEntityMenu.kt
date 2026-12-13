@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.GridSpan
@@ -217,6 +218,23 @@ internal fun entityMenuPresentation(
  * Whether [EntityActionMenu] should anchor near the top of the viewport so it does not cover a selection
  * or its handles in the lower portion of the visible terminal rows.
  */
+/**
+ * Computes top clearance for [EntityActionMenu] when [searchOpen] is active, clamping against
+ * [viewportHeight] so an ultra-short viewport (such as 96.dp with a 68.dp search bar) still leaves
+ * ~74-78.dp of scrollable height for the floating menu card rather than collapsing it to 0.dp.
+ */
+internal fun entityMenuSearchClearance(
+    searchOpen: Boolean,
+    searchBarHeight: Dp,
+    viewportHeight: Dp,
+): Dp {
+    if (!searchOpen) return 10.dp
+    val raw = if (searchBarHeight > 0.dp) searchBarHeight + 20.dp else 78.dp
+    if (viewportHeight <= 0.dp) return raw
+    val maxClearance = (viewportHeight - 88.dp).coerceAtLeast(10.dp)
+    return raw.coerceAtMost(maxClearance)
+}
+
 internal fun entityMenuAnchorsTop(spans: List<GridSpan>, topRow: Int, visibleRows: Int): Boolean {
     if (visibleRows <= 0 || spans.isEmpty()) return false
     val minScreenRow = spans.minOf { it.row - topRow }

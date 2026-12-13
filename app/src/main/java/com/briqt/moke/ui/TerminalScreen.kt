@@ -291,6 +291,7 @@ fun TerminalScreen(
     var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
     var boundSelectionOwner by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
     var searchBarHeightPx by remember(ts.id) { mutableIntStateOf(0) }
+    var viewportHeightPx by remember(ts.id) { mutableIntStateOf(0) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
     // Once the user reads, scrolls or picks in the menu it stays until they close it or act.
@@ -338,7 +339,10 @@ fun TerminalScreen(
     }
 
     DisposableEffect(ts.id, composeView) {
-        val focusObserver = ViewTreeObserver.OnWindowFocusChangeListener { windowFocused = it }
+        val focusObserver = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (!focused) entityMenu?.pasteSession?.revoke()
+            windowFocused = focused
+        }
         composeView.viewTreeObserver.addOnWindowFocusChangeListener(focusObserver)
         controller.view = view
         controller.onKeyboardRequest = requestKeyboard
@@ -711,7 +715,8 @@ fun TerminalScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(horizontalCutout),
+                        .windowInsetsPadding(horizontalCutout)
+                        .onSizeChanged { viewportHeightPx = it.height },
                 ) {
                     AndroidView(
                         factory = { view },
@@ -797,11 +802,13 @@ fun TerminalScreen(
                             topRow = topRow,
                             visibleRows = view.mEmulator?.mRows ?: 0,
                         )
-                        val searchClearanceDp = if (searchOpen) {
-                            with(LocalDensity.current) {
-                                if (searchBarHeightPx > 0) searchBarHeightPx.toDp() + 20.dp else 78.dp
-                            }
-                        } else 10.dp
+                        val searchClearanceDp = with(LocalDensity.current) {
+                            entityMenuSearchClearance(
+                                searchOpen = searchOpen,
+                                searchBarHeight = if (searchBarHeightPx > 0) searchBarHeightPx.toDp() else 0.dp,
+                                viewportHeight = if (viewportHeightPx > 0) viewportHeightPx.toDp() else 0.dp,
+                            )
+                        }
                         fun close() {
                             if (entityMenu !== menu) return
                             boundSelectionOwner = null
@@ -817,7 +824,7 @@ fun TerminalScreen(
                             announcesUpload = pasteState.announcesUpload,
                             onPaste = {
                                 if (entityMenu === menu) {
-                                    val token = pasteState.token
+                                    val token = menu.pasteSession.activeToken()
                                     close()
                                     controller.pasteFromSelection(token)
                                 }

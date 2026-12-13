@@ -482,6 +482,20 @@ class TerminalController(
         }
         private var consentRevoked: Boolean = !initiallyFocused || initial.token == null
 
+        fun revoke() {
+            consentRevoked = true
+        }
+
+        fun activeToken(): PasteConsentToken? {
+            if (!bound || consentRevoked) return null
+            val token = initial.token ?: return null
+            if (token.generation != controller.clipboardVersion.value) {
+                consentRevoked = true
+                return null
+            }
+            return token
+        }
+
         fun currentState(windowFocused: Boolean, clipVersion: Long): SelectionPasteState {
             if (!bound) return SelectionPasteState(canPaste = false, announcesUpload = false, token = null)
             if (!windowFocused) {

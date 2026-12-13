@@ -10,21 +10,35 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
+import java.time.Duration
 import java.util.Locale
 import android.app.Application
 import android.content.Intent
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.ui.theme.MokeTheme
 import org.robolectric.Robolectric
+import org.robolectric.Shadows
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.ForwardEndpoint
 import com.briqt.moke.core.uniffi.GridSpan
@@ -43,9 +57,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalEntityMenuTest {
     private val stamp = SelectionStamp("s", 1, false, 0, 1, 0, 1)
     private val span = listOf(GridSpan(0, 0, 10))
@@ -391,6 +407,181 @@ class TerminalEntityMenuTest {
             assertEquals(label, 1, dismissed)
             assertTrue(tagged.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(label, listOf(TextAction.OPEN to 0), actionsTriggered)
+        }
+    }
+
+    @Test fun ultraShort96DpViewportWith68DpSearchBarKeepsPositiveCardBoundsAndScrollsToTouchClick() {
+        assertEquals(10.dp, entityMenuSearchClearance(searchOpen = false, searchBarHeight = 68.dp, viewportHeight = 96.dp))
+        assertEquals(88.dp, entityMenuSearchClearance(searchOpen = true, searchBarHeight = 68.dp, viewportHeight = 320.dp))
+        assertEquals(10.dp, entityMenuSearchClearance(searchOpen = true, searchBarHeight = 68.dp, viewportHeight = 96.dp))
+
+        for (anchorTop in listOf(true, false)) {
+            val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+            controller.get().setTheme(android.R.style.Theme_DeviceDefault_NoActionBar)
+            controller.get().resources.configuration.setLocale(Locale.ENGLISH)
+            val activity = controller.setup().get()
+            val density = activity.resources.displayMetrics.density
+            val widthPx = (320 * density).toInt()
+            val heightPx = (96 * density).toInt()
+
+            val veryLongUrl = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(10)
+            val firstRow = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
+            val multiHit = link(veryLongUrl, candidates = listOf(firstRow), spans = span + GridSpan(1, 0, 20))
+            val session = EntityMenuSession(multiHit).apply { selectChoice(0) }
+            var cardSize = IntSize.Zero
+            val actionsTriggered = mutableListOf<Pair<TextAction, Int>>()
+            val clearance = entityMenuSearchClearance(searchOpen = true, searchBarHeight = 68.dp, viewportHeight = 96.dp)
+
+            val frameClock = BroadcastFrameClock()
+            val recomposerScope = CoroutineScope(Dispatchers.Main.immediate + frameClock)
+            val recomposer = Recomposer(recomposerScope.coroutineContext)
+            recomposerScope.launch { recomposer.runRecomposeAndApplyChanges() }
+            var frameNanos = 1_000_000L
+
+            val composeView = ComposeView(activity).apply {
+                setParentCompositionContext(recomposer)
+                setContent {
+                    MokeTheme(darkTheme = true) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Simulated 68.dp search bar anchored at top (identical padding to TerminalScreen).
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .fillMaxWidth()
+                                    .height(68.dp),
+                            )
+                            EntityActionMenu(
+                                session = session,
+                                alive = true,
+                                directoryUnknown = false,
+                                canPaste = true,
+                                announcesUpload = true,
+                                onAction = { action, idx -> actionsTriggered += action to idx },
+                                onDismiss = {},
+                                modifier = Modifier
+                                    .align(if (anchorTop) Alignment.TopCenter else Alignment.BottomCenter)
+                                    .padding(
+                                        start = 12.dp,
+                                        end = 12.dp,
+                                        top = clearance,
+                                        bottom = if (anchorTop) 8.dp else 12.dp,
+                                    )
+                                    .onSizeChanged { cardSize = it },
+                            )
+                        }
+                    }
+                }
+            }
+            activity.setContentView(composeView, FrameLayout.LayoutParams(widthPx, heightPx))
+            val decor = activity.window.decorView
+            fun advanceFrames(count: Int = 4) {
+                repeat(count) {
+                    Snapshot.sendApplyNotifications()
+                    frameNanos += 16_000_000L
+                    frameClock.sendFrame(frameNanos)
+                    Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                }
+            }
+            fun layoutPass() {
+                advanceFrames(2)
+                decor.measure(
+                    View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(heightPx + 200, View.MeasureSpec.EXACTLY),
+                )
+                decor.layout(0, 0, widthPx, heightPx + 200)
+                advanceFrames(2)
+            }
+            layoutPass()
+
+            // Clamped search clearance preserves ~74-78.dp of net card height inside the 96.dp viewport.
+            assertTrue("anchorTop=$anchorTop cardSize=$cardSize", cardSize.height >= (70 * density).toInt())
+
+            val root = composeView.getChildAt(0) as RootForTest
+            fun taggedNodes(): Map<String, SemanticsNode> {
+                val map = mutableMapOf<String, SemanticsNode>()
+                collectTaggedNodes(root.semanticsOwner.unmergedRootSemanticsNode, map)
+                return map
+            }
+
+            // Initially, header title and close button have positive clipped visible rectangles inside [0, heightPx].
+            val initial = taggedNodes()
+            val closeRect = initial.getValue("entity_menu_close").boundsInRoot
+            val titleRect = initial.getValue("entity_menu_title").boundsInRoot
+            assertTrue("anchorTop=$anchorTop closeRect=$closeRect", closeRect.height > 10f && closeRect.bottom <= heightPx + 1f)
+            assertTrue("anchorTop=$anchorTop titleRect=$titleRect", titleRect.height > 10f && titleRect.bottom <= heightPx + 1f)
+
+            val rootView = root as View
+            fun touchEvent(downTime: Long, eventTime: Long, action: Int, localX: Float, localY: Float) {
+                val loc = IntArray(2)
+                rootView.getLocationOnScreen(loc)
+                val props = arrayOf(MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    this.x = localX + loc[0]
+                    this.y = localY + loc[1]
+                    pressure = 1f
+                    size = 1f
+                })
+                val ev = MotionEvent.obtain(
+                    downTime,
+                    eventTime,
+                    action,
+                    1,
+                    props,
+                    coords,
+                    0,
+                    0,
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_TOUCHSCREEN,
+                    0,
+                )
+                decor.dispatchTouchEvent(ev)
+                ev.recycle()
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            }
+
+            // Dispatch real touch drag-up gestures starting below the inner URL box (`localY = 76dp`)
+            // so `cardFallbackScroll` scrolls directly to the bottom action row inside the 96.dp viewport.
+            val dragX = widthPx * 0.5f
+            val startY = heightPx * 0.80f
+            val endY = heightPx * 0.14f
+            repeat(10) {
+                val downTime = SystemClock.uptimeMillis()
+                touchEvent(downTime, downTime, MotionEvent.ACTION_DOWN, dragX, startY)
+                for (m in 1..6) {
+                    val y = startY + (endY - startY) * (m / 6f)
+                    touchEvent(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, dragX, y)
+                }
+                touchEvent(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, dragX, endY)
+                advanceFrames(15)
+                layoutPass()
+            }
+
+            // After finger scroll, OPEN has a positive clipped visible rectangle inside the 96.dp viewport and responds to a real touch tap.
+            val scrolled = taggedNodes()
+            val openNode = scrolled.getValue("entity_menu_action_OPEN")
+            val openRect = openNode.boundsInRoot
+            assertTrue(
+                "anchorTop=$anchorTop openRect=$openRect pos=${openNode.positionInRoot} heightPx=$heightPx",
+                openRect.width > 10f && openRect.height > 10f && openRect.top >= 0f && openRect.bottom <= heightPx + 1f,
+            )
+            val tapDownTime = SystemClock.uptimeMillis()
+            val tapX = openRect.center.x
+            val tapY = openRect.center.y
+            touchEvent(tapDownTime, tapDownTime, MotionEvent.ACTION_DOWN, tapX, tapY)
+            touchEvent(tapDownTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, tapX, tapY)
+            advanceFrames(4)
+            layoutPass()
+
+            assertEquals("anchorTop=$anchorTop", listOf(TextAction.OPEN to 0), actionsTriggered)
+            recomposer.cancel()
+            recomposerScope.cancel()
         }
     }
 }
