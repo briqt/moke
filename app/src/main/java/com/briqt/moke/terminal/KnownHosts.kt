@@ -6,7 +6,7 @@ import com.briqt.moke.core.uniffi.reconcileFingerprints
 
 /**
  * 已知主机指纹存储（TOFU）。用 SharedPreferences（同步 API，数据量小，适合在连接线程读写）。
- * key = "host:port"，value = "SHA256:<base64>"（算法见 [HostKeyFingerprint]；v0.1.20 及以前存的是旧格式，
+ * key = "host:port"，value = "SHA256:<base64>"（SSH 线格式公钥的摘要；v0.1.20 及以前存的是旧格式，
  * 连接时由 [MokeHostKeyVerifier] 识别并改存）。
  */
 class KnownHosts(context: Context) {

@@ -1044,7 +1044,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             }
         }
 
-        // Tier 2: Witnessed observer.sh non-tmux shell CWD over the already-open SFTP SSHClient.
+        // Query the observed shell directory over the existing SFTP connection.
         val tmuxNow = from.tmuxState.value
         if (tmuxNow.currentBinding == null && tmuxNow.presence !is TmuxPresence.Ended) {
             val tc = from.transport as? TmuxConnection

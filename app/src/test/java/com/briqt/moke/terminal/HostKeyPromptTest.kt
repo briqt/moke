@@ -73,11 +73,6 @@ class HostKeyPromptTest {
         assertEquals(true, result.poll(2, TimeUnit.SECONDS))
     }
 
-    /**
-     * mosh 主机一次连接会同时开引导连接与 tmux 控制连接，两条都撞上未知密钥：必须共用一次弹窗和
-     * 同一个答案。各弹一次的话，用户要为同一台主机点两次，而排在后面那条还会因为等待超过 sshj
-     * 握手超时而失败——实测就是这么把 mosh 会话弄挂的。
-     */
     @Test
     fun `同一台主机的并发首连共用一次弹窗和同一个答案`() {
         val first = askAsync("same.example:22")

@@ -55,13 +55,6 @@ pub enum SshKeyAlgorithm {
     Rsa4096,
 }
 
-/// The key decrypted for a loader that only reads plain keys.
-#[derive(uniffi::Enum, Debug, Clone, PartialEq, Eq)]
-pub enum SshKeyPlain {
-    Pem { utf8: Vec<u8> },
-    Rejected { error: SshKeyError },
-}
-
 /// Validates a private key and describes it; see the `keys` module for accepted formats.
 #[uniffi::export]
 pub fn ssh_key_inspect(
@@ -113,14 +106,4 @@ pub fn ssh_key_with_comment_if_blank(
     fallback: String,
 ) -> String {
     keys::with_comment_if_blank(&public_key, &comment, &fallback)
-}
-
-#[uniffi::export]
-pub fn ssh_key_unencrypted_pem(pem: String, passphrase: String) -> SshKeyPlain {
-    match keys::to_unencrypted_pem(&pem, &passphrase) {
-        Ok(text) => SshKeyPlain::Pem {
-            utf8: text.as_bytes().to_vec(),
-        },
-        Err(e) => SshKeyPlain::Rejected { error: e.into() },
-    }
 }

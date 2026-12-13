@@ -4,23 +4,12 @@ import com.briqt.moke.core.uniffi.SshKeyAlgorithm
 import com.briqt.moke.core.uniffi.SshKeyError
 import com.briqt.moke.core.uniffi.SshKeyInfo
 import com.briqt.moke.core.uniffi.SshKeyInspection
-import com.briqt.moke.core.uniffi.SshKeyPlain
 import com.briqt.moke.core.uniffi.sshKeyGenerate
 import com.briqt.moke.core.uniffi.sshKeyInspect
 import com.briqt.moke.core.uniffi.sshKeyIsEncrypted
 import com.briqt.moke.core.uniffi.sshKeyKindLabel
 import com.briqt.moke.core.uniffi.sshKeySanitizeComment
-import com.briqt.moke.core.uniffi.sshKeyUnencryptedPem
 import com.briqt.moke.core.uniffi.sshKeyWithCommentIfBlank
-import com.hierynomus.sshj.common.KeyDecryptionFailedException
-import com.hierynomus.sshj.userauth.keyprovider.OpenSSHKeyV1KeyFile
-import java.io.ByteArrayInputStream
-import java.io.InputStreamReader
-import java.security.Security
-import net.schmizz.sshj.userauth.keyprovider.FileKeyProvider
-import net.schmizz.sshj.userauth.keyprovider.KeyProvider
-import net.schmizz.sshj.userauth.keyprovider.PKCS8KeyFile
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 
 enum class KeyGenAlgorithm(val defaultName: String) {
     ED25519("Ed25519"),
@@ -50,12 +39,9 @@ sealed interface KeyParseResult {
 
 /**
  * SSH private key validation, generation (`openssh-key-v1`), fingerprints and `authorized_keys`
- * lines, implemented in the shared core. [loadKeyProvider] hands the decrypted key to the
- * connection's key reader.
+ * lines, implemented in the shared core.
  */
 object SshKeys {
-    private const val OPENSSH_BEGIN = "-----BEGIN OPENSSH PRIVATE KEY-----"
-
     /** Generate a key pair; with a passphrase it is encrypted with `aes256-ctr` + bcrypt (16 rounds). */
     fun generate(
         algorithm: KeyGenAlgorithm,
@@ -95,36 +81,6 @@ object SshKeys {
 
     internal fun isEncryptedPrivateKey(pem: String): Boolean = sshKeyIsEncrypted(pem)
 
-    /**
-     * The key as an `sshj` provider for authentication: decrypted in memory into a plain form
-     * `sshj` reads. `null` for unsupported input; a wrong or missing passphrase throws.
-     */
-    internal fun loadKeyProvider(normalizedPem: String, passphrase: String): KeyProvider? {
-        val plain = when (val result = sshKeyUnencryptedPem(normalizedPem, passphrase)) {
-            is SshKeyPlain.Pem -> result.utf8
-            is SshKeyPlain.Rejected -> when (result.error) {
-                SshKeyError.PASSPHRASE_REQUIRED, SshKeyError.WRONG_PASSPHRASE ->
-                    throw KeyDecryptionFailedException("Private key decryption failed")
-                SshKeyError.EMPTY, SshKeyError.INVALID -> return null
-            }
-        }
-        ensureProvider()
-        return try {
-            val provider: FileKeyProvider =
-                if (plain.startsWith(OPENSSH_BEGIN.toByteArray(Charsets.US_ASCII))) OpenSSHKeyV1KeyFile() else PKCS8KeyFile()
-            provider.init(InputStreamReader(ByteArrayInputStream(plain), Charsets.UTF_8))
-            // Read now so the decrypted text can be wiped before returning.
-            provider.public
-            provider.private
-            provider
-        } finally {
-            plain.fill(0)
-        }
-    }
-
-    private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
-        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
-
     private fun SshKeyInfo.toParsed(passphrase: String) = ParsedKey(
         privateKeyPem = privateKeyPem,
         passphrase = passphrase,
@@ -139,14 +95,5 @@ object SshKeys {
         SshKeyError.PASSPHRASE_REQUIRED -> KeyParseError.PASSPHRASE_REQUIRED
         SshKeyError.WRONG_PASSPHRASE -> KeyParseError.WRONG_PASSPHRASE
         SshKeyError.INVALID -> KeyParseError.INVALID_KEY
-    }
-
-    private fun ensureProvider() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) is BouncyCastleProvider) return
-        try {
-            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-            Security.insertProviderAt(BouncyCastleProvider(), 1)
-        } catch (_: Exception) {
-        }
     }
 }

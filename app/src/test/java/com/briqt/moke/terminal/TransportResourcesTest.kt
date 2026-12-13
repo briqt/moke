@@ -26,28 +26,6 @@ class TransportResourcesTest {
         assertFalse(cancelled.started)
     }
 
-    @Test fun `jump connect and authentication failures close both clients once`() {
-        for (failure in listOf("jump connect", "jump auth", "target connect", "target auth")) {
-            val leases = AtomicInteger()
-            val target = Handle(leases)
-            val jump = Handle(leases)
-            assertThrows(IllegalStateException::class.java) {
-                connectSshOwned(
-                    target = target,
-                    createJump = { jump },
-                    connectJump = { if (failure == "jump connect") error(failure) },
-                    authenticateJump = { if (failure == "jump auth") error(failure) },
-                    connectTarget = { if (failure == "target connect") error(failure) },
-                    authenticateTarget = { if (failure == "target auth") error(failure) },
-                    disconnect = Handle::close,
-                )
-            }
-            assertEquals(failure, 1, target.closes)
-            assertEquals(failure, 1, jump.closes)
-            assertEquals(failure, 0, leases.get())
-        }
-    }
-
     @Test fun `session PTY shell and exec failures and normal EOF have the same final owner`() {
         for (failure in listOf("session", "pty", "shell", "exec", "eof")) {
             val leases = AtomicInteger()

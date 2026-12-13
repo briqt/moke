@@ -141,7 +141,7 @@ fn inspect_matches_golden() {
 }
 
 #[test]
-fn every_accepted_key_round_trips_through_plain_export() {
+fn authentication_loader_matches_inspection_for_the_entire_corpus() {
     let golden: Value = serde_json::from_str(&read("golden.json")).unwrap();
     for case in golden["cases"].as_array().unwrap() {
         let file = case["file"].as_str().unwrap();
@@ -151,11 +151,6 @@ fn every_accepted_key_round_trips_through_plain_export() {
             Ok(info) => info,
             Err(e) => {
                 assert_eq!(
-                    keys::to_unencrypted_pem(&pem, passphrase).err(),
-                    Some(e),
-                    "{file}"
-                );
-                assert_eq!(
                     keys::load_private_key(&pem, Some(passphrase)).err(),
                     Some(e),
                     "{file}"
@@ -163,11 +158,6 @@ fn every_accepted_key_round_trips_through_plain_export() {
                 continue;
             }
         };
-        let plain = keys::to_unencrypted_pem(&pem, passphrase).unwrap();
-        assert!(!keys::is_encrypted(&plain), "{file}");
-        let again = keys::inspect(&plain, "", None).unwrap_or_else(|e| panic!("{file}: {e:?}"));
-        assert_eq!(again.fingerprint, info.fingerprint, "{file}");
-        assert_eq!(again.algorithm_label, info.algorithm_label, "{file}");
         let key = keys::load_private_key(&pem, Some(passphrase)).unwrap();
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         assert_eq!(fingerprint, info.fingerprint, "{file}");
@@ -294,6 +284,13 @@ fn generated_keys_use_the_expected_format() {
         );
         let opened = keys::inspect(&enc.private_key_pem, pass, None).unwrap();
         assert_eq!(opened.fingerprint, enc.fingerprint);
+        for (generated, password) in [(&plain, None), (&enc, Some(pass))] {
+            let key = keys::load_private_key(&generated.private_key_pem, password).unwrap();
+            let public = ssh_key::PublicKey::from_openssh(&generated.public_key).unwrap();
+            let message = b"generated key signature check";
+            let signature = key.sign("moke", HashAlg::Sha512, message).unwrap();
+            public.verify("moke", message, &signature).unwrap();
+        }
     }
     let rsa = keys::generate(KeyAlgorithm::Rsa4096, "", "").unwrap();
     assert_eq!(rsa.algorithm_label, "RSA 4096");
@@ -342,10 +339,6 @@ fn costly_parameters_are_rejected_quickly() {
         assert_eq!(
             keys::load_private_key(&pem, Some(passphrase)).err(),
             Some(KeyError::Invalid),
-            "{file}"
-        );
-        assert!(
-            keys::to_unencrypted_pem(&pem, passphrase).is_err(),
             "{file}"
         );
         let elapsed = start.elapsed();

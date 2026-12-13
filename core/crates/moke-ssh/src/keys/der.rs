@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Minimal DER reader and writer for the handful of private key structures we accept.
+//! Minimal DER reader for the handful of private key structures we accept.
 
 pub(crate) const SEQUENCE: u8 = 0x30;
 pub(crate) const INTEGER: u8 = 0x02;
@@ -127,48 +127,15 @@ impl<'a> Der<'a> {
     }
 }
 
-fn push_len(out: &mut Vec<u8>, len: usize) {
-    if len < 0x80 {
-        out.push(len as u8);
-    } else {
-        let bytes = len.to_be_bytes();
-        let skip = bytes
-            .iter()
-            .position(|b| *b != 0)
-            .unwrap_or(bytes.len() - 1);
-        out.push(0x80 | (bytes.len() - skip) as u8);
-        out.extend_from_slice(&bytes[skip..]);
-    }
-}
-
-/// Encodes a SEQUENCE of non-negative INTEGERs given as big-endian magnitudes.
-pub(crate) fn encode_uint_sequence(values: &[&[u8]]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for value in values {
-        let start = value.iter().position(|b| *b != 0).unwrap_or(value.len());
-        let magnitude = &value[start..];
-        let pad = magnitude.first().is_none_or(|b| *b & 0x80 != 0);
-        body.push(INTEGER);
-        push_len(&mut body, magnitude.len() + usize::from(pad));
-        if pad {
-            body.push(0);
-        }
-        body.extend_from_slice(magnitude);
-    }
-    let mut out = vec![SEQUENCE];
-    push_len(&mut out, body.len());
-    out.extend_from_slice(&body);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_integer_sequences() {
+    fn reads_short_and_long_form_integers() {
         let big = [0xffu8; 200];
-        let der = encode_uint_sequence(&[&[0], &[0x00, 0x7f], &big]);
+        let mut der = vec![0x30, 0x81, 210, 2, 1, 0, 2, 1, 0x7f, 2, 0x81, 201, 0];
+        der.extend_from_slice(&big);
         let mut seq = Der::new(&der).sequence().unwrap();
         assert_eq!(seq.small_uint(), Some(0));
         assert_eq!(seq.uint(), Some(&[0x7f][..]));

@@ -1,110 +1,41 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.data.summary
-// type: Android authentication ownership and prompt regression tests
-import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.sftp.SftpSession
-import com.briqt.moke.ui.MokeActivityFixture
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
+import com.briqt.moke.ui.MokeActivityFixture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import java.util.concurrent.Executors
-import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.common.Message
-import net.schmizz.sshj.common.SSHPacket
-import net.schmizz.sshj.userauth.UserAuthImpl
-import net.schmizz.sshj.userauth.method.AuthMethod
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.IOException
-import java.net.Socket
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
-/** Exercise session owners and approval prompts with a controlled authentication worker. */
+/** Exercise each transport's owner and the actual approval dialog without a remote login. */
 @RunWith(AndroidJUnit4::class)
 class AuthenticationOwnerTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val context = inst.targetContext
     private val host = Host(host = "owner-check.example.test", username = "tester", authType = AuthType.TAILSCALE_SSH)
 
-    private class WaitingClient(private val holdClose: Boolean) : SSHClient() {
-        val entered = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val closing = CountDownLatch(1)
-        val allowClose = CountDownLatch(1)
-        val closes = AtomicInteger()
-        val closeThread = AtomicReference<Thread?>()
-        var methods = emptyList<String>()
-        private val resource = object : Socket() {
-            override fun close() {
-                closes.incrementAndGet()
-                closeThread.set(Thread.currentThread())
-                closing.countDown()
-                if (holdClose) check(allowClose.await(5, TimeUnit.SECONDS))
-                release.countDown()
-            }
-        }
-        override fun getSocket(): Socket = resource
-        override fun auth(username: String, vararg methods: AuthMethod) {
-            this.methods = methods.map { it.name }
-            entered.countDown()
-            check(release.await(10, TimeUnit.SECONDS)) { "controlled authentication timed out" }
-            if (closes.get() > 0) throw IOException("controlled socket closed")
-        }
-        fun banner() {
-            (userAuth as UserAuthImpl).handle(Message.USERAUTH_BANNER,
-                SSHPacket().putString("Check https://login.example.test/check"))
-        }
-    }
-
-    private inner class Running(owner: TailscaleSshAuth.Owner, holdClose: Boolean = false) : AutoCloseable {
-        val client = WaitingClient(holdClose).apply { transport.timeoutMs = 12_345 }
-        val done = CountDownLatch(1)
-        val failure = AtomicReference<Throwable?>()
-        private val worker = Thread {
+    private inline fun withApproval(owner: TailscaleSshAuth.Owner, block: (TailscaleSshAuth.Approval) -> Unit) {
+        TailscaleSshAuth.approval(host.summary().displayName) { error("Unexpected dialog cancellation") }.use { approval ->
+            val release = owner.onCancel(approval::close)
             try {
-                TailscaleSshAuth.authenticate(client, host.username, host.summary().displayName, owner)
-            } catch (t: TailscaleSshAuthFailure) {
-                failure.set(context.approvalFailure(t.kind, t.detail))
-            } catch (t: Throwable) {
-                failure.set(t)
+                block(approval)
             } finally {
-                done.countDown()
+                release()
             }
-        }.apply { start() }
-
-        fun entered() = assertTrue(client.entered.await(3, TimeUnit.SECONDS))
-        fun cancelled() {
-            assertTrue("authentication did not stop", done.await(3, TimeUnit.SECONDS))
-            val error = failure.get()
-            assertTrue("expected safe cancellation, got $error", error is TailscaleSshAuthException)
-            assertEquals(TailscaleSshAuthFailureKind.CANCELLED, (error as TailscaleSshAuthException).kind)
-            assertEquals(listOf("none"), client.methods)
-            assertNotSame(Looper.getMainLooper().thread, client.closeThread.get())
-        }
-        fun finish() {
-            client.release.countDown()
-            assertTrue(done.await(3, TimeUnit.SECONDS))
-            assertNull(failure.get())
-        }
-        override fun close() {
-            client.allowClose.countDown()
-            client.release.countDown()
-            worker.join(3_000)
-            assertFalse("authentication worker survived cleanup", worker.isAlive)
-            runCatching { client.close() }
         }
     }
 
@@ -112,11 +43,9 @@ class AuthenticationOwnerTest {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
         val transport = SshTransport(host.summary(), context)
         try {
-            Running(transport.authenticationOwner).use { running ->
-                running.entered()
+            withApproval(transport.authenticationOwner) {
                 inst.runOnMainSync { transport.close() }
-                running.client.banner()
-                running.cancelled()
+                it.banner("Late approval")
                 assertTrue(TailscaleSshAuth.pending.value.isEmpty())
             }
         } finally { transport.close() }
@@ -127,23 +56,24 @@ class AuthenticationOwnerTest {
         val browser = SftpSession(host.summary(), null, context)
         val transfer = SftpSession(host.summary(), null, context)
         try {
-            Running(browser.authenticationOwner).use { browsing ->
-                browsing.entered()
-                browsing.client.banner()
-                val old = awaitRequests(1).single()
-                Running(transfer.authenticationOwner).use { independent ->
-                    independent.entered()
-                    independent.client.banner()
-                    awaitRequests(2)
+            withApproval(browser.authenticationOwner) { browsing ->
+                browsing.banner("Browsing")
+                val old = TailscaleSshAuth.pending.value.single()
+                withApproval(transfer.authenticationOwner) { independent ->
+                    independent.banner("Transferring")
+                    assertEquals(2, TailscaleSshAuth.pending.value.size)
                     browser.close()
-                    browsing.cancelled()
-                    val remaining = awaitRequests(1).single()
+                    val remaining = TailscaleSshAuth.pending.value.single()
                     assertNotEquals(old.id, remaining.id)
-                    assertEquals(0, independent.client.closes.get())
-                    independent.finish()
+                    assertEquals("Transferring", remaining.message)
+                    independent.banner("Still pending")
+                    assertEquals("Still pending", TailscaleSshAuth.pending.value.single().message)
                 }
             }
-        } finally { browser.close(); transfer.close() }
+        } finally {
+            browser.close()
+            transfer.close()
+        }
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
     }
 
@@ -151,39 +81,29 @@ class AuthenticationOwnerTest {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
         val transport = MoshTransport(host.summary(), context)
         try {
-            Running(transport.authenticationOwner).use { bootstrap ->
-                bootstrap.entered()
-                bootstrap.client.banner()
-                Running(transport.authenticationOwner).use { control ->
-                    control.entered()
-                    control.client.banner()
-                    awaitRequests(2)
+            withApproval(transport.authenticationOwner) { bootstrap ->
+                bootstrap.banner("Bootstrap")
+                withApproval(transport.authenticationOwner) { control ->
+                    control.banner("Control")
+                    assertEquals(2, TailscaleSshAuth.pending.value.size)
                     inst.runOnMainSync { transport.close() }
-                    bootstrap.cancelled()
-                    control.cancelled()
+                    assertTrue(TailscaleSshAuth.pending.value.isEmpty())
                 }
             }
         } finally { transport.close() }
-        assertTrue(TailscaleSshAuth.pending.value.isEmpty())
     }
 
-    @Test fun closingOwnerDismissesRealDialogWithoutWaitingForSocketClose() {
+    @Test fun closingOwnerDismissesRealDialog() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
         val transport = SshTransport(host.summary(), context)
         try {
             MokeActivityFixture.open().use { fixture ->
-                Running(transport.authenticationOwner, holdClose = true).use { running ->
-                    running.entered()
-                    running.client.banner()
-                    awaitRequests(1)
+                withApproval(transport.authenticationOwner) { approval ->
+                    approval.banner("Check https://login.example.test/check")
                     await("visible authentication target") { hasTarget() }
                     fixture.onActivity { transport.close() }
                     assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-                    assertTrue(running.client.closing.await(3, TimeUnit.SECONDS))
-                    assertEquals(1L, running.done.count)
                     await("dismissed authentication target") { !hasTarget() }
-                    running.client.allowClose.countDown()
-                    running.cancelled()
                 }
             }
         } finally { transport.close() }
@@ -205,13 +125,11 @@ class AuthenticationOwnerTest {
         pool.execute { occupied.countDown(); releaseIo.await(10, TimeUnit.SECONDS) }
         try {
             assertTrue(occupied.await(3, TimeUnit.SECONDS))
-            Running(browser.authenticationOwner).use { running ->
-                running.entered()
-                running.client.banner()
-                awaitRequests(1)
+            withApproval(browser.authenticationOwner) { approval ->
+                approval.banner("Check")
+                assertEquals(1, TailscaleSshAuth.pending.value.size)
                 inst.runOnMainSync { controller.close() }
                 assertTrue("page retirement waited for IO cleanup", TailscaleSshAuth.pending.value.isEmpty())
-                running.cancelled()
             }
         } finally {
             releaseIo.countDown()
@@ -221,27 +139,6 @@ class AuthenticationOwnerTest {
             dispatcher.close()
             assertTrue(pool.awaitTermination(3, TimeUnit.SECONDS))
         }
-    }
-
-    @Test fun successfulAuthenticationRetiresOwnerBindingAndRestoresTimeout() {
-        assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val owner = TailscaleSshAuth.Owner()
-        Running(owner).use { running ->
-            running.entered()
-            running.client.banner()
-            awaitRequests(1)
-            running.finish()
-            owner.cancel()
-            assertEquals(0, running.client.closes.get())
-            assertEquals(listOf("none"), running.client.methods)
-            assertEquals(12_345, running.client.transport.timeoutMs)
-            assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        }
-    }
-
-    private fun awaitRequests(count: Int): List<TailscaleSshAuth.Request> {
-        await("$count authentication requests") { TailscaleSshAuth.pending.value.size == count }
-        return TailscaleSshAuth.pending.value
     }
 
     private fun hasTarget(): Boolean {

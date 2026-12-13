@@ -8,19 +8,6 @@
     @android.webkit.JavascriptInterface public <methods>;
 }
 
-# JCA loads provider implementations by class name.
--keep class org.bouncycastle.jcajce.provider.** { *; }
--keep class org.bouncycastle.jce.provider.** { *; }
--keep class org.bouncycastle.openssl.PEMDecryptor
--dontwarn org.bouncycastle.**
--dontwarn javax.naming.**
--dontwarn javax.crypto.**
-
--dontwarn net.schmizz.sshj.**
--dontwarn org.ietf.jgss.**
--dontwarn javax.security.auth.login.**
--dontwarn org.slf4j.**
-
 # 终端渲染内核（vendored, Apache-2.0）
 -keep class com.termux.terminal.** { *; }
 -keep class com.termux.view.** { *; }

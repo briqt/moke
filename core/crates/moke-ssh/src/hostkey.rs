@@ -250,6 +250,25 @@ mod tests {
     }
 
     #[test]
+    fn reissued_host_certificates_keep_the_enclosed_key_identity() {
+        use ssh_key::certificate::{Builder, CertType};
+        use ssh_key::private::Ed25519Keypair;
+
+        let key = PublicKey::from_openssh(ED25519).unwrap();
+        let expected = HostKeyInfo::from_openssh(ED25519).unwrap();
+        for seed in [1, 2] {
+            let ca = ssh_key::PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
+            let mut builder =
+                Builder::new([seed; 16], key.key_data().clone(), 0, u64::MAX).unwrap();
+            builder.cert_type(CertType::Host).unwrap();
+            builder.all_principals_valid().unwrap();
+            let cert = builder.sign(&ca).unwrap();
+            let presented = PublicKeyOrCertificate::Certificate(cert);
+            assert_eq!(HostKeyInfo::from_server_key(&presented), expected);
+        }
+    }
+
+    #[test]
     fn rejects_malformed_lines() {
         assert!(matches!(
             HostKeyInfo::from_openssh("ssh-ed25519 not-base64"),

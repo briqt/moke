@@ -1,32 +1,11 @@
 package com.briqt.moke.terminal
 
-import com.hierynomus.sshj.common.KeyDecryptionFailedException
-import com.hierynomus.sshj.key.KeyAlgorithm
-import com.hierynomus.sshj.userauth.keyprovider.OpenSSHKeyV1KeyFile
-import java.io.StringWriter
-import java.security.KeyPairGenerator
-import java.security.SecureRandom
-import java.security.Security
-import java.security.Signature
-import net.schmizz.sshj.DefaultConfig
-import net.schmizz.sshj.common.Buffer
-import net.schmizz.sshj.userauth.keyprovider.KeyProvider
-import org.bouncycastle.asn1.ASN1ObjectIdentifier
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.openssl.jcajce.JcaPEMWriter
-import org.bouncycastle.openssl.jcajce.JcaPKCS8Generator
-import org.bouncycastle.openssl.jcajce.JceOpenSSLPKCS8EncryptorBuilder
-import org.bouncycastle.openssl.jcajce.JcePEMEncryptorBuilder
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.BeforeClass
 import org.junit.Test
 
 class SshKeysTest {
-
     companion object {
         private const val ECDSA_PKCS8_PBES2 = """-----BEGIN ENCRYPTED PRIVATE KEY-----
 MIHsMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAhajQp89NmL0AICCAAw
@@ -38,291 +17,87 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
 """
         private const val ECDSA_PKCS8_PBES2_PUB =
             "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBKe72vZprXYPYChyhrQ2AtWQJ55eL0OPUfFbrzho4A7JHMrAc1fxLraKO6dZFDCj/9Raj791qgHJrcF7DbJWdas="
+    }
 
-        @JvmStatic
-        @BeforeClass
-        fun installBc() {
-            if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) !is BouncyCastleProvider) {
-                Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-                Security.insertProviderAt(BouncyCastleProvider(), 1)
+    private fun fixture(name: String): String = checkNotNull(javaClass.getResource("/keys/corpus/$name")).readText()
+
+    private fun inspect(pem: String, passphrase: String = "", comment: String? = null): ParsedKey =
+        (SshKeys.inspectPrivateKey(pem, passphrase, comment) as KeyParseResult.Ok).key
+
+    @Test fun generatedKeysRoundTripWithAndWithoutEncryption() {
+        for ((algorithm, type) in listOf(KeyGenAlgorithm.ED25519 to "ssh-ed25519", KeyGenAlgorithm.RSA_4096 to "ssh-rsa")) {
+            for (pass in listOf("", "  correct horse battery staple  ")) {
+                val generated = SshKeys.generate(algorithm, pass, "sec\nkey")
+                val pem = generated.privateKeyPem
+                assertTrue(pem.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n"))
+                assertTrue(pem.endsWith("-----END OPENSSH PRIVATE KEY-----"))
+                assertEquals(pass.isNotEmpty(), SshKeys.isEncryptedPrivateKey(pem))
+                assertEquals(algorithm.defaultName, generated.algorithmLabel)
+                assertEquals("sec key", generated.comment)
+                assertTrue(generated.publicKey.startsWith("$type "))
+                assertTrue(generated.publicKey.endsWith(" sec key"))
+                assertTrue(generated.fingerprint.startsWith("SHA256:"))
+                val loaded = inspect(pem, pass)
+                assertEquals(generated.publicKey, loaded.publicKey)
+                assertEquals(generated.fingerprint, loaded.fingerprint)
+                assertEquals(pass, loaded.passphrase)
+                if (pass.isNotEmpty()) {
+                    assertEquals(KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED), SshKeys.inspectPrivateKey(pem))
+                    assertEquals(KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE), SshKeys.inspectPrivateKey(pem, "wrong"))
+                }
             }
         }
     }
 
-    private fun verifySshSignature(pem: String, passphrase: String) {
-        verifySshSignature(OpenSSHKeyV1KeyFile().apply { init(pem, null, keyPasswordFinder(passphrase)) })
-        // The authentication path decrypts in the core and hands sshj a plain key.
-        verifySshSignature(SshKeys.loadKeyProvider(pem, passphrase)!!)
-    }
-
-    private fun verifySshSignature(kp: KeyProvider) {
-        val challenge = "moke-ssh-key-verification-payload".toByteArray(Charsets.UTF_8)
-        val alg: KeyAlgorithm = DefaultConfig().keyAlgorithms
-            .map { it.create() }
-            .firstOrNull { it.keyFormat == kp.type }
-            ?: error("Missing sshj KeyAlgorithm for ${kp.type}")
-        val signer = alg.newSignature()
-        assertNotNull(signer)
-        signer.initSign(kp.private)
-        signer.update(challenge)
-        val wireSig = Buffer.PlainBuffer()
-            .putString(signer.signatureName)
-            .putBytes(signer.encode(signer.sign()))
-            .compactData
-
-        val verifier = alg.newSignature()
-        verifier.initVerify(kp.public)
-        verifier.update(challenge)
-        assertTrue("SSH signature verification failed for ${kp.type}", verifier.verify(wireSig))
-    }
-
-    @Test
-    fun `generate Ed25519 plain and encrypted keys load in sshj and sign`() {
-        val plain = SshKeys.generate(KeyGenAlgorithm.ED25519, passphrase = "", comment = "work-laptop")
-        assertTrue(plain.privateKeyPem.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n"))
-        assertTrue(plain.privateKeyPem.endsWith("-----END OPENSSH PRIVATE KEY-----"))
-        assertEquals("Ed25519", plain.algorithmLabel)
-        assertEquals("work-laptop", plain.comment)
-        assertTrue(plain.fingerprint.startsWith("SHA256:"))
-        assertTrue(plain.publicKey.startsWith("ssh-ed25519 "))
-        assertTrue(plain.publicKey.endsWith(" work-laptop"))
-        verifySshSignature(plain.privateKeyPem, "")
-
-        val pass = "  correct horse battery staple  "
-        val enc = SshKeys.generate(KeyGenAlgorithm.ED25519, passphrase = pass, comment = "sec\nkey")
-        assertEquals("Ed25519", enc.algorithmLabel)
-        assertEquals("sec key", enc.comment)
-        assertTrue(enc.publicKey.endsWith(" sec key"))
-        verifySshSignature(enc.privateKeyPem, pass)
-
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(enc.privateKeyPem, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(enc.privateKeyPem, "wrong"),
-        )
-        assertThrows(KeyDecryptionFailedException::class.java) { SshKeys.loadKeyProvider(enc.privateKeyPem, "wrong") }
-        assertThrows(KeyDecryptionFailedException::class.java) { SshKeys.loadKeyProvider(enc.privateKeyPem, "") }
-        assertNull(SshKeys.loadKeyProvider("not a key", ""))
-    }
-
-    @Test
-    fun `generate RSA 4096 plain and encrypted keys load in OpenSSHKeyV1KeyFile and sign`() {
-        val plain = SshKeys.generate(KeyGenAlgorithm.RSA_4096, passphrase = "", comment = "prod-rsa")
-        assertEquals("RSA 4096", plain.algorithmLabel)
-        assertEquals("prod-rsa", plain.comment)
-        assertTrue(plain.fingerprint.startsWith("SHA256:"))
-        assertTrue(plain.publicKey.startsWith("ssh-rsa "))
-        assertTrue(plain.publicKey.endsWith(" prod-rsa"))
-        verifySshSignature(plain.privateKeyPem, "")
-
-        // Also verify JCA SHA256withRSA (rsa-sha2-256) using the decoded CRT private key.
-        val kp = OpenSSHKeyV1KeyFile().apply { init(plain.privateKeyPem, null, null) }
-        val data = "rsa-crt-check".toByteArray(Charsets.UTF_8)
-        val jcaSig = Signature.getInstance("SHA256withRSA").apply {
-            initSign(kp.private)
-            update(data)
-        }.sign()
-        val jcaVer = Signature.getInstance("SHA256withRSA").apply {
-            initVerify(kp.public)
-            update(data)
+    @Test fun onlyAnEmptyPassphraseOmitsEncryption() {
+        assertFalse(SshKeys.isEncryptedPrivateKey(SshKeys.generate(KeyGenAlgorithm.ED25519).privateKeyPem))
+        for (pass in listOf(" ", "   ", "\t", " \t\n ", " secret", "secret ", " secret ", "a  b", "\tsecret\n")) {
+            val generated = SshKeys.generate(KeyGenAlgorithm.ED25519, pass)
+            val pem = generated.privateKeyPem
+            assertTrue(SshKeys.isEncryptedPrivateKey(pem))
+            assertEquals(generated.fingerprint, inspect(pem, pass).fingerprint)
+            val changed = pass.trim().replace("  ", " ")
+            val expected = if (changed.isEmpty()) KeyParseError.PASSPHRASE_REQUIRED else KeyParseError.WRONG_PASSPHRASE
+            assertEquals(KeyParseResult.Invalid(expected), SshKeys.inspectPrivateKey(pem, changed))
         }
-        assertTrue(jcaVer.verify(jcaSig))
-
-        val enc = SshKeys.generate(KeyGenAlgorithm.RSA_4096, passphrase = "rsa-secret-pass", comment = "enc-rsa")
-        assertEquals("RSA 4096", enc.algorithmLabel)
-        assertEquals("enc-rsa", enc.comment)
-        verifySshSignature(enc.privateKeyPem, "rsa-secret-pass")
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(enc.privateKeyPem, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(enc.privateKeyPem, "bad-pass"),
-        )
     }
 
-    @Test
-    fun `import traditional PKCS1 plain and Proc-Type encrypted RSA keys`() {
-        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
-        val pair = kpg.generateKeyPair()
+    @Test fun encryptedAndPlainEncodingsKeepTheirPublicIdentity() {
+        val rsa = inspect(fixture("osl-rsa-pkcs1-plain"))
+        assertEquals("RSA 2048", rsa.algorithmLabel)
+        val encrypted = inspect(fixture("osl-rsa-pkcs1-aes192"), "pw-test", "imported")
+        assertTrue(encrypted.publicKey.endsWith(" imported"))
+        assertEquals(rsa.fingerprint, encrypted.fingerprint)
+        assertEquals(rsa.fingerprint, inspect(fixture("osl-rsa-p8-plain")).fingerprint)
+        assertEquals(rsa.fingerprint, inspect(fixture("osl-rsa-p8-pbes1-sha1-3des"), "pw-test").fingerprint)
 
-        val plainPem = StringWriter().also { out ->
-            JcaPEMWriter(out).use { it.writeObject(pair) }
-        }.toString()
-        val parsedPlain = (SshKeys.inspectPrivateKey(plainPem) as KeyParseResult.Ok).key
-        assertEquals("RSA 2048", parsedPlain.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(pair.public), parsedPlain.fingerprint)
-
-        val encPem = StringWriter().also { out ->
-            val enc = JcePEMEncryptorBuilder("AES-128-CBC")
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .build("pem-pass".toCharArray())
-            JcaPEMWriter(out).use { it.writeObject(pair, enc) }
-        }.toString()
-        assertTrue(encPem.contains("Proc-Type: 4,ENCRYPTED"))
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(encPem, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(encPem, "wrong-pass"),
-        )
-        val parsedEnc = (SshKeys.inspectPrivateKey(encPem, "pem-pass", commentOverride = "imported") as KeyParseResult.Ok).key
-        assertEquals("RSA 2048", parsedEnc.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(pair.public), parsedEnc.fingerprint)
-        assertTrue(parsedEnc.publicKey.endsWith(" imported"))
-
-        // Proc-Type encrypted ECDSA P-256 (including optional leading `EC PARAMETERS` block) and DSA keys.
-        val ecGen = KeyPairGenerator.getInstance("EC", BouncyCastleProvider.PROVIDER_NAME).apply {
-            initialize(java.security.spec.ECGenParameterSpec("secp256r1"), SecureRandom())
-        }
-        val ecPair = ecGen.generateKeyPair()
-        val encEcPem = StringWriter().also { out ->
-            val enc = JcePEMEncryptorBuilder("AES-128-CBC")
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .build("ec-pem-pass".toCharArray())
-            JcaPEMWriter(out).use {
-                it.writeObject(
-                    org.bouncycastle.util.io.pem.PemObject(
-                        "EC PARAMETERS",
-                        org.bouncycastle.asn1.sec.SECNamedCurves.getOID("secp256r1").encoded,
-                    )
-                )
-                it.writeObject(ecPair, enc)
-            }
-        }.toString()
-        assertTrue(encEcPem.contains("BEGIN EC PARAMETERS"))
-        assertTrue(encEcPem.contains("Proc-Type: 4,ENCRYPTED"))
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(encEcPem, "wrong-ec"),
-        )
-        val parsedEcProc = (SshKeys.inspectPrivateKey(encEcPem, "ec-pem-pass") as KeyParseResult.Ok).key
-        assertEquals("ECDSA P-256", parsedEcProc.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(ecPair.public), parsedEcProc.fingerprint)
-
-        val dsaPair = KeyPairGenerator.getInstance("DSA", BouncyCastleProvider.PROVIDER_NAME)
-            .apply { initialize(1024, SecureRandom()) }
-            .generateKeyPair()
-        val encDsaPem = StringWriter().also { out ->
-            val enc = JcePEMEncryptorBuilder("DES-EDE3-CBC")
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .build("dsa-pass".toCharArray())
-            JcaPEMWriter(out).use { it.writeObject(dsaPair, enc) }
-        }.toString()
-        val parsedDsaProc = (SshKeys.inspectPrivateKey(encDsaPem, "dsa-pass") as KeyParseResult.Ok).key
-        assertEquals("DSA 1024", parsedDsaProc.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(dsaPair.public), parsedDsaProc.fingerprint)
+        val ed = inspect(fixture("osl-ed25519-p8-plain"), comment = "p8-ed")
+        assertEquals("Ed25519", ed.algorithmLabel)
+        assertTrue(ed.publicKey.endsWith(" p8-ed"))
+        assertEquals(ed.fingerprint, inspect(fixture("osl-ed25519-p8-pbes2-aes256"), "pw-test").fingerprint)
     }
 
-    @Test
-    fun `import PKCS8 plain and PBES1 PBES2 encrypted keys including Ed25519`() {
-        // 1. OpenSSL / ssh-keygen ECDSA P-256 PKCS#8 (PBES2 encrypted + decrypted plain PKCS#8).
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(ECDSA_PKCS8_PBES2, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(ECDSA_PKCS8_PBES2, "nope"),
-        )
-        val parsedEcEnc = (SshKeys.inspectPrivateKey(ECDSA_PKCS8_PBES2, "pw123") as KeyParseResult.Ok).key
-        assertEquals("ECDSA P-256", parsedEcEnc.algorithmLabel)
-        assertEquals("ssh-ecdsa-nistp256@openssh.com", parsedEcEnc.publicKey.substringBefore(' ').let {
-            // Standard SSH wire name for ECDSA P-256 is ecdsa-sha2-nistp256
-            if (it == "ecdsa-sha2-nistp256") "ssh-ecdsa-nistp256@openssh.com" else it
-        })
-        assertTrue(parsedEcEnc.publicKey.startsWith("ecdsa-sha2-nistp256 $ECDSA_PKCS8_PBES2_PUB"))
+    @Test fun traditionalEncryptedKeysSupportLeadingParametersAndDsa() {
+        val ec = fixture("py-ec256-params-aes128")
+        assertTrue(ec.contains("BEGIN EC PARAMETERS"))
+        assertEquals(KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE), SshKeys.inspectPrivateKey(ec, "wrong"))
+        assertEquals("ECDSA P-256", inspect(ec, "pw-test").algorithmLabel)
+        assertEquals("DSA 1024", inspect(fixture("py-dsa-pkcs1-des3"), "pw-test").algorithmLabel)
+    }
 
-        val viaAuthLoader = SshKeys.loadKeyProvider(parsedEcEnc.privateKeyPem, "pw123")!!
-        assertEquals(parsedEcEnc.fingerprint, HostKeyFingerprint.of(viaAuthLoader.public))
-
-        // 2. RSA PKCS#8 (plain & PBES1 encrypted).
-        val rsaPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }.generateKeyPair()
-        val plainRsaPkcs8 = StringWriter().also { out ->
-            JcaPEMWriter(out).use { it.writeObject(JcaPKCS8Generator(rsaPair.private, null)) }
-        }.toString()
-        val parsedRsaPlain = (SshKeys.inspectPrivateKey(plainRsaPkcs8) as KeyParseResult.Ok).key
-        assertEquals("RSA 2048", parsedRsaPlain.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(rsaPair.public), parsedRsaPlain.fingerprint)
-
-        val encRsaPkcs8 = StringWriter().also { out ->
-            val encryptor = JceOpenSSLPKCS8EncryptorBuilder(ASN1ObjectIdentifier(JceOpenSSLPKCS8EncryptorBuilder.PBE_SHA1_3DES))
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .setPassword("p8-pass".toCharArray())
-                .build()
-            JcaPEMWriter(out).use { it.writeObject(JcaPKCS8Generator(rsaPair.private, encryptor)) }
-        }.toString()
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(encRsaPkcs8, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(encRsaPkcs8, "nope"),
-        )
-        val parsedRsaEnc = (SshKeys.inspectPrivateKey(encRsaPkcs8, "p8-pass") as KeyParseResult.Ok).key
-        assertEquals("RSA 2048", parsedRsaEnc.algorithmLabel)
-        assertEquals(HostKeyFingerprint.of(rsaPair.public), parsedRsaEnc.fingerprint)
-
-        // 3. PKCS#8 Ed25519 (plain & PBES2 encrypted) converts cleanly in memory and can sign SSH payloads.
-        val edGen = KeyPairGenerator.getInstance("Ed25519", BouncyCastleProvider.PROVIDER_NAME)
-        val edPair = edGen.generateKeyPair()
-        val plainEdPkcs8 = StringWriter().also { out ->
-            JcaPEMWriter(out).use { it.writeObject(JcaPKCS8Generator(edPair.private, null)) }
-        }.toString()
-        val parsedEdPlain = (SshKeys.inspectPrivateKey(plainEdPkcs8, commentOverride = "p8-ed") as KeyParseResult.Ok).key
-        assertEquals("Ed25519", parsedEdPlain.algorithmLabel)
-        assertTrue(parsedEdPlain.publicKey.startsWith("ssh-ed25519 "))
-        assertTrue(parsedEdPlain.publicKey.endsWith(" p8-ed"))
-
-        val encEdPkcs8 = StringWriter().also { out ->
-            val encryptor = JceOpenSSLPKCS8EncryptorBuilder(ASN1ObjectIdentifier(JceOpenSSLPKCS8EncryptorBuilder.AES_256_CBC))
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .setPassword("ed-pass".toCharArray())
-                .build()
-            JcaPEMWriter(out).use { it.writeObject(JcaPKCS8Generator(edPair.private, encryptor)) }
-        }.toString()
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
-            SshKeys.inspectPrivateKey(encEdPkcs8, ""),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
-            SshKeys.inspectPrivateKey(encEdPkcs8, "wrong"),
-        )
-        val parsedEdEnc = (SshKeys.inspectPrivateKey(encEdPkcs8, "ed-pass") as KeyParseResult.Ok).key
-        assertEquals("Ed25519", parsedEdEnc.algorithmLabel)
-        assertEquals(parsedEdPlain.fingerprint, parsedEdEnc.fingerprint)
-
-        val kp = SshKeys.loadKeyProvider(encEdPkcs8.trim(), "ed-pass")!!
-        val payload = "moke-pkcs8-ed25519-auth".toByteArray(Charsets.UTF_8)
-        val signer = com.hierynomus.sshj.signature.SignatureEdDSA.Factory().create()
-        signer.initSign(kp.private)
-        signer.update(payload, 0, payload.size)
-        val sig = signer.encode(signer.sign())
-        val verifier = com.hierynomus.sshj.signature.SignatureEdDSA.Factory().create()
-        verifier.initVerify(kp.public)
-        verifier.update(payload, 0, payload.size)
-        assertTrue(verifier.verify(net.schmizz.sshj.common.Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(sig).compactData))
+    @Test fun encryptedPkcs8ProducesTheExpectedEcdsaPublicKey() {
+        assertEquals(KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED), SshKeys.inspectPrivateKey(ECDSA_PKCS8_PBES2))
+        assertEquals(KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE), SshKeys.inspectPrivateKey(ECDSA_PKCS8_PBES2, "wrong"))
+        val parsed = inspect(ECDSA_PKCS8_PBES2, "pw123")
+        assertEquals("ECDSA P-256", parsed.algorithmLabel)
+        assertEquals("ecdsa-sha2-nistp256 $ECDSA_PKCS8_PBES2_PUB", parsed.publicKey)
     }
 
     @Test
     fun `Proc-Type encrypted wrong passphrases never misclassify as INVALID_KEY on padding collision`() {
-        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom(ByteArray(32) { 7 })) }
-        val pair = kpg.generateKeyPair()
-        val encPem = StringWriter().also { out ->
-            val enc = JcePEMEncryptorBuilder("AES-128-CBC")
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                .build("actual-pass".toCharArray())
-            JcaPEMWriter(out).use { it.writeObject(pair, enc) }
-        }.toString()
-
+        val encPem = fixture("pem-rsa2048-enc")
+        assertTrue(encPem.contains("DEK-Info: AES-128-CBC"))
+        assertEquals("RSA 2048", inspect(encPem, "pw-test").algorithmLabel)
         // Across 1,500 wrong passphrases (~6 expected 1/256 PKCS#7 padding collisions), every failure must be WRONG_PASSPHRASE.
         for (i in 0 until 1500) {
             assertEquals(
@@ -355,22 +130,7 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
             KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
             SshKeys.inspectPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"),
         )
-        val b64Block48 = org.bouncycastle.util.encoders.Base64.toBase64String(ByteArray(48))
-        val validHeaderPuttyV3 = """
-            PuTTY-User-Key-File-3: ssh-ed25519
-            Encryption: aes256-cbc
-            Comment: ppk-comment
-            Public-Lines: 1
-            AAAA
-            Key-Derivation: Argon2id
-            Argon2-Memory: 64
-            Argon2-Passes: 2
-            Argon2-Parallelism: 1
-            Argon2-Salt: 00112233445566778899aabbccddeeff
-            Private-Lines: 1
-            $b64Block48
-            Private-MAC: 0000000000000000000000000000000000000000000000000000000000000000
-        """.trimIndent()
+        val validHeaderPuttyV3 = fixture("bad-ppk3-zero-mac")
         assertEquals(
             KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED),
             SshKeys.inspectPrivateKey(validHeaderPuttyV3, ""),
@@ -383,74 +143,21 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
 
     @Test
     fun `enforces PEM size cap, KDF DoS bounds, UTF-8 BOM normalization, and control-char comment sanitization`() {
-        // 1. Input size cap (> 256 KiB normalized -> INVALID_KEY).
+        // Input size cap (> 256 KiB normalized -> INVALID_KEY).
         val oversized = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "A".repeat(260 * 1024) + "\n-----END OPENSSH PRIVATE KEY-----"
         assertEquals(
             KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
             SshKeys.inspectPrivateKey(oversized, "pass"),
         )
 
-        // 2. OpenSSH bcrypt rounds / salt bounds rejected before running KDF.
-        fun craftedOpenSshBcrypt(saltLen: Int, rounds: Long): String {
-            val kdfOpts = Buffer.PlainBuffer()
-                .putBytes(ByteArray(saltLen))
-                .putUInt32(rounds)
-                .compactData
-            val outer = Buffer.PlainBuffer()
-                .putRawBytes("openssh-key-v1\u0000".toByteArray(Charsets.US_ASCII))
-                .putString("aes256-ctr")
-                .putString("bcrypt")
-                .putBytes(kdfOpts)
-                .putUInt32(1L)
-                .putBytes(ByteArray(16))
-                .putBytes(ByteArray(32))
-                .compactData
-            val b64 = org.bouncycastle.util.encoders.Base64.toBase64String(outer)
-            return "-----BEGIN OPENSSH PRIVATE KEY-----\n$b64\n-----END OPENSSH PRIVATE KEY-----"
+        for (name in listOf(
+            "bad-ossh-bcrypt-rounds2048", "bad-ossh-bcrypt-salt4", "bad-ossh-bcrypt-rounds0",
+            "ppk3-ed25519-argon-memory-high", "ppk3-ed25519-argon-passes-high", "bad-ppk3-parallelism16",
+        )) {
+            assertEquals(name, KeyParseResult.Invalid(KeyParseError.INVALID_KEY), SshKeys.inspectPrivateKey(fixture(name), "pass"))
         }
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedOpenSshBcrypt(saltLen = 16, rounds = 2048L), "pass"),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedOpenSshBcrypt(saltLen = 4, rounds = 16L), "pass"),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedOpenSshBcrypt(saltLen = 16, rounds = 0L), "pass"),
-        )
 
-        // 3. PPK v3 Argon2 memory / passes / parallelism bounds rejected before running Argon2.
-        fun craftedPpkV3(memory: Int, passes: Int, parallelism: Int): String = """
-            PuTTY-User-Key-File-3: ssh-ed25519
-            Encryption: aes256-cbc
-            Comment: dos-test
-            Public-Lines: 1
-            AAAA
-            Key-Derivation: Argon2id
-            Argon2-Memory: $memory
-            Argon2-Passes: $passes
-            Argon2-Parallelism: $parallelism
-            Argon2-Salt: 00112233445566778899aabbccddeeff
-            Private-Lines: 1
-            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-            Private-MAC: 0000000000000000000000000000000000000000000000000000000000000000
-        """.trimIndent()
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedPpkV3(memory = 512 * 1024, passes = 2, parallelism = 1), "pass"),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedPpkV3(memory = 64, passes = 100, parallelism = 1), "pass"),
-        )
-        assertEquals(
-            KeyParseResult.Invalid(KeyParseError.INVALID_KEY),
-            SshKeys.inspectPrivateKey(craftedPpkV3(memory = 64, passes = 2, parallelism = 16), "pass"),
-        )
-
-        // 4. UTF-8 BOM normalization + terminal escape / Unicode separator stripping in comments.
+        // UTF-8 BOM normalization + terminal escape / Unicode separator stripping in comments.
         val generated = SshKeys.generate(KeyGenAlgorithm.ED25519, comment = "clean")
         val withBom = "\uFEFF" + generated.privateKeyPem.replace("\n", "\r\n") + "\r\n"
         val evilComment = "ops\u001b[31m-injected\u0007\u0085line2\u2028line3\u2029end\t!"

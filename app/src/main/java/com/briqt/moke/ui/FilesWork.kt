@@ -60,7 +60,7 @@ internal class FilesWork<C : Closeable> {
         if (!current(ticket)) false else { update(); true }
     }
 
-    /** sshj does not support concurrent SFTP operations or cancellation of every blocking call. */
+    /** Serialize page operations and check the ticket again after waiting for the lock. */
     suspend fun <T> execute(ticket: Ticket<C>, action: (C) -> T): T = ticket.page.io.withLock {
         currentCoroutineContext().ensureActive()
         if (!current(ticket)) throw ObsoleteFilesOperation()

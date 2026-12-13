@@ -141,8 +141,7 @@ android {
                 "META-INF/NOTICE.txt",
                 "META-INF/NOTICE.md",
                 "META-INF/INDEX.LIST",
-                "META-INF/*.kotlin_module",
-                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+                "META-INF/*.kotlin_module"
             )
         }
     }
@@ -167,11 +166,6 @@ dependencies {
 
     implementation(files(netbridgeAar))
     implementation(variantOf(libs.jna) { artifactType("aar") })
-
-    // SSH 传输（引导 + 交互）
-    implementation(libs.sshj)
-    implementation(libs.bouncycastle.prov)
-    implementation(libs.bouncycastle.pkix)
     implementation(libs.okhttp)
 
     debugImplementation(libs.androidx.ui.tooling)
@@ -180,6 +174,10 @@ dependencies {
     testImplementation(libs.org.json)
     testImplementation(libs.jna)
     testImplementation(libs.robolectric)
+    constraints {
+        // Keep the test runner's transitive provider on the verified version.
+        testImplementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    }
     testImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

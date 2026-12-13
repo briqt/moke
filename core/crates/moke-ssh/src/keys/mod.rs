@@ -22,7 +22,7 @@ mod wire;
 use ssh_key::encoding::{Encode, base64::Base64, base64::Encoding};
 use ssh_key::private::KeypairData;
 use ssh_key::public::KeyData;
-use ssh_key::{EcdsaCurve, HashAlg, LineEnding, PrivateKey};
+use ssh_key::{EcdsaCurve, HashAlg, PrivateKey};
 use zeroize::Zeroizing;
 
 pub use generate::{GenerateError, generate};
@@ -146,28 +146,6 @@ pub fn with_comment_if_blank(public_key: &str, comment: &str, fallback: &str) ->
     } else {
         format!("{public_key} {clean}")
     }
-}
-
-/// The key decrypted into a plain form older loaders read: unencrypted `openssh-key-v1`,
-/// or a traditional `DSA PRIVATE KEY` block for DSA. Accepts exactly what [`inspect`] accepts.
-pub fn to_unencrypted_pem(pem: &str, passphrase: &str) -> Result<Zeroizing<String>, KeyError> {
-    let (_, loaded) = load_keypair(pem, passphrase)?;
-    PublicParts::of(&loaded.keypair).ok_or(KeyError::Invalid)?;
-    if let KeypairData::Dsa(dsa) = &loaded.keypair {
-        let public = dsa.public();
-        let der = Zeroizing::new(der::encode_uint_sequence(&[
-            &[0],
-            public.p().as_bytes(),
-            public.q().as_bytes(),
-            public.g().as_bytes(),
-            public.y().as_bytes(),
-            dsa.private().as_bytes(),
-        ]));
-        return Ok(Zeroizing::new(pem_armor("DSA PRIVATE KEY", &der)));
-    }
-    PrivateKey::new(loaded.keypair, "")
-        .and_then(|key| key.to_openssh(LineEnding::LF))
-        .map_err(|_| KeyError::Invalid)
 }
 
 /// Decodes a private key for authentication. Accepts exactly what [`inspect`] accepts, with
@@ -332,18 +310,6 @@ pub(crate) fn decode_base64(b64: &str) -> Option<Zeroizing<Vec<u8>>> {
     let len = Base64::decode(compact.as_bytes(), &mut bytes).ok()?.len();
     bytes.truncate(len);
     Some(bytes)
-}
-
-fn pem_armor(label: &str, der: &[u8]) -> String {
-    let b64 = Zeroizing::new(Base64::encode_string(der));
-    let mut out = String::with_capacity(b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 40);
-    out.push_str(&format!("-----BEGIN {label}-----\n"));
-    for chunk in b64.as_bytes().chunks(64) {
-        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-        out.push('\n');
-    }
-    out.push_str(&format!("-----END {label}-----\n"));
-    out
 }
 
 /// Number of significant bits of a big-endian magnitude.

@@ -23,8 +23,6 @@ object CrashSanitizer {
         "kotlinx.",
         "android.",
         "androidx.",
-        "org.bouncycastle.",
-        "net.schmizz.",
         "okhttp3.",
         "okio.",
         "dalvik.",

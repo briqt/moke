@@ -2,11 +2,9 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SshHostKeyInfo
 import com.briqt.moke.core.uniffi.SshHostKeyVerdict
 import com.briqt.moke.localized
-import net.schmizz.sshj.common.KeyType
-import net.schmizz.sshj.transport.verification.HostKeyVerifier
-import java.security.PublicKey
 
 /**
  * TOFU（Trust On First Use）主机密钥校验：
@@ -17,34 +15,25 @@ import java.security.PublicKey
  * TOFU 的全部安全性都押在"第一次连的是真主机"上：那一刻若被中间人截住，假指纹一入库，
  * 后面每次校验都只会稳稳确认那把假密钥——所以默认要问一次。
  */
-class MokeHostKeyVerifier(
+internal class MokeHostKeyVerifier(
     private val known: KnownHosts,
     private val context: Context,
     private val onMessage: (String) -> Unit,
     /** 经网络到达时的指纹命名空间（网络 id）；null = 直连，沿用旧键。 */
     private val namespace: String? = null,
-) : HostKeyVerifier {
-
-    override fun verify(hostname: String, port: Int, key: PublicKey): Boolean =
-        verifyFingerprint(
-            hostname, port, HostKeyFingerprint.of(key), keyTypeOf(HostKeyFingerprint.hostKeyOf(key)),
-            legacy = { HostKeyFingerprint.legacyOf(key) },
-        ) == SshHostKeyVerdict.TRUST
-
-    internal fun verifyFingerprint(
+) {
+    fun verifyFingerprint(
         hostname: String,
         port: Int,
-        fp: String,
-        keyType: String,
-        legacy: () -> String?,
+        key: SshHostKeyInfo,
         owner: TailscaleSshAuth.Owner? = null,
     ): SshHostKeyVerdict {
         val id = KnownHosts.idOf(hostname, port, namespace)
-        val address = KnownHosts.idOf(hostname, port)
-        val saved = known.stored(id)
-        return when (HostKeyFingerprint.check(saved, fp, legacy)) {
-            HostKeyFingerprint.Result.UNKNOWN -> {
-                if (!HostKeyPrompt.autoTrust && !HostKeyPrompt.ask(id, fp, keyType, owner)) {
+        val fp = key.sha256
+        return when (val saved = known.stored(id)) {
+            null -> {
+                val address = KnownHosts.idOf(hostname, port)
+                if (!HostKeyPrompt.autoTrust && !HostKeyPrompt.ask(id, fp, key.keyType, owner)) {
                     onMessage(context.localized(R.string.hostkey_rejected, address).replace("\n", "\r\n"))
                     return SshHostKeyVerdict.REJECT
                 }
@@ -52,27 +41,17 @@ class MokeHostKeyVerifier(
                 onMessage(context.localized(R.string.hostkey_first_seen, address, fp))
                 SshHostKeyVerdict.TRUST
             }
-            HostKeyFingerprint.Result.MATCH -> SshHostKeyVerdict.TRUST
-            // 旧版存下的格式、且就是这把密钥：静默改存成新格式，用户无感。
-            HostKeyFingerprint.Result.LEGACY_MATCH -> {
+            fp -> SshHostKeyVerdict.TRUST
+            // Migrate only the legacy digest of the same server key.
+            key.legacySpkiSha256 -> {
                 known.store(id, fp)
                 SshHostKeyVerdict.TRUST
             }
-            HostKeyFingerprint.Result.CHANGED -> {
-                val savedFp = saved.orEmpty()
-                onMessage(context.localized(R.string.hostkey_changed, savedFp, fp).replace("\n", "\r\n"))
-                HostKeyChangePrompt.offer(id, savedFp, fp)
+            else -> {
+                onMessage(context.localized(R.string.hostkey_changed, saved, fp).replace("\n", "\r\n"))
+                HostKeyChangePrompt.offer(id, saved, fp)
                 SshHostKeyVerdict.CHANGED
             }
         }
     }
-
-    // sshj 用于主机密钥算法协商；TOFU 场景无偏好，返回空表示不限定。
-    override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
-
-    /** 密钥算法名（ssh-ed25519 / ssh-rsa …）；sshj 认不出就退回 JCA 的算法名。 */
-    private fun keyTypeOf(key: PublicKey): String =
-        runCatching { KeyType.fromKey(key).toString() }.getOrNull()
-            ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
-            ?: key.algorithm.orEmpty()
 }

@@ -156,6 +156,15 @@ mod tests {
         out.append(b"y");
         out.append(b"z");
         assert_eq!(out.text(), None);
-        assert_eq!(Output(Some(vec![0xff])).text(), None);
+        for invalid in [
+            vec![0xff],
+            vec![0xc3, 0x28],
+            vec![0xe4, 0xb8],
+            vec![0xc0, 0xaf],
+            vec![0xed, 0xa0, 0x80],
+            vec![0xf4, 0x90, 0x80, 0x80],
+        ] {
+            assert_eq!(Output(Some(invalid)).text(), None);
+        }
     }
 }

@@ -132,9 +132,7 @@ internal class RustSshHooks(
             hostKeyNotice = notice
             onNotice(notice)
         }, hop.network()?.id)
-        verifier.verifyFingerprint(
-            host.host, host.port, key.sha256, key.keyType, legacy = { key.legacySpkiSha256 }, owner = promptOwner,
-        )
+        verifier.verifyFingerprint(host.host, host.port, key, promptOwner)
     }
 
     override fun credentials(hop: SshHop): SshCredential = callback {
