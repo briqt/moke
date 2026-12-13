@@ -139,7 +139,13 @@ class AttachmentsTest {
                 .apply { clipData = ClipData.newRawUri(null, second) }
             val receiver = Robolectric.buildActivity(ShareReceiverActivity::class.java, share).create().get()
             controller.newIntent(shadowOf(receiver).nextStartedActivity)
-            assertEquals(listOf(second, photo), vm.shareUpload.value)
+            val first = requireNotNull(vm.shareUpload.value)
+            assertEquals(listOf(second, photo), first.uris)
+            vm.requestShareUpload(first.uris)
+            val secondRequest = requireNotNull(vm.shareUpload.value)
+            assertFalse(vm.consumeShareUpload(first))
+            assertTrue(vm.consumeShareUpload(secondRequest))
+            assertNull(vm.shareUpload.value)
         } finally {
             controller.destroy()
         }

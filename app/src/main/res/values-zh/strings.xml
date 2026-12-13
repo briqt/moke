@@ -784,8 +784,16 @@
     <string name="attach_no_name">远端同名文件太多，无法创建新文件。</string>
     <string name="share_target_label">上传到终端</string>
     <plurals name="share_title">
-        <item quantity="other">上传 %1$d 个文件到</item>
+        <item quantity="other">%1$d 个文件</item>
     </plurals>
-    <string name="share_no_session">没有可以上传的会话。请先连接一台 SSH 或 mosh 主机。</string>
+    <string name="share_files_named">%1$s 等 %2$d 个文件</string>
+    <string name="share_upload_hint">上传到远端临时目录，完成后尝试插入路径，不发送回车</string>
+    <string name="share_submit">上传并插入路径</string>
+    <string name="share_no_session">暂无可接收附件的会话。先连接 SSH 或 mosh，再从终端选择附件。</string>
+    <string name="share_connect">去连接</string>
+    <string name="attach_upload_in_progress">正在上传</string>
+    <string name="attach_connecting">连接中</string>
+    <string name="attach_missing_user">缺少远端用户名</string>
+    <string name="attach_changed">会话已变化，请重新选择</string>
     <string name="share_no_files">只能把文件或图片分享到墨客。</string>
 </resources>

@@ -20,6 +20,9 @@ import org.robolectric.Robolectric
 import org.robolectric.annotation.GraphicsMode
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
+import com.briqt.moke.R
+import com.briqt.moke.ui.blocker
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
@@ -62,17 +65,32 @@ class AttachmentInsertionTest {
         }
     }
     private val session = TerminalSession(transport, 2000, controller)
-    private val ts = TermSession(
-        id = "s", host = Host().summary(), controller = controller, session = session, transport = transport,
+    private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
+        id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
         displayTitleState = MutableStateFlow(""), alive = MutableStateFlow(true), startedAt = 0,
         scripts = TmuxScripts("", ""), problemText = { "" },
     )
+    private val ts = target()
     private val uploads = AttachmentUploads(app, scope) { it === ts }
     private val receipt = AttachmentStatus.Uploaded(listOf("/dir/图.png", "/dir/b.txt"), "/dir", false)
 
     @After fun close() = scope.cancel()
+
+    @Test fun shareRejectsTelnetTemporaryReplacedAndFailedSessions() {
+        val anyCurrent = AttachmentUploads(app, scope) { true }
+        assertEquals(R.string.attach_session_gone, anyCurrent.blocker(target(Host(hostProtocol = HostProtocol.TELNET))))
+        assertEquals(R.string.attach_session_gone, anyCurrent.blocker(target(persistent = false)))
+        assertEquals(R.string.attach_session_gone, uploads.blocker(target()))
+        assertEquals(R.string.attach_connecting, uploads.blocker(ts))
+        ts.dataReady.value = true
+        assertEquals(R.string.attach_missing_user, uploads.blocker(ts))
+        ts.attachments.value = AttachmentStatus.Uploading(1, 0, null)
+        assertEquals(R.string.attach_upload_in_progress, uploads.blocker(ts))
+        ts.connectFailed.value = true
+        assertEquals(R.string.attach_session_gone, uploads.blocker(ts))
+    }
 
     @Test fun readyAndAcceptedAreBothRequiredToDismissTheReceipt() {
         ts.attachments.value = receipt

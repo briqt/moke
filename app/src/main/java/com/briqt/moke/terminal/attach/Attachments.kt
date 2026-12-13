@@ -98,3 +98,13 @@ object Attachments {
         return AttachmentSource(uri, name, runCatching { resolver.getType(uri) }.getOrNull(), size)
     }
 }
+
+/** Provider sizes are optional and untrusted. A partial or overflowing total is unknown. */
+internal fun knownTotalBytes(sizes: List<Long?>): Long? {
+    var total = 0L
+    for (size in sizes) {
+        if (size == null || size < 0L || size > Long.MAX_VALUE - total) return null
+        total += size
+    }
+    return total
+}

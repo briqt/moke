@@ -21,7 +21,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,10 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -397,29 +393,24 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     // Like notification navigation: wait until an edit or an unsaved file finishes instead of leaving it.
     val shareBlocked = screen is Screen.Edit || screen is Screen.NetworkEdit || screen is Screen.KeyEdit || screen is Screen.SyncSetup ||
         (screen is Screen.FileViewer && (fileViewerState.dirty || fileViewerState.saving))
-    if (!shareBlocked) shareUpload?.let { uris ->
-        val all by vm.sessions.sessions.collectAsState()
-        val uploads = vm.sessions.attachmentUploads
-        // Follows each session's state, so a target that drops while the dialog is open leaves the list.
-        val targets by remember(all) {
-            if (all.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList())
-            else kotlinx.coroutines.flow.combine(all.map { ts ->
-                kotlinx.coroutines.flow.combine(ts.alive, ts.connectFailed) { _, _ -> ts.takeIf(uploads::canTake) }
-            }) { it.filterNotNull() }
-        }.collectAsState(emptyList())
-        ShareTargetDialog(
-            files = uris.size,
-            targets = targets,
-            onPick = { ts ->
-                // The request stays until a batch is really accepted, so a busy or dropped target loses nothing.
-                if (uploads.start(ts, uris)) {
-                    vm.consumeShareUpload()
-                    if (screen is Screen.Files || screen is Screen.FileViewer) vm.closeFiles()
-                    screen = Screen.Terminal(ts.id)
-                }
-            },
-            onDismiss = vm::consumeShareUpload,
-        )
+    if (!shareBlocked) shareUpload?.let { request ->
+        key(request) {
+            fun finishShare(destination: Screen) {
+                if (!vm.consumeShareUpload(request)) return
+                if (screen is Screen.Files || screen is Screen.FileViewer) vm.closeFiles()
+                if (destination == Screen.Home) homeTab = HomeTab.Connections
+                screen = destination
+            }
+            ShareTargetSheet(
+                request = request,
+                sessions = sessions,
+                manager = vm.sessions,
+                isCurrent = { vm.shareUpload.value === request },
+                onAccepted = { finishShare(Screen.Terminal(it.id)) },
+                onConnect = { finishShare(Screen.Home) },
+                onDismiss = { vm.consumeShareUpload(request) },
+            )
+        }
     }
 
     // 系统返回键：二级页回其父；Home 非「连接」分区回「连接」；Home「连接」分区不拦截（退出 app）。
@@ -1287,38 +1278,4 @@ private fun <T> EditorRecord(
             }
         }
     }
-}
-
-/** 选择分享文件的目标会话：列出存活、能走 SFTP 的会话；一个都没有时说明原因。 */
-@Composable
-private fun ShareTargetDialog(
-    files: Int,
-    targets: List<com.briqt.moke.terminal.TermSession>,
-    onPick: (com.briqt.moke.terminal.TermSession) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val resources = androidx.compose.ui.platform.LocalResources.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(resources.getQuantityString(R.plurals.share_title, files, files)) },
-        text = {
-            if (targets.isEmpty()) {
-                Text(stringResource(R.string.share_no_session))
-            } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(targets, key = { it.id }) { ts ->
-                        val title by ts.displayTitle.collectAsState()
-                        androidx.compose.material3.ListItem(
-                            headlineContent = { Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                            supportingContent = { Text("${ts.host.username}@${ts.host.host} · ${ts.protocol}", maxLines = 1) },
-                            colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-                            modifier = Modifier.clickable { onPick(ts) },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    )
 }

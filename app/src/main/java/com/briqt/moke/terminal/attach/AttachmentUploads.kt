@@ -128,8 +128,8 @@ class AttachmentUploads(
     }
 
     /** Returns false when the session cannot take files now; the reason is shown to the user. */
-    fun start(ts: TermSession, uris: List<Uri>): Boolean {
-        if (!admissible(ts, uris)) return false
+    fun start(ts: TermSession, uris: List<Uri>, onRejected: ((Int) -> Unit)? = null): Boolean {
+        if (!admissible(ts, uris, onRejected)) return false
         pending.remove(ts.id)
         sources[ts.id] = uris
         val inputBefore = ts.userInputCount
@@ -218,26 +218,20 @@ class AttachmentUploads(
         batches.remove(id)?.cancel(scope)
     }
 
-    private fun admissible(ts: TermSession, uris: List<Uri>): Boolean {
-        if (uris.isEmpty()) return false
-        if (ts.host.isTelnet) {
-            ts.attachments.value = AttachmentStatus.Failed(appContext.localized(R.string.attach_telnet), canRetry = false)
-            return false
+    private fun admissible(ts: TermSession, uris: List<Uri>, onRejected: ((Int) -> Unit)? = null): Boolean {
+        val problem = when {
+            ts.host.isTelnet -> R.string.attach_telnet
+            !canTake(ts) -> R.string.attach_session_gone
+            batches[ts.id]?.job?.isActive == true -> R.string.attach_busy
+            uris.isEmpty() || !uris.all { Attachments.acceptable(appContext, it) } -> R.string.attach_unreadable
+            else -> return true
         }
-        if (!canTake(ts)) {
-            toast(R.string.attach_session_gone)
-            return false
+        when {
+            onRejected != null -> onRejected(problem)
+            problem == R.string.attach_session_gone || problem == R.string.attach_busy -> toast(problem)
+            else -> ts.attachments.value = AttachmentStatus.Failed(appContext.localized(problem), canRetry = false)
         }
-        if (batches[ts.id]?.job?.isActive == true) {
-            toast(R.string.attach_busy)
-            return false
-        }
-        // Every entry point lands here, so nothing this app may not read is ever opened.
-        if (!uris.all { Attachments.acceptable(appContext, it) }) {
-            ts.attachments.value = AttachmentStatus.Failed(appContext.localized(R.string.attach_unreadable), canRetry = false)
-            return false
-        }
-        return true
+        return false
     }
 
     private fun paneOf(ts: TermSession) = ts.tmuxState.value.currentPane?.let { it.binding to it.pane.id }
@@ -248,7 +242,7 @@ class AttachmentUploads(
             currentCoroutineContext().ensureActive()
             runCatching { Attachments.describe(appContext, it) }.getOrElse { throw AttachmentProblem(R.string.attach_unreadable) }
         }
-        val totalBytes = described.map { it.size }.takeIf { sizes -> sizes.all { it != null } }?.sumOf { it ?: 0L }
+        val totalBytes = knownTotalBytes(described.map { it.size })
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
         val job = currentCoroutineContext().job
         fun checkCurrent() {
