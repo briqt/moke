@@ -79,7 +79,7 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
         if let Some(v) = key.strip_prefix(MAGIC) {
             version = Some(v.parse::<u32>().ok()?);
         } else if key == "Public-Lines" || key == "Private-Lines" {
-            let count: usize = value.trim().parse().ok()?;
+            let count: usize = value.parse().ok()?;
             let mut b64 = Zeroizing::new(String::new());
             for _ in 0..count {
                 b64.push_str(lines.next()?);
@@ -102,8 +102,36 @@ fn parse(pem: &str) -> Option<Parsed<'_>> {
     })
 }
 
+impl Parsed<'_> {
+    /// Argon2 parameters as the decryptor will read them, whenever it would run Argon2.
+    fn kdf_ok(&self, pem: &str) -> bool {
+        if self.values.get("Encryption") != Some(&"aes256-cbc") {
+            return true;
+        }
+        let v3 = pem.starts_with("PuTTY-User-Key-File-3:");
+        if !v3 && !self.values.contains_key("Key-Derivation") {
+            return true;
+        }
+        let int = |name: &str| self.values.get(name).and_then(|v| v.parse::<i32>().ok());
+        matches!(
+            (int("Argon2-Memory"), int("Argon2-Passes"), int("Argon2-Parallelism")),
+            (Some(m), Some(t), Some(p))
+                if ARGON2_MEMORY_KIB.contains(&m) && ARGON2_PASSES.contains(&t) && ARGON2_PARALLELISM.contains(&p)
+        )
+    }
+}
+
+/// KDF bounds of the file as [`load`] reads it; text it cannot read passes, as loading fails anyway.
+pub(crate) fn has_safe_loaded_kdf(pem: &str) -> bool {
+    parse(pem).is_none_or(|parsed| parsed.kdf_ok(pem))
+}
+
 pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
     let parsed = parse(pem).ok_or(Fail::Invalid)?;
+    // Bounds are checked again on exactly the values the decryptor will use.
+    if !parsed.kdf_ok(pem) {
+        return Err(Fail::Invalid);
+    }
     let keypair = match parsed.values.get("Encryption").copied() {
         Some("none") => decode_plain(&parsed.public, &parsed.private).ok_or(Fail::Invalid)?,
         Some("aes256-cbc") => decode_encrypted(pem, passphrase)?,

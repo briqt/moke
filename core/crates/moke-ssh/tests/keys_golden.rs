@@ -12,16 +12,39 @@ use moke_ssh::keys::{self, KeyAlgorithm, KeyError};
 use russh::keys::ssh_key::HashAlg;
 use serde_json::Value;
 
-/// Inputs whose result intentionally differs from the frozen one.
+/// Cases whose result intentionally differs from the frozen one: file, passphrase (`None`
+/// for every passphrase) and the expected outcome, an error name or the fingerprint.
 ///
 /// - A PKCS #8 key on secp256k1 used to be shown as an ECDSA P-256 key with a public key
 ///   that is not a P-256 point; it is now rejected.
 /// - A SEC1 key whose embedded public point is compressed used to be rejected; the public
-///   point is now recomputed from the private scalar.
-const DEVIATIONS: &[(&str, &str)] = &[
-    ("osl-ec-k256-p8-plain", "INVALID_KEY"),
-    ("osl-ec256-compressed-plain", "OK"),
+///   point is now recomputed from the private scalar (fingerprint as `ssh-keygen -l` prints it).
+/// - PBES2 with single DES is unsupported; that is now reported as an invalid key instead of a
+///   wrong passphrase.
+/// - PKCS #5 v1.5 (PBES1) used the low byte of each passphrase character; the UTF-8 bytes are
+///   now used, as OpenSSL does when it writes such a file.
+const DEVIATIONS: &[(&str, Option<&str>, &str)] = &[
+    ("osl-ec-k256-p8-plain", None, "INVALID_KEY"),
+    (
+        "osl-ec256-compressed-plain",
+        None,
+        "SHA256:5tWYIiVxl5TbCoOqBY8NeomZqMDH4212ZG30D3G/VpU",
+    ),
+    ("osl-rsa-p8-pbes2-des", Some("wrong-pass"), "INVALID_KEY"),
+    ("osl-rsa-p8-pbes2-des", Some("pw-test"), "INVALID_KEY"),
+    (
+        "uni-osl-p8-pbes1-md5-des",
+        Some("p\u{e4}ssw\u{f6}rd \u{5bc6}\u{7801} \u{2713}"),
+        "SHA256:/iSSiQI6FiEYEJiM+8UfUeH7XhFjdNjZek6jM2DRlTo",
+    ),
 ];
+
+fn deviation(file: &str, passphrase: &str) -> Option<&'static str> {
+    DEVIATIONS
+        .iter()
+        .find(|(f, p, _)| *f == file && p.is_none_or(|p| p == passphrase))
+        .map(|(_, _, outcome)| *outcome)
+}
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keys")
@@ -53,9 +76,11 @@ fn inspect_matches_golden() {
         let pem = read(&format!("corpus/{file}"));
         let got = keys::inspect(&pem, passphrase, comment);
         let tag = format!("{file} [{passphrase:?}, {comment:?}]");
-        if let Some((_, outcome)) = DEVIATIONS.iter().find(|(f, _)| *f == file) {
-            let actual = got.as_ref().map_or_else(|e| error_name(*e), |_| "OK");
-            if actual != *outcome {
+        if let Some(outcome) = deviation(file, passphrase) {
+            let actual = got
+                .as_ref()
+                .map_or_else(|e| error_name(*e), |k| k.fingerprint.as_str());
+            if actual != outcome {
                 mismatches.push(format!("{tag}: deviation expects {outcome}, got {actual}"));
             }
             continue;
@@ -282,6 +307,45 @@ fn input_size_limits() {
     let huge_blank = " ".repeat(1024 * 1024 + 1);
     assert_eq!(keys::inspect(&huge_blank, "", None), Err(KeyError::Empty));
     assert!(!keys::is_encrypted(&huge_blank));
+}
+
+/// Inputs that would make key derivation or DSA set-up expensive are refused before that work.
+#[test]
+fn costly_parameters_are_rejected_quickly() {
+    let pass = "pw-test";
+    for (file, passphrase) in [
+        // First block asks for 8192 bcrypt rounds behind a non-canonical BEGIN line.
+        ("dos-ossh-shadowed-rounds", pass),
+        ("dos-ossh-shadowed-rounds", ""),
+        // PPK asking for 512 MiB of Argon2 memory with an OpenSSH block in its comment.
+        ("dos-ppk-argon2-behind-openssh-comment", pass),
+        ("dos-ppk-argon2-behind-openssh-comment", ""),
+        // DSA with a 16384-bit p.
+        ("dos-p8-dsa-p16384", ""),
+    ] {
+        let pem = read(&format!("corpus/{file}"));
+        let start = Instant::now();
+        assert_eq!(
+            keys::inspect(&pem, passphrase, None),
+            Err(KeyError::Invalid),
+            "{file}"
+        );
+        assert_eq!(
+            keys::load_private_key(&pem, Some(passphrase)).err(),
+            Some(KeyError::Invalid),
+            "{file}"
+        );
+        assert!(
+            keys::to_unencrypted_pem(&pem, passphrase).is_err(),
+            "{file}"
+        );
+        let elapsed = start.elapsed();
+        println!("{file} [{passphrase:?}]: rejected in {elapsed:?}");
+        assert!(elapsed.as_millis() < 500, "{file} took {elapsed:?}");
+    }
+    assert!(keys::is_encrypted(&read(
+        "corpus/dos-ppk-argon2-behind-openssh-comment"
+    )));
 }
 
 /// Prints the mean RSA-4096 generation time; run with `--ignored --nocapture`.

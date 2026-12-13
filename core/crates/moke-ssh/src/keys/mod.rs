@@ -197,6 +197,17 @@ pub(crate) fn load_keypair(pem: &str, passphrase: &str) -> Result<(String, Loade
         return Err(KeyError::PassphraseRequired);
     }
     match load(&normalized, passphrase) {
+        Ok(Loaded {
+            keypair: KeypairData::Dsa(dsa),
+            ..
+        }) if !dsa_bounds_ok(
+            dsa.public().p().as_bytes(),
+            dsa.public().q().as_bytes(),
+            dsa.private().as_bytes(),
+        ) =>
+        {
+            Err(KeyError::Invalid)
+        }
         Ok(loaded) => Ok((normalized, loaded)),
         Err(Fail::Invalid) => Err(KeyError::Invalid),
         Err(Fail::Decrypt) if passphrase.is_empty() => Err(KeyError::PassphraseRequired),
@@ -208,23 +219,55 @@ fn is_encrypted_normalized(pem: &str) -> bool {
     if pem.contains(pkcs::ENCRYPTED_PKCS8_BEGIN) || text::has_proc_type_encrypted(pem) {
         return true;
     }
+    let ppk_encrypted = || {
+        ppk::headers(pem)
+            .and_then(|h| h.get("encryption").cloned())
+            .is_some_and(|e| !e.eq_ignore_ascii_case("none"))
+    };
+    match detect(pem) {
+        Format::Ppk => return ppk_encrypted(),
+        Format::OpenSsh => {
+            if let Some(cipher) = openssh::loaded_cipher_name(pem) {
+                return cipher != "none";
+            }
+        }
+        Format::Pem | Format::Unknown => {}
+    }
     if let Some(cipher) = openssh::cipher_name(pem) {
         return cipher != "none";
     }
-    ppk::headers(pem)
-        .and_then(|h| h.get("encryption").cloned())
-        .is_some_and(|e| !e.eq_ignore_ascii_case("none"))
+    ppk_encrypted()
 }
 
-/// Rejects KDF work and memory parameters outside safe bounds before anything derives a key.
+/// Rejects KDF work and memory parameters outside safe bounds before anything derives a key:
+/// those of any embedded OpenSSH or PPK header, and those of the block that will be loaded.
 fn has_safe_kdf_parameters(pem: &str) -> bool {
-    if pem.contains(openssh::BEGIN) {
-        return openssh::has_safe_kdf(pem);
-    }
-    match ppk::headers(pem) {
-        Some(headers) => ppk::has_safe_kdf(pem, &headers),
-        None => true,
-    }
+    let embedded = if pem.contains(openssh::BEGIN) {
+        openssh::has_safe_kdf_anywhere(pem)
+    } else {
+        ppk::headers(pem).is_none_or(|headers| ppk::has_safe_kdf(pem, &headers))
+    };
+    let loaded = match detect(pem) {
+        Format::OpenSsh => openssh::has_safe_kdf(pem),
+        Format::Ppk => ppk::has_safe_loaded_kdf(pem),
+        Format::Pem | Format::Unknown => true,
+    };
+    embedded && loaded
+}
+
+/// Upper bounds for DSA domain parameters (FIPS 186 sizes) so deriving or using a key stays cheap.
+const MAX_DSA_P_BITS: usize = 3072;
+const MAX_DSA_Q_BITS: usize = 256;
+
+/// `p` and `q` within bounds and `0 < x < q`, all as big-endian magnitudes.
+pub(crate) fn dsa_bounds_ok(p: &[u8], q: &[u8], x: &[u8]) -> bool {
+    let strip = |v: &[u8]| -> Vec<u8> { v.iter().skip_while(|b| **b == 0).copied().collect() };
+    let (q, x) = (strip(q), strip(x));
+    let q_bits = bit_length(&q);
+    bit_length(p) <= MAX_DSA_P_BITS
+        && (1..=MAX_DSA_Q_BITS).contains(&q_bits)
+        && !x.is_empty()
+        && (x.len(), x.as_slice()) < (q.len(), q.as_slice())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +322,8 @@ fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
 
 /// Standard padded base64; ASCII whitespace is ignored.
 pub(crate) fn decode_base64(b64: &str) -> Option<Vec<u8>> {
-    let compact: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let compact: Zeroizing<String> =
+        Zeroizing::new(b64.chars().filter(|c| !c.is_ascii_whitespace()).collect());
     Base64::decode_vec(&compact).ok()
 }
 

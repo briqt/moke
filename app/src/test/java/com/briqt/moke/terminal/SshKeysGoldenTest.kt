@@ -15,11 +15,20 @@ import org.junit.Test
 class SshKeysGoldenTest {
     private val golden = JSONObject(resource("/keys/golden.json"))
 
-    /** Same intentional differences as the Rust golden test. */
-    private val deviations = mapOf(
-        "osl-ec-k256-p8-plain" to "INVALID_KEY",
-        "osl-ec256-compressed-plain" to "OK",
+    /**
+     * Same intentional differences as the Rust golden test: file and passphrase (`null` for any)
+     * to the expected error name or fingerprint.
+     */
+    private val deviations = listOf(
+        Triple("osl-ec-k256-p8-plain", null, "INVALID_KEY"),
+        Triple("osl-ec256-compressed-plain", null, "SHA256:5tWYIiVxl5TbCoOqBY8NeomZqMDH4212ZG30D3G/VpU"),
+        Triple("osl-rsa-p8-pbes2-des", "wrong-pass", "INVALID_KEY"),
+        Triple("osl-rsa-p8-pbes2-des", "pw-test", "INVALID_KEY"),
+        Triple("uni-osl-p8-pbes1-md5-des", "p\u00e4ssw\u00f6rd \u5bc6\u7801 \u2713", "SHA256:/iSSiQI6FiEYEJiM+8UfUeH7XhFjdNjZek6jM2DRlTo"),
     )
+
+    private fun deviation(file: String, passphrase: String) =
+        deviations.firstOrNull { (f, p, _) -> f == file && (p == null || p == passphrase) }?.third
 
     private fun resource(path: String) =
         checkNotNull(javaClass.getResource(path)) { path }.readBytes().toString(Charsets.UTF_8)
@@ -43,9 +52,10 @@ class SshKeysGoldenTest {
                 is KeyParseResult.Ok -> "OK"
                 is KeyParseResult.Invalid -> got.error.name
             }
-            val deviation = deviations[file]
+            val deviation = deviation(file, passphrase)
             if (deviation != null) {
-                if (deviation != outcome) mismatches += "$tag: deviation expects $deviation, got $outcome"
+                val actual = (got as? KeyParseResult.Ok)?.key?.fingerprint ?: outcome
+                if (deviation != actual) mismatches += "$tag: deviation expects $deviation, got $actual"
                 continue
             }
             when {
@@ -86,6 +96,22 @@ class SshKeysGoldenTest {
     }
 
     @Test
+    fun costlyParametersAreRejectedQuickly() {
+        for ((file, passphrase) in listOf(
+            "dos-ossh-shadowed-rounds" to "pw-test",
+            "dos-ppk-argon2-behind-openssh-comment" to "pw-test",
+            "dos-ppk-argon2-behind-openssh-comment" to "",
+            "dos-p8-dsa-p16384" to "",
+        )) {
+            val pem = corpus(file)
+            val start = System.nanoTime()
+            assertEquals(file, KeyParseResult.Invalid(KeyParseError.INVALID_KEY), SshKeys.inspectPrivateKey(pem, passphrase))
+            assertEquals(file, null, SshKeys.loadKeyProvider(normalizeKeyPem(pem), passphrase))
+            assertTrue("$file too slow", System.nanoTime() - start < 500_000_000L)
+        }
+    }
+
+    @Test
     fun everyAcceptedKeyLoadsForAuthentication() {
         val cases = golden.getJSONArray("cases")
         var loaded = 0
@@ -102,6 +128,6 @@ class SshKeysGoldenTest {
             assertNotNull(file, kp.private)
             loaded++
         }
-        assertTrue(loaded >= 140)
+        assertTrue(loaded >= 150)
     }
 }

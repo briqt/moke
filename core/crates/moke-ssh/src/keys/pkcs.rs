@@ -199,6 +199,10 @@ fn keypair_from_info(info: &PrivateKeyInfo<'_>) -> Option<KeypairData> {
         let mut pqg = Der::new(params);
         let (p, q, g) = (pqg.uint()?, pqg.uint()?, pqg.uint()?);
         let x = Der::new(info.key).uint()?;
+        // Bound the sizes before the modular exponentiation.
+        if !super::dsa_bounds_ok(p, q, x) {
+            return None;
+        }
         let modulus = BigUint::from_bytes_be(p);
         if modulus.bits() == 0 {
             return None;
@@ -457,10 +461,10 @@ enum Bulk {
 }
 
 fn salt_and_iterations(params: Option<&[u8]>) -> Result<(&[u8], u64), Fail> {
-    let mut outer = Der::new(params.ok_or(Fail::Decrypt)?);
-    let mut s = outer.sequence().ok_or(Fail::Decrypt)?;
-    let salt = s.octets().ok_or(Fail::Decrypt)?;
-    let iterations = s.small_uint().ok_or(Fail::Decrypt)?;
+    let mut outer = Der::new(params.ok_or(Fail::Invalid)?);
+    let mut s = outer.sequence().ok_or(Fail::Invalid)?;
+    let salt = s.octets().ok_or(Fail::Invalid)?;
+    let iterations = s.small_uint().ok_or(Fail::Invalid)?;
     if !(1..=MAX_ITERATIONS).contains(&iterations) {
         return Err(Fail::Invalid);
     }
@@ -480,25 +484,29 @@ fn pbe_decrypt(
             6 => pbes1(Hash::Md5, Bulk::Rc2(64), params, data, passphrase),
             10 => pbes1(Hash::Sha1, Bulk::Des, params, data, passphrase),
             11 => pbes1(Hash::Sha1, Bulk::Rc2(64), params, data, passphrase),
-            _ => Err(Fail::Decrypt),
+            // Unsupported schemes are not a passphrase problem.
+            _ => Err(Fail::Invalid),
         };
     }
     if let Some(arc) = oid::pkcs12_arc(scheme) {
         return pkcs12(arc, params, data, passphrase);
     }
-    Err(Fail::Decrypt)
+    Err(Fail::Invalid)
 }
 
 fn pbes2(params: Option<&[u8]>, data: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>, Fail> {
     use pkcs5::der::Decode;
     use pkcs5::pbes2::{Kdf, Parameters};
-    let params = Parameters::from_der(params.ok_or(Fail::Decrypt)?).map_err(|_| Fail::Decrypt)?;
+    // Malformed or unsupported parameters (such as single DES) are not a passphrase problem.
+    let params = Parameters::from_der(params.ok_or(Fail::Invalid)?).map_err(|_| Fail::Invalid)?;
     match &params.kdf {
         Kdf::Pbkdf2(p) if !(1..=MAX_ITERATIONS).contains(&u64::from(p.iteration_count)) => {
             return Err(Fail::Invalid);
         }
         Kdf::Scrypt(p) => {
+            // scrypt holds 128 * r * N bytes for ROMix plus 128 * r * p for its blocks.
             let bytes = u128::from(p.cost_parameter)
+                .saturating_add(u128::from(p.parallelization))
                 .saturating_mul(128)
                 .saturating_mul(u128::from(p.block_size));
             if bytes > MAX_SCRYPT_BYTES || p.parallelization > 16 {
@@ -513,14 +521,14 @@ fn pbes2(params: Option<&[u8]>, data: &[u8], passphrase: &str) -> Result<Zeroizi
         .map_err(|_| Fail::Decrypt)
 }
 
-fn digest(hash: Hash, data: &[u8]) -> Vec<u8> {
-    match hash {
+fn digest(hash: Hash, data: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(match hash {
         Hash::Md5 => md5::compute(data).0.to_vec(),
         Hash::Sha1 => {
             use sha1::Digest;
             sha1::Sha1::digest(data).to_vec()
         }
-    }
+    })
 }
 
 /// PKCS #5 v1.5 (PBKDF1 with DES-CBC or RC2-CBC).
@@ -533,11 +541,12 @@ fn pbes1(
 ) -> Result<Zeroizing<Vec<u8>>, Fail> {
     let (salt, iterations) = salt_and_iterations(params)?;
     if salt.len() != 8 {
-        return Err(Fail::Decrypt);
+        return Err(Fail::Invalid);
     }
-    let mut t = Zeroizing::new(digest(hash, &[passphrase.as_bytes(), salt].concat()));
+    let seed = Zeroizing::new([passphrase.as_bytes(), salt].concat());
+    let mut t = digest(hash, &seed);
     for _ in 1..iterations {
-        t = Zeroizing::new(digest(hash, &t));
+        t = digest(hash, &t);
     }
     let (key, iv) = (&t[..8], &t[8..16]);
     let plain = match bulk {
@@ -557,23 +566,21 @@ fn pkcs12_kdf(
 ) -> Zeroizing<Vec<u8>> {
     const U: usize = 20;
     const V: usize = 64;
-    let fill = |src: &[u8]| -> Vec<u8> {
-        if src.is_empty() {
-            return Vec::new();
-        }
+    let fill = |src: &[u8]| -> Zeroizing<Vec<u8>> {
         let n = V * src.len().div_ceil(V);
-        src.iter().cycle().take(n).copied().collect()
+        Zeroizing::new(src.iter().cycle().take(n).copied().collect())
     };
-    let mut i = Zeroizing::new([fill(salt), fill(password)].concat());
+    let mut i = Zeroizing::new([fill(salt).as_slice(), fill(password).as_slice()].concat());
     let d = [id; V];
     let mut out = Zeroizing::new(Vec::with_capacity(len + U));
     while out.len() < len {
-        let mut a = Zeroizing::new(digest(Hash::Sha1, &[&d[..], &i[..]].concat()));
+        let block = Zeroizing::new([&d[..], &i[..]].concat());
+        let mut a = digest(Hash::Sha1, &block);
         for _ in 1..iterations {
-            a = Zeroizing::new(digest(Hash::Sha1, &a));
+            a = digest(Hash::Sha1, &a);
         }
         out.extend_from_slice(&a);
-        let b: Vec<u8> = a.iter().cycle().take(V).copied().collect();
+        let b: Zeroizing<Vec<u8>> = Zeroizing::new(a.iter().cycle().take(V).copied().collect());
         for chunk in i.chunks_mut(V) {
             let mut carry = 1u16;
             for k in (0..V).rev() {
@@ -613,7 +620,7 @@ fn pkcs12(
         }
         5 => rc::rc2_cbc_decrypt(&key(16), 128, &iv(), data).and_then(|b| unpad(b, 8)),
         6 => rc::rc2_cbc_decrypt(&key(5), 40, &iv(), data).and_then(|b| unpad(b, 8)),
-        _ => None,
+        _ => return Err(Fail::Invalid),
     };
     plain.ok_or(Fail::Decrypt)
 }

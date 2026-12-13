@@ -39,10 +39,9 @@ pub(crate) fn cipher_name(pem: &str) -> Option<String> {
 }
 
 /// `none` needs no KDF; otherwise only bcrypt with a sane salt and round count.
-pub(crate) fn has_safe_kdf(pem: &str) -> bool {
+fn kdf_ok(bytes: &[u8]) -> bool {
     let check = || -> Option<bool> {
-        let bytes = body_bytes(pem)?;
-        let mut r = Reader::new(&bytes);
+        let mut r = Reader::new(bytes);
         if r.raw(MAGIC.len())? != MAGIC {
             return Some(false);
         }
@@ -67,6 +66,47 @@ pub(crate) fn has_safe_kdf(pem: &str) -> bool {
     check().unwrap_or(false)
 }
 
+/// KDF bounds of the first `BEGIN OPENSSH PRIVATE KEY` block anywhere in the text.
+pub(crate) fn has_safe_kdf_anywhere(pem: &str) -> bool {
+    body_bytes(pem).is_some_and(|b| kdf_ok(&b))
+}
+
+/// KDF bounds of the block [`load`] reads; text it cannot read passes, as loading fails anyway.
+pub(crate) fn has_safe_kdf(pem: &str) -> bool {
+    extract(pem).is_none_or(|b| kdf_ok(&b))
+}
+
+/// The cipher name of the block [`load`] reads.
+pub(crate) fn loaded_cipher_name(pem: &str) -> Option<String> {
+    let bytes = extract(pem)?;
+    let mut r = Reader::new(&bytes);
+    if r.raw(MAGIC.len())? != MAGIC {
+        return None;
+    }
+    Some(String::from_utf8_lossy(r.bytes()?).into_owned())
+}
+
+/// The body from the first `-----BEGIN` line, which must name an OpenSSH key, to the next
+/// `-----END` line.
+fn extract(pem: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut lines = pem.split('\n');
+    let begin = lines.by_ref().find(|l| l.starts_with("-----BEGIN"))?;
+    if !begin.ends_with("OPENSSH PRIVATE KEY-----") {
+        return None;
+    }
+    let mut body = Zeroizing::new(String::new());
+    for line in lines {
+        if line.starts_with("-----END") {
+            if !line.ends_with("OPENSSH PRIVATE KEY-----") {
+                return None;
+            }
+            return decode_base64(&strip_whitespace(&body)).map(Zeroizing::new);
+        }
+        body.push_str(line);
+    }
+    None
+}
+
 fn fail(error: &ssh_key::Error) -> Fail {
     match error {
         ssh_key::Error::Crypto => Fail::Decrypt,
@@ -75,30 +115,11 @@ fn fail(error: &ssh_key::Error) -> Fail {
 }
 
 pub(crate) fn load(pem: &str, passphrase: &str) -> Result<Loaded, Fail> {
-    let mut lines = pem.split('\n');
-    let begin = lines
-        .by_ref()
-        .find(|l| l.starts_with("-----BEGIN"))
-        .ok_or(Fail::Invalid)?;
-    if !begin.ends_with("OPENSSH PRIVATE KEY-----") {
+    let raw = extract(pem).ok_or(Fail::Invalid)?;
+    // Bounds are checked again on exactly the bytes that get decrypted.
+    if !kdf_ok(&raw) {
         return Err(Fail::Invalid);
     }
-    let mut body = String::new();
-    let mut closed = false;
-    for line in lines {
-        if line.starts_with("-----END") {
-            if !line.ends_with("OPENSSH PRIVATE KEY-----") {
-                return Err(Fail::Invalid);
-            }
-            closed = true;
-            break;
-        }
-        body.push_str(line);
-    }
-    if !closed {
-        return Err(Fail::Invalid);
-    }
-    let raw = Zeroizing::new(decode_base64(&strip_whitespace(&body)).ok_or(Fail::Invalid)?);
     let key = PrivateKey::from_bytes(&raw).map_err(|e| fail(&e))?;
     let cipher = key.cipher();
     let key = if key.is_encrypted() {

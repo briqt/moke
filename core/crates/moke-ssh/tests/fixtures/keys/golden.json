@@ -4669,6 +4669,300 @@
     "pemIsNormalizedInput": true,
     "passphraseEchoed": true
    }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-md5-des",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-md5-des",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-md5-des",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-sha1-3des",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-sha1-3des",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-osl-p8-pbes1-sha1-3des",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCpSjiqS7gtSLxJ8KOByODh0/JC0QOQeoqgatVtZ3fh2jLQP0hiffJmYul0JZv2xdj9+bmhm81VV9pBJpueEOsPOde5ERErjWZvseb2zW0EqgieOuZ/2n1GzQOIwW+OpvZRSd975boTiB35r/QBX/q6gFX6AASiQjBetUSTNO6hLQp6Xi7d1+MJfb4FNKJC434cn64j9kyURz3ffManQCCeMgwPvsI9udp1cqgwnIdYswrVOZTTzUSpbzQi66a0wopGAJ47nj6dSzlkQe+enR6HGDN1geV0jRO/mgY7ZhuTM3dHzgq7W8hevNq+i75e4vdy2DaEopXmbcN6Vvfc13KZ",
+    "fingerprint": "SHA256:/iSSiQI6FiEYEJiM+8UfUeH7XhFjdNjZek6jM2DRlTo",
+    "algorithmLabel": "RSA 2048",
+    "comment": "",
+    "withFallback": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCpSjiqS7gtSLxJ8KOByODh0/JC0QOQeoqgatVtZ3fh2jLQP0hiffJmYul0JZv2xdj9+bmhm81VV9pBJpueEOsPOde5ERErjWZvseb2zW0EqgieOuZ/2n1GzQOIwW+OpvZRSd975boTiB35r/QBX/q6gFX6AASiQjBetUSTNO6hLQp6Xi7d1+MJfb4FNKJC434cn64j9kyURz3ffManQCCeMgwPvsI9udp1cqgwnIdYswrVOZTTzUSpbzQi66a0wopGAJ47nj6dSzlkQe+enR6HGDN1geV0jRO/mgY7ZhuTM3dHzgq7W8hevNq+i75e4vdy2DaEopXmbcN6Vvfc13KZ fall back",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-osl-pkcs1-des3",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-osl-pkcs1-des3",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-osl-pkcs1-des3",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCpSjiqS7gtSLxJ8KOByODh0/JC0QOQeoqgatVtZ3fh2jLQP0hiffJmYul0JZv2xdj9+bmhm81VV9pBJpueEOsPOde5ERErjWZvseb2zW0EqgieOuZ/2n1GzQOIwW+OpvZRSd975boTiB35r/QBX/q6gFX6AASiQjBetUSTNO6hLQp6Xi7d1+MJfb4FNKJC434cn64j9kyURz3ffManQCCeMgwPvsI9udp1cqgwnIdYswrVOZTTzUSpbzQi66a0wopGAJ47nj6dSzlkQe+enR6HGDN1geV0jRO/mgY7ZhuTM3dHzgq7W8hevNq+i75e4vdy2DaEopXmbcN6Vvfc13KZ",
+    "fingerprint": "SHA256:/iSSiQI6FiEYEJiM+8UfUeH7XhFjdNjZek6jM2DRlTo",
+    "algorithmLabel": "RSA 2048",
+    "comment": "",
+    "withFallback": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCpSjiqS7gtSLxJ8KOByODh0/JC0QOQeoqgatVtZ3fh2jLQP0hiffJmYul0JZv2xdj9+bmhm81VV9pBJpueEOsPOde5ERErjWZvseb2zW0EqgieOuZ/2n1GzQOIwW+OpvZRSd975boTiB35r/QBX/q6gFX6AASiQjBetUSTNO6hLQp6Xi7d1+MJfb4FNKJC434cn64j9kyURz3ffManQCCeMgwPvsI9udp1cqgwnIdYswrVOZTTzUSpbzQi66a0wopGAJ47nj6dSzlkQe+enR6HGDN1geV0jRO/mgY7ZhuTM3dHzgq7W8hevNq+i75e4vdy2DaEopXmbcN6Vvfc13KZ fall back",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-ossh-ed25519",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-ossh-ed25519",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-ossh-ed25519",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ5vR2CW95Zx2JPtml+QbTbX5oTxgblFYf6r+ktUull",
+    "fingerprint": "SHA256:blEcOh0ogZBTpqBkg61npTeGlLWcuVvAqB3N8kWjnQc",
+    "algorithmLabel": "Ed25519",
+    "comment": "",
+    "withFallback": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ5vR2CW95Zx2JPtml+QbTbX5oTxgblFYf6r+ktUull fall back",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-p8-ecdsa256-pbes2",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-p8-ecdsa256-pbes2",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-p8-ecdsa256-pbes2",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFjJ45XsSEitaJpkbLIT9Jtq9GLZ2NyJaSwHlcfDTn6n8LGUqRTBWuePGj5hHLNFI3W/f97sYk1gNOy65kAroKQ=",
+    "fingerprint": "SHA256:YtBl0YGb+08pcAE8kthDDeE6Fa1NI9iUqeP72GOXNLk",
+    "algorithmLabel": "ECDSA P-256",
+    "comment": "",
+    "withFallback": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFjJ45XsSEitaJpkbLIT9Jtq9GLZ2NyJaSwHlcfDTn6n8LGUqRTBWuePGj5hHLNFI3W/f97sYk1gNOy65kAroKQ= fall back",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-pem-rsa2048-aes128",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-pem-rsa2048-aes128",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-pem-rsa2048-aes128",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDRo5YgziZLIPg0tBVDT2D45DIo7/ds9xdDF3J/pi3aESmXpUhSKJTLu3y52+Mx0AO1Mj/7o6DlUtY+tPe498YYu+Ly8w4772wv7upxrRKj+tVbwDyJHk8M/eLc1AdeEq6rrDag4BDVeyxfI0YTB6/bdd12/WfG+kevn0OHdU+gCNy1s4bIJxlPrsF4FA9BhoJPDoFQlap5vzz7JSGwf3EwFVrLMlXaYRl20c2KnopDgZi9oZFyh/qUquMxuXIfdKB3mZ0GdPdJ1sAoqAE9JG2MzymiASX1xPfw48R5m8fDKCtcmc0VaP5iwG7omWROm+Ghe96Z1bTrcimDdRF4aodL",
+    "fingerprint": "SHA256:sjQ9BBkUnwHPCi8I4cE1d7TiaNGxA2Qyb3P8LessRQ4",
+    "algorithmLabel": "RSA 2048",
+    "comment": "",
+    "withFallback": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDRo5YgziZLIPg0tBVDT2D45DIo7/ds9xdDF3J/pi3aESmXpUhSKJTLu3y52+Mx0AO1Mj/7o6DlUtY+tPe498YYu+Ly8w4772wv7upxrRKj+tVbwDyJHk8M/eLc1AdeEq6rrDag4BDVeyxfI0YTB6/bdd12/WfG+kevn0OHdU+gCNy1s4bIJxlPrsF4FA9BhoJPDoFQlap5vzz7JSGwf3EwFVrLMlXaYRl20c2KnopDgZi9oZFyh/qUquMxuXIfdKB3mZ0GdPdJ1sAoqAE9JG2MzymiASX1xPfw48R5m8fDKCtcmc0VaP5iwG7omWROm+Ghe96Z1bTrcimDdRF4aodL fall back",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-ppk2-ed25519",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-ppk2-ed25519",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-ppk2-ed25519",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMXD/0phcrVUEJwxLY7egUAXAcGyVaItX3LRagEMFaBe uni ppk2 ed25519",
+    "fingerprint": "SHA256:CJ5CjpJZPAMbfPFqr++4+Gs+JfQGNG0UQnJ/hTThAZ8",
+    "algorithmLabel": "Ed25519",
+    "comment": "uni ppk2 ed25519",
+    "withFallback": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMXD/0phcrVUEJwxLY7egUAXAcGyVaItX3LRagEMFaBe uni ppk2 ed25519",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-ppk2-rsa2048",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-ppk2-rsa2048",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-ppk2-rsa2048",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCkZ10iaUTF26V+66Tni4SxMQR7WbgY/y+sqybCEn+Xl78FZfEqW8kBmVFMJmMJuUAhAZ6oCIeFJhO1rwJbtWNRO7Rh8P+Ph5MyfWVaMNx3J8taCRRHkG77ftmpqZv64ndb54kjI2J8lCrxm6/BedQvzmgV6MdOCZGsJUlIyFEWF8A9tGzeolYfGaDJIfoncsVCr9WTK+R66ulb7haZCkia9kuUsiIEZY/GdxZLmeIZQiv1MDCy4/JXvhewgKVMC56WHhjuq1BlhVdGJCKYXz/DC4v4GYLOr10azHKud4mvSrgthhLndq8AGZZvyE4OZ5PQOcnkhX836aIuvguJstA5 uni ppk2 rsa2048",
+    "fingerprint": "SHA256:S3ZIrywa32XN2tHCJGqgdkTTUIphNTMphI+cI7FO9WY",
+    "algorithmLabel": "RSA 2048",
+    "comment": "uni ppk2 rsa2048",
+    "withFallback": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCkZ10iaUTF26V+66Tni4SxMQR7WbgY/y+sqybCEn+Xl78FZfEqW8kBmVFMJmMJuUAhAZ6oCIeFJhO1rwJbtWNRO7Rh8P+Ph5MyfWVaMNx3J8taCRRHkG77ftmpqZv64ndb54kjI2J8lCrxm6/BedQvzmgV6MdOCZGsJUlIyFEWF8A9tGzeolYfGaDJIfoncsVCr9WTK+R66ulb7haZCkia9kuUsiIEZY/GdxZLmeIZQiv1MDCy4/JXvhewgKVMC56WHhjuq1BlhVdGJCKYXz/DC4v4GYLOr10azHKud4mvSrgthhLndq8AGZZvyE4OZ5PQOcnkhX836aIuvguJstA5 uni ppk2 rsa2048",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-ppk3-ed25519",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-ppk3-ed25519",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-ppk3-ed25519",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGpwzGPKX7i9G+fQGlVogRhpSuMaz/BAPJsTnZQ2a+vA uni ppk3 ed25519",
+    "fingerprint": "SHA256:i99ktSbJMdCkix7KE9tqORfO6JPD20Nfb/l/GeqCo4s",
+    "algorithmLabel": "Ed25519",
+    "comment": "uni ppk3 ed25519",
+    "withFallback": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGpwzGPKX7i9G+fQGlVogRhpSuMaz/BAPJsTnZQ2a+vA uni ppk3 ed25519",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
+  },
+  {
+   "file": "uni-ppk3-rsa2048",
+   "passphrase": "",
+   "comment": null,
+   "result": {
+    "error": "PASSPHRASE_REQUIRED"
+   }
+  },
+  {
+   "file": "uni-ppk3-rsa2048",
+   "passphrase": "wrong-pass",
+   "comment": null,
+   "result": {
+    "error": "WRONG_PASSPHRASE"
+   }
+  },
+  {
+   "file": "uni-ppk3-rsa2048",
+   "passphrase": "pässwörd 密码 ✓",
+   "comment": null,
+   "result": {
+    "publicKey": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCzb+5Tf1ETAnGzJzj+v/HrOiz0+TPaeT6HLb4sGW6jgAeF/KqIAm5TssTvB8CfhANnx8KHFd6wy60Ej4tiS48LccMxNcCCLo/lwBsRrEax6xCPh59BMk1TmVMHGHShPDe6zBWxLjkCtUfelWNwWdGHxSYkUwC21af4pP6j134EfNs+0OJvv+7TfSYumqwCiGTz43TPuzDBw2y4tK6yU7xwEUMXwJ2HLsiCUL0AdIsRdoAlTM/IDx3nPyG09/hBJFJgWBBYfJG/IsPF3BG5x6erdB/6bxT/SMhT89Y2LLL9FiwRrKBulBHGnjdE1kUeB4CZprCJeTCkgPxKVjh3gTlT uni ppk3 rsa2048",
+    "fingerprint": "SHA256:0C/0RSBuUC21zS3ERapRbOq+PMCeZGHGnpbybXnoiLo",
+    "algorithmLabel": "RSA 2048",
+    "comment": "uni ppk3 rsa2048",
+    "withFallback": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCzb+5Tf1ETAnGzJzj+v/HrOiz0+TPaeT6HLb4sGW6jgAeF/KqIAm5TssTvB8CfhANnx8KHFd6wy60Ej4tiS48LccMxNcCCLo/lwBsRrEax6xCPh59BMk1TmVMHGHShPDe6zBWxLjkCtUfelWNwWdGHxSYkUwC21af4pP6j134EfNs+0OJvv+7TfSYumqwCiGTz43TPuzDBw2y4tK6yU7xwEUMXwJ2HLsiCUL0AdIsRdoAlTM/IDx3nPyG09/hBJFJgWBBYfJG/IsPF3BG5x6erdB/6bxT/SMhT89Y2LLL9FiwRrKBulBHGnjdE1kUeB4CZprCJeTCkgPxKVjh3gTlT uni ppk3 rsa2048",
+    "pemIsNormalizedInput": true,
+    "passphraseEchoed": true
+   }
   }
  ],
  "files": [
@@ -5386,6 +5680,56 @@
    "file": "py-ed25519-p8-pbes1-sha1-3des",
    "encrypted": true,
    "kind": "PKCS#8"
+  },
+  {
+   "file": "uni-osl-p8-pbes1-md5-des",
+   "encrypted": true,
+   "kind": "PKCS#8"
+  },
+  {
+   "file": "uni-osl-p8-pbes1-sha1-3des",
+   "encrypted": true,
+   "kind": "PKCS#8"
+  },
+  {
+   "file": "uni-osl-pkcs1-des3",
+   "encrypted": true,
+   "kind": "RSA"
+  },
+  {
+   "file": "uni-ossh-ed25519",
+   "encrypted": true,
+   "kind": "OpenSSH"
+  },
+  {
+   "file": "uni-p8-ecdsa256-pbes2",
+   "encrypted": true,
+   "kind": "PKCS#8"
+  },
+  {
+   "file": "uni-pem-rsa2048-aes128",
+   "encrypted": true,
+   "kind": "RSA"
+  },
+  {
+   "file": "uni-ppk2-ed25519",
+   "encrypted": true,
+   "kind": "PPK"
+  },
+  {
+   "file": "uni-ppk2-rsa2048",
+   "encrypted": true,
+   "kind": "PPK"
+  },
+  {
+   "file": "uni-ppk3-ed25519",
+   "encrypted": true,
+   "kind": "PPK"
+  },
+  {
+   "file": "uni-ppk3-rsa2048",
+   "encrypted": true,
+   "kind": "PPK"
   }
  ],
  "comments": [
