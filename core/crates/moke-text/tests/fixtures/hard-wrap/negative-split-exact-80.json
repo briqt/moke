@@ -39,7 +39,7 @@
   {
    "url": "https://example.com/cb?code=2hbkdlq2uqmk",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [
@@ -52,7 +52,7 @@
   {
    "url": "https://example.org/x?id=ezf1k01wgwj0x5w",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

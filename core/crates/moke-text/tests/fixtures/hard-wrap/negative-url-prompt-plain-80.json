@@ -39,7 +39,7 @@
   {
    "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

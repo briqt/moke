@@ -16,7 +16,7 @@
   {
    "url": "https://example.org/o/r/issues/12345",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

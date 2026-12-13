@@ -15,7 +15,9 @@
   {
    "url": "https://example.com/abcdefgh",
    "inferred": true,
-   "first": "https://example.com/ab",
+   "candidates": [
+    "https://example.com/ab"
+   ],
    "action": "open",
    "cells": [
     [

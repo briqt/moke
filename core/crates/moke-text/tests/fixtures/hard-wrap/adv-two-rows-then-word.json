@@ -1,0 +1,54 @@
+{
+ "source": "Constructed: Two full rows, then a word: one candidate per joined row.",
+ "columns": 40,
+ "height": 6,
+ "stream": "https://example.com/download/v1/abcdefgh\r\nijklmnopqrstuvwxyz0123456789abcdefghijkl\r\nDone\r\n",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|ijklmnopqrstuvwxyz0123456789abcdefghijkl",
+  "-|Done",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklDone",
+   "inferred": true,
+   "candidates": [
+    "https://example.com/download/v1/abcdefgh",
+    "https://example.com/download/v1/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijkl"
+   ],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ],
+    [
+     1,
+     0,
+     40
+    ],
+    [
+     2,
+     0,
+     4
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     0,
+     40
+    ],
+    [
+     1,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

@@ -14,7 +14,9 @@
   {
    "url": "https://ex.com/aaaaaaaaadone",
    "inferred": true,
-   "first": "https://ex.com/aaaaaaaaa",
+   "candidates": [
+    "https://ex.com/aaaaaaaaa"
+   ],
    "action": "open",
    "cells": [
     [
@@ -39,7 +41,9 @@
   {
    "url": "https://ex.com/bbbbbbbbbdone",
    "inferred": true,
-   "first": "https://ex.com/bbbbbbbbb",
+   "candidates": [
+    "https://ex.com/bbbbbbbbb"
+   ],
    "action": "open",
    "cells": [
     [

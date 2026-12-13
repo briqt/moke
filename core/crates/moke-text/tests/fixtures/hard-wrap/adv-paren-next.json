@@ -14,7 +14,7 @@
   {
    "url": "https://example.com/download/v1/abcdefgh",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [
@@ -27,7 +27,7 @@
   {
    "url": "https://b.example/x",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

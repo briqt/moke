@@ -1,5 +1,5 @@
 {
-  "source": "Constructed full-width line without a wrap marker, followed by an empty row that ends the address.",
+  "source": "Constructed full-width line without a wrap marker, followed by an empty row: it opens only after the user picks it, since it may be cut.",
   "columns": 20,
   "stream": "see https://test.org",
   "rows": [
@@ -8,5 +8,6 @@
   "target": "https://test.org",
   "start": 4,
   "end": 20,
-  "action": "open"
+  "action": "open",
+  "may_be_cut": true
 }

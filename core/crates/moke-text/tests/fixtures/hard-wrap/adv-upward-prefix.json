@@ -1,0 +1,28 @@
+{
+ "source": "Constructed: Words reaching the margin above an address that starts its own row: the address stands alone.",
+ "columns": 40,
+ "height": 5,
+ "stream": "see the docs here: xxxxxxxxxxxxxxxxxxxxx\r\nhttps://b.example/x",
+ "rows": [
+  "-|see the docs here: xxxxxxxxxxxxxxxxxxxxx",
+  "-|https://b.example/x",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://b.example/x",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     1,
+     0,
+     19
+    ]
+   ]
+  }
+ ]
+}

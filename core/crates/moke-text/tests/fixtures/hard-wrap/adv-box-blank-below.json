@@ -1,0 +1,30 @@
+{
+ "source": "Constructed: Address filling a drawn box row, with an empty box row below: it may be cut, so nothing is chosen in advance.",
+ "columns": 32,
+ "height": 6,
+ "stream": "╭──────────────────────────────╮\r\n│https://example.com/very/longp│\r\n│                              │\r\n╰──────────────────────────────╯",
+ "rows": [
+  "-|╭──────────────────────────────╮",
+  "-|│https://example.com/very/longp│",
+  "-|│                              │",
+  "-|╰──────────────────────────────╯",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/very/longp",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     1,
+     1,
+     31
+    ]
+   ],
+   "may_be_cut": true
+  }
+ ]
+}

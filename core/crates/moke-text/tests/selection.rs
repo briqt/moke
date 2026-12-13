@@ -91,6 +91,7 @@ fn annotated_actions_and_spans() {
             assert_eq!(hit.url.as_deref(), expected, "{file:?} at {point}");
             if let Some(uri) = expected {
                 assert_eq!(hit.copy_text, uri);
+                assert_eq!(hit.may_be_cut, f["may_be_cut"].as_bool().unwrap_or(false));
                 let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
                     .map(|row| GridSpan {
                         row,

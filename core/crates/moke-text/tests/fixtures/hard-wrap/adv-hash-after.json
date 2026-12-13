@@ -1,0 +1,36 @@
+{
+ "source": "Constructed: Address at the margin, then a full row of hex digits and an empty row: joined only by inference and possibly cut, so nothing is chosen in advance.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\n3f2c9e1b7d6a5f4e3c2b1a09f8e7d6c5b4a3f2e1",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|3f2c9e1b7d6a5f4e3c2b1a09f8e7d6c5b4a3f2e1",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefgh3f2c9e1b7d6a5f4e3c2b1a09f8e7d6c5b4a3f2e1",
+   "inferred": true,
+   "candidates": [
+    "https://example.com/download/v1/abcdefgh"
+   ],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ],
+    [
+     1,
+     0,
+     40
+    ]
+   ],
+   "may_be_cut": true
+  }
+ ]
+}

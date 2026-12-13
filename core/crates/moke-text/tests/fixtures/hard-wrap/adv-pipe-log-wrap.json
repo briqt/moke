@@ -16,7 +16,7 @@
   {
    "url": "https://example.com/abcdefghijklmn",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

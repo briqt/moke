@@ -146,13 +146,15 @@ class SelectionFixtureTest {
                 val link = owner(row, col)
                 if (link == null) {
                     assertNull("$name at $row,$col", hit.url)
-                    assertNull(hit.firstLine)
+                    assertTrue(hit.candidates.isEmpty())
                     assertFalse(TextAction.OPEN in hit.actions || TextAction.FORWARD_OPEN in hit.actions)
                     continue
                 }
                 assertEquals("$name at $row,$col", link.getString("url"), hit.url)
                 assertEquals(name, link.getBoolean("inferred"), hit.inferred)
-                assertEquals(name, if (link.isNull("first")) null else link.getString("first"), hit.firstLine?.url)
+                val candidates = link.getJSONArray("candidates").let { a -> List(a.length()) { a.getString(it) } }
+                assertEquals(name, candidates, hit.candidates.map { it.url })
+                assertEquals(name, link.optBoolean("may_be_cut", false), hit.mayBeCut)
                 val first = if (link.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
                 assertEquals(name, first, hit.actions.first())
                 if (hit.inferred) inferred++

@@ -128,8 +128,9 @@ pub struct TextHit {
     pub forward: Option<ForwardEndpoint>,
     pub actions: Vec<TextAction>,
     pub inferred: bool,
-    pub first_line: Option<LinkCandidate>,
-    pub join_at: Option<u32>,
+    pub candidates: Vec<LinkCandidate>,
+    pub joins: Vec<u32>,
+    pub may_be_cut: bool,
 }
 
 #[uniffi::remote(Record)]

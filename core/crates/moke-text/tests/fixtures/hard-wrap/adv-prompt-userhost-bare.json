@@ -1,0 +1,28 @@
+{
+ "source": "Constructed: Address at the margin, then a user@host prompt with a space before the directory: never joined.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\nme@box proj %",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|me@box proj %",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefgh",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

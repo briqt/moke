@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address whose host reaches the margin, then a word: never joined.",
+ "columns": 40,
+ "height": 5,
+ "stream": "         docs at https://www.example.com\r\nDone\r\n",
+ "rows": [
+  "-|         docs at https://www.example.com",
+  "-|Done",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

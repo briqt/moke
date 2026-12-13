@@ -1,0 +1,42 @@
+{
+ "source": "Constructed: Address whose host reaches the margin, then a path: the host stays the same, so the rows are joined by inference.",
+ "columns": 40,
+ "height": 5,
+ "stream": "         docs at https://www.example.com\r\n/login/abcdef\r\n",
+ "rows": [
+  "-|         docs at https://www.example.com",
+  "-|/login/abcdef",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://www.example.com/login/abcdef",
+   "inferred": true,
+   "candidates": [
+    "https://www.example.com"
+   ],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     17,
+     40
+    ],
+    [
+     1,
+     0,
+     13
+    ]
+   ],
+   "touch": [
+    [
+     0,
+     17,
+     40
+    ]
+   ]
+  }
+ ]
+}

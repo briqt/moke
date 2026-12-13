@@ -31,8 +31,16 @@ fn full_rows_without_wrap_marker_join_by_inference_with_a_first_row_alternative(
             let hit = at(&lines, &[], 30, (r as i32, c as i32));
             assert_eq!(hit.url.as_deref(), Some(URL), "row {r} col {c}");
             assert!(hit.inferred);
-            assert_eq!(hit.join_at, Some(30));
-            let first = hit.first_line.unwrap();
+            assert_eq!(hit.joins, [30, 60, 90]);
+            assert_eq!(
+                hit.candidates
+                    .iter()
+                    .map(|c| c.url.as_str())
+                    .collect::<Vec<_>>(),
+                // A prefix ending in a broken percent escape is no address of its own.
+                [&URL[..30], &URL[..60]]
+            );
+            let first = &hit.candidates[0];
             assert_eq!(first.url, &URL[..30]);
             assert_eq!(first.spans.len(), 1);
             assert_eq!(
@@ -51,7 +59,7 @@ fn full_rows_without_wrap_marker_join_by_inference_with_a_first_row_alternative(
     let wraps: Vec<usize> = (1..url_rows).collect();
     let hit = at(&lines, &wraps, 30, (2, 3));
     assert_eq!(hit.url.as_deref(), Some(URL));
-    assert!(!hit.inferred && hit.first_line.is_none());
+    assert!(!hit.inferred && hit.candidates.is_empty());
 }
 
 #[test]
@@ -63,7 +71,7 @@ fn consecutive_full_rows_with_two_addresses_stay_apart() {
     for (row, expected) in [(0, a), (1, b)] {
         let hit = at(&[a, b, "$ "], &[], cols, (row, 10));
         assert_eq!(hit.url.as_deref(), Some(expected));
-        assert!(!hit.inferred && hit.first_line.is_none());
+        assert!(!hit.inferred && hit.candidates.is_empty());
     }
 }
 
@@ -96,12 +104,121 @@ fn a_continuation_row_with_other_words_is_not_joined() {
 
 #[test]
 fn a_scheme_split_over_rows_still_starts_the_address() {
-    let lines = ["visit http", "s://exampl", "e.org/x", ""];
+    let lines = ["visit http", "s://e.org/", "abcdef", ""];
     let hit = at(&lines, &[], 10, (1, 3));
-    assert_eq!(hit.url.as_deref(), Some("https://example.org/x"));
+    assert_eq!(hit.url.as_deref(), Some("https://e.org/abcdef"));
     assert!(hit.inferred);
-    // "http" alone is not an address, so there is no first-row alternative.
-    assert!(hit.first_line.is_none());
+    // "http" alone is not an address, so only the second boundary offers an alternative.
+    assert_eq!(
+        hit.candidates
+            .iter()
+            .map(|c| c.url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://e.org/"]
+    );
+}
+
+#[test]
+fn a_row_boundary_inside_the_host_is_never_crossed() {
+    // The next row could extend the host to another site, or be a word of its own.
+    for next in [".evil.io/login", "Done", "8080/x"] {
+        let lines = ["see https://www.example.com", next, ""];
+        for touch in [(0, 10), (1, 1)] {
+            let hit = at(&lines, &[], 27, touch);
+            assert!(
+                hit.url.is_none() && hit.candidates.is_empty(),
+                "{next} {touch:?}"
+            );
+        }
+    }
+    let lines = ["visit http", "s://exampl", "e.org/x", ""];
+    assert!(at(&lines, &[], 10, (1, 3)).url.is_none());
+    // A path starting the next row keeps the host, so the rows may still be joined by inference.
+    let lines = ["see https://www.example.com", "/login/abc", ""];
+    let hit = at(&lines, &[], 27, (0, 10));
+    assert_eq!(
+        hit.url.as_deref(),
+        Some("https://www.example.com/login/abc")
+    );
+    assert!(hit.inferred);
+    assert_eq!(
+        hit.candidates
+            .iter()
+            .map(|c| c.url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://www.example.com"]
+    );
+}
+
+#[test]
+fn a_full_row_above_an_empty_row_may_be_cut() {
+    let lines = ["https://example.org/a/very/lon", "", "$ "];
+    let hit = at(&lines, &[], 30, (0, 5));
+    assert_eq!(hit.url.as_deref(), Some(lines[0]));
+    assert!(hit.may_be_cut && !hit.inferred);
+    // A soft-wrapped row is not cut, and neither is a row that ends before the edge.
+    let hit = at(
+        &["https://example.org/a/very/lo", "", "$ "],
+        &[],
+        30,
+        (0, 5),
+    );
+    assert!(!hit.may_be_cut);
+    let hit = at(&lines, &[0], 30, (0, 5));
+    assert!(!hit.may_be_cut);
+    // The pane's own lines say the row is a line of its own; the program may still have cut it.
+    let mut s = screen(&lines, &[], 30, (0, 5));
+    s.pane_lines = Some(PaneLines {
+        top_row: 0,
+        left_col: 0,
+        right_col: 30,
+        lines: lines.iter().map(|l| l.to_string()).collect(),
+    });
+    let hit = recognize_selection(&s, ALL).unwrap();
+    assert_eq!(hit.url.as_deref(), Some(lines[0]));
+    assert!(hit.may_be_cut);
+}
+
+#[test]
+fn every_inferred_row_boundary_offers_a_candidate() {
+    let lines = [
+        "https://example.com/aaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Done",
+        "",
+    ];
+    let hit = at(&lines, &[], 31, (1, 4));
+    assert_eq!(
+        hit.url.as_deref(),
+        Some("https://example.com/aaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbDone")
+    );
+    assert_eq!(
+        hit.candidates
+            .iter()
+            .map(|c| c.url.as_str())
+            .collect::<Vec<_>>(),
+        [lines[0].to_string(), lines[0].to_string() + lines[1]]
+    );
+    assert_eq!(hit.joins, [31, 62]);
+}
+
+#[test]
+fn user_and_host_prompts_end_an_address() {
+    for prompt in [
+        "me@box:~/src$ ",
+        "me@box:~/src$ ls",
+        "me@box src % ",
+        "[me@box src]# ",
+    ] {
+        let lines = ["https://example.com/download/v1/abcdefgh", prompt];
+        let hit = at(&lines, &[], 40, (0, 10));
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://example.com/download/v1/abcdefgh"),
+            "{prompt}"
+        );
+        assert!(!hit.inferred, "{prompt}");
+    }
 }
 
 #[test]
@@ -183,7 +300,7 @@ fn verified_pane_lines_confirm_or_refuse_a_join() {
     });
     let hit = recognize_selection(&s, ALL).unwrap();
     assert_eq!(hit.url.as_deref(), Some(URL));
-    assert!(!hit.inferred && hit.first_line.is_none());
+    assert!(!hit.inferred && hit.candidates.is_empty());
 
     // The program says each row is its own line: no join, and the cut row is not an address.
     s.pane_lines = Some(PaneLines {

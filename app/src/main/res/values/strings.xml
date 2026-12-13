@@ -503,6 +503,12 @@
     <string name="link_choice_whole">Whole address</string>
     <string name="link_choice_first_line">First line only</string>
     <string name="link_join_hint">Rows were joined without a line-break marker. Choose an address.</string>
+    <string name="link_choice_as_shown">As shown</string>
+    <plurals name="link_choice_first_rows">
+        <item quantity="one">First %d line</item>
+        <item quantity="other">First %d lines</item>
+    </plurals>
+    <string name="link_cut_hint">The address reaches the edge of the screen and may be cut off. Check it before using it.</string>
     <string name="path_directory_unknown">Working directory unknown; copy only</string>
     <string name="path_directory_changed">The working directory has changed. Long-press the path again.</string>
     <string name="viewer_file_missing">File not found: %1$s</string>

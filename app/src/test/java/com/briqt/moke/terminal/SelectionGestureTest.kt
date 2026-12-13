@@ -262,7 +262,10 @@ class SelectionGestureTest {
         val link = checkNotNull(tapped)
         assertEquals(url, link.hit.url)
         assertTrue(link.hit.inferred)
-        assertEquals(listOf(url, rows[0]), link.hit.linkChoices.map { it.url })
+        assertEquals(listOf(url, rows[0], rows[0] + rows[1]), link.hit.linkChoices.map { it.url })
+        // Nothing is opened without a choice.
+        controller.performContentAction(TextAction.OPEN, link)
+        assertEquals(emptyList<String>(), opened)
         controller.performContentAction(TextAction.OPEN, link, choice = 1)
         assertEquals(listOf(rows[0]), opened)
         assertEquals(0, keyboard)

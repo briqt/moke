@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -45,6 +47,7 @@ import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.terminal.linkChoices
+import com.briqt.moke.terminal.needsChoice
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeShapes
 
@@ -67,29 +70,44 @@ internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<
 }
 
 /**
- * The initial choice: none for a link joined by inference, so nothing is acted on before the user has read
- * which address they want.
+ * The initial choice: none for a link joined by inference or possibly cut at the edge, so nothing is acted on
+ * before the user has read which address they want.
  */
-internal fun entityMenuInitialChoice(hit: TextHit): Int = if (hit.inferred) -1 else 0
+internal fun entityMenuInitialChoice(hit: TextHit): Int = if (hit.needsChoice) -1 else 0
 
 /**
- * The target text with the part that follows an inferred row join marked, so the user can see where the
- * rows were put together.
+ * The target text with every other row after an inferred row join marked, so the user can see where the rows
+ * were put together.
  */
 internal fun entityMenuText(hit: TextHit, choice: Int, joined: SpanStyle): AnnotatedString {
     val title = entityMenuTitle(hit, choice.coerceAtLeast(0))
-    val at = hit.joinAt?.toInt()?.takeIf { choice <= 0 && hit.inferred && it in 1 until title.length }
-        ?: return AnnotatedString(title)
+    val joins = if (hit.entity == TextEntity.URL && hit.inferred) {
+        hit.joins.map { it.toInt() }.filter { it in 1 until title.length }
+    } else emptyList()
+    if (joins.isEmpty()) return AnnotatedString(title)
+    val bounds = listOf(0) + joins + title.length
     return buildAnnotatedString {
-        append(title.substring(0, at))
-        withStyle(joined) { append(title.substring(at)) }
+        bounds.zipWithNext().forEachIndexed { i, (start, end) ->
+            if (i % 2 == 1) withStyle(joined) { append(title.substring(start, end)) } else append(title.substring(start, end))
+        }
     }
 }
 
+/** Labels of the address choices: the whole address, then each shorter address by the rows it spans. */
+@Composable
+private fun linkChoiceLabels(hit: TextHit): List<String> =
+    listOf(stringResource(if (hit.inferred) R.string.link_choice_whole else R.string.link_choice_as_shown)) +
+        hit.candidates.map {
+            val rows = it.spans.size
+            if (rows <= 1) stringResource(R.string.link_choice_first_line)
+            else pluralStringResource(R.plurals.link_choice_first_rows, rows, rows)
+        }
+
 /**
  * Menu for a recognized link or path: the complete target on one line (middle elided; long-press shows all of
- * it), and its actions. A link whose rows were joined by inference is shown in full with the join marked,
- * and offers the whole address and its first row; neither is chosen in advance.
+ * it), and its actions. A link whose rows were joined by inference is shown in full with the joins marked,
+ * and offers the whole address and the address up to each join; a link that may be cut at the edge is shown
+ * in full with a note. Neither is chosen in advance.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -102,7 +120,7 @@ internal fun EntityActionMenu(
     modifier: Modifier = Modifier,
 ) {
     var choice by remember(hit) { mutableIntStateOf(entityMenuInitialChoice(hit)) }
-    var expanded by remember(hit) { mutableStateOf(hit.inferred) }
+    var expanded by remember(hit) { mutableStateOf(hit.needsChoice) }
     val choices = hit.linkChoices
     Surface(
         color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.95f),
@@ -149,22 +167,34 @@ internal fun EntityActionMenu(
                     modifier = Modifier.padding(start = 26.dp, top = 2.dp),
                 )
             }
-            if (hit.inferred) {
-                Text(
-                    stringResource(R.string.link_join_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(start = 26.dp, top = 2.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 26.dp, top = 4.dp)) {
+            if (hit.needsChoice) {
+                if (hit.inferred) {
+                    Text(
+                        stringResource(R.string.link_join_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(start = 26.dp, top = 2.dp),
+                    )
+                }
+                if (hit.mayBeCut) {
+                    Text(
+                        stringResource(R.string.link_cut_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(start = 26.dp, top = 2.dp),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 26.dp, top = 4.dp, end = 10.dp).horizontalScroll(rememberScrollState()),
+                ) {
                     val chipColors = FilterChipDefaults.filterChipColors(
                         labelColor = MaterialTheme.colorScheme.inverseOnSurface,
                         selectedContainerColor = MaterialTheme.colorScheme.inversePrimary,
                     )
-                    listOf(R.string.link_choice_whole, R.string.link_choice_first_line).take(choices.size).forEachIndexed { index, label ->
+                    linkChoiceLabels(hit).take(choices.size).forEachIndexed { index, label ->
                         FilterChip(
                             selected = choice == index,
                             onClick = { choice = index },
-                            label = { Text(stringResource(label)) },
+                            label = { Text(label) },
                             colors = chipColors,
                         )
                     }

@@ -143,10 +143,13 @@ pub struct TextHit {
     pub actions: Vec<TextAction>,
     /// The address continues across rows only by inference, without a wrap marker or pane lines.
     pub inferred: bool,
-    /// For an inferred join, the address up to the first inferred row boundary.
-    pub first_line: Option<LinkCandidate>,
-    /// For an inferred join, where in `url` (UTF-16 units) the first inferred row boundary lies.
-    pub join_at: Option<u32>,
+    /// For an inferred join, the address up to each inferred row boundary, shortest first.
+    pub candidates: Vec<LinkCandidate>,
+    /// Where in `url` (UTF-16 units) each inferred row boundary lies.
+    pub joins: Vec<u32>,
+    /// The address fills its last row to the edge and the row below is empty, so it may have
+    /// been cut by the edge.
+    pub may_be_cut: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

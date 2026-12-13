@@ -14,7 +14,9 @@
   {
    "url": "https://a.example/path/aaaaaaaaaaafoo.txt",
    "inferred": true,
-   "first": "https://a.example/path/aaaaaaaaaaa",
+   "candidates": [
+    "https://a.example/path/aaaaaaaaaaa"
+   ],
    "action": "open",
    "cells": [
     [

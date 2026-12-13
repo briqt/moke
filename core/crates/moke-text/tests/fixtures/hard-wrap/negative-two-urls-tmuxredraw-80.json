@@ -39,7 +39,7 @@
   {
    "url": "https://example.com/oauth/callback?code=hlwwb5kifmx6vtlwq5vqbet6mr4c14393sl6v6kr",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [
@@ -52,7 +52,7 @@
   {
    "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
    "inferred": false,
-   "first": null,
+   "candidates": [],
    "action": "open",
    "cells": [
     [

@@ -14,7 +14,9 @@
   {
    "url": "https://example.org/a?next=https://example.net/b",
    "inferred": true,
-   "first": "https://example.org/a?next=",
+   "candidates": [
+    "https://example.org/a?next="
+   ],
    "action": "open",
    "cells": [
     [

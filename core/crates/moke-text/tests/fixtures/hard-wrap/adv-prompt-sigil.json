@@ -1,0 +1,28 @@
+{
+ "source": "Constructed: Address at the margin, then a bare shell prompt: never joined.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/download/v1/abcdefgh\r\n$",
+ "rows": [
+  "-|https://example.com/download/v1/abcdefgh",
+  "-|$",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/download/v1/abcdefgh",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ]
+   ]
+  }
+ ]
+}

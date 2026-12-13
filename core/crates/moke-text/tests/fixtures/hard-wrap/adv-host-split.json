@@ -1,0 +1,14 @@
+{
+ "source": "Constructed: Address whose host reaches the margin, then text that would extend the host: never joined.",
+ "columns": 40,
+ "height": 5,
+ "stream": "         docs at https://www.example.com\r\n.evil.io/login\r\n",
+ "rows": [
+  "-|         docs at https://www.example.com",
+  "-|.evil.io/login",
+  "-|",
+  "-|",
+  "-|"
+ ],
+ "links": []
+}

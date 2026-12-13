@@ -115,12 +115,13 @@ class TerminalLinksTest {
     }
 
     @Test
-    fun `a full line followed by a real newline is not joined to the next line`() {
+    fun `a full line followed by a real newline and a shell prompt ends there`() {
         val url = "https://github.com/briqt/moke/releases/tag/v0.1.21-rc.5"
         val cols = url.length
         val emu = emulator(cols, 6, url + "\r\n" + "dev@1fce01469ebe:~$ next\r\n")
         assertFalse(emu.screen.getLineWrap(0))
-        assertNull(urlAt(emu, 0, 0))
+        // The prompt starts a line of its own, so the address is not joined to it.
+        assertEquals(url, urlAt(emu, 0, 0))
         assertNull(urlAt(emu, 0, 1))
     }
 

@@ -14,7 +14,9 @@
   {
    "url": "https://example.com/download/v1/abcdefgh/etc/passwd",
    "inferred": true,
-   "first": "https://example.com/download/v1/abcdefgh",
+   "candidates": [
+    "https://example.com/download/v1/abcdefgh"
+   ],
    "action": "open",
    "cells": [
     [

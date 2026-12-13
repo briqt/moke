@@ -52,15 +52,17 @@ internal class DirectoryAnchor(
 internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)
 
 /**
- * The whole recognized address first; when its rows were joined by inference, also the address on its first
- * row only, so the user picks with the full text in view.
+ * The whole recognized address first; when its rows were joined by inference, also the address up to each
+ * inferred row boundary, shortest first, so the user picks with the full text in view.
  */
 internal val TextHit.linkChoices: List<LinkChoice>
     get() {
         val whole = url ?: return emptyList()
-        return listOf(LinkChoice(whole, forward, actions)) +
-            listOfNotNull(firstLine?.let { LinkChoice(it.url, it.forward, it.actions) })
+        return listOf(LinkChoice(whole, forward, actions)) + candidates.map { LinkChoice(it.url, it.forward, it.actions) }
     }
+
+/** Whether the user must pick an address before any action: it was joined by inference or may be cut. */
+internal val TextHit.needsChoice: Boolean get() = url != null && (inferred || mayBeCut)
 
 object TerminalLinks {
     /** 操作条上显示的链接超过这个长度就省略中段，首尾都留着（尾部常是区分链接的那部分）。 */
@@ -117,7 +119,8 @@ internal class ContentSelection(
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.mRows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence) ?: return false
         if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
-            next.inferred != hit.inferred || next.firstLine?.url != hit.firstLine?.url ||
+            next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut ||
+            next.candidates.map { it.url } != hit.candidates.map { it.url } ||
             next.spans.size != hit.spans.size || hit.spans.zip(next.spans).any { (old, new) ->
                 old.row.toLong() - delta != new.row.toLong() || old.startCol != new.startCol || old.endCol != new.endCol
             }) return false

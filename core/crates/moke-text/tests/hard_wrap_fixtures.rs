@@ -50,7 +50,7 @@ fn every_touch_offers_only_its_annotated_address() {
                 });
                 let Some(link) = owner else {
                     assert_eq!(hit.url, None, "{file:?} at {row},{col}");
-                    assert_eq!(hit.first_line, None);
+                    assert!(hit.candidates.is_empty());
                     assert!(!hit.actions.contains(&TextAction::Open));
                     assert!(!hit.actions.contains(&TextAction::ForwardOpen));
                     continue;
@@ -59,9 +59,23 @@ fn every_touch_offers_only_its_annotated_address() {
                 assert_eq!(hit.url.as_deref(), Some(url), "{file:?} at {row},{col}");
                 assert_eq!(hit.copy_text, url);
                 assert_eq!(hit.inferred, link["inferred"].as_bool().unwrap());
+                let candidates: Vec<&str> = link["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.as_str().unwrap())
+                    .collect();
                 assert_eq!(
-                    hit.first_line.as_ref().map(|c| c.url.as_str()),
-                    link["first"].as_str(),
+                    hit.candidates
+                        .iter()
+                        .map(|c| c.url.as_str())
+                        .collect::<Vec<_>>(),
+                    candidates,
+                    "{file:?} at {row},{col}"
+                );
+                assert_eq!(
+                    hit.may_be_cut,
+                    link["may_be_cut"].as_bool().unwrap_or(false),
                     "{file:?} at {row},{col}"
                 );
                 let spans: Vec<GridSpan> = link["cells"]

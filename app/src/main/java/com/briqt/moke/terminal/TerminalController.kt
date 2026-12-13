@@ -225,9 +225,10 @@ class TerminalController(
     }
 
     /** [choice] indexes [linkChoices] for link actions; the action must still be offered for that address. */
-    internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
+    internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int? = null) {
         if (!current(link)) return
-        val target = link.hit.linkChoices.getOrNull(choice)
+        // Without an explicit choice, an address the user has to pick is not acted on.
+        val target = link.hit.linkChoices.getOrNull(choice ?: if (link.hit.needsChoice) -1 else 0)
         if (link.hit.url != null && target == null) return
         if (action !in (target?.actions ?: link.hit.actions)) return
         link.consume()

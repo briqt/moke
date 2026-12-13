@@ -1,0 +1,29 @@
+{
+ "source": "Constructed: Editor row cut at the margin without wrapping, then an empty row.",
+ "columns": 40,
+ "height": 5,
+ "stream": "https://example.com/very/long/path/abcde\r\n\r\n~",
+ "rows": [
+  "-|https://example.com/very/long/path/abcde",
+  "-|",
+  "-|~",
+  "-|",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://example.com/very/long/path/abcde",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     0,
+     40
+    ]
+   ],
+   "may_be_cut": true
+  }
+ ]
+}

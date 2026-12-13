@@ -497,6 +497,11 @@
     <string name="link_choice_whole">整段地址</string>
     <string name="link_choice_first_line">仅首行</string>
     <string name="link_join_hint">这几行是按内容推断接起来的，请选择要用的地址。</string>
+    <string name="link_choice_as_shown">按显示内容</string>
+    <plurals name="link_choice_first_rows">
+        <item quantity="other">前 %d 行</item>
+    </plurals>
+    <string name="link_cut_hint">地址顶到了屏幕边缘，可能被截断，请确认后再用。</string>
     <string name="path_directory_unknown">工作目录未知，仅可复制</string>
     <string name="path_directory_changed">工作目录已变化，请重新长按路径。</string>
     <string name="viewer_file_missing">文件不存在：%1$s</string>

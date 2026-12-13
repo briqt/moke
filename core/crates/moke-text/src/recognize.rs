@@ -224,17 +224,17 @@ fn url_hit(
         actions: link_actions(&forward, caps),
         forward,
         inferred: false,
-        first_line: None,
-        join_at: None,
+        candidates: Vec::new(),
+        joins: Vec::new(),
+        may_be_cut: false,
     }
 }
 
-/// The address up to the first inferred row boundary, when that differs and is valid itself.
-fn first_line(
+/// The address up to an inferred row boundary, when that is valid itself.
+fn prefix_at(
     line: &Line,
     cells: &Range<usize>,
     boundary: i32,
-    uri: &str,
     caps: SelectionCaps,
 ) -> Option<LinkCandidate> {
     let last = cells
@@ -242,9 +242,6 @@ fn first_line(
         .rfind(|i| line.cells[*i].span.row <= boundary)?;
     let start = line.cells[cells.start].bytes.start;
     let prefix = url::trim_end(&line.text[start..line.cells[last].bytes.end]);
-    if prefix == uri {
-        return None;
-    }
     let forward = url::parse(prefix)?;
     let covered = line.covering_cells(start..start + prefix.len())?;
     Some(LinkCandidate {
@@ -273,11 +270,14 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
     {
         let first_row = chain.line.cells[cells.start].span.row;
         let last = &chain.line.cells[cells.end - 1];
-        let boundary = chain
+        let inferred: Vec<i32> = chain
             .joins
             .iter()
-            .find(|(row, kind)| *kind == Join::Inferred && (first_row..last.span.row).contains(row))
-            .map(|(row, _)| *row);
+            .filter(|(row, kind)| {
+                *kind == Join::Inferred && (first_row..last.span.row).contains(row)
+            })
+            .map(|(row, _)| *row)
+            .collect();
         // The short last row of an inferred join is claimed only when it reads as address syntax
         // or the row before it ends inside the address; a word, file name or path there is most
         // likely output of its own.
@@ -288,31 +288,40 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
                 .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
                 .collect::<String>()
         };
-        let foreign_tail = boundary.is_some_and(|b| {
-            let tail = text_of(last.span.row);
-            snapshot.touch_row > b
-                && snapshot.touch_row == last.span.row
-                && last.span.end_col < chain.pane_end
-                && !tail.contains(['=', '&', '%', '?', '#'])
-                && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#'])
-        });
+        let foreign_tail = inferred.contains(&(last.span.row - 1))
+            && snapshot.touch_row == last.span.row
+            && last.span.end_col < chain.pane_end
+            && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
+            && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
         if !foreign_tail {
-            let alternative =
-                boundary.and_then(|row| first_line(&chain.line, &cells, row, uri, caps));
-            let join_at = boundary.map(|row| {
-                let start = chain.line.cells[cells.start].bytes.start;
-                let end = cells
-                    .clone()
-                    .filter(|i| chain.line.cells[*i].span.row <= row)
-                    .map(|i| chain.line.cells[i].bytes.end)
-                    .max()
-                    .unwrap_or(start);
-                chain.line.text[start..end].encode_utf16().count() as u32
-            });
+            // One candidate per inferred boundary, shortest first.
+            let mut candidates: Vec<LinkCandidate> = Vec::new();
+            for row in &inferred {
+                if let Some(c) = prefix_at(&chain.line, &cells, *row, caps)
+                    && c.url != uri
+                    && candidates.last().is_none_or(|p| p.url != c.url)
+                {
+                    candidates.push(c);
+                }
+            }
+            let start = chain.line.cells[cells.start].bytes.start;
+            let joins = inferred
+                .iter()
+                .filter_map(|row| {
+                    let end = cells
+                        .clone()
+                        .filter(|i| chain.line.cells[*i].span.row <= *row)
+                        .map(|i| chain.line.cells[i].bytes.end)
+                        .max()?;
+                    u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
+                })
+                .collect();
+            let reaches_end = cells.end == chain.line.cells.len();
             let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
-            hit.inferred = boundary.is_some();
-            hit.first_line = alternative;
-            hit.join_at = join_at;
+            hit.inferred = !inferred.is_empty();
+            hit.candidates = candidates;
+            hit.joins = joins;
+            hit.may_be_cut = chain.maybe_cut && reaches_end;
             return Some(hit);
         }
     }
@@ -353,8 +362,9 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             forward: None,
             actions,
             inferred: false,
-            first_line: None,
-            join_at: None,
+            candidates: Vec::new(),
+            joins: Vec::new(),
+            may_be_cut: false,
         });
     }
     let range = line.word();
@@ -380,7 +390,8 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         forward: None,
         actions: free_selection_actions(),
         inferred: false,
-        first_line: None,
-        join_at: None,
+        candidates: Vec::new(),
+        joins: Vec::new(),
+        may_be_cut: false,
     })
 }
