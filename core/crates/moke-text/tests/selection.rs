@@ -91,7 +91,11 @@ fn annotated_actions_and_spans() {
             assert_eq!(hit.url.as_deref(), expected, "{file:?} at {point}");
             if let Some(uri) = expected {
                 assert_eq!(hit.copy_text, uri);
-                assert_eq!(hit.may_be_cut, f["may_be_cut"].as_bool().unwrap_or(false));
+                assert_eq!(
+                    hit.may_be_cut,
+                    f["may_be_cut"].as_bool().unwrap_or(false),
+                    "{file:?} at {point}"
+                );
                 let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
                     .map(|row| GridSpan {
                         row,
@@ -103,10 +107,7 @@ fn annotated_actions_and_spans() {
                 if f["action"] == "copy" {
                     // The host may be cut: copy only.
                     assert!(hit.may_be_cut);
-                    assert_eq!(
-                        hit.actions,
-                        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
-                    );
+                    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
                     continue;
                 }
                 let action = if f["action"] == "forward" {
@@ -230,7 +231,8 @@ fn boundaries_authorities_and_capabilities() {
         }
     }
     let mut s = snapshot(&["HTTP://LOCALHOST/a_(b))"], 50);
-    for (open, forward, len) in [(true, true, 4), (true, false, 3), (false, true, 3)] {
+    // Without forwarding a loopback address can only be copied.
+    for (open, forward, len) in [(true, true, 4), (true, false, 2), (false, true, 3)] {
         let hit = recognize_selection(
             &s,
             SelectionCaps {

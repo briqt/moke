@@ -150,9 +150,10 @@ pub struct TextHit {
     pub candidates: Vec<LinkCandidate>,
     /// Where in `url` (UTF-16 units) each inferred row boundary lies.
     pub joins: Vec<u32>,
-    /// The address runs into the edge of its row or pane without a wrap marker, or ends at a vertical bar
-    /// before another address, so it may have been cut there. When its host or port may be cut, the
-    /// actions only copy it.
+    /// The extent of the address is not certain, for example it runs into an edge without a wrap marker,
+    /// sits next to a vertical bar, a truncation marker or a border, or shares its token with other text
+    /// or addresses. It has to be picked explicitly; when even its host or port may be cut or wrong, the
+    /// actions only copy it. Only an address meeting every rule of the allow-list is offered without this.
     pub may_be_cut: bool,
 }
 

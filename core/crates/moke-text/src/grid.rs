@@ -199,6 +199,8 @@ pub(crate) struct Chain {
     /// Kind of each crossed boundary, keyed by the upper row.
     pub joins: Vec<(i32, Join)>,
     pub pane_end: i32,
+    /// A pane border follows the right end of every row.
+    pub bordered: bool,
     /// The last row is filled to the pane edge and carries no wrap marker. Whatever follows on the next
     /// row, the program may have cut its text at the edge, so an address running into it may be cut.
     pub maybe_cut: bool,
@@ -553,6 +555,7 @@ impl<'a> Grid<'a> {
             right,
             joins,
             pane_end: pane.end,
+            bordered: pane.end < self.columns,
             maybe_cut,
         })
     }
