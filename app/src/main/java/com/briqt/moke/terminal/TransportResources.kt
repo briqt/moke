@@ -85,25 +85,18 @@ internal fun <C> connectSshOwned(
     }
 }
 
-internal fun <C, S, H, T> withSshChannel(
+/** Native channel creation includes PTY negotiation. Own the route before starting that work. */
+internal fun <C, H, T> withSshChannel(
     resources: TransportResources,
     connect: () -> C,
     disconnect: (C) -> Unit,
-    startSession: (C) -> S,
-    closeSession: (S) -> Unit,
-    allocatePty: (S) -> Unit,
-    openChannel: (S) -> H,
-    beforeSessionClose: (C) -> Unit = {},
-    block: (C, S, H) -> T,
+    openChannel: (C) -> H,
+    closeChannel: (H) -> Unit,
+    block: (C, H) -> T,
 ): T = try {
     val connection = resources.own(connect(), disconnect)
-    val session = resources.own(startSession(connection)) {
-        runCatching { beforeSessionClose(connection) }
-        closeSession(it)
-    }
-    allocatePty(session)
-    val channel = openChannel(session)
-    block(connection, session, channel)
+    val channel = resources.own(openChannel(connection), closeChannel)
+    block(connection, channel)
 } finally {
     resources.stop().invoke()
 }

@@ -80,7 +80,7 @@ class AuthenticationOwnerTest {
         val done = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
         private val worker = Thread {
-            try { SshConnector(context, access).authenticate(client, access.bind(target), false, owner) }
+            try { MoshControlConnector(context, access).authenticate(client, access.bind(target), false, owner) }
             catch (t: Throwable) { failure.set(t) }
             finally { done.countDown() }
         }.apply { start() }

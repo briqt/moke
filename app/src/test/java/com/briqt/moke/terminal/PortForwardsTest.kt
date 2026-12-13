@@ -220,7 +220,7 @@ class PortForwardsTest {
             }
         }
 
-        override fun acquireForwardClient(): SSHClient = client.also { leases.incrementAndGet() }
+        override fun acquireForwardClient(): ForwardClient = ControlForwardClient(client).also { leases.incrementAndGet() }
         override fun releaseForwardClient() { leases.decrementAndGet() }
     }
 }

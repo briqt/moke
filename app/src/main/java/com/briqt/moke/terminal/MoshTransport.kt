@@ -96,7 +96,7 @@ class MoshTransport internal constructor(
     private val childExited get() = child?.exited == true
     private val auxiliaryStopped = AtomicBoolean()
     private val server = MoshServerProcess(::killOrphanServer)
-    private val bootstrapOperation = MoshBootstrapOperation<RustExecConnection>()
+    private val bootstrapOperation = MoshBootstrapOperation<RustSshConnection>()
     private val nativeOps = object : MoshProcessOps {
         override fun waitFor(pid: Int) = ptyWaitFor(pid)
         override fun kill(pid: Int) = android.system.Os.kill(pid, android.system.OsConstants.SIGKILL)
@@ -301,7 +301,7 @@ class MoshTransport internal constructor(
         // Not an authentication key, and deliberately independent of the tmux owner nonce.
         val instanceNonce = java.util.UUID.randomUUID().toString().replace("-", "")
         return bootstrapOperation.run(
-            connect = { SshConnector(appContext, access).connectExec(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
+            connect = { SshConnector(appContext, access).connect(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
             prepare = { connected ->
                 val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.exec) }
                 tmuxObserverCapability = startup.capability
@@ -365,7 +365,7 @@ class MoshTransport internal constructor(
     // ---------- tmux 侧通道：空闲即回收的可复用控制连接 ----------
 
     private val controlLock = ReentrantLock()
-    @Volatile private var control: SshConnector.Connected? = null
+    @Volatile private var control: MoshControlConnector.Connected? = null
     private var controlIdleSince = 0L
     /** 端口转发借用控制连接的次数（受 [controlLock] 保护）：大于 0 时不做空闲回收。 */
     private var forwardHolds = 0
@@ -375,9 +375,9 @@ class MoshTransport internal constructor(
 
     // mosh 本身不转发 TCP，端口转发只能走 SSH 控制连接。借用期间它必须一直在，
     // 这部分抵消了 mosh"不长期挂 TCP"的好处——只在确实有转发时才这样。
-    override fun acquireForwardClient(): SSHClient? = controlLock.withLock {
+    override fun acquireForwardClient(): ForwardClient? = controlLock.withLock {
         if (closed) return null
-        runCatching { controlClient() }.getOrNull()?.also { forwardHolds++ }
+        runCatching { controlClient() }.getOrNull()?.let(::ControlForwardClient)?.also { forwardHolds++ }
     }
 
     override fun releaseForwardClient() {
@@ -420,7 +420,7 @@ class MoshTransport internal constructor(
     private fun controlClient(): SSHClient {
         control?.takeIf { it.client.isConnected && it.client.isAuthenticated }?.let { return it.client }
         closeControl()
-        val c = SshConnector(appContext, access).connect(binding, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner)
+        val c = MoshControlConnector(appContext, access).connect(binding, heartbeat = true, dialHost = bootstrapDialHost, authOwner = authenticationOwner)
         control = c
         if (closed) {
             closeControl()

@@ -9,7 +9,7 @@ import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.localized
-import com.briqt.moke.terminal.RustExecConnection
+import com.briqt.moke.terminal.RustSshConnection
 import com.briqt.moke.terminal.SshConnector
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
@@ -91,7 +91,7 @@ class SftpSession(
         return n
     }
 
-    private val conn = AtomicReference<RustExecConnection?>()
+    private val conn = AtomicReference<RustSshConnection?>()
     private val sftp = AtomicReference<RustSftpClient?>()
     @Volatile private var closed = false
 
@@ -100,7 +100,7 @@ class SftpSession(
         if (closed) throw IOException("session closed")
         sftp.get()?.let { return it }
         val connector = SshConnector(appContext, access) { notice = it }
-        val connected = connector.connectExec(binding, heartbeat = true, authOwner = authenticationOwner)
+        val connected = connector.connect(binding, heartbeat = true, authOwner = authenticationOwner)
         conn.set(connected)
         try {
             if (closed) throw IOException("session closed")

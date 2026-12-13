@@ -24,7 +24,6 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import net.schmizz.sshj.SSHClient
 
 /**
  * Telnet 传输实现（面向交换机 / 路由器维护场景）：
@@ -52,8 +51,6 @@ class TelnetTransport internal constructor(
     private val closeRequested = AtomicBoolean()
 
     @Volatile private var rawSocket: Socket? = null
-    @Volatile private var pendingJumpClient: SSHClient? = null
-    @Volatile private var jumpTunnel: SshConnector.DirectTunnel? = null
     @Volatile private var out: OutputStream? = null
     @Volatile private var loginThread: Thread? = null
 
@@ -111,21 +108,7 @@ class TelnetTransport internal constructor(
                         feed(session, "\r\n" + msg + "\r\n")
                     }
                     val tunnel = resources.own(
-                        connector.openDirectTunnel(
-                            binding = binding,
-                            heartbeat = true,
-                            authOwner = authenticationOwner,
-                            onJumpCreated = { jc ->
-                                pendingJumpClient = jc
-                                if (closed) {
-                                    runCatching { jc.socket?.close() }
-                                    runCatching { jc.disconnect() }
-                                }
-                            },
-                        ).also {
-                            jumpTunnel = it
-                            pendingJumpClient = null
-                        }
+                        connector.openDirectTunnel(binding, authenticationOwner)
                     ) { it.close() }
                     input = tunnel.channel.inputStream
                     output = tunnel.channel.outputStream
@@ -228,8 +211,6 @@ class TelnetTransport internal constructor(
                 engine.close()
                 out = null
                 rawSocket = null
-                pendingJumpClient = null
-                jumpTunnel = null
             }
         }, "moke-telnet-${host.host}").start()
     }
@@ -313,13 +294,8 @@ class TelnetTransport internal constructor(
             engine.close()
         }
         val sock = rawSocket
-        val pendingJump = pendingJumpClient
-        val tunnel = jumpTunnel
         Thread({
             runCatching { sock?.close() }
-            runCatching { pendingJump?.socket?.close() }
-            runCatching { pendingJump?.disconnect() }
-            tunnel?.abortSockets()
             cleanup()
         }, "moke-telnet-close").start()
     }

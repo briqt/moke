@@ -14,6 +14,14 @@ class TerminalSizeStateTest {
     private val landscape = TerminalWindowSize(127, 14, 18, 40)
     private val keyboard = TerminalWindowSize(60, 25, 18, 40)
 
+    @Test fun wholePaneDimensionsAreSentToTheRemotePty() {
+        val pty = portrait.pty()
+        assertEquals(60u, pty.cols)
+        assertEquals(47u, pty.rows)
+        assertEquals(1080u, pty.px)
+        assertEquals(1880u, pty.py)
+    }
+
     private class Queue {
         val jobs = ArrayDeque<() -> Unit>()
         fun enqueue(action: () -> Unit): Boolean { jobs.addLast(action); return true }

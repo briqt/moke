@@ -10,7 +10,7 @@ internal fun execTmuxOwned(
     binding: ConnectionBinding,
     command: String,
     dialHost: String? = null,
-): String? = connector.connectExec(binding, dialHost = dialHost).use { connected ->
+): String? = connector.connect(binding, dialHost = dialHost).use { connected ->
     execTmuxChannel(connected.exec, command)
 }
 

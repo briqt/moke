@@ -6,10 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.common.SSHException
-import net.schmizz.sshj.connection.channel.direct.LocalPortForwarder
-import net.schmizz.sshj.connection.channel.direct.Parameters
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 
@@ -21,7 +17,7 @@ import java.net.ServerSocket
  */
 interface ForwardCapable {
     /** 借一条可用于 direct-tcpip 的连接（可能阻塞：mosh 需要时会现建控制连接）；不可用返回 null。 */
-    fun acquireForwardClient(): SSHClient?
+    fun acquireForwardClient(): ForwardClient?
 
     /** 归还一次 [acquireForwardClient]。 */
     fun releaseForwardClient()
@@ -50,8 +46,8 @@ class PortForwards(private val transport: ForwardCapable) {
     }
 
     private class Running(
-        val client: SSHClient,
-        val forwarder: LocalPortForwarder,
+        val client: ForwardClient,
+        val forwarder: ForwardListener,
         val socket: ServerSocket,
         val thread: Thread,
         @Volatile var stopped: Boolean = false,
@@ -82,7 +78,7 @@ class PortForwards(private val transport: ForwardCapable) {
             return fail(target, localPort)
         }
         val forwarder = runCatching {
-            client.newLocalPortForwarder(Parameters(LOOPBACK, socket.localPort, target.host, target.port), socket)
+            client.listener(socket, target)
         }.getOrElse {
             runCatching { socket.close() }
             transport.releaseForwardClient()
@@ -90,13 +86,7 @@ class PortForwards(private val transport: ForwardCapable) {
         }
         lateinit var r: Running
         val thread = Thread({
-            while (!r.stopped) {
-                val err = runCatching { forwarder.listen() }.exceptionOrNull()
-                // sshj 的 listen 遇到一次连接打不开（远端端口还没人监听）就整体抛出、不再 accept。
-                // 一次连接失败不该让整条转发失效：连接还在就接着监听。
-                if (err is SSHException && !r.stopped && !socket.isClosed && client.isConnected && client.isAuthenticated) continue
-                break
-            }
+            if (!r.stopped) runCatching { forwarder.listen() }
             // listen 返回 = 被停止或连接断了；前者由 stop 收尾，后者标记失败并归还连接。
             val owned = synchronized(lock) {
                 if (r.stopped) false else {
@@ -109,6 +99,7 @@ class PortForwards(private val transport: ForwardCapable) {
                 }
             }
             if (owned) {
+                runCatching { forwarder.close() }
                 runCatching { socket.close() }
                 transport.releaseForwardClient()
             }
@@ -117,7 +108,7 @@ class PortForwards(private val transport: ForwardCapable) {
         synchronized(lock) {
             // 建连期间同一目标可能已建立；只复用仍有可用 SSH 连接的监听。
             val existing = activePort(target)
-            if (closed || existing != null || !client.isConnected || !client.isAuthenticated) {
+            if (closed || existing != null || !client.alive) {
                 runCatching { socket.close() }
                 transport.releaseForwardClient()
                 if (closed) return null
@@ -160,7 +151,7 @@ class PortForwards(private val transport: ForwardCapable) {
     }
 
     private fun activePort(target: Target): Int? = running[target]?.takeIf {
-        !it.socket.isClosed && it.client.isConnected && it.client.isAuthenticated
+        !it.socket.isClosed && it.client.alive
     }?.socket?.localPort
 
     private fun upsert(e: Entry) {

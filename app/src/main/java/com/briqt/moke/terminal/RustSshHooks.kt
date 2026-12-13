@@ -42,6 +42,9 @@ internal class RustSshHooks(
     private val onNotice: (String) -> Unit,
 ) : SshHooks {
     private val route = binding.route
+    // For a Telnet route the only SSH endpoint is the jump host.
+    private val jumpOnly = route.host.isTelnet
+    private fun SshHop.isJump() = jumpOnly || this == SshHop.JUMP
     private val networks get() = (context as MokeApplication).networks
     private val promptOwner = TailscaleSshAuth.Owner()
     private val callbackFailure = AtomicReference<Throwable?>()
@@ -58,13 +61,14 @@ internal class RustSshHooks(
         trustWait: Boolean,
         owner: TailscaleSshAuth.Owner?,
         heartbeat: Boolean = false,
-    ): RustExecConnection {
+    ): RustSshConnection {
         fun HostSummary.target(address: String = host): SshTarget {
             require(port in 1..65535)
             return SshTarget(address, port.toUShort(), username)
         }
         val spec = SshConnectSpec(
-            route.host.target(dialHost ?: route.host.host), route.jump?.target(),
+            target = if (jumpOnly) requireNotNull(route.jump).target() else route.host.target(dialHost ?: route.host.host),
+            jump = if (jumpOnly) null else route.jump?.target(),
             keepalive = heartbeat, trustWait = trustWait,
         )
         return SshConnect(spec, this).use { attempt ->
@@ -72,7 +76,7 @@ internal class RustSshHooks(
             // Remove this listener on handoff. A submitted command can outlive its data session.
             val release = owner?.onCancel { synchronized(lock) { connecting?.cancel() } }
             try {
-                RustExecConnection(call { attempt.connect() }, this)
+                RustSshConnection(call { attempt.connect() }, this)
             } finally {
                 release?.invoke()
                 synchronized(lock) {
@@ -89,8 +93,8 @@ internal class RustSshHooks(
         approval = null
     }
 
-    private fun SshHop.host() = if (this == SshHop.JUMP) requireNotNull(route.jump) else route.host
-    private fun SshHop.network() = route.network.takeIf { this == SshHop.JUMP || route.jump == null }
+    private fun SshHop.host() = if (isJump()) requireNotNull(route.jump) else route.host
+    private fun SshHop.network() = route.network.takeIf { isJump() || route.jump == null }
 
     override fun beforeDial(hop: SshHop) = callback {
         // When the first hop needed approval, retire its prompt before dialing the target.
@@ -134,7 +138,7 @@ internal class RustSshHooks(
     }
 
     override fun credentials(hop: SshHop): SshCredential = callback {
-        access.authenticate(binding, hop == SshHop.JUMP) { material ->
+        access.authenticate(binding, hop.isJump()) { material ->
             when (material) {
                 AuthenticationMaterial.None -> {
                     synchronized(lock) {
@@ -152,7 +156,7 @@ internal class RustSshHooks(
     }
 
     override fun authBanner(hop: SshHop, text: String): Unit = callback {
-        if (hop == SshHop.JUMP || route.jump == null) approval?.banner(text)
+        if (hop.isJump() || route.jump == null) approval?.banner(text)
     }
 
     /** Only a declared error crosses the callback boundary. Preserve the original exception here. */

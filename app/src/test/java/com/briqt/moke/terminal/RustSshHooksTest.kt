@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SshApprovalKind
+import com.briqt.moke.core.uniffi.SshCredential
 import com.briqt.moke.core.uniffi.SshException
 import com.briqt.moke.core.uniffi.SshHop
 import com.briqt.moke.core.uniffi.SshHostKeyInfo
@@ -11,6 +12,7 @@ import com.briqt.moke.core.uniffi.SshHostKeyVerdict
 import com.briqt.moke.core.uniffi.SshIoKind
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.RouteUnavailable
@@ -24,11 +26,16 @@ import com.briqt.moke.terminal.sftp.SftpStatusException
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +79,81 @@ class RustSshHooksTest {
         }
         assertNull(known.stored(KnownHosts.idOf("target.example", 22, "network")))
         assertNull(known.stored(KnownHosts.idOf("jump.example", 2222)))
+    }
+
+    @Test fun telnetBindsItsOnlySshHandshakeToTheJumpAccount() {
+        val jump = Host(id = "gateway", host = "gateway.example", port = 2222, password = "jump-only")
+        val target = Host(id = "device", host = "device.example", port = 23,
+            hostProtocol = HostProtocol.TELNET, jumpHostId = jump.id)
+        val telnet = Route.Ok(target.summary(), jump.summary(), network)
+        val reads = mutableListOf<String>()
+        val access = ConnectionAccess(Mutex(), { 0 }, { null }, { telnet },
+            { id -> reads += id; jump.takeIf { id == jump.id } }, { error("unexpected key") }, { null })
+        val hooks = RustSshHooks(context, access, access.bind(telnet), known) {}
+        val key = SshHostKeyInfo("ssh-ed25519", "SHA256:gateway", null)
+        val id = KnownHosts.idOf(jump.host, jump.port, network.id)
+        known.store(id, key.sha256)
+        hooks.beforeDial(SshHop.TARGET)
+        assertEquals(SshHostKeyVerdict.TRUST, hooks.verifyHostKey(SshHop.TARGET, key))
+        assertTrue(reads.isEmpty())
+        assertEquals(SshCredential.Password("jump-only"), hooks.credentials(SshHop.TARGET))
+        assertEquals(listOf(jump.id), reads)
+        assertNull(known.stored(KnownHosts.idOf(target.host, target.port)))
+    }
+
+    @Test fun shellForwardsReuseAuthenticationAndReleaseListenersOnDisconnect() {
+        val server = System.getenv("MOKE_SSH_IT")
+        val target = System.getenv("MOKE_SSH_IT_TUNNEL")
+        assumeTrue(server != null && target != null)
+        val host = Host(
+            host = server!!.substringBeforeLast(':').removeSurrounding("[", "]"),
+            port = server.substringAfterLast(':').toInt(),
+            username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
+            password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
+        )
+        val route = Route.Ok(host.summary(), null, null)
+        var reads = 0
+        val access = ConnectionAccess(Mutex(), { 0 }, { null }, { route },
+            { reads++; host }, { error("unexpected key") }, { error("unexpected proxy") })
+        val savedTrust = HostKeyPrompt.autoTrust
+        HostKeyPrompt.autoTrust = true
+        try {
+            SshConnector(context, access).connect(access.bind(route)).use { connection ->
+                val transport = object : ForwardCapable {
+                    override fun acquireForwardClient() = ShellForwardClient(connection)
+                    override fun releaseForwardClient() {}
+                }
+                val forwards = PortForwards(transport)
+                val endpoint = PortForwards.Target(target!!.substringAfterLast(':').toInt(),
+                    target.substringBeforeLast(':').removeSurrounding("[", "]"))
+                try {
+                    val port = checkNotNull(forwards.start(endpoint))
+                    repeat(2) {
+                        Socket("127.0.0.1", port).use { local ->
+                            local.soTimeout = 5000
+                            local.getOutputStream().write("GET / HTTP/1.0\r\n\r\n".toByteArray())
+                            local.shutdownOutput()
+                            assertTrue(local.getInputStream().bufferedReader().readText().contains(" 200 "))
+                        }
+                    }
+                    forwards.stop(endpoint)
+                    assertTrue(connection.alive)
+                    assertEquals("ok", execTmuxChannel(connection.exec, "printf ok"))
+                    assertNotNull(forwards.start(endpoint))
+                    connection.close()
+                    runBlocking {
+                        withTimeout(5000) {
+                            forwards.entries.first { it.singleOrNull()?.state == PortForwards.State.FAILED }
+                        }
+                    }
+                    assertEquals(1, reads)
+                } finally {
+                    forwards.stopAll()
+                }
+            }
+        } finally {
+            HostKeyPrompt.autoTrust = savedTrust
+        }
     }
 
     @Test fun dialErrorPreservesTheNetworkDiagnosticForTheMatchingFailureOnly() {

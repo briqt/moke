@@ -26,7 +26,7 @@ class SshConnectedTest {
 
     @Test fun `target and jump sockets are aborted before sshj disconnect and each owner closes once`() {
         val events = Collections.synchronizedList(mutableListOf<String>())
-        val c = SshConnector.Connected(Client("target", events), Client("jump", events))
+        val c = MoshControlConnector.Connected(Client("target", events), Client("jump", events))
         val done = CountDownLatch(1)
         Thread {
             c.abortSockets()
@@ -41,7 +41,7 @@ class SshConnectedTest {
 
     @Test fun `concurrent connection close has only one disconnect owner`() {
         val events = Collections.synchronizedList(mutableListOf<String>())
-        val c = SshConnector.Connected(Client("target", events), Client("jump", events))
+        val c = MoshControlConnector.Connected(Client("target", events), Client("jump", events))
         val gate = CountDownLatch(1)
         val done = CountDownLatch(12)
         repeat(12) {
@@ -81,11 +81,11 @@ class SshConnectedTest {
 
             val jump = NoKexClient().also(::configureClientHeartbeat)
             val target = NoKexClient().also(::configureClientHeartbeat)
-            assertEquals(SshConnector.HEARTBEAT_INTERVAL_SECONDS, jump.connection.keepAlive.keepAliveInterval)
-            assertEquals(SshConnector.HEARTBEAT_INTERVAL_SECONDS, target.connection.keepAlive.keepAliveInterval)
+            assertEquals(MoshControlConnector.HEARTBEAT_INTERVAL_SECONDS, jump.connection.keepAlive.keepAliveInterval)
+            assertEquals(MoshControlConnector.HEARTBEAT_INTERVAL_SECONDS, target.connection.keepAlive.keepAliveInterval)
 
             Socket("127.0.0.1", bannerServer.localPort).use { tunnelSocket ->
-                val connected = SshConnector.Connected(target, jump)
+                val connected = MoshControlConnector.Connected(target, jump)
                 try {
                     jump.connect("127.0.0.1", bannerServer.localPort)
                     target.connectVia(tunnelSocket.getInputStream(), tunnelSocket.getOutputStream())

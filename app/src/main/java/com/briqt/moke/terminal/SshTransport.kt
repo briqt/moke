@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.SshChannelRead
 import com.briqt.moke.localized
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.ConnectionAccess
@@ -14,14 +15,12 @@ import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.TerminalScrollToken
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
-import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.connection.channel.direct.SessionChannel
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * SSH 传输（sshj）：
+ * SSH 传输：
  *  - 主机密钥走 TOFU 校验（[MokeHostKeyVerifier] + [KnownHosts]）：首次记录、变更告警。
  *  - 连接与 shell 在后台线程建立；读线程把远端输出喂给 emulator，写走单线程 executor 避免阻塞 UI。
  */
@@ -34,7 +33,6 @@ class SshTransport internal constructor(
     private val network: NetworkSummary? = null,
     /** 经网络连不上时报给会话（需要登录时失败条给出「登录」）。 */
     private val onRecovery: (NetworkRecovery) -> Unit = {},
-    /** 实时延迟回调（ms，null=测不到）。用于终端状态条显示 RTT。 */
     /**
      * 运行时覆盖的协议级启动命令（tmux 附加用）：非空时在已分配 PTY 的 SSH command channel
      * 直接执行，不启动 shell/模拟键入。为 null 时才轮到主机自己配置的启动命令。
@@ -63,14 +61,10 @@ class SshTransport internal constructor(
         }.getOrNull()
     }
 
-    /** 本次真正要 exec 的命令；null=启动远端默认 login shell。 */
-
     private val appContext = context.applicationContext
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
 
-    @Volatile private var connected: SshConnector.Connected? = null
-    @Volatile private var ssh: SSHClient? = null
-    @Volatile private var sshSession: SessionChannel? = null
+    @Volatile private var ssh: RustSshConnection? = null
     @Volatile private var out: OutputStream? = null
     private val resources = TransportResources()
     internal val authenticationOwner = TailscaleSshAuth.Owner()
@@ -86,7 +80,8 @@ class SshTransport internal constructor(
     var onEstablished: (() -> Unit)? = null
 
     // 端口转发直接借用会话自己的连接：它和会话同生共死，无需另外维持。
-    override fun acquireForwardClient(): SSHClient? = ssh?.takeIf { established && !closed && it.isConnected && it.isAuthenticated }
+    override fun acquireForwardClient(): ForwardClient? =
+        ssh?.takeIf { established && !closed && it.alive }?.let(::ShellForwardClient)
 
     override fun releaseForwardClient() {}
 
@@ -126,48 +121,27 @@ class SshTransport internal constructor(
                 if (network != null) {
                     feed(session, appContext.localized(R.string.net_via, network.name) + "\r\n")
                 }
-                // 全程 SSH 层心跳，避免空闲被中间设备/服务器断开。
-                var selectedStartup = TmuxStartup(effectiveStartup)
                 withSshChannel(
                     resources,
-                    connect = { connector.connect(binding, heartbeat = true, authOwner = authenticationOwner).also { connected = it } },
-                    disconnect = { it.close() },
-                    startSession = { conn ->
-                        selectedStartup = sshTmuxStartup(
+                    connect = { connector.connect(binding, heartbeat = true, authOwner = authenticationOwner) },
+                    disconnect = RustSshConnection::close,
+                    openChannel = { conn ->
+                        val startup = sshTmuxStartup(
                             startupCommand, effectiveStartup, observerNonce, tmuxScripts,
                             observeDefaultShell = observeDefaultShell,
                         ) { supportsTmuxObserver(conn.exec) }
-                        conn.client.startSession()
-                    },
-                    closeSession = { it.close() },
-                    allocatePty = { channel ->
-                        val size = windowSize.current()
-                        channel.allocatePTY("xterm-256color", size.columns, size.rows,
-                            size.cellWidthPixels, size.cellHeightPixels, emptyMap())
-                    },
-                    // Only an explicitly requested, supported tmux carrier is wrapped; preserve startShell otherwise.
-                    openChannel = { s ->
-                        val command = selectedStartup.command
-                        (if (command == null) s.startShell() else s.exec(command)).also {
-                            tmuxObserverCapability = selectedStartup.capability
-                            tmuxNonce = selectedStartup.nonce
+                        conn.openShell(windowSize.current(), startup.command).also {
+                            tmuxObserverCapability = startup.capability
+                            tmuxNonce = startup.nonce
                         }
                     },
-                    beforeSessionClose = { it.abortSockets() },
-                ) { conn, s, channel ->
-                    val client = conn.client
-                    ssh = client
-                    sshSession = s as? SessionChannel
-                    out = channel.outputStream
-                    val resizeSession = sshSession
-                    windowSize.attach { size ->
-                        if (!closed) resizeSession?.changeWindowDimensions(size.columns, size.rows,
-                            size.cellWidthPixels, size.cellHeightPixels)
-                    }
+                    closeChannel = RustShell::close,
+                ) { conn, shell ->
+                    ssh = conn
+                    out = shell.outputStream
+                    windowSize.attach { size -> if (!closed) shell.resize(size) }
                     if (!resources.establish { onEstablished?.invoke() }) return@withSshChannel
 
-                    val input = channel.inputStream
-                    val buf = ByteArray(8192)
                     // 登录后自动执行命令：等 shell 首个输出到达、且输出**静默 ~250ms**（提示符画完、bracketed-paste/
                     // 行编辑就绪）后再发；只等"首字节"仍会抢在半就绪的行编辑器里发，丢/错首字符（曾见 `<sh`/`>`）、回显重复。
                     // 换行用 CR（真实回车），与附加键/文本段一致；多行逐行执行。仅发一次。
@@ -191,26 +165,20 @@ class SshTransport internal constructor(
                         }, "moke-ssh-login-${host.host}").also { it.start() }
                     }
                     while (!closed) {
-                        val n = input.read(buf)
-                        if (n == -1) break
-                        if (n > 0) {
-                            session.processToEmulator(buf, n)
-                            lastOut.set(System.currentTimeMillis())
-                        }
-                    }
-                    // 启动命令非零退出（拼错、远端没这个程序、参数不对）：把退出码摆出来，
-                    // 否则屏幕上只剩一句"会话已结束"，用户无从判断是自己写错还是网络断了。
-                    if (startupCommand == null && effectiveStartup != null) {
-                        // exit-status 是通道关闭前后才到的异步消息：EOF 之后立刻读通常还是 null，
-                        // 必须先等通道真正 close（真机实测：不等就永远拿不到退出码）。
-                        val code = runCatching {
-                            sshSession?.join(2, java.util.concurrent.TimeUnit.SECONDS)
-                            sshSession?.exitStatus
-                        }.getOrNull()
-                        if (code != null && code != 0) {
-                            feed(session, "\r\n" + appContext.localized(
-                                R.string.startup_command_exited, effectiveStartup, code
-                            ) + "\r\n")
+                        when (val result = shell.read()) {
+                            is SshChannelRead.Data -> {
+                                session.processToEmulator(result.bytes, result.bytes.size)
+                                lastOut.set(System.currentTimeMillis())
+                            }
+                            is SshChannelRead.Eof -> {
+                                val code = result.exitStatus?.toInt()
+                                if (!closed && startupCommand == null && effectiveStartup != null && code != null && code != 0) {
+                                    feed(session, "\r\n" + appContext.localized(
+                                        R.string.startup_command_exited, effectiveStartup, code
+                                    ) + "\r\n")
+                                }
+                                break
+                            }
                         }
                     }
                 }
@@ -232,9 +200,7 @@ class SshTransport internal constructor(
                 resources.stop().invoke()
                 stopAuxiliaryWork()
                 out = null
-                sshSession = null
                 ssh = null
-                connected = null
             }
         }, "moke-ssh-${host.host}").start()
     }
@@ -269,7 +235,7 @@ class SshTransport internal constructor(
     override fun exec(command: String): String? {
         val client = ssh ?: return null
         if (closed) return null
-        return runCatching { execTmuxChannel(client.execChannels(), command) }.getOrNull()
+        return runCatching { execTmuxChannel(client.exec, command) }.getOrNull()
     }
 
     private fun stopAuxiliaryWork() {
@@ -282,9 +248,6 @@ class SshTransport internal constructor(
         if (!closeRequested.compareAndSet(false, true)) return
         val cleanup = resources.stop()
         stopAuxiliaryWork()
-        // A blocked channel write must not hold the only path that can close its connection.
-        // close() is called by UI; both sshj DISCONNECT and channel close stay off that thread.
-        val connection = connected
-        Thread({ connection?.abortSockets(); cleanup() }, "moke-ssh-close").start()
+        Thread({ cleanup() }, "moke-ssh-close").start()
     }
 }

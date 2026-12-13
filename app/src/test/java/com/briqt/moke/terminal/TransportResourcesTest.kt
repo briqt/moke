@@ -60,11 +60,12 @@ class TransportResourcesTest {
                     lifetime,
                     connect = { connection },
                     disconnect = Handle::close,
-                    startSession = { if (failure == "session") error(failure); Handle(leases).also { session = it } },
-                    closeSession = Handle::close,
-                    allocatePty = { if (failure == "pty") error(failure) },
-                    openChannel = { if (failure == "shell" || failure == "exec") error(failure); Unit },
-                ) { _, _, _ ->
+                    openChannel = {
+                        if (failure != "eof") error(failure)
+                        Handle(leases).also { session = it }
+                    },
+                    closeChannel = Handle::close,
+                ) { _, _ ->
                     assertTrue(lifetime.establish {})
                     // Immediate EOF: no explicit UI close is needed to stop heartbeats or release leases.
                 }
@@ -74,7 +75,7 @@ class TransportResourcesTest {
             // Assert BEFORE any explicit close: otherwise this test hides the original EOF leak.
             assertTrue(failure, lifetime.closed)
             assertEquals(failure, 1, connection.closes)
-            assertEquals(failure, if (failure == "session") null else 1, session?.closes)
+            assertEquals(failure, if (failure == "eof") 1 else null, session?.closes)
             assertEquals(failure, 0, leases.get())
             lifetime.finish { finishes.incrementAndGet() }
             lifetime.finish { finishes.incrementAndGet() }
@@ -92,9 +93,8 @@ class TransportResourcesTest {
         var finished = 0
         withSshChannel(
             lifetime, connect = { connection }, disconnect = Handle::close,
-            startSession = { session }, closeSession = Handle::close,
-            allocatePty = {}, openChannel = {},
-        ) { _, _, _ -> assertTrue(lifetime.establish {}) }
+            openChannel = { session }, closeChannel = Handle::close,
+        ) { _, _ -> assertTrue(lifetime.establish {}) }
         lifetime.finish {
             assertTrue(lifetime.closed) // Background workers (login command) use this same terminal condition.
             assertEquals(0, leases.get())
@@ -105,7 +105,7 @@ class TransportResourcesTest {
         assertEquals(1, session.closes)
     }
 
-    @Test fun `socket abort precedes channel cleanup and unblocks an in flight write`() {
+    @Test fun `channel cancellation unblocks an in flight write before disconnect`() {
         val lifetime = TransportResources()
         val blockedWrite = CountDownLatch(1)
         val writerDone = CountDownLatch(1)
@@ -114,13 +114,15 @@ class TransportResourcesTest {
         writer.start()
         withSshChannel(
             lifetime, connect = { Unit }, disconnect = { events.add("disconnect") },
-            startSession = { Unit },
-            closeSession = { assertTrue(writerDone.await(2, TimeUnit.SECONDS)); events.add("session") },
-            allocatePty = {}, openChannel = {},
-            beforeSessionClose = { events.add("socket"); blockedWrite.countDown() },
-        ) { _, _, _ -> }
+            openChannel = { Unit },
+            closeChannel = {
+                blockedWrite.countDown()
+                assertTrue(writerDone.await(2, TimeUnit.SECONDS))
+                events.add("channel")
+            },
+        ) { _, _ -> }
         assertTrue(writerDone.await(2, TimeUnit.SECONDS))
-        assertEquals(listOf("socket", "session", "disconnect"), events)
+        assertEquals(listOf("channel", "disconnect"), events)
     }
 
     @Test fun `close during connect or session creation rejects and closes late handles`() {
@@ -142,11 +144,12 @@ class TransportResourcesTest {
                             lifetime,
                             connect = { gate("connect"); Handle(leases).also { handles.add(it) } },
                             disconnect = Handle::close,
-                            startSession = { gate("session"); Handle(leases).also { handles.add(it) } },
-                            closeSession = Handle::close,
-                            allocatePty = {},
-                            openChannel = { gate("channel") },
-                        ) { _, _, _ -> lifetime.establish { established.incrementAndGet() } }
+                            openChannel = { gate("session"); Handle(leases).also { handles.add(it) } },
+                            closeChannel = Handle::close,
+                        ) { _, _ ->
+                            gate("channel")
+                            lifetime.establish { established.incrementAndGet() }
+                        }
                     }
                 } finally { done.countDown() }
             }.start()
