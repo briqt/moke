@@ -1024,12 +1024,15 @@ fn chain_url_hit(
             u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
         })
         .collect();
+    let (seam_failed, suspect_seam) = single_line_seam_risks(&chain.line, &cells, chain);
+    let seam_cut = seam_failed && (chain.maybe_cut || !matches!(chain.right, TextEdge::Separated));
     let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
     hit.inferred = !inferred.is_empty();
     hit.candidates = candidates;
     hit.joins = joins;
-    let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut;
-    apply_uncertainty(&mut hit, found.certain, may_be_cut, found.has_bidi);
+    let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut || seam_cut;
+    let certain = found.certain && !seam_failed && !suspect_seam;
+    apply_uncertainty(&mut hit, certain, may_be_cut, found.has_bidi);
     Some((hit, crossed_non_wrap))
 }
 
@@ -1081,6 +1084,12 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         .and_then(|(g, c)| chain_url_hit(snapshot, g, c, caps));
     if split {
         if let Some((hit, _)) = chained {
+            return Some(hit);
+        }
+        if let Some((hit, _)) = grid.as_ref().zip(raw_chain.as_ref()).and_then(|(g, c)| {
+            let single = g.single_row_chain(snapshot.touch_row, snapshot.touch_col, c)?;
+            chain_url_hit(snapshot, g, &single, caps)
+        }) {
             return Some(hit);
         }
     } else {

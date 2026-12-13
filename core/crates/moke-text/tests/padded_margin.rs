@@ -30,13 +30,25 @@ fn is_zero_width_cluster_char(c: char) -> bool {
         '\u{00ad}'
             | '\u{0300}'..='\u{036f}'
             | '\u{061c}'
-            | '\u{180b}'..='\u{180e}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{fff9}'..='\u{fffb}'
             | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
-            | '\u{e0100}'..='\u{e01ef}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{16fe4}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
 }
 
@@ -1059,4 +1071,445 @@ fn general_standalone_paths_digit_commands_unconfirmed_fullwidth_bars_and_mixed_
         assert!(hit.inferred);
         assert_eq!(hit.joins, [26, 54], "{touch:?}");
     }
+}
+
+#[test]
+fn new_pane_appearing_below_never_truncates_upper_host_or_port() {
+    // R3-M1a: 52 cols, row 0 unsplit `http://localhost:8080/docs`, rows 1..2 split at col 19.
+    // Touching row 1 `?x=42` must never slice row 0 to col 19 (`http://localhost:80?x=42`, port 80).
+    let localhost_lines = [
+        "http://localhost:8080/docs",
+        "?x=42              │right",
+        "                   │other",
+        "",
+    ];
+    for col in 0..26 {
+        let hit0 = at(&localhost_lines, 52, (0, col));
+        assert_eq!(
+            hit0.url.as_deref(),
+            Some("http://localhost:8080/docs"),
+            "col={col}"
+        );
+        assert_eq!(
+            hit0.forward,
+            Some(ForwardEndpoint {
+                host: "localhost".into(),
+                port: 8080,
+            }),
+            "col={col}"
+        );
+        assert!(
+            !hit0.inferred && !hit0.may_be_cut && !hit0.needs_confirm,
+            "col={col}: {hit0:?}"
+        );
+        assert!(hit0.candidates.is_empty(), "col={col}: {hit0:?}");
+        assert_eq!(
+            hit0.actions,
+            [
+                TextAction::ForwardOpen,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ],
+            "col={col}"
+        );
+    }
+    for col in 0..5 {
+        let hit1 = at(&localhost_lines, 52, (1, col));
+        assert_eq!(hit1.url, None, "col={col}: {hit1:?}");
+        assert_eq!(hit1.forward, None, "col={col}: {hit1:?}");
+        assert_eq!(hit1.entity, TextEntity::Text, "col={col}: {hit1:?}");
+        assert!(hit1.candidates.is_empty(), "col={col}: {hit1:?}");
+        assert_eq!(
+            hit1.actions,
+            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            "col={col}"
+        );
+    }
+
+    // R3-M1b: Divider at col 24 right after host (`https://docs.example.org:9999/path` -> never
+    // strips `:9999` into `https://docs.example.org?x=42`).
+    let remote_port_lines = [
+        "https://docs.example.org:9999/path",
+        "?x=42                   │right",
+        "                        │other",
+        "",
+    ];
+    let hit_remote0 = at(&remote_port_lines, 52, (0, 10));
+    assert_eq!(
+        hit_remote0.url.as_deref(),
+        Some("https://docs.example.org:9999/path")
+    );
+    assert!(direct(&hit_remote0), "{hit_remote0:?}");
+    assert_eq!(
+        hit_remote0.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
+    for col in 0..5 {
+        let hit_remote1 = at(&remote_port_lines, 52, (1, col));
+        assert_eq!(hit_remote1.url, None, "col={col}: {hit_remote1:?}");
+        assert_eq!(
+            hit_remote1.entity,
+            TextEntity::Text,
+            "col={col}: {hit_remote1:?}"
+        );
+    }
+
+    // R3-M1c: Right-side split pane appearing on rows 1..2 also refuses to slice an unsplit upper row.
+    let right_row0 = format!("{}http://127.0.0.1:8080/docs", " ".repeat(21));
+    let right_split = [
+        right_row0.as_str(),
+        "left                │?x=42",
+        "other               │     ",
+        "",
+    ];
+    let hit_right0 = at(&right_split, 52, (0, 28));
+    assert_eq!(
+        hit_right0.url.as_deref(),
+        Some("http://127.0.0.1:8080/docs")
+    );
+    assert_eq!(
+        hit_right0.forward,
+        Some(ForwardEndpoint {
+            host: "127.0.0.1".into(),
+            port: 8080,
+        })
+    );
+    for col in 21..26 {
+        let hit_right1 = at(&right_split, 52, (1, col));
+        assert_eq!(hit_right1.url, None, "col={col}: {hit_right1:?}");
+    }
+}
+
+#[test]
+fn ambiguous_path_seams_require_confirm_in_single_left_and_right_panes_and_non_hyphen_stems() {
+    // R3-M2a: 33-col `https://example.org/getting-sta` + `rted/index.html` in single pane,
+    // left 33-col split pane (60 cols, `│` at 33), and right 33-col split pane (60 cols, `│` at 26).
+    let single_33 = ["https://example.org/getting-sta", "rted/index.html", ""];
+    for col in 0..31 {
+        let hit = at(&single_33, 33, (0, col));
+        assert_eq!(hit.url.as_deref(), Some("https://example.org/getting-sta"));
+        assert!(
+            !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
+            "col={col}: {hit:?}"
+        );
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+    }
+    assert_eq!(at(&single_33, 33, (1, 2)).entity, TextEntity::RelativePath);
+
+    let left_60 = [
+        "https://example.org/getting-sta  │ other",
+        "rted/index.html                  │ text",
+        "                                 │ bottom",
+    ];
+    for col in 0..31 {
+        let hit = at(&left_60, 60, (0, col));
+        assert_eq!(hit.url.as_deref(), Some("https://example.org/getting-sta"));
+        assert!(
+            !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
+            "left col={col}: {hit:?}"
+        );
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+    }
+    assert_eq!(at(&left_60, 60, (1, 2)).entity, TextEntity::RelativePath);
+
+    let right_60 = [
+        "left pane                 │https://example.org/getting-sta  ",
+        "more text                 │rted/index.html                  ",
+        "bottom                    │                                 ",
+    ];
+    for col in 27..58 {
+        let hit = at(&right_60, 60, (0, col));
+        assert_eq!(hit.url.as_deref(), Some("https://example.org/getting-sta"));
+        assert!(
+            !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
+            "right col={col}: {hit:?}"
+        );
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+    }
+    assert_eq!(at(&right_60, 60, (1, 29)).url, None);
+
+    let right_indented_60 = [
+        "left pane                │ https://example.org/getting-sta  ",
+        "more text                │ rted/index.html                  ",
+        "bottom                   │                                  ",
+    ];
+    for col in 27..58 {
+        let hit = at(&right_indented_60, 60, (0, col));
+        assert_eq!(hit.url.as_deref(), Some("https://example.org/getting-sta"));
+        assert!(
+            !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
+            "right indented col={col}: {hit:?}"
+        );
+    }
+    assert_eq!(
+        at(&right_indented_60, 60, (1, 29)).entity,
+        TextEntity::RelativePath
+    );
+
+    // R3-M2b: 29-col non-hyphenated `https://example.org/quickst` + `art/docs` (single, left, right)
+    // vs `art` positive continuation control.
+    let quick_path = ["https://example.org/quickst", "art/docs", ""];
+    for col in 0..27 {
+        let hit = at(&quick_path, 29, (0, col));
+        assert_eq!(hit.url.as_deref(), Some("https://example.org/quickst"));
+        assert!(
+            !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
+            "quick col={col}: {hit:?}"
+        );
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+    }
+    let lower_path = at(&quick_path, 29, (1, 2));
+    assert_eq!(lower_path.entity, TextEntity::RelativePath);
+    assert_eq!(
+        lower_path.path.as_ref().map(|p| p.spelling.as_str()),
+        Some("art/docs")
+    );
+
+    let quick_left_60 = [
+        "https://example.org/quickst  │ other",
+        "art/docs                     │ text",
+        "                             │ bottom",
+    ];
+    let hit_ql = at(&quick_left_60, 60, (0, 8));
+    assert_eq!(hit_ql.url.as_deref(), Some("https://example.org/quickst"));
+    assert!(!direct(&hit_ql) && hit_ql.needs_confirm);
+
+    let quick_word = ["https://example.org/quickst", "art", ""];
+    let joined = at(&quick_word, 29, (0, 8));
+    assert_eq!(
+        joined.url.as_deref(),
+        Some("https://example.org/quickstart")
+    );
+    assert!(joined.inferred);
+}
+
+#[test]
+fn complete_variation_selectors_and_default_ignorables_never_allow_direct_open() {
+    // R3-M3: U+180F (Mongolian FVS4), U+17B4..U+17B5 (Khmer Vowel Inherent), U+034F (CGJ),
+    // U+1160 (Hangul Jungseong Filler), U+2064 (Invisible Plus), and tag/supplemental blocks
+    // merged into ASCII path cell `c` must never open directly without confirmation.
+    for zw in [
+        '\u{180f}',
+        '\u{17b4}',
+        '\u{17b5}',
+        '\u{034f}',
+        '\u{1160}',
+        '\u{2064}',
+        '\u{16fe4}',
+        '\u{e0020}',
+        '\u{e01f0}',
+    ] {
+        let line = format!("官网：https://docs.example.org/abc{zw}def");
+        for col in 6..37 {
+            let s = zero_width_screen(&[line.as_str()], 80, (0, col));
+            let hit = recognize_selection(&s, ALL).unwrap();
+            assert!(
+                !direct(&hit),
+                "U+{:04X} at col={col} must never direct-open: {hit:?}",
+                zw as u32
+            );
+            if zw == '\u{180f}' {
+                assert!(
+                    hit.url.is_some() && hit.needs_confirm,
+                    "U+180F at col={col}: {hit:?}"
+                );
+                assert_eq!(
+                    hit.actions,
+                    [
+                        TextAction::Open,
+                        TextAction::CopyLink,
+                        TextAction::Share,
+                        TextAction::Paste,
+                    ],
+                    "U+180F at col={col}"
+                );
+            } else if hit.url.is_none() {
+                assert_eq!(
+                    hit.entity,
+                    TextEntity::Text,
+                    "U+{:04X} at col={col}",
+                    zw as u32
+                );
+                assert_eq!(
+                    hit.actions,
+                    [TextAction::Copy, TextAction::Paste, TextAction::Share],
+                    "U+{:04X} at col={col}",
+                    zw as u32
+                );
+            } else {
+                assert!(
+                    hit.needs_confirm || hit.may_be_cut,
+                    "U+{:04X} at col={col}: {hit:?}",
+                    zw as u32
+                );
+            }
+        }
+    }
+
+    // Positive controls: combining acute accent U+0301 and space-separated warning emoji remain direct.
+    let accent = zero_width_screen(
+        &["官网：https://docs.example.org/caf\u{0301}e"],
+        80,
+        (0, 14),
+    );
+    let accent_hit = recognize_selection(&accent, ALL).unwrap();
+    assert!(direct(&accent_hit), "{accent_hit:?}");
+
+    let emoji = zero_width_screen(&["⚠️ 官网：https://docs.example.org"], 80, (0, 15));
+    let emoji_hit = recognize_selection(&emoji, ALL).unwrap();
+    assert!(direct(&emoji_hit), "{emoji_hit:?}");
+}
+
+#[test]
+fn uncompleted_middle_percent_escapes_and_percent_completed_paths_and_neighbor_urls() {
+    // R3-M4: 29 cols, `https://example.org/quickst` + `artx...%2` (with 22 `x`s -> p=2, and 23 `x`s -> p=1).
+    for x_count in [22usize, 23] {
+        let mid = format!("art{}%2", "x".repeat(x_count));
+        let ok_rows = ["https://example.org/quickst", mid.as_str(), "Fabc", ""];
+        let expected = format!(
+            "https://example.org/quickstart{}%2Fabc",
+            "x".repeat(x_count)
+        );
+        let expected_join2 = u32::try_from(27 + mid.len()).unwrap();
+        for touch in [(0, 8), (1, 2), (2, 1)] {
+            let hit = at(&ok_rows, 29, touch);
+            assert_eq!(
+                hit.url.as_deref(),
+                Some(expected.as_str()),
+                "x={x_count} {touch:?}"
+            );
+            assert!(hit.inferred);
+            assert_eq!(hit.joins, [27, expected_join2]);
+        }
+
+        for bad_tail in ["ZZZ", ""] {
+            let broken = ["https://example.org/quickst", mid.as_str(), bad_tail, ""];
+            let hit0 = at(&broken, 29, (0, 8));
+            assert_eq!(hit0.url.as_deref(), Some("https://example.org/quickst"));
+            assert!(
+                !direct(&hit0) && hit0.needs_confirm,
+                "x={x_count} tail={bad_tail:?}: {hit0:?}"
+            );
+            assert_eq!(
+                hit0.actions,
+                [
+                    TextAction::Open,
+                    TextAction::CopyLink,
+                    TextAction::Share,
+                    TextAction::Paste,
+                ]
+            );
+            let hit1 = at(&broken, 29, (1, 0));
+            assert_eq!(hit1.url, None, "x={x_count} tail={bad_tail:?}: {hit1:?}");
+        }
+    }
+
+    // R3-M4 in a 60-col split pane (left 29-col pane): same non-direct confirmation on row 0.
+    let split_mid = format!("art{}%2  │ other", "x".repeat(22));
+    let split_broken = [
+        "https://example.org/quickst  │ other",
+        split_mid.as_str(),
+        "ZZZ                          │ other",
+    ];
+    let split_hit0 = at(&split_broken, 60, (0, 8));
+    assert_eq!(
+        split_hit0.url.as_deref(),
+        Some("https://example.org/quickst")
+    );
+    assert!(
+        !direct(&split_hit0) && split_hit0.needs_confirm,
+        "{split_hit0:?}"
+    );
+    assert_eq!(at(&split_broken, 60, (1, 0)).url, None);
+
+    // Minor 1: Percent-escape completion takes precedence over standalone relative path guard.
+    let pct_path_2 = ["https://example.org/gu-st%2", "Fdocs/index", ""];
+    for touch in [(0, 8), (1, 2)] {
+        let hit = at(&pct_path_2, 29, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://example.org/gu-st%2Fdocs/index"),
+            "{touch:?}"
+        );
+        assert!(hit.inferred && !direct(&hit), "{touch:?}: {hit:?}");
+        assert_eq!(hit.joins, [27]);
+        assert!(hit.candidates.is_empty(), "{touch:?}: {hit:?}");
+    }
+
+    let pct_path_3 = [
+        "https://example.org/gu-sta",
+        "rted?token=1234567891234%2",
+        "Fnext/doc",
+        "",
+    ];
+    for touch in [(0, 8), (1, 5), (2, 2)] {
+        let hit = at(&pct_path_3, 28, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some("https://example.org/gu-started?token=1234567891234%2Fnext/doc"),
+            "{touch:?}"
+        );
+        assert!(hit.inferred);
+        assert_eq!(hit.joins, [26, 52]);
+        assert_eq!(
+            hit.candidates
+                .iter()
+                .map(|c| c.url.as_str())
+                .collect::<Vec<_>>(),
+            ["https://example.org/gu-sta"]
+        );
+    }
+
+    // Minor 2: Standalone neighbor URL on row 2 never supplies fake repeated-right-margin evidence.
+    let neighbor_url = [
+        "https://example.org/docs/a",
+        "bcdef",
+        "https://example.org/docs/b",
+        "",
+    ];
+    let n0 = at(&neighbor_url, 33, (0, 8));
+    assert_eq!(n0.url.as_deref(), Some("https://example.org/docs/a"));
+    assert!(!n0.inferred && n0.candidates.is_empty(), "{n0:?}");
+    assert_eq!(at(&neighbor_url, 33, (1, 0)).url, None);
+    let n2 = at(&neighbor_url, 33, (2, 8));
+    assert_eq!(n2.url.as_deref(), Some("https://example.org/docs/b"));
+    assert!(!n2.inferred && n2.candidates.is_empty(), "{n2:?}");
 }

@@ -753,9 +753,14 @@ impl<'a> Grid<'a> {
                 return None;
             }
             let seg = self.rows[idx].segment(&(s..e))?;
+            let opener = seg.trim_start_matches([
+                '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
+                '\u{201c}', '\u{2018}',
+            ]);
             if horizontal_rule(&seg)
                 || is_prompt(&seg)
                 || !seg.chars().any(char::is_alphanumeric)
+                || starts_web_address(opener)
                 || ((idx > a || upper_body.is_none()) && is_list_item(&seg))
             {
                 return None;
@@ -1023,7 +1028,10 @@ impl<'a> Grid<'a> {
         if lower_clean.is_empty() {
             return None;
         }
-        if !raw_url.ends_with('=') && is_standalone_file_path(lower_clean, p, i) {
+        if incomplete_hex_needed == 0
+            && !raw_url.ends_with('=')
+            && is_standalone_file_path(lower_clean, p, i)
+        {
             return None;
         }
         let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
@@ -1058,6 +1066,9 @@ impl<'a> Grid<'a> {
             }
         }
 
+        let upper_supports_word_seam = intra_break
+            || ((repeated_pad || i > 0) && !last_seg.is_empty())
+            || (last_seg.len() >= 6 && last_seg.bytes().all(|b| b.is_ascii_alphanumeric()));
         let tail_hex_needed = incomplete_trailing_pct_needed(lower_clean);
         if tail_hex_needed > 0 {
             if !(end_col..pane.end).all(|col| lower.pad_blank(col)) {
@@ -1069,7 +1080,9 @@ impl<'a> Grid<'a> {
             let stem_has_url_evidence = intra_break
                 || incomplete_hex_needed > 0
                 || raw_url.ends_with(['-', '_', '?', '&', '=', '#'])
-                || lower_stem.contains(['/', '?', '&', '=', '#']);
+                || lower_stem.contains(['/', '?', '&', '=', '#'])
+                || (upper_supports_word_seam
+                    && lower_stem.bytes().any(|b| b.is_ascii_alphabetic()));
             if lookahead_hex.is_none() && !stem_has_url_evidence {
                 return None;
             }
@@ -1159,10 +1172,10 @@ impl<'a> Grid<'a> {
         };
         let p = pane.end - upper_end;
         let i = lower_start - pane.start;
-        let pad_ok = (1..=4.min(width / 10)).contains(&p)
-            || ((1..=12.min(width / 4)).contains(&p)
-                && upper_end >= pane.start + (width * 3 / 4)
-                && self.has_repeated_right_margin(a, pane, upper_end, lower_start));
+        let repeated_pad = (1..=12.min(width / 4)).contains(&p)
+            && upper_end >= pane.start + (width * 3 / 4)
+            && self.has_repeated_right_margin(a, pane, upper_end, lower_start);
+        let pad_ok = (1..=4.min(width / 10)).contains(&p) || repeated_pad;
         let indent_ok = i == 0
             || ((1..=8.min(width / 5)).contains(&i)
                 && self.matches_block_indent(a, pane, lower_start));
@@ -1178,7 +1191,11 @@ impl<'a> Grid<'a> {
             return false;
         }
         let last_seg = raw_url.rsplit(['/', '?', '#']).next().unwrap_or("");
-        if !has_intra_word_break(last_seg) && !raw_url.ends_with(['-', '_']) {
+        let upper_supports_word = has_intra_word_break(last_seg)
+            || raw_url.ends_with(['-', '_', '?', '&', '=', '#'])
+            || ((repeated_pad || i > 0) && !last_seg.is_empty())
+            || (last_seg.len() >= 6 && last_seg.bytes().all(|b| b.is_ascii_alphanumeric()));
+        if !upper_supports_word {
             return false;
         }
         let (run, _) = self.rows[b].ascii_url_run(lower_start..pane.end);
@@ -1326,8 +1343,19 @@ impl<'a> Grid<'a> {
                 lower_start: pane.start,
             });
         }
-        if self.pane(b, pane.start).as_ref() != Some(pane) {
+        if !self.pane_clean(b, pane) {
             return Err(Stop::new(Margin, Margin));
+        }
+        if !self.pane_clean(a, pane) {
+            let (run, _) = lower.leading_run(pane);
+            let opener = run.trim_start_matches(['(', '[', '<', '{', '"', '\'', '`']);
+            let upper_touches = upper.char_at(pane.end - 1).is_some_and(url_char);
+            let lower_edge = if !upper_touches || starts_web_address(opener) {
+                Separated
+            } else {
+                Margin
+            };
+            return Err(Stop::new(Margin, lower_edge));
         }
         let upper_end = self.last_non_blank_end(a, pane);
         let lower_start = self.first_non_blank(b, pane).unwrap_or(pane.end);
@@ -1555,6 +1583,67 @@ impl<'a> Grid<'a> {
             pane_end: pane.end,
             bordered: pane.end < self.columns,
             maybe_cut,
+        })
+    }
+
+    /// Builds a single-row fallback chain within `touch_row`'s verified pane when a multi-row
+    /// chain failed URL validation downstream (such as an uncompleted `%` escape on a continuation
+    /// row), preserving `full.steps` and `full.suspect_seams` so `seam_failed` / `suspect_seam`
+    /// still prevent unconfirmed direct open.
+    pub(crate) fn single_row_chain(
+        &self,
+        touch_row: i32,
+        touch_col: i32,
+        full: &Chain,
+    ) -> Option<Chain> {
+        if full.steps.is_empty() {
+            return None;
+        }
+        let t = self.index(touch_row)?;
+        let pane = self.pane(t, touch_col)?;
+        if !self.pane_clean(t, &pane) || self.last_non_blank_end(t, &pane) >= pane.end {
+            return None;
+        }
+        let left = if full.steps.first().is_some_and(|s| s.0 == touch_row) {
+            full.left
+        } else {
+            TextEdge::Margin
+        };
+        let row = &self.rows[t];
+        let first = row.cell(pane.start)?;
+        let last = row.cell(pane.end - 1)?;
+        if first.start != pane.start || last.end != pane.end {
+            return None;
+        }
+        let mut text = String::new();
+        let mut cells = Vec::new();
+        let mut touch = None;
+        for cell in &row.cells[row.at[pane.start as usize]..=row.at[(pane.end - 1) as usize]] {
+            if (cell.start..cell.end).contains(&touch_col) {
+                touch = Some(cells.len());
+            }
+            let start = text.len();
+            text.push_str(&row.text[cell.bytes.clone()]);
+            cells.push(Glyph {
+                span: GridSpan {
+                    row: row.row,
+                    start_col: cell.start,
+                    end_col: cell.end,
+                },
+                bytes: start..text.len(),
+            });
+        }
+        Some(Chain {
+            line: Line::new(text, cells, touch?),
+            left,
+            right: TextEdge::Separated,
+            joins: Vec::new(),
+            steps: full.steps.clone(),
+            suspect_seams: full.suspect_seams.clone(),
+            margin_verified_tail: false,
+            pane_end: pane.end,
+            bordered: pane.end < self.columns,
+            maybe_cut: false,
         })
     }
 }
