@@ -213,4 +213,40 @@ class SelectionGestureTest {
         controller.performContentAction(TextAction.FORWARD_OPEN, stale)
         assertEquals(listOf(url), opened)
     }
+
+    @Test fun tappingALinkNeverRaisesTheKeyboard() {
+        feed("\r\nhttps://example.org/docs ")
+        press(false)
+        assertEquals(0, keyboard)
+        controller.onLinkTapped = { }
+        press(false)
+        assertEquals(0, keyboard)
+        feed("\u001b[2;1H\u001b[2Kplain words")
+        press(false)
+        assertEquals(1, keyboard)
+    }
+
+    @Test fun pageMenuOwnsLinkActionsWhileTheFloatingBarKeepsPaste() {
+        val url = "https://example.org/docs"
+        var shown: ContentSelection? = null
+        var released: ContentSelection? = null
+        controller.onEntitySelected = { shown = it }
+        controller.onEntityReleased = { released = it }
+        feed("\r\n$url end")
+        press(true)
+        val selected = checkNotNull(shown)
+        assertEquals(url, selected.hit.url)
+        val cursors = cursors()
+        val mode = checkNotNull(cursors.actionMode)
+        assertEquals(1, mode.menu.size())
+        assertNotNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        controller.performContentAction(TextAction.SHARE, selected)
+        assertEquals(listOf(url), opened)
+        val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
+        mode.invalidate()
+        assertSame(selected, released)
+        assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
+    }
 }

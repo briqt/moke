@@ -67,7 +67,7 @@ class SelectionFixtureTest {
                     assertEquals(name, data.getString("target"), hit.url)
                     assertEquals(name, hit.url, hit.copyText)
                     val action = if (data.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
-                    assertEquals(name, listOf(action, TextAction.COPY_LINK, TextAction.PASTE), hit.actions)
+                    assertEquals(name, listOf(action, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE), hit.actions)
                 } else if (data.has("path") && point in data.getInt("start") until data.getInt("end")) {
                     val path = data.getString("path")
                     val absolute = path.startsWith('/')

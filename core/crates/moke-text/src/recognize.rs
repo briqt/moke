@@ -200,7 +200,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
                 actions.push(TextAction::ForwardOpen);
             }
         }
-        actions.extend([TextAction::CopyLink, TextAction::Paste]);
+        actions.extend([TextAction::CopyLink, TextAction::Share, TextAction::Paste]);
         return Some(TextHit {
             stamp: snapshot.stamp.clone(),
             spans: line.spans(cells, true),

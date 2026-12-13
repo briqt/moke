@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.widget.Toast
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.briqt.moke.R
@@ -18,34 +17,37 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/**
- * Opens web links inside an in-app Custom Tab when the URL is `http`/`https` and an Activity
- * context is available, falling back to standard `ACTION_VIEW` when Custom Tabs cannot handle it.
- */
+/** A view intent for an `http`/`https` link that only browsable handlers accept; null for anything else. */
+internal fun browserIntent(url: String): Intent? {
+    val uri = runCatching { url.toUri() }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase()
+    if ((scheme != "http" && scheme != "https") || uri.host.isNullOrEmpty()) return null
+    return Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+}
+
+/** Opens an `http`/`https` link in the system's default browser (or the app the system picks for it). */
 fun openWebUrl(context: Context, url: String) {
-    val uri = runCatching { url.toUri() }.getOrNull()
-    val scheme = uri?.scheme?.lowercase()
-    if (uri == null || (scheme != "http" && scheme != "https")) {
+    val intent = browserIntent(url)
+    if (intent == null) {
         Toast.makeText(context, context.getString(R.string.link_open_failed), Toast.LENGTH_SHORT).show()
         return
     }
     val activity = context.findActivity()
-    if (activity != null) {
-        val launched = runCatching {
-            CustomTabsIntent.Builder()
-                .setShowTitle(true)
-                .build()
-                .launchUrl(activity, uri)
-        }.isSuccess
-        if (launched) return
-    }
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        (activity ?: context).startActivity(intent)
-    }.onFailure {
+    if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { (activity ?: context).startActivity(intent) }.onFailure {
         Toast.makeText(context, context.getString(R.string.link_open_failed), Toast.LENGTH_SHORT).show()
     }
+}
+
+/** System share sheet for plain text. */
+internal fun shareTextIntent(text: String): Intent =
+    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)
+
+fun shareText(context: Context, text: String) {
+    val intent = shareTextIntent(text)
+    val activity = context.findActivity()
+    if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { (activity ?: context).startActivity(intent) }
 }
 
 /**

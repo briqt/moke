@@ -154,6 +154,10 @@ class TerminalController(
     }
 
     internal var onLinkTapped: ((ContentSelection) -> Unit)? = null
+    /** A long press selected a link or path; its menu is shown by the page while the selection lasts. */
+    internal var onEntitySelected: ((ContentSelection) -> Unit)? = null
+    /** The selection stopped being that entity (handles moved): its menu goes away. */
+    internal var onEntityReleased: ((ContentSelection) -> Unit)? = null
     internal var onContentAction: ((TextAction, ContentSelection) -> Unit)? = null
     internal var selectionSessionId: String? = null
     internal var canForwardLink: () -> Boolean = { false }
@@ -179,7 +183,7 @@ class TerminalController(
     internal fun performContentAction(action: TextAction, link: ContentSelection) {
         if (!current(link) || action !in link.hit.actions) return
         link.consume()
-        if (action == TextAction.COPY_LINK) setClipboard(link.hit.copyText)
+        if (action == TextAction.COPY_LINK || action == TextAction.COPY) setClipboard(link.hit.copyText)
         else onContentAction?.invoke(action, link)
     }
 
@@ -189,8 +193,8 @@ class TerminalController(
             val point = v.getColumnAndRow(e, true)
             selection(v, point[0], point[1])
         } else null
-        val handler = onLinkTapped
-        if (link?.hit?.url != null && handler != null) handler(link) else showKeyboard()
+        // A tap on a link only ever shows its menu; it never raises the keyboard.
+        if (link?.hit?.url != null) onLinkTapped?.invoke(link) else showKeyboard()
     }
 
     override fun onMouseTap(e: MotionEvent?) { showKeyboard() }
@@ -217,12 +221,21 @@ class TerminalController(
                 action == TextAction.COPY || action == TextAction.SHARE)
         }
         val ordinary = freeActions.map(items::getValue)
-        val entityText = hit?.takeUnless { it.entity == TextEntity.TEXT }?.copyText
+        val entity = hit?.takeUnless { it.entity == TextEntity.TEXT }
+        // Links and paths get their own menu with the full target; the floating bar keeps paste reachable.
+        val entityMenu = selected != null && entity != null && onEntitySelected != null
+        if (entityMenu) onEntitySelected?.invoke(selected)
         return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
-            last?.row ?: row, last?.endCol?.minus(1) ?: column, entityText) {
+            last?.row ?: row, last?.endCol?.minus(1) ?: column, entity?.copyText) {
             override fun isCurrent() = selected != null && current(selected)
-            override fun actions(free: Boolean) =
-                if (free || selected == null) ordinary else selected.hit.actions.map(items::getValue)
+            override fun actions(free: Boolean): List<SelectionContent.Item> {
+                if (free && entityMenu) onEntityReleased?.invoke(selected)
+                return when {
+                    free || selected == null -> ordinary
+                    entityMenu -> listOf(items.getValue(TextAction.PASTE))
+                    else -> selected.hit.actions.map(items::getValue)
+                }
+            }
 
             override fun perform(id: Int, free: Boolean, selectedText: String) {
                 if (this@TerminalController.view !== view || view.currentSession !== session) return

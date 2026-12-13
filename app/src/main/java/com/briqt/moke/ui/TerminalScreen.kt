@@ -12,7 +12,6 @@ import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
-import com.briqt.moke.terminal.TerminalLinks
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.animation.AnimatedVisibility
@@ -264,12 +263,12 @@ fun TerminalScreen(
     // 当前滚屏位置（0 = 底部）：翻进历史时给一个「跳到底部」入口。
     // 此前回到底部只有两条路——反复滑，或随便敲个键（那会真的把字节发给远端）。
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
-    // 单击命中的链接：非空即显示底部操作条（打开 / 复制），一段时间不操作自动收起。
-    var tappedLink by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
+    // 链接或路径的菜单：单击链接弹出（一段时间不操作自动收起）；长按选中时随选区存在。
+    var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
     // 再点同一个链接也要重新计时。
     var linkTapAt by remember(ts.id) { mutableLongStateOf(0L) }
-    LaunchedEffect(tappedLink, linkTapAt) {
-        if (tappedLink != null) { delay(LINK_BAR_VISIBLE_MS); tappedLink = null }
+    LaunchedEffect(entityMenu, linkTapAt) {
+        if (entityMenu?.bound == false) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
     }
 
     val controller = ts.controller
@@ -349,9 +348,16 @@ fun TerminalScreen(
         controller.selectionSessionId = ts.id
         controller.canPreviewPath = { previewAvailable }
         controller.canForwardLink = { ts.forwards != null && ts.alive.value }
-        controller.onLinkTapped = { link -> tappedLink = link; linkTapAt = android.os.SystemClock.elapsedRealtime() }
+        controller.onLinkTapped = { link ->
+            if (!view.isSelectingText) {
+                entityMenu = EntityMenuState(link, bound = false)
+                linkTapAt = android.os.SystemClock.elapsedRealtime()
+            }
+        }
+        controller.onEntitySelected = { selected -> entityMenu = EntityMenuState(selected, bound = true) }
+        controller.onEntityReleased = { selected -> if (entityMenu?.selection === selected) entityMenu = null }
         view.onSelectionFrame = Runnable {
-            tappedLink?.let { if (!controller.current(it)) tappedLink = null }
+            entityMenu?.let { if (!controller.current(it.selection)) entityMenu = null }
         }
         controller.onContentAction = { action, selected ->
             openingContent?.cancel()
@@ -360,6 +366,7 @@ fun TerminalScreen(
                 selected.hit.path?.let { target -> openingContent = scope.launch { previewPath(target.spelling) } }
             }
             if (action == TextAction.OPEN) openUrl(context, url)
+            if (action == TextAction.SHARE) shareText(context, url)
             if (action == TextAction.FORWARD_OPEN) {
                 val endpoint = selected.hit.forward
                 val forwards = ts.forwards
@@ -378,7 +385,8 @@ fun TerminalScreen(
         selectingText = view.isSelectingText
         controller.onCopyModeChanged = { active ->
             selectingText = active
-            if (active) tappedLink = null
+            // A tapped link's menu yields to a new selection; a selection's menu ends with it.
+            if (entityMenu?.bound != active) entityMenu = null
         }
         // 终端底色必须由 View 自己铺：vendored TerminalRenderer 只在"单元格背景 ≠ 调色板默认背景"时
         // 才画矩形，默认背景那片区域完全不画 → 露出的是 View/窗口背景。此前应用恒深色才碰巧看着对，
@@ -402,6 +410,8 @@ fun TerminalScreen(
                 controller.canForwardLink = { false }
                 controller.canPreviewPath = { false }
                 controller.onLinkTapped = null
+                controller.onEntitySelected = null
+                controller.onEntityReleased = null
                 controller.onKeyboardRequest = null
                 controller.onCopyModeChanged = null
             }
@@ -538,13 +548,13 @@ fun TerminalScreen(
         view.setMokeSearchQuery(if (searchOpen) searchQuery else "")
     }
     // 返回键先收起浮在终端上的东西，再离开终端页。
-    BackHandler(enabled = selectingText || tappedLink != null || panelOpen || searchOpen) {
+    BackHandler(enabled = selectingText || entityMenu != null || panelOpen || searchOpen) {
         when {
             selectingText -> {
                 view.dismissTextSelectionMode()
                 selectingText = view.isSelectingText
             }
-            tappedLink != null -> tappedLink = null
+            entityMenu != null -> entityMenu = null
             panelOpen -> panelOpen = false
             searchOpen -> closeSearch()
         }
@@ -568,7 +578,7 @@ fun TerminalScreen(
                 onOpenSearch = {
                     panelOpen = false
                     showComposer = false
-                    tappedLink = null
+                    entityMenu = null
                     searchOpen = true
                     searchFocusToken++
                 },
@@ -636,11 +646,11 @@ fun TerminalScreen(
                     // 「跳到底部」：只在真的翻进历史时出现。翻到几百行深处后，回底部原本只能反复滑动，
                     // 或者随便敲个键——但敲键会把字节真发给远端，在别人的 shell 里不是无害动作。
                     JumpToBottomButton(
-                        visible = topRow < 0 && !panelOpen && !showComposer && tappedLink == null,
+                        visible = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
                         onClick = { controller.scrollToBottom() },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
                     )
-                    if (swipeMode != ScrollMode.SMART && zoomHintSp == null && !searchOpen && !panelOpen && !showComposer && tappedLink == null) {
+                    if (swipeMode != ScrollMode.SMART && zoomHintSp == null && !searchOpen && !panelOpen && !showComposer && entityMenu == null) {
                         TemporarySwipeHint(
                             mode = swipeMode,
                             onAutomatic = {
@@ -673,22 +683,23 @@ fun TerminalScreen(
                     )
                     // 单击命中链接后的操作条：一步可达，但不直接跳走（误触一下就离开终端太粗暴）。
                     // 画在面板之后：面板开着时点链接，操作条不能被盖住。
-                    tappedLink?.let { link ->
-                        fun perform(action: TextAction) {
-                            if (tappedLink !== link) return
-                            tappedLink = null
-                            controller.performContentAction(action, link)
+                    entityMenu?.let { menu ->
+                        val link = menu.selection
+                        fun close() {
+                            if (entityMenu !== menu) return
+                            entityMenu = null
+                            if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
                         }
-                        LinkActionBar(
-                            url = link.hit.copyText,
-                            onOpen = if (TextAction.OPEN in link.hit.actions) {
-                                { perform(TextAction.OPEN) }
-                            } else null,
-                            onForwardOpen = if (alive && TextAction.FORWARD_OPEN in link.hit.actions) {
-                                { perform(TextAction.FORWARD_OPEN) }
-                            } else null,
-                            onCopy = { perform(TextAction.COPY_LINK) },
-                            onDismiss = { tappedLink = null },
+                        EntityActionMenu(
+                            hit = link.hit,
+                            alive = alive,
+                            onAction = { action ->
+                                if (entityMenu === menu) {
+                                    close()
+                                    controller.performContentAction(action, link)
+                                }
+                            },
+                            onDismiss = ::close,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                         )
                     }
@@ -1195,8 +1206,11 @@ private fun TerminalTopBar(
 
 private val NO_FORWARDS = kotlinx.coroutines.flow.MutableStateFlow(emptyList<PortForwards.Entry>())
 
-/** 用应用内浏览器页签（Custom Tabs）或系统浏览器打开链接；没有能处理的应用时给提示而不是崩溃。 */
+/** 交给系统默认浏览器打开链接；没有能处理的应用时给提示而不是崩溃。 */
 private fun openUrl(context: Context, url: String) = openWebUrl(context, url)
+
+/** 链接或路径菜单的状态；[bound] 为真时随长按选区存在，否则是单击弹出、会自动收起的。 */
+private class EntityMenuState(val selection: ContentSelection, val bound: Boolean)
 
 private fun copyText(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1206,59 +1220,6 @@ private fun copyText(context: Context, text: String) {
 
 /** 链接操作条不操作时的自动收起时长。 */
 private const val LINK_BAR_VISIBLE_MS = 8000L
-
-/**
- * 链接操作条：链接（单行截断）+ 打开 + 复制 + 关闭，样式同「跳到底部」浮层。
- * [onOpen] 为 null 表示不提供打开（本机回环地址在手机上打开没有意义）；本机链接改为 [onForwardOpen]「转发并打开」。
- */
-@Composable
-private fun LinkActionBar(
-    url: String,
-    onOpen: (() -> Unit)?,
-    onForwardOpen: (() -> Unit)?,
-    onCopy: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.95f),
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shape = MokeShapes.floating,
-        modifier = modifier.widthIn(max = MokeDimens.terminalControlsMaxWidth).fillMaxWidth(),
-    ) {
-        // 链接单独占一段、最多三行：挤在按钮旁边只剩一行时，长链接的尾巴被省略号盖住，
-        // 看上去像只识别到了一半。
-        Column(modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 8.dp)) {
-            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(end = 10.dp)) {
-                Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(
-                    TerminalLinks.displayOf(url),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp),
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val action = MaterialTheme.colorScheme.inversePrimary
-                if (onOpen != null) {
-                    TextButton(onClick = onOpen) { Text(stringResource(R.string.link_open), color = action) }
-                }
-                if (onForwardOpen != null) {
-                    TextButton(onClick = onForwardOpen) { Text(stringResource(R.string.link_forward_open), color = action) }
-                }
-                TextButton(onClick = onCopy) { Text(stringResource(R.string.link_copy), color = action) }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
 
 /** 「跳到底部」浮动按钮：仅在滚屏离开底部时淡入。 */
 @Composable

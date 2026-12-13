@@ -108,7 +108,12 @@ fn annotated_actions_and_spans() {
                 };
                 assert_eq!(
                     hit.actions,
-                    [action, TextAction::CopyLink, TextAction::Paste]
+                    [
+                        action,
+                        TextAction::CopyLink,
+                        TextAction::Share,
+                        TextAction::Paste
+                    ]
                 );
             } else if let Some(path) = f["path"].as_str().filter(|_| (start..end).contains(&point))
             {
@@ -207,7 +212,7 @@ fn boundaries_authorities_and_capabilities() {
         }
     }
     let mut s = snapshot(&["HTTP://LOCALHOST/a_(b))"], 50);
-    for (open, forward, len) in [(true, true, 3), (true, false, 2), (false, true, 2)] {
+    for (open, forward, len) in [(true, true, 4), (true, false, 3), (false, true, 3)] {
         let hit = recognize_selection(
             &s,
             SelectionCaps {
@@ -284,7 +289,10 @@ fn fallback_word_is_physical_and_nested_links_belong_to_outer_uri() {
     s.touch_col = 35;
     let hit = recognize_selection(&s, caps).unwrap();
     assert_eq!(hit.url.as_deref(), Some(uri));
-    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(
+        hit.actions,
+        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
+    );
 }
 
 #[test]
