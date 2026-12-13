@@ -1176,8 +1176,8 @@ internal fun defaultDocMode(content: RemoteFileContent): DocViewMode =
 /**
  * The working directory for relative paths in [from]'s output, by the same tiers and eligibility as the Files
  * page's starting directory, using only evidence already on the device: the verified tmux pane path, else the
- * connection's OSC 7 hint. When the Files page would instead probe the shell over a new connection, the answer
- * is null rather than a weaker hint. Never a home or recent directory.
+ * shell's own directory reports (OSC 7). When the Files page would instead probe the shell over a new
+ * connection, the answer is null rather than a weaker hint. Never a home or recent directory.
  */
 internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): TerminalDirectory? {
     val tmux = from.tmuxState.value
@@ -1186,13 +1186,13 @@ internal fun localDirectoryEvidence(from: TermSession, targetStamp: String): Ter
     if (tmux.currentBinding != null) {
         val pane = TerminalPathProbe.capturePane(from.scopeKey, targetStamp, tmux)?.pane ?: return null
         val path = usable(pane.path) ?: return null
-        return TerminalDirectory(path, pane = true, key = "${pane.id}\u0000$path")
+        return TerminalDirectory(path, pane = true, key = "${pane.id}\u0000$path", ready = pane.showsShell)
     }
     val tc = from.transport as? TmuxConnection
     val probesShell = tc != null && tmux.presence !is TmuxPresence.Ended && !tc.tmuxNonce.isNullOrBlank() &&
         tc.tmuxObserverCapability != TmuxObserverCapability.Unsupported
     if (probesShell) return null
-    return usable(from.oscFileHint.value)?.let { TerminalDirectory(it, pane = false) }
+    return usable(from.oscFileHint.value)?.let { TerminalDirectory.reports(it) }
 }
 
 /** A directory hint may cross connections only within the exact source route and witnessed object. */

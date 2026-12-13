@@ -46,6 +46,10 @@ pub struct TmuxWirePane {
     pub id: String,
     pub title: String,
     pub path: Option<String>,
+    /// The program in the foreground of the pane, when known.
+    pub command: Option<String>,
+    /// The pane shows a mode (such as scrollback) instead of its program's screen.
+    pub in_mode: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,9 +414,14 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
             }
             "CLIENT_PANE" => {
                 let p: Vec<&str> = value.split('|').collect();
-                if p.len() != 8 || !session_id(p[2]) || !tty(p[4]) || !pane_id(p[5]) {
+                if p.len() != 10 || !session_id(p[2]) || !tty(p[4]) || !pane_id(p[5]) {
                     return None;
                 }
+                let in_mode = match p[8] {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                };
                 let identity = TmuxWireClientId {
                     pid: above_one(p[0])?,
                     created: positive(p[1])?,
@@ -421,15 +430,19 @@ pub fn tmux_parse_observation(output: &str, request_id: &str) -> Option<TmuxWire
                 let session_created = positive(p[3])?;
                 let title = decode_pane_field(p[6])?;
                 let path = decode_pane_field(p[7])?;
+                let command = decode_pane_field(p[9])?;
                 // Unsafe optional content withdraws this pane sample only; the client's
                 // witnessed identity and the row's wire syntax remain strict.
                 let pane = (tmux_safe_text(&title, TMUX_TEXT_LIMIT)
                     && tmux_safe_text(&path, TMUX_TEXT_LIMIT)
+                    && tmux_safe_text(&command, TMUX_TEXT_LIMIT)
                     && (path.is_empty() || path.starts_with('/')))
                 .then(|| TmuxWirePane {
                     id: p[5].to_owned(),
                     title,
                     path: (!path.is_empty()).then_some(path),
+                    command: (!command.is_empty()).then_some(command),
+                    in_mode,
                 });
                 clients.push(TmuxWireClient {
                     identity,

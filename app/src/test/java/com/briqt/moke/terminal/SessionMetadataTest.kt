@@ -31,6 +31,21 @@ class SessionMetadataTest {
         assertEquals("/a/../b//", OscDirectoryReport.parse("file://$host/a/../b//")!!.path)
     }
 
+    @Test fun `only a report naming the connected machine vouches for its path`() {
+        assertTrue(target.names(OscDirectoryReport.parse("file://SERVER.example/srv")!!))
+        for (raw in listOf("file://other.example/srv", "file:///srv", "file://localhost/srv", "file://box.localhost/srv")) {
+            assertFalse(raw, target.names(OscDirectoryReport.parse(raw)!!))
+        }
+    }
+
+    @Test fun `a pane vouches for its directory only while its shell shows`() {
+        for (shell in listOf("bash", "-zsh", "fish", "/bin/sh")) assertTrue(shell, TmuxPane("%1", "t", "/x", shell).showsShell)
+        for (other in listOf(null, "ssh", "mosh-client", "telnet", "vim", "make", "")) {
+            assertFalse("$other", TmuxPane("%1", "t", "/x", other).showsShell)
+        }
+        assertFalse(TmuxPane("%1", "t", "/x", "bash", inMode = true).showsShell)
+    }
+
     @Test fun `malformed encoding UTF8 unsupported URI parts controls and excessive paths are rejected`() {
         val invalid = listOf(
             "", "/home/a", "ssh://$host/home", "file:relative", "file://$host", "file://$host/has space",

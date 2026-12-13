@@ -158,19 +158,22 @@ private object LegacyTmuxWire {
                     }
                     "CLIENT_PANE" -> {
                         val p = value.split('|')
-                        if (p.size != 8 || !idPattern.matches(p[2]) || !ttyPattern.matches(p[4]) || !panePattern.matches(p[5])) return null
+                        if (p.size != 10 || !idPattern.matches(p[2]) || !ttyPattern.matches(p[4]) || !panePattern.matches(p[5])) return null
+                        val inMode = when (p[8]) { "0" -> false; "1" -> true; else -> return null }
                         val identity = TmuxClientId(positive(p[0])?.takeIf { it > 1 } ?: return null,
                             positive(p[1]) ?: return null, p[4])
                         val sessionCreated = positive(p[3]) ?: return null
                         val title = decodePaneField(p[6]) ?: return null
                         val path = decodePaneField(p[7]) ?: return null
+                        val command = decodePaneField(p[9]) ?: return null
                         // A C-locale remote guard cannot recognize every unsafe Unicode character.
                         // Invalid optional content withdraws this entire pane sample, not the client's
                         // independently witnessed identity or another client's management capability.
                         // Row shape, escaping and all required identities remain strict protocol errors.
                         val pane = if (safeSessionText(title, SESSION_TITLE_LIMIT) &&
-                            safeSessionText(path, SESSION_PATH_LIMIT) && (path.isEmpty() || path.startsWith('/')))
-                            TmuxPane(p[5], title, path.ifEmpty { null }) else null
+                            safeSessionText(path, SESSION_PATH_LIMIT) && safeSessionText(command, SESSION_TITLE_LIMIT) &&
+                            (path.isEmpty() || path.startsWith('/')))
+                            TmuxPane(p[5], title, path.ifEmpty { null }, command.ifEmpty { null }, inMode) else null
                         clients += TmuxClient(identity, p[2], sessionCreated, pane)
                     }
                     "TERM" -> { if (term != null || !termPattern.matches(value)) return null; term = value }
@@ -236,7 +239,7 @@ class TmuxWireOracleTest {
         3 -> "SERVER|" + number() + "|" + number() + "|" + number() + "|" + number() + "|" + number() + "|" + of(boot, "x") + "|" + of("/tmp/tmux-1000/default", "/tmp/s", "x")
         4 -> "SESSION|" + of("\$0", "\$1", "0", "\$") + "|" + number() + "|" + number() + "|" + number() + "|" + text()
         5 -> "CLIENT|" + number() + "|" + number() + "|" + of("\$0", "\$1") + "|" + tty()
-        6 -> "CLIENT_PANE|" + number() + "|" + number() + "|" + of("\$0", "\$1") + "|" + number() + "|" + tty() + "|" + of("%1", "%12345678901", "1") + "|" + text() + "|" + text()
+        6 -> "CLIENT_PANE|" + number() + "|" + number() + "|" + of("\$0", "\$1") + "|" + number() + "|" + tty() + "|" + of("%1", "%12345678901", "1") + "|" + text() + "|" + text() + "|" + of("0", "1", "2", "") + "|" + text()
         7 -> "TERM|" + of("xterm-256color", "vt100", "bad term", "")
         8 -> "ERROR|" + text()
         9 -> "KIND|" + of("READY", "NO_SERVER", "NOT_INSTALLED", "PENDING", "UNKNOWN", "ERROR", "UNSUPPORTED", "ready")
@@ -248,7 +251,7 @@ class TmuxWireOracleTest {
         "PEER|$boot", "OWNER|$nonce|4242|1000|777|/dev/pts/3", "DEFAULT_SOCKET|/tmp/tmux-1000/default",
         "SERVER|100|1700000000|555|2049|9876|$boot|/tmp/tmux-1000/default", "SESSION|\$0|1700000001|2|1|main",
         "SESSION|\$1|1700000005|1|0|work", "CLIENT|300|1700000002|\$0|/dev/pts/4",
-        "CLIENT_PANE|301|1700000003|\$1|1700000005|/dev/pts/5|%1|a%7Cb|/home/u", "TERM|xterm-256color", "KIND|READY",
+        "CLIENT_PANE|301|1700000003|\$1|1700000005|/dev/pts/5|%1|a%7Cb|/home/u|0|bash", "TERM|xterm-256color", "KIND|READY",
     )
 
     private fun Random.rows(base: List<String>): List<String> {

@@ -95,6 +95,9 @@ class TermSession(
     private val metadata = SessionMetadata(scopeKey, SessionDirectoryTarget(scopeKey, host.host, host.displayName))
     val directory: StateFlow<SessionDirectory?> = metadata.directory
     val oscFileHint: StateFlow<String?> = metadata.oscFileHint
+    init {
+        controller.directoryReportFromTarget = metadata::fromTarget
+    }
     private val automaticPrefixState = MutableStateFlow("")
     private val automaticTitleState = MutableStateFlow(host.displayName)
     val automaticPrefix: StateFlow<String> = automaticPrefixState.asStateFlow()

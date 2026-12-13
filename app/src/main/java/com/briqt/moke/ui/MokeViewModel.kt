@@ -1132,7 +1132,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 return false
             }
         }
-        return terminalDirectory(ts)?.key == directoryKey
+        return terminalDirectory(ts)?.takeIf { it.ready }?.key == directoryKey
     }
 
     internal suspend fun openTerminalPreview(

@@ -48,6 +48,8 @@ fn frame() -> TmuxWireObservation {
                 id: "%1".into(),
                 title: "vim".into(),
                 path: Some("/home/u".into()),
+                command: Some("bash".into()),
+                in_mode: false,
             }),
         }],
         term: None,

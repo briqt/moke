@@ -11,21 +11,35 @@ import com.termux.terminal.TerminalEmulator
 
 /**
  * A working directory the session can vouch for. [pane] marks a multiplexer pane's directory; [key] changes
- * whenever the directory or the pane it belongs to changes.
+ * whenever the directory or the pane it belongs to changes. [ready] is false while the pane's directory is
+ * known but cannot vouch for the screen right now: the pane shows a mode such as scrollback, or a program other
+ * than a shell (possibly a login elsewhere) runs in it.
  */
-data class TerminalDirectory(val path: String, val pane: Boolean, val key: String = path)
+data class TerminalDirectory(val path: String, val pane: Boolean, val key: String = path, val ready: Boolean = true) {
+    companion object {
+        /**
+         * The session's own shell reports its directory at each prompt; the paths come from those reports, so
+         * this only says that the reports may be used.
+         */
+        fun reports(path: String) = TerminalDirectory(path, pane = false, key = REPORTS_KEY)
+        private const val REPORTS_KEY = "\u0000reports"
+    }
+}
 
 /** Evidence from outside the screen grid that a recognition may use. */
 internal data class SelectionEvidence(
-    val directory: DirectoryEvidence? = null,
+    val directories: List<DirectoryEvidence> = emptyList(),
     val paneLines: PaneLines? = null,
-    /** Where [directory] came from, for confirming it again before acting. */
+    /** Where [directories] came from, for confirming it again before acting. */
     val source: TerminalDirectory? = null,
 )
 
-/** Where on screen output under a directory begins: the cursor position when the directory was first seen. */
+/**
+ * Where on screen output under a directory begins: the cursor position when the directory was seen. A null
+ * [key] marks a report from another machine: it vouches for nothing, not even for the output before it.
+ */
 internal class DirectoryAnchor(
-    val key: String,
+    val key: String?,
     private val emulator: TerminalEmulator,
     private val row: Int,
     private val shift: Long,
@@ -41,7 +55,7 @@ internal class DirectoryAnchor(
     }
 
     companion object {
-        fun at(key: String, emulator: TerminalEmulator) = DirectoryAnchor(
+        fun at(key: String?, emulator: TerminalEmulator) = DirectoryAnchor(
             key, emulator, emulator.cursorRow, emulator.screen.historyShift, emulator.screen.historyGeneration,
             emulator.isAlternateBufferActive,
         )
@@ -80,7 +94,7 @@ object TerminalLinks {
         evidence: SelectionEvidence = SelectionEvidence(),
     ): TextHit? {
         val snapshot = emulator.textSnapshot(col, row) ?: return null
-        return recognizeSelection(snapshot.toCore(session, binding, evidence.directory, evidence.paneLines), caps)
+        return recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
     }
 }
 

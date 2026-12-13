@@ -271,41 +271,81 @@ class SelectionGestureTest {
         assertEquals(0, keyboard)
     }
 
-    @Test fun relativePathPreviewsOnlyOutputWrittenUnderTheDirectory() {
+    @Test fun relativePathPreviewsOnlyOutputBetweenTwoReportsFromTheTarget() {
         val reads = mutableListOf<String?>()
         controller.canPreviewPath = { true }
         controller.onContentAction = { action, selected, _ ->
             assertEquals(TextAction.PREVIEW, action)
             reads += selected.hit.path?.resolved
-            reads += selected.evidence.source?.key
         }
         var directory: TerminalDirectory? = null
+        controller.directoryEvidence = { directory }
+        controller.directoryReportFromTarget = { it.host == "box" }
+        fun previewItem(row: Int): android.view.MenuItem? {
+            press(true, row)
+            return checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1)
+                .also { view.dismissTextSelectionMode() }
+        }
+        fun report(host: String, path: String) = "\u001b]7;file://$host$path\u0007"
+        feed("\r\n(src/file.rs:12:5) ")
+        assertNull(previewItem(1))
+        directory = TerminalDirectory.reports("/work/demo")
+        // Output after the latest report belongs to a command still running: copy only.
+        feed("\r\n" + report("box", "/work/demo") + "$ make\r\n(src/file.rs:12:5) ")
+        assertNull(previewItem(1))
+        assertNull(previewItem(3))
+        // The next prompt's report closes it.
+        feed("\r\n" + report("box", "/work/demo") + "$ ")
+        assertNull(previewItem(1))
+        press(true, 3)
+        checkNotNull(cursors().actionMode).menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
+        view.dismissTextSelectionMode()
+        assertEquals(listOf<String?>("/work/demo/src/file.rs"), reads)
+        // A login elsewhere: its own report names another machine, so its output vouches for nothing, even
+        // once the session's shell reports again. Its banner, ended by that report, may come from there too.
+        feed("ssh other\r\n(src/motd.rs:3:3) \r\n" + report("other", "/srv") + "other$ cat log\r\n" +
+            "(src/file.rs:1:1) \r\n" + report("box", "/work/demo") + "$ ")
+        assertNull(previewItem(5))
+        assertNull(previewItem(7))
+        // A login elsewhere that reports nothing: copy only while it runs.
+        feed("ssh quiet\r\n(src/file.rs:2:2) ")
+        assertNull(previewItem(9))
+        // Without a usable source nothing resolves, even closed output.
+        directory = null
+        assertNull(previewItem(3))
+    }
+
+    @Test fun paneDirectoryResolvesOnlyWhileItsShellShows() {
+        controller.canPreviewPath = { true }
+        val key = "%1\u0000/work/pane"
+        var directory: TerminalDirectory? = TerminalDirectory("/work/pane", pane = true, key = key, ready = false)
         controller.directoryEvidence = { directory }
         fun previewItem(row: Int): android.view.MenuItem? {
             press(true, row)
             return checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1)
+                .also { view.dismissTextSelectionMode() }
         }
-        feed("\r\n(src/file.rs:12:5) ")
+        // First seen while another program shows in the pane: no anchor.
+        controller.notePaneDirectory(key, ready = false)
+        feed("\r\n(src/file.rs:12:5) \r\n$ ")
         assertNull(previewItem(1))
-        view.dismissTextSelectionMode()
-        // Reported at the next prompt: only output after it is relative to the directory.
-        directory = TerminalDirectory("/work/demo", pane = false)
-        feed("\r\n\u001b]7;file://box/work/demo\u0007$ make\r\n(src/file.rs:12:5) ")
+        // Seen again with the shell showing: output from the cursor on is under it.
+        directory = directory!!.copy(ready = true)
+        controller.notePaneDirectory(key, ready = true)
+        feed("make\r\n(src/file.rs:12:5) ")
         assertNull(previewItem(1))
-        view.dismissTextSelectionMode()
         checkNotNull(previewItem(3))
-        checkNotNull(cursors().actionMode).menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
-        assertEquals(listOf("/work/demo/src/file.rs", "/work/demo"), reads)
-        // The same directory reported again at the next prompt keeps that output previewable.
-        feed("\r\n\u001b]7;file://box/work/demo\u0007$ ")
-        checkNotNull(previewItem(3))
-        // A directory change after the menu was shown drops the stale target, and the earlier output is
-        // copy only from then on.
-        directory = TerminalDirectory("/work/other", pane = false)
-        feed("cd ../other\r\n\u001b]7;file://box/work/other\u0007$ ")
-        cursors().actionMode?.menu?.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
-        view.dismissTextSelectionMode()
-        assertEquals(2, reads.size)
+        // Scrollback or another program in the pane: copy only.
+        directory = directory!!.copy(ready = false)
+        controller.notePaneDirectory(key, ready = false)
         assertNull(previewItem(3))
+        // Output while it showed, such as a login elsewhere, stays copy only once the shell shows again.
+        feed("\r\n(src/file.rs:4:4) \r\n$ ")
+        directory = directory!!.copy(ready = true)
+        controller.notePaneDirectory(key, ready = true)
+        feed("ls\r\n(src/file.rs:5:5) ")
+        assertNull(previewItem(3))
+        assertNull(previewItem(4))
+        checkNotNull(previewItem(6))
     }
 }

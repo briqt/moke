@@ -233,9 +233,12 @@ fun TerminalScreen(
     val previewAvailable by rememberUpdatedState(canPreviewPath)
     val previewPath by rememberUpdatedState(onPreviewPath)
     val currentDirectory by rememberUpdatedState(directoryEvidence)
-    // Output below the cursor when a pane directory is first observed is taken to be written under it.
-    val paneDirectory = remember(tmuxState) { directoryEvidence()?.takeIf { it.pane }?.key }
-    LaunchedEffect(ts.id, paneDirectory) { ts.controller.notePaneDirectory(paneDirectory) }
+    // Output below the cursor when a pane directory is first observed with its shell showing is taken to be
+    // written under it.
+    val paneDirectory = remember(tmuxState) { directoryEvidence()?.takeIf { it.pane } }
+    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready) {
+        ts.controller.notePaneDirectory(paneDirectory?.key, paneDirectory?.ready == true)
+    }
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
     val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
     LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {

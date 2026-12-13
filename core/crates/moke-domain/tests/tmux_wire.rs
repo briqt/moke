@@ -25,7 +25,7 @@ fn ready_rows() -> Vec<String> {
         format!("SERVER|100|1700000000|555|2049|9876|{BOOT}|/tmp/tmux-1000/default"),
         "SESSION|$0|1700000001|2|1|main".into(),
         "CLIENT|300|1700000002|$0|/dev/pts/4".into(),
-        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|a%7Cb%25|/home/u".into(),
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|a%7Cb%25|/home/u|1|-bash".into(),
         "TERM|xterm-256color".into(),
         "KIND|READY".into(),
     ]
@@ -45,6 +45,8 @@ fn ready_observation_decodes_every_record() {
     let pane = o.clients[1].pane.as_ref().unwrap();
     assert_eq!(pane.title, "a|b%");
     assert_eq!(pane.path.as_deref(), Some("/home/u"));
+    assert_eq!(pane.command.as_deref(), Some("-bash"));
+    assert!(pane.in_mode);
     assert_eq!(o.owner.unwrap().pid, 4242);
 }
 
@@ -65,15 +67,32 @@ fn any_inconsistency_rejects_the_whole_frame() {
     assert!(
         observation(&mutate(
             6,
-            "CLIENT_PANE|301|1|$0|1700000001|/dev/pts/5|%1|a%7|/x"
+            "CLIENT_PANE|301|1|$0|1700000001|/dev/pts/5|%1|a%7|/x|0|sh"
         ))
         .is_none()
     );
     assert!(observation(&mutate(0, "PEER|0123abcd-0123-4567-89ab-0123456789ac")).is_none());
+    // The mode flag is wire syntax, and the row has exactly its fields.
+    for row in [
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x|2|sh",
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x|0",
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x",
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x|0|sh|x",
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x|0|s%h",
+    ] {
+        assert!(observation(&mutate(6, row)).is_none(), "{row}");
+    }
+    let o = observation(&mutate(
+        6,
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|t|/x|0|",
+    ))
+    .unwrap();
+    let pane = o.clients[1].pane.as_ref().unwrap();
+    assert_eq!((pane.command.as_deref(), pane.in_mode), (None, false));
     // Unsafe optional pane text withdraws only the pane sample.
     let o = observation(&mutate(
         6,
-        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|bad\u{2028}|/home/u",
+        "CLIENT_PANE|301|1700000003|$0|1700000001|/dev/pts/5|%1|bad\u{2028}|/home/u|0|sh",
     ))
     .unwrap();
     assert!(o.clients[1].pane.is_none());

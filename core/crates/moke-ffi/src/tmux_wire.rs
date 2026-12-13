@@ -35,6 +35,8 @@ pub struct TmuxWirePane {
     pub id: String,
     pub title: String,
     pub path: Option<String>,
+    pub command: Option<String>,
+    pub in_mode: bool,
 }
 
 #[uniffi::remote(Record)]

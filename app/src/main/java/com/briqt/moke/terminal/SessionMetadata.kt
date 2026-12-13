@@ -122,6 +122,9 @@ internal class SessionDirectoryTarget(
         return if (host == address) SessionDirectory(report.path, key("target"), label)
         else SessionDirectory(report.path, key("report", host), host)
     }
+
+    /** Whether [report] names the machine the session connects to, so its path is a path there. */
+    fun names(report: OscDirectoryReport): Boolean = reported(report)?.targetKey == key("target")
 }
 
 /** Small lifecycle holder shared by callbacks and observation; it never starts an observation. */
@@ -173,6 +176,9 @@ internal class SessionMetadata(private val scope: TmuxScope, private val target:
         oscHint = if (tmux.currentBinding != null) null else parsed?.path
         publish()
     }
+
+    /** Whether a directory report names the machine this session connects to. */
+    fun fromTarget(report: OscDirectoryReport): Boolean = target.names(report)
 
     fun end() = synchronized(lock) { endLocked() }
 

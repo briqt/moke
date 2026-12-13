@@ -70,13 +70,37 @@ class TerminalController(
     override fun onTextChanged(changedSession: TerminalSession) { onActivity?.invoke(); view?.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) { onTitle(changedSession.title) }
     override fun onDirectoryChanged(session: TerminalSession, uri: String) {
-        // Reported as it is parsed, so the cursor is where output under the new directory begins. The same
-        // directory reported again at the next prompt keeps the earlier position.
-        val path = OscDirectoryReport.parse(uri)?.path
+        // Reported as it is parsed, so the cursor is where output under the reported directory begins, and where
+        // output under the previous report ends. A report from another machine vouches for nothing, not even
+        // for the output before it, which may already come from there.
         val emulator = session.emulator
-        if (path != null && path != oscAnchor?.key && emulator != null) oscAnchor = DirectoryAnchor.at(path, emulator)
+        if (emulator != null) noteDirectoryReport(OscDirectoryReport.parse(uri)?.takeIf(directoryReportFromTarget)?.path, emulator)
         onDirectory(uri)
     }
+
+    private fun noteDirectoryReport(path: String?, emulator: TerminalEmulator) {
+        val anchor = DirectoryAnchor.at(path, emulator)
+        val row = anchor.row(emulator) ?: return
+        // An earlier report at or below this one is from a screen that was cleared or redrawn since.
+        reports.retainAll { it.row(emulator)?.let { r -> r < row } == true }
+        reports.add(anchor)
+        while (reports.size > MAX_REPORTS) reports.removeAt(0)
+        reportsVersion++
+    }
+
+    /**
+     * Rows each directory report vouches for: from the report up to the next report from the same machine.
+     * Output after the latest report belongs to a command still running (possibly a login elsewhere) and has no
+     * directory yet; output ended by another machine's report may already come from there.
+     */
+    private fun reportedDirectories(emulator: TerminalEmulator): List<DirectoryEvidence> =
+        reports.zipWithNext().mapNotNull { (from, until) ->
+            val path = from.key ?: return@mapNotNull null
+            if (until.key == null) return@mapNotNull null
+            val start = from.row(emulator) ?: return@mapNotNull null
+            val end = until.row(emulator) ?: return@mapNotNull null
+            DirectoryEvidence(path, start, end, false).takeIf { start < end }
+        }
     override fun onSessionFinished(finishedSession: TerminalSession) { onFinished(finishedSession.exitStatus) }
 
     /** Whether this session is the one the user is looking at; remote clipboard writes count only then. */
@@ -174,17 +198,23 @@ class TerminalController(
     internal var canPreviewPath: () -> Boolean = { false }
     /** Working directory the session can vouch for right now, or null. */
     internal var directoryEvidence: () -> TerminalDirectory? = { null }
-    private var oscAnchor: DirectoryAnchor? = null
+    /** Whether a directory report names the machine this session connects to. */
+    internal var directoryReportFromTarget: (OscDirectoryReport) -> Boolean = { false }
+    private val reports = ArrayList<DirectoryAnchor>()
+    private var reportsVersion = 0L
     private var paneAnchor: DirectoryAnchor? = null
 
     /**
      * The multiplexer's active pane directory as last observed ([key] null when there is none). Output below the
-     * cursor position at the first observation of a directory is taken to be written under it.
+     * cursor position at the first observation of a directory, taken while a shell shows in the pane, is taken
+     * to be written under it.
      */
-    internal fun notePaneDirectory(key: String?) {
-        if (key == paneAnchor?.key) return
+    internal fun notePaneDirectory(key: String?, ready: Boolean) {
+        // Seen again with its shell showing: output since the first observation stays under it. Once the pane
+        // showed a mode or another program, output from then on is not, so the anchor is taken afresh.
+        if (ready && key != null && key == paneAnchor?.key) return
         val emulator = view?.mEmulator
-        paneAnchor = if (key == null || emulator == null) null else DirectoryAnchor.at(key, emulator)
+        paneAnchor = if (key == null || !ready || emulator == null) null else DirectoryAnchor.at(key, emulator)
     }
     /**
      * The pane's own logical lines (for example the multiplexer's joined capture of the visible pane). When it
@@ -199,13 +229,16 @@ class TerminalController(
 
     /** Recomputed when the screen content, the history position or a directory anchor changes. */
     private fun evidence(emulator: TerminalEmulator?): SelectionEvidence {
-        val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift, oscAnchor, paneAnchor)
-        evidenceCache?.let { (cached, value) -> if (cached == key) return value }
         val source = directoryEvidence()
-        val anchor = (if (source?.pane == true) paneAnchor else oscAnchor)?.takeIf { it.key == source?.key }
-        val row = emulator?.let { anchor?.row(it) }
-        val directory = if (source != null && row != null) DirectoryEvidence(source.path, row, source.pane) else null
-        return SelectionEvidence(directory, paneLines(), source.takeIf { directory != null })
+        val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift, reportsVersion, paneAnchor, source)
+        evidenceCache?.let { (cached, value) -> if (cached == key) return value }
+        val directories = when {
+            emulator == null || source == null || !source.ready -> emptyList()
+            source.pane -> paneAnchor?.takeIf { it.key == source.key }?.row(emulator)
+                ?.let { listOf(DirectoryEvidence(source.path, it, Int.MAX_VALUE, true)) }.orEmpty()
+            else -> reportedDirectories(emulator)
+        }
+        return SelectionEvidence(directories, paneLines(), source.takeIf { directories.isNotEmpty() })
             .also { evidenceCache = key to it }
     }
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
@@ -394,6 +427,8 @@ class TerminalController(
 
     companion object {
         private const val TAG = "moke"
+        /** Directory reports kept for the rows on screen and in scrollback. */
+        private const val MAX_REPORTS = 512
         // 与 SettingsStore 的字号范围/默认保持一致（避免耦合，此处复述常量）。
         const val DEFAULT_FONT_SIZE_SP = 11.5f
         const val FONT_SIZE_STEP = 0.5f

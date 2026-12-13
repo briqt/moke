@@ -49,7 +49,7 @@ fn snapshot(lines: &[&str], columns: i32) -> TextSnapshot {
         explicit_links: None,
         grid: None,
         pane_lines: None,
-        directory: None,
+        directories: Vec::new(),
     }
 }
 
@@ -361,11 +361,12 @@ fn quoted_colons_and_combining_suffixes_are_copied_verbatim() {
 #[test]
 fn relative_paths_preview_only_with_a_directory() {
     let dir = |path: &str, from_row: i32, single_pane: bool| {
-        Some(DirectoryEvidence {
+        vec![DirectoryEvidence {
             path: path.into(),
             from_row,
+            until_row: i32::MAX,
             single_pane,
-        })
+        }]
     };
     let lines = ["$ make", "error in src/main.rs:12:5: oops", "$ "];
     let mut s = common::screen(&lines, &[], 40, (1, 12));
@@ -373,7 +374,7 @@ fn relative_paths_preview_only_with_a_directory() {
     assert_eq!(hit.entity, TextEntity::RelativePath);
     assert_eq!(hit.path.as_ref().unwrap().resolved, None);
     assert_eq!(hit.actions, [TextAction::Copy, TextAction::Paste]);
-    s.directory = dir("/work/demo/", 0, false);
+    s.directories = dir("/work/demo/", 0, false);
     let hit = recognize_selection(&s, common::ALL).unwrap();
     assert_eq!(
         hit.path.unwrap().resolved.as_deref(),
@@ -391,8 +392,23 @@ fn relative_paths_preview_only_with_a_directory() {
         recognize_selection(&s, no_sftp).unwrap().actions,
         [TextAction::Copy, TextAction::Paste]
     );
+    // Output written after the next directory report belongs to whatever came next.
+    s.directories = vec![DirectoryEvidence {
+        path: "/work/demo".into(),
+        from_row: 0,
+        until_row: 1,
+        single_pane: false,
+    }];
+    assert_eq!(
+        recognize_selection(&s, common::ALL)
+            .unwrap()
+            .path
+            .unwrap()
+            .resolved,
+        None
+    );
     // Output written before the directory took effect belongs to an earlier directory.
-    s.directory = dir("/work/demo", 2, false);
+    s.directories = dir("/work/demo", 2, false);
     assert_eq!(
         recognize_selection(&s, common::ALL)
             .unwrap()
@@ -402,7 +418,7 @@ fn relative_paths_preview_only_with_a_directory() {
         None
     );
     // A multiplexer pane's directory needs a screen without other panes.
-    s.directory = dir("/work/demo", 0, true);
+    s.directories = dir("/work/demo", 0, true);
     assert!(
         recognize_selection(&s, common::ALL)
             .unwrap()
@@ -417,7 +433,7 @@ fn relative_paths_preview_only_with_a_directory() {
         "$                     │",
     ];
     let mut s = common::screen(&split, &[], 40, (1, 8));
-    s.directory = dir("/work/demo", 0, true);
+    s.directories = dir("/work/demo", 0, true);
     assert_eq!(
         recognize_selection(&s, common::ALL)
             .unwrap()
@@ -432,7 +448,7 @@ fn relative_paths_preview_only_with_a_directory() {
         "$ top",
     ];
     let mut s = common::screen(&stacked, &[], 40, (0, 12));
-    s.directory = dir("/work/demo", 0, true);
+    s.directories = dir("/work/demo", 0, true);
     assert_eq!(
         recognize_selection(&s, common::ALL)
             .unwrap()
@@ -441,7 +457,7 @@ fn relative_paths_preview_only_with_a_directory() {
             .resolved,
         None
     );
-    s.directory = dir("/work/demo", 0, false);
+    s.directories = dir("/work/demo", 0, false);
     assert!(
         recognize_selection(&s, common::ALL)
             .unwrap()
@@ -452,7 +468,7 @@ fn relative_paths_preview_only_with_a_directory() {
     );
 
     let mut home = common::screen(&["cat ~/notes.txt now"], &[], 40, (0, 6));
-    home.directory = dir("/work", 0, false);
+    home.directories = dir("/work", 0, false);
     let hit = recognize_selection(&home, common::ALL).unwrap();
     assert_eq!(hit.entity, TextEntity::RelativePath);
     assert_eq!(hit.path.unwrap().resolved, None);

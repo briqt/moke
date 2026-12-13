@@ -58,12 +58,13 @@ pub struct PaneLines {
     pub lines: Vec<String>,
 }
 
-/// An absolute working directory and where on screen output under it begins.
+/// An absolute working directory and the screen rows written under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryEvidence {
     pub path: String,
-    /// Output on this row and below was written after the directory took effect.
+    /// Output on rows `from_row..until_row` was written under this directory.
     pub from_row: i32,
+    pub until_row: i32,
     /// The directory belongs to the active pane of a terminal multiplexer, so it applies only
     /// while the screen shows no pane borders.
     pub single_pane: bool,
@@ -84,7 +85,7 @@ pub struct TextSnapshot {
     pub grid: Option<Vec<TextRow>>,
     pub pane_lines: Option<PaneLines>,
     /// Working directory evidence for relative paths.
-    pub directory: Option<DirectoryEvidence>,
+    pub directories: Vec<DirectoryEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
