@@ -165,6 +165,7 @@ impl server::Handler for Server {
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 Ok(())
             }
+            b"eof-only" => session.eof(id),
             b"disconnect" => session.disconnect(russh::Disconnect::ByApplication, "", "en"),
             b"flood" => burst(session, id, 18 * MIB),
             b"forward-burst" => burst(session, id, FORWARD_BURST),
@@ -323,6 +324,71 @@ fn completed_command_returns_without_waiting_for_channel_close() {
                 }
             );
         }
+    });
+}
+
+#[test]
+fn completed_forward_waits_for_peer_close_after_drop_but_eventually_closes() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        shell.write(b"ready").await.unwrap();
+        assert_eq!(
+            shell.read(32).await.unwrap(),
+            ChannelRead::Data(b"ready".to_vec())
+        );
+        let stream = session.open_direct_tcpip("test", 80).await.unwrap();
+        stream.write(b"eof-only").await.unwrap();
+        stream.shutdown_write().await.unwrap();
+        assert!(matches!(
+            stream.read(32).await.unwrap(),
+            ChannelRead::Eof { .. }
+        ));
+        stream.finish();
+        drop(stream);
+
+        // The server sends a marker only when it receives our CLOSE.
+        assert!(
+            timeout(Duration::from_millis(200), shell.read(32))
+                .await
+                .is_err()
+        );
+        assert!(session.ping().await);
+        assert_eq!(
+            timeout(Duration::from_secs(4), shell.read(32))
+                .await
+                .unwrap()
+                .unwrap(),
+            ChannelRead::Data(b"pong".to_vec())
+        );
+        assert!(session.alive());
+    });
+}
+
+#[test]
+fn unfinished_forward_does_not_wait_for_a_peer_close() {
+    with_session(async |session| {
+        let shell = session.open_shell(PTY, Some("pending")).await.unwrap();
+        shell.write(b"ready").await.unwrap();
+        assert_eq!(
+            shell.read(32).await.unwrap(),
+            ChannelRead::Data(b"ready".to_vec())
+        );
+        let stream = session.open_direct_tcpip("test", 80).await.unwrap();
+        stream.write(b"eof-only").await.unwrap();
+        assert!(matches!(
+            stream.read(32).await.unwrap(),
+            ChannelRead::Eof { .. }
+        ));
+        stream.finish();
+        drop(stream);
+        assert_eq!(
+            timeout(Duration::from_secs(1), shell.read(32))
+                .await
+                .unwrap()
+                .unwrap(),
+            ChannelRead::Data(b"pong".to_vec())
+        );
+        assert!(session.alive());
     });
 }
 

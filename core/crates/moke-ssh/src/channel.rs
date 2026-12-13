@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client::Msg};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Mutex, Notify};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::{IoKind, SshError, runtime, session::Stop};
 
@@ -29,6 +29,9 @@ const JUMP_LIMIT: usize = 512 * 1024;
 // the inner session cannot read until its current write makes progress.
 const JUMP_WRITE_LIMIT: usize = 8 * 1024 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
+// Only completed forwards may keep their receiver alive for a late CLOSE.
+static CLOSE_WAITERS: Semaphore = Semaphore::const_new(64);
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Character grid and total pixel dimensions.
@@ -326,6 +329,7 @@ impl Inbox {
 struct Stream {
     connection: Stop,
     closed: Stop,
+    finished: Stop,
     peer_closed: Stop,
     inbox: Arc<Inbox>,
     close_sent: Stop,
@@ -345,6 +349,7 @@ impl Stream {
         let stream = Self {
             connection,
             closed: Stop::new(),
+            finished: Stop::new(),
             peer_closed: Stop::new(),
             inbox: inbox.clone(),
             close_sent: Stop::new(),
@@ -361,12 +366,23 @@ impl Stream {
         let writer = self.writer.clone();
         let close_sent = self.close_sent.clone();
         let evicted = self.inbox.evicted.clone();
+        let finished = self.finished.clone();
         tokio::spawn(async move {
+            // Keep draining after both EOFs. A real peer CLOSE lets the SSH
+            // session reply and remove its channel reference. Locally sending
+            // CLOSE first can leave that reference alive until disconnect.
+            let close_deadline = async {
+                finished.cancelled().await;
+                if let Ok(_permit) = CLOSE_WAITERS.try_acquire() {
+                    sleep(CLOSE_WAIT).await;
+                }
+            };
             let result = tokio::select! {
                 biased;
                 _ = connection.cancelled() => Err(SshError::Cancelled),
                 _ = closed.cancelled() => Err(SshError::Cancelled),
                 _ = evicted.cancelled() => Err(reset()),
+                _ = close_deadline => Err(SshError::Cancelled),
                 result = pump.drain(shell) => result,
             };
             let failed = result.is_err();
@@ -451,7 +467,9 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.close();
+        if !self.finished.stopped() {
+            self.close();
+        }
     }
 }
 
@@ -668,12 +686,14 @@ impl ByteStream {
     pub fn on_eviction(&self, notify: impl FnOnce() + Send + 'static) {
         let evicted = self.0.inbox.evicted.clone();
         let closed = self.0.closed.clone();
+        let finished = self.0.finished.clone();
         let connection = self.0.connection.clone();
         runtime::runtime().spawn(async move {
             tokio::select! {
                 biased;
                 _ = evicted.cancelled() => { tokio::task::spawn_blocking(notify); }
                 _ = closed.cancelled() => {}
+                _ = finished.cancelled() => {}
                 _ = connection.cancelled() => {}
             }
         });
@@ -694,6 +714,21 @@ impl ByteStream {
 
     pub async fn shutdown_write(&self) -> Result<(), SshError> {
         self.0.shutdown_write().await
+    }
+
+    /// Hand a fully drained, half-closed stream to its existing receiver task.
+    /// Missing EOF, unread data and explicit cancellation close immediately.
+    pub fn finish(&self) {
+        let sent_eof = self.0.sent_eof.try_lock().is_ok_and(|sent| *sent);
+        let drained = {
+            let pending = self.0.inbox.state.lock().unwrap();
+            pending.unread == 0 && matches!(pending.end, Some(Ok(None)))
+        };
+        if sent_eof && drained && !self.evicted() {
+            self.0.finished.cancel();
+        } else {
+            self.close();
+        }
     }
 
     pub fn close(&self) {

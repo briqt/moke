@@ -70,6 +70,10 @@ internal class RustDirectStream(private val stream: SshStream, private val hooks
 
     fun shutdownWrite() = hooks.call { stream.shutdownWrite() }
 
+    fun finish() {
+        if (closed.compareAndSet(false, true)) stream.use { it.finish() }
+    }
+
     override fun close() {
         if (closed.compareAndSet(false, true)) stream.use { it.cancel() }
     }

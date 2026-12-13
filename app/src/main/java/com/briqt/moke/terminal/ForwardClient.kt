@@ -90,11 +90,14 @@ private class ForwardPipe(
     // Either side may finish sending first and continue to receive the response.
     private fun pump(copy: () -> Unit) {
         thread(isDaemon = true, name = "moke-fwd-stream") {
-            if (runCatching(copy).isFailure || remaining.decrementAndGet() == 0) close()
+            if (runCatching(copy).isFailure) close()
+            else if (remaining.decrementAndGet() == 0) release(completed = true)
         }
     }
 
-    override fun close() {
+    override fun close() = release(completed = false)
+
+    private fun release(completed: Boolean) {
         if (!closed.compareAndSet(false, true)) return
         try {
             // Whichever path wins close must signal truncated output, including
@@ -109,7 +112,7 @@ private class ForwardPipe(
                 // The other endpoint may have closed concurrently.
             } finally {
                 finished(this)
-                channel.close()
+                if (completed) channel.finish() else channel.close()
             }
         }
     }

@@ -94,6 +94,10 @@ impl SshStream {
         Ok(block_on(self.0.shutdown_write())?)
     }
 
+    pub fn finish(&self) {
+        self.0.finish()
+    }
+
     pub fn cancel(&self) {
         self.0.close()
     }
