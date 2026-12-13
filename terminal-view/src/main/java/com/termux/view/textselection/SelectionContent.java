@@ -28,6 +28,16 @@ public abstract class SelectionContent {
         }
     }
 
+    /** Whether the host presents its own entity action card instead of the native floating ActionMode. */
+    public boolean hostShowsActions() {
+        return false;
+    }
+
+    /** Flat triples [row, startCol, endColInclusive, ...] for exact per-row selection highlight, or null. */
+    public int[] rowSpans() {
+        return null;
+    }
+
     public abstract boolean isCurrent();
     public abstract List<Item> actions(boolean free);
     public abstract void perform(int id, boolean free, String selectedText);

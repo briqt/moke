@@ -1468,13 +1468,15 @@ public final class TerminalView extends View {
             if (onSelectionFrame != null) onSelectionFrame.run();
             // Render and hit-test with the same fractional viewport, only for local history.
             int[] sel = mDefaultSelectors;
+            int[] selSpans = null;
             if (mTextSelectionCursorController != null) {
                 mTextSelectionCursorController.validateContent();
                 mTextSelectionCursorController.getSelectors(sel);
+                selSpans = mTextSelectionCursorController.getSelectionSpans();
             }
 
             mRenderer.render(mEmulator, canvas, mTopRow, (float) mViewport.fraction(),
-                sel[0], sel[1], sel[2], sel[3], mMokeSearchHighlight);
+                sel[0], sel[1], sel[2], sel[3], selSpans, mMokeSearchHighlight);
 
             // render the text selection handles
             renderTextSelection();
@@ -1840,6 +1842,21 @@ public final class TerminalView extends View {
             return mTextSelectionCursorController.isActive();
         } else {
             return false;
+        }
+    }
+
+    @Nullable
+    public int[] getSelectionSpans() {
+        return isSelectingText() && mTextSelectionCursorController != null
+            ? mTextSelectionCursorController.getSelectionSpans()
+            : null;
+    }
+
+    public void updateEntitySelection(int firstRow, int firstCol, int lastRow, int lastCol,
+                                      @Nullable int[] rowSpans, @Nullable String entityText) {
+        if (isSelectingText() && mTextSelectionCursorController != null) {
+            mTextSelectionCursorController.updateEntitySelection(
+                firstRow, firstCol, lastRow, lastCol, rowSpans, entityText);
         }
     }
 

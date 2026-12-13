@@ -32,6 +32,13 @@ public class TextSelectionCursorController implements CursorController {
     private ActionMode mActionMode;
     private SelectionContent content;
     private boolean freeSelection;
+    private int[] mSelSpans;
+    private String mEntitySelectedText;
+
+    @Nullable
+    private static int[] copySpans(@Nullable int[] spans) {
+        return spans != null && spans.length >= 3 && spans.length % 3 == 0 ? spans.clone() : null;
+    }
     public final int ACTION_COPY = 1;
     public final int ACTION_PASTE = 2;
     public final int ACTION_MORE = 3;
@@ -51,7 +58,9 @@ public class TextSelectionCursorController implements CursorController {
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
 
         mIsSelectingText = true;
-        setActionModeCallBacks();
+        if (freeSelection || content == null || !content.hostShowsActions()) {
+            setActionModeCallBacks();
+        }
         mShowStartTime = System.currentTimeMillis();
     }
 
@@ -75,6 +84,8 @@ public class TextSelectionCursorController implements CursorController {
         ActionMode mode = mActionMode;
         mActionMode = null;
         content = null;
+        mSelSpans = null;
+        mEntitySelectedText = null;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
         if (mode != null) mode.finish();
@@ -106,6 +117,8 @@ public class TextSelectionCursorController implements CursorController {
 
         content = terminalView.mClient.selectText(terminalView, mSelX1, mSelY1);
         freeSelection = content == null || content.entityText == null;
+        mSelSpans = !freeSelection && content != null ? copySpans(content.rowSpans()) : null;
+        mEntitySelectedText = !freeSelection && content != null ? content.entityText : null;
         if (content != null) {
             mSelX1 = content.firstCol;
             mSelY1 = content.firstRow;
@@ -284,7 +297,10 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
+        boolean wasEntity = !freeSelection;
         freeSelection = true;
+        mSelSpans = null;
+        mEntitySelectedText = null;
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
         if (handle == mStartHandle) {
@@ -370,6 +386,16 @@ public class TextSelectionCursorController implements CursorController {
             mSelX2 = getValidCurX(screen, mSelY2, mSelX2);
         }
 
+        if (wasEntity) {
+            if (content != null) {
+                content.actions(true);
+            }
+            if (mActionMode == null) {
+                setActionModeCallBacks();
+            } else {
+                mActionMode.invalidate();
+            }
+        }
         terminalView.invalidate();
     }
 
@@ -407,6 +433,30 @@ public class TextSelectionCursorController implements CursorController {
     public void decrementYTextSelectionCursors(int decrement) {
         mSelY1 -= decrement;
         mSelY2 -= decrement;
+        if (mSelSpans != null) {
+            for (int i = 0; i + 2 < mSelSpans.length; i += 3) {
+                mSelSpans[i] -= decrement;
+            }
+        }
+    }
+
+    @Nullable
+    public int[] getSelectionSpans() {
+        return !freeSelection ? mSelSpans : null;
+    }
+
+    public void updateEntitySelection(int firstRow, int firstCol, int lastRow, int lastCol,
+                                      @Nullable int[] rowSpans, @Nullable String entityText) {
+        if (!isActive() || freeSelection) return;
+        mSelY1 = firstRow;
+        mSelX1 = firstCol;
+        mSelY2 = lastRow;
+        mSelX2 = lastCol;
+        mSelSpans = copySpans(rowSpans);
+        if (entityText != null) mEntitySelectedText = entityText;
+        mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
+        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
+        terminalView.invalidate();
     }
 
     public boolean onTouchEvent(MotionEvent event) {
@@ -441,7 +491,10 @@ public class TextSelectionCursorController implements CursorController {
 
     /** Get the currently selected text. */
     public String getSelectedText() {
-        if (!freeSelection && content != null) return content.isCurrent() ? content.entityText : "";
+        if (!freeSelection && content != null) {
+            String entity = mEntitySelectedText != null ? mEntitySelectedText : content.entityText;
+            return content.isCurrent() ? entity : "";
+        }
         return terminalView.mEmulator.getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
     }
 
