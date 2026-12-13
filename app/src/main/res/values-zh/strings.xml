@@ -795,7 +795,9 @@
     </plurals>
     <string name="share_files_named">%1$s 等 %2$s</string>
     <string name="share_upload_hint">上传到远端临时目录，完成后尝试插入路径，不发送回车</string>
-    <string name="share_submit">上传并插入路径</string>
+    <plurals name="share_submit">
+        <item quantity="other">上传并插入路径</item>
+    </plurals>
     <string name="share_no_session">暂无可接收附件的会话。先连接 SSH 或 mosh，再从终端选择附件。</string>
     <string name="share_connect">去连接</string>
     <string name="attach_upload_in_progress">正在上传</string>

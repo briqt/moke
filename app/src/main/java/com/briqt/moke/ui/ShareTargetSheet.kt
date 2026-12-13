@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.attachmentDirectory
@@ -62,11 +64,23 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class ShareUpload(val uris: List<Uri>)
 
 internal fun safeAttachmentName(name: String?): String? {
-    val clean = name?.substringAfterLast('/')?.substringAfterLast('\\')?.filterNot {
-        it.isISOControl() || it.category == CharCategory.FORMAT ||
-            it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR
-    }?.trim()?.takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: return null
-    return if (clean.length <= 96) clean else clean.take(64) + "…" + clean.takeLast(30)
+    val leaf = name?.substringAfterLast('/')?.substringAfterLast('\\') ?: return null
+    val clean = buildString {
+        var index = 0
+        while (index < leaf.length) {
+            val point = leaf.codePointAt(index)
+            index += Character.charCount(point)
+            when (Character.getType(point)) {
+                Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.SURROGATE.toInt(),
+                Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt() -> continue
+                else -> appendCodePoint(point)
+            }
+        }
+    }.trim().takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: return null
+    if (clean.codePointCount(0, clean.length) <= 96) return clean
+    val head = clean.offsetByCodePoints(0, 64)
+    val tail = clean.offsetByCodePoints(clean.length, -30)
+    return clean.substring(0, head) + "…" + clean.substring(tail)
 }
 
 internal data class ShareSummary(val name: String?, val bytes: Long?)
@@ -108,13 +122,14 @@ private fun ShareFileSummary(request: ShareUpload) {
         else -> stringResource(R.string.share_files_named, name, files)
     }
     val size = summary?.bytes?.let { " · " + Formatter.formatShortFileSize(context, it) }.orEmpty()
-    Text(label + size, style = MaterialTheme.typography.bodyLarge)
+    Text(label + size, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
     AttachmentHint(stringResource(R.string.share_upload_hint))
 }
 
 @Composable
-internal fun AttachmentHint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun AttachmentHint(text: String, maxLines: Int = Int.MAX_VALUE) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -128,11 +143,14 @@ internal fun AttachmentSheet(onDismiss: () -> Unit, content: @Composable ColumnS
         sheetMaxWidth = MokeDimens.contentMaxWidth,
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.share_target_label), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.share_target_label), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                )
                 IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, stringResource(R.string.action_close)) }
             }
             content()
@@ -190,8 +208,8 @@ internal fun ShareTargetSheet(
     var selection by remember(request) { mutableStateOf(available.singleOrNull()) }
     val selected = selection?.takeIf { it in available }
     LaunchedEffect(selected) { if (selected == null) selection = null }
-    var submitting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<Int?>(null) }
+    var submitting by remember(request) { mutableStateOf(false) }
+    var error by remember(request) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     AttachmentSheet(onDismiss) {
         ShareFileSummary(request)
@@ -200,8 +218,13 @@ internal fun ShareTargetSheet(
             Text(stringResource(R.string.share_no_session))
             Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.share_connect)) }
         } else {
-            Text(stringResource(R.string.tmux_select_session), style = MaterialTheme.typography.titleSmall)
-            SettingsGroup(Modifier.selectableGroup()) {
+            Text(
+                stringResource(R.string.tmux_select_session), style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SettingsGroup(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).selectableGroup(),
+            ) {
                 targets.forEach { target ->
                     key(target.session) {
                         ShareTargetRow(target, selected === target.session, !submitting) {
@@ -229,7 +252,7 @@ internal fun ShareTargetSheet(
                         }
                     }
                 },
-            ) { Text(stringResource(R.string.share_submit)) }
+            ) { Text(pluralStringResource(R.plurals.share_submit, request.uris.size)) }
         }
     }
 }
@@ -248,8 +271,11 @@ private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Bool
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, color = if (canSelect) colors.onSurface else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-            AttachmentHint(tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, via))
+            Text(
+                title, color = if (canSelect) colors.onSurface else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            AttachmentHint(tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, via), maxLines = 2)
             target.reason?.let { AttachmentHint(stringResource(it)) }
         }
         RadioButton(selected = selected, onClick = null, enabled = canSelect)
