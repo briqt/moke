@@ -255,3 +255,133 @@ fn commands_are_bounded_and_single_use() {
     assert!(block_on(channel.run("echo retry", Duration::from_secs(1), false)).is_err());
     check_login(session);
 }
+
+const PTY: moke_ssh::Pty = moke_ssh::Pty {
+    cols: 80,
+    rows: 24,
+    px: 800,
+    py: 480,
+};
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT"]
+fn pty_resize_input_exit_and_login_shell() {
+    use moke_ssh::ChannelRead;
+    let session = Hooks::password().connect("MOKE_SSH_IT", None).unwrap();
+    block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let command =
+                "echo \"$TERM\"; stty size; read v; printf '[%s]' \"$v\"; stty size; exit 37";
+            let shell = session.open_shell(PTY, Some(command)).await.unwrap();
+            let mut output = Vec::new();
+            let mut resized = false;
+            loop {
+                match shell.read(5).await.unwrap() {
+                    ChannelRead::Data(data) => {
+                        assert!(!data.is_empty() && data.len() <= 5);
+                        output.extend_from_slice(&data);
+                        if !resized && output.windows(5).any(|s| s == b"24 80") {
+                            shell
+                                .resize(moke_ssh::Pty {
+                                    cols: 97,
+                                    rows: 35,
+                                    px: 970,
+                                    py: 700,
+                                })
+                                .await
+                                .unwrap();
+                            shell.write(b"received\r").await.unwrap();
+                            resized = true;
+                        }
+                    }
+                    ChannelRead::Eof { exit_status } => {
+                        assert_eq!(exit_status, Some(37));
+                        break;
+                    }
+                }
+            }
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains("xterm-256color"));
+            assert!(output.contains("[received]35 97"), "{output:?}");
+            shell.close();
+            let login = session.open_shell(PTY, None).await.unwrap();
+            login.write(b"exit 12\r").await.unwrap();
+            while let ChannelRead::Data(_) = login.read(8192).await.unwrap() {}
+            assert_eq!(
+                login.read(1).await.unwrap(),
+                ChannelRead::Eof {
+                    exit_status: Some(12)
+                }
+            );
+        })
+        .await
+        .unwrap();
+    });
+    check_login(session);
+}
+
+async fn http(session: &SshSession) {
+    use moke_ssh::ChannelRead;
+    let server = endpoint("MOKE_SSH_IT_TUNNEL");
+    let tunnel = session
+        .open_direct_tcpip(&server.host, server.port)
+        .await
+        .unwrap();
+    tunnel.write(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+    tunnel.shutdown_write().await.unwrap();
+    let mut output = Vec::new();
+    while let ChannelRead::Data(data) = tunnel.read(4096).await.unwrap() {
+        output.extend_from_slice(&data);
+    }
+    assert!(output.starts_with(b"HTTP/1."));
+    assert!(output.windows(5).any(|w| w == b" 200 "));
+    tunnel.close();
+}
+
+#[test]
+#[ignore = "needs MOKE_SSH_IT and an HTTP server reachable from it at MOKE_SSH_IT_TUNNEL"]
+fn same_connection_forwards_during_terminal_output() {
+    use moke_ssh::ChannelRead;
+    let session = Hooks::password().connect("MOKE_SSH_IT", None).unwrap();
+    block_on(async {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            // A burst can sit entirely in the terminal's buffer while another
+            // channel receives a reply on this very connection.
+            let slow = session
+                .open_shell(PTY, Some("head -c 786432 /dev/zero"))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            http(&session).await;
+            let mut count = 0;
+            while let ChannelRead::Data(data) = slow.read(4096).await.unwrap() {
+                count += data.len();
+            }
+            assert_eq!(count, 786432);
+
+            let shell = session
+                .open_shell(PTY, Some("head -c 104857600 /dev/zero"))
+                .await
+                .unwrap();
+            let ChannelRead::Data(first) = shell.read(8192).await.unwrap() else {
+                panic!("early EOF")
+            };
+            let drain = async {
+                let mut count = first.len();
+                while let ChannelRead::Data(data) = shell.read(32768).await.unwrap() {
+                    assert!(data.iter().all(|b| *b == 0));
+                    count += data.len();
+                    if count % (1024 * 1024) == 0 {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                }
+                assert_eq!(count, 104857600);
+            };
+            tokio::join!(drain, http(&session));
+            http(&session).await;
+        })
+        .await
+        .unwrap();
+    });
+    check_login(session);
+}

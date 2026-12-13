@@ -8,6 +8,7 @@
 //! upstream API changes stay contained in this crate.
 
 mod auth;
+mod channel;
 mod dial;
 pub mod error;
 mod exec;
@@ -18,6 +19,7 @@ pub mod runtime;
 pub mod session;
 mod sftp;
 
+pub use channel::{ByteStream, ChannelRead, Pty, ShellChannel};
 pub use error::{IoKind, SshError, TailscaleAuthKind};
 pub use exec::{ExecChannel, ExecOutcome};
 pub use hooks::{DialTicket, Hop, SshHooks};

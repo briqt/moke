@@ -57,7 +57,11 @@ impl Stop {
     }
 
     pub(crate) fn cancel(&self) {
-        self.0.send_replace(true);
+        self.cancel_once();
+    }
+
+    pub(crate) fn cancel_once(&self) -> bool {
+        !self.0.send_replace(true)
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -349,12 +353,15 @@ impl SshConnect {
             return Err(SshError::Callback);
         }
         result?;
-        Ok(Link { handle, kex })
+        Ok(Link {
+            handle: Arc::new(handle),
+            kex,
+        })
     }
 }
 
 struct Link {
-    handle: Handle<ClientHandler>,
+    handle: Arc<Handle<ClientHandler>>,
     kex: Arc<OnceLock<String>>,
 }
 
@@ -385,6 +392,47 @@ impl SshSession {
                 Ok(ExecChannel::new(channel??, stop.clone()))
             },
         }
+    }
+
+    pub async fn open_shell(
+        &self,
+        pty: crate::Pty,
+        command: Option<&str>,
+    ) -> Result<crate::ShellChannel, SshError> {
+        let stop = &self.route.target;
+        let open = async {
+            let channel = self.target.handle.channel_open_session().await?;
+            crate::ShellChannel::start(channel, stop.clone(), pty, command).await
+        };
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(SshError::Cancelled),
+            result = timeout(HANDSHAKE_TIMEOUT, open) => result?,
+        }
+    }
+
+    pub async fn open_direct_tcpip(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<crate::ByteStream, SshError> {
+        // Keep receiving an outstanding OPEN after the caller times out. A late
+        // confirmation then drops its ByteStream and sends CLOSE on this shared route.
+        let handle = self.target.handle.clone();
+        let stop = self.route.target.clone();
+        let host = host.to_owned();
+        let open = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => Err(SshError::Cancelled),
+                result = handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0) => {
+                    Ok(crate::ByteStream::new(result?, stop))
+                },
+            }
+        });
+        timeout(CONNECT_TIMEOUT, open)
+            .await?
+            .map_err(|_| SshError::protocol("direct channel task failed"))?
     }
 
     pub async fn open_sftp(&self) -> Result<crate::SftpClient, SshError> {

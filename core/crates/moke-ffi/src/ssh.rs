@@ -316,6 +316,24 @@ impl SshConnection {
     pub fn alive(&self) -> bool {
         self.0.alive()
     }
+    pub fn open_shell(
+        &self,
+        pty: crate::SshPty,
+        command: Option<String>,
+    ) -> Result<Arc<crate::SshShell>, SshError> {
+        Ok(Arc::new(crate::SshShell(block_on(
+            self.0.open_shell(pty.into(), command.as_deref()),
+        )?)))
+    }
+    pub fn open_direct_tcpip(
+        &self,
+        host: String,
+        port: u16,
+    ) -> Result<Arc<crate::SshStream>, SshError> {
+        Ok(Arc::new(crate::SshStream(block_on(
+            self.0.open_direct_tcpip(&host, port),
+        )?)))
+    }
     pub fn open_sftp(&self) -> Result<Arc<crate::SftpClient>, SshError> {
         Ok(Arc::new(crate::SftpClient(block_on(self.0.open_sftp())?)))
     }
