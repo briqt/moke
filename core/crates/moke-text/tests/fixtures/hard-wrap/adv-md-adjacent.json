@@ -1,0 +1,38 @@
+{
+ "source": "Constructed: Two adjacent Markdown links in one token. Each address is its own.",
+ "columns": 50,
+ "height": 2,
+ "stream": "[a](https://a.test/a)[b](https://b.test/b)\r\n",
+ "rows": [
+  "-|[a](https://a.test/a)[b](https://b.test/b)",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://a.test/a",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     4,
+     20
+    ]
+   ]
+  },
+  {
+   "url": "https://b.test/b",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
+    [
+     0,
+     25,
+     41
+    ]
+   ]
+  }
+ ]
+}

@@ -37,8 +37,9 @@ fn full_rows_without_wrap_marker_join_by_inference_with_a_first_row_alternative(
                     .iter()
                     .map(|c| c.url.as_str())
                     .collect::<Vec<_>>(),
-                // A prefix ending in a broken percent escape is no address of its own.
-                [&URL[..30], &URL[..60]]
+                // Up to the last full row ends in a broken percent escape, which is no address of its
+                // own; the first row alone remains.
+                [&URL[..30]]
             );
             let first = &hit.candidates[0];
             assert_eq!(first.url, &URL[..30]);
@@ -180,7 +181,7 @@ fn a_full_row_above_an_empty_row_may_be_cut() {
 }
 
 #[test]
-fn every_inferred_row_boundary_offers_a_candidate() {
+fn the_last_full_row_and_the_first_row_are_the_candidates() {
     let lines = [
         "https://example.com/aaaaaaaaaaa",
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -197,7 +198,7 @@ fn every_inferred_row_boundary_offers_a_candidate() {
             .iter()
             .map(|c| c.url.as_str())
             .collect::<Vec<_>>(),
-        [lines[0].to_string(), lines[0].to_string() + lines[1]]
+        [lines[0].to_string() + lines[1], lines[0].to_string()]
     );
     assert_eq!(hit.joins, [31, 62]);
 }
@@ -222,14 +223,17 @@ fn user_and_host_prompts_end_an_address() {
 }
 
 #[test]
-fn a_query_value_may_start_with_a_scheme() {
+fn a_query_value_is_not_continued_by_an_address_of_its_own() {
     let lines = ["https://example.org/a?next=", "https://example.net/b", ""];
     let hit = at(&lines, &[], 27, (1, 4));
+    assert_eq!(hit.url.as_deref(), Some("https://example.net/b"));
+    assert!(!hit.inferred);
+    // With a wrap marker the rows are one address.
+    let hit = at(&lines, &[0], 27, (1, 4));
     assert_eq!(
         hit.url.as_deref(),
         Some("https://example.org/a?next=https://example.net/b")
     );
-    assert!(hit.inferred);
 }
 
 #[test]

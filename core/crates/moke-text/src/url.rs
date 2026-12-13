@@ -144,3 +144,19 @@ pub(crate) fn trim_end(token: &str) -> &str {
         _ => false,
     })
 }
+
+/// Whether the address shows where its host and port end: a path, query or fragment follows them.
+pub(crate) fn authority_ends(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(_, rest)| rest.contains(['/', '?', '#']))
+}
+
+/// Dots that a browser reads as label separators inside a host name.
+pub(crate) fn host_dot(c: char) -> bool {
+    matches!(c, '\u{3002}' | '\u{ff0e}' | '\u{ff61}')
+}
+
+/// `http` or `https` in any letter case.
+pub(crate) fn web_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}

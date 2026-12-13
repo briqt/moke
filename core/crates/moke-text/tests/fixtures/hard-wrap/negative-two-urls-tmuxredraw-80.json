@@ -47,7 +47,8 @@
      0,
      80
     ]
-   ]
+   ],
+   "may_be_cut": true
   },
   {
    "url": "https://docs.example.org/guide/install?ref=89ra6ukpmg4u8y4woqm09w5d180y8z0jv0rkg",
@@ -60,7 +61,8 @@
      0,
      80
     ]
-   ]
+   ],
+   "may_be_cut": true
   }
  ],
  "note": "Two different addresses, each exactly as wide as the screen, on consecutive rows: never joined."

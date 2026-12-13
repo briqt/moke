@@ -16,8 +16,8 @@
    "url": "https://example.com/download/v1/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklDone",
    "inferred": true,
    "candidates": [
-    "https://example.com/download/v1/abcdefgh",
-    "https://example.com/download/v1/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijkl"
+    "https://example.com/download/v1/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijkl",
+    "https://example.com/download/v1/abcdefgh"
    ],
    "action": "open",
    "cells": [

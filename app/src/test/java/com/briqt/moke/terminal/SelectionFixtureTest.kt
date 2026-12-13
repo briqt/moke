@@ -69,8 +69,13 @@ class SelectionFixtureTest {
                 if (expected) {
                     assertEquals(name, data.getString("target"), hit.url)
                     assertEquals(name, hit.url, hit.copyText)
-                    val action = if (data.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
-                    assertEquals(name, listOf(action, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE), hit.actions)
+                    val actions = when (data.getString("action")) {
+                        "forward" -> listOf(TextAction.FORWARD_OPEN)
+                        // The host may be cut: copy only.
+                        "copy" -> emptyList()
+                        else -> listOf(TextAction.OPEN)
+                    } + listOf(TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE)
+                    assertEquals(name, actions, hit.actions)
                 } else if (data.has("path") && point in data.getInt("start") until data.getInt("end")) {
                     val path = data.getString("path")
                     val absolute = path.startsWith('/')
@@ -155,8 +160,14 @@ class SelectionFixtureTest {
                 val candidates = link.getJSONArray("candidates").let { a -> List(a.length()) { a.getString(it) } }
                 assertEquals(name, candidates, hit.candidates.map { it.url })
                 assertEquals(name, link.optBoolean("may_be_cut", false), hit.mayBeCut)
-                val first = if (link.getString("action") == "forward") TextAction.FORWARD_OPEN else TextAction.OPEN
+                val first = when (link.getString("action")) {
+                    "forward" -> TextAction.FORWARD_OPEN
+                    // The host or port may be cut: it can be copied, never opened.
+                    "copy" -> TextAction.COPY_LINK
+                    else -> TextAction.OPEN
+                }
                 assertEquals(name, first, hit.actions.first())
+                assertFalse(first == TextAction.COPY_LINK && TextAction.OPEN in hit.actions)
                 if (hit.inferred) inferred++
             }
         }

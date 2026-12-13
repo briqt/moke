@@ -4,6 +4,13 @@
 use crate::{PathTarget, TextEdge, TextEntity};
 use std::ops::Range;
 
+/// An apostrophe between two letters or digits, as in `joe's_notes.txt`: part of a word, not a quote.
+fn inner_apostrophe(text: &str, i: usize) -> bool {
+    text[i..].starts_with('\'')
+        && text[..i].ends_with(char::is_alphanumeric)
+        && text[i + 1..].starts_with(char::is_alphanumeric)
+}
+
 /// Keep quoted or escaped spaces inside their original token, including in unsupported syntax.
 fn token_at(text: &str, tap: usize) -> Option<Range<usize>> {
     let mut start = 0;
@@ -18,7 +25,7 @@ fn token_at(text: &str, tap: usize) -> Option<Range<usize>> {
             if c == q {
                 quote = None;
             }
-        } else if matches!(c, '"' | '\'' | '`') {
+        } else if matches!(c, '"' | '\'' | '`') && !inner_apostrophe(text, i) {
             quote = Some(c);
         } else if c.is_whitespace() {
             if tap < i {
@@ -182,6 +189,7 @@ pub(crate) fn at(
             }
         } else if !(c.is_alphanumeric()
             || matches!(c, '.' | '_' | '+' | '-' | '/')
+            || inner_apostrophe(path, i)
             || (c == '~' && i == 0 && path.starts_with("~/"))
             || (!c.is_ascii() && !c.is_whitespace() && is_attached_mark(start + i)))
         {

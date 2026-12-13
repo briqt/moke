@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Real captures of long addresses in a shell, tmux (full width and split panes) and mosh.
-//! Every cell is touched; only annotated cells may offer their exact address.
+//! Every cell is touched; only annotated cells may offer their exact address. A link that may be cut
+//! (`may_be_cut`) has to be picked before any action, and `"action": "copy"` marks one that can only be
+//! copied.
 
 mod common;
 
@@ -89,7 +91,13 @@ fn every_touch_offers_only_its_annotated_address() {
                     })
                     .collect();
                 assert_eq!(hit.spans, spans);
-                if link["action"] == "forward" {
+                if link["action"] == "copy" {
+                    // The host or port may be cut: it can be copied, never opened.
+                    assert!(hit.may_be_cut);
+                    assert!(!hit.actions.contains(&TextAction::Open));
+                    assert!(!hit.actions.contains(&TextAction::ForwardOpen));
+                    assert_eq!(hit.actions[0], TextAction::CopyLink);
+                } else if link["action"] == "forward" {
                     forwards += 1;
                     assert_eq!(hit.actions[0], TextAction::ForwardOpen);
                 } else {

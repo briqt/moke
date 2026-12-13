@@ -1,0 +1,27 @@
+{
+ "source": "Constructed: A host that fills the row on the alternate screen, above a heading. The row below starts something else, which does not prove that the host is complete: it may be cut at the edge, so it can only be copied.",
+ "columns": 24,
+ "height": 3,
+ "stream": "https://docs.example.org\r\n# Notes\r\n",
+ "rows": [
+  "-|https://docs.example.org",
+  "-|# Notes",
+  "-|"
+ ],
+ "links": [
+  {
+   "url": "https://docs.example.org",
+   "inferred": false,
+   "candidates": [],
+   "action": "copy",
+   "cells": [
+    [
+     0,
+     0,
+     24
+    ]
+   ],
+   "may_be_cut": true
+  }
+ ]
+}

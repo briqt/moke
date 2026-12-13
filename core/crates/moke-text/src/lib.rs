@@ -47,7 +47,7 @@ pub struct ExplicitLink {
 }
 
 /// Logical lines of one terminal pane as reported by the program that draws it, such as
-/// `tmux capture-pane -J`. Line `i` starts at the grid row after the rows of the lines before it,
+/// `tmux capture-pane -J`. The app does not supply them yet; this is the seam for doing so. Line `i` starts at the grid row after the rows of the lines before it,
 /// and every line occupies at least one row of `left_col..right_col`. The hint is used only when
 /// every line it lays out matches the snapshot grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,12 +144,14 @@ pub struct TextHit {
     pub actions: Vec<TextAction>,
     /// The address continues across rows only by inference, without a wrap marker or pane lines.
     pub inferred: bool,
-    /// For an inferred join, the address up to each inferred row boundary, shortest first.
+    /// For an inferred join, at most two shorter addresses: up to the last inferred row boundary, then up to
+    /// the first. None of them, nor the whole address, is preferred.
     pub candidates: Vec<LinkCandidate>,
     /// Where in `url` (UTF-16 units) each inferred row boundary lies.
     pub joins: Vec<u32>,
-    /// The address fills its last row to the edge and the row below is empty, so it may have
-    /// been cut by the edge.
+    /// The address runs into the edge of its row or pane without a wrap marker, or ends at a vertical bar
+    /// before another address, so it may have been cut there. When its host or port may be cut, the
+    /// actions only copy it.
     pub may_be_cut: bool,
 }
 

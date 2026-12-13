@@ -37,15 +37,6 @@ fn starts_web_address(run: &str) -> bool {
     })
 }
 
-/// The upper row ends inside a query value whose content starts on the next row.
-fn opens_query_value(tail: &str) -> bool {
-    let Some(body) = tail.strip_suffix('=') else {
-        return false;
-    };
-    let name_start = body.rfind(['?', '&']).map(|i| i + 1);
-    name_start.is_some_and(|i| i < body.len() && !body[i..].contains(['?', '&', '#', '=']))
-}
-
 /// A shell prompt at the pane edge: up to three prompt characters, or a `user@host` prompt such
 /// as `user@host:~/src$` or `[user@host src]#`, followed by nothing or a command after a blank.
 fn is_prompt(segment: &str) -> bool {
@@ -208,25 +199,22 @@ pub(crate) struct Chain {
     /// Kind of each crossed boundary, keyed by the upper row.
     pub joins: Vec<(i32, Join)>,
     pub pane_end: i32,
-    /// The right edge is a full row followed by an empty one: the address may be cut there.
+    /// The last row is filled to the pane edge and carries no wrap marker. Whatever follows on the next
+    /// row, the program may have cut its text at the edge, so an address running into it may be cut.
     pub maybe_cut: bool,
 }
 
 /// Why a row boundary is not crossed: edge evidence for an address ending on the upper row and
-/// for one starting on the lower row.
+/// for one starting on the lower row. Not joining the next row never proves that the upper row
+/// is complete.
 struct Stop {
     upper: TextEdge,
     lower: TextEdge,
-    maybe_cut: bool,
 }
 
 impl Stop {
     fn new(upper: TextEdge, lower: TextEdge) -> Self {
-        Self {
-            upper,
-            lower,
-            maybe_cut: false,
-        }
+        Self { upper, lower }
     }
 }
 
@@ -426,18 +414,7 @@ impl<'a> Grid<'a> {
                 return Ok(Join::Pane);
             }
             // Its own line, though the program may still have cut it at the edge.
-            let at_edge = self.rows[a]
-                .char_at(pane.end - 1)
-                .is_some_and(|c| c.is_ascii() && url_char(c));
-            let blank_below = self.rows[b]
-                .segment(pane)
-                .unwrap_or_default()
-                .trim()
-                .is_empty();
-            return Err(Stop {
-                maybe_cut: at_edge && blank_below,
-                ..Stop::new(Separated, Separated)
-            });
+            return Err(Stop::new(Separated, Separated));
         }
         let (upper, lower) = (&self.rows[a], &self.rows[b]);
         if *pane == (0..self.columns) && upper.wraps {
@@ -456,22 +433,17 @@ impl<'a> Grid<'a> {
         }
         let segment = lower.segment(pane).unwrap_or_default();
         let content = segment.trim_start_matches(char::is_whitespace);
-        if segment.trim().is_empty() {
-            // The row below is empty: the address may have ended, or been cut by the edge.
-            return Err(Stop {
-                maybe_cut: true,
-                ..Stop::new(Separated, Separated)
-            });
-        }
-        if is_prompt(&segment) || horizontal_rule(&segment) {
+        // The row below is empty, a prompt or a rule: the upper address may have ended there, or been
+        // cut by the edge.
+        if segment.trim().is_empty() || is_prompt(&segment) || horizontal_rule(&segment) {
             return Err(Stop::new(Separated, Separated));
         }
         let (run, end) = lower.leading_run(pane);
         let tail = upper_tail(upper, pane);
         let opener = content.trim_start_matches(['(', '[', '<', '{', '"', '\'', '`']);
-        if starts_web_address(opener) && !(starts_web_address(&segment) && opens_query_value(&tail))
-        {
-            // The next row starts a new address.
+        if starts_web_address(opener) {
+            // The next row starts a new address. Without a wrap marker or the pane's own lines it is
+            // taken as one even after an open query value such as `?next=`.
             return Err(Stop::new(Separated, Separated));
         }
         if run.is_empty() || !run.is_ascii() || content.len() != segment.len() {
@@ -532,7 +504,7 @@ impl<'a> Grid<'a> {
                 Err(stop) => break stop.lower,
             }
         };
-        let mut maybe_cut = false;
+        let mut stopped = false;
         let right = loop {
             if bottom - top + 1 >= MAX_CHAIN {
                 break TextEdge::Cut;
@@ -543,12 +515,13 @@ impl<'a> Grid<'a> {
                     bottom += 1;
                 }
                 Err(stop) => {
-                    maybe_cut = stop.maybe_cut;
+                    stopped = true;
                     break stop.upper;
                 }
             }
         };
         joins.sort_by_key(|(row, _)| *row);
+        let maybe_cut = stopped && !self.rows[bottom].blank(pane.end - 1);
         let mut text = String::new();
         let mut cells = Vec::new();
         let mut touch = None;

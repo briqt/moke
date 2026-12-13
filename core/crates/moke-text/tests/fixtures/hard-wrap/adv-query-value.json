@@ -1,5 +1,5 @@
 {
- "source": "Constructed: A query value that starts on the next row.",
+ "source": "Constructed: A row ending in an open query value, followed by a row with an address of its own. Without a wrap marker the second address stands alone, and the first may be cut at the edge.",
  "columns": 27,
  "height": 5,
  "stream": "https://example.org/a?next=\r\nhttps://example.net/b\r\n",
@@ -12,18 +12,25 @@
  ],
  "links": [
   {
-   "url": "https://example.org/a?next=https://example.net/b",
-   "inferred": true,
-   "candidates": [
-    "https://example.org/a?next="
-   ],
+   "url": "https://example.org/a?next=",
+   "inferred": false,
+   "candidates": [],
    "action": "open",
    "cells": [
     [
      0,
      0,
      27
-    ],
+    ]
+   ],
+   "may_be_cut": true
+  },
+  {
+   "url": "https://example.net/b",
+   "inferred": false,
+   "candidates": [],
+   "action": "open",
+   "cells": [
     [
      1,
      0,

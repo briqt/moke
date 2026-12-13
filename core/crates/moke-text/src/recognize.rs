@@ -16,7 +16,22 @@ pub(crate) struct Line {
     touch: usize,
 }
 
-type Link<'a> = (Range<usize>, &'a str, Option<ForwardEndpoint>);
+/// An address around the touch.
+struct Found<'a> {
+    cells: Range<usize>,
+    uri: &'a str,
+    forward: Option<ForwardEndpoint>,
+    /// The address, or the unbroken text it ends in, runs to the end of the text, so it may continue past
+    /// the edge.
+    reaches_edge: bool,
+    /// The address ends at a vertical bar right before another address; the bar may be a pane border that
+    /// cuts it.
+    bar_cut: bool,
+}
+
+fn scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')
+}
 
 impl Line {
     pub(crate) fn new(text: String, cells: Vec<Glyph>, touch: usize) -> Self {
@@ -118,7 +133,7 @@ impl Line {
         start..end
     }
 
-    fn link(&self, left_edge: TextEdge, right_edge: TextEdge) -> Option<Link<'_>> {
+    fn link(&self, left_edge: TextEdge, right_edge: TextEdge) -> Option<Found<'_>> {
         let tap = &self.cells[self.touch].bytes;
         if tap.is_empty() || self.text[tap.clone()].chars().any(url::delimiter) {
             return None;
@@ -129,29 +144,86 @@ impl Line {
         let right = self.text[tap.end..]
             .find(url::delimiter)
             .map_or(self.text.len(), |i| tap.end + i);
-        let raw = &self.text[left..right];
-        // A URI owns its entire token, including embedded addresses in query parameters.
-        let colon = raw.find("://")?;
-        let before_scheme = raw[..colon]
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+        // The unbroken run of text around the address. Trimming punctuation or stopping at a truncation
+        // marker such as `>` or `...` does not make an address that runs into the edge complete.
+        let physical_end = self.text[tap.end..]
+            .find(char::is_whitespace)
+            .map_or(self.text.len(), |i| tap.end + i);
+        // A URI owns its entire token, including addresses embedded in its path or query
+        // (`?next=https://...`). A later scheme after anything else starts an address of its own.
+        let mut starts = Vec::new();
+        let mut from = left;
+        while let Some(i) = self.text[from..right].find("://") {
+            let colon = from + i;
+            let head = &self.text[left..colon];
+            let scheme = left + head.trim_end_matches(scheme_char).len();
+            if starts.is_empty()
+                || (url::web_scheme(&self.text[scheme..colon])
+                    && !self.text[..scheme].ends_with(['=', '/', '?', '&', '#', ':']))
+            {
+                starts.push(scheme);
+            }
+            from = colon + 3;
+        }
+        let first = *starts.first()?;
         // A pane border touching the address can hide its left-hand context.
-        if before_scheme.ends_with(|c| matches!(c, '\u{2500}'..='\u{257f}')) {
+        if self.text[left..first].ends_with(|c| matches!(c, '\u{2500}'..='\u{257f}')) {
             return None;
         }
-        let start = left + before_scheme.len();
-        if left == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
+        let owner = starts.iter().rposition(|s| *s <= tap.start).unwrap_or(0);
+        let start = starts[owner];
+        if owner == 0 && left == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
             return None;
         }
-        if right == self.text.len() && !matches!(right_edge, TextEdge::Separated) {
+        let (end, bar_cut) = match starts.get(owner + 1) {
+            // Another address follows directly: this one ends where its own syntax does, at a bracket
+            // it did not open or at a vertical bar.
+            Some(next) => {
+                let mut depth = 0i32;
+                let mut end = (*next, false);
+                for (i, c) in self.text[start..*next].char_indices() {
+                    match c {
+                        '(' | '[' => depth += 1,
+                        ')' | ']' if depth > 0 => depth -= 1,
+                        ')' | ']' | '|' => {
+                            end = (start + i, c == '|');
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                end
+            }
+            None => (right, false),
+        };
+        let reaches_edge = end == right && physical_end == self.text.len();
+        if reaches_edge && !matches!(right_edge, TextEdge::Separated) {
             return None;
         }
-        let uri = url::trim_end(&self.text[start..right]);
-        let end = start + uri.len();
-        if tap.start < start || tap.end > end {
+        let uri = url::trim_end(&self.text[start..end]);
+        let uri_end = start + uri.len();
+        if tap.start < start || tap.end > uri_end {
             return None;
         }
-        let endpoint = url::parse(uri)?;
-        Some((self.covering_cells(start..end)?, uri, endpoint))
+        let mut after = self.text[end..].chars();
+        let next = after.next();
+        // An apostrophe inside a word, or a full-width dot inside the host (which browsers read as a label
+        // separator), leaves only part of the address before it.
+        if end == right
+            && ((next == Some('\'') && uri.ends_with(char::is_alphanumeric))
+                || (next.is_some_and(url::host_dot) && !url::authority_ends(uri)))
+            && after.next().is_some_and(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let forward = url::parse(uri)?;
+        Some(Found {
+            cells: self.covering_cells(start..uri_end)?,
+            uri,
+            forward,
+            reaches_edge,
+            bar_cut,
+        })
     }
 
     fn covering_cells(&self, bytes: Range<usize>) -> Option<Range<usize>> {
@@ -230,6 +302,16 @@ fn url_hit(
     }
 }
 
+/// The address may continue past an edge. The user has to pick it explicitly, and when even its host or port
+/// may be cut it can only be copied.
+fn mark_cut(hit: &mut TextHit) {
+    hit.may_be_cut = true;
+    if hit.url.as_deref().is_some_and(|u| !url::authority_ends(u)) {
+        hit.actions
+            .retain(|a| !matches!(a, TextAction::Open | TextAction::ForwardOpen));
+    }
+}
+
 /// The address up to an inferred row boundary, when that is valid itself.
 fn prefix_at(
     line: &Line,
@@ -260,14 +342,19 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         .and_then(|rows| Grid::read(rows, snapshot.columns, snapshot.pane_lines.as_ref()));
     // A row split into panes mixes unrelated text; only the touched pane can hold the address.
     let split = grid.as_ref().is_some_and(|g| g.splits(snapshot.touch_row));
-    if !split && let Some((cells, uri, forward)) = line.link(snapshot.left, snapshot.right) {
-        return Some(url_hit(snapshot, &line, cells, uri, forward, caps));
+    if !split && let Some(found) = line.link(snapshot.left, snapshot.right) {
+        let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
+        if found.bar_cut {
+            mark_cut(&mut hit);
+        }
+        return Some(hit);
     }
     if let Some(chain) = grid
         .as_ref()
         .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col))
-        && let Some((cells, uri, forward)) = chain.line.link(chain.left, chain.right)
+        && let Some(found) = chain.line.link(chain.left, chain.right)
     {
+        let (cells, uri, forward) = (found.cells, found.uri, found.forward);
         let first_row = chain.line.cells[cells.start].span.row;
         let last = &chain.line.cells[cells.end - 1];
         let inferred: Vec<i32> = chain
@@ -294,12 +381,14 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
             && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
         if !foreign_tail {
-            // One candidate per inferred boundary, shortest first.
+            // Besides the whole address, at most two shorter ones: up to the last row filled to the
+            // edge, and the first row alone. A boundary between two filled rows is the least likely end,
+            // and a long list of near-identical prefixes is hard to tell apart on a phone.
             let mut candidates: Vec<LinkCandidate> = Vec::new();
-            for row in &inferred {
+            for row in [inferred.last(), inferred.first()].into_iter().flatten() {
                 if let Some(c) = prefix_at(&chain.line, &cells, *row, caps)
                     && c.url != uri
-                    && candidates.last().is_none_or(|p| p.url != c.url)
+                    && candidates.iter().all(|p| p.url != c.url)
                 {
                     candidates.push(c);
                 }
@@ -316,12 +405,13 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
                     u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
                 })
                 .collect();
-            let reaches_end = cells.end == chain.line.cells.len();
             let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
             hit.inferred = !inferred.is_empty();
             hit.candidates = candidates;
             hit.joins = joins;
-            hit.may_be_cut = chain.maybe_cut && reaches_end;
+            if (chain.maybe_cut && found.reaches_edge) || found.bar_cut {
+                mark_cut(&mut hit);
+            }
             return Some(hit);
         }
     }

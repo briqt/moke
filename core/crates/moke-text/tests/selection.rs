@@ -100,6 +100,15 @@ fn annotated_actions_and_spans() {
                     })
                     .collect();
                 assert_eq!(spans, hit.spans);
+                if f["action"] == "copy" {
+                    // The host may be cut: copy only.
+                    assert!(hit.may_be_cut);
+                    assert_eq!(
+                        hit.actions,
+                        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
+                    );
+                    continue;
+                }
                 let action = if f["action"] == "forward" {
                     forwarded += 1;
                     assert_eq!(

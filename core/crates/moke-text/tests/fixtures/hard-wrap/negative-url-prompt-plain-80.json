@@ -47,7 +47,8 @@
      0,
      80
     ]
-   ]
+   ],
+   "may_be_cut": true
   }
  ],
  "note": "Address exactly as wide as the screen, then a shell prompt: the prompt is not part of it."
