@@ -10,7 +10,7 @@ import com.briqt.moke.core.uniffi.tmuxValidRef
 import com.briqt.moke.core.uniffi.tmuxVerified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -41,6 +41,11 @@ class TmuxCoordinator(
     private val clockNanos: () -> Long = System::nanoTime,
     private val observationParser: (String, String) -> TmuxObservation? = TmuxRemote::parseObservation,
     private val observerCapability: () -> TmuxObserverCapability? = { null },
+    /**
+     * Sees every state this coordinator publishes, on the publishing thread, before a collector that may skip
+     * intermediate values does.
+     */
+    private val onPublished: (TmuxUiState) -> Unit = {},
 ) {
     interface Bridge {
         suspend fun observe(command: String): String?
@@ -69,7 +74,7 @@ class TmuxCoordinator(
         ?: state.value.snapshot?.takeIf { it.scope == scope && it.verified }?.observation?.peerBootId
 
     init {
-        state.update { previous ->
+        publish { previous ->
             val oldSnapshot = previous.snapshot?.scope?.let { it != scope } == true
             val endedBinding = (previous.presence as? TmuxPresence.Ended)?.lastBinding
             val oldBinding = listOfNotNull(previous.currentBinding, previous.lastBinding, endedBinding).any { it.scope != scope }
@@ -88,6 +93,22 @@ class TmuxCoordinator(
     )
     private data class Fresh(val snapshot: TmuxSnapshot, val ticket: ReadTicket)
     private enum class Mutation { RENAME, DETACH, KILL }
+
+    private inline fun publish(change: (TmuxUiState) -> TmuxUiState) {
+        onPublished(state.updateAndGet(change))
+    }
+
+    /**
+     * The current pane from a read started now: waits for a read or action in flight instead of reusing its
+     * result, and is null unless this new read succeeds and its observation is still the current one.
+     */
+    suspend fun freshPane(): TmuxPaneSnapshot? = io.withLock {
+        val fresh = readLocked() ?: return@withLock null
+        synchronized(lifecycle) {
+            if (!freshStillLive(fresh)) return@synchronized null
+            state.value.currentPane?.takeIf { it.generation == fresh.snapshot.generation }
+        }
+    }
 
     /** Timer refreshes coalesce: an in-flight read/action consumes all overlapping timer ticks. */
     suspend fun refresh(): TmuxUiState {
@@ -142,7 +163,7 @@ class TmuxCoordinator(
                 }
                 // CREATED proves creation, not attachment. A subsequent observation owns list counts
                 // and binding; do not invent windows/clients from the reduced CREATED reference.
-                state.update { it.copy(snapshot = it.snapshot?.copy(verified = false), message = null) }
+                publish { it.copy(snapshot = it.snapshot?.copy(verified = false), message = null) }
                 created
             }
         } finally {
@@ -167,7 +188,7 @@ class TmuxCoordinator(
         // with invalidating those tickets, without cancelling an independently submitted operation.
         ++readEpoch
         val nextGeneration = ++generation
-        state.update { current ->
+        publish { current ->
             fun renamed(binding: TmuxBinding?): TmuxBinding? = binding?.let {
                 if (known(it)) it.copy(session = it.session.copy(name = newName)) else it
             }
@@ -203,7 +224,7 @@ class TmuxCoordinator(
         if (!closed) {
             endData()
             closed = true
-            state.update { it.copy(busy = false, refreshing = false) }
+            publish { it.copy(busy = false, refreshing = false) }
         }
     }
 
@@ -251,28 +272,28 @@ class TmuxCoordinator(
         if (closed || dataTerminated ||
             (create && (state.value.restoreMissing || state.value.presence is TmuxPresence.Ended))) return@synchronized false
         if (create && state.value.targetChanged) {
-            state.update { it.copy(message = message(TmuxProblem.TARGET_CHANGED)) }
+            publish { it.copy(message = message(TmuxProblem.TARGET_CHANGED)) }
             return@synchronized false
         }
-        state.update { it.copy(busy = true, message = if (it.restoreMissing) it.message else null) }
+        publish { it.copy(busy = true, message = if (it.restoreMissing) it.message else null) }
         true
     }
 
     private fun finishAction() = synchronized(lifecycle) {
-        if (!closed) state.update { it.copy(busy = false) }
+        if (!closed) publish { it.copy(busy = false) }
     }
 
     private fun checkIssued(selection: TmuxSelection): Boolean = synchronized(lifecycle) {
         if (closed || dataTerminated) return@synchronized false
         val issuedGeneration = state.value.snapshot?.takeIf { it.scope == scope }?.generation ?: 0L
         val valid = selection.scope == scope && selection.generation in 1..issuedGeneration
-        if (!valid) state.update { it.copy(message = message(TmuxProblem.OBJECT_CHANGED)) }
+        if (!valid) publish { it.copy(message = message(TmuxProblem.OBJECT_CHANGED)) }
         valid
     }
 
     private fun checkFreshSelection(selection: TmuxSelection, snapshot: TmuxSnapshot, requireCurrent: Boolean): Boolean {
         val valid = TmuxCoordinatorRules.selectionMatches(selection, scope, snapshot, state.value.currentBinding, requireCurrent)
-        if (!valid) state.update { it.copy(message = message(TmuxProblem.OBJECT_CHANGED)) }
+        if (!valid) publish { it.copy(message = message(TmuxProblem.OBJECT_CHANGED)) }
         return valid
     }
 
@@ -325,7 +346,7 @@ class TmuxCoordinator(
                 uncertain(TmuxProblem.IDENTITY_UNKNOWN)
                 return@synchronized null
             }
-            state.update { it.copy(phase = if (it.snapshot == null) TmuxPhase.CHECKING else it.phase, refreshing = true) }
+            publish { it.copy(phase = if (it.snapshot == null) TmuxPhase.CHECKING else it.phase, refreshing = true) }
             // A list alone does not establish a current server. Only our witnessed binding or an
             // explicit frozen Open can distinguish a lost control socket from a dead old server.
             val previousServer = state.value.lastBinding?.takeIf { it.scope == scope }?.server
@@ -338,7 +359,7 @@ class TmuxCoordinator(
         } finally {
             // IO is serialized; neither a stale publication nor cancellation can leave the indicator
             // running after this actual read ends. Lifecycle disposal may clear it earlier.
-            synchronized(lifecycle) { state.update { it.copy(refreshing = false) } }
+            synchronized(lifecycle) { publish { it.copy(refreshing = false) } }
         }
     }
 
@@ -374,7 +395,7 @@ class TmuxCoordinator(
             }
             if (pinnedPeer != null && observation.peerBootId != null && observation.peerBootId != pinnedPeer) {
                 // A different peer does not prove anything about the old peer's remote sessions.
-                state.update { it.copy(targetChanged = true) }
+                publish { it.copy(targetChanged = true) }
                 uncertain(TmuxProblem.TARGET_CHANGED, reason = TmuxUnknownReason.TARGET_CHANGED)
                 return@synchronized null
             }
@@ -394,7 +415,7 @@ class TmuxCoordinator(
             pinnedSocket = observation.server?.socketPath ?: observation.defaultSocketPath
             pinnedPeer = observation.peerBootId
             val snapshot = TmuxSnapshot(scope, ticket.generation, observation, verified = true)
-            state.update { previous ->
+            publish { previous ->
                 val binding = TmuxCoordinatorRules.binding(scope, observation)
                 val last = binding ?: previous.lastBinding?.takeIf { it.scope == scope }?.let { old ->
                     val session = observation.sessions.singleOrNull {
@@ -433,7 +454,7 @@ class TmuxCoordinator(
         phase: TmuxPhase = if (pending) TmuxPhase.CHECKING else TmuxPhase.ERROR,
         reason: TmuxUnknownReason = TmuxUnknownReason.UNAVAILABLE,
     ) {
-        state.update {
+        publish {
             it.copy(phase = phase, snapshot = it.snapshot?.copy(verified = false),
                 presence = if (it.presence is TmuxPresence.Ended) it.presence else
                     if (pending) TmuxPresence.Pending else TmuxPresence.Unknown(reason),
@@ -444,7 +465,7 @@ class TmuxCoordinator(
     private fun endData() {
         dataTerminated = true
         ++readEpoch
-        state.update {
+        publish {
             val ended = it.presence as? TmuxPresence.Ended
             val last = it.currentBinding ?: it.lastBinding?.takeIf { binding -> binding.scope == scope }
             it.copy(snapshot = it.snapshot?.copy(verified = false), refreshing = false,
@@ -486,7 +507,7 @@ class TmuxCoordinator(
         val killsCurrent = current != null && kind == Mutation.KILL
         if (endsCurrent) { dataTerminated = true; ++readEpoch }
         val nextGeneration = ++generation
-        state.update { previous ->
+        publish { previous ->
             fun renamed(binding: TmuxBinding?): TmuxBinding? = binding?.let {
                 if (kind == Mutation.RENAME && TmuxCoordinatorRules.sameObject(it.session, target))
                     it.copy(session = it.session.copy(name = requireNotNull(name))) else it

@@ -4,7 +4,7 @@
 //! Continues a touched address over complete physical rows that carry no wrap marker.
 //!
 //! A row boundary is crossed in three ways, strongest first: pane lines reported by the
-//! program that drew the pane, a wrap marker on a full-width row, or inference. Inference
+//! program that drew the pane (when the caller supplies them), a wrap marker on a full-width row, or inference. Inference
 //! requires the upper row to be filled to the pane edge with an address character and the
 //! lower row to continue the address from the pane edge with nothing else on it, and it never
 //! swallows a row that starts a new address.

@@ -56,9 +56,12 @@ data class TerminalDirectory(
 /** Evidence from outside the screen grid that a recognition may use. */
 internal data class SelectionEvidence(
     val directories: List<DirectoryEvidence> = emptyList(),
+    /** Reserved for a pane's own logical lines; nothing supplies them yet. */
     val paneLines: PaneLines? = null,
     /** Where [directories] came from, for confirming it again before acting. */
     val source: TerminalDirectory? = null,
+    /** The pane anchor [directories] were measured from, which must still hold when acting. */
+    val anchor: Any? = null,
 )
 
 /**
@@ -93,8 +96,8 @@ internal class DirectoryAnchor(
 internal data class LinkChoice(val url: String, val forward: ForwardEndpoint?, val actions: List<TextAction>)
 
 /**
- * The whole recognized address first; when its rows were joined by inference, also the address up to each
- * inferred row boundary, shortest first, so the user picks with the full text in view.
+ * The whole recognized address first; when its rows were joined by inference, also at most two shorter ones (up
+ * to the last row filled to the edge, then the first row), so the user picks with the full text in view.
  */
 internal val TextHit.linkChoices: List<LinkChoice>
     get() {

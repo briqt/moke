@@ -509,6 +509,7 @@
         <item quantity="other">First %d lines</item>
     </plurals>
     <string name="link_cut_hint">The address reaches the edge of the screen and may be cut off. Check it before using it.</string>
+    <string name="path_preview_target">Preview from %1$s</string>
     <string name="path_directory_unknown">Working directory unknown; copy only</string>
     <string name="path_directory_changed">The working directory has changed. Long-press the path again.</string>
     <string name="viewer_file_missing">File not found: %1$s</string>

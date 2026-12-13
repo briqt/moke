@@ -1505,6 +1505,34 @@ class TmuxCoordinatorTest {
         assertTrue(bridge.operations.isEmpty())
     }
 
+    @Test fun freshPaneWaitsForThePollHoldingTheLockAndReadsAgain() = runBlocking {
+        val f = Fixture()
+        val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "t", "/cwd", "bash"))
+        f.bridge.observation = observed(clients = listOf(ours))
+        f.coordinator.refresh()
+        val before = f.state.value.currentPane!!
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        f.bridge.beforeObserve = { entered.complete(Unit); release.await() }
+        val poll = async(start = CoroutineStart.UNDISPATCHED) { f.coordinator.refresh() }
+        withTimeout(2000) { entered.await() }
+        val fresh = async(start = CoroutineStart.UNDISPATCHED) { f.coordinator.freshPane() }
+        // It neither returns the shown observation nor the one the poll is reading.
+        assertFalse(fresh.isCompleted)
+        assertEquals(2, f.bridge.observations.size)
+        f.bridge.beforeObserve = {}
+        release.complete(Unit)
+        poll.await()
+        val pane = withTimeout(2000) { fresh.await() }!!
+        assertEquals(3, f.bridge.observations.size)
+        assertEquals(f.state.value.snapshot!!.generation, pane.generation)
+        assertTrue(pane.generation > before.generation + 1)
+        assertEquals(before.binding to before.pane, pane.binding to pane.pane)
+        // A new read that fails gives nothing, although the earlier observation may still be shown.
+        f.bridge.output = { null }
+        assertNull(f.coordinator.freshPane())
+    }
+
     @Test fun jointMetadataFollowsOnlyOwnedClientAndPublishesPaneTitleAndPathTogether() = runBlocking {
         val f = Fixture()
         val ours = client.copy(sessionCreated = first.created, pane = TmuxPane("%1", "default-host", "/one|first"))

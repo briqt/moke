@@ -316,37 +316,141 @@ class SelectionGestureTest {
         assertNull(previewItem(3))
     }
 
-    @Test fun paneDirectoryResolvesOnlyWhileItsShellShows() {
-        controller.canPreviewPath = { true }
-        val key = "%1\u0000/work/pane"
-        var directory: TerminalDirectory? = TerminalDirectory("/work/pane", pane = true, key = key, ready = false)
-        controller.directoryEvidence = { directory }
-        fun previewItem(row: Int): android.view.MenuItem? {
-            press(true, row)
-            return checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1)
-                .also { view.dismissTextSelectionMode() }
+    private fun previewItem(row: Int): android.view.MenuItem? {
+        press(true, row)
+        return checkNotNull(cursors().actionMode).menu.findItem(TextAction.PREVIEW.ordinal + 1)
+            .also { view.dismissTextSelectionMode() }
+    }
+
+    /** The file a long press at [row] previews, or null when it offers no preview. */
+    private fun previewed(row: Int): String? {
+        var file: String? = null
+        controller.onContentAction = { _, selected, _ -> file = selected.hit.path?.resolved }
+        press(true, row)
+        val mode = checkNotNull(cursors().actionMode)
+        if (mode.menu.findItem(TextAction.PREVIEW.ordinal + 1) != null) {
+            mode.menu.performIdentifierAction(TextAction.PREVIEW.ordinal + 1, 0)
         }
-        // First seen while another program shows in the pane: no anchor.
-        controller.notePaneDirectory(key, ready = false)
+        view.dismissTextSelectionMode()
+        return file
+    }
+
+    private fun report(host: String, path: String) = "\u001b]7;file://$host$path\u0007"
+
+    private fun reportsFrom(host: String) {
+        controller.canPreviewPath = { true }
+        controller.directoryEvidence = { TerminalDirectory.reports("/unused") }
+        controller.directoryReportFromTarget = { it.host == host }
+    }
+
+    @Test fun reportsVouchOnlyBetweenTwoReportsOfTheSameDirectory() {
+        reportsFrom("box")
+        feed(report("box", "/work/a") + "$ make\r\n(src/a.rs:1:1) \r\n" +
+            report("box", "/work/a") + "$ cd /work/b && make\r\n(src/b.rs:2:2) \r\n" + report("box", "/work/b") + "$ ")
+        // Sealed by two reports of the same directory.
+        assertEquals("/work/a/src/a.rs", previewed(1))
+        // Between reports of two directories the output may belong to either: copy only.
+        assertNull(previewed(3))
+        // A later change of directory never reinterprets output already sealed.
+        feed("cd /work/c\r\n" + report("box", "/work/c") + "$ ")
+        assertEquals("/work/a/src/a.rs", previewed(1))
+        assertNull(previewed(3))
+    }
+
+    @Test fun anotherMachinesReportBreaksTheIntervalButAnUnreportedLoginDoesNot() {
+        reportsFrom("box")
+        feed(report("box", "/w") + "$ cat x\r\n(src/c.rs:3:3) \r\n" + report("other", "/w") +
+            "\r\n(src/d.rs:4:4) \r\n" + report("box", "/w") + "$ ssh quiet\r\n(src/e.rs:5:5) \r\nexit\r\n" +
+            report("box", "/w") + "$ ")
+        // Another machine's report is never skipped to pair the reports around it.
+        assertNull(previewed(1))
+        assertNull(previewed(3))
+        // A login elsewhere that reports nothing, ended before the same directory is reported again, cannot
+        // be told apart from local output: a known limitation.
+        assertEquals("/w/src/e.rs", previewed(5))
+    }
+
+    @Test fun paneDirectoryResolvesOnlyWhileObservationsVouchForIt() {
+        controller.canPreviewPath = { true }
+        // The seam for the pane's own lines is not supplied.
+        assertNull(controller.paneLines())
+        val key = "pane\u0000/work/pane"
+        var directory = TerminalDirectory("/work/pane", pane = true, key = key, ready = false)
+        controller.directoryEvidence = { directory }
+        fun observe(vouches: Boolean) {
+            controller.notePanePublished(key.takeIf { vouches })
+            directory = directory.copy(ready = vouches)
+            controller.notePaneDirectory(key, vouches)
+        }
+        // First seen while it cannot vouch (another pane in the window, a mode or another program): no anchor.
+        observe(false)
         feed("\r\n(src/file.rs:12:5) \r\n$ ")
         assertNull(previewItem(1))
-        // Seen again with the shell showing: output from the cursor on is under it.
-        directory = directory!!.copy(ready = true)
-        controller.notePaneDirectory(key, ready = true)
+        // Seen alone in its window with its shell showing: output from the cursor on is under it.
+        observe(true)
         feed("make\r\n(src/file.rs:12:5) ")
         assertNull(previewItem(1))
         checkNotNull(previewItem(3))
-        // Scrollback or another program in the pane: copy only.
-        directory = directory!!.copy(ready = false)
-        controller.notePaneDirectory(key, ready = false)
+        // An observation that cannot vouch: copy only.
+        observe(false)
         assertNull(previewItem(3))
-        // Output while it showed, such as a login elsewhere, stays copy only once the shell shows again.
+        // Output while it could not vouch stays copy only once it can again.
         feed("\r\n(src/file.rs:4:4) \r\n$ ")
-        directory = directory!!.copy(ready = true)
-        controller.notePaneDirectory(key, ready = true)
+        observe(true)
         feed("ls\r\n(src/file.rs:5:5) ")
         assertNull(previewItem(3))
         assertNull(previewItem(4))
         checkNotNull(previewItem(6))
+    }
+
+    @Test fun aShortLivedObservationThatCannotVouchIsNeverLost() {
+        controller.canPreviewPath = { true }
+        val key = "pane\u0000/work/pane"
+        controller.directoryEvidence = { TerminalDirectory("/work/pane", pane = true, key = key) }
+        controller.notePanePublished(key)
+        controller.notePaneDirectory(key, ready = true)
+        feed("make\r\n(src/file.rs:1:1) \r\n$ ")
+        checkNotNull(previewItem(1))
+        // Two observations published before the page sees either: a second pane opened, then closed again.
+        controller.notePanePublished(null)
+        controller.notePanePublished(key)
+        assertNull(previewItem(1))
+        // The page then sees only the latest, which looks as before: the old anchor never comes back.
+        controller.notePaneDirectory(key, ready = true)
+        assertNull(previewItem(1))
+        feed("ls\r\n(src/file.rs:2:2) ")
+        checkNotNull(previewItem(3))
+    }
+
+    @Test fun aRebuiltScreenOrALeftPageNeedsANewObservation() {
+        controller.canPreviewPath = { true }
+        val key = "pane\u0000/work/pane"
+        controller.directoryEvidence = { TerminalDirectory("/work/pane", pane = true, key = key) }
+        controller.notePanePublished(key)
+        controller.notePaneDirectory(key, ready = true)
+        feed("make\r\n(src/file.rs:1:1) \r\n$ ")
+        checkNotNull(previewItem(1))
+        // A resize rebuilds the history: the anchor is gone, and the same observation seen again is not enough.
+        val emulator = view.mEmulator
+        emulator.resize(emulator.mColumns - 2, emulator.mRows, 10, 20)
+        view.onScreenUpdated()
+        assertNull(previewItem(1))
+        controller.notePaneDirectory(key, ready = true)
+        feed("ls\r\n(src/file.rs:2:2) \r\n$ ")
+        assertNull(previewItem(3))
+        // A new observation anchors again.
+        controller.notePanePublished(key)
+        controller.notePaneDirectory(key, ready = true)
+        feed("ls\r\n(src/file.rs:3:3) \r\n$ ")
+        checkNotNull(previewItem(5))
+        // Leaving the page drops it the same way.
+        controller.forgetPaneDirectory()
+        controller.notePaneDirectory(key, ready = true)
+        feed("ls\r\n(src/file.rs:4:4) ")
+        assertNull(previewItem(7))
+        controller.notePanePublished(key)
+        controller.notePaneDirectory(key, ready = true)
+        feed("\r\n(src/file.rs:5:5) ")
+        checkNotNull(previewItem(8))
     }
 }

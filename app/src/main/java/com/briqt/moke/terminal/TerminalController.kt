@@ -26,6 +26,9 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import com.termux.view.textselection.SelectionContent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 同时实现 {@link TerminalSessionClient}（会话回调）与 {@link TerminalViewClient}（视图/输入回调）。
@@ -89,14 +92,18 @@ class TerminalController(
     }
 
     /**
-     * Rows each directory report vouches for: from the report up to the next report from the same machine.
-     * Output after the latest report belongs to a command still running (possibly a login elsewhere) and has no
-     * directory yet; output ended by another machine's report may already come from there.
+     * Rows each directory report vouches for: from the report up to the next report, when that one names the
+     * same directory on the same machine. Output after the latest report belongs to a command still running
+     * (possibly a login elsewhere) and has no directory yet; output ended by another machine's report, or an
+     * invalid one, may already come from there; output between reports of two directories may belong to
+     * either (`cd b && make` and output before `cd b` look the same). A later report never changes what an
+     * earlier pair vouches for. Changes no report shows, such as a login elsewhere that reports nothing or a
+     * subshell changing directory, are not detected.
      */
     private fun reportedDirectories(emulator: TerminalEmulator): List<DirectoryEvidence> =
         reports.zipWithNext().mapNotNull { (from, until) ->
             val path = from.key ?: return@mapNotNull null
-            if (until.key == null) return@mapNotNull null
+            if (until.key != path) return@mapNotNull null
             val start = from.row(emulator) ?: return@mapNotNull null
             val end = until.row(emulator) ?: return@mapNotNull null
             DirectoryEvidence(path, start, end, false).takeIf { start < end }
@@ -202,24 +209,76 @@ class TerminalController(
     internal var directoryReportFromTarget: (OscDirectoryReport) -> Boolean = { false }
     private val reports = ArrayList<DirectoryAnchor>()
     private var reportsVersion = 0L
-    private var paneAnchor: DirectoryAnchor? = null
+
+    /** Where output under a pane directory begins, and the pane invalidation count it was taken at. */
+    private class PaneAnchor(val anchor: DirectoryAnchor, val invalidation: Long)
+    private var paneAnchor: PaneAnchor? = null
+    /** No anchor is taken from a publication at or before this one; the screen changed under it since. */
+    private var paneReanchorAfter = -1L
+    private val paneLock = Any()
+    private var publishedPaneKey: String? = null
+    private var paneInvalidations = 0L
+    private var panePublications = 0L
+    private val panePublicationsState = MutableStateFlow(0L)
+    /** Counts multiplexer state publications, so the page can take an anchor from each new one. */
+    internal val panePublished: StateFlow<Long> = panePublicationsState.asStateFlow()
 
     /**
-     * The multiplexer's active pane directory as last observed ([key] null when there is none). Output below the
-     * cursor position at the first observation of a directory, taken while a shell shows in the pane, is taken
-     * to be written under it.
+     * Every multiplexer state as it is published, on any thread: [key] is the pane directory key the state can
+     * vouch for, or null (several panes, a mode, another program, no current pane). Each change of the key, and
+     * each state that cannot vouch, invalidates the current anchor for good, even when a later state looks the
+     * same again, so a short-lived state is never lost to a consumer that only sees the latest one.
+     */
+    internal fun notePanePublished(key: String?) = synchronized(paneLock) {
+        if (key == null || key != publishedPaneKey) paneInvalidations++
+        publishedPaneKey = key
+        panePublicationsState.value = ++panePublications
+    }
+
+    /**
+     * The multiplexer's active pane directory as the page last saw it ([key] null when there is none). Output
+     * below the cursor position when a directory is first seen, while the observation can vouch for the screen,
+     * is taken to be written under it, until an observation invalidates it.
      */
     internal fun notePaneDirectory(key: String?, ready: Boolean) {
-        // Seen again with its shell showing: output since the first observation stays under it. Once the pane
-        // showed a mode or another program, output from then on is not, so the anchor is taken afresh.
-        if (ready && key != null && key == paneAnchor?.key) return
         val emulator = view?.mEmulator
-        paneAnchor = if (key == null || !ready || emulator == null) null else DirectoryAnchor.at(key, emulator)
+        val (published, invalidation, publications) = synchronized(paneLock) {
+            Triple(publishedPaneKey, paneInvalidations, panePublications)
+        }
+        val held = currentPaneAnchor(emulator)
+        // Seen again unchanged: output since the anchor stays under it.
+        if (held != null && ready && key == held.anchor.key) return
+        paneAnchor = if (key == null || !ready || emulator == null || key != published || publications <= paneReanchorAfter) {
+            null
+        } else PaneAnchor(DirectoryAnchor.at(key, emulator), invalidation)
     }
+
+    /** The pane anchor while it holds; an invalidated anchor, or one from a rebuilt screen, is dropped for good. */
+    private fun currentPaneAnchor(emulator: TerminalEmulator?): PaneAnchor? {
+        val held = paneAnchor ?: return null
+        val invalidation = synchronized(paneLock) { paneInvalidations }
+        if (held.invalidation == invalidation && emulator != null && held.anchor.row(emulator) != null) return held
+        paneAnchor = null
+        // A resize or another screen: anchor again only from an observation published after this.
+        if (held.invalidation == invalidation) paneReanchorAfter = synchronized(paneLock) { panePublications }
+        return null
+    }
+
+    /** The page went away: directory anchors and cached evidence are rebuilt from new observations. */
+    internal fun forgetPaneDirectory() {
+        paneAnchor = null
+        paneReanchorAfter = synchronized(paneLock) { panePublications }
+        evidenceCache = null
+    }
+
+    /** Whether the pane anchor a selection's evidence was measured from still holds. */
+    internal fun anchorHolds(evidence: SelectionEvidence): Boolean =
+        evidence.anchor != null && currentPaneAnchor(view?.mEmulator) === evidence.anchor
+
     /**
-     * The pane's own logical lines (for example the multiplexer's joined capture of the visible pane). When it
-     * matches the screen it confirms which rows continue each other; null means rows are joined by wrap markers
-     * and inference only.
+     * A seam for the pane's own logical lines (for example the multiplexer's joined capture of the visible pane).
+     * Nothing supplies them yet, so rows are joined by wrap markers and inference only. When supplied and
+     * matching the screen, they would confirm which rows continue each other.
      */
     internal var paneLines: () -> PaneLines? = { null }
     private val freeActions by lazy { freeSelectionActions() }
@@ -227,18 +286,21 @@ class TerminalController(
     private fun caps() = SelectionCaps(onContentAction != null, canForwardLink(), canPreviewPath())
     private var evidenceCache: Pair<List<Any?>, SelectionEvidence>? = null
 
-    /** Recomputed when the screen content, the history position or a directory anchor changes. */
+    /** Recomputed when the screen content, the history position or generation, or a directory anchor changes. */
     private fun evidence(emulator: TerminalEmulator?): SelectionEvidence {
         val source = directoryEvidence()
-        val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift, reportsVersion, paneAnchor, source)
+        val anchor = currentPaneAnchor(emulator)
+        val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift,
+            emulator?.screen?.historyGeneration, reportsVersion, anchor, source)
         evidenceCache?.let { (cached, value) -> if (cached == key) return value }
         val directories = when {
             emulator == null || source == null || !source.ready -> emptyList()
-            source.pane -> paneAnchor?.takeIf { it.key == source.key }?.row(emulator)
+            source.pane -> anchor?.anchor?.takeIf { it.key == source.key }?.row(emulator)
                 ?.let { listOf(DirectoryEvidence(source.path, it, Int.MAX_VALUE, true)) }.orEmpty()
             else -> reportedDirectories(emulator)
         }
-        return SelectionEvidence(directories, paneLines(), source.takeIf { directories.isNotEmpty() })
+        return SelectionEvidence(directories, paneLines(), source.takeIf { directories.isNotEmpty() },
+            anchor.takeIf { source?.pane == true && directories.isNotEmpty() })
             .also { evidenceCache = key to it }
     }
     private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle

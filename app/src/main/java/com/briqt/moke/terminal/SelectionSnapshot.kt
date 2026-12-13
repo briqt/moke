@@ -9,8 +9,9 @@ import com.briqt.moke.core.uniffi.TextSnapshot
 import com.termux.terminal.TerminalTextSnapshot
 
 /**
- * [directories] is the working directory evidence for relative paths, by screen rows; [paneLines] is the
- * pane's own logical lines (for example from the multiplexer) and is used only where it matches the screen.
+ * [directories] is the working directory evidence for relative paths, by screen rows; [paneLines] is a seam for
+ * the pane's own logical lines (for example from the multiplexer), used only where it matches the screen.
+ * Nothing supplies them yet.
  */
 internal fun TerminalTextSnapshot.toCore(
     sessionId: String,

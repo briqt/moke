@@ -719,8 +719,11 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                             vm.canPreviewPath(ts)
                         },
                         directoryEvidence = { vm.terminalDirectory(ts) },
-                        onPreviewPath = { path, directoryKey ->
-                            if (directoryKey != null && !vm.confirmTerminalDirectory(ts, directoryKey)) {
+                        previewTarget = remember(ts, hostsState, networksState, keysState, vm.sessions.networkEpoch(ts.network?.id)) {
+                            vm.terminalPreviewTarget(ts)
+                        },
+                        onPreviewPath = { path, directory, anchored ->
+                            if (directory != null && (!vm.confirmTerminalDirectory(ts, directory) || !anchored())) {
                                 if (screen === s) {
                                     android.widget.Toast.makeText(context, R.string.path_directory_changed, android.widget.Toast.LENGTH_SHORT).show()
                                 }

@@ -140,7 +140,13 @@ class TermSession(
         state = tmuxState,
         message = problemText,
         observerCapability = { (transport as? TmuxConnection)?.tmuxObserverCapability },
+        onPublished = ::notePaneState,
     )
+
+    /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
+    internal fun notePaneState(state: TmuxUiState = tmuxState.value) {
+        controller.notePanePublished(TerminalDirectory.usablePaneKey(state.currentPane?.takeIf { it.binding.scope == scopeKey }))
+    }
 
     fun setCustomTitle(title: String?) { customTitle.value = SessionTitlePolicy.userValue(title) }
     fun setCustomPrefix(prefix: String?) { customPrefix.value = SessionTitlePolicy.userValue(prefix) }
@@ -379,6 +385,7 @@ class SessionManager(
                 canStartNewConnection = matches && !old.targetChanged && get(ts.id) === ts,
             )
         }
+        ts.notePaneState()
     }
 
     internal suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
@@ -482,6 +489,7 @@ class SessionManager(
         affected.forEach { session ->
             choiceTickets.invalidate(session.host.id, session.rememberEpoch)
             session.tmuxState.update { it.copy(targetChanged = true, canStartNewConnection = false) }
+            session.notePaneState()
             // A not-yet-established transport owns no old live terminal to preserve. Stop it now:
             // otherwise a delayed View measurement could bootstrap its old intent on a new identity.
             if (!session.dataReady.value) close(session.id)

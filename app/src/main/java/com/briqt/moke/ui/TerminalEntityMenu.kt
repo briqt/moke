@@ -107,7 +107,8 @@ private fun linkChoiceLabels(hit: TextHit): List<String> =
  * Menu for a recognized link or path: the complete target on one line (middle elided; long-press shows all of
  * it), and its actions. A link whose rows were joined by inference is shown in full with the joins marked,
  * and offers the whole address and the address up to each join; a link that may be cut at the edge is shown
- * in full with a note. Neither is chosen in advance.
+ * in full with a note. Neither is chosen in advance. A path that can be previewed also names the connection
+ * the preview reads from.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -118,6 +119,7 @@ internal fun EntityActionMenu(
     onAction: (TextAction, Int) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    previewTarget: String? = null,
 ) {
     var choice by remember(hit) { mutableIntStateOf(entityMenuInitialChoice(hit)) }
     var expanded by remember(hit) { mutableStateOf(hit.needsChoice) }
@@ -159,6 +161,13 @@ internal fun EntityActionMenu(
                         modifier = textModifier,
                     )
                 }
+            }
+            if (previewTarget != null && TextAction.PREVIEW in entityMenuActions(hit, 0, alive)) {
+                Text(
+                    stringResource(R.string.path_preview_target, previewTarget),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(start = 26.dp, top = 2.dp),
+                )
             }
             if (directoryUnknown) {
                 Text(

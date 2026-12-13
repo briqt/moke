@@ -172,8 +172,13 @@ fun TerminalScreen(
     onTmuxNew: suspend (String) -> Boolean,
     onOpenFiles: () -> Unit,
     canPreviewPath: Boolean,
-    /** Absolute file and, for a relative spelling, the key of the directory evidence it was resolved against. */
-    onPreviewPath: suspend (String, String?) -> Unit,
+    /**
+     * Absolute file and, for a relative spelling, the directory evidence it was resolved against with a check
+     * that the pane anchor it was measured from still holds.
+     */
+    onPreviewPath: suspend (String, com.briqt.moke.terminal.TerminalDirectory?, () -> Boolean) -> Unit,
+    /** The connection target a preview reads from, as the app labels it, or null. */
+    previewTarget: String? = null,
     /** Working directory the session can vouch for without a remote probe, or null. */
     directoryEvidence: () -> com.briqt.moke.terminal.TerminalDirectory? = { null },
     onEndTmux: suspend (TmuxSelection) -> Boolean = { false },
@@ -233,10 +238,12 @@ fun TerminalScreen(
     val previewAvailable by rememberUpdatedState(canPreviewPath)
     val previewPath by rememberUpdatedState(onPreviewPath)
     val currentDirectory by rememberUpdatedState(directoryEvidence)
-    // Output below the cursor when a pane directory is first observed with its shell showing is taken to be
-    // written under it.
-    val paneDirectory = remember(tmuxState) { directoryEvidence()?.takeIf { it.pane } }
-    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready) {
+    // Output below the cursor when a pane directory is first seen, while the observation can vouch for the
+    // screen, is taken to be written under it. Every publication is looked at, so an anchor dropped by an
+    // invalidating observation, a resize or leaving the page is taken again only from a newer observation.
+    val panePublished by ts.controller.panePublished.collectAsState()
+    val paneDirectory = remember(tmuxState, panePublished) { directoryEvidence()?.takeIf { it.pane } }
+    LaunchedEffect(ts.id, paneDirectory?.key, paneDirectory?.ready, panePublished) {
         ts.controller.notePaneDirectory(paneDirectory?.key, paneDirectory?.ready == true)
     }
     val refreshTmux by rememberUpdatedState(onTmuxRefresh)
@@ -376,8 +383,11 @@ fun TerminalScreen(
             if (action == TextAction.PREVIEW) {
                 val file = selected.hit.path?.resolved
                 if (file != null) {
-                    val directory = selected.evidence.source?.key.takeIf { selected.hit.entity == TextEntity.RELATIVE_PATH }
-                    openingContent = scope.launch { previewPath(file, directory) }
+                    val relative = selected.hit.entity == TextEntity.RELATIVE_PATH
+                    val directory = selected.evidence.source.takeIf { relative }
+                    val evidence = selected.evidence
+                    val anchored = { directory?.pane != true || controller.anchorHolds(evidence) }
+                    openingContent = scope.launch { previewPath(file, directory, anchored) }
                 }
             }
             if (action == TextAction.OPEN) openUrl(context, url)
@@ -430,6 +440,7 @@ fun TerminalScreen(
                 controller.onEntityReleased = null
                 controller.onKeyboardRequest = null
                 controller.onCopyModeChanged = null
+                controller.forgetPaneDirectory()
             }
             openingContent?.cancel()
             view.onSelectionFrame = null
@@ -709,6 +720,7 @@ fun TerminalScreen(
                         EntityActionMenu(
                             hit = link.hit,
                             alive = alive,
+                            previewTarget = previewTarget,
                             directoryUnknown = link.hit.entity == TextEntity.RELATIVE_PATH &&
                                 link.hit.path?.resolved == null && previewAvailable,
                             onAction = { action, choice ->

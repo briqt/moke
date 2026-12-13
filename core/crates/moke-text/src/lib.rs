@@ -47,7 +47,8 @@ pub struct ExplicitLink {
 }
 
 /// Logical lines of one terminal pane as reported by the program that draws it, such as
-/// `tmux capture-pane -J`. The app does not supply them yet; this is the seam for doing so. Line `i` starts at the grid row after the rows of the lines before it,
+/// `tmux capture-pane -J`. The app does not supply them yet; this is the seam for doing so.
+/// Line `i` starts at the grid row after the rows of the lines before it,
 /// and every line occupies at least one row of `left_col..right_col`. The hint is used only when
 /// every line it lays out matches the snapshot grid.
 #[derive(Debug, Clone, PartialEq, Eq)]

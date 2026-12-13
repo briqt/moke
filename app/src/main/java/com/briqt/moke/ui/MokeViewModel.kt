@@ -1121,18 +1121,32 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         return localDirectoryEvidence(ts, com.briqt.moke.data.TmuxTargetStamp.of(route.host, route.jump, route.network))
     }
 
-    /** Re-observes the evidence a relative path was resolved against; false when it no longer holds. */
-    internal suspend fun confirmTerminalDirectory(ts: TermSession, directoryKey: String): Boolean {
-        if (ts.tmuxState.value.currentBinding != null) {
-            try {
-                ts.tmuxCoordinator.refresh()
+    /**
+     * Re-observes the evidence a relative path was resolved against; false when it no longer holds. A pane
+     * directory needs a new tmux read, started after this call and successful, that still shows the same server,
+     * session, client and pane with the same directory, alone in its window with its shell showing.
+     */
+    internal suspend fun confirmTerminalDirectory(ts: TermSession, source: com.briqt.moke.terminal.TerminalDirectory): Boolean {
+        if (source.pane) {
+            val frozen = source.observed ?: return false
+            val fresh = try {
+                ts.tmuxCoordinator.freshPane()
             } catch (t: kotlinx.coroutines.CancellationException) {
                 throw t
             } catch (_: Exception) {
-                return false
-            }
+                null
+            } ?: return false
+            if (fresh.generation <= frozen.generation || !TerminalPathProbe.stillCurrentPane(frozen, fresh) ||
+                !fresh.pane.vouchesForOutput) return false
         }
-        return terminalDirectory(ts)?.takeIf { it.ready }?.key == directoryKey
+        return terminalDirectory(ts)?.takeIf { it.ready }?.key == source.key
+    }
+
+    /** What a terminal preview reads from: the connection target the Files page would use, as the app labels it. */
+    internal fun terminalPreviewTarget(ts: TermSession): String? {
+        val route = sessions.previewRoute(ts, routeOf(ts.host.id)) ?: return null
+        val via = route.jump?.let { str(R.string.tmux_via_jump, it.displayName) }.orEmpty()
+        return tmuxTargetLabel("SFTP", route.host.username, route.host.host, route.host.port, via)
     }
 
     internal suspend fun openTerminalPreview(
