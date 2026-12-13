@@ -41,7 +41,13 @@ sealed interface AttachmentStatus {
     data class Confirm(val files: Int) : AttachmentStatus
     data class Uploading(val files: Int, val bytes: Long, val totalBytes: Long?) : AttachmentStatus
     /** [inserted]: the paths were typed into the session; otherwise the user can insert or copy them. */
-    data class Uploaded(val paths: List<String>, val directory: String, val inserted: Boolean) : AttachmentStatus
+    data class Uploaded(
+        val paths: List<String>,
+        val directory: String,
+        val inserted: Boolean,
+        val batchId: Any = Any(),
+        val copyFailed: Boolean = false,
+    ) : AttachmentStatus
     data class Failed(val message: String, val canRetry: Boolean) : AttachmentStatus
 }
 
@@ -161,7 +167,8 @@ class AttachmentUploads(
         ts.attachments.value = null
     }
 
-    fun dismiss(ts: TermSession) {
+    fun dismiss(ts: TermSession, expected: AttachmentStatus) {
+        if (ts.attachments.value !== expected) return
         if (batches[ts.id]?.job?.isActive == true) return
         pending.remove(ts.id)
         sources.remove(ts.id)
@@ -175,15 +182,25 @@ class AttachmentUploads(
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
-        if (tryInsert(ts, done.paths)) dismiss(ts)
+        if (tryInsert(ts, done.paths)) dismiss(ts, done)
         else if (!canTake(ts)) toast(R.string.attach_session_gone)
     }
 
-    fun copy(ts: TermSession) {
-        val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
+    fun copy(ts: TermSession) = copy(ts) { text ->
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("moke", attachmentInsertion(done.paths))) }
-        dismiss(ts)
+        clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
+    }
+
+    internal fun copy(ts: TermSession, write: (String) -> Unit) {
+        val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
+        try {
+            write(done.paths.joinToString(" "))
+            dismiss(ts, done)
+        } catch (_: RuntimeException) {
+            // An automatic receipt must now stay open for another attempt.
+            ts.attachments.compareAndSet(done, done.copy(copyFailed = true))
+            toast(R.string.attach_copy_failed)
+        }
     }
 
     /** Session closed: stop its batch and forget what it was given. */

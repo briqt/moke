@@ -75,7 +75,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -712,60 +711,79 @@ fun TerminalScreen(
                     .fillMaxWidth()
                     .background(Color(schemeBgColor(schemeId))),
             ) {
-                Box(
+                val attachment by ts.attachments.collectAsState()
+                val hasAttachment = attachmentUploads != null && attachment != null
+                TerminalViewport(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalCutout)
                         .onSizeChanged { viewportHeightPx = it.height },
-                ) {
-                    AndroidView(
-                        factory = { view },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (searchOpen) {
-                        TerminalSearchBar(
-                            query = searchQuery,
-                            current = searchCurrent,
-                            total = searchTotal,
-                            focusToken = searchFocusToken,
-                            onQueryChange = { searchQuery = it },
-                            onPrev = { view.findMokeSearchPrev() },
-                            onNext = { view.findMokeSearchNext() },
-                            onClose = ::closeSearch,
-                            onRequestKeyboard = requestKeyboard,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .onSizeChanged { searchBarHeightPx = it.height },
+                    terminal = {
+                        AndroidView(
+                            factory = { view },
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    }
-                    // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
-                    if (!searchOpen) {
-                        zoomHintSp?.let { sp ->
-                            ZoomHint(
-                                sp = sp,
-                                onResetDefault = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+                        // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
+                        if (!searchOpen && !hasAttachment) {
+                            zoomHintSp?.let { sp ->
+                                ZoomHint(
+                                    sp = sp,
+                                    onResetDefault = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+                                )
+                            }
+                        }
+                        // 「跳到底部」：只在真的翻进历史时出现。翻到几百行深处后，回底部原本只能反复滑动，
+                        // 或者随便敲个键——但敲键会把字节真发给远端，在别人的 shell 里不是无害动作。
+                        JumpToBottomButton(
+                            visible = topRow < 0 && !hasAttachment && !panelOpen && !showComposer && entityMenu == null,
+                            onClick = { controller.scrollToBottom() },
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
+                        )
+                        if (!hasAttachment && swipeMode != ScrollMode.SMART && zoomHintSp == null && !searchOpen && !panelOpen && !showComposer && entityMenu == null) {
+                            TemporarySwipeHint(
+                                mode = swipeMode,
+                                onAutomatic = {
+                                    swipeMode = ScrollMode.SMART
+                                    view.setMokeScrollMode(ScrollMode.SMART.ordinal)
+                                },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
                             )
                         }
-                    }
-                    // 「跳到底部」：只在真的翻进历史时出现。翻到几百行深处后，回底部原本只能反复滑动，
-                    // 或者随便敲个键——但敲键会把字节真发给远端，在别人的 shell 里不是无害动作。
-                    JumpToBottomButton(
-                        visible = topRow < 0 && !panelOpen && !showComposer && entityMenu == null,
-                        onClick = { controller.scrollToBottom() },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp),
-                    )
-                    if (swipeMode != ScrollMode.SMART && zoomHintSp == null && !searchOpen && !panelOpen && !showComposer && entityMenu == null) {
-                        TemporarySwipeHint(
-                            mode = swipeMode,
-                            onAutomatic = {
-                                swipeMode = ScrollMode.SMART
-                                view.setMokeScrollMode(ScrollMode.SMART.ordinal)
-                            },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                        )
-                    }
+                    },
+                    search = {
+                        if (searchOpen) {
+                            TerminalSearchBar(
+                                query = searchQuery,
+                                current = searchCurrent,
+                                total = searchTotal,
+                                focusToken = searchFocusToken,
+                                onQueryChange = { searchQuery = it },
+                                onPrev = { view.findMokeSearchPrev() },
+                                onNext = { view.findMokeSearchNext() },
+                                onClose = ::closeSearch,
+                                onRequestKeyboard = requestKeyboard,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .onSizeChanged { searchBarHeightPx = it.height },
+                            )
+                        }
+                    },
+                    attachment = {
+                        val status = attachment
+                        if (status != null && attachmentUploads != null) {
+                            val top = panelOpen || entityMenu != null || (status is AttachmentStatus.Uploaded && status.inserted)
+                            AttachmentOverlay(
+                                ts, attachmentUploads, status,
+                                canInsert = alive && dataReady && !connectFailed,
+                                focused = windowFocused,
+                                modifier = Modifier.align(if (top) Alignment.TopCenter else Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    },
+                ) {
                     // 全键盘面板：**浮在终端上**而不是插进 Column——插进去会改变终端行数，
                     // 每次展开/收起都触发远端 SIGWINCH，全屏 TUI 会整屏重绘。
                     // 只对"整块从下方滑入/滑出"做动画：面板自身高度恒定，动画期间没有内容重排，
@@ -914,22 +932,6 @@ fun TerminalScreen(
                         }
                     }
                     }
-                }
-            }
-
-            attachmentUploads?.let { uploads ->
-                val attachment by ts.attachments.collectAsState()
-                attachment?.let { status ->
-                    AttachmentBar(
-                        status = status,
-                        canInsert = alive && dataReady && !connectFailed,
-                        onConfirm = { uploads.confirm(ts) },
-                        onCancel = { uploads.cancel(ts) },
-                        onRetry = { uploads.retry(ts) },
-                        onInsert = { uploads.insert(ts) },
-                        onCopy = { uploads.copy(ts) },
-                        onDismiss = { uploads.dismiss(ts) },
-                    )
                 }
             }
 
@@ -1518,84 +1520,3 @@ private fun TerminalSearchBar(
         }
     }
 }
-
-/**
- * 附件状态条（附加键上方）：没写明“上传”的粘贴先在这里确认；上传中可取消；已插入的回执几秒后自己收起；
- * 没能自动插入时给“插入路径 / 复制路径”（会话断了只给复制）；失败给原因和重试。
- */
-@Composable
-private fun AttachmentBar(
-    status: AttachmentStatus,
-    canInsert: Boolean,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
-    onRetry: () -> Unit,
-    onInsert: () -> Unit,
-    onCopy: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val resources = LocalResources.current
-    if (status is AttachmentStatus.Uploaded && status.inserted) {
-        LaunchedEffect(status) {
-            delay(ATTACHMENT_RECEIPT_MS)
-            onDismiss()
-        }
-    }
-    val text = when (status) {
-        is AttachmentStatus.Confirm -> resources.getQuantityString(R.plurals.attach_confirm, status.files, status.files)
-        is AttachmentStatus.Uploading -> {
-            val done = android.text.format.Formatter.formatShortFileSize(context, status.bytes)
-            val progress = status.totalBytes?.let { "$done / " + android.text.format.Formatter.formatShortFileSize(context, it) } ?: done
-            resources.getQuantityString(R.plurals.attach_uploading, status.files, status.files, progress)
-        }
-        is AttachmentStatus.Uploaded -> if (status.inserted) {
-            resources.getQuantityString(R.plurals.attach_uploaded_inserted, status.paths.size, status.paths.size)
-        } else {
-            resources.getQuantityString(R.plurals.attach_uploaded, status.paths.size, status.paths.size, status.directory)
-        }
-        is AttachmentStatus.Failed -> status.message
-    }
-    Surface(
-        color = if (status is AttachmentStatus.Failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)) {
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (status is AttachmentStatus.Failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-            )
-            if (status is AttachmentStatus.Uploading) {
-                val fraction = status.totalBytes?.takeIf { it > 0 }?.let { (status.bytes.toFloat() / it).coerceIn(0f, 1f) }
-                if (fraction != null) {
-                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp))
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp))
-                }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                when (status) {
-                    is AttachmentStatus.Confirm -> {
-                        TextButton(onClick = onConfirm) { Text(stringResource(R.string.attach_upload)) }
-                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-                    }
-                    is AttachmentStatus.Uploading -> TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
-                    is AttachmentStatus.Uploaded -> {
-                        if (!status.inserted) {
-                            if (canInsert) TextButton(onClick = onInsert) { Text(stringResource(R.string.attach_insert)) }
-                            TextButton(onClick = onCopy) { Text(stringResource(R.string.attach_copy)) }
-                        }
-                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-                    }
-                    is AttachmentStatus.Failed -> {
-                        if (status.canRetry) TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private const val ATTACHMENT_RECEIPT_MS = 3_000L

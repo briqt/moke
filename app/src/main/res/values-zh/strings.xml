@@ -774,6 +774,7 @@
     <string name="attach_session_gone">会话已断开，无法上传或插入。</string>
     <string name="attach_insert">插入路径</string>
     <string name="attach_copy">复制路径</string>
+    <string name="attach_copy_failed">复制路径失败，请重试。</string>
     <string name="attach_failed">上传失败：%1$s</string>
     <string name="attach_unsafe_dir">远端目录 %1$s 不是只属于当前账户的私有目录，已停止上传。</string>
     <string name="attach_unreadable">无法读取要上传的文件。</string>

@@ -2,6 +2,22 @@ package com.briqt.moke.terminal.attach
 
 import android.app.Application
 import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.briqt.moke.ui.AttachmentOverlay
+import com.briqt.moke.ui.TerminalContentLayout
+import com.briqt.moke.ui.TerminalViewport
+import com.termux.view.TerminalView
+import java.time.Duration
+import org.robolectric.Robolectric
+import org.robolectric.annotation.GraphicsMode
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
@@ -34,9 +50,10 @@ class AttachmentInsertionTest {
     private val controller = TerminalController(app)
     private val attempts = mutableListOf<String>()
     private var accept = false
+    private var resizes = 0
     private val transport = object : TerminalTransport {
         override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
-        override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
+        override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) { resizes++ }
         override fun close() {}
         override fun write(data: ByteArray, offset: Int, count: Int) = error("Expected a checked paste")
         override fun tryWrite(data: ByteArray): Boolean {
@@ -91,5 +108,75 @@ class AttachmentInsertionTest {
         uploads.insert(ts)
         assertSame(receipt, ts.attachments.value)
         assertTrue(attempts.isEmpty())
+    }
+
+    @Test fun copyIsExplicitAndCleanAndFailureKeepsEvenAnInsertedReceipt() {
+        ts.attachments.value = receipt.copy(inserted = true)
+        uploads.copy(ts) { throw SecurityException() }
+        assertTrue((ts.attachments.value as AttachmentStatus.Uploaded).copyFailed)
+        var clipboard = ""
+        uploads.copy(ts) { clipboard = it }
+        assertEquals("/dir/图.png /dir/b.txt", clipboard)
+        assertNull(ts.attachments.value)
+    }
+
+    @Test fun oldTimerCannotDismissAnotherBatchWithIdenticalPaths() {
+        val old = receipt.copy(inserted = true)
+        val latest = AttachmentStatus.Uploaded(old.paths, old.directory, true)
+        ts.attachments.value = latest
+        uploads.dismiss(ts, old)
+        assertSame(latest, ts.attachments.value)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun overlaysDoNotResizeTheTerminalOrItsTransport() {
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val owner = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = owner.get()
+        val view = TerminalView(activity, null)
+        view.setTerminalViewClient(controller)
+        view.setTextSize(16)
+        view.attachSession(session)
+        val sizes = mutableListOf<Pair<Int, Int>>()
+        view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sizes += view.width to view.height }
+        val frames = shadowOf(Looper.getMainLooper())
+        try {
+            activity.setContent {
+                TerminalContentLayout(Modifier.fillMaxSize(), { 80 }, {}) {
+                    TerminalViewport(
+                        modifier = Modifier.fillMaxSize(),
+                        terminal = { AndroidView({ view }, Modifier.fillMaxSize()) },
+                        search = {},
+                        attachment = {
+                            ts.attachments.collectAsState().value?.let {
+                                AttachmentOverlay(ts, uploads, it, canInsert = true, focused = true)
+                            }
+                        },
+                        bottom = {},
+                    )
+                    Spacer(Modifier.height(48.dp))
+                }
+            }
+            frames.idleFor(Duration.ofMillis(250))
+            assertTrue(view.height > 0 && view.width > 0)
+            val initial = view.width to view.height
+            sizes.clear()
+            resizes = 0
+            for (status in listOf(
+                AttachmentStatus.Confirm(2), AttachmentStatus.Uploading(2, 0, null),
+                AttachmentStatus.Uploading(2, 50, 100), receipt, receipt.copy(inserted = true),
+                AttachmentStatus.Failed("Failed ".repeat(40), true), null,
+            )) {
+                ts.attachments.value = status
+                frames.idleFor(Duration.ofMillis(100))
+                assertEquals(initial, view.width to view.height)
+            }
+            assertTrue(sizes.all { it == initial })
+            assertEquals(0, resizes)
+        } finally {
+            owner.pause().stop().destroy()
+        }
     }
 }
