@@ -4,15 +4,19 @@
 //! SFTP v3 on one authenticated route. File operations use explicit offsets and
 //! acknowledge a complete batch before advancing the caller's transfer checkpoint.
 
+use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, client::Msg};
 use russh_sftp::client::{RawSftpSession, error::Error, rawsession::Limits};
 use russh_sftp::extensions;
 use russh_sftp::protocol::{FileAttributes, Name, OpenFlags, SftpHandle, StatusCode, VERSION};
 use tokio::sync::Mutex;
+use tokio::time::timeout;
 
 use crate::{SshError, runtime, session::Stop};
 
@@ -74,10 +78,41 @@ struct State {
     closed: Stop,
     limits: Limits,
     posix_rename: bool,
+    idle: Duration,
 }
 
 impl State {
+    fn new(
+        raw: RawSftpSession,
+        connection: Stop,
+        jump: Stop,
+        limits: Limits,
+        posix_rename: bool,
+        idle_secs: u64,
+    ) -> Self {
+        // The library starts a separate timer for every queued request. Its
+        // upper bound must accommodate a whole window on a sequential peer.
+        raw.set_timeout(idle_secs * WINDOW as u64);
+        Self {
+            raw,
+            connection,
+            jump,
+            closed: Stop::new(),
+            limits,
+            posix_rename,
+            idle: Duration::from_secs(idle_secs),
+        }
+    }
+
     async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, SshError>>,
+    ) -> Result<T, SshError> {
+        self.cancellable(async { timeout(self.idle, operation).await? })
+            .await
+    }
+
+    async fn cancellable<T>(
         &self,
         operation: impl Future<Output = Result<T, SshError>>,
     ) -> Result<T, SshError> {
@@ -120,14 +155,14 @@ impl SftpClient {
         } else {
             Limits::default()
         };
-        Ok(Self(Arc::new(State {
+        Ok(Self(Arc::new(State::new(
             raw,
             connection,
             jump,
-            closed: Stop::new(),
             limits,
-            posix_rename: supports(extensions::POSIX_RENAME),
-        })))
+            supports(extensions::POSIX_RENAME),
+            TIMEOUT_SECS,
+        ))))
     }
 
     pub async fn canonicalize(&self, path: &str) -> Result<String, SshError> {
@@ -154,35 +189,35 @@ impl SftpClient {
             .await
     }
 
-    /// Include dot entries. An unrepresentable name stays invalid: never substitute
-    /// a different, addressable name or silently omit it from a recursive operation.
+    /// Non-UTF-8 names use an empty sentinel. Browsing filters them out;
+    /// recursive deletion rejects them instead of addressing a different name.
     pub async fn list(&self, path: &str) -> Result<Vec<SftpEntry>, SshError> {
-        self.0
-            .run(async {
-                let raw = &self.0.raw;
-                let handle = raw.opendir(path).await?.handle;
-                let mut entries = Vec::new();
-                let result = loop {
-                    match raw.readdir(&handle).await {
-                        Ok(page) if page.files.is_empty() => {
-                            break Err(SshError::protocol("empty directory page"));
-                        }
-                        Ok(page) => entries.extend(page.files.into_iter().map(|file| SftpEntry {
-                            name: file.filename.into_string().unwrap_or_default(),
-                            attrs: file.attrs.into(),
-                        })),
-                        Err(Error::Status(s)) if s.status_code == StatusCode::Eof => {
-                            break Ok(entries);
-                        }
-                        Err(err) => break Err(err.into()),
-                    }
-                };
-                let close = raw.close(handle).await;
-                let entries = result?;
-                close?;
-                Ok(entries)
-            })
-            .await
+        // Each metadata request keeps its own deadline, including each directory page.
+        let raw = &self.0.raw;
+        let handle = self
+            .0
+            .run(async { Ok(raw.opendir(path).await?.handle) })
+            .await?;
+        let mut entries = Vec::new();
+        let result = loop {
+            match self.0.run(async { Ok(raw.readdir(&handle).await?) }).await {
+                Ok(page) if page.files.is_empty() => {
+                    break Err(SshError::protocol("empty directory page"));
+                }
+                Ok(page) => entries.extend(page.files.into_iter().map(|file| SftpEntry {
+                    name: file.filename.into_string().unwrap_or_default(),
+                    attrs: file.attrs.into(),
+                })),
+                Err(SshError::Sftp { status }) if status == StatusCode::Eof as u32 => {
+                    break Ok(entries);
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        let close = self.0.run(async { Ok(raw.close(handle).await?) }).await;
+        let entries = result?;
+        close?;
+        Ok(entries)
     }
 
     pub async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
@@ -309,6 +344,61 @@ fn block_size(limit: Option<u64>, packet: Option<u64>, header: usize) -> Result<
     Ok(size as usize)
 }
 
+struct Slot<F: Future> {
+    request: Pin<Box<F>>,
+    reply: Option<F::Output>,
+}
+
+/// Poll in offset order so requests reach the wire in order. Any new response
+/// extends the idle deadline, even when a lower offset is still outstanding.
+/// Only the contiguous prefix is returned to the caller.
+struct Window<F: Future> {
+    slots: VecDeque<Slot<F>>,
+    idle: Duration,
+}
+
+impl<T, E: Into<SshError>, F: Future<Output = Result<T, E>>> Window<F> {
+    fn new(idle: Duration) -> Self {
+        Self {
+            slots: VecDeque::with_capacity(WINDOW),
+            idle,
+        }
+    }
+
+    fn push(&mut self, request: F) {
+        self.slots.push_back(Slot {
+            request: Box::pin(request),
+            reply: None,
+        });
+    }
+
+    async fn next(&mut self) -> Result<Option<T>, SshError> {
+        while self.slots.front().is_some_and(|s| s.reply.is_none()) {
+            timeout(
+                self.idle,
+                poll_fn(|cx| {
+                    let mut progress = Poll::Pending;
+                    for slot in &mut self.slots {
+                        if slot.reply.is_none()
+                            && let Poll::Ready(reply) = slot.request.as_mut().poll(cx)
+                        {
+                            slot.reply = Some(reply);
+                            progress = Poll::Ready(());
+                        }
+                    }
+                    progress
+                }),
+            )
+            .await?;
+        }
+        self.slots
+            .pop_front()
+            .and_then(|s| s.reply)
+            .transpose()
+            .map_err(Into::into)
+    }
+}
+
 impl SftpFile {
     pub async fn stat(&self) -> Result<SftpAttrs, SshError> {
         self.state
@@ -346,34 +436,28 @@ impl SftpFile {
         let len = len as usize;
         check_range(offset, len)?;
         self.state
-            .run(async {
+            .cancellable(async {
                 let file = self.handle.lock().await;
                 let file = file.as_ref().ok_or(SshError::Cancelled)?;
                 let limits = self.state.limits;
                 let block = block_size(limits.read_len, limits.packet_len, 9)?;
                 if len <= block {
-                    return read_block(&self.state.raw, file, offset, len).await;
+                    return timeout(
+                        self.state.idle,
+                        read_block(&self.state.raw, file, offset, len),
+                    )
+                    .await?;
                 }
                 let mut bytes = Vec::with_capacity(len);
                 while bytes.len() < len {
-                    // The first poll submits a request. Poll in offset order on this
-                    // task so sequential servers see an ordered pipeline. Replies
-                    // may arrive in any order, but only a contiguous prefix is used.
-                    let mut pending = Vec::with_capacity(WINDOW);
+                    let mut pending = Window::new(self.state.idle);
                     for pos in (bytes.len()..len).step_by(block).take(WINDOW) {
                         let size = block.min(len - pos);
-                        let mut read =
-                            Box::pin(read_block(&self.state.raw, file, offset + pos as u64, size));
-                        let first = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await;
-                        pending.push((size, first, read));
+                        pending.push(read_block(&self.state.raw, file, offset + pos as u64, size));
                     }
-                    for (size, first, read) in pending {
-                        let data = match first {
-                            Poll::Ready(result) => result?,
-                            Poll::Pending => read.await?,
-                        };
+                    while let Some(data) = pending.next().await? {
                         bytes.extend_from_slice(&data);
-                        if data.len() < size {
+                        if data.len() < block {
                             return Ok(bytes);
                         }
                     }
@@ -388,7 +472,7 @@ impl SftpFile {
     pub async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
         check_range(offset, data.len())?;
         self.state
-            .run(async {
+            .cancellable(async {
                 let file = self.handle.lock().await;
                 let file = file.as_ref().ok_or(SshError::Cancelled)?;
                 let limits = self.state.limits;
@@ -399,14 +483,12 @@ impl SftpFile {
                 )?;
                 let mut next = offset;
                 for window in data.chunks(WINDOW * block) {
-                    let mut acks = Vec::with_capacity(WINDOW);
+                    let mut acks = Window::new(self.state.idle);
                     for chunk in window.chunks(block) {
                         acks.push(self.state.raw.write_nowait(file, next, chunk)?);
                         next += chunk.len() as u64;
                     }
-                    for ack in acks {
-                        ack.await?;
-                    }
+                    while acks.next().await?.is_some() {}
                 }
                 Ok(())
             })
@@ -452,7 +534,7 @@ async fn read_block(
         return Ok(Vec::new());
     }
     match raw.read(handle, offset, len as u32).await {
-        Ok(packet) if packet.data.is_empty() || packet.data.len() > len => {
+        Ok(packet) if packet.data.len() > len => {
             Err(SshError::protocol("invalid SFTP data length"))
         }
         Ok(packet) => Ok(packet.data),

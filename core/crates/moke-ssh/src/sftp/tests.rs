@@ -23,18 +23,18 @@ async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
         peer.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).await.unwrap();
     });
     assert_eq!(version.unwrap().version, VERSION);
-    let state = Arc::new(State {
+    let state = Arc::new(State::new(
         raw,
-        connection: Stop::new(),
-        jump: Stop::new(),
-        closed: Stop::new(),
-        limits: Limits {
+        Stop::new(),
+        Stop::new(),
+        Limits {
             read_len: Some(4),
             write_len: Some(4),
             ..Default::default()
         },
-        posix_rename: false,
-    });
+        false,
+        1,
+    ));
     let file = SftpFile {
         state: state.clone(),
         handle: Mutex::new(Some(vec![1].into())),
@@ -153,5 +153,103 @@ fn abort_wakes_an_unacknowledged_write() {
         });
         assert_eq!(result, Err(SshError::Cancelled));
         assert_eq!(file.stat().await, Err(SshError::Cancelled));
+    });
+}
+
+async fn reply_data(peer: &mut DuplexStream, id: u32, bytes: &[u8]) {
+    peer.write_u32(9 + bytes.len() as u32).await.unwrap();
+    peer.write_u8(103).await.unwrap(); // DATA
+    peer.write_u32(id).await.unwrap();
+    peer.write_u32(bytes.len() as u32).await.unwrap();
+    peer.write_all(bytes).await.unwrap();
+}
+
+#[test]
+fn empty_data_is_eof_for_single_and_pipelined_reads() {
+    block_on(async {
+        let (_client, file, mut peer) = fixture().await;
+        for size in [4, 8] {
+            let (result, ()) = tokio::join!(file.read_at(0, size), async {
+                let Packet::Read(packet) = request(&mut peer).await else {
+                    panic!()
+                };
+                reply_data(&mut peer, packet.id, &[]).await;
+            });
+            assert!(result.unwrap().is_empty());
+        }
+    });
+}
+
+#[test]
+fn slow_out_of_order_replies_refresh_the_idle_timeout() {
+    block_on(async {
+        // The first request in each direction waits over 1.5 s, while the
+        // one-second idle timeout is refreshed by the other responses.
+        let read = async {
+            let (_client, file, mut peer) = fixture().await;
+            let (result, ()) = tokio::join!(file.read_at(0, 64), async {
+                let mut reads = Vec::new();
+                for _ in 0..16 {
+                    let Packet::Read(packet) = request(&mut peer).await else {
+                        panic!()
+                    };
+                    reads.push(packet);
+                }
+                for packet in reads.into_iter().rev() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    reply_data(&mut peer, packet.id, &[packet.offset as u8; 4]).await;
+                }
+            });
+            let expected: Vec<_> = (0..16).flat_map(|i| [i * 4u8; 4]).collect();
+            assert_eq!(result.unwrap(), expected);
+        };
+        let write = async {
+            let (_client, file, mut peer) = fixture().await;
+            let (result, ()) = tokio::join!(file.write_at(0, &[1; 64]), async {
+                let mut ids = Vec::new();
+                for _ in 0..16 {
+                    let Packet::Write(packet) = request(&mut peer).await else {
+                        panic!()
+                    };
+                    ids.push(packet.id);
+                }
+                for id in ids.into_iter().rev() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    peer.write_u32(17).await.unwrap();
+                    peer.write_u8(101).await.unwrap();
+                    peer.write_u32(id).await.unwrap();
+                    peer.write_u32(0).await.unwrap();
+                    peer.write_u64(0).await.unwrap();
+                }
+            });
+            result.unwrap();
+        };
+        timeout(Duration::from_secs(5), async { tokio::join!(read, write) })
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn missing_reply_and_idle_metadata_each_time_out() {
+    block_on(async {
+        let (_client, file, mut peer) = fixture().await;
+        let (other, _handle, _peer) = fixture().await;
+        let (read, stat, ()) = timeout(Duration::from_secs(3), async {
+            tokio::join!(file.read_at(0, 8), other.stat("entry"), async {
+                assert!(matches!(request(&mut peer).await, Packet::Read(_)));
+                let Packet::Read(packet) = request(&mut peer).await else {
+                    panic!()
+                };
+                reply_data(&mut peer, packet.id, b"next").await;
+            })
+        })
+        .await
+        .unwrap();
+        let expected = SshError::Io {
+            kind: crate::IoKind::Timeout,
+        };
+        assert_eq!(read.unwrap_err(), expected);
+        assert_eq!(stat.unwrap_err(), expected);
     });
 }
