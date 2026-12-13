@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -117,12 +118,23 @@ class AttachmentInsertionTest {
         assertEquals(PickerDecision.REJECT, pick.decision(ts, page, true, true))
     }
 
+    @Test fun openingAnEditorEvenBrieflyLeavesOnlyManualInsertion() {
+        ts.dataReady.value = true
+        val page = Screen.Terminal(ts.id)
+        val pick = AttachmentPick(ts, page)
+        ts.attachmentInputTracker.setBlocked(true)
+        assertNull(ts.attachmentInput())
+        ts.attachmentInputTracker.setBlocked(false)
+        assertEquals(PickerDecision.UPLOAD_ONLY, pick.decision(ts, page, true, true))
+        assertEquals(PickerDecision.INSERT_IF_UNCHANGED, AttachmentPick(ts, page).decision(ts, page, true, true))
+    }
+
     @Test fun paneRefreshIsSafeButSwitchingAwayOrLosingEvidenceIsSticky() {
         val owner = TmuxOwnerProof("nonce", 55, 1000, 44, "/dev/pts/4")
         val server = TmuxServerId(101, 1234, "/socket")
         val binding = TmuxBinding(ts.scopeKey, owner, TmuxClientId(201, 1200, owner.tty), TmuxSessionRef(server, "a", 1, "a"))
         val pane = TmuxPaneSnapshot(binding, 1, TmuxPane("%1", "title", "/"))
-        val tracker = ts.attachmentPanes
+        val tracker = ts.attachmentInputTracker
         val first = tracker.observe(pane)
         assertEquals(first, tracker.observe(pane.copy(generation = 2)))
         tracker.observe(pane.copy(pane = pane.pane.copy(id = "%2")))
@@ -201,6 +213,7 @@ class AttachmentInsertionTest {
         view.attachSession(session)
         val sizes = mutableListOf<Pair<Int, Int>>()
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sizes += view.width to view.height }
+        var rendered: AttachmentStatus? = null
         val frames = shadowOf(Looper.getMainLooper())
         try {
             activity.setContent {
@@ -210,7 +223,9 @@ class AttachmentInsertionTest {
                         terminal = { AndroidView({ view }, Modifier.fillMaxSize()) },
                         search = {},
                         attachment = {
-                            ts.attachments.collectAsState().value?.let {
+                            val status = ts.attachments.collectAsState().value
+                            SideEffect { rendered = status }
+                            status?.let {
                                 AttachmentOverlay(ts, uploads, it, canInsert = true, focused = true)
                             }
                         },
@@ -231,8 +246,20 @@ class AttachmentInsertionTest {
             )) {
                 ts.attachments.value = status
                 frames.idleFor(Duration.ofMillis(100))
+                assertSame(status, rendered)
                 assertEquals(initial, view.width to view.height)
             }
+            ts.attachments.value = receipt
+            frames.idleFor(Duration.ofMillis(3_200))
+            assertSame(receipt, ts.attachments.value)
+            val automatic = receipt.copy(inserted = true)
+            ts.attachments.value = automatic
+            frames.idleFor(Duration.ofMillis(100))
+            assertSame(automatic, rendered)
+            frames.idleFor(Duration.ofMillis(2_800))
+            assertSame(automatic, ts.attachments.value)
+            frames.idleFor(Duration.ofMillis(300))
+            assertNull(ts.attachments.value)
             assertTrue(sizes.all { it == initial })
             assertEquals(0, resizes)
         } finally {

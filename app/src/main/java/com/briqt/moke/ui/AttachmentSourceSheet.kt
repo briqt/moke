@@ -44,6 +44,7 @@ internal fun AttachmentSourceSheet(
             progress != null -> AttachmentHint(attachmentMessage(progress))
             reason != null -> AttachmentHint(stringResource(reason))
             else -> {
+                (status as? AttachmentStatus.Uploaded)?.let { AttachmentHint(attachmentMessage(it)) }
                 AttachmentHint(stringResource(R.string.attach_source_hint))
                 SettingsGroup {
                     NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })

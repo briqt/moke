@@ -26,7 +26,7 @@ import com.briqt.moke.data.storeFailureMessage
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
-import com.briqt.moke.terminal.attach.AttachmentPanes
+import com.briqt.moke.terminal.attach.AttachmentInputTracker
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.termux.terminal.TerminalSession
@@ -83,7 +83,7 @@ class TermSession(
 ) {
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
-    internal val attachmentPanes = AttachmentPanes()
+    internal val attachmentInputTracker = AttachmentInputTracker()
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
     val userInputCount: Long get() = userInputs.get()
@@ -148,7 +148,7 @@ class TermSession(
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
     internal fun notePaneState(state: TmuxUiState = tmuxState.value) {
         val observed = state.currentPane?.takeIf { it.binding.scope == scopeKey }
-        attachmentPanes.observe(observed)
+        attachmentInputTracker.observe(observed)
         controller.notePanePublished(TerminalDirectory.usablePaneKey(observed), observed?.generation ?: 0L)
     }
 

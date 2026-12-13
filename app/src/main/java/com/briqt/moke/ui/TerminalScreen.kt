@@ -318,9 +318,16 @@ fun TerminalScreen(
     val imeVisible = WindowInsets.isImeVisible
     val imeInset = (WindowInsets.ime.getBottom(LocalDensity.current) -
         WindowInsets.navigationBars.getBottom(LocalDensity.current)).coerceAtLeast(0)
-    val ownsInputWindow = !showTmux && !showForwards && !showTitleDialog && !showKeyboardModeDialog &&
-        !showInputDialog && !showSwipeDialog && !showTelnetCharsetDialog && !showTelnetBackspaceDialog &&
-        closeTarget == null && !showNewTmux && view.isAttachedToWindow
+    val dialogOpen = showTmux || showForwards || showTitleDialog || showKeyboardModeDialog ||
+        showInputDialog || showSwipeDialog || showTelnetCharsetDialog || showTelnetBackspaceDialog ||
+        closeTarget != null || showNewTmux
+    val ownsInputWindow = !dialogOpen && view.isAttachedToWindow
+    // A system picker temporarily takes window focus without changing the terminal's input target.
+    val inputBlocked = dialogOpen || showComposer || searchOpen || selectingText || entityMenu != null
+    DisposableEffect(ts, inputBlocked) {
+        ts.attachmentInputTracker.setBlocked(inputBlocked)
+        onDispose { ts.attachmentInputTracker.setBlocked(false) }
+    }
     LaunchedEffect(ts.id, inputBudget, imeInset, imeVisible, ownsInputWindow, windowFocused, inputAttempt) {
         when (imeFallback.update(imeInset, ownsInputWindow, inputBudget, imeVisible, windowFocused)) {
             TerminalImeAction.HIDE -> {

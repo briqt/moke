@@ -138,6 +138,8 @@ class AttachmentUploads(
         if (!admissible(ts, uris, onRejected)) return false
         pending.remove(ts.id)
         sources[ts.id] = Source(uris, input)
+        // The picker has already returned. Any subsequent background trip invalidates this batch.
+        val lastBackground = TerminalAlerts.lastBackgroundedAtElapsedMs
         val batch = Batch()
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
@@ -146,6 +148,7 @@ class AttachmentUploads(
             if (!batches.remove(ts.id, batch)) return@launch
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
+                    TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
                     input != null && ts.attachmentInput() == input && tryInsert(ts, paths)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->

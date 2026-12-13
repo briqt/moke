@@ -6,9 +6,20 @@ import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxPaneSnapshot
 
 /** Repeated observations of the same pane are fine. Losing it and coming back is a new input context. */
-internal class AttachmentPanes {
+internal class AttachmentInputTracker {
     private var current: Pair<TmuxBinding, String>? = null
     private var revision = 0L
+    private var blocked = false
+
+    @Synchronized
+    fun setBlocked(value: Boolean) {
+        if (value && !blocked) revision++
+        blocked = value
+    }
+
+    @Synchronized
+    fun capture(count: Long, pane: TmuxPaneSnapshot?): AttachmentInput? =
+        if (blocked) null else AttachmentInput(count, observe(pane), pane != null)
 
     @Synchronized
     fun observe(pane: TmuxPaneSnapshot?): Long {
@@ -21,12 +32,12 @@ internal class AttachmentPanes {
     }
 }
 
-internal data class AttachmentInput(val count: Long, val paneRevision: Long, val managed: Boolean)
+internal data class AttachmentInput(val count: Long, val revision: Long, val managed: Boolean)
 
 internal fun TermSession.attachmentInput(): AttachmentInput? {
     val state = tmuxState.value
     val pane = state.currentPane?.takeIf { it.binding.scope == scopeKey }
     val managed = tmuxIntent != TmuxIntent.None || state.lastBinding != null || state.currentBinding != null
     if (state.targetChanged || (managed && pane == null)) return null
-    return AttachmentInput(userInputCount, attachmentPanes.observe(pane), managed)
+    return attachmentInputTracker.capture(userInputCount, pane)
 }

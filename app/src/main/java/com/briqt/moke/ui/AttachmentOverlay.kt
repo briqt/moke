@@ -41,7 +41,9 @@ import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeShapes
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Search and bottom tools take priority. Only the already measured terminal supplies space. */
 @Composable
@@ -77,7 +79,7 @@ internal fun AttachmentOverlay(
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         LaunchedEffect(lifecycle, ts, status.batchId) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                delay(3_000)
+                withContext(Dispatchers.Main.immediate) { delay(3_000) }
                 uploads.dismiss(ts, status)
             }
         }
