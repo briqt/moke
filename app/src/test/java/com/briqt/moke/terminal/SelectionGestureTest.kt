@@ -370,6 +370,50 @@ class SelectionGestureTest {
         assertEquals("/w/src/e.rs", previewed(5))
     }
 
+    @Test fun conflictingReportsOnTheSameRowOrAcrossCursorBackSealEarlierOutput() {
+        val good = report("box", "/work/a")
+        for (conflict in listOf(
+            report("other", "/projects"),
+            "\u001b]7;file://box/%FF\u0007",
+            report("box", "/work/b"),
+        )) {
+            setup()
+            reportsFrom("box")
+            // Row 0 reports /work/a, row 2 prints a relative path, row 4 reports a conflict and then /work/a
+            // without a newline: [0, 4) is conflicted, while output written after row 4 under /work/a resolves.
+            feed("$good\$ \r\n\r\n(src/main.rs:8:1) \r\n\r\n$conflict$good\$ make\r\n(src/next.rs:9:1) \r\n$good\$ ")
+            assertNull(conflict, previewed(2))
+            assertEquals(conflict, "/work/a/src/next.rs", previewed(5))
+        }
+
+        // Duplicate identical reports on the same prompt row (for example two shell hooks) are not a conflict.
+        setup()
+        reportsFrom("box")
+        feed("$good$good\$ \r\n(src/same.rs:3:1) \r\n$good$good\$ ")
+        assertEquals("/work/a/src/same.rs", previewed(1))
+
+        // If a row first seals [0, 4) with /work/a and then reports a conflict on that same row, [0, 4) is revoked.
+        setup()
+        reportsFrom("box")
+        feed("$good\$ \r\n\r\n(src/revoked.rs:4:1) \r\n\r\n$good" + report("other", "/projects") + "$good\$ ")
+        assertNull(previewed(2))
+
+        // Cursor-back above an invalidation or conflict barrier never pairs the pre-barrier report with a later one.
+        for (conflict in listOf(
+            report("other", "/projects"),
+            "\u001b]7;file://box/%FF\u0007",
+            report("box", "/work/b"),
+        )) {
+            setup()
+            reportsFrom("box")
+            feed("$good\$ \r\n\r\n(src/back.rs:5:1) \r\n\r\n$conflict")
+            // Move cursor up to row 3 (1-based row 4) and report /work/a again, leaving row 2 untouched.
+            feed("\u001b[4;1H$good\$ \r\n(src/after.rs:6:1) \r\n$good\$ ")
+            assertNull(conflict, previewed(2))
+            assertEquals(conflict, "/work/a/src/after.rs", previewed(4))
+        }
+    }
+
     @Test fun paneDirectoryResolvesOnlyWhileObservationsVouchForIt() {
         controller.canPreviewPath = { true }
         // The seam for the pane's own lines is not supplied.

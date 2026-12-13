@@ -84,9 +84,27 @@ class TerminalController(
     private fun noteDirectoryReport(path: String?, emulator: TerminalEmulator) {
         val anchor = DirectoryAnchor.at(path, emulator)
         val row = anchor.row(emulator) ?: return
-        // An earlier report at or below this one is from a screen that was cleared or redrawn since.
-        reports.retainAll { it.row(emulator)?.let { r -> r < row } == true }
-        reports.add(anchor)
+        var barrier = false
+        // An earlier report below this row is from a screen that was cleared or redrawn since; another report on
+        // this same row that disagrees with [path] is an observed conflict. Either seals everything above [row] so
+        // an older report never pairs across a conflict or redraw.
+        reports.retainAll { existing ->
+            val r = existing.row(emulator)
+            if (r == null) {
+                false
+            } else if (r < row) {
+                true
+            } else {
+                if (r > row || existing.key == null || existing.key != path) barrier = true
+                false
+            }
+        }
+        if (barrier && path != null && reports.lastOrNull()?.key != null) {
+            reports.add(DirectoryAnchor.at(null, emulator))
+        }
+        if (path != null || reports.lastOrNull()?.key != null) {
+            reports.add(anchor)
+        }
         while (reports.size > MAX_REPORTS) reports.removeAt(0)
         reportsVersion++
     }
