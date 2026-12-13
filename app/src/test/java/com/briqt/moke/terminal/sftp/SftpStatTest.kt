@@ -23,6 +23,14 @@ class SftpStatTest {
         assertNotNull(present)
     }
 
+    @Test fun missingSftpPathRecognizesNativeNoSuchFileAcrossCauses() {
+        assertTrue(isMissingSftpPath(SftpStatusException(SftpStatus.NO_SUCH_FILE)))
+        assertTrue(isMissingSftpPath(IOException("outer", SftpStatusException(SftpStatus.NO_SUCH_FILE))))
+        assertFalse(isMissingSftpPath(SftpStatusException(SftpStatus.PERMISSION_DENIED)))
+        assertFalse(isMissingSftpPath(SftpStatusException(SftpStatus.NO_CONNECTION)))
+        assertFalse(isMissingSftpPath(IOException("network")))
+    }
+
     @Test fun onlyConnectionLossStatusesAllowReconnecting() {
         for (code in 1u..8u) {
             val status = SftpStatusException(code)

@@ -241,6 +241,32 @@ fn copy_only_offers_no_share() {
     assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
 }
 
+#[test]
+fn ambiguous_multi_query_or_bracket_plus_query_requires_explicit_choice() {
+    for line in [
+        "https://a.test/r?a=1?x=2&url=https://b.test/b",
+        "https://a.test/r(https://b.test/x)?url=https://c.test/c",
+        "https://a.test/r(https://b.test/x?x=1&url=https://c.test/c)",
+    ] {
+        for width in [20usize, 24, 40, 70, 120] {
+            let rows = chunks(line, width);
+            let wraps: Vec<usize> = (0..rows.len() - 1).collect();
+            let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
+            lines.push("$ ");
+            for i in 0..line.len() {
+                let touch = ((i / width) as i32, (i % width) as i32);
+                let hit =
+                    recognize_selection(&screen(&lines, &wraps, width as i32, touch), ALL).unwrap();
+                assert!(
+                    !direct(&hit),
+                    "{line} width={width} touch={touch:?}: {hit:?}"
+                );
+                assert_eq!(hit.url.as_deref(), Some(line));
+            }
+        }
+    }
+}
+
 const URLS: [&str; 2] = [
     "https://docs.example.org/guide/getting-started/install?lang=en#linux",
     "https://example.com/download/release/v1.2.3/package-linux-arm64.tar.gz",

@@ -81,13 +81,13 @@ fn all_schemes(text: &str, range: Range<usize>) -> Vec<usize> {
 /// value start of a top-level query parameter (`?name=` or `&name=`, with no `#`, no extra `?`,
 /// and no earlier embedded `://` in the query).
 fn query_value_start(head: &str) -> bool {
-    if head.contains('#') {
+    if head.contains('#') || head.matches("://").count() != 1 {
         return false;
     }
     let Some((_, query)) = head.split_once('?') else {
         return false;
     };
-    if query.contains("://") {
+    if query.contains('?') {
         return false;
     }
     let item = query.rsplit('&').next().unwrap_or("");
