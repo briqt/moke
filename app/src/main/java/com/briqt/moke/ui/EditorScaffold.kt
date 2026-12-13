@@ -39,7 +39,7 @@ internal fun EditorScaffold(
     dirty: Boolean,
     submitting: Boolean,
     onLeave: () -> Unit,
-    onSave: () -> Unit,
+    onSave: (() -> Unit)? = null,
     submittingLabel: Int = R.string.action_saving,
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -59,7 +59,7 @@ internal fun EditorScaffold(
                     }
                 },
                 actions = {
-                    TextButton(onClick = onSave, enabled = !submitting, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    if (onSave != null) TextButton(onClick = onSave, enabled = !submitting, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                         Text(stringResource(if (submitting) submittingLabel else R.string.action_save))
                     }
                 },

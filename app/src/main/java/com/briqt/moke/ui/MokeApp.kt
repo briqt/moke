@@ -23,6 +23,13 @@ import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -320,7 +327,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
 
     /** 绑定好 ViewModel 的网络表单：网络页路由与主机编辑的全屏层共用。 */
     val networkEditor: @Composable (NetworkKind, String?, (String?) -> Unit) -> Unit = { kind, id, onClose ->
-        EditorRecord(id, vm::networkForEditing, { onClose(null) }) { entry ->
+        val title = if (kind == NetworkKind.TAILSCALE) R.string.network_edit_tailnet else R.string.network_edit_proxy
+        EditorRecord(id, title, vm::networkForEditing, { onClose(null) }) { entry ->
             NetworkEditScreen(
                 kind = kind,
                 initial = entry,
@@ -345,7 +353,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     }
 
     val keyEditor: @Composable (String?, KeyCreateMode, (String?) -> Unit) -> Unit = { id, mode, onClose ->
-        EditorRecord(id, vm::keyForEditing, { onClose(null) }) { entry ->
+        EditorRecord(id, R.string.key_edit_title, vm::keyForEditing, { onClose(null) }) { entry ->
             KeyEditScreen(
                 initial = entry,
                 createMode = mode,
@@ -519,7 +527,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
         )
 
         is Screen.Edit -> key(s.hostId ?: "new-host") {
-            EditorRecord(s.hostId, vm::hostForEditing, { returnTo(s.back) }) { initial ->
+            EditorRecord(s.hostId, R.string.host_edit_title, vm::hostForEditing, { returnTo(s.back) }) { initial ->
                 HostEditScreen(
                     initial = initial,
                     allHosts = hosts,
@@ -1246,7 +1254,13 @@ private fun HostKeyChangedDialog(
 }
 
 @Composable
-private fun <T> EditorRecord(id: String?, load: suspend (String) -> StoreResult<T>, close: () -> Unit, content: @Composable (T?) -> Unit) {
+private fun <T> EditorRecord(
+    id: String?,
+    title: Int,
+    load: suspend (String) -> StoreResult<T>,
+    close: () -> Unit,
+    content: @Composable (T?) -> Unit,
+) {
     if (id == null) {
         content(null)
         return
@@ -1254,13 +1268,23 @@ private fun <T> EditorRecord(id: String?, load: suspend (String) -> StoreResult<
     var attempt by remember(id) { mutableStateOf(0) }
     var result by remember(id, attempt) { mutableStateOf<StoreResult<T>?>(null) }
     LaunchedEffect(id, attempt) { result = load(id) }
-    when (val record = result) {
-        null -> androidx.compose.material3.CircularProgressIndicator()
-        is StoreResult.Saved -> content(record.value)
-        is StoreResult.Failed -> Column {
-            Text(stringResource(com.briqt.moke.data.storeFailureMessage(record.reason)))
-            TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
-            TextButton(onClick = close) { Text(stringResource(R.string.action_back)) }
+    val record = result
+    if (record is StoreResult.Saved) {
+        content(record.value)
+        return
+    }
+    EditorScaffold(stringResource(title), dirty = false, submitting = false, onLeave = close) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (record is StoreResult.Failed) {
+                Text(stringResource(storeFailureMessage(record.reason)), color = MaterialTheme.colorScheme.error)
+                Button(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+            } else {
+                CircularProgressIndicator()
+            }
         }
     }
 }
