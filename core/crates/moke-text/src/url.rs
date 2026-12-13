@@ -151,6 +151,21 @@ pub(crate) fn authority_ends(url: &str) -> bool {
         .is_some_and(|(_, rest)| rest.contains(['/', '?', '#']))
 }
 
+/// Whether the address ends right after its host (with no port, path, query or fragment), so a
+/// trailing `:` glued onto it may be the start of a cut port.
+pub(crate) fn host_only(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if rest.contains(['/', '?', '#']) {
+        return false;
+    }
+    match rest.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').is_some_and(|(_, tail)| tail.is_empty()),
+        None => !rest.contains(':'),
+    }
+}
+
 /// Dots that a browser reads as label separators inside a host name.
 pub(crate) fn host_dot(c: char) -> bool {
     matches!(c, '\u{3002}' | '\u{ff0e}' | '\u{ff61}')

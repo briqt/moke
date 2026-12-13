@@ -52,20 +52,43 @@ fn a_short_split_never_joins_the_right_column() {
 fn an_ellipsis_before_padding_or_a_border_is_a_cut() {
     for (line, cols) in [
         ("\u{2502} https://docs.example.org... \u{2502}", 40),
+        ("\u{2502} https://docs.example.org...   \u{2502}", 40),
         ("see https://docs.example.org:80...  ok", 40),
         ("see https://docs.example.org...", 40),
         ("see https://docs.example.org/guide... ok", 50),
+        ("https://docs.example.org:   ", 40),
+        ("\u{2502} https://docs.example.org:   \u{2502}", 40),
+        ("http://[::1]:   ", 40),
     ] {
         let hit = at(&[line, ""], cols, (0, 10));
         assert!(!direct(&hit), "{line}: {hit:?}");
         if hit
             .url
             .as_deref()
-            .is_some_and(|u| !u.trim_start_matches("https://").contains('/'))
+            .is_some_and(|u| !u.split_once("://").unwrap().1.contains('/'))
         {
             // Even the host or port may be cut: copy only.
             assert!(!opens(&hit), "{line}: {hit:?}");
         }
+    }
+    // Sentence colons after a path or an explicit port still open directly.
+    for (line, expected) in [
+        (
+            "See https://docs.example.org/path: details",
+            "https://docs.example.org/path",
+        ),
+        (
+            "See https://docs.example.org:8080/path details",
+            "https://docs.example.org:8080/path",
+        ),
+        (
+            "See https://docs.example.org:8080: details",
+            "https://docs.example.org:8080",
+        ),
+    ] {
+        let hit = at(&[line, ""], 60, (0, 10));
+        assert_eq!(hit.url.as_deref(), Some(expected), "{line}");
+        assert!(direct(&hit), "{line}: {hit:?}");
     }
     // A border right after the address, with or without one blank.
     for line in [
@@ -102,12 +125,45 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
         assert!(direct(&hit));
     }
     // A list of addresses in one value is kept whole, but not opened without asking.
-    let list = "https://a.test/r?urls=https://b.test/b,https://c.test/c";
-    let line = format!("see {list} ok");
-    for col in [6, 30, 50] {
-        let hit = at(&[&line, ""], 70, (0, col));
-        assert_eq!(hit.url.as_deref(), Some(list), "{col}");
-        assert!(!direct(&hit));
+    for list in [
+        "https://a.test/r?urls=https://b.test/b,https://c.test/c",
+        "https://a.test/r?list=https://b.test/b+https://c.test/c",
+        "https://a.test/r?next=(https://b.test/b+https://c.test/c)",
+        "https://a.test/r?a=1url=https://b.test/b",
+    ] {
+        let line = format!("see {list} ok");
+        for col in [6, 25, line.len() as i32 - 6] {
+            let hit = at(&[&line, ""], 80, (0, col));
+            assert_eq!(hit.url.as_deref(), Some(list), "{list} at {col}");
+            assert!(!direct(&hit), "{list} at {col}: {hit:?}");
+        }
+    }
+    // Two addresses glued together by a scheme character (`.`, `+`, `-`, letter, digit) are never
+    // opened directly at any width, including soft-wrapped rows.
+    for glued in [
+        "https://a.test/a.https://b.test/b",
+        "https://a.test/a+https://b.test/b",
+        "https://a.test/a-https://b.test/b",
+        "https://a.test/axhttps://b.test/b",
+        "https://a.test/a1HTTP://b.test/b",
+    ] {
+        for width in [20usize, 24, 40, 70, 120] {
+            let rows = chunks(glued, width);
+            let wraps: Vec<usize> = (0..rows.len() - 1).collect();
+            let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
+            lines.push("$ ");
+            for i in 0..glued.len() {
+                let touch = ((i / width) as i32, (i % width) as i32);
+                let hit =
+                    recognize_selection(&screen(&lines, &wraps, width as i32, touch), ALL).unwrap();
+                assert_eq!(
+                    hit.url.as_deref(),
+                    Some(glued),
+                    "{glued} w={width} {touch:?}"
+                );
+                assert!(!direct(&hit), "{glued} w={width} {touch:?}: {hit:?}");
+            }
+        }
     }
 }
 
@@ -264,6 +320,37 @@ fn balanced(text: &str) -> bool {
     open.is_empty()
 }
 
+fn web_literal_offsets(text: &str) -> Vec<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for pat in ["http://", "https://"] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(pat) {
+            out.push(from + i);
+            from += i + pat.len();
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn valid_query_value_start(head: &str) -> bool {
+    let Some((_, query)) = head.split_once('?') else {
+        return false;
+    };
+    if query.contains('#') {
+        return false;
+    }
+    let item = query.rsplit(['?', '&']).next().unwrap_or("");
+    item.strip_suffix('=').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    })
+}
+
 /// Any address offered to open directly is a contiguous part of the source and meets the allow-list,
 /// whatever surrounds it.
 #[test]
@@ -281,6 +368,11 @@ fn every_direct_address_meets_the_allow_list() {
         "https://ex%61mple.com/x",
         "https://a.test/a|https://b.test/b",
         "https://a.test/r?next=(https://b.test/b)",
+        "https://a.test/a.https://b.test/b",
+        "https://a.test/a+https://b.test/b",
+        "https://a.test/a-http://b.test/b",
+        "https://a.test/a9HTTPS://b.test/b",
+        "https://a.test/r?list=https://b.test/b+https://c.test/c",
     ];
     let before = [
         "", "", "(", "[", "<", "\"", "'", "url=", "|", "\u{2502}", "x", "see:", "\u{ff08}", "a|",
@@ -308,6 +400,12 @@ fn every_direct_address_meets_the_allow_list() {
         "\u{ff08}1\u{ff09}",
         ":80",
         ":",
+        ":   \u{2502}",
+        "...   \u{2502}",
+        ".https://b.test/b",
+        "+https://b.test/b",
+        "-http://b.test/b",
+        "xHTTPS://b.test/b",
         ")[b](https://b.test/b)",
     ];
     let lead = ["", "see ", "  ", "\u{2502} ", "| "];
@@ -368,12 +466,37 @@ fn every_direct_address_meets_the_allow_list() {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')),
                 "{what}"
             );
-            // Any other scheme in the token sits inside brackets or a query value, or the address is
-            // wrapped in a pair of its own.
-            let wrapped = row[token_start..start].ends_with(['(', '[', '<', '"', '\''])
-                && row[end..].starts_with([')', ']', '>', '"', '\'']);
-            let others = token.matches("://").count();
-            if others > url.matches("://").count() {
+            // A bare colon glued right after a host without port is never opened directly.
+            let after_scheme = url.split_once("://").unwrap().1;
+            if !after_scheme.contains(['/', '?', '#', ':']) {
+                assert!(!row[end..].starts_with(':'), "{what}");
+            }
+            // Every case-insensitive `http://` or `https://` literal inside the token must be the
+            // address itself, a bracketed or `?name=`/`&name=` value inside it, or outside a
+            // wrapped address.
+            let wrapped = (row[token_start..start].ends_with(['(', '[', '<', '"', '\''])
+                && row[end..].starts_with([')', ']', '>', '"', '\'']))
+                || (row[token_start..start].ends_with('\u{ff08}')
+                    && row[end..].starts_with('\u{ff09}'));
+            let addr_rel = (start - token_start)..(end - token_start);
+            for pos in web_literal_offsets(token) {
+                if pos == addr_rel.start {
+                    continue;
+                }
+                if addr_rel.contains(&pos) {
+                    let head = &url[..pos - addr_rel.start];
+                    let in_brackets = head.ends_with([
+                        '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
+                    ]);
+                    assert!(
+                        valid_query_value_start(head) || in_brackets,
+                        "{what} embedded web literal at {pos} (head={head:?})"
+                    );
+                } else {
+                    assert!(wrapped, "{what} outside web literal at {pos}");
+                }
+            }
+            if token.matches("://").count() > url.matches("://").count() {
                 assert!(wrapped, "{what}");
             }
         }

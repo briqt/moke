@@ -48,6 +48,53 @@ fn schemes(text: &str, range: Range<usize>) -> Vec<usize> {
     starts
 }
 
+/// Every byte offset within `range` where a literal `http://` or `https://` (in any letter case)
+/// or another `scheme://` begins, even when glued onto letters, digits, `.`, `+` or `-`.
+fn all_schemes(text: &str, range: Range<usize>) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = schemes(text, range.clone());
+    let mut from = range.start;
+    while let Some(i) = text[from..range.end].find("://") {
+        let colon = from + i;
+        let literal = if colon >= range.start + 5
+            && bytes[colon - 5..colon].eq_ignore_ascii_case(b"https")
+        {
+            Some(colon - 5)
+        } else if colon >= range.start + 4 && bytes[colon - 4..colon].eq_ignore_ascii_case(b"http")
+        {
+            Some(colon - 4)
+        } else {
+            None
+        };
+        if let Some(s) = literal
+            && !starts.contains(&s)
+        {
+            starts.push(s);
+        }
+        from = colon + 3;
+    }
+    starts.sort_unstable();
+    starts
+}
+
+/// Whether `head` (from the start of an outer address up to an embedded scheme) ends right at the
+/// value start of a query parameter (`?name=` or `&name=`, before any `#`).
+fn query_value_start(head: &str) -> bool {
+    let Some((_, query)) = head.split_once('?') else {
+        return false;
+    };
+    if query.contains('#') {
+        return false;
+    }
+    let item = query.rsplit(['?', '&']).next().unwrap_or("");
+    item.strip_suffix('=').is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    })
+}
+
 fn closer(open: char) -> Option<char> {
     Some(match open {
         '(' => ')',
@@ -89,19 +136,6 @@ fn balanced(text: &str) -> bool {
         }
     }
     open.is_empty()
-}
-
-/// Whether `text` leaves a bracket open.
-fn unclosed(text: &str) -> bool {
-    let mut depth = 0i32;
-    for c in text.chars() {
-        if BRACKETS.iter().any(|(o, _)| *o == c) {
-            depth += 1;
-        } else if BRACKETS.iter().any(|(_, close)| *close == c) {
-            depth -= 1;
-        }
-    }
-    depth > 0
 }
 
 /// Where `text` closes a round or square bracket it did not open.
@@ -396,21 +430,27 @@ impl Line {
                 return false;
             }
         }
+        // A bare colon right after a host with no port (`https://docs.example.org:`) may be a port
+        // whose digits were cut off; a colon after a path or an explicit port is ordinary punctuation.
+        if url::host_only(&self.text[address.clone()]) && after.starts_with(':') {
+            return false;
+        }
         if self.text[address.clone()].ends_with('~')
             || text.ends_with(['~', '…'])
             || text.ends_with("..")
         {
             return false;
         }
-        // Schemes other than the address's own.
-        for s in schemes(&self.text, token.clone()) {
+        // Schemes other than the address's own, including `http(s)://` glued onto letters, digits,
+        // `.`, `+` or `-` (`a.https://...`, `?list=https://...+https://...`).
+        for s in all_schemes(&self.text, token.clone()) {
             if s == address.start {
                 continue;
             }
             if address.contains(&s) {
                 let head = &self.text[address.start..s];
-                let in_query = head.ends_with('=') && head.contains('?');
-                if !in_query && !unclosed(head) {
+                let in_brackets = head.ends_with(|c| BRACKETS.iter().any(|(o, _)| *o == c));
+                if !query_value_start(head) && !in_brackets {
                     return false;
                 }
             } else if !wrapped {
