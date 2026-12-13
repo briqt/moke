@@ -870,6 +870,52 @@ impl<'a> Grid<'a> {
         self.traced_url_with_origin(a, pane, upper_end).0
     }
 
+    /// Checks without recursion whether wide right padding `p_prev > 4.min(width / 10)` on `prev`
+    /// is backed by a neighboring row (`prev - 1`, `prev - 2`, or `cur + 1`) ending near `prev_end`.
+    fn has_upward_margin_neighbor(
+        &self,
+        prev: usize,
+        cur: usize,
+        pane: &Range<i32>,
+        prev_end: i32,
+        prev_has_scheme: bool,
+    ) -> bool {
+        let ok = |idx: usize, allow_own_start: bool| -> Option<bool> {
+            if !self.pane_clean(idx, pane) || self.rows[idx].has_unconfirmed_border(pane) {
+                return None;
+            }
+            let s = self.first_non_blank(idx, pane)?;
+            let e = self.last_non_blank_end(idx, pane);
+            if e <= s {
+                return None;
+            }
+            let seg = self.rows[idx].segment(&(s..e))?;
+            if horizontal_rule(&seg)
+                || is_prompt(&seg)
+                || !seg.chars().any(char::is_alphanumeric)
+                || (!allow_own_start && is_standalone_link_line(&seg))
+            {
+                return None;
+            }
+            Some((prev_end - 1..=prev_end + 1).contains(&e))
+        };
+        if let Some(p1) = prev.checked_sub(1) {
+            match ok(p1, !prev_has_scheme) {
+                Some(true) => return true,
+                Some(false) => {
+                    if let Some(p2) = prev.checked_sub(2)
+                        && ok(p2, false) == Some(true)
+                    {
+                        return true;
+                    }
+                }
+                None => {}
+            }
+        }
+        let next = cur + 1;
+        next < self.rows.len() && ok(next, false) == Some(true)
+    }
+
     fn traced_url_with_origin(
         &self,
         a: usize,
@@ -883,33 +929,92 @@ impl<'a> Grid<'a> {
         let mut parts: Vec<(usize, String)> = vec![(a, first_tail)];
         let mut cur = a;
         while cur > 0 && parts.len() < MAX_MARGIN_TRACE {
-            let cur_tail = &parts.last().unwrap().1;
-            let cur_opener = cur_tail.trim_start_matches([
-                '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}', '\u{300a}',
-                '\u{201c}', '\u{2018}',
-            ]);
             let prev = cur - 1;
+            let hint_join = self.hint.as_ref().and_then(|h| {
+                (h.pane == *pane && prev >= h.first && cur - h.first < h.joins.len())
+                    .then(|| h.joins[prev - h.first])
+            });
+            if hint_join == Some(false) {
+                break;
+            }
             let soft_wrapped = *pane == (0..self.columns) && self.rows[prev].wraps;
-            if (!soft_wrapped && starts_web_address(cur_opener))
-                || Some(cur_start) != self.first_non_blank(cur, pane)
-                || cur_start - pane.start > max_indent
+            let explicit_join = hint_join == Some(true) || soft_wrapped;
+            if !self.pane_clean(prev, pane)
+                || (!explicit_join && self.rows[prev].has_unconfirmed_border(pane))
             {
                 break;
             }
-            if !self.pane_clean(prev, pane) || self.rows[prev].has_unconfirmed_border(pane) {
-                break;
-            }
-            let prev_end = if soft_wrapped {
+            let prev_end = if explicit_join {
                 pane.end
             } else {
                 self.last_non_blank_end(prev, pane)
             };
-            if prev_end <= pane.start || pane.end - prev_end > max_pad {
+            if prev_end <= pane.start || (!explicit_join && pane.end - prev_end > max_pad) {
                 break;
             }
             let (tail, start_col) = upper_tail_at(&self.rows[prev], pane.start..prev_end);
             if tail.is_empty() {
                 break;
+            }
+            if !explicit_join {
+                let cur_tail = parts.last().unwrap().1.as_str();
+                let cur_opener = cur_tail.trim_start_matches([
+                    '(', '[', '<', '{', '"', '\'', '`', '\u{ff08}', '\u{3010}', '\u{300c}',
+                    '\u{300a}', '\u{201c}', '\u{2018}',
+                ]);
+                if Some(cur_start) != self.first_non_blank(cur, pane)
+                    || cur_start - pane.start > max_indent
+                    || starts_web_address(cur_opener)
+                {
+                    break;
+                }
+                // Without a soft-wrap marker or verified pane lines, a row whose leading URL run
+                // already contains `://` (including tight labeled links such as `url=https://...`
+                // or `URL:https://...`) starts its own link unless it completes a split `http(s)`
+                // scheme across a full-width seam.
+                if let Some(i) = cur_tail.find("://")
+                    && !(prev_end == pane.end
+                        && cur_start == pane.start
+                        && splits_scheme(&tail, &cur_tail[..i]))
+                {
+                    break;
+                }
+                let p_prev = pane.end - prev_end;
+                let i_cur = cur_start - pane.start;
+                if p_prev > 0 || i_cur > 0 {
+                    if tail.ends_with("..")
+                        || tail.ends_with('~')
+                        || cur_tail.contains("//")
+                        || is_path_line_diagnostic(cur_tail)
+                    {
+                        break;
+                    }
+                    let cur_clean = crate::url::trim_end(cur_tail);
+                    if incomplete_trailing_pct_needed(&tail) == 0
+                        && !tail.ends_with('=')
+                        && (cur_tail.starts_with("./")
+                            || cur_tail.starts_with("../")
+                            || cur_tail.starts_with("~/")
+                            || is_standalone_file_path(cur_clean, p_prev, i_cur))
+                    {
+                        break;
+                    }
+                    let narrow_prev = (1..=4.min(width / 10)).contains(&p_prev);
+                    if p_prev > 0 && !narrow_prev {
+                        let prev_has_scheme = !schemes(&tail, 0..tail.len()).is_empty();
+                        if prev_end < pane.start + (width * 3 / 4)
+                            || !self.has_upward_margin_neighbor(
+                                prev,
+                                cur,
+                                pane,
+                                prev_end,
+                                prev_has_scheme,
+                            )
+                        {
+                            break;
+                        }
+                    }
+                }
             }
             parts.push((prev, tail));
             cur_start = start_col;
@@ -1256,10 +1361,17 @@ impl<'a> Grid<'a> {
             return false;
         }
         let traced = self.traced_url_before(a, pane, upper_end);
-        let Some(&first) = schemes(&traced, 0..traced.len()).first() else {
+        let starts = schemes(&traced, 0..traced.len());
+        let Some(&first) = starts.first() else {
             return false;
         };
-        let raw_url = &traced[first..];
+        let mut current = first;
+        for &next in &starts[1..] {
+            if unbalanced_close(&traced[current..next]).is_some() {
+                current = next;
+            }
+        }
+        let raw_url = &traced[current..];
         if !crate::url::authority_ends(raw_url) {
             return false;
         }

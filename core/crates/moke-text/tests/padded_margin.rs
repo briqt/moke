@@ -1691,3 +1691,193 @@ fn digit_percent_seams_keep_origin_margin_support_and_labeled_neighbor_links_do_
         assert_eq!(at(&above, 33, (2, 0)).url, None, "above {labeled}");
     }
 }
+
+#[test]
+fn tight_labeled_current_links_ignore_preceding_links_across_completions_failures_and_neighbors() {
+    // R5-M1a: 29-col content block in single-pane (29 cols), left split pane (60 cols, `│` at 29),
+    // and right split pane (36 cols, `│` at 6). Varying row 0 between `""`,
+    // `"url=https://example.org:443"`, and `"https://docs.example.org"` must NEVER alter the target,
+    // risk flags, candidates, or spans of a tight-labeled link on row 1 (`url=` / `URL:`).
+    let layouts_4 = |r0: &str, r1: &str, r2: &str, r3: &str| -> Vec<(i32, i32, Vec<String>)> {
+        let pad29 = |s: &str| format!("{s:<29}");
+        vec![
+            (
+                29,
+                0,
+                vec![
+                    r0.to_string(),
+                    r1.to_string(),
+                    r2.to_string(),
+                    r3.to_string(),
+                    String::new(),
+                ],
+            ),
+            (
+                60,
+                0,
+                vec![
+                    format!("{}│ other", pad29(r0)),
+                    format!("{}│ other", pad29(r1)),
+                    format!("{}│ other", pad29(r2)),
+                    format!("{}│ other", pad29(r3)),
+                    format!("{}│ other", " ".repeat(29)),
+                ],
+            ),
+            (
+                36,
+                7,
+                vec![
+                    format!("left  │{}", pad29(r0)),
+                    format!("left  │{}", pad29(r1)),
+                    format!("left  │{}", pad29(r2)),
+                    format!("left  │{}", pad29(r3)),
+                    format!("left  │{}", " ".repeat(29)),
+                ],
+            ),
+        ]
+    };
+
+    let row0_variants = [
+        "",
+        "url=https://example.org:443",
+        "https://docs.example.org",
+    ];
+    let row1_variants = ["url=https://example.org/abc", "URL:https://example.org/abc"];
+    let short_url = "https://example.org/abc";
+
+    for r0 in row0_variants {
+        for r1 in row1_variants {
+            // 1. Valid 3-row percent completions (`24 digits + %2` + `Fabc` and `25 digits + %` + `2Fabc`).
+            for (r2, r3, expected_url) in [
+                (
+                    "123456789012345678901234%2",
+                    "Fabc",
+                    "https://example.org/abc123456789012345678901234%2Fabc",
+                ),
+                (
+                    "1234567890123456789012345%",
+                    "2Fabc",
+                    "https://example.org/abc1234567890123456789012345%2Fabc",
+                ),
+            ] {
+                for (cols, base, owned_rows) in layouts_4(r0, r1, r2, r3) {
+                    let rows: Vec<&str> = owned_rows.iter().map(String::as_str).collect();
+                    let expected_spans = vec![
+                        GridSpan {
+                            row: 1,
+                            start_col: base + 4,
+                            end_col: base + 27,
+                        },
+                        GridSpan {
+                            row: 2,
+                            start_col: base,
+                            end_col: base + r2.len() as i32,
+                        },
+                        GridSpan {
+                            row: 3,
+                            start_col: base,
+                            end_col: base + r3.len() as i32,
+                        },
+                    ];
+                    let mut touches: Vec<(i32, i32)> = (4..27).map(|c| (1, base + c)).collect();
+                    touches.extend([(2, base + 1), (2, base + 20), (3, base), (3, base + 2)]);
+                    for touch in touches {
+                        let hit = at(&rows, cols, touch);
+                        assert_eq!(
+                            hit.url.as_deref(),
+                            Some(expected_url),
+                            "r0={r0:?} r1={r1} r2={r2} cols={cols} touch={touch:?}"
+                        );
+                        assert!(hit.inferred);
+                        assert_eq!(hit.spans, expected_spans);
+                        assert_eq!(hit.joins, [23, 49]);
+                        assert_eq!(
+                            hit.candidates
+                                .iter()
+                                .map(|c| c.url.as_str())
+                                .collect::<Vec<_>>(),
+                            [short_url]
+                        );
+                    }
+                }
+            }
+
+            // 2. Uncompleted percent escapes (`ZZZ` or `""` on row 3): every touch on row 1's 23 URL
+            // cells must require confirmation (`!direct`) with zero invalid `%` / `%2` candidates.
+            for r2 in ["123456789012345678901234%2", "1234567890123456789012345%2"] {
+                for bad_r3 in ["ZZZ", ""] {
+                    for (cols, base, owned_rows) in layouts_4(r0, r1, r2, bad_r3) {
+                        let rows: Vec<&str> = owned_rows.iter().map(String::as_str).collect();
+                        let expected_span = vec![GridSpan {
+                            row: 1,
+                            start_col: base + 4,
+                            end_col: base + 27,
+                        }];
+                        for c in 4..27 {
+                            let hit1 = at(&rows, cols, (1, base + c));
+                            assert_eq!(hit1.url.as_deref(), Some(short_url));
+                            assert_eq!(hit1.spans, expected_span);
+                            assert!(
+                                !direct(&hit1) && hit1.needs_confirm && hit1.candidates.is_empty(),
+                                "r0={r0:?} r1={r1} r2={r2} r3={bad_r3:?} cols={cols} col={c}: {hit1:?}"
+                            );
+                        }
+                        let hit2 = at(&rows, cols, (2, base + 1));
+                        assert_eq!(hit2.url, None);
+                        assert!(hit2.candidates.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    // R5-M1b: 33-col neighbor links above a tight-labeled link (`url=https://example.org/ab` or
+    // `URL:https://example.org/ab`, 26 cols, p=7) must never supply fake repeated-right-margin
+    // evidence to join `bcdef` on row 2.
+    for prev_link in [
+        "",
+        "https://example.org/docs/b",
+        "url=https://example.org:443",
+        "官网：https://example.org/",
+    ] {
+        for cur_link in ["url=https://example.org/ab", "URL:https://example.org/ab"] {
+            let rows = [prev_link, cur_link, "bcdef", ""];
+            let hit1 = at(&rows, 33, (1, 12));
+            assert_eq!(
+                hit1.url.as_deref(),
+                Some("https://example.org/ab"),
+                "prev={prev_link:?} cur={cur_link}"
+            );
+            assert!(
+                !hit1.inferred && hit1.candidates.is_empty(),
+                "prev={prev_link:?} cur={cur_link}: {hit1:?}"
+            );
+            assert_eq!(
+                hit1.spans,
+                [GridSpan {
+                    row: 1,
+                    start_col: 4,
+                    end_col: 26,
+                }]
+            );
+            assert_eq!(
+                at(&rows, 33, (2, 1)).url,
+                None,
+                "prev={prev_link:?} cur={cur_link}"
+            );
+        }
+    }
+
+    // Unjoined wide-margin URL on row 0 (`p = 7` on 33 cols) also cannot be borrowed by row 1..2.
+    let unjoined_33 = [
+        "https://example.org/docs/b",
+        "123456789012345678901234%2",
+        "Fabc",
+        "",
+    ];
+    let hit_u0 = at(&unjoined_33, 33, (0, 8));
+    assert_eq!(hit_u0.url.as_deref(), Some("https://example.org/docs/b"));
+    assert!(!hit_u0.inferred);
+    assert_eq!(at(&unjoined_33, 33, (1, 2)).url, None);
+    assert_eq!(at(&unjoined_33, 33, (2, 0)).url, None);
+}
