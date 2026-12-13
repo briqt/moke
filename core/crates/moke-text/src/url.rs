@@ -18,7 +18,8 @@ fn unsafe_char(c: char) -> bool {
         | '\u{2026}')
 }
 
-/// The inner option is populated only for authorities that support local forwarding.
+/// The inner option is populated for every loopback authority: such an address can only be reached through
+/// local forwarding, never opened as it is.
 pub(crate) fn parse(url: &str) -> Option<Option<ForwardEndpoint>> {
     let (scheme, rest) = url.split_once("://")?;
     let default_port = if scheme.eq_ignore_ascii_case("https") {
@@ -46,7 +47,15 @@ pub(crate) fn parse(url: &str) -> Option<Option<ForwardEndpoint>> {
         } else {
             Some(tail.strip_prefix(':')?)
         };
-        (addr.is_loopback().then_some("::1"), port)
+        let local = if addr.is_loopback() {
+            Some("::1".to_string())
+        } else if addr.is_unspecified() {
+            Some("localhost".to_string())
+        } else {
+            // An IPv4-mapped loopback address reaches this device's own loopback as well.
+            addr.to_ipv4_mapped().and_then(ipv4_local)
+        };
+        (local, port)
     } else {
         let (raw, port) = authority
             .split_once(':')
@@ -75,15 +84,12 @@ pub(crate) fn parse(url: &str) -> Option<Option<ForwardEndpoint>> {
                 .or_else(|| last.strip_prefix("0X"))
                 .is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit()));
         let local = if numeric {
-            let addr: Ipv4Addr = host.parse().ok()?;
-            match addr.octets() {
-                [127, 0, 0, 1] => Some("127.0.0.1"),
-                [0, 0, 0, 0] => Some("localhost"),
-                _ => None,
-            }
+            // Short, octal and hexadecimal spellings are refused here.
+            ipv4_local(host.parse().ok()?)
         } else {
-            host.eq_ignore_ascii_case("localhost")
-                .then_some("localhost")
+            // Browsers resolve every name under `localhost` to the device itself.
+            let lower = host.to_ascii_lowercase();
+            (lower == "localhost" || lower.ends_with(".localhost")).then(|| "localhost".to_string())
         };
         (local, port)
     };
@@ -94,10 +100,19 @@ pub(crate) fn parse(url: &str) -> Option<Option<ForwardEndpoint>> {
         Some(_) => return None,
         None => default_port,
     };
-    Some(local.map(|host| ForwardEndpoint {
-        host: host.into(),
-        port,
-    }))
+    Some(local.map(|host| ForwardEndpoint { host, port }))
+}
+
+/// The remote target for an IPv4 address the phone's browser would resolve to the phone itself: the whole
+/// loopback block, and the unspecified address.
+fn ipv4_local(addr: Ipv4Addr) -> Option<String> {
+    if addr.is_loopback() {
+        Some(addr.to_string())
+    } else if addr.is_unspecified() {
+        Some("localhost".into())
+    } else {
+        None
+    }
 }
 
 pub fn forward_endpoint(url: &str) -> Option<ForwardEndpoint> {
