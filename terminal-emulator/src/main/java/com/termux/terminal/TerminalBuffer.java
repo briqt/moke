@@ -134,7 +134,8 @@ public final class TerminalBuffer {
     }
 
     public String getWordAtLocation(int x, int y) {
-        if (x < 0 || x >= mColumns || y < 0 || y >= mScreenRows) return "";
+        final int minRow = -getActiveTranscriptRows();
+        if (x < 0 || x >= mColumns || y < minRow || y >= mScreenRows) return "";
         TerminalRow targetRow = mLines[externalToInternalRow(y)];
         if (targetRow == null) return "";
         int targetEffectiveCols = (getLineWrap(y) && targetRow.mWideCharSkippedLastCol)
@@ -147,7 +148,7 @@ public final class TerminalBuffer {
         // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
         int y1 = y;
         int y2 = y;
-        while (y1 > 0 && !getSelectedText(0, y1 - 1, mColumns, y, true, true).contains("\n")) {
+        while (y1 > minRow && !getSelectedText(0, y1 - 1, mColumns, y, true, true).contains("\n")) {
             y1--;
         }
         while (y2 + 1 < mScreenRows && !getSelectedText(0, y, mColumns, y2 + 1, true, true).contains("\n")) {

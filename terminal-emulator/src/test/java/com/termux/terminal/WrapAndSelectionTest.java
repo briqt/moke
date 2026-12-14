@@ -206,4 +206,67 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         assertLinesAre("ABCD", "EQRH", "ISTL", "MNOP");
         assertFalse(mTerminal.getScreen().getLineWrap(1));
     }
+
+    public void testProtectedWideGlyphSelectiveEraseAndDecsedMultiRowBounds() {
+        // MF4: Protected wide character occupying last two physical columns survives DECSEL and DECSERA with wrap intact.
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中F\033[0\"q\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中F", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中F\033[0\"q\033[1;1;1;5${");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中F", mTerminal.getScreen().getTranscriptText());
+
+        // Partial DECSERA touching only the trailing half of a protected wide character also preserves it and wrap.
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中F\033[0\"q\033[1;5;1;5${");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abc中F", mTerminal.getScreen().getTranscriptText());
+
+        // Protected wide character ending at effective last column (with dead skipped cell at col 4) survives DECSEL.
+        withTerminalSized(5, 3).enterString("ab\033[1\"q中国\033[0\"q\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("中国", mTerminal.getScreen().getTranscriptText());
+
+        // SF1: DECSED mode 1 (start of display to cursor) erases full width of preceding rows and clears their wrap.
+        withTerminalSized(5, 3).enterString("abcdefghijk\033[2;3H\033[?1J");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().getLineWrap(1));
+        assertLinesAre("     ", "   ij", "k    ");
+        assertEquals("ijk", mTerminal.getScreen().getTranscriptText());
+
+        // SF1: DECSED mode 0 (cursor to end of display) erases full width of following rows.
+        withTerminalSized(5, 3).enterString("abcdefghijk\033[2;3H\033[?0J");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+        assertLinesAre("abcde", "fg   ", "     ");
+        assertEquals("abcdefg", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testMarginBackspaceScrollRegionGuardsDecalnHistoryAndTranscriptWordLookup() {
+        // SF2: Backspace across DECLRMM horizontal-margin autowrap rewinds cursor without physical mLineWrap.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\b\bZ");
+        assertLinesAre(" ABZ ", " D   ", "     ");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+
+        // SF3: IL, DL, and RI outside the vertical scrolling region do not shift or scroll the region; RI above topMargin steps up.
+        withTerminalSized(5, 4).enterString("11111\r\n22222\r\n33333\r\n44444\033[2;3r\033[1;1H\033[L\033[M\033M");
+        assertLinesAre("11111", "22222", "33333", "44444");
+        assertCursorAt(0, 0);
+
+        // SF3: IL and DL inside DECLRMM left/right margins shift only the margin columns.
+        withTerminalSized(5, 4).enterString("ABCDE\r\nFGHIJ\r\nKLMNO\r\nPQRST\033[2;3r\033[?69h\033[2;4s\033[2;2H\033[L");
+        assertLinesAre("ABCDE", "F   J", "KGHIJ".replace("KGHIJ", "KGHIO"), "PQRST");
+        withTerminalSized(5, 4).enterString("ABCDE\r\nFGHIJ\r\nKLMNO\r\nPQRST\033[2;3r\033[?69h\033[2;4s\033[2;2H\033[M");
+        assertLinesAre("ABCDE", "FLMNJ", "K   O", "PQRST");
+
+        // SF4: DECALN clears wrap between last transcript row (-1) and overwritten screen row 0.
+        withTerminalSized(5, 4).enterString("abcdefghijklmnopqrstu\033#8");
+        assertFalse(mTerminal.getScreen().getLineWrap(-1));
+        assertEquals("abcde\nEEEEE\nEEEEE\nEEEEE\nEEEEE", mTerminal.getScreen().getTranscriptText());
+
+        // SF5: getWordAtLocation supports negative transcript row coordinates.
+        withTerminalSized(5, 2).enterString("abcdefghijk");
+        assertEquals("abcdefghijk", mTerminal.getScreen().getWordAtLocation(0, -1));
+    }
 }

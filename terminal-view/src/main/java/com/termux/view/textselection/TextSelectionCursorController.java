@@ -149,11 +149,15 @@ public class TextSelectionCursorController implements CursorController {
         }
     }
     
-    private boolean prepareMenu(Menu menu) {
+    private boolean canClipboardPaste() {
         ClipboardManager clipboard = (ClipboardManager) terminalView.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        boolean canPaste = clipboard != null && clipboard.hasPrimaryClip();
+        return clipboard != null && clipboard.hasPrimaryClip();
+    }
+
+    private boolean prepareMenu(Menu menu) {
         int show = MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT;
         if (content == null) {
+            boolean canPaste = canClipboardPaste();
             mPreparedItems = java.util.Collections.emptyList();
             boolean added = menu.size() == 0;
             if (added) {
@@ -176,6 +180,7 @@ public class TextSelectionCursorController implements CursorController {
         }
         java.util.List<SelectionContent.Item> items = content.actions(free);
         mPreparedItems = items;
+        Boolean canPasteLazy = null;
         boolean changed = items.size() != menu.size();
         for (SelectionContent.Item item : items) {
             MenuItem existing = menu.findItem(item.id);
@@ -188,7 +193,11 @@ public class TextSelectionCursorController implements CursorController {
                 entry = menu.add(Menu.NONE, item.id, Menu.NONE, item.title);
                 entry.setShowAsAction(show);
             }
-            boolean enabled = !item.paste || canPaste;
+            boolean enabled = true;
+            if (item.paste) {
+                if (canPasteLazy == null) canPasteLazy = canClipboardPaste();
+                enabled = canPasteLazy;
+            }
             if (entry.isEnabled() != enabled) {
                 entry.setEnabled(enabled);
                 changed = true;

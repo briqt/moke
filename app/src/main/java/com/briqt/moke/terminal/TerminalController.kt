@@ -535,7 +535,7 @@ class TerminalController(
         fun onHostFocusChanged(focused: Boolean) {
             if (!focused) {
                 hostLostFocusSinceOpen = true
-            } else if (awaitPopupFocus && popupFocusObserved) {
+            } else if (hostLostFocusSinceOpen || (awaitPopupFocus && popupFocusObserved)) {
                 consentRevoked = true
             }
         }
@@ -544,7 +544,7 @@ class TerminalController(
             consentRevoked = true
         }
 
-        fun activeToken(popupFocused: Boolean = true, hostFocused: Boolean = popupFocused): PasteConsentToken? {
+        fun activeToken(popupFocused: Boolean = true): PasteConsentToken? {
             if (!awaitPopupFocus) {
                 if (!popupFocused) {
                     consentRevoked = true
@@ -555,15 +555,11 @@ class TerminalController(
                     consentRevoked = true
                     return null
                 }
+            } else if (popupFocused) {
+                onPopupFocusChanged(true)
             } else {
-                when {
-                    popupFocused -> onPopupFocusChanged(true)
-                    !hostLostFocusSinceOpen && hostFocused -> tryMintOnce()
-                    else -> {
-                        consentRevoked = true
-                        return null
-                    }
-                }
+                consentRevoked = true
+                return null
             }
             if (!bound || consentRevoked) return null
             val token = mintedToken ?: return null
@@ -621,14 +617,6 @@ class TerminalController(
         paste(session, expectedUpload = expectedUpload, token = token)
     }
 
-    /** Pastes into the currently attached session; upload consent holds only when [expectedUpload] and [token] match. */
-    internal fun pasteFromSelection(
-        token: PasteConsentToken? = null,
-        expectedUpload: Boolean = token != null,
-    ) {
-        val session = view?.currentSession ?: return
-        paste(session, expectedUpload = expectedUpload, token = token)
-    }
 
     /** Synchronizes the highlighted per-row spans and selection handles for the primary recognized target (`choice == 0`). */
     internal fun updateEntitySelection(link: ContentSelection, choice: Int) {
@@ -707,17 +695,16 @@ class TerminalController(
                 action == TextAction.COPY,
             )
         }
-        var shownPasteAnnouncesUpload = false
         fun itemFor(action: TextAction): SelectionContent.Item {
             if (action != TextAction.PASTE) return staticItems.getValue(action)
             val pasteState = pasteSession?.currentState(
                 windowFocused = view.hasWindowFocus(),
                 clipVersion = clipboardVersion.value,
             ) ?: selectionPasteState(mintConsentToken = false)
-            shownPasteAnnouncesUpload = pasteState.announcesUpload
+            val itemId = if (pasteState.announcesUpload) ITEM_PASTE_UPLOAD else ITEM_PASTE_PLAIN
             val titleRes = if (pasteState.announcesUpload) R.string.attach_paste_upload else R.string.paste_text
             return SelectionContent.Item(
-                TextAction.PASTE.ordinal + 1,
+                itemId,
                 view.context.getString(titleRes),
                 true,
                 false,
@@ -762,15 +749,21 @@ class TerminalController(
 
             override fun perform(id: Int, free: Boolean, selectedText: String) {
                 if (this@TerminalController.view !== view || view.currentSession !== session) return
+                val allowed = allowedActions(free)
+                if (id == ITEM_PASTE_PLAIN || id == ITEM_PASTE_UPLOAD) {
+                    if (TextAction.PASTE !in allowed) return
+                    val expectedUpload = id == ITEM_PASTE_UPLOAD
+                    paste(
+                        session,
+                        expectedUpload = expectedUpload,
+                        token = if (expectedUpload) pasteSession?.activeToken(view.hasWindowFocus()) else null,
+                    )
+                    return
+                }
                 val action = TextAction.entries.getOrNull(id - 1) ?: return
-                if (action !in allowedActions(free)) return
+                if (action !in allowed || action == TextAction.PASTE) return
                 when (action) {
                     TextAction.COPY -> setClipboard(selectedText)
-                    TextAction.PASTE -> paste(
-                        session,
-                        expectedUpload = shownPasteAnnouncesUpload,
-                        token = pasteSession?.activeToken(view.hasWindowFocus()),
-                    )
                     TextAction.COPY_LINK -> if (selected != null) {
                         performContentAction(TextAction.COPY_LINK, selected, choice = 0)
                     }
@@ -870,6 +863,8 @@ class TerminalController(
     override fun logStackTrace(tag: String?, e: Exception?) { Log.e(tag ?: TAG, "", e) }
 
     companion object {
+        internal val ITEM_PASTE_PLAIN: Int = TextAction.PASTE.ordinal + 1
+        internal val ITEM_PASTE_UPLOAD: Int = TextAction.entries.size + 1
         private const val TAG = "moke"
         /** Directory reports kept for the rows on screen and in scrollback. */
         private const val MAX_REPORTS = 512

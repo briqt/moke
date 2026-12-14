@@ -284,7 +284,7 @@ class SelectionGestureTest {
         val cm = view.context.getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("", "pasted-cmd"))
         assertTrue(controller.selectionPasteState().canPaste)
-        controller.pasteFromSelection()
+        controller.pasteFromMenu(view.currentSession, expectedUpload = false, token = null)
         assertEquals("pasted-cmd", output.toString("UTF-8"))
         assertFalse(view.isSelectingText)
         output.reset()
@@ -764,7 +764,7 @@ class SelectionGestureTest {
         val consentA = controller.selectionPasteState()
         assertTrue(consentA.canPaste && consentA.announcesUpload)
         assertNotNull(consentA.token)
-        controller.pasteFromSelection(consentA.token)
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = consentA.token)
         assertEquals(listOf(listOf(imageA) to true), uploads)
         uploads.clear()
 
@@ -773,7 +773,7 @@ class SelectionGestureTest {
         val beforeSameMimeSwap = controller.selectionPasteState()
         assertTrue(beforeSameMimeSwap.announcesUpload)
         cm.setPrimaryClip(imageClip(imageB))
-        controller.pasteFromSelection(beforeSameMimeSwap.token)
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeSameMimeSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
@@ -781,7 +781,7 @@ class SelectionGestureTest {
         cm.setPrimaryClip(imageClip(imageA))
         val beforeMultiSwap = controller.selectionPasteState()
         cm.setPrimaryClip(imageClip(imageA, imageB))
-        controller.pasteFromSelection(beforeMultiSwap.token)
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeMultiSwap.token)
         assertEquals(listOf(listOf(imageA, imageB) to false), uploads)
         uploads.clear()
 
@@ -791,7 +791,7 @@ class SelectionGestureTest {
         assertFalse(beforeTextToFileSwap.announcesUpload)
         assertNull(beforeTextToFileSwap.token)
         cm.setPrimaryClip(imageClip(imageB))
-        controller.pasteFromSelection(beforeTextToFileSwap.token)
+        controller.pasteFromMenu(view.currentSession, expectedUpload = false, token = beforeTextToFileSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
@@ -1006,6 +1006,39 @@ class SelectionGestureTest {
             assertEquals(0, output.size())
             assertTrue(uploads.isEmpty())
 
+            // MF1: Pointer ACTION_DOWN on "Upload and paste" -> file-to-text swap & recomposition to "Paste" -> ACTION_UP
+            // cancels the in-flight press and injects zero bytes into the terminal.
+            output.reset()
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            val popupDecor = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                .first { it !== compActivity.window.decorView }
+            val downBounds = checkNotNull(findTagAcrossRoots("menu_paste")).boundsInRoot
+            val cx = (downBounds.left + downBounds.right) * 0.5f
+            val cy = (downBounds.top + downBounds.bottom) * 0.5f
+            val downTime = 20_000L
+            MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, cx, cy, 0).also {
+                popupDecor.dispatchTouchEvent(it)
+                it.recycle()
+            }
+            measureCompose()
+            cm.setPrimaryClip(ClipData.newPlainText("osc52", "echo swapped-on-up\n"))
+            measureCompose()
+            MotionEvent.obtain(downTime, downTime + 40L, MotionEvent.ACTION_UP, cx, cy, 0).also {
+                popupDecor.dispatchTouchEvent(it)
+                it.recycle()
+            }
+            measureCompose()
+            assertEquals(0, output.size())
+            assertTrue(uploads.isEmpty())
+            sessionKey = "after_mf1"
+            compController.windowFocusChanged(true)
+            measureCompose()
+
             // Lifecycle pause while menu is open revokes upload consent even after resuming.
             cm.setPrimaryClip(imageClip(imageA))
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
@@ -1039,13 +1072,43 @@ class SelectionGestureTest {
         cm.setPrimaryClip(imageClip(imageA))
         press(true, row = 1)
         val am = checkNotNull(cursors().actionMode)
-        val amPasteItem = checkNotNull(am.menu.findItem(TextAction.PASTE.ordinal + 1))
+        val amPasteItem = checkNotNull(am.menu.findItem(TerminalController.ITEM_PASTE_UPLOAD))
         assertEquals(view.context.getString(com.briqt.moke.R.string.attach_paste_upload), amPasteItem.title.toString())
         output.reset()
         cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
-        am.menu.performIdentifierAction(TextAction.PASTE.ordinal + 1, 0)
+        am.menu.performIdentifierAction(TerminalController.ITEM_PASTE_UPLOAD, 0)
         assertEquals(0, output.size())
         assertTrue(uploads.isEmpty())
+
+        // MF2 on native ActionMode: stale upload MenuItem callback delivered AFTER mode.invalidate() refreshed
+        // the menu to plain Paste is rejected because ITEM_PASTE_UPLOAD != ITEM_PASTE_PLAIN.
+        cm.setPrimaryClip(imageClip(imageA))
+        press(true, row = 1)
+        val am2 = checkNotNull(cursors().actionMode)
+        val staleAmUploadItem = checkNotNull(am2.menu.findItem(TerminalController.ITEM_PASTE_UPLOAD))
+        output.reset()
+        cm.setPrimaryClip(ClipData.newPlainText("osc52", "echo stale-am-callback\n"))
+        am2.invalidate()
+        assertNotNull(am2.menu.findItem(TerminalController.ITEM_PASTE_PLAIN))
+        val amCallbackField = am2.javaClass.declaredFields.firstOrNull { android.view.ActionMode.Callback::class.java.isAssignableFrom(it.type) }
+            ?: am2.javaClass.superclass.declaredFields.first { android.view.ActionMode.Callback::class.java.isAssignableFrom(it.type) }
+        amCallbackField.isAccessible = true
+        val amCallback = amCallbackField.get(am2) as android.view.ActionMode.Callback
+        amCallback.onActionItemClicked(am2, staleAmUploadItem)
+        assertEquals(0, output.size())
+        assertTrue(uploads.isEmpty())
+
+        // MF3: awaitPopupFocus session refuses to mint before popup focuses, and revokes if host bounces false -> true before popup focuses.
+        cm.setPrimaryClip(imageClip(imageA))
+        val prePopupDirect = controller.createBoundPasteSession(bound = true, initiallyFocused = true, awaitPopupFocus = true)
+        assertNull(prePopupDirect.activeToken(popupFocused = false))
+        assertNull(prePopupDirect.activeToken(popupFocused = true))
+
+        val prePopupHostBounce = controller.createBoundPasteSession(bound = true, initiallyFocused = true, awaitPopupFocus = true)
+        prePopupHostBounce.onHostFocusChanged(false)
+        prePopupHostBounce.onHostFocusChanged(true)
+        prePopupHostBounce.onPopupFocusChanged(true)
+        assertNull(prePopupHostBounce.activeToken(popupFocused = true))
 
         // Also verify a menu opened while unfocused never mints upload consent when focus arrives later.
         cm.setPrimaryClip(imageClip(imageA))
@@ -1053,7 +1116,7 @@ class SelectionGestureTest {
         val afterFocusState = unfocusedSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterFocusState.announcesUpload)
         assertNull(afterFocusState.token)
-        controller.pasteFromSelection(afterFocusState.token)
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = afterFocusState.token)
         assertEquals(listOf(listOf(imageA) to false), uploads)
         uploads.clear()
 
@@ -1068,7 +1131,7 @@ class SelectionGestureTest {
         val afterBounceState = bounceSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterBounceState.announcesUpload)
         assertNull(afterBounceState.token)
-        controller.pasteFromSelection(bounceSession.activeToken())
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = bounceSession.activeToken())
         assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 

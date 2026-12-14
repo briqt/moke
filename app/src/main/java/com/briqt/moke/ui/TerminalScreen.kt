@@ -1460,26 +1460,29 @@ internal fun TerminalTopBarOverflowMenu(
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 onClick = { closeMenu(); onOpenSearch() },
             )
-            val pasteLabelRes = if (pasteState.announcesUpload) {
-                R.string.attach_paste_upload
-            } else {
-                R.string.paste_text
+            val itemAnnouncesUpload = pasteState.announcesUpload
+            androidx.compose.runtime.key(itemAnnouncesUpload) {
+                val pasteLabelRes = if (itemAnnouncesUpload) {
+                    R.string.attach_paste_upload
+                } else {
+                    R.string.paste_text
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(pasteLabelRes)) },
+                    leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    enabled = canSendPaste && pasteState.canPaste,
+                    modifier = Modifier.testTag("menu_paste"),
+                    onClick = {
+                        val token = if (itemAnnouncesUpload) {
+                            activePasteSession?.activeToken(popupFocused = popupView.hasWindowFocus())
+                        } else {
+                            null
+                        }
+                        closeMenu()
+                        onPaste(itemAnnouncesUpload, token)
+                    },
+                )
             }
-            DropdownMenuItem(
-                text = { Text(stringResource(pasteLabelRes)) },
-                leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                enabled = canSendPaste && pasteState.canPaste,
-                modifier = Modifier.testTag("menu_paste"),
-                onClick = {
-                    val expectedUpload = pasteState.announcesUpload
-                    val token = activePasteSession?.activeToken(
-                        popupFocused = popupView.hasWindowFocus(),
-                        hostFocused = hostView.hasWindowFocus(),
-                    )
-                    closeMenu()
-                    onPaste(expectedUpload, token)
-                },
-            )
             if (!isTelnet) {
                 if (onUpload != null) DropdownMenuItem(
                     text = { Text(stringResource(R.string.attach_menu)) },
