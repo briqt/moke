@@ -110,6 +110,10 @@ class TerminalOverflowPasteMenuTest {
                         override fun write(data: ByteArray, offset: Int, count: Int) {
                             synchronized(output) { output.write(data, offset, count) }
                         }
+                        override fun tryWrite(data: ByteArray): Boolean {
+                            write(data, 0, data.size)
+                            return true
+                        }
                         override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                         override fun close() {}
                     }
@@ -117,7 +121,7 @@ class TerminalOverflowPasteMenuTest {
                     terminalView.attachSession(session)
                     session.initializeEmulator(80, 24, 10, 20)
 
-                    val host = Host(host = "127.0.0.1", port = 22, username = "dev")
+                    val host = Host()
                     termSession = TermSession(
                         id = "live-session",
                         host = host.summary(),
@@ -129,10 +133,10 @@ class TerminalOverflowPasteMenuTest {
                         network = null,
                         scopeKey = TmuxScope("h", "s"),
                         tmuxIntent = TmuxIntent.None,
-                        title = MutableStateFlow("dev"),
-                        baseTitleState = MutableStateFlow("dev"),
+                        title = MutableStateFlow(""),
+                        baseTitleState = MutableStateFlow(""),
                         customTitle = MutableStateFlow(null),
-                        displayTitleState = MutableStateFlow("dev"),
+                        displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
                         scripts = TmuxScripts("", ""),
@@ -149,7 +153,7 @@ class TerminalOverflowPasteMenuTest {
                             assertEquals("clip-note.png", described.displayName)
                             val readBytes = checkNotNull(activity.contentResolver.openInputStream(single)).use { it.readBytes() }
                             assertArrayEquals(TestExternalClipProvider.PAYLOAD, readBytes)
-                            "/tmp/moke-dev" to listOf("/tmp/moke-dev/${described.displayName}")
+                            "/dir" to listOf("/dir/${described.displayName}")
                         }
                     }
                     controller.canUploadAttachments = { attachmentUploads.canTake(termSession) }
@@ -200,7 +204,7 @@ class TerminalOverflowPasteMenuTest {
                 await("direct upload finishes and inserts path into session") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/tmp/moke-dev/clip-note.png" }
+                        synchronized(output) { output.toString("UTF-8") == "/dir/clip-note.png " }
                 }
                 assertEquals(listOf(listOf(externalUri) to true), recordedCalls.toList())
                 assertEquals(1, uploaderRuns.get())
@@ -244,7 +248,7 @@ class TerminalOverflowPasteMenuTest {
                 await("confirmed upload finishes and inserts path into session") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/tmp/moke-dev/clip-note.png" }
+                        synchronized(output) { output.toString("UTF-8") == "/dir/clip-note.png " }
                 }
                 assertEquals(1, uploaderRuns.get())
             }
@@ -284,6 +288,10 @@ class TerminalOverflowPasteMenuTest {
                     override fun start(s: TerminalSession, cols: Int, rows: Int, cw: Int, ch: Int) {}
                     override fun write(data: ByteArray, offset: Int, count: Int) {
                         synchronized(output) { output.write(data, offset, count) }
+                    }
+                    override fun tryWrite(data: ByteArray): Boolean {
+                        write(data, 0, data.size)
+                        return true
                     }
                     override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                     override fun close() {}
@@ -423,12 +431,16 @@ class TerminalOverflowPasteMenuTest {
                         override fun write(data: ByteArray, offset: Int, count: Int) {
                             synchronized(output) { output.write(data, offset, count) }
                         }
+                        override fun tryWrite(data: ByteArray): Boolean {
+                            write(data, 0, data.size)
+                            return true
+                        }
                         override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                         override fun close() {}
                     }
                     session = TerminalSession(transport, 200, controller)
                     terminalView.attachSession(session)
-                    val host = Host(host = "127.0.0.1", port = 22, username = "dev")
+                    val host = Host()
                     termSession = TermSession(
                         id = "am-session",
                         host = host.summary(),
@@ -440,10 +452,10 @@ class TerminalOverflowPasteMenuTest {
                         network = null,
                         scopeKey = TmuxScope("h", "s"),
                         tmuxIntent = TmuxIntent.None,
-                        title = MutableStateFlow("dev"),
-                        baseTitleState = MutableStateFlow("dev"),
+                        title = MutableStateFlow(""),
+                        baseTitleState = MutableStateFlow(""),
                         customTitle = MutableStateFlow(null),
-                        displayTitleState = MutableStateFlow("dev"),
+                        displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
                         scripts = TmuxScripts("", ""),
@@ -457,7 +469,7 @@ class TerminalOverflowPasteMenuTest {
                             uploaderRuns.incrementAndGet()
                             val single = uris.single()
                             val described = Attachments.describe(activity, single)
-                            "/tmp/moke-dev" to listOf("/tmp/moke-dev/${described.displayName}")
+                            "/dir" to listOf("/dir/${described.displayName}")
                         }
                     }
                     controller.canUploadAttachments = { attachmentUploads.canTake(termSession) }
@@ -565,7 +577,7 @@ class TerminalOverflowPasteMenuTest {
                 await("confirmed ActionMode upload inserts path") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/tmp/moke-dev/actionmode-note.png" }
+                        synchronized(output) { output.toString("UTF-8") == "/dir/actionmode-note.png " }
                 }
                 assertEquals(1, uploaderRuns.get())
             }

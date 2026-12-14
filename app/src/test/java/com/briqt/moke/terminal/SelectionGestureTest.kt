@@ -1221,7 +1221,7 @@ class SelectionGestureTest {
         }
     }
 
-    @Test fun nativeActionModeStaleCallbackRejectionAndFocusStateMachine() {
+    @Test fun nativeActionModeRejectsSwappedAndStaleUploadCallbacks() {
         val (imageA, _) = registerExternalGalleryProvider()
         val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
         controller.canUploadAttachments = { true }
@@ -1260,6 +1260,14 @@ class SelectionGestureTest {
         assertEquals(0, output.size())
         assertTrue(uploads.isEmpty())
         view.dismissTextSelectionMode()
+    }
+
+    @Test fun boundPasteSessionFocusHandoffAndRevocationStateMachine() {
+        val (imageA, _) = registerExternalGalleryProvider()
+        val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
+        controller.canUploadAttachments = { true }
+        controller.onAttachments = { uris, announced -> uploads += uris to announced }
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
 
         // MF3 + SF-R2-1: BoundPasteSession state machine checks with explicit popupFocused argument.
         cm.setPrimaryClip(imageClip(imageA))
@@ -1395,8 +1403,7 @@ class SelectionGestureTest {
         // When both Compose entity menu and open callback are absent and forwarding is unavailable,
         // every URL offers COPY_LINK only without OPEN, FORWARD_OPEN, or PASTE.
         for (urlText in listOf(
-            "http://127.0.0.1:8080 ",
-            "http://[::1]:8080 ",
+            "http://localhost:8080 ",
             "https://example.org/docs ",
         )) {
             setup()

@@ -269,6 +269,29 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         // Selective erase skipping a protected right-margin cell preserves margin autowrap backspace.
         withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sAB\033[1\"qCD\033[0\"q\033[1;1H\033[?2K\033[2;1H\bZ");
         assertLinesAre("   Z ", " D   ", "     ");
+
+        // MF-R3-1: Overlapping vertical shifts inside horizontal margins (DL, auto-scroll, IL, SD, RI) preserve shifted wraps.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;1H\033[M\033[2;1H\bZ");
+        assertLinesAre(" DEZ ", " G   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFGHIJ\033[2;1H\bZ");
+        assertLinesAre(" DEZ ", " GHI ", " J   ");
+
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;1H\033[L\033[3;1H\bZ");
+        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[T\033[3;1H\bZ");
+        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;1H\033M\033[3;1H\bZ");
+        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+
+        // MF-R3-2: Changing DECSLRM or toggling DECLRMM while in alternate screen invalidates stale main-screen margin wraps.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?1049h\033[1;4s\033[?1049l\033[2;1H\bZ");
+        assertLinesAre(" ABC ", "ZD   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?1049h\033[?69l\033[?69h\033[2;4s\033[?1049l\033[2;1H\bZ");
+        assertLinesAre(" ABC ", " Z   ", "     ");
     }
 
     public void testScrollRegionBoundsIgnoredLineOpsAndMarginWideGlyphClipping() {
@@ -304,13 +327,13 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         assertLinesAre("    E", "F CDJ", "KGHIO");
     }
 
-    public void testDecalnHistoryBoundaryAndNegativeTranscriptWordLookup() {
-        // SF4: DECALN clears wrap between last transcript row (-1) and overwritten screen row 0.
+    public void testDecalnClearsHistoryBoundaryWrap() {
         withTerminalSized(5, 4).enterString("abcdefghijklmnopqrstu\033#8");
         assertFalse(mTerminal.getScreen().getLineWrap(-1));
         assertEquals("abcde\nEEEEE\nEEEEE\nEEEEE\nEEEEE", mTerminal.getScreen().getTranscriptText());
+    }
 
-        // SF5: getWordAtLocation supports negative transcript row coordinates.
+    public void testGetWordAtLocationSupportsNegativeTranscriptRow() {
         withTerminalSized(5, 2).enterString("abcdefghijk");
         assertEquals("abcdefghijk", mTerminal.getScreen().getWordAtLocation(0, -1));
     }
@@ -357,5 +380,29 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         withTerminalSized(5, 3).enterString("abcd中\033[1;4H\033[1X");
         assertFalse(mTerminal.getScreen().getLineWrap(0));
         assertEquals("abc\n中", mTerminal.getScreen().getTranscriptText());
+
+        // MF-R3-3: Unprotected combining marks (including ignored 16th overflow combining mark) do NOT strip
+        // protection from an existing protected wide glyph.
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中\033[0\"q\u0301F\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中\u0301F", mTerminal.getScreen().getTranscriptText());
+
+        String fifteenMarks = "\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301";
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中" + fifteenMarks + "\033[0\"q\u0300F\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中" + fifteenMarks + "F", mTerminal.getScreen().getTranscriptText());
+
+        // MF-R3-4 & SF-R3-1: DECSERA preserves per-column visual attributes across full and partial wide-glyph
+        // erases, and erasing all non-ASCII glyphs restores the row's single-width fast-path flag.
+        withTerminalSized(5, 3).enterString("abc中F\033[1;5;1;5;7$r\033[1;4;1;5${");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals(0, TextStyle.decodeEffect(getStyleAt(0, 3)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+        assertEquals(TextStyle.CHARACTER_ATTRIBUTE_INVERSE, TextStyle.decodeEffect(getStyleAt(0, 4)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+        assertFalse(mTerminal.getScreen().allocateFullLineIfNecessary(mTerminal.getScreen().externalToInternalRow(0)).mHasNonOneWidthOrSurrogateChars);
+
+        withTerminalSized(5, 3).enterString("abc中F\033[1;5;1;5;1$r\033[1;4;1;4${");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals(0, TextStyle.decodeEffect(getStyleAt(0, 3)) & TextStyle.CHARACTER_ATTRIBUTE_BOLD);
+        assertEquals(TextStyle.CHARACTER_ATTRIBUTE_BOLD, TextStyle.decodeEffect(getStyleAt(0, 4)) & TextStyle.CHARACTER_ATTRIBUTE_BOLD);
     }
 }

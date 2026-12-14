@@ -247,37 +247,79 @@ public final class TerminalBuffer {
         r.mWideCharSkippedLastCol = false;
     }
 
-    public void setMarginWrap(int row, int rightMargin) {
-        allocateFullLineIfNecessary(externalToInternalRow(row)).mMarginWrapRightCol = rightMargin;
+    public void setMarginWrap(int row, int leftMargin, int rightMargin) {
+        TerminalRow r = allocateFullLineIfNecessary(externalToInternalRow(row));
+        r.mMarginWrapLeftCol = leftMargin;
+        r.mMarginWrapRightCol = rightMargin;
     }
 
     public void clearMarginWrap(int row) {
         TerminalRow r = mLines[externalToInternalRow(row)];
-        if (r != null) r.mMarginWrapRightCol = -1;
+        if (r != null) {
+            r.mMarginWrapLeftCol = -1;
+            r.mMarginWrapRightCol = -1;
+        }
     }
 
     public void clearAllMarginWraps() {
         for (TerminalRow r : mLines) {
-            if (r != null) r.mMarginWrapRightCol = -1;
+            if (r != null) {
+                r.mMarginWrapLeftCol = -1;
+                r.mMarginWrapRightCol = -1;
+            }
         }
     }
 
-    public boolean hasMarginWrap(int row, int rightMargin) {
-        if (rightMargin <= 0) return false;
+    public boolean hasMarginWrap(int row, int leftMargin, int rightMargin) {
+        if (rightMargin <= leftMargin || rightMargin <= 0) return false;
         TerminalRow r = mLines[externalToInternalRow(row)];
-        return r != null && r.mMarginWrapRightCol == rightMargin;
+        return r != null && r.mMarginWrapLeftCol == leftMargin && r.mMarginWrapRightCol == rightMargin;
     }
 
-    public void shiftMarginWraps(int sy, int h, int dy, int rightMargin) {
-        if (h <= 0 || sy == dy) return;
+    /**
+     * Copies a horizontal-margin column slice {@code [leftMargin, rightMargin)} vertically from
+     * {@code sy..sy+h-1} to {@code dy..dy+h-1} in overlap-safe row order, preserving intra-region
+     * horizontal-margin autowrap flags that {@link TerminalRow#setChar} would otherwise clear.
+     */
+    public void copyMarginRegion(int leftMargin, int rightMargin, int sy, int h, int dy) {
+        if (h <= 0 || leftMargin >= rightMargin) return;
+        if (leftMargin < 0 || rightMargin > mColumns || sy < 0 || sy + h > mScreenRows || dy < 0 || dy + h > mScreenRows) {
+            throw new IllegalArgumentException();
+        }
+        if (sy == dy) return;
         boolean copyingUp = sy > dy;
         for (int i = 0; i < h; i++) {
             int offset = copyingUp ? i : (h - 1 - i);
-            if (hasMarginWrap(sy + offset, rightMargin)) {
-                setMarginWrap(dy + offset, rightMargin);
+            int srcRow = sy + offset;
+            int dstRow = dy + offset;
+            boolean wrapped = hasMarginWrap(srcRow, leftMargin, rightMargin);
+            TerminalRow source = allocateFullLineIfNecessary(externalToInternalRow(srcRow));
+            TerminalRow dest = allocateFullLineIfNecessary(externalToInternalRow(dstRow));
+            dest.copyInterval(source, leftMargin, rightMargin, leftMargin);
+            if (wrapped) {
+                dest.mMarginWrapLeftCol = leftMargin;
+                dest.mMarginWrapRightCol = rightMargin;
             } else {
-                clearMarginWrap(dy + offset);
+                dest.mMarginWrapLeftCol = -1;
+                dest.mMarginWrapRightCol = -1;
             }
+        }
+    }
+
+    public void eraseOrFillRowRange(
+        int row,
+        int colStart,
+        int colEnd,
+        int fillCodePoint,
+        long fillStyle,
+        boolean selective,
+        boolean keepVisualAttributes
+    ) {
+        if (row < 0 || row >= mScreenRows || mColumns <= 0) return;
+        TerminalRow r = allocateFullLineIfNecessary(externalToInternalRow(row));
+        int flags = r.eraseOrFillRange(colStart, colEnd, fillCodePoint, fillStyle, selective, keepVisualAttributes);
+        if ((flags & TerminalRow.ERASE_BREAK_PHYSICAL_WRAP) != 0) {
+            clearLineWrap(row);
         }
     }
 
@@ -566,22 +608,7 @@ public final class TerminalBuffer {
         }
         if (w <= 0 || h <= 0) return;
         for (int y = 0; y < h; y++) {
-            int row = sy + y;
-            TerminalRow r = allocateFullLineIfNecessary(externalToInternalRow(row));
-            boolean wasWrapped = r.mLineWrap;
-            boolean wasDeadLastCol = wasWrapped && mColumns >= 2 && r.mWideCharSkippedLastCol;
-            int wrapBoundaryCol = wasDeadLastCol ? (mColumns - 2) : (mColumns - 1);
-            int marginBoundaryCol = r.mMarginWrapRightCol - 1;
-            int actualStart = (sx > 0 && r.wideDisplayCharacterStartingAt(sx - 1)) ? (sx - 1) : sx;
-            int actualEnd = (sx + w < mColumns && r.wideDisplayCharacterStartingAt(sx + w - 1)) ? (sx + w + 1) : (sx + w);
-            for (int x = 0; x < w; x++)
-                r.setChar(sx + x, val, style);
-            if (wasWrapped && ((actualStart <= wrapBoundaryCol && wrapBoundaryCol < actualEnd) || actualEnd == mColumns)) {
-                clearLineWrap(row);
-            }
-            if (marginBoundaryCol >= 0 && actualStart <= marginBoundaryCol && marginBoundaryCol < actualEnd) {
-                r.mMarginWrapRightCol = -1;
-            }
+            eraseOrFillRowRange(sy + y, sx, sx + w, val, style, false, false);
         }
     }
 
