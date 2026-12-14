@@ -60,6 +60,33 @@ public final class TerminalRow {
         clear(style);
     }
 
+    /** Copy the entire row contents, per-column styles, and wrap metadata directly without setChar re-interpretation. */
+    public void copyFrom(TerminalRow source) {
+        if (this == source) return;
+        if (mColumns != source.mColumns) {
+            throw new IllegalArgumentException(
+                "TerminalRow.copyFrom(): mColumns=" + mColumns + ", source.mColumns=" + source.mColumns);
+        }
+        int used = source.mSpaceUsed;
+        if (mText.length < used) {
+            mText = new char[Math.max(source.mText.length, used)];
+        }
+        System.arraycopy(source.mText, 0, mText, 0, used);
+        mSpaceUsed = source.mSpaceUsed;
+        System.arraycopy(source.mStyle, 0, mStyle, 0, mColumns);
+        mHasNonOneWidthOrSurrogateChars = source.mHasNonOneWidthOrSurrogateChars;
+        mLineWrap = source.mLineWrap;
+        mWideCharSkippedLastCol = source.mWideCharSkippedLastCol;
+    }
+
+    /** True iff the last column is a standalone width-1 ASCII space with no combining characters. */
+    public boolean isLastColSingleBlank() {
+        if (mColumns <= 0) return false;
+        if (mColumns >= 2 && wideDisplayCharacterStartingAt(mColumns - 2)) return false;
+        int start = findStartOfColumn(mColumns - 1);
+        return getSpaceUsed() - start == 1 && mText[start] == ' ';
+    }
+
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;

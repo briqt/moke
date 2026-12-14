@@ -1,0 +1,209 @@
+package com.termux.terminal;
+
+public class WrapAndSelectionTest extends TerminalTestCase {
+
+    public void testWideCharDeadCellSelectionAndJoinModes() {
+        withTerminalSized(5, 4).enterString("abcd中");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+
+        assertEquals("abcd中", mTerminal.getScreen().getSelectedText(0, 0, 4, 1, true, false));
+        assertEquals("abcd中", mTerminal.getScreen().getSelectedText(0, 0, 4, 1, true, true));
+        assertEquals("abcd\n中", mTerminal.getScreen().getSelectedText(0, 0, 4, 1, false, false));
+        assertEquals("abcd中", mTerminal.getScreen().getSelectedText(0, 0, 4, 1, false, true));
+
+        // Selecting only the dead cell returns empty string; starting on the dead cell copies next row cleanly.
+        assertEquals("", mTerminal.getSelectedText(4, 0, 4, 0));
+        assertEquals("中", mTerminal.getSelectedText(4, 0, 1, 1));
+
+        // Multi-row CJK wrap copies with zero phantom spaces.
+        withTerminalSized(5, 4).enterString("一二三四五六");
+        assertEquals("一二三四五六", mTerminal.getScreen().getTranscriptText());
+
+        // Real trailing space before a dead cell is preserved.
+        withTerminalSized(5, 4).enterString("abc 中");
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abc 中", mTerminal.getSelectedText(0, 0, 4, 1));
+        assertEquals(" ", mTerminal.getSelectedText(3, 0, 3, 0));
+        assertEquals("", mTerminal.getSelectedText(4, 0, 4, 0));
+    }
+
+    public void testLastColExistingContentNotMarkedAsDeadCell() {
+        // Existing width-1 glyph in last column must not be dropped when wide char wraps from last column.
+        withTerminalSized(5, 3).enterString("abcdX\033[1;5H中");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abcdX中", mTerminal.getSelectedText(0, 0, 4, 1));
+        TerminalTextSnapshot snap1 = mTerminal.textSnapshot(0, 0);
+        assertNotNull(snap1);
+        assertEquals("abcdX", snap1.rows.get(0).text);
+
+        // Existing width-2 glyph occupying cols 3..4 must not be marked as dead cell or break snapshot invariants.
+        withTerminalSized(5, 3).enterString("abc中\033[1;5H文");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abc中文", mTerminal.getSelectedText(0, 0, 4, 1));
+        TerminalTextSnapshot snap2 = mTerminal.textSnapshot(0, 0);
+        assertNotNull(snap2);
+        assertEquals("abc中", snap2.rows.get(0).text);
+
+        // Space carrying a combining mark in last column must not be treated as a dead cell.
+        withTerminalSized(5, 3).enterString("abcd \u0301\033[1;5H中");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abcd \u0301中", mTerminal.getSelectedText(0, 0, 4, 1));
+    }
+
+    public void testDeccraAndIchDoNotCorruptLineWrap() {
+        // DECCRA rectangular copy takes on destination line attributes, never inheriting source mLineWrap.
+        withTerminalSized(5, 4).enterString("abcdef\033[4;1HZ\033[1;1;1;5;1;3;1$v");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().getLineWrap(2));
+        assertEquals("abcdef\nabcde\nZ", mTerminal.getScreen().getTranscriptText());
+
+        // ICH shifting characters right on an already-wrapped row keeps its line wrap intact.
+        withTerminalSized(5, 3).enterString("abcdef\033[1;2H\033[@");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("a bcdf", mTerminal.getSelectedText(0, 0, 4, 1));
+    }
+
+    public void testVerticalRowMovesPreserveInternalWrapsAndBreakBoundaries() {
+        // IL preserves wrap inside moved block (including dead-cell flag).
+        withTerminalSized(5, 4).enterString("abcd中\033[1;1H\033[L");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().getLineWrap(1));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(1));
+        assertEquals("abcd中", mTerminal.getSelectedText(0, 1, 4, 2));
+
+        // IL in the middle of a wrapped pair breaks the stationary top row's wrap.
+        withTerminalSized(5, 4).enterString("abcdef\033[2;1H\033[LZ");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abcde\nZ\nf", mTerminal.getScreen().getTranscriptText());
+
+        // IL truncating bottom of scroll region clears wrap on the newly last row of the region.
+        withTerminalSized(5, 4).enterString("abcdef\033[3;1Hq\033[1;2r\033[1;1H\033[L");
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+        assertEquals("abcde\nq", mTerminal.getScreen().getTranscriptText());
+
+        // IL at row 0 breaks transcript row -1 wrap.
+        withTerminalSized(5, 2).enterString("abcdefghijk");
+        assertTrue(mTerminal.getScreen().getLineWrap(-1));
+        enterString("\033[1;1H\033[LZ");
+        assertFalse(mTerminal.getScreen().getLineWrap(-1));
+        assertEquals("abcde\nZ\nfghij", mTerminal.getScreen().getTranscriptText());
+
+        // DL preserves internal wrap when moving block up, and clears boundaries.
+        withTerminalSized(5, 4).enterString("top\r\nabcd中\033[1;1H\033[M");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abcd中", mTerminal.getSelectedText(0, 0, 4, 1));
+
+        withTerminalSized(5, 4).enterString("abcdef\r\nZ\033[2;1H\033[M");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abcde\nZ", mTerminal.getScreen().getTranscriptText());
+
+        // Full-region DL clears all wraps cleanly.
+        withTerminalSized(5, 3).enterString("abcdefghij\033[1;1H\033[5M");
+        assertLineWraps(false, false, false);
+
+        // SD & RI preserve internal wraps and break top/bottom region boundaries.
+        withTerminalSized(5, 4).enterString("abcd中\033[1;1H\033[T");
+        assertTrue(mTerminal.getScreen().getLineWrap(1));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(1));
+        assertEquals("abcd中", mTerminal.getSelectedText(0, 1, 4, 2));
+
+        withTerminalSized(5, 3).enterString("abcdeF\033[3;1Hq\033[1;2r\033[1;1H\033[T");
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+        assertEquals("abcde\nq", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcdeF\033[3;1Hq\033[1;2r\033[1;1H\033M");
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+        assertEquals("abcde\nq", mTerminal.getScreen().getTranscriptText());
+
+        // SU / scrollDownOneLine with topMargin > 0 breaks fixed header wrap and scrolled-off top row wrap.
+        withTerminalSized(5, 4).enterString("abcdefghijkl\033[2;3r\033[3;1H\033[S");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertFalse(mTerminal.getScreen().getLineWrap(-1));
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+
+        // Zero-height moveRows is a safe no-op.
+        mTerminal.getScreen().moveRows(0, 0, 2);
+    }
+
+    public void testRowCopyFromCombiningMarksAndWideCharStyles() {
+        // Overwriting a row that had combining marks with a wide-char dead-cell row leaves zero stale marks.
+        withTerminalSized(5, 3).enterString("aB\u0301cdX\r\n中中中");
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(1));
+        // Differentiate second-column style of the first wide char on row 1 via DECCARA bold on col 2 (1-based).
+        enterString("\033[2;2;2;2;1$r");
+        long expectedSecondColStyle = getStyleAt(1, 1);
+        assertTrue((TextStyle.decodeEffect(expectedSecondColStyle) & TextStyle.CHARACTER_ATTRIBUTE_BOLD) != 0);
+
+        enterString("\033[1;1H\033[M");
+        assertEquals("中中中", mTerminal.getSelectedText(0, 0, 4, 1));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals(expectedSecondColStyle, getStyleAt(0, 1));
+    }
+
+    public void testGetWordAtLocationWithDeadCellsWideCharsAndSurrogates() {
+        // Dead cell returns empty string; wide chars, surrogate pairs, and combining marks map accurately.
+        withTerminalSized(5, 3).enterString("abcd中");
+        assertEquals("", mTerminal.getScreen().getWordAtLocation(4, 0));
+        assertEquals("abcd中", mTerminal.getScreen().getWordAtLocation(0, 0));
+        assertEquals("abcd中", mTerminal.getScreen().getWordAtLocation(0, 1));
+        assertEquals("abcd中", mTerminal.getScreen().getWordAtLocation(1, 1));
+        assertEquals("", mTerminal.getScreen().getWordAtLocation(2, 1));
+
+        withTerminalSized(5, 3).enterString("abc 😀x");
+        assertEquals("abc", mTerminal.getScreen().getWordAtLocation(2, 0));
+        assertEquals("", mTerminal.getScreen().getWordAtLocation(3, 0));
+        assertEquals("", mTerminal.getScreen().getWordAtLocation(4, 0));
+        assertEquals("😀x", mTerminal.getScreen().getWordAtLocation(0, 1));
+        assertEquals("😀x", mTerminal.getScreen().getWordAtLocation(1, 1));
+        assertEquals("😀x", mTerminal.getScreen().getWordAtLocation(2, 1));
+
+        withTerminalSized(5, 3).enterString("a\u0301b\u0301c d\u0301ef");
+        assertEquals("a\u0301b\u0301c", mTerminal.getScreen().getWordAtLocation(1, 0));
+        assertEquals("d\u0301ef", mTerminal.getScreen().getWordAtLocation(4, 0));
+        assertEquals("d\u0301ef", mTerminal.getScreen().getWordAtLocation(1, 1));
+    }
+
+    public void testSelectiveEraseScreenFillAndHorizontalMarginAutowrap() {
+        // DECSEL clears wrap when right edge is unprotected, preserves wrap when protected.
+        withTerminalSized(5, 3).enterString("abcdef\033[1;1H\033[?2K");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("f", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcd\033[1\"qef\033[0\"q\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("ef", mTerminal.getScreen().getTranscriptText());
+
+        // Fully protected wide-char dead-cell wrap survives DECSEL intact; unprotected clears wrap.
+        withTerminalSized(5, 3).enterString("\033[1\"qabcd中\033[0\"q\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertTrue(mTerminal.getScreen().hasWideCharSkippedLastCol(0));
+        assertEquals("abcd中", mTerminal.getSelectedText(0, 0, 4, 1));
+
+        withTerminalSized(5, 3).enterString("abcd中\033[1;1H\033[?2K");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中", mTerminal.getScreen().getTranscriptText());
+
+        // DECERA, DECSERA, DECFRA, and DECALN clear wraps when overwriting right edge.
+        withTerminalSized(5, 3).enterString("abcdef\033[1;1;1;5$z");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+
+        withTerminalSized(5, 3).enterString("abcd\033[1\"qef\033[0\"q\033[1;1;1;5${");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+
+        withTerminalSized(5, 3).enterString("abcdef\033[88;1;1;1;5$x");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+
+        withTerminalSized(5, 2).enterString("abcdef\033#8");
+        assertLineWraps(false, false);
+
+        // Horizontal-margin autowrap inside sub-box does not mark physical row as soft-wrapped.
+        withTerminalSized(4, 4).enterString("ABCD\r\nEFGH\r\nIJKL\r\nMNOP\033[?6h\033[2;3r\033[?69h\033[2;3sQRST");
+        assertLinesAre("ABCD", "EQRH", "ISTL", "MNOP");
+        assertFalse(mTerminal.getScreen().getLineWrap(1));
+    }
+}

@@ -83,22 +83,26 @@ public final class TerminalBuffer {
         if (selY1 > selY2) return "";
 
         for (int row = selY1; row <= selY2; row++) {
+            TerminalRow lineObject = mLines[externalToInternalRow(row)];
+            boolean rowLineWrap = getLineWrap(row);
+            int effectiveColumns = (rowLineWrap && lineObject.mWideCharSkippedLastCol)
+                ? Math.max(0, columns - 1)
+                : columns;
             int x1 = (row == selY1) ? selX1 : 0;
             if (x1 < 0) x1 = 0;
-            else if (x1 > columns) x1 = columns;
+            else if (x1 > effectiveColumns) x1 = effectiveColumns;
             int x2;
             if (row == selY2) {
-                x2 = (selX2 < 0) ? 0 : (selX2 >= columns ? columns : selX2 + 1);
+                x2 = (selX2 < 0) ? 0 : (selX2 >= effectiveColumns ? effectiveColumns : selX2 + 1);
             } else {
-                x2 = columns;
+                x2 = effectiveColumns;
             }
-            TerminalRow lineObject = mLines[externalToInternalRow(row)];
             int x1Index;
             int x2Index;
             if (x1 < x2) {
                 x1Index = lineObject.findStartOfColumn(x1);
                 x2Index = (x2 < columns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-                if (x2 < columns && x2Index == lineObject.findStartOfColumn(x2 - 1)) {
+                if (x2 < effectiveColumns && x2Index == lineObject.findStartOfColumn(x2 - 1)) {
                     // Inclusive end column landed on the first half of a wide character.
                     x2Index = lineObject.findStartOfColumn(x2 + 1);
                 }
@@ -108,8 +112,7 @@ public final class TerminalBuffer {
             char[] line = lineObject.mText;
             int lastPrintingCharIndex = -1;
             int i;
-            boolean rowLineWrap = getLineWrap(row);
-            if (rowLineWrap && x1 < x2 && x2 == columns) {
+            if (rowLineWrap && x1 < x2 && x2 == effectiveColumns) {
                 // If the line was wrapped, we shouldn't lose trailing space:
                 lastPrintingCharIndex = x2Index - 1;
             } else {
@@ -123,7 +126,7 @@ public final class TerminalBuffer {
             if (lastPrintingCharIndex != -1 && len > 0)
                 builder.append(line, x1Index, len);
 
-            boolean lineFillsWidth = x1 < x2 && lastPrintingCharIndex == x2Index - 1;
+            boolean lineFillsWidth = x1 < x2 && x2 == effectiveColumns && lastPrintingCharIndex == x2Index - 1;
             if ((!joinBackLines || !rowLineWrap) && (!joinFullLines || !lineFillsWidth)
                 && row < selY2 && row < mScreenRows - 1) builder.append('\n');
         }
@@ -131,6 +134,14 @@ public final class TerminalBuffer {
     }
 
     public String getWordAtLocation(int x, int y) {
+        if (x < 0 || x >= mColumns || y < 0 || y >= mScreenRows) return "";
+        TerminalRow targetRow = mLines[externalToInternalRow(y)];
+        if (targetRow == null) return "";
+        int targetEffectiveCols = (getLineWrap(y) && targetRow.mWideCharSkippedLastCol)
+            ? Math.max(0, mColumns - 1)
+            : mColumns;
+        if (x >= targetEffectiveCols) return "";
+
         // Set y1 and y2 to the lines where the wrapped line starts and ends.
         // I.e. if a line that is wrapped to 3 lines starts at line 4, and this
         // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
@@ -139,14 +150,24 @@ public final class TerminalBuffer {
         while (y1 > 0 && !getSelectedText(0, y1 - 1, mColumns, y, true, true).contains("\n")) {
             y1--;
         }
-        while (y2 < mScreenRows && !getSelectedText(0, y, mColumns, y2 + 1, true, true).contains("\n")) {
+        while (y2 + 1 < mScreenRows && !getSelectedText(0, y, mColumns, y2 + 1, true, true).contains("\n")) {
             y2++;
         }
 
         // Get the text for the whole wrapped line
         String text = getSelectedText(0, y1, mColumns, y2, true, true);
-        // The index of x in text
-        int textOffset = (y - y1) * mColumns + x;
+        // Compute exact UTF-16 offset of column x on row y within text
+        int textOffset = 0;
+        for (int r = y1; r < y; r++) {
+            TerminalRow rLine = mLines[externalToInternalRow(r)];
+            int rEffectiveCols = (getLineWrap(r) && rLine.mWideCharSkippedLastCol)
+                ? Math.max(0, mColumns - 1)
+                : mColumns;
+            textOffset += (rEffectiveCols < mColumns)
+                ? rLine.findStartOfColumn(rEffectiveCols)
+                : rLine.getSpaceUsed();
+        }
+        textOffset += targetRow.findStartOfColumn(x);
 
         if (textOffset >= text.length()) {
           // The click was to the right of the last word on the line, so
@@ -223,6 +244,16 @@ public final class TerminalBuffer {
         TerminalRow r = mLines[externalToInternalRow(row)];
         r.mLineWrap = false;
         r.mWideCharSkippedLastCol = false;
+    }
+
+    public boolean hasWideCharSkippedLastCol(int row) {
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        return r != null && r.mLineWrap && r.mWideCharSkippedLastCol;
+    }
+
+    public boolean isLastColSingleBlank(int row) {
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        return r == null || r.isLastColSingleBlank();
     }
 
     /** Resize, mapping the {column, row} cursor through any reflow. */
@@ -470,6 +501,21 @@ public final class TerminalBuffer {
             int y2 = copyingUp ? y : (h - (y + 1));
             TerminalRow sourceRow = allocateFullLineIfNecessary(externalToInternalRow(sy + y2));
             allocateFullLineIfNecessary(externalToInternalRow(dy + y2)).copyInterval(sourceRow, sx, sx + w, dx);
+        }
+    }
+
+    /** Full-width vertical row move preserving intra-block line-wrap metadata and per-column styles. */
+    public void moveRows(int sy, int h, int dy) {
+        if (h < 0 || sy < 0 || sy + h > mScreenRows || dy < 0 || dy + h > mScreenRows) {
+            throw new IllegalArgumentException(
+                "Illegal arguments! moveRows(" + sy + ", " + h + ", " + dy + ", " + mScreenRows + ")");
+        }
+        if (h == 0 || sy == dy) return;
+        boolean copyingUp = sy > dy;
+        for (int y = 0; y < h; y++) {
+            int y2 = copyingUp ? y : (h - (y + 1));
+            TerminalRow sourceRow = allocateFullLineIfNecessary(externalToInternalRow(sy + y2));
+            allocateFullLineIfNecessary(externalToInternalRow(dy + y2)).copyFrom(sourceRow);
         }
     }
 
