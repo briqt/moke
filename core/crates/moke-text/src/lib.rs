@@ -145,8 +145,8 @@ pub struct TextHit {
     pub actions: Vec<TextAction>,
     /// The address continues across rows only by inference, without a wrap marker or pane lines.
     pub inferred: bool,
-    /// For an inferred join, at most two shorter addresses: up to the last inferred row boundary, then up to
-    /// the first. None of them, nor the whole address, is preferred.
+    /// For an inferred join, at most two shorter row-boundary prefixes (up to the last inferred row boundary,
+    /// then up to the first) while `url` carries the primary joined address.
     pub candidates: Vec<LinkCandidate>,
     /// Where in `url` (UTF-16 units) each inferred row boundary lies.
     pub joins: Vec<u32>,
@@ -154,8 +154,8 @@ pub struct TextHit {
     /// marker, ends in a truncation marker or bare host colon, or sits right before a pane or box border.
     /// When even its host or port may be cut, the actions only copy it.
     pub may_be_cut: bool,
-    /// The address is not truncated at its right end, but its context or boundary is ambiguous (for example
-    /// glued text or multiple unbracketed addresses in one token), so opening it requires confirmation.
+    /// The address is not truncated at its right end and passes token safety checks, but its surrounding
+    /// prose/seam boundary is non-canonical; action eligibility is governed by `actions`.
     pub needs_confirm: bool,
 }
 

@@ -277,6 +277,32 @@ fn copy_only_offers_no_share() {
     )
     .unwrap();
     assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+
+    // Headless fallback without open or forward callbacks still withholds Share on loopback URLs,
+    // while keeping Share on public URLs.
+    let no_callbacks = SelectionCaps {
+        can_open: false,
+        can_forward: false,
+        can_sftp: false,
+    };
+    for loopback in ["http://127.0.0.1:8080 ", "http://[::1]:8080 "] {
+        let hit =
+            recognize_selection(&screen(&[loopback, ""], &[], 40, (0, 5)), no_callbacks).unwrap();
+        assert_eq!(
+            hit.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{loopback}"
+        );
+    }
+    let public_hit = recognize_selection(
+        &screen(&["https://example.org/docs ", ""], &[], 40, (0, 5)),
+        no_callbacks,
+    )
+    .unwrap();
+    assert_eq!(
+        public_hit.actions,
+        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
+    );
 }
 
 #[test]
@@ -400,6 +426,8 @@ fn balanced(text: &str) -> bool {
         ('<', '>'),
         ('\u{ff08}', '\u{ff09}'),
         ('\u{300c}', '\u{300d}'),
+        ('\u{300a}', '\u{300b}'),
+        ('\u{3010}', '\u{3011}'),
     ];
     let mut open = Vec::new();
     for c in text.chars() {
@@ -412,7 +440,7 @@ fn balanced(text: &str) -> bool {
     open.is_empty()
 }
 
-fn web_literal_offsets(text: &str) -> Vec<usize> {
+fn all_scheme_offsets(text: &str) -> Vec<usize> {
     let lower = text.to_ascii_lowercase();
     let mut out = Vec::new();
     for pat in ["http://", "https://"] {
@@ -421,6 +449,17 @@ fn web_literal_offsets(text: &str) -> Vec<usize> {
             out.push(from + i);
             from += i + pat.len();
         }
+    }
+    let mut from = 0;
+    while let Some(i) = text[from..].find("://") {
+        let colon = from + i;
+        let run_start = text[..colon]
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+            .len();
+        if let Some(rel) = text[run_start..colon].find(|c: char| c.is_ascii_alphabetic()) {
+            out.push(run_start + rel);
+        }
+        from = colon + 3;
     }
     out.sort_unstable();
     out.dedup();
@@ -481,6 +520,11 @@ fn every_direct_address_meets_the_allow_list() {
         "https://a.test/#frag?x=1&url=https://b.test/b",
         "https://a.test/r?a=1?url=https://b.test/b",
         "https://a.test/r?a=https://b.test/x?k=1&url=https://c.test/c",
+        "https://a.test/a(https://b.test/b",
+        "https://a.test/a(https://b.test/b]",
+        "https://a.test/a?next=https://b.test/b(https://c.test/c)",
+        "https://a.test/a,ftp://b.test/b",
+        "https://a.test/a+SSH://b.test/b",
     ];
     let before = [
         "", "", "(", "[", "<", "\"", "'", "url=", "|", "\u{2502}", "x", "see:", "\u{ff08}", "a|",
@@ -538,6 +582,71 @@ fn every_direct_address_meets_the_allow_list() {
         let lines = [row.as_str(), rng.pick(&below), ""];
         for col in 0..shown as i32 {
             let hit = at(&lines, width, (0, col));
+            // Every URL hit offering Open, ForwardOpen, or Share (even when needs_confirm,
+            // may_be_cut, or inferred) must obey the multi-scheme and authority-cut rules.
+            if hit.entity == TextEntity::Url && has_external_action(&hit) && hit.spans.len() == 1 {
+                let url = hit.url.as_deref().unwrap();
+                let start = offset_at(&row, hit.spans[0].start_col);
+                let end = start + url.len();
+                assert_eq!(row.get(start..end), Some(url), "{row:?}");
+                let token_start = row[..start].rfind(' ').map_or(0, |i| i + 1);
+                let token_end = row[end..].find(' ').map_or(row.len(), |i| end + i);
+                let sub_start = row[token_start..start]
+                    .rfind('|')
+                    .map_or(token_start, |i| token_start + i + 1);
+                let sub_end = row[end..token_end].find('|').map_or(token_end, |i| end + i);
+                let subtoken = &row[sub_start..sub_end];
+                let what = format!("{row:?} at {col}: {url}");
+                if hit.may_be_cut {
+                    assert!(
+                        url.split_once("://").unwrap().1.contains(['/', '?', '#']),
+                        "{what}: cut URL with external action must have terminated authority"
+                    );
+                }
+                let before_sub = &row[sub_start..start];
+                let after_sub = &row[end..sub_end];
+                let wrapped_sub = [
+                    ('(', ')'),
+                    ('[', ']'),
+                    ('{', '}'),
+                    ('<', '>'),
+                    ('\u{ff08}', '\u{ff09}'),
+                    ('\u{300c}', '\u{300d}'),
+                ]
+                .iter()
+                .any(|(o, c)| {
+                    before_sub.ends_with(*o) && after_sub.starts_with(*c) && balanced(subtoken)
+                }) || ["\"", "'", "`"].iter().any(|q| {
+                    before_sub.ends_with(q)
+                        && after_sub.starts_with(q)
+                        && before_sub.matches(q).count() % 2 == 1
+                        && after_sub.matches(q).count() % 2 == 1
+                });
+                let addr_rel = (start - sub_start)..(end - sub_start);
+                let mut embedded = 0usize;
+                for pos in all_scheme_offsets(subtoken) {
+                    if pos == addr_rel.start {
+                        continue;
+                    }
+                    if addr_rel.contains(&pos) {
+                        embedded += 1;
+                        assert_eq!(embedded, 1, "{what}: multiple embedded schemes");
+                        assert!(balanced(url), "{what}: unbalanced url with embedded scheme");
+                        let head = &url[..pos - addr_rel.start];
+                        let in_brackets = balanced(subtoken)
+                            && head.matches("://").count() == 1
+                            && head.ends_with([
+                                '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
+                            ]);
+                        assert!(
+                            is_top_level_query_param_prefix(head) || in_brackets,
+                            "{what} embedded scheme at {pos} (head={head:?})"
+                        );
+                    } else {
+                        assert!(wrapped_sub, "{what} outside scheme at {pos}");
+                    }
+                }
+            }
             if !direct(&hit) {
                 continue;
             }
@@ -580,34 +689,6 @@ fn every_direct_address_meets_the_allow_list() {
             let after_scheme = url.split_once("://").unwrap().1;
             if !after_scheme.contains(['/', '?', '#', ':']) {
                 assert!(!row[end..].starts_with(':'), "{what}");
-            }
-            // Every case-insensitive `http://` or `https://` literal inside the token must be the
-            // address itself, a bracketed or `?name=`/`&name=` value inside it, or outside a
-            // wrapped address.
-            let wrapped = (row[token_start..start].ends_with(['(', '[', '<', '"', '\''])
-                && row[end..].starts_with([')', ']', '>', '"', '\'']))
-                || (row[token_start..start].ends_with('\u{ff08}')
-                    && row[end..].starts_with('\u{ff09}'));
-            let addr_rel = (start - token_start)..(end - token_start);
-            for pos in web_literal_offsets(token) {
-                if pos == addr_rel.start {
-                    continue;
-                }
-                if addr_rel.contains(&pos) {
-                    let head = &url[..pos - addr_rel.start];
-                    let in_brackets = head.ends_with([
-                        '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
-                    ]);
-                    assert!(
-                        is_top_level_query_param_prefix(head) || in_brackets,
-                        "{what} embedded web literal at {pos} (head={head:?})"
-                    );
-                } else {
-                    assert!(wrapped, "{what} outside web literal at {pos}");
-                }
-            }
-            if token.matches("://").count() > url.matches("://").count() {
-                assert!(wrapped, "{what}");
             }
         }
     }
@@ -677,6 +758,20 @@ fn visible_prose_assignments_brackets_and_pipes_keep_open_and_share_actions() {
             false,
         ),
         (
+            vec!["[a](https://a.example)[b](https://b.example)", ""],
+            80,
+            (0, 10),
+            "https://a.example",
+            false,
+        ),
+        (
+            vec!["[a](https://a.example)[b](https://b.example)", ""],
+            80,
+            (0, 34),
+            "https://b.example",
+            false,
+        ),
+        (
             vec!["https://a.test/login?redirect_uri=https://b.test/cb", ""],
             64,
             (0, 12),
@@ -692,5 +787,63 @@ fn visible_prose_assignments_brackets_and_pipes_keep_open_and_share_actions() {
         );
         assert_eq!(hit.may_be_cut, expected_cut, "{lines:?} {touch:?}: {hit:?}");
         assert_eq!(hit.actions, open_actions, "{lines:?} {touch:?}: {hit:?}");
+    }
+}
+
+#[test]
+fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_actions() {
+    for (token, cols) in [
+        ("https://example.org/a(https://example.org/b", 60),
+        ("https://example.org/a(https://example.org/b]", 60),
+        ("(https://example.org/a(https://example.org/b)", 60),
+        ("https://example.org/a?next=(https://example.org/b", 64),
+        (
+            "https://example.org/a?next=https://example.org/b(https://example.org/c)",
+            84,
+        ),
+        (
+            "https://example.org/a(https://example.org/b)(https://example.org/c)",
+            84,
+        ),
+        ("https://example.org/a,ftp://example.org/b", 60),
+        ("http://127.0.0.1:8080/a,ftp://example.org/b", 60),
+        ("https://example.org/a,FTP://example.org/b", 60),
+        ("https://example.org/a+ssh://example.org/b", 60),
+        ("https://example.org/a.file://example.org/b", 60),
+        ("https://example.org/a1custom+v1://example.org/b", 64),
+        (
+            "https://example.org/r?urls=https://b.example/b,ftp://c.example/c",
+            80,
+        ),
+    ] {
+        let line = format!("see {token} ok");
+        for col in [6, 18, (4 + token.len() - 4) as i32] {
+            let hit = at(&[&line, ""], cols, (0, col));
+            assert!(!has_external_action(&hit), "{token} col={col}: {hit:?}");
+            assert_eq!(
+                hit.actions,
+                [TextAction::CopyLink, TextAction::Paste],
+                "{token} col={col}"
+            );
+            for cand in &hit.candidates {
+                assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+            }
+        }
+    }
+
+    // Bare-host adjacent wrapper guards: port colons, unpaired closers, and nearby borders still flag cut.
+    for (bad, cols, touch) in [
+        ("<https://a.example>:8080   ", 45, (0, 10)),
+        ("https://a.example)[b](https://b.example)   ", 55, (0, 8)),
+        (
+            "[a](https://a.example)[b](https://b.example) \u{2502}",
+            55,
+            (0, 10),
+        ),
+    ] {
+        let hit = at(&[bad, ""], cols, touch);
+        assert!(hit.may_be_cut, "{bad}: {hit:?}");
+        assert!(!has_external_action(&hit), "{bad}: {hit:?}");
+        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
     }
 }

@@ -945,6 +945,11 @@ fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() 
         let hit_host = recognize_selection(&s_host, ALL).unwrap();
         assert_eq!(hit_host.url, None, "{vs:?}: {hit_host:?}");
         assert_eq!(hit_host.entity, TextEntity::Text, "{vs:?}");
+        assert_eq!(
+            hit_host.actions,
+            [TextAction::Copy, TextAction::Paste],
+            "{vs:?}: {hit_host:?}"
+        );
     }
 
     // Positive controls: normal combining acute mark and space-separated emoji still open directly.
@@ -1408,7 +1413,7 @@ fn complete_variation_selectors_and_default_ignorables_never_allow_direct_open()
                 );
                 assert_eq!(
                     hit.actions,
-                    [TextAction::Copy, TextAction::Paste, TextAction::Share],
+                    [TextAction::Copy, TextAction::Paste],
                     "U+{:04X} at col={col}",
                     zw as u32
                 );
@@ -2088,4 +2093,94 @@ fn explicit_soft_wrap_and_pane_lines_preserve_word_boundaries_and_aligned_neighb
         Some("https://example.org/abcdefghij12")
     );
     assert!(hit_ws.inferred);
+}
+
+#[test]
+fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_text_withholds_share()
+ {
+    // Truncation markers split by invisible/variation-selector characters still set may_be_cut = true.
+    for cut_line in [
+        "https://docs.example.org/a.\u{fe0f}.",
+        "https://docs.example.org/a..\u{fe0f}",
+        "(https://docs.example.org/a.\u{fe0f}.)",
+        "https://docs.example.org\u{ff1a}\u{fe0f}",
+        "https://docs.example.org>\u{200b}",
+    ] {
+        let s = zero_width_screen(&[cut_line, ""], 80, (0, 10));
+        let hit = recognize_selection(&s, ALL).unwrap();
+        assert!(hit.may_be_cut, "{cut_line}: {hit:?}");
+        assert_eq!(
+            hit.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{cut_line}"
+        );
+    }
+
+    // Isolated CJK quote inside prose explanation after a clause mark stays copy-only without false cut.
+    let s_prose_quote = zero_width_screen(
+        &[
+            "https://example.org\u{ff0c}\u{8bf4}\u{660e}\u{2060}\u{300d}",
+            "",
+        ],
+        80,
+        (0, 8),
+    );
+    let hit_prose_quote = recognize_selection(&s_prose_quote, ALL).unwrap();
+    assert!(!hit_prose_quote.may_be_cut, "{hit_prose_quote:?}");
+    assert_eq!(
+        hit_prose_quote.actions,
+        [TextAction::CopyLink, TextAction::Paste]
+    );
+
+    // Control/invisible characters inside URL-shaped tokens falling back to Text withhold Share,
+    // while preserving verbatim copy_text and keeping Share on ordinary non-URL words.
+    for tainted in [
+        "https://example.org/a\u{202e}b",
+        "https://example.org\u{2060}\u{ff1a}\u{ff18}\u{ff10}",
+        "ht\u{200b}tps://example.org/docs",
+        "https://docs.example.org:\u{fe0f}",
+    ] {
+        let s = zero_width_screen(&[tainted, ""], 80, (0, 5));
+        let hit = recognize_selection(&s, ALL).unwrap();
+        assert_eq!(hit.entity, TextEntity::Text, "{tainted}: {hit:?}");
+        assert_eq!(hit.copy_text, tainted, "{tainted}");
+        assert_eq!(
+            hit.actions,
+            [TextAction::Copy, TextAction::Paste],
+            "{tainted}"
+        );
+    }
+
+    for ordinary in ["hello", "\u{26a0}\u{fe0f}"] {
+        let s = zero_width_screen(&[ordinary, ""], 80, (0, 0));
+        let hit = recognize_selection(&s, ALL).unwrap();
+        assert_eq!(hit.entity, TextEntity::Text, "{ordinary}");
+        assert_eq!(
+            hit.actions,
+            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            "{ordinary}"
+        );
+    }
+
+    // Split-pane isolation: tainted continuation in left pane failing url::parse restricts left
+    // single_row_chain fallback without restricting an independent clean URL in the right pane.
+    let split_rows = [
+        "官网\u{fe0f}：https://example.org/q  \u{2502} https://clean.example/docs",
+        "uickstartxxxxxxxxxxxxxxxx%2  \u{2502} ok",
+        "ZZZ                          \u{2502} other",
+    ];
+    let left_hit = recognize_selection(&zero_width_screen(&split_rows, 64, (0, 12)), ALL).unwrap();
+    assert_eq!(left_hit.url.as_deref(), Some("https://example.org/q"));
+    assert_eq!(left_hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    let right_hit = recognize_selection(&zero_width_screen(&split_rows, 64, (0, 35)), ALL).unwrap();
+    assert_eq!(right_hit.url.as_deref(), Some("https://clean.example/docs"));
+    assert_eq!(
+        right_hit.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
 }

@@ -389,3 +389,102 @@ fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_s
         );
     }
 }
+
+#[test]
+fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_withhold_external_actions()
+ {
+    let has_external = |actions: &[TextAction]| {
+        actions.iter().any(|a| {
+            matches!(
+                a,
+                TextAction::Open | TextAction::ForwardOpen | TextAction::Share
+            )
+        })
+    };
+
+    // Mixed margin + soft-wrap continuation failing url::parse must still propagate unsafe_token
+    // to the single-row fallback hit on row 0 (both public and forwardable loopback).
+    let r1 = "a".repeat(29);
+    for r0 in [
+        "https://example.org/quickst  ",
+        "http://127.0.0.1:8080/abcde  ",
+    ] {
+        for r2 in [
+            "b\u{202e}c",
+            "b\u{200b}c",
+            "b\u{2060}c",
+            "b+https://example.org/b%",
+            "b,ftp://example.org/b%",
+            "b(https://example.org/b%",
+        ] {
+            let lines = [r0, r1.as_str(), r2, ""];
+            let hit0 = at(&lines, &[1], 29, (0, 8));
+            assert_eq!(hit0.url.as_deref(), Some(r0.trim_end()), "{r0} + {r2}");
+            assert!(!hit0.may_be_cut, "{r0} + {r2}: {hit0:?}");
+            assert!(!has_external(&hit0.actions), "{r0} + {r2}: {hit0:?}");
+            assert_eq!(hit0.actions, [TextAction::CopyLink, TextAction::Paste]);
+            for cand in &hit0.candidates {
+                assert!(!has_external(&cand.actions));
+            }
+
+            // Touching the wrapped continuation rows never recognizes a URL; when the token
+            // contains invisible/control characters, initial Text selection also withholds Share.
+            let has_invisible = r2.chars().any(|c| c.is_control() || !c.is_ascii());
+            for touch in [(1, 5), (2, 0)] {
+                let hit_tail = at(&lines, &[1], 29, touch);
+                assert_eq!(hit_tail.entity, TextEntity::Text);
+                assert_eq!(hit_tail.url, None);
+                if has_invisible {
+                    assert!(
+                        !has_external(&hit_tail.actions),
+                        "{r0} + {r2} {touch:?}: {hit_tail:?}"
+                    );
+                    assert_eq!(hit_tail.actions, [TextAction::Copy, TextAction::Paste]);
+                } else {
+                    assert!(!hit_tail.actions.contains(&TextAction::Open));
+                    assert!(!hit_tail.actions.contains(&TextAction::ForwardOpen));
+                }
+            }
+        }
+    }
+
+    // Clean non-unsafe failed continuation (`%2`) does NOT strip row 0 to copy-only or mark cut.
+    let clean_failed = ["https://example.org/quickst  ", r1.as_str(), "art%2", ""];
+    let clean_hit = at(&clean_failed, &[1], 29, (0, 8));
+    assert_eq!(
+        clean_hit.url.as_deref(),
+        Some("https://example.org/quickst")
+    );
+    assert!(!clean_hit.may_be_cut);
+    assert_eq!(
+        clean_hit.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
+
+    // Inferred 2-row unclosed bracket scheme and non-web scheme withhold external actions on
+    // both the whole hit and every row-prefix candidate.
+    for (top, bottom) in [
+        ("https://example.org/a(htt", "ps://b.example/b?x=1"),
+        ("http://127.0.0.1:8080/a(h", "ttp://b.example/b?x=1"),
+        ("https://example.org/a,ftp://b.example/b", "?x=1"),
+        ("http://127.0.0.1:8080/a,ftp://b.example", "?x=1"),
+    ] {
+        let lines = [top, bottom, ""];
+        for touch in [(0, 6), (1, 2)] {
+            let hit = at(&lines, &[], top.len() as i32, touch);
+            assert!(hit.inferred, "{top} + {bottom} {touch:?}: {hit:?}");
+            assert!(!has_external(&hit.actions), "{top} + {bottom}: {hit:?}");
+            assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+            assert!(!hit.candidates.is_empty(), "{top} + {bottom}");
+            for cand in &hit.candidates {
+                assert!(!has_external(&cand.actions), "{cand:?}");
+                assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+            }
+        }
+    }
+}
