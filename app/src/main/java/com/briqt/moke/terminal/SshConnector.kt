@@ -10,7 +10,6 @@ import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.localized
-import java.io.IOException
 
 /** Native SSH connections share route checks, credentials and host trust with control sessions. */
 class SshConnector internal constructor(
@@ -33,7 +32,7 @@ class SshConnector internal constructor(
     ): RustSshConnection {
         val (host, jump, network) = binding.route
         if (!validTailscaleSshRoute(host, jump, network)) {
-            throw IOException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
+            throw SshIdentityException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
         }
         check(!host.isTelnet)
         val direct = network.takeIf { jump == null }
@@ -63,7 +62,7 @@ class SshConnector internal constructor(
         val (target, jump, network) = binding.route
         require(target.isTelnet && jump != null && !jump.isTelnet)
         if (!validTailscaleSshRoute(jump, null, network)) {
-            throw IOException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
+            throw SshIdentityException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
         }
         val connection = RustSshHooks(appContext, access, binding, knownHosts, onNotice)
             .connect(null, knownHosts.awaitsTrust(jump, network), authOwner, heartbeat = true)

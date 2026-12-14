@@ -47,6 +47,7 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.ListState
@@ -1249,7 +1250,7 @@ private fun HostKeyChangedDialog(
 }
 
 @Composable
-private fun <T> EditorRecord(
+internal fun <T> EditorRecord(
     id: String?,
     title: Int,
     load: suspend (String) -> StoreResult<T>,
@@ -1276,7 +1277,9 @@ private fun <T> EditorRecord(
         ) {
             if (record is StoreResult.Failed) {
                 Text(stringResource(storeFailureMessage(record.reason)), color = MaterialTheme.colorScheme.error)
-                Button(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+                if (record.reason != StoreFailure.MISSING) {
+                    Button(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+                }
             } else {
                 CircularProgressIndicator()
             }

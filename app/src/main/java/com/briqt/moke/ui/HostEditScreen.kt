@@ -180,6 +180,11 @@ fun HostEditScreen(
     val keyError = errors[3]
     val jumpError = errors[4]
     val networkError = errors[5]
+    val keyFieldVisible = !isTelnet && authType == AuthType.KEY
+    val jumpKeyError = check.errors[4] == HostDraftError.KEYS_UNREADABLE || check.errors[4] == HostDraftError.KEYS_LOADING
+    val jumpSupport = jumpError.takeUnless {
+        check.errors[4] == HostDraftError.HOSTS_UNREADABLE || (jumpKeyError && keyFieldVisible)
+    }
     val showKeyDropdownError = keyError != null && keyState is ListState.Ready && (submitted || keyMissing)
     fun rawDraft(): List<Any?> {
         val draftKeyId = if (adoptedMigratedKeyId.isNotEmpty() && keyId == adoptedMigratedKeyId) base.keyId else keyId
@@ -226,6 +231,7 @@ fun HostEditScreen(
     fun save() {
         if (submitting) return
         submitted = true
+        failure = null
         val first = errors.indexOfFirst { it != null }
         if (first >= 0) {
             scope.launch { targets[first].reveal(first !in 3..5) }
@@ -233,7 +239,6 @@ fun HostEditScreen(
         }
         val draft = current()
         submitting = true
-        failure = null
         scope.launch {
             try {
                 val result = onSave(draft)
@@ -291,7 +296,8 @@ fun HostEditScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[7])) {
-                failure?.let { InfoNote(stringResource(R.string.store_save_failed) + "\n" + stringResource(storeFailureMessage(it)), error = true) }
+                failure?.takeUnless { it == StoreFailure.UNREADABLE && hostStoreState == ListState.Unreadable }
+                    ?.let { InfoNote(stringResource(storeFailureMessage(it)), error = true) }
                 if (hostStoreState == ListState.Unreadable) InfoNote(stringResource(R.string.hosts_unreadable_title), error = true)
             }
             FormSectionHeader(stringResource(R.string.host_section_target))
@@ -325,7 +331,10 @@ fun HostEditScreen(
                 Column(modifier = Modifier.editorTarget(targets[4])) {
                     RichDropdown(label = stringResource(R.string.field_jump_host), options = jumpOptions, selectedId = jumpHostId,
                         onSelect = { jumpHostId = it; choosingDevice = false }, enabled = !submitting && hostStoreState is ListState.Ready,
-                        isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpError)
+                        isError = jumpError != null, missingTitle = if (hostStoreState is ListState.Ready) stringResource(R.string.badge_jump_deleted) else stringResource(R.string.field_jump_host), supportingText = jumpSupport)
+                    if (jumpKeyError && !keyFieldVisible && keyState == ListState.Unreadable) {
+                        TextButton(onClick = onRetryNetworks) { Text(stringResource(R.string.action_retry)) }
+                    }
                     if (!isTelnet && useMosh && jumpHostId.isNotEmpty()) InfoNote(stringResource(R.string.mosh_jump_hint))
                 }
             }
@@ -333,7 +342,8 @@ fun HostEditScreen(
                 RichDropdown(
                     label = stringResource(R.string.field_network), options = networkOptions, selectedId = networkId,
                     onSelect = { networkId = it; choosingDevice = false }, enabled = !submitting && jumpHostId.isEmpty() && networkState is ListState.Ready,
-                    isError = networkError != null, missingTitle = if (networkState is ListState.Ready) stringResource(R.string.network_missing_option) else stringResource(R.string.field_network), supportingText = networkError,
+                    isError = networkError != null, missingTitle = if (networkState is ListState.Ready) stringResource(R.string.network_missing_option) else stringResource(R.string.field_network),
+                    supportingText = networkError.takeIf { networkState is ListState.Ready },
                     footer = { dismiss ->
                         val limit = loadedNetworks.count { it.kind == NetworkKind.TAILSCALE } >= MAX_TAILNET_ENTRIES
                         DropdownMenuItem(text = { Text(stringResource(R.string.network_new_tailnet_item)) }, enabled = !limit,
@@ -353,11 +363,9 @@ fun HostEditScreen(
                     }
                 }
             }
-            if (jumpHost != null && !jumpHost.isTelnet) {
+            if (jumpHost != null && !jumpHost.isTelnet && (jumpHost.networkId.isEmpty() || networkState is ListState.Ready)) {
                 val via = when {
                     jumpHost.networkId.isEmpty() -> stringResource(R.string.network_direct)
-                    networkState == ListState.Loading -> stringResource(R.string.networks_loading)
-                    networkState == ListState.Unreadable -> stringResource(R.string.networks_unreadable)
                     else -> loadedNetworks.firstOrNull { it.id == jumpHost.networkId }?.name ?: stringResource(R.string.network_missing_option)
                 }
                 InfoNote(stringResource(R.string.network_via_jump, jumpHost.displayName, via))

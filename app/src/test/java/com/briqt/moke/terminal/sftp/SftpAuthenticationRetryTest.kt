@@ -1,5 +1,8 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.summary
+import com.briqt.moke.net.NetworkException
 import com.briqt.moke.terminal.SshIdentityException
 import com.briqt.moke.terminal.TailscaleSshAuthException
 import com.briqt.moke.terminal.TailscaleSshAuthFailureKind
@@ -29,6 +32,14 @@ class SftpAuthenticationRetryTest {
         }
         assertSame(failure, thrown)
         assertEquals(1, attempts)
+    }
+
+    @Test fun networkAuthenticationAndTrustFailuresNeedUserAction() {
+        val network = NetworkEntry().summary()
+        for (code in listOf("NEEDS_LOGIN", "LOGIN_EXPIRED", "PROXY_AUTH", "PROXY_TLS")) {
+            assertFalse(shouldRetrySftpBrowse(NetworkException(code, network, "")))
+        }
+        assertTrue(shouldRetrySftpBrowse(NetworkException("TIMEOUT", network, "")))
     }
 
     @Test fun cancelledOperationsDoNotReconnect() {

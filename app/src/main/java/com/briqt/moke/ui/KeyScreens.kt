@@ -174,7 +174,7 @@ fun KeysScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     deleteFailure?.let {
-                        InfoNote(stringResource(R.string.form_action_failed) + "\n" + stringResource(storeFailureMessage(it)), error = true)
+                        InfoNote(stringResource(storeFailureMessage(it)), error = true)
                     }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -392,6 +392,7 @@ fun KeyEditScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             fileError = null
+            parseError = null
             val loaded = withContext(Dispatchers.IO) { readBoundedUtf8(context, uri) }
             when (loaded) {
                 is FileReadOutcome.Ok -> {
@@ -422,6 +423,7 @@ fun KeyEditScreen(
     fun submit() {
         if (submitting) return
         submitted = true
+        failure = null
         fileError = null
         if (keyState !is ListState.Ready) {
             scope.launch { targets[3].reveal(false) }
@@ -438,7 +440,6 @@ fun KeyEditScreen(
 
         actionFailure = false
         submitting = true
-        failure = null
         scope.launch {
             try {
                 val draft: KeyEntry = when (activeMode) {
@@ -603,13 +604,10 @@ fun KeyEditScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.editorTarget(targets[3])) {
-                failure?.let {
-                    InfoNote(
-                        stringResource(if (actionFailure) R.string.form_action_failed else R.string.store_save_failed) +
-                            "\n" + stringResource(storeFailureMessage(it)),
-                        error = true,
-                    )
-                }
+                failure?.takeUnless {
+                    (it == StoreFailure.UNREADABLE && keyState == ListState.Unreadable) ||
+                        (it == StoreFailure.DUPLICATE_NAME && nameError != null)
+                }?.let { InfoNote(stringResource(storeFailureMessage(it)), error = true) }
                 fileError?.let { InfoNote(it, error = true) }
                 if (activeMode == null && parseError == KeyParseError.INVALID_KEY) {
                     InfoNote(stringResource(R.string.form_private_key_invalid), error = true)
@@ -628,7 +626,10 @@ fun KeyEditScreen(
 
             FormTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    if (failure == StoreFailure.DUPLICATE_NAME) failure = null
+                },
                 label = stringResource(if (editing) R.string.field_name_required else R.string.field_name),
                 error = nameError,
                 submitted = submitted,

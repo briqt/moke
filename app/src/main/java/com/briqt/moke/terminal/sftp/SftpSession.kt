@@ -10,7 +10,10 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.Route
 import com.briqt.moke.localized
+import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.causeChain
+import com.briqt.moke.net.recovery
 import com.briqt.moke.terminal.RustSshConnection
 import com.briqt.moke.terminal.SshConnector
 import com.briqt.moke.terminal.SshIdentityException
@@ -38,7 +41,8 @@ internal class DirectoryPreviewException : IOException()
 internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
     failure.causeChain().none {
         it is SshIdentityException || it is TailscaleSshAuthException || it is RouteUnavailable ||
-            it is CancellationException || it is DirectoryPreviewException
+            it is CancellationException || it is DirectoryPreviewException ||
+            (it is NetworkException && it.recovery?.kind != RecoveryKind.RETRY)
     }
 
 /** True when an SFTP status error came from a live server response rather than a broken transport. */
