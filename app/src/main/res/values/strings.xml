@@ -481,7 +481,6 @@
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">File preview is unavailable for this session.</string>
     <string name="link_copy">Copy link</string>
-    <string name="selection_share">Share</string>
     <string name="link_open">Open</string>
     <string name="link_copied">Link copied</string>
     <string name="link_open_failed">No app can open this link</string>

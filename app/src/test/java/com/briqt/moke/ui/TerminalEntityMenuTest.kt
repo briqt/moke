@@ -65,7 +65,7 @@ import org.robolectric.annotation.GraphicsMode
 class TerminalEntityMenuTest {
     private val stamp = SelectionStamp("s", 1, false, 0, 1, 0, 1)
     private val span = listOf(GridSpan(0, 0, 10))
-    private val linkActions = listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE)
+    private val linkActions = listOf(TextAction.OPEN, TextAction.COPY_LINK)
 
     private fun link(
         url: String,
@@ -105,16 +105,6 @@ class TerminalEntityMenuTest {
         }
     }
 
-    @Test fun shareSendsThePlainText() {
-        val chooser = shareTextIntent("https://example.org/")
-        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        @Suppress("DEPRECATION")
-        val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
-        assertEquals(Intent.ACTION_SEND, send.action)
-        assertEquals("text/plain", send.type)
-        assertEquals("https://example.org/", send.getStringExtra(Intent.EXTRA_TEXT))
-    }
-
     @Test fun crossLineInferredAndSingleLineUrlsShareUnifiedTwoRowPresentation() {
         val wholeSpans = listOf(GridSpan(1, 10, 53), GridSpan(2, 0, 4))
         val firstSpans = listOf(GridSpan(1, 10, 53))
@@ -128,7 +118,7 @@ class TerminalEntityMenuTest {
         assertEquals(wholeSpans, crossLineSession.activeSpans)
         val crossLineState = entityMenuPresentation(crossLineHit, alive = true)
         assertNull(crossLineState.hintRes)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE, TextAction.OPEN), crossLineState.visibleActions)
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.OPEN), crossLineState.visibleActions)
 
         val singleLineHit = link("https://docs.example.org")
         assertEquals(0, EntityMenuSession(singleLineHit).choice)
@@ -138,23 +128,23 @@ class TerminalEntityMenuTest {
         val local = link(
             "http://localhost:5173/",
             ForwardEndpoint("localhost", 5173u),
-            listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE),
+            listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK),
         )
         assertEquals(
-            listOf(TextAction.COPY_LINK, TextAction.SHARE, TextAction.FORWARD_OPEN),
+            listOf(TextAction.COPY_LINK, TextAction.FORWARD_OPEN),
             entityMenuPresentation(local, alive = true).visibleActions,
         )
         assertEquals(listOf(TextAction.COPY_LINK), entityMenuPresentation(local, alive = false).visibleActions)
     }
 
     @Test fun truncationHintsDistinguishCompleteAuthorityIncompleteAuthorityLoopbackAndSpoofing() {
-        val copyOnly = listOf(TextAction.COPY_LINK, TextAction.PASTE)
+        val copyOnly = listOf(TextAction.COPY_LINK)
 
         // 1. Complete authority with right-edge path truncation: concise hint + immediate 1-tap Open/Share/Copy.
         val cutPath = link("https://example.org/a/very/lo", mayBeCut = true)
         val cutPathState = entityMenuPresentation(cutPath, alive = true)
         assertEquals(R.string.link_cut_hint, cutPathState.hintRes)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE, TextAction.OPEN), cutPathState.visibleActions)
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.OPEN), cutPathState.visibleActions)
 
         // 2. Incomplete bare host or cut loopback port: incomplete host/port hint + copy-only.
         val cutHost = link("https://docs.example.org", actions = copyOnly, mayBeCut = true)
@@ -216,7 +206,7 @@ class TerminalEntityMenuTest {
             PathTarget("src/main.rs", 12u, null, "/work/demo/src/main.rs"),
             null,
             null,
-            listOf(TextAction.PREVIEW, TextAction.COPY, TextAction.PASTE),
+            listOf(TextAction.PREVIEW, TextAction.COPY),
             false,
             emptyList(),
             emptyList(),
@@ -229,7 +219,7 @@ class TerminalEntityMenuTest {
         assertNull(state.hintRes)
         assertEquals(listOf(TextAction.COPY, TextAction.PREVIEW), state.visibleActions)
 
-        val unknown = relative.copy(path = relative.path!!.copy(resolved = null), actions = listOf(TextAction.COPY, TextAction.PASTE))
+        val unknown = relative.copy(path = relative.path!!.copy(resolved = null), actions = listOf(TextAction.COPY))
         assertEquals("src/main.rs:12", entityMenuTitle(unknown))
         assertEquals(listOf(TextAction.COPY), entityMenuActions(unknown, alive = true))
     }
@@ -330,7 +320,6 @@ class TerminalEntityMenuTest {
                                 alive = true,
                                 directoryUnknown = activeDirUnknown,
                                 previewTarget = activePreviewTarget,
-                                canPaste = true,
                                 onAction = { action, idx -> triggered += action to idx },
                                 onDismiss = {},
                             )
@@ -382,13 +371,14 @@ class TerminalEntityMenuTest {
             val (cutTags, cutTexts) = snapshotSemantics()
             assertTrue("Expected concise cut hint in $cutTexts", "地址可能不完整" in cutTexts)
             assertTrue("entity_menu_action_COPY_LINK" in cutTags)
-            assertTrue("entity_menu_action_SHARE" in cutTags)
+            assertFalse("entity_menu_action_SHARE" in cutTags)
+            assertFalse("entity_menu_paste" in cutTags)
             assertTrue(cutTags.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(listOf(TextAction.OPEN to 0), triggered)
             triggered.clear()
 
             // 3. mayBeCut with incomplete host/port: "主机或端口可能不完整，仅可复制" and no Open/Share.
-            val copyOnly = listOf(TextAction.COPY_LINK, TextAction.PASTE)
+            val copyOnly = listOf(TextAction.COPY_LINK)
             activeSession = EntityMenuSession(link("https://docs.example.org", actions = copyOnly, mayBeCut = true))
             layoutNow()
             val (cutHostTags, cutHostTexts) = snapshotSemantics()
@@ -423,7 +413,7 @@ class TerminalEntityMenuTest {
                 PathTarget("src/main.rs", 12u, null, "/work/demo/src/main.rs"),
                 null,
                 null,
-                listOf(TextAction.PREVIEW, TextAction.COPY, TextAction.PASTE),
+                listOf(TextAction.PREVIEW, TextAction.COPY),
                 false,
                 emptyList(),
                 emptyList(),
@@ -443,7 +433,7 @@ class TerminalEntityMenuTest {
             // 6. Unresolved relative path card: renders "无法确定路径，仅可复制" and only Copy.
             val unresolvedPath = resolvedPath.copy(
                 path = resolvedPath.path!!.copy(resolved = null),
-                actions = listOf(TextAction.COPY, TextAction.PASTE),
+                actions = listOf(TextAction.COPY),
             )
             activeSession = EntityMenuSession(unresolvedPath)
             activePreviewTarget = "SFTP · user@host:22"
@@ -501,9 +491,7 @@ class TerminalEntityMenuTest {
                                     session = session,
                                     alive = true,
                                     directoryUnknown = false,
-                                    canPaste = true,
-                                    announcesUpload = true,
-                                    onAction = { action, idx -> actionsTriggered += action to idx },
+                                        onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = { dismissed++ },
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
@@ -531,11 +519,11 @@ class TerminalEntityMenuTest {
                 val requiredTags = listOf(
                     "entity_menu_title",
                     "entity_menu_close",
-                    "entity_menu_paste",
                     "entity_menu_action_COPY_LINK",
-                    "entity_menu_action_SHARE",
                     "entity_menu_action_OPEN",
                 )
+                assertFalse("entity_menu_paste" in tagged)
+                assertFalse("entity_menu_action_SHARE" in tagged)
                 val minControlPx = (20 * density).toInt()
                 for (tag in requiredTags) {
                     val node = checkNotNull(tagged[tag]) { "$label missing tag $tag (found=${tagged.keys})" }
@@ -603,9 +591,7 @@ class TerminalEntityMenuTest {
                                     session = session,
                                     alive = true,
                                     directoryUnknown = false,
-                                    canPaste = true,
-                                    announcesUpload = true,
-                                    onAction = { action, idx -> actionsTriggered += action to idx },
+                                        onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = {},
                                     modifier = Modifier
                                         .align(if (anchorTop) Alignment.TopCenter else Alignment.BottomCenter)

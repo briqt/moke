@@ -11,6 +11,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import com.briqt.moke.terminal.ContentSelection
 import com.briqt.moke.terminal.toRowSpans
 import com.briqt.moke.terminal.attach.AttachmentUploads
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatSize
@@ -323,6 +325,7 @@ fun TerminalScreen(
         closeTarget != null || showNewTmux
     val ownsInputWindow = !dialogOpen && view.isAttachedToWindow
     // A system picker temporarily takes window focus without changing the terminal's input target.
+    val nonSelectionInputBlocked by rememberUpdatedState(dialogOpen || showComposer || searchOpen)
     val inputBlocked = dialogOpen || showComposer || searchOpen || selectingText || entityMenu != null
     DisposableEffect(ts, inputBlocked) {
         ts.attachmentInputTracker.setBlocked(inputBlocked)
@@ -349,7 +352,6 @@ fun TerminalScreen(
 
     DisposableEffect(ts.id, composeView) {
         val focusObserver = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
-            if (!focused) entityMenu?.pasteSession?.revoke()
             windowFocused = focused
         }
         composeView.viewTreeObserver.addOnWindowFocusChangeListener(focusObserver)
@@ -397,7 +399,6 @@ fun TerminalScreen(
             entityMenu = EntityMenuState(
                 selection = link,
                 bound = false,
-                pasteSession = controller.createBoundPasteSession(bound = false, initiallyFocused = false),
             )
             entityMenuTouched = false
             linkTapAt = android.os.SystemClock.elapsedRealtime()
@@ -408,10 +409,6 @@ fun TerminalScreen(
             entityMenu = EntityMenuState(
                 selection = selected,
                 bound = true,
-                pasteSession = controller.createBoundPasteSession(
-                    bound = true,
-                    initiallyFocused = composeView.hasWindowFocus(),
-                ),
             )
             entityMenuTouched = false
         }
@@ -442,7 +439,6 @@ fun TerminalScreen(
                 }
             }
             if (action == TextAction.OPEN) openUrl(context, url)
-            if (action == TextAction.SHARE) shareText(context, url)
             if (action == TextAction.FORWARD_OPEN) {
                 val endpoint = choice?.forward ?: selected.hit.forward
                 val forwards = ts.forwards
@@ -464,6 +460,9 @@ fun TerminalScreen(
             if (!active) boundSelectionOwner = null
             // A tapped link's menu yields to a new selection; a selection's menu ends with it.
             if (entityMenu?.bound != active) entityMenu = null
+            if (!active && !nonSelectionInputBlocked && entityMenu == null) {
+                ts.attachmentInputTracker.setBlocked(false)
+            }
         }
         // 终端底色必须由 View 自己铺：vendored TerminalRenderer 只在"单元格背景 ≠ 调色板默认背景"时
         // 才画矩形，默认背景那片区域完全不画 → 露出的是 View/窗口背景。此前应用恒深色才碰巧看着对，
@@ -689,6 +688,10 @@ fun TerminalScreen(
         topBar = {
             // 单行顶栏：会话名、协议、延迟排在同一行。状态栏保持可见。
             TerminalTopBar(
+                sessionKey = ts.id,
+                controller = controller,
+                canSendPaste = alive && !connectFailed && !dialogOpen && !showComposer && !searchOpen &&
+                    controller.view === view && view.currentSession === ts.session,
                 title = title,
                 protocol = ts.protocol,
                 isTelnet = ts.host.isTelnet,
@@ -699,6 +702,19 @@ fun TerminalScreen(
                 onOpenTmux = { keyboard?.hide(); onOpenTmux() },
                 forwardCount = forwardEntries.size,
                 onOpenForwards = { keyboard?.hide(); showForwards = true },
+                onPaste = { expectedUpload, token ->
+                    if (alive && !connectFailed && !nonSelectionInputBlocked &&
+                        controller.view === view && view.currentSession === ts.session
+                    ) {
+                        boundSelectionOwner = null
+                        entityMenu = null
+                        view.setTapHighlightSpans(null)
+                        if (view.isSelectingText) view.dismissTextSelectionMode()
+                        selectingText = view.isSelectingText
+                        ts.attachmentInputTracker.setBlocked(false)
+                        controller.pasteFromMenu(ts.session, expectedUpload, token)
+                    }
+                },
                 onUpload = if (ts.keepAliveEligible) ({ keyboard?.hide(); showAttachmentSources = true }) else null,
                 onOpenSearch = {
                     panelOpen = false
@@ -827,14 +843,10 @@ fun TerminalScreen(
                     },
                     entity = {
                         // 单击或长按命中链接/路径后的操作卡：画在面板与附件层之上，且与附件浮层优先对侧停靠。
-                        val clipVersion by controller.clipboardVersion.collectAsState()
                         entityMenu?.let { menu ->
                             val link = menu.selection
                             val session = menu.session
                             val hit = session.hit
-                            val pasteState = remember(menu, windowFocused, clipVersion) {
-                                menu.pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
-                            }
                             val anchorTop = entityAnchorsTop ?: true
                             val stackedTopObstacle = searchOpen || (anchorTop && hasAttachment && attachmentIsAtTop)
                             val topClearanceDp = with(LocalDensity.current) {
@@ -871,15 +883,6 @@ fun TerminalScreen(
                                 session = session,
                                 alive = alive,
                                 previewTarget = previewTarget,
-                                canPaste = pasteState.canPaste,
-                                announcesUpload = pasteState.announcesUpload,
-                                onPaste = {
-                                    if (entityMenu === menu) {
-                                        val token = menu.pasteSession.activeToken()
-                                        close()
-                                        controller.pasteFromSelection(token)
-                                    }
-                                },
                                 onChoiceChanged = { choice ->
                                     if (entityMenu === menu) {
                                         if (menu.bound) {
@@ -1225,6 +1228,9 @@ fun fmtFontSize(sp: Float): String =
  */
 @Composable
 private fun TerminalTopBar(
+    sessionKey: Any,
+    controller: TerminalController,
+    canSendPaste: Boolean,
     title: String,
     protocol: String,
     isTelnet: Boolean,
@@ -1235,6 +1241,7 @@ private fun TerminalTopBar(
     onOpenTmux: () -> Unit,
     forwardCount: Int,
     onOpenForwards: () -> Unit,
+    onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
     onOpenSearch: () -> Unit,
     onUpload: (() -> Unit)?,
     onFontSize: (Float) -> Unit,
@@ -1319,105 +1326,241 @@ private fun TerminalTopBar(
                 }
             }
             // 右上角折叠菜单：会话工具 · 视图与输入 · 关闭连接（三组两分隔线，交互原则 P5）。
-            var menuOpen by remember { mutableStateOf(false) }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            TerminalTopBarOverflowMenu(
+                sessionKey = sessionKey,
+                controller = controller,
+                canSendPaste = canSendPaste,
+                isTelnet = isTelnet,
+                fontSizeSp = fontSizeSp,
+                extraKeysVisible = extraKeysVisible,
+                onPaste = onPaste,
+                onOpenSearch = onOpenSearch,
+                onUpload = onUpload,
+                onOpenForwards = onOpenForwards,
+                onSetTitle = onSetTitle,
+                onFontSize = onFontSize,
+                onInput = onInput,
+                onToggleExtraKeys = onToggleExtraKeys,
+                onClose = onClose,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TerminalTopBarOverflowMenu(
+    sessionKey: Any,
+    controller: TerminalController,
+    canSendPaste: Boolean,
+    isTelnet: Boolean,
+    fontSizeSp: Float,
+    extraKeysVisible: Boolean,
+    onPaste: (Boolean, TerminalController.PasteConsentToken?) -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onUpload: (() -> Unit)? = null,
+    onOpenForwards: () -> Unit = {},
+    onSetTitle: () -> Unit = {},
+    onFontSize: (Float) -> Unit = {},
+    onInput: () -> Unit = {},
+    onToggleExtraKeys: () -> Unit = {},
+    onClose: () -> Unit = {},
+) {
+    val hostView = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val clipVersion by controller.clipboardVersion.collectAsState()
+    var menuOpen by remember(sessionKey, controller) { mutableStateOf(false) }
+    var pasteSession by remember(sessionKey, controller) {
+        mutableStateOf<TerminalController.BoundPasteSession?>(null)
+    }
+    fun openMenu() {
+        pasteSession?.revoke()
+        pasteSession = controller.createBoundPasteSession(
+            bound = true,
+            initiallyFocused = hostView.hasWindowFocus(),
+            awaitPopupFocus = true,
+        )
+        menuOpen = true
+    }
+    fun closeMenu() {
+        menuOpen = false
+        pasteSession?.revoke()
+        pasteSession = null
+    }
+    DisposableEffect(sessionKey, controller, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                pasteSession?.revoke()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            pasteSession?.revoke()
+        }
+    }
+    Box {
+        IconButton(
+            onClick = ::openMenu,
+            modifier = Modifier.testTag("top_bar_overflow"),
+        ) {
+            Icon(
+                Icons.Filled.MoreVert,
+                contentDescription = stringResource(R.string.action_more),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // offset 把菜单右缘推到贴近屏幕右侧（抵消锚点内边距造成的缝隙）。
+        MokeDropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = ::closeMenu,
+            offset = androidx.compose.ui.unit.DpOffset(x = 8.dp, y = 0.dp),
+        ) {
+            val activePasteSession = pasteSession
+            val popupView = LocalView.current
+            var popupWindowFocused by remember(activePasteSession, popupView) {
+                mutableStateOf(popupView.hasWindowFocus())
+            }
+            DisposableEffect(activePasteSession, popupView, hostView) {
+                if (popupView.hasWindowFocus()) {
+                    popupWindowFocused = true
+                    activePasteSession?.onPopupFocusChanged(true)
                 }
-                // offset 把菜单右缘推到贴近屏幕右侧（抵消锚点内边距造成的缝隙）。
-                MokeDropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    offset = androidx.compose.ui.unit.DpOffset(x = 8.dp, y = 0.dp),
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_find)) },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onOpenSearch() },
-                    )
-                    if (!isTelnet) {
-                        if (onUpload != null) DropdownMenuItem(
-                            text = { Text(stringResource(R.string.attach_menu)) },
-                            leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(20.dp)) },
-                            onClick = { menuOpen = false; onUpload() },
-                        )
-                        // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.menu_port_forward)) },
-                            leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                            onClick = { menuOpen = false; onOpenForwards() },
-                        )
+                if (!hostView.hasWindowFocus()) {
+                    activePasteSession?.onHostFocusChanged(false)
+                }
+                val popupFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                    popupWindowFocused = focused
+                    activePasteSession?.onPopupFocusChanged(focused)
+                }
+                val hostFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                    activePasteSession?.onHostFocusChanged(focused)
+                }
+                popupView.viewTreeObserver.addOnWindowFocusChangeListener(popupFocusListener)
+                hostView.viewTreeObserver.addOnWindowFocusChangeListener(hostFocusListener)
+                onDispose {
+                    if (popupView.viewTreeObserver.isAlive) {
+                        popupView.viewTreeObserver.removeOnWindowFocusChangeListener(popupFocusListener)
                     }
-                    // 会话标题：自定义标题（覆盖动态标题）。
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.session_set_title)) },
-                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onSetTitle() },
-                    )
-                    HorizontalDivider()
-                    // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .padding(start = 12.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Filled.FormatSize,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            stringResource(R.string.font_size),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 12.dp).weight(1f),
-                        )
-                        IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
-                        }
-                        Text(fmtFontSize(fontSizeSp), fontFamily = MokeMono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(44.dp))
-                        IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
-                            enabled = fontSizeSp != TerminalController.DEFAULT_FONT_SIZE_SP,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
-                        }
+                    if (hostView.viewTreeObserver.isAlive) {
+                        hostView.viewTreeObserver.removeOnWindowFocusChangeListener(hostFocusListener)
                     }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_input)) },
-                        leadingIcon = { Icon(Icons.Filled.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onInput() },
-                    )
-                    // 显示 / 隐藏底部快捷键条（双箭头表意“底部工具条上/下”）。
-                    DropdownMenuItem(
-                        text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys)) },
-                        leadingIcon = {
-                            Icon(
-                                if (extraKeysVisible) Icons.Filled.KeyboardDoubleArrowDown else Icons.Filled.KeyboardDoubleArrowUp,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        onClick = { menuOpen = false; onToggleExtraKeys() },
-                    )
-                    HorizontalDivider()
-                    // The shared close layer separates disconnecting from ending the verified remote session.
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
-                        onClick = { menuOpen = false; onClose() },
-                    )
+                    activePasteSession?.revoke()
                 }
             }
+            val pasteState = remember(activePasteSession, popupWindowFocused, clipVersion) {
+                activePasteSession?.currentState(
+                    windowFocused = popupWindowFocused,
+                    clipVersion = clipVersion,
+                ) ?: controller.selectionPasteState(mintConsentToken = false)
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.terminal_find)) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                onClick = { closeMenu(); onOpenSearch() },
+            )
+            val pasteLabelRes = if (pasteState.announcesUpload) {
+                R.string.attach_paste_upload
+            } else {
+                R.string.paste_text
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(pasteLabelRes)) },
+                leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                enabled = canSendPaste && pasteState.canPaste,
+                modifier = Modifier.testTag("menu_paste"),
+                onClick = {
+                    val expectedUpload = pasteState.announcesUpload
+                    val token = activePasteSession?.activeToken(
+                        popupFocused = popupView.hasWindowFocus(),
+                        hostFocused = hostView.hasWindowFocus(),
+                    )
+                    closeMenu()
+                    onPaste(expectedUpload, token)
+                },
+            )
+            if (!isTelnet) {
+                if (onUpload != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.attach_menu)) },
+                    leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(20.dp)) },
+                    onClick = { closeMenu(); onUpload() },
+                )
+                // 端口转发的主入口（交互原则 P2）；顶栏图标与 localhost 链接都只是它的快捷方式。
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_port_forward)) },
+                    leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    onClick = { closeMenu(); onOpenForwards() },
+                )
+            }
+            // 会话标题：自定义标题（覆盖动态标题）。
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.session_set_title)) },
+                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                onClick = { closeMenu(); onSetTitle() },
+            )
+            HorizontalDivider()
+            // 字号步进（点 ± 不关闭菜单，便于连续调整；带 20dp 前置图标与下方菜单项像素级左对齐）。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(start = 12.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.FormatSize,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    stringResource(R.string.font_size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 12.dp).weight(1f),
+                )
+                IconButton(onClick = { onFontSize(fontSizeSp - 0.5f) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                }
+                Text(fmtFontSize(fontSizeSp), fontFamily = MokeMono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(44.dp))
+                IconButton(onClick = { onFontSize(fontSizeSp + 0.5f) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.increase), tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onFontSize(TerminalController.DEFAULT_FONT_SIZE_SP) },
+                    enabled = fontSizeSp != TerminalController.DEFAULT_FONT_SIZE_SP,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reset_font_size), modifier = Modifier.size(18.dp))
+                }
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.terminal_input)) },
+                leadingIcon = { Icon(Icons.Filled.KeyboardAlt, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                onClick = { closeMenu(); onInput() },
+            )
+            // 显示 / 隐藏底部快捷键条（双箭头表意“底部工具条上/下”）。
+            DropdownMenuItem(
+                text = { Text(if (extraKeysVisible) stringResource(R.string.hide_extra_keys) else stringResource(R.string.show_extra_keys)) },
+                leadingIcon = {
+                    Icon(
+                        if (extraKeysVisible) Icons.Filled.KeyboardDoubleArrowDown else Icons.Filled.KeyboardDoubleArrowUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                onClick = { closeMenu(); onToggleExtraKeys() },
+            )
+            HorizontalDivider()
+            // The shared close layer separates disconnecting from ending the verified remote session.
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.close_connection), color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) },
+                onClick = { closeMenu(); onClose() },
+            )
         }
     }
 }
@@ -1431,7 +1574,6 @@ private fun openUrl(context: Context, url: String) = openWebUrl(context, url)
 private class EntityMenuState(
     val selection: ContentSelection,
     val bound: Boolean,
-    val pasteSession: TerminalController.BoundPasteSession,
     val session: EntityMenuSession = EntityMenuSession(selection.hit),
 )
 

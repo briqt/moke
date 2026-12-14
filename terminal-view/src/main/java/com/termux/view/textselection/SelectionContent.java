@@ -41,6 +41,9 @@ public abstract class SelectionContent {
     /** Notifies the host once when handle movement actually changes the initial selection into a user-adjusted free selection. */
     public void onFreeSelection() {}
 
+    /** Notifies the host when text selection mode ends so any selection-scoped listeners can be detached. */
+    public void onDismiss() {}
+
     public abstract boolean isCurrent();
     public abstract List<Item> actions(boolean free);
     public abstract void perform(int id, boolean free, String selectedText);

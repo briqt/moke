@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -66,15 +65,13 @@ internal fun entityMenuTitle(hit: TextHit, choice: Int = 0): String = when (hit.
     else -> hit.path?.resolved ?: hit.copyText
 }
 
-/** Menu actions offered for [hit]; copy-only links omit Share. */
+/** Menu actions offered for [hit]. */
 internal fun entityMenuActions(hit: TextHit, choice: Int = 0, alive: Boolean): List<TextAction> = when (hit.entity) {
     TextEntity.URL -> {
         val offered = hit.linkChoices.getOrNull(choice)?.actions ?: hit.actions
-        val canOpen = TextAction.OPEN in offered || (alive && TextAction.FORWARD_OPEN in offered)
         offered.filter {
             it == TextAction.OPEN || it == TextAction.COPY_LINK ||
-                (it == TextAction.FORWARD_OPEN && alive) ||
-                (it == TextAction.SHARE && canOpen)
+                (it == TextAction.FORWARD_OPEN && alive)
         }
     }
     TextEntity.ABSOLUTE_PATH, TextEntity.RELATIVE_PATH -> hit.actions.filter {
@@ -107,7 +104,7 @@ internal class EntityMenuSession(initialHit: TextHit) {
 /** Orders visible entity buttons with secondary actions first and the primary open/preview action rightmost. */
 private fun orderedEntityButtons(actions: List<TextAction>): List<TextAction> {
     val secondary = actions.filter {
-        it == TextAction.COPY_LINK || it == TextAction.COPY || it == TextAction.SHARE
+        it == TextAction.COPY_LINK || it == TextAction.COPY
     }
     val primary = actions.filter {
         it == TextAction.OPEN || it == TextAction.FORWARD_OPEN || it == TextAction.PREVIEW
@@ -173,7 +170,7 @@ internal fun entityMenuAnchorsTop(spans: List<GridSpan>, topRow: Int, visibleRow
 /**
  * Unified 2-row floating ink card for a recognized link or path: opaque `surfaceContainerHigh` matching
  * `TerminalSearchBar`, full scrollable plain monospace target, optional 1-line truncation or path subtitle,
- * top-right close button, integrated long-press Paste on the left, and direct 1-tap actions on the right.
+ * top-right close button, and direct 1-tap target actions on the right.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -185,16 +182,13 @@ internal fun EntityActionMenu(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     previewTarget: String? = null,
-    canPaste: Boolean = false,
-    announcesUpload: Boolean = false,
-    onPaste: () -> Unit = {},
     // Retained as an optional no-op callback for host call-site source compatibility.
     @Suppress("UNUSED_PARAMETER") onChoiceChanged: (Int) -> Unit = {},
     onInteract: () -> Unit = {},
 ) {
     val hit = session.hit
     val state = entityMenuPresentation(hit, alive)
-    val showBottomRow = canPaste || state.visibleActions.isNotEmpty()
+    val showBottomRow = state.visibleActions.isNotEmpty()
     val titleScroll = rememberScrollState()
     val cardFallbackScroll = rememberScrollState()
 
@@ -311,25 +305,11 @@ internal fun EntityActionMenu(
                         itemVerticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(end = 4.dp, top = 2.dp),
                     ) {
-                        if (canPaste) {
-                            val pasteLabel = if (announcesUpload) R.string.attach_paste_upload else R.string.paste_text
-                            TextButton(
-                                onClick = onPaste,
-                                modifier = Modifier.testTag("entity_menu_paste"),
-                            ) {
-                                Text(
-                                    stringResource(pasteLabel),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                        }
                         for (action in state.visibleActions) {
                             val label = when (action) {
                                 TextAction.OPEN -> R.string.link_open
                                 TextAction.FORWARD_OPEN -> R.string.link_forward_open
                                 TextAction.PREVIEW -> R.string.viewer_mode_preview
-                                TextAction.SHARE -> R.string.selection_share
                                 else -> R.string.copy_text
                             }
                             val isPrimary = action == TextAction.OPEN ||

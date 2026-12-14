@@ -20,7 +20,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import com.briqt.moke.ui.EntityActionMenu
+import com.briqt.moke.ui.TerminalTopBarOverflowMenu
 import com.briqt.moke.ui.EntityMenuSession
 import com.briqt.moke.ui.theme.MokeTheme
 import android.os.Looper
@@ -41,6 +41,8 @@ import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -123,15 +125,23 @@ class SelectionGestureTest {
 
         val mode = checkNotNull(cursors().actionMode)
         val menu = mode.menu
-        val paste = menu.findItem(TextAction.PASTE.ordinal + 1)
-        assertFalse(paste.isEnabled)
-        view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "text"))
-        mode.invalidate()
-        assertTrue(paste.isEnabled)
+        assertNull(menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertNotNull(menu.findItem(TextAction.COPY_LINK.ordinal + 1))
         menu.performIdentifierAction(TextAction.OPEN.ordinal + 1, 0)
         assertEquals(listOf(url), opened)
         assertFalse(view.isSelectingText)
         assertEquals(0, output.size())
+
+        // Plain-text long-press ActionMode offers Paste and tracks clipboard availability dynamically.
+        feed("\r\nplainword ")
+        press(true, row = 2)
+        val plainMode = checkNotNull(cursors().actionMode)
+        val paste = checkNotNull(plainMode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertFalse(paste.isEnabled)
+        view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "text"))
+        plainMode.invalidate()
+        assertTrue(checkNotNull(plainMode.menu.findItem(TextAction.PASTE.ordinal + 1)).isEnabled)
+        view.dismissTextSelectionMode()
     }
 
     @Test fun cancelledAndMovedTouchesCannotBecomeLongPresses() {
@@ -164,7 +174,8 @@ class SelectionGestureTest {
         cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
         mode.invalidate()
         assertNull(mode.menu.findItem(TextAction.OPEN.ordinal + 1))
-        assertNotNull(mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
         feed("\u001b[2;5Hupdated ")
         assertTrue(view.isSelectingText)
         assertEquals("updated", view.selectedText)
@@ -278,12 +289,12 @@ class SelectionGestureTest {
         assertFalse(view.isSelectingText)
         output.reset()
 
-        // Re-select the link, share it, and verify handle drag releases EntityActionMenu ONCE & activates ActionMode.
+        // Re-select the link, open it, and verify handle drag releases EntityActionMenu ONCE & activates Copy-only ActionMode.
         shown = null
         press(true)
         val reselected = checkNotNull(shown)
         assertNull(cursors.actionMode)
-        controller.performContentAction(TextAction.SHARE, reselected)
+        controller.performContentAction(TextAction.OPEN, reselected)
         assertEquals(listOf(url), opened)
 
         val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
@@ -296,8 +307,7 @@ class SelectionGestureTest {
         assertEquals(1, releaseCount)
         assertNull(view.selectionSpans)
         assertNotNull(mode.menu.findItem(TextAction.COPY.ordinal + 1))
-        assertNotNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
-        assertNotNull(mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(mode.menu.findItem(TextAction.PASTE.ordinal + 1))
         assertNull(mode.menu.findItem(TextAction.OPEN.ordinal + 1))
     }
 
@@ -320,13 +330,12 @@ class SelectionGestureTest {
             val downEvent = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(touchCol).toFloat(), view.getPointY(1) + 2f, 0)
             try { view.startTextSelectionMode(downEvent) } finally { downEvent.recycle() }
             val selected = checkNotNull(shown) { "Expected hit for: $text" }
-            assertEquals(text, listOf(TextAction.COPY_LINK, TextAction.PASTE), selected.hit.actions)
+            assertEquals(text, listOf(TextAction.COPY_LINK), selected.hit.actions)
             assertEquals(text, listOf(TextAction.COPY_LINK), com.briqt.moke.ui.entityMenuActions(selected.hit, 0, alive = true))
             val presentation = com.briqt.moke.ui.entityMenuPresentation(selected.hit, alive = true)
             assertEquals(text, expectedHint, presentation.hintRes)
             assertNull(cursors().actionMode)
             controller.performContentAction(TextAction.OPEN, selected)
-            controller.performContentAction(TextAction.SHARE, selected)
             assertTrue(opened.isEmpty())
             controller.performContentAction(TextAction.COPY_LINK, selected)
             val clip = view.context.getSystemService(ClipboardManager::class.java).primaryClip
@@ -345,7 +354,7 @@ class SelectionGestureTest {
         try { view.startTextSelectionMode(downLoop) } finally { downLoop.recycle() }
         val cutLoop = checkNotNull(shown)
         assertTrue(cutLoop.hit.mayBeCut)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), cutLoop.hit.actions)
+        assertEquals(listOf(TextAction.COPY_LINK), cutLoop.hit.actions)
         assertEquals(
             com.briqt.moke.R.string.link_cut_hint,
             com.briqt.moke.ui.entityMenuPresentation(cutLoop.hit, alive = true).hintRes,
@@ -786,76 +795,257 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
-        // 5. R2-M4 end-to-end Compose integration: menu opens focused with image A -> window loses focus ->
-        // clipboard changes to same-MIME image B -> window regains focus -> clicking "Upload and paste" in
-        // Compose MUST NOT re-mint upload consent and MUST downgrade announcedUpload to false (Confirm).
+        // 4b. File -> plain text replacement when user clicked "Upload and paste" (expectedUpload = true)
+        // aborts completely without injecting any text into the terminal.
         cm.setPrimaryClip(imageClip(imageA))
-        feed("\r\nhttps://example.org/docs end")
-        var selectedForCompose: ContentSelection? = null
-        controller.onEntitySelected = { selectedForCompose = it }
-        press(true)
-        val menuSelection = checkNotNull(selectedForCompose)
+        val beforeFileToTextSwap = controller.selectionPasteState()
+        assertTrue(beforeFileToTextSwap.announcesUpload)
+        output.reset()
+        cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeFileToTextSwap.token)
+        assertEquals(0, output.size())
+        assertTrue(uploads.isEmpty())
 
+        // 5. Real top-bar overflow menu integration: empty clipboard disables menu_paste, direct focused
+        // "Upload and paste" grants consent, same-MIME swap downgrades to confirmation, and pause revokes consent.
         val compController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val compActivity = compController.get()
+        val frameClock = androidx.compose.runtime.BroadcastFrameClock()
+        val recomposerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate + frameClock)
+        val recomposer = androidx.compose.runtime.Recomposer(recomposerScope.coroutineContext)
+        recomposerScope.launch { recomposer.runRecomposeAndApplyChanges() }
+        var frameNanos = 1_000_000L
         try {
-            var windowFocused by mutableStateOf(true)
-            val pasteSession = controller.createBoundPasteSession(bound = true, initiallyFocused = true)
-            val session = EntityMenuSession(menuSelection.hit)
+            var sessionKey by mutableStateOf("s1")
+            var canSendPaste by mutableStateOf(true)
             val composeView = ComposeView(compActivity).apply {
+                setParentCompositionContext(recomposer)
                 setContent {
                     MokeTheme(darkTheme = true) {
-                        val clipVersion by controller.clipboardVersion.collectAsState()
-                        val pasteState = remember(pasteSession, windowFocused, clipVersion) {
-                            pasteSession.currentState(windowFocused = windowFocused, clipVersion = clipVersion)
-                        }
-                        EntityActionMenu(
-                            session = session,
-                            alive = true,
-                            directoryUnknown = false,
-                            canPaste = pasteState.canPaste,
-                            announcesUpload = pasteState.announcesUpload,
-                            onPaste = { controller.pasteFromSelection(pasteState.token) },
-                            onAction = { _, _ -> },
-                            onDismiss = {},
+                        TerminalTopBarOverflowMenu(
+                            sessionKey = sessionKey,
+                            controller = controller,
+                            canSendPaste = canSendPaste,
+                            isTelnet = false,
+                            fontSizeSp = 14f,
+                            extraKeysVisible = true,
+                            onPaste = { expectedUpload, token ->
+                                if (canSendPaste) {
+                                    controller.pasteFromMenu(view.currentSession, expectedUpload, token)
+                                }
+                            },
                         )
                     }
                 }
             }
             compActivity.setContentView(composeView, FrameLayout.LayoutParams(800, 500))
+            compController.windowFocusChanged(true)
+            assertTrue(composeView.hasWindowFocus())
+            fun setPopupWindowFocus(focused: Boolean) {
+                val popup = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                    .first { it !== compActivity.window.decorView && it !== view.rootView }
+                val viewRoot = checkNotNull(popup.parent)
+                val wf = viewRoot.javaClass.methods.first { it.name == "windowFocusChanged" }
+                when (wf.parameterCount) {
+                    1 -> wf.invoke(viewRoot, focused)
+                    2 -> wf.invoke(viewRoot, focused, true)
+                    else -> error("Unexpected windowFocusChanged signature: $wf")
+                }
+                main.idleFor(Duration.ofMillis(16))
+                assertEquals(focused, popup.hasWindowFocus())
+            }
             fun measureCompose() {
-                main.idle()
+                repeat(3) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    frameNanos += 16_000_000L
+                    frameClock.sendFrame(frameNanos)
+                    main.idleFor(Duration.ofMillis(16))
+                }
                 composeView.measure(
                     View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
                 )
                 composeView.layout(0, 0, 800, 500)
+                for (popup in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (popup !== compActivity.window.decorView) {
+                        popup.measure(
+                            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.AT_MOST),
+                            View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST),
+                        )
+                        popup.layout(0, 0, popup.measuredWidth.coerceAtLeast(1), popup.measuredHeight.coerceAtLeast(1))
+                    }
+                }
+                repeat(3) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    frameNanos += 16_000_000L
+                    frameClock.sendFrame(frameNanos)
+                    main.idleFor(Duration.ofMillis(16))
+                }
             }
-            measureCompose()
-
-            // Lose window focus, swap image A -> same-MIME image B, then regain window focus and recompose.
-            windowFocused = false
-            measureCompose()
-            cm.setPrimaryClip(imageClip(imageB))
-            windowFocused = true
-            measureCompose()
-
-            fun findTag(node: SemanticsNode, target: String): SemanticsNode? {
-                if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
-                for (child in node.children) {
-                    findTag(child, target)?.let { return it }
+            fun collectRoots(v: View, out: MutableList<RootForTest>) {
+                if (v is RootForTest) out += v
+                if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) collectRoots(v.getChildAt(i), out)
+                }
+            }
+            fun findTagAcrossRoots(target: String): SemanticsNode? {
+                fun search(node: SemanticsNode): SemanticsNode? {
+                    if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
+                    for (child in node.children) {
+                        search(child)?.let { return it }
+                    }
+                    return null
+                }
+                val roots = mutableListOf<RootForTest>()
+                collectRoots(composeView, roots)
+                for (popup in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    collectRoots(popup, roots)
+                }
+                for (r in roots) {
+                    search(r.semanticsOwner.unmergedRootSemanticsNode)?.let { return it }
                 }
                 return null
             }
-            val root = composeView.getChildAt(0) as RootForTest
-            val pasteNode = checkNotNull(findTag(root.semanticsOwner.unmergedRootSemanticsNode, "entity_menu_paste"))
-            assertTrue(pasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+
+            // Empty clipboard: menu_paste is disabled.
+            cm.clearPrimaryClip()
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            val emptyPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
+            assertNotNull(emptyPasteNode.config.getOrNull(SemanticsProperties.Disabled))
+
+            // Plain text clip: clicking menu_paste writes plain text to the terminal session.
+            sessionKey = "s_text"
+            output.reset()
+            cm.setPrimaryClip(ClipData.newPlainText("cmd", "echo menu"))
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            assertEquals("echo menu", output.toString(Charsets.UTF_8))
+            output.reset()
+
+            // M5: Focused file clip with real Activity (true -> false) -> Popup (false -> true) focus handoff
+            // grants direct upload consent without self-revoking.
+            sessionKey = "s2"
+            compController.windowFocusChanged(true)
+            cm.setPrimaryClip(imageClip(imageA))
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            val directPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
+            assertNull(directPasteNode.config.getOrNull(SemanticsProperties.Disabled))
+            assertTrue(directPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
+            assertEquals(listOf(listOf(imageA) to true), uploads)
+            uploads.clear()
+
+            // M5: External popup focus loss (true -> false -> true) permanently revokes upload consent.
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            setPopupWindowFocus(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
+            assertEquals(listOf(listOf(imageA) to false), uploads)
+            uploads.clear()
+
+            // M5: Menu opened while host Activity is unfocused never mints upload consent when popup focuses.
+            compController.windowFocusChanged(false)
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            setPopupWindowFocus(true)
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
+            assertEquals(listOf(listOf(imageA) to false), uploads)
+            uploads.clear()
+
+            // Same-MIME replacement while menu is open downgrades announcedUpload to false.
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            cm.setPrimaryClip(imageClip(imageB))
+            measureCompose()
+            val swappedPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
+            assertTrue(swappedPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
             assertEquals(listOf(listOf(imageB) to false), uploads)
             uploads.clear()
+
+            // M6: File -> plain text replacement right before clicking "Upload and paste" (without recomposing)
+            // aborts completely without injecting text into the terminal.
+            output.reset()
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            val staleUploadNode = checkNotNull(findTagAcrossRoots("menu_paste"))
+            cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
+            assertTrue(staleUploadNode.config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
+            assertEquals(0, output.size())
+            assertTrue(uploads.isEmpty())
+
+            // Lifecycle pause while menu is open revokes upload consent even after resuming.
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.pause()
+            compController.resume()
+            measureCompose()
+            val pausedPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
+            assertTrue(pausedPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            assertEquals(listOf(listOf(imageA) to false), uploads)
+            uploads.clear()
+
+            // Disabled session (canSendPaste = false) disables menu_paste.
+            canSendPaste = false
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            assertNotNull(checkNotNull(findTagAcrossRoots("menu_paste")).config.getOrNull(SemanticsProperties.Disabled))
+            sessionKey = "closed"
+            measureCompose()
         } finally {
+            recomposer.cancel()
+            recomposerScope.cancel()
             compController.pause().stop().destroy()
             main.idleFor(java.time.Duration.ofMillis(50))
         }
+
+        // M6 on native ActionMode: file -> plain text swap without mode.invalidate() aborts without pasting text.
+        feed("\r\nplainword ")
+        cm.setPrimaryClip(imageClip(imageA))
+        press(true, row = 1)
+        val am = checkNotNull(cursors().actionMode)
+        val amPasteItem = checkNotNull(am.menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertEquals(view.context.getString(com.briqt.moke.R.string.attach_paste_upload), amPasteItem.title.toString())
+        output.reset()
+        cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
+        am.menu.performIdentifierAction(TextAction.PASTE.ordinal + 1, 0)
+        assertEquals(0, output.size())
+        assertTrue(uploads.isEmpty())
 
         // Also verify a menu opened while unfocused never mints upload consent when focus arrives later.
         cm.setPrimaryClip(imageClip(imageA))
@@ -945,7 +1135,7 @@ class SelectionGestureTest {
 
     @Test fun headlessNativeActionModeWithholdsCutExternalActionsWhileKeepingCleanLinksOpenable() {
         // Without a Compose EntityActionMenu (`onEntitySelected == null`), a possibly cut URL at the right edge
-        // conservatively withholds OPEN/SHARE while keeping COPY_LINK + PASTE working.
+        // conservatively withholds OPEN while keeping COPY_LINK working (without PASTE).
         controller.onEntitySelected = null
         view.mEmulator.resize(30, 6, 10, 20)
         feed("https://example.org/a/very/lon\r\n$ ")
@@ -953,9 +1143,8 @@ class SelectionGestureTest {
         try { view.startTextSelectionMode(downCut) } finally { downCut.recycle() }
         val modeCut = checkNotNull(cursors().actionMode)
         assertNull(modeCut.menu.findItem(TextAction.OPEN.ordinal + 1))
-        assertNull(modeCut.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(modeCut.menu.findItem(TextAction.PASTE.ordinal + 1))
         assertNotNull(modeCut.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
-        assertNotNull(modeCut.menu.findItem(TextAction.PASTE.ordinal + 1))
         modeCut.menu.performIdentifierAction(TextAction.COPY_LINK.ordinal + 1, 0)
         val cm = view.context.getSystemService(ClipboardManager::class.java)
         assertEquals("https://example.org/a/very/lon", cm.primaryClip?.getItemAt(0)?.text)
@@ -971,16 +1160,16 @@ class SelectionGestureTest {
         val modeJoined = checkNotNull(cursors().actionMode)
         assertNotNull(modeJoined.menu.findItem(TextAction.OPEN.ordinal + 1))
         assertNotNull(modeJoined.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
-        assertNotNull(modeJoined.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNull(modeJoined.menu.findItem(TextAction.PASTE.ordinal + 1))
         modeJoined.menu.performIdentifierAction(TextAction.OPEN.ordinal + 1, 0)
         assertEquals(listOf("https://portal.example.org/docs/getting-started"), opened)
 
         // When both Compose entity menu and open callback are absent and forwarding is unavailable,
-        // loopback URLs omit SHARE while public URLs retain SHARE.
-        for ((urlText, expectsShare) in listOf(
-            "http://127.0.0.1:8080 " to false,
-            "http://[::1]:8080 " to false,
-            "https://example.org/docs " to true,
+        // every URL offers COPY_LINK only without OPEN, FORWARD_OPEN, or PASTE.
+        for (urlText in listOf(
+            "http://127.0.0.1:8080 ",
+            "http://[::1]:8080 ",
+            "https://example.org/docs ",
         )) {
             setup()
             controller.onEntitySelected = null
@@ -992,17 +1181,13 @@ class SelectionGestureTest {
             val mode = checkNotNull(cursors().actionMode)
             assertNull(urlText, mode.menu.findItem(TextAction.OPEN.ordinal + 1))
             assertNull(urlText, mode.menu.findItem(TextAction.FORWARD_OPEN.ordinal + 1))
+            assertNull(urlText, mode.menu.findItem(TextAction.PASTE.ordinal + 1))
             assertNotNull(urlText, mode.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
-            if (expectsShare) {
-                assertNotNull(urlText, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
-            } else {
-                assertNull(urlText, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
-            }
             view.dismissTextSelectionMode()
         }
     }
 
-    @Test fun taintedUrlShapedPlainTextWithholdsShareOnInitialLongPressUntilHandleMoves() {
+    @Test fun taintedUrlShapedPlainTextAndBlankLongPressTransitionToCopyOnlyOnHandleDrag() {
         for (tainted in listOf(
             "https://example.org/a\u202Eb",
             "https://example.org\u2060\uFF1A\uFF18\uFF10",
@@ -1018,24 +1203,39 @@ class SelectionGestureTest {
             val mode = checkNotNull(cursors.actionMode)
             assertNotNull(tainted, mode.menu.findItem(TextAction.COPY.ordinal + 1))
             assertNotNull(tainted, mode.menu.findItem(TextAction.PASTE.ordinal + 1))
-            assertNull(tainted, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
 
-            // Dragging a selection handle transitions to user-chosen free selection and restores Share.
+            // Dragging a selection handle transitions to free selection ([COPY] only, no PASTE).
             val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
                 .get(cursors) as TextSelectionHandleView
             cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
             cursors.render()
-            assertNotNull(tainted, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+            assertNotNull(tainted, mode.menu.findItem(TextAction.COPY.ordinal + 1))
+            assertNull(tainted, mode.menu.findItem(TextAction.PASTE.ordinal + 1))
             view.dismissTextSelectionMode()
         }
 
-        // Ordinary non-URL plain text still offers Share immediately on initial long-press.
+        // Blank cell long-press offers [PASTE] only (no meaningless COPY); dragging across cells switches to [COPY] only,
+        // and dragging back to the original cell keeps [COPY] only.
         setup()
-        feed("\r\nhello world")
-        val downPlain = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(2).toFloat(), view.getPointY(1) + 2f, 0)
-        try { view.startTextSelectionMode(downPlain) } finally { downPlain.recycle() }
-        val plainMode = checkNotNull(cursors().actionMode)
-        assertNotNull(plainMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        feed("\r\n   hello")
+        val downBlank = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(1).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downBlank) } finally { downBlank.recycle() }
+        val blankCursors = cursors()
+        val blankMode = checkNotNull(blankCursors.actionMode)
+        assertNull(blankMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNotNull(blankMode.menu.findItem(TextAction.PASTE.ordinal + 1))
+
+        val endHandle = blankCursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(blankCursors) as TextSelectionHandleView
+        blankCursors.updatePosition(endHandle, view.getPointX(5), view.getPointY(1) + 1)
+        blankCursors.render()
+        assertNotNull(blankMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNull(blankMode.menu.findItem(TextAction.PASTE.ordinal + 1))
+
+        blankCursors.updatePosition(endHandle, view.getPointX(1), view.getPointY(1) + 1)
+        blankCursors.render()
+        assertNotNull(blankMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNull(blankMode.menu.findItem(TextAction.PASTE.ordinal + 1))
         view.dismissTextSelectionMode()
     }
 
@@ -1052,7 +1252,7 @@ class SelectionGestureTest {
         val mixedHit = checkNotNull(shown).hit
         assertEquals("https://example.org/quickst", mixedHit.url)
         assertFalse(mixedHit.mayBeCut)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), mixedHit.actions)
+        assertEquals(listOf(TextAction.COPY_LINK), mixedHit.actions)
         view.dismissTextSelectionMode()
 
         // 2. Unclosed bracket embedded scheme across inferred 2-row seam -> copy-only on hit and candidates.
@@ -1064,8 +1264,8 @@ class SelectionGestureTest {
         val downUnclosed = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(0) + 2f, 0)
         try { view.startTextSelectionMode(downUnclosed) } finally { downUnclosed.recycle() }
         val unclosedHit = checkNotNull(shown).hit
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), unclosedHit.actions)
-        assertTrue(unclosedHit.candidates.all { it.actions == listOf(TextAction.COPY_LINK, TextAction.PASTE) })
+        assertEquals(listOf(TextAction.COPY_LINK), unclosedHit.actions)
+        assertTrue(unclosedHit.candidates.all { it.actions == listOf(TextAction.COPY_LINK) })
         view.dismissTextSelectionMode()
 
         // 3. Non-web scheme glued in token and variation selector splitting `..` truncation marker.
@@ -1081,7 +1281,7 @@ class SelectionGestureTest {
             try { view.startTextSelectionMode(down) } finally { down.recycle() }
             val hit = checkNotNull(shown).hit
             assertEquals(line, expectsCut, hit.mayBeCut)
-            assertEquals(line, listOf(TextAction.COPY_LINK, TextAction.PASTE), hit.actions)
+            assertEquals(line, listOf(TextAction.COPY_LINK), hit.actions)
             view.dismissTextSelectionMode()
         }
 
@@ -1097,7 +1297,7 @@ class SelectionGestureTest {
             val mdHit = checkNotNull(shown).hit
             assertEquals(expectedUrl, mdHit.url)
             assertFalse(mdHit.mayBeCut)
-            assertTrue(TextAction.OPEN in mdHit.actions && TextAction.SHARE in mdHit.actions)
+            assertTrue(TextAction.OPEN in mdHit.actions && TextAction.COPY_LINK in mdHit.actions)
             view.dismissTextSelectionMode()
         }
     }
@@ -1145,7 +1345,7 @@ class SelectionGestureTest {
         feed("\r\nhttps://example.org/a((https://example.org/b)) end")
         val downDouble = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(8).toFloat(), view.getPointY(1) + 2f, 0)
         try { view.startTextSelectionMode(downDouble) } finally { downDouble.recycle() }
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), checkNotNull(shown).hit.actions)
+        assertEquals(listOf(TextAction.COPY_LINK), checkNotNull(shown).hit.actions)
         view.dismissTextSelectionMode()
 
         // 41-col closed multi-row embedded bracket: whole address is openable, while unclosed first-row
@@ -1162,7 +1362,7 @@ class SelectionGestureTest {
         assertEquals("https://example.org/a(https://b.example/b)?x=1", selected.hit.url)
         assertTrue(TextAction.OPEN in selected.hit.actions)
         assertEquals(1, selected.hit.candidates.size)
-        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), selected.hit.candidates[0].actions)
+        assertEquals(listOf(TextAction.COPY_LINK), selected.hit.candidates[0].actions)
 
         controller.performContentAction(TextAction.OPEN, selected, choice = 1)
         assertTrue(opened.isEmpty())
@@ -1185,36 +1385,28 @@ class SelectionGestureTest {
         view.dismissTextSelectionMode()
     }
 
-    @Test fun initialPlainTextValidatesInPlaceOverwriteIgnoresSameCellJitterAndPreservesNeighborShare() {
-        val shadowApp = org.robolectric.Shadows.shadowOf(view.context.applicationContext as android.app.Application)
-        while (shadowApp.nextStartedActivity != null) { /* drain prior intents */ }
+    @Test fun initialPlainTextValidatesInPlaceOverwriteIgnoresSameCellJitterAndPreservesNeighborCopy() {
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
 
-        fun nextSharedText(): String? {
-            val chooser: android.content.Intent = shadowApp.nextStartedActivity ?: return null
-            @Suppress("DEPRECATION")
-            val inner: android.content.Intent =
-                chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT) ?: chooser
-            return inner.getStringExtra(android.content.Intent.EXTRA_TEXT)
-        }
-
-        // 1. In-place overwrite BEFORE menu refresh: clicking Share on stale menu must NOT share tainted text.
+        // 1. In-place overwrite BEFORE menu refresh: clicking Copy on stale menu must NOT copy overwritten text.
         setup()
+        cm.setPrimaryClip(ClipData.newPlainText("seed", "untouched"))
         val plain22 = "x".repeat(22)
         val tainted22 = "https://example.org/a\u202Eb"
         feed("\r\n$plain22 ")
         val downPlain = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
         try { view.startTextSelectionMode(downPlain) } finally { downPlain.recycle() }
         val staleMode = checkNotNull(cursors().actionMode)
-        assertNotNull(staleMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNotNull(staleMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNotNull(staleMode.menu.findItem(TextAction.PASTE.ordinal + 1))
 
-        // Overwrite row 1 in-place without calling draw()/validateContent() first, then click Share.
+        // Overwrite row 1 in-place without calling draw()/validateContent() first, then click Copy.
         feed("\u001b[2;1H$tainted22 ")
-        staleMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
-        assertNull(nextSharedText())
+        staleMode.menu.performIdentifierAction(TextAction.COPY.ordinal + 1, 0)
+        assertEquals("untouched", cm.primaryClip?.getItemAt(0)?.text)
         assertFalse(view.isSelectingText)
 
-        // 2. Both forward and reverse in-place overwrites dismiss stale initial selection on validateContent/draw,
-        // and fresh long-presses reflect the updated content's authorization.
+        // 2. Both forward and reverse in-place overwrites dismiss stale initial selection on validateContent/draw.
         setup()
         feed("\r\n$plain22 ")
         val downFwd = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
@@ -1226,7 +1418,7 @@ class SelectionGestureTest {
 
         val downTainted = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
         try { view.startTextSelectionMode(downTainted) } finally { downTainted.recycle() }
-        assertNull(checkNotNull(cursors().actionMode).menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNotNull(checkNotNull(cursors().actionMode).menu.findItem(TextAction.PASTE.ordinal + 1))
         feed("\u001b[2;1H$plain22 ")
         view.draw(android.graphics.Canvas())
         assertFalse(view.isSelectingText)
@@ -1234,12 +1426,12 @@ class SelectionGestureTest {
         val downRestored = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
         try { view.startTextSelectionMode(downRestored) } finally { downRestored.recycle() }
         val restoredMode = checkNotNull(cursors().actionMode)
-        assertNotNull(restoredMode.menu.findItem(TextAction.SHARE.ordinal + 1))
-        restoredMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
-        assertEquals(plain22, nextSharedText())
+        assertNotNull(restoredMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        restoredMode.menu.performIdentifierAction(TextAction.COPY.ordinal + 1, 0)
+        assertEquals(plain22, cm.primaryClip?.getItemAt(0)?.text)
 
-        // 3. 1-pixel micro-move on start handle that stays in column 0 does NOT unlock Share;
-        // moving across a cell boundary unlocks live Share with exact EXTRA_TEXT payload.
+        // 3. 1-pixel micro-move on start handle that stays in column 0 preserves initial [COPY, PASTE];
+        // moving across a cell boundary switches to free selection ([COPY] only) with live substring.
         setup()
         val zwUrl = "https://example.org/a\u200Bb"
         feed("\r\n$zwUrl end")
@@ -1252,31 +1444,33 @@ class SelectionGestureTest {
         val sel = IntArray(4)
         cursors.getSelectors(sel)
         assertArrayEquals(intArrayOf(1, 1, 0, 21), sel)
-        assertNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNotNull(zwMode.menu.findItem(TextAction.PASTE.ordinal + 1))
 
         cursors.updatePosition(startHandle, view.getPointX(0) + 1, view.getPointY(1) + 1)
         cursors.render()
         cursors.getSelectors(sel)
         assertArrayEquals(intArrayOf(1, 1, 0, 21), sel)
-        assertNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        assertNotNull(zwMode.menu.findItem(TextAction.PASTE.ordinal + 1))
 
         cursors.updatePosition(startHandle, view.getPointX(2) + 1, view.getPointY(1) + 1)
         cursors.render()
         cursors.getSelectors(sel)
         assertArrayEquals(intArrayOf(1, 1, 2, 21), sel)
-        assertNotNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
-        zwMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
-        assertEquals("tps://example.org/a\u200Bb", nextSharedText())
+        assertNull(zwMode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        assertNotNull(zwMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        zwMode.menu.performIdentifierAction(TextAction.COPY.ordinal + 1, 0)
+        assertEquals("tps://example.org/a\u200Bb", cm.primaryClip?.getItemAt(0)?.text)
 
-        // 4. Plain word adjacent to a space+zero-width+URL keeps Share and shares only that word.
+        // 4. Plain word adjacent to a space+zero-width+URL keeps [COPY, PASTE] and copies only that word.
         setup()
         feed("\r\nhello \u200Bhttps://example.org/a")
         val downHello = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(2).toFloat(), view.getPointY(1) + 2f, 0)
         try { view.startTextSelectionMode(downHello) } finally { downHello.recycle() }
         val helloMode = checkNotNull(cursors().actionMode)
-        assertNotNull(helloMode.menu.findItem(TextAction.SHARE.ordinal + 1))
-        helloMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
-        assertEquals("hello", nextSharedText())
+        assertNotNull(helloMode.menu.findItem(TextAction.COPY.ordinal + 1))
+        assertNotNull(helloMode.menu.findItem(TextAction.PASTE.ordinal + 1))
+        helloMode.menu.performIdentifierAction(TextAction.COPY.ordinal + 1, 0)
+        assertEquals("hello", cm.primaryClip?.getItemAt(0)?.text)
     }
 
     @Test fun handleDraggingTraversesCombiningMarksAndAlignsWideCharactersWithHighlight() {

@@ -35,6 +35,7 @@ public class TextSelectionCursorController implements CursorController {
     private boolean mHandleMoved;
     private int[] mSelSpans;
     private String mEntitySelectedText;
+    private java.util.List<SelectionContent.Item> mPreparedItems = java.util.Collections.emptyList();
 
     @Nullable
     private static int[] copySpans(@Nullable int[] spans) {
@@ -83,13 +84,16 @@ public class TextSelectionCursorController implements CursorController {
         mEndHandle.hide();
 
         ActionMode mode = mActionMode;
+        SelectionContent oldContent = content;
         mActionMode = null;
         content = null;
         mSelSpans = null;
         mEntitySelectedText = null;
+        mPreparedItems = java.util.Collections.emptyList();
         mHandleMoved = false;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
+        if (oldContent != null) oldContent.onDismiss();
         if (mode != null) mode.finish();
 
         return true;
@@ -150,6 +154,7 @@ public class TextSelectionCursorController implements CursorController {
         boolean canPaste = clipboard != null && clipboard.hasPrimaryClip();
         int show = MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT;
         if (content == null) {
+            mPreparedItems = java.util.Collections.emptyList();
             boolean added = menu.size() == 0;
             if (added) {
                 menu.add(Menu.NONE, ACTION_COPY, Menu.NONE, R.string.copy_text).setShowAsAction(show);
@@ -164,14 +169,17 @@ public class TextSelectionCursorController implements CursorController {
         }
         boolean free = isUserFreeSelection();
         if (!free && !content.isCurrent()) {
+            mPreparedItems = java.util.Collections.emptyList();
             boolean hadItems = menu.size() > 0;
             menu.clear();
             return hadItems;
         }
         java.util.List<SelectionContent.Item> items = content.actions(free);
+        mPreparedItems = items;
         boolean changed = items.size() != menu.size();
         for (SelectionContent.Item item : items) {
-            if (menu.findItem(item.id) == null) changed = true;
+            MenuItem existing = menu.findItem(item.id);
+            if (existing == null || !item.title.contentEquals(existing.getTitle())) changed = true;
         }
         if (changed) menu.clear();
         for (SelectionContent.Item item : items) {
@@ -212,7 +220,7 @@ public class TextSelectionCursorController implements CursorController {
                 if (content != null) {
                     SelectionContent selected = content;
                     boolean free = isUserFreeSelection();
-                    for (SelectionContent.Item action : selected.actions(free)) {
+                    for (SelectionContent.Item action : mPreparedItems) {
                         if (action.id != item.getItemId() || !item.isEnabled()) continue;
                         if (!free && !action.paste && !selected.isCurrent()) break;
                         String text = action.usesSelectedText ? getSelectedText() : "";
@@ -417,16 +425,12 @@ public class TextSelectionCursorController implements CursorController {
             freeSelection = true;
             mSelSpans = null;
             mEntitySelectedText = null;
-            if (wasInitialSelection) {
-                if (content != null) {
-                    content.onFreeSelection();
-                }
-                if (mActionMode == null) {
-                    setActionModeCallBacks();
-                } else {
-                    mActionMode.invalidate();
-                }
-            } else if (mActionMode != null) {
+            if (wasInitialSelection && content != null) {
+                content.onFreeSelection();
+            }
+            if (mActionMode == null) {
+                setActionModeCallBacks();
+            } else {
                 mActionMode.invalidate();
             }
         }

@@ -70,10 +70,10 @@ class SelectionFixtureTest {
                     assertEquals(name, data.getString("target"), hit.url)
                     assertEquals(name, hit.url, hit.copyText)
                     val actions = when (data.getString("action")) {
-                        "forward" -> listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE)
+                        "forward" -> listOf(TextAction.FORWARD_OPEN, TextAction.COPY_LINK)
                         // The host may be cut: copy only.
-                        "copy" -> listOf(TextAction.COPY_LINK, TextAction.PASTE)
-                        else -> listOf(TextAction.OPEN, TextAction.COPY_LINK, TextAction.SHARE, TextAction.PASTE)
+                        "copy" -> listOf(TextAction.COPY_LINK)
+                        else -> listOf(TextAction.OPEN, TextAction.COPY_LINK)
                     }
                     assertEquals(name, actions, hit.actions)
                 } else if (data.has("path") && point in data.getInt("start") until data.getInt("end")) {
@@ -84,12 +84,17 @@ class SelectionFixtureTest {
                     assertEquals(name, data.optInt("line"), hit.path?.line?.toInt() ?: 0)
                     assertEquals(name, data.optInt("column"), hit.path?.column?.toInt() ?: 0)
                     assertEquals(name, data.optString("copy", path), hit.copyText)
-                    val copy = listOf(TextAction.COPY, TextAction.PASTE)
+                    val copy = listOf(TextAction.COPY)
                     assertEquals(name, if (absolute) listOf(TextAction.PREVIEW) + copy else copy, hit.actions)
                 } else {
                     assertEquals(name, TextEntity.TEXT, hit.entity)
                     assertNull("$name at $point", hit.url)
-                    assertEquals(name, listOf(TextAction.COPY, TextAction.PASTE, TextAction.SHARE), hit.actions)
+                    val expectedTextActions = if (hit.copyText.all(Char::isWhitespace)) {
+                        listOf(TextAction.PASTE)
+                    } else {
+                        listOf(TextAction.COPY, TextAction.PASTE)
+                    }
+                    assertEquals("$name at $point", expectedTextActions, hit.actions)
                 }
             }
         }

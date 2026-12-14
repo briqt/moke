@@ -475,7 +475,6 @@
     <!-- 终端链接操作条 -->
     <string name="terminal_preview_unavailable">当前会话无法预览此文件。</string>
     <string name="link_copy">复制链接</string>
-    <string name="selection_share">分享</string>
     <string name="link_open">打开</string>
     <string name="link_copied">已复制链接</string>
     <string name="link_open_failed">没有可以打开这个链接的应用</string>

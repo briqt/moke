@@ -39,17 +39,6 @@ fun openWebUrl(context: Context, url: String) {
     }
 }
 
-/** System share sheet for plain text. */
-internal fun shareTextIntent(text: String): Intent =
-    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)
-
-fun shareText(context: Context, text: String) {
-    val intent = shareTextIntent(text)
-    val activity = context.findActivity()
-    if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { (activity ?: context).startActivity(intent) }
-}
-
 /**
  * Shares a temporary cached remote file as strictly read-only (`FLAG_GRANT_READ_URI_PERMISSION`)
  * to another installed viewer app via [FileProvider].

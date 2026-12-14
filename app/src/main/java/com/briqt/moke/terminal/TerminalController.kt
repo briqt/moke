@@ -3,7 +3,7 @@ package com.briqt.moke.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
+import android.view.ViewTreeObserver
 import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
@@ -199,15 +199,21 @@ class TerminalController(
     internal var onAttachments: ((List<Uri>, Boolean) -> Unit)? = null
     internal var canUploadAttachments: () -> Boolean = { false }
 
-    override fun onPasteTextFromClipboard(session: TerminalSession?) = paste(session, token = null)
+    override fun onPasteTextFromClipboard(session: TerminalSession?) =
+        paste(session, expectedUpload = false, token = null)
 
-    private fun paste(session: TerminalSession?, token: PasteConsentToken?) {
+    private fun paste(
+        session: TerminalSession?,
+        expectedUpload: Boolean,
+        token: PasteConsentToken?,
+    ) {
         session?.emulator ?: return
         val genBefore = clipGeneration.get()
         val clip = clipboard.primaryClip ?: return
         val genAfter = clipGeneration.get()
         val desc = clip.description
-        val announcedUpload = token != null &&
+        val announcedUpload = expectedUpload &&
+            token != null &&
             clipListenerRegistered &&
             canUploadAttachments() &&
             genBefore == token.generation &&
@@ -218,11 +224,16 @@ class TerminalController(
             desc.label?.toString() == token.label &&
             List(desc.mimeTypeCount) { desc.getMimeType(it) } == token.mimeTypes
         when (val paste = Attachments.fromClip(appContext, clip)) {
-            is ClipPaste.Files -> onAttachments?.invoke(paste.uris, announcedUpload) ?: toast(R.string.attach_telnet)
+            is ClipPaste.Files ->
+                onAttachments?.invoke(paste.uris, announcedUpload) ?: toast(R.string.attach_telnet)
             // Never paste a content:// address as text: it means nothing on the remote side.
             ClipPaste.Unsupported -> toast(R.string.attach_unreadable)
             // Text only: a file in the clip is never read into the terminal as its contents.
-            ClipPaste.Text -> Attachments.clipText(appContext, clip)?.takeIf { it.isNotEmpty() }?.let { pasteText(session, it) }
+            // When the user tapped an "Upload and paste" item, a swap to plain text must never inject text.
+            ClipPaste.Text -> {
+                if (expectedUpload) return
+                Attachments.clipText(appContext, clip)?.takeIf { it.isNotEmpty() }?.let { pasteText(session, it) }
+            }
         }
     }
 
@@ -465,31 +476,98 @@ class TerminalController(
     }
 
     /**
-     * Mints at most one [PasteConsentToken] for the lifetime of a single bound selection menu instance
-     * (and only if the window had focus when that menu opened). Focus loss or any clipboard mutation
-     * permanently revokes upload consent for that menu instance while keeping [canPaste] and the button
-     * label live without reading `primaryClip`.
+     * Mints at most one [PasteConsentToken] for the lifetime of a single menu open cycle (and only if
+     * the host window had focus when that menu opened). When [awaitPopupFocus] is true (for focusable
+     * `DropdownMenu` popups), minting is deferred until the popup window first acquires focus while
+     * keeping the clipboard generation pinned to menu open, so the normal Activity -> Popup focus
+     * handoff does not self-revoke while any subsequent focus loss or clipboard mutation permanently
+     * revokes upload consent.
      */
     internal class BoundPasteSession(
         private val controller: TerminalController,
         private val bound: Boolean,
         initiallyFocused: Boolean,
+        private val awaitPopupFocus: Boolean = false,
     ) {
-        private val initial: SelectionPasteState = if (bound) {
-            controller.selectionPasteState(mintConsentToken = initiallyFocused)
-        } else {
-            SelectionPasteState(canPaste = false, announcesUpload = false, token = null)
+        private val openGeneration: Long = controller.clipGeneration.get()
+        private var consentRevoked: Boolean = !bound || !initiallyFocused
+        private var mintAttempted: Boolean = !bound || !initiallyFocused
+        private var popupFocusObserved: Boolean = false
+        private var hostLostFocusSinceOpen: Boolean = !initiallyFocused
+        private var mintedToken: PasteConsentToken? = null
+
+        init {
+            if (!awaitPopupFocus && bound && initiallyFocused) {
+                tryMintOnce()
+            }
         }
-        private var consentRevoked: Boolean = !initiallyFocused || initial.token == null
+
+        private fun tryMintOnce() {
+            if (mintAttempted || consentRevoked) return
+            mintAttempted = true
+            if (controller.clipGeneration.get() != openGeneration) {
+                consentRevoked = true
+                return
+            }
+            val minted = controller.selectionPasteState(mintConsentToken = true).token
+            if (minted != null && minted.generation == openGeneration) {
+                mintedToken = minted
+            } else {
+                consentRevoked = true
+            }
+        }
+
+        fun onPopupFocusChanged(focused: Boolean) {
+            if (!awaitPopupFocus) {
+                if (!focused) consentRevoked = true
+                return
+            }
+            if (focused) {
+                if (!popupFocusObserved) {
+                    popupFocusObserved = true
+                    tryMintOnce()
+                }
+            } else if (popupFocusObserved) {
+                consentRevoked = true
+            }
+        }
+
+        fun onHostFocusChanged(focused: Boolean) {
+            if (!focused) {
+                hostLostFocusSinceOpen = true
+            } else if (awaitPopupFocus && popupFocusObserved) {
+                consentRevoked = true
+            }
+        }
 
         fun revoke() {
             consentRevoked = true
         }
 
-        fun activeToken(): PasteConsentToken? {
+        fun activeToken(popupFocused: Boolean = true, hostFocused: Boolean = popupFocused): PasteConsentToken? {
+            if (!awaitPopupFocus) {
+                if (!popupFocused) {
+                    consentRevoked = true
+                    return null
+                }
+            } else if (popupFocusObserved) {
+                if (!popupFocused) {
+                    consentRevoked = true
+                    return null
+                }
+            } else {
+                when {
+                    popupFocused -> onPopupFocusChanged(true)
+                    !hostLostFocusSinceOpen && hostFocused -> tryMintOnce()
+                    else -> {
+                        consentRevoked = true
+                        return null
+                    }
+                }
+            }
             if (!bound || consentRevoked) return null
-            val token = initial.token ?: return null
-            if (token.generation != controller.clipboardVersion.value) {
+            val token = mintedToken ?: return null
+            if (token.generation != controller.clipGeneration.get()) {
                 consentRevoked = true
                 return null
             }
@@ -498,10 +576,16 @@ class TerminalController(
 
         fun currentState(windowFocused: Boolean, clipVersion: Long): SelectionPasteState {
             if (!bound) return SelectionPasteState(canPaste = false, announcesUpload = false, token = null)
+            if (awaitPopupFocus && !popupFocusObserved) {
+                if (clipVersion != openGeneration) {
+                    consentRevoked = true
+                }
+                return controller.selectionPasteState(mintConsentToken = false)
+            }
             if (!windowFocused) {
                 consentRevoked = true
             }
-            val token = initial.token
+            val token = mintedToken
             if (!consentRevoked && token != null && token.generation == clipVersion) {
                 val live = controller.selectionPasteState(mintConsentToken = false)
                 if (live.announcesUpload) {
@@ -515,13 +599,35 @@ class TerminalController(
         }
     }
 
-    internal fun createBoundPasteSession(bound: Boolean, initiallyFocused: Boolean = true): BoundPasteSession =
-        BoundPasteSession(this, bound = bound, initiallyFocused = initiallyFocused)
+    internal fun createBoundPasteSession(
+        bound: Boolean,
+        initiallyFocused: Boolean = true,
+        awaitPopupFocus: Boolean = false,
+    ): BoundPasteSession = BoundPasteSession(
+        this,
+        bound = bound,
+        initiallyFocused = initiallyFocused,
+        awaitPopupFocus = awaitPopupFocus,
+    )
 
-    /** Pastes from the active selection menu; upload consent holds only when [token] still matches the single read clip. */
-    internal fun pasteFromSelection(token: PasteConsentToken? = null) {
+    /** Pastes from an interactive menu item bound to [session], [expectedUpload], and [token]. */
+    internal fun pasteFromMenu(
+        session: TerminalSession?,
+        expectedUpload: Boolean,
+        token: PasteConsentToken? = null,
+    ) {
+        val v = view ?: return
+        if (v.currentSession !== session) return
+        paste(session, expectedUpload = expectedUpload, token = token)
+    }
+
+    /** Pastes into the currently attached session; upload consent holds only when [expectedUpload] and [token] match. */
+    internal fun pasteFromSelection(
+        token: PasteConsentToken? = null,
+        expectedUpload: Boolean = token != null,
+    ) {
         val session = view?.currentSession ?: return
-        paste(session, token)
+        paste(session, expectedUpload = expectedUpload, token = token)
     }
 
     /** Synchronizes the highlighted per-row spans and selection handles for the primary recognized target (`choice == 0`). */
@@ -561,89 +667,114 @@ class TerminalController(
         val first = hit?.spans?.firstOrNull()
         val last = hit?.spans?.lastOrNull()
         val session = view.currentSession
-        // The menu says "Upload and paste" only for what looks like files; the tap is the user's consent to that exact clip.
-        val initialPaste = selectionPasteState()
-        val items = TextAction.entries.associateWith { action ->
-            val title = when (action) {
-                TextAction.PREVIEW -> R.string.viewer_mode_preview
-                TextAction.OPEN -> R.string.link_open
-                TextAction.FORWARD_OPEN -> R.string.link_forward_open
-                TextAction.COPY_LINK -> R.string.link_copy
-                TextAction.COPY -> R.string.copy_text
-                TextAction.PASTE -> if (initialPaste.announcesUpload) R.string.attach_paste_upload else R.string.paste_text
-                TextAction.SHARE -> R.string.selection_share
-            }
-            SelectionContent.Item(action.ordinal + 1, view.context.getString(title), action == TextAction.PASTE,
-                action == TextAction.COPY || action == TextAction.SHARE)
-        }
-        val ordinary = freeActions.map(items::getValue)
         val entity = hit?.takeUnless { it.entity == TextEntity.TEXT }
-        // Links and paths get their own menu with the full target; the floating bar keeps paste reachable.
         val entityMenu = selected != null && entity != null && onEntitySelected != null
+        // Only plain-text selections can offer Paste; entity hits avoid reading clipboard description or minting tokens.
+        val pasteSession = if (!entityMenu && selected != null && TextAction.PASTE in selected.hit.actions) {
+            createBoundPasteSession(bound = true, initiallyFocused = view.hasWindowFocus())
+        } else {
+            null
+        }
+        var focusListenerRegistered = false
+        val focusListener = pasteSession?.let { boundPaste ->
+            ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                if (!focused) boundPaste.revoke()
+            }
+        }
+        if (focusListener != null && view.viewTreeObserver.isAlive) {
+            view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+            focusListenerRegistered = true
+        }
+        fun detachFocusListener() {
+            if (focusListenerRegistered && focusListener != null) {
+                focusListenerRegistered = false
+                if (view.viewTreeObserver.isAlive) {
+                    view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+                }
+            }
+        }
+        val staticItems = mapOf(
+            TextAction.PREVIEW to R.string.viewer_mode_preview,
+            TextAction.OPEN to R.string.link_open,
+            TextAction.FORWARD_OPEN to R.string.link_forward_open,
+            TextAction.COPY_LINK to R.string.link_copy,
+            TextAction.COPY to R.string.copy_text,
+        ).mapValues { (action, titleRes) ->
+            SelectionContent.Item(
+                action.ordinal + 1,
+                view.context.getString(titleRes),
+                false,
+                action == TextAction.COPY,
+            )
+        }
+        var shownPasteAnnouncesUpload = false
+        fun itemFor(action: TextAction): SelectionContent.Item {
+            if (action != TextAction.PASTE) return staticItems.getValue(action)
+            val pasteState = pasteSession?.currentState(
+                windowFocused = view.hasWindowFocus(),
+                clipVersion = clipboardVersion.value,
+            ) ?: selectionPasteState(mintConsentToken = false)
+            shownPasteAnnouncesUpload = pasteState.announcesUpload
+            val titleRes = if (pasteState.announcesUpload) R.string.attach_paste_upload else R.string.paste_text
+            return SelectionContent.Item(
+                TextAction.PASTE.ordinal + 1,
+                view.context.getString(titleRes),
+                true,
+                false,
+            )
+        }
         if (entityMenu) onEntitySelected?.invoke(selected)
         val entitySpans = entity?.spans?.toRowSpans()
         var handleMoved = false
-        return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
-            last?.row ?: row, last?.endCol?.minus(1)?.coerceAtLeast(last.startCol) ?: column, entity?.copyText) {
+        return object : SelectionContent(
+            first?.row ?: row,
+            first?.startCol ?: column,
+            last?.row ?: row,
+            last?.endCol?.minus(1)?.coerceAtLeast(last.startCol) ?: column,
+            entity?.copyText,
+        ) {
             override fun hostShowsActions() = entityMenu
             override fun rowSpans() = entitySpans
             override fun isCurrent() = selected != null && current(selected)
             override fun onFreeSelection() {
                 handleMoved = true
+                detachFocusListener()
+                pasteSession?.revoke()
                 if (entityMenu) onEntityReleased?.invoke(selected)
             }
 
-            override fun actions(free: Boolean): List<SelectionContent.Item> = when {
-                free || handleMoved || selected == null -> ordinary
-                !current(selected) -> emptyList()
-                entityMenu -> listOf(items.getValue(TextAction.PASTE))
-                selected.hit.url != null && selected.hit.mayBeCut -> {
-                    // Without EntityActionMenu showing the address and truncation hint, keep native fallback copy-only.
-                    val safe = if (TextAction.COPY_LINK in selected.hit.actions) {
-                        listOf(TextAction.COPY_LINK, TextAction.PASTE)
-                    } else {
-                        listOf(TextAction.PASTE)
-                    }
-                    safe.map(items::getValue)
-                }
-                else -> selected.hit.actions.map(items::getValue)
+            override fun onDismiss() {
+                detachFocusListener()
             }
+
+            private fun allowedActions(free: Boolean): List<TextAction> = when {
+                free || handleMoved -> freeActions
+                selected == null -> emptyList()
+                !current(selected) -> emptyList()
+                entityMenu -> emptyList()
+                selected.hit.url != null && selected.hit.mayBeCut ->
+                    selected.hit.actions.filter { it == TextAction.COPY_LINK }
+                else -> selected.hit.actions
+            }
+
+            override fun actions(free: Boolean): List<SelectionContent.Item> =
+                allowedActions(free).map(::itemFor)
 
             override fun perform(id: Int, free: Boolean, selectedText: String) {
                 if (this@TerminalController.view !== view || view.currentSession !== session) return
-                when (val action = TextAction.entries.getOrNull(id - 1) ?: return) {
+                val action = TextAction.entries.getOrNull(id - 1) ?: return
+                if (action !in allowedActions(free)) return
+                when (action) {
                     TextAction.COPY -> setClipboard(selectedText)
-                    TextAction.PASTE -> paste(session, initialPaste.token)
-                    TextAction.SHARE -> {
-                        if (!free && !handleMoved) {
-                            val active = selected ?: return
-                            if (!current(active) || TextAction.SHARE !in active.hit.actions) return
-                            if (active.hit.url != null) {
-                                if (active.hit.mayBeCut) return
-                                if (onContentAction != null) {
-                                    performContentAction(TextAction.SHARE, active, choice = 0)
-                                } else {
-                                    active.consume()
-                                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                        .putExtra(Intent.EXTRA_TEXT, active.hit.copyText)
-                                    view.context.startActivity(Intent.createChooser(share, null))
-                                }
-                            } else {
-                                active.consume()
-                                val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, active.hit.copyText)
-                                view.context.startActivity(Intent.createChooser(share, null))
-                            }
-                        } else {
-                            val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                .putExtra(Intent.EXTRA_TEXT, selectedText)
-                            view.context.startActivity(Intent.createChooser(share, null))
-                        }
-                    }
-                    TextAction.COPY_LINK -> if (!free && selected != null) {
+                    TextAction.PASTE -> paste(
+                        session,
+                        expectedUpload = shownPasteAnnouncesUpload,
+                        token = pasteSession?.activeToken(view.hasWindowFocus()),
+                    )
+                    TextAction.COPY_LINK -> if (selected != null) {
                         performContentAction(TextAction.COPY_LINK, selected, choice = 0)
                     }
-                    else -> if (!free && selected != null) {
+                    else -> if (selected != null) {
                         if (selected.hit.url != null && selected.hit.mayBeCut) return
                         performContentAction(action, selected, choice = 0)
                     }
