@@ -442,6 +442,27 @@ public class TerminalRowTest extends TestCase {
 		buffer.setChar(2, 1, 't', 0);
 		assertEquals("\nart", buffer.getSelectedText(58, 0, 2, 1));
 		assertEquals("https://example.org/quickst", buffer.getSelectedText(-4, 0, 99, 0));
+
+		// Inverted, empty, and extreme Integer bounds on an 8-column row.
+		TerminalBuffer ascii8 = new TerminalBuffer(8, 8, 2);
+		for (int i = 0; i < 8; i++) {
+			ascii8.setChar(i, 0, 'A' + i, 0);
+		}
+		assertEquals("", ascii8.getSelectedText(2, 0, 0, 0));
+		assertEquals("", ascii8.getSelectedText(0, 0, Integer.MIN_VALUE, 0));
+		assertEquals("ABCDEFGH", ascii8.getSelectedText(0, 0, Integer.MAX_VALUE, 0));
+		assertEquals("", ascii8.getSelectedText(0, 1, 0, 0));
+
+		// Inclusive end column on first half (col 6) or second half (col 7) of a trailing wide character.
+		TerminalBuffer wide8 = new TerminalBuffer(8, 8, 2);
+		for (int i = 0; i < 6; i++) {
+			wide8.setChar(i, 0, 'a' + i, 0);
+		}
+		wide8.setChar(6, 0, 0x754C, 0);
+		assertEquals("abcdef", wide8.getSelectedText(0, 0, 5, 0));
+		assertEquals("abcdef\u754C", wide8.getSelectedText(0, 0, 6, 0));
+		assertEquals("abcdef\u754C", wide8.getSelectedText(0, 0, 7, 0));
+		assertEquals("\u754C", wide8.getSelectedText(6, 0, 6, 0));
 	}
 
 }

@@ -418,10 +418,11 @@ class TerminalController(
         return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator))
     }
 
-    /** [choice] indexes [linkChoices] for link actions (defaulting to the full recognized address); the action must still be offered. */
+    /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
     internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
+        if (choice != 0) return
         if (!current(link)) return
-        val target = link.hit.linkChoices.getOrNull(choice)
+        val target = link.hit.linkChoices.firstOrNull()
         if (link.hit.url != null && target == null) return
         if (action !in (target?.actions ?: link.hit.actions)) return
         link.consume()
@@ -523,11 +524,12 @@ class TerminalController(
         paste(session, token)
     }
 
-    /** Updates the highlighted per-row spans and selection handles when the user picks a candidate in the menu. */
+    /** Synchronizes the highlighted per-row spans and selection handles for the primary recognized target (`choice == 0`). */
     internal fun updateEntitySelection(link: ContentSelection, choice: Int) {
+        if (choice != 0) return
         val v = view ?: return
         if (!current(link)) return
-        val target = link.hit.linkChoices.getOrNull(choice.coerceAtLeast(0))
+        val target = link.hit.linkChoices.firstOrNull()
         val spans = target?.spans ?: link.hit.spans
         val first = spans.firstOrNull() ?: return
         val last = spans.lastOrNull() ?: return
@@ -592,7 +594,8 @@ class TerminalController(
             }
 
             override fun actions(free: Boolean): List<SelectionContent.Item> = when {
-                handleMoved || selected == null -> ordinary
+                free || handleMoved || selected == null -> ordinary
+                !current(selected) -> emptyList()
                 entityMenu -> listOf(items.getValue(TextAction.PASTE))
                 selected.hit.url != null && selected.hit.mayBeCut -> {
                     // Without EntityActionMenu showing the address and truncation hint, keep native fallback copy-only.
@@ -612,15 +615,23 @@ class TerminalController(
                     TextAction.COPY -> setClipboard(selectedText)
                     TextAction.PASTE -> paste(session, initialPaste.token)
                     TextAction.SHARE -> {
-                        if (!handleMoved && selected != null && TextAction.SHARE !in selected.hit.actions) return
-                        if (!free && selected != null && selected.hit.url != null) {
-                            if (selected.hit.mayBeCut) return
-                            if (onContentAction != null) {
-                                performContentAction(TextAction.SHARE, selected, choice = 0)
-                            } else if (current(selected) && TextAction.SHARE in selected.hit.actions) {
-                                selected.consume()
+                        if (!free && !handleMoved) {
+                            val active = selected ?: return
+                            if (!current(active) || TextAction.SHARE !in active.hit.actions) return
+                            if (active.hit.url != null) {
+                                if (active.hit.mayBeCut) return
+                                if (onContentAction != null) {
+                                    performContentAction(TextAction.SHARE, active, choice = 0)
+                                } else {
+                                    active.consume()
+                                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                        .putExtra(Intent.EXTRA_TEXT, active.hit.copyText)
+                                    view.context.startActivity(Intent.createChooser(share, null))
+                                }
+                            } else {
+                                active.consume()
                                 val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, selected.hit.copyText)
+                                    .putExtra(Intent.EXTRA_TEXT, active.hit.copyText)
                                 view.context.startActivity(Intent.createChooser(share, null))
                             }
                         } else {

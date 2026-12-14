@@ -80,6 +80,7 @@ public final class TerminalBuffer {
 
         if (selY1 < -getActiveTranscriptRows()) selY1 = -getActiveTranscriptRows();
         if (selY2 >= mScreenRows) selY2 = mScreenRows - 1;
+        if (selY1 > selY2) return "";
 
         for (int row = selY1; row <= selY2; row++) {
             int x1 = (row == selY1) ? selX1 : 0;
@@ -87,24 +88,28 @@ public final class TerminalBuffer {
             else if (x1 > columns) x1 = columns;
             int x2;
             if (row == selY2) {
-                x2 = (selX2 < 0) ? 0 : selX2 + 1;
-                if (x2 > columns) x2 = columns;
+                x2 = (selX2 < 0) ? 0 : (selX2 >= columns ? columns : selX2 + 1);
             } else {
                 x2 = columns;
             }
-            if (x1 > x2) x1 = x2;
             TerminalRow lineObject = mLines[externalToInternalRow(row)];
-            int x1Index = lineObject.findStartOfColumn(x1);
-            int x2Index = (x2 < mColumns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-            if (x2Index == x1Index && x2 < columns) {
-                // Selected the start of a wide character.
-                x2Index = lineObject.findStartOfColumn(x2 + 1);
+            int x1Index;
+            int x2Index;
+            if (x1 < x2) {
+                x1Index = lineObject.findStartOfColumn(x1);
+                x2Index = (x2 < columns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
+                if (x2 < columns && x2Index == lineObject.findStartOfColumn(x2 - 1)) {
+                    // Inclusive end column landed on the first half of a wide character.
+                    x2Index = lineObject.findStartOfColumn(x2 + 1);
+                }
+            } else {
+                x1Index = x2Index = 0;
             }
             char[] line = lineObject.mText;
             int lastPrintingCharIndex = -1;
             int i;
             boolean rowLineWrap = getLineWrap(row);
-            if (rowLineWrap && x2 == columns) {
+            if (rowLineWrap && x1 < x2 && x2 == columns) {
                 // If the line was wrapped, we shouldn't lose trailing space:
                 lastPrintingCharIndex = x2Index - 1;
             } else {
@@ -118,7 +123,7 @@ public final class TerminalBuffer {
             if (lastPrintingCharIndex != -1 && len > 0)
                 builder.append(line, x1Index, len);
 
-            boolean lineFillsWidth = lastPrintingCharIndex == x2Index - 1;
+            boolean lineFillsWidth = x1 < x2 && lastPrintingCharIndex == x2Index - 1;
             if ((!joinBackLines || !rowLineWrap) && (!joinFullLines || !lineFillsWidth)
                 && row < selY2 && row < mScreenRows - 1) builder.append('\n');
         }

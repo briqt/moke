@@ -882,7 +882,7 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 
-    @Test fun scrollPreservesChosenCandidateAndRefreshValidatesActionSetsAndTapHighlights() {
+    @Test fun scrollPreservesJoinedSelectionAndRefreshValidatesActionSetsAndTapHighlights() {
         view.mEmulator.resize(56, 8, 10, 20)
         var shown: ContentSelection? = null
         controller.onEntitySelected = { shown = it }
@@ -1114,10 +1114,206 @@ class SelectionGestureTest {
         val cursors = cursors()
         val startHandle = cursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
             .get(cursors) as TextSelectionHandleView
-        cursors.updatePosition(startHandle, view.getPointX(58), view.getPointY(0) + 1)
-        val selX1 = cursors.javaClass.getDeclaredField("mSelX1").apply { isAccessible = true }.getInt(cursors)
-        assertEquals(28, selX1)
+        val endHandle = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        val rawBeyond2x = Math.round(58f * view.mRenderer.fontWidth)
+        val sel = IntArray(4)
+
+        cursors.updatePosition(startHandle, rawBeyond2x, view.getPointY(0) + 1)
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 1, 28, 2), sel)
         assertEquals("\nart", view.selectedText)
+
+        cursors.updatePosition(endHandle, rawBeyond2x, view.getPointY(1) + 1)
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 1, 28, 28), sel)
+        assertEquals("\nart", view.selectedText)
+
+        cursors.updatePosition(startHandle, -50, view.getPointY(0) + 1)
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 1, 0, 28), sel)
+        assertEquals("https://example.org/quickst\nart", view.selectedText)
+        view.dismissTextSelectionMode()
+    }
+
+    @Test fun nestedBracketDepthCandidateRestrictionsAndControllerIndexZeroGuardHold() {
+        var shown: ContentSelection? = null
+
+        // Double-nested embedded brackets withhold external open/share actions.
+        setup()
+        controller.onEntitySelected = { shown = it }
+        feed("\r\nhttps://example.org/a((https://example.org/b)) end")
+        val downDouble = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(8).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downDouble) } finally { downDouble.recycle() }
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), checkNotNull(shown).hit.actions)
+        view.dismissTextSelectionMode()
+
+        // 41-col closed multi-row embedded bracket: whole address is openable, while unclosed first-row
+        // candidate is copy-only and non-zero choice indices are rejected by TerminalController.
+        setup()
+        shown = null
+        opened.clear()
+        view.mEmulator.resize(41, 8, 10, 20)
+        controller.onEntitySelected = { shown = it }
+        feed("https://example.org/a(https://b.example/b\r\n)?x=1\r\n\r\n")
+        val downMulti = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downMulti) } finally { downMulti.recycle() }
+        val selected = checkNotNull(shown)
+        assertEquals("https://example.org/a(https://b.example/b)?x=1", selected.hit.url)
+        assertTrue(TextAction.OPEN in selected.hit.actions)
+        assertEquals(1, selected.hit.candidates.size)
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), selected.hit.candidates[0].actions)
+
+        controller.performContentAction(TextAction.OPEN, selected, choice = 1)
+        assertTrue(opened.isEmpty())
+        controller.performContentAction(TextAction.OPEN, selected, choice = 0)
+        assertEquals(listOf("https://example.org/a(https://b.example/b)?x=1"), opened)
+        view.dismissTextSelectionMode()
+    }
+
+    @Test fun initialPlainTextValidatesInPlaceOverwriteIgnoresSameCellJitterAndPreservesNeighborShare() {
+        val shadowApp = org.robolectric.Shadows.shadowOf(view.context.applicationContext as android.app.Application)
+        while (shadowApp.nextStartedActivity != null) { /* drain prior intents */ }
+
+        fun nextSharedText(): String? {
+            val chooser: android.content.Intent = shadowApp.nextStartedActivity ?: return null
+            @Suppress("DEPRECATION")
+            val inner: android.content.Intent =
+                chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT) ?: chooser
+            return inner.getStringExtra(android.content.Intent.EXTRA_TEXT)
+        }
+
+        // 1. In-place overwrite BEFORE menu refresh: clicking Share on stale menu must NOT share tainted text.
+        setup()
+        val plain22 = "x".repeat(22)
+        val tainted22 = "https://example.org/a\u202Eb"
+        feed("\r\n$plain22 ")
+        val downPlain = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downPlain) } finally { downPlain.recycle() }
+        val staleMode = checkNotNull(cursors().actionMode)
+        assertNotNull(staleMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+
+        // Overwrite row 1 in-place without calling draw()/validateContent() first, then click Share.
+        feed("\u001b[2;1H$tainted22 ")
+        staleMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
+        assertNull(nextSharedText())
+        assertFalse(view.isSelectingText)
+
+        // 2. Both forward and reverse in-place overwrites dismiss stale initial selection on validateContent/draw,
+        // and fresh long-presses reflect the updated content's authorization.
+        setup()
+        feed("\r\n$plain22 ")
+        val downFwd = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downFwd) } finally { downFwd.recycle() }
+        assertTrue(view.isSelectingText)
+        feed("\u001b[2;1H$tainted22 ")
+        view.draw(android.graphics.Canvas())
+        assertFalse(view.isSelectingText)
+
+        val downTainted = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downTainted) } finally { downTainted.recycle() }
+        assertNull(checkNotNull(cursors().actionMode).menu.findItem(TextAction.SHARE.ordinal + 1))
+        feed("\u001b[2;1H$plain22 ")
+        view.draw(android.graphics.Canvas())
+        assertFalse(view.isSelectingText)
+
+        val downRestored = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downRestored) } finally { downRestored.recycle() }
+        val restoredMode = checkNotNull(cursors().actionMode)
+        assertNotNull(restoredMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        restoredMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
+        assertEquals(plain22, nextSharedText())
+
+        // 3. 1-pixel micro-move on start handle that stays in column 0 does NOT unlock Share;
+        // moving across a cell boundary unlocks live Share with exact EXTRA_TEXT payload.
+        setup()
+        val zwUrl = "https://example.org/a\u200Bb"
+        feed("\r\n$zwUrl end")
+        val downZw = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(5).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downZw) } finally { downZw.recycle() }
+        val cursors = cursors()
+        val zwMode = checkNotNull(cursors.actionMode)
+        val startHandle = cursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        val sel = IntArray(4)
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(1, 1, 0, 21), sel)
+        assertNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+
+        cursors.updatePosition(startHandle, view.getPointX(0) + 1, view.getPointY(1) + 1)
+        cursors.render()
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(1, 1, 0, 21), sel)
+        assertNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+
+        cursors.updatePosition(startHandle, view.getPointX(2) + 1, view.getPointY(1) + 1)
+        cursors.render()
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(1, 1, 2, 21), sel)
+        assertNotNull(zwMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        zwMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
+        assertEquals("tps://example.org/a\u200Bb", nextSharedText())
+
+        // 4. Plain word adjacent to a space+zero-width+URL keeps Share and shares only that word.
+        setup()
+        feed("\r\nhello \u200Bhttps://example.org/a")
+        val downHello = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(2).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downHello) } finally { downHello.recycle() }
+        val helloMode = checkNotNull(cursors().actionMode)
+        assertNotNull(helloMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        helloMode.menu.performIdentifierAction(TextAction.SHARE.ordinal + 1, 0)
+        assertEquals("hello", nextSharedText())
+    }
+
+    @Test fun handleDraggingTraversesCombiningMarksAndAlignsWideCharactersWithHighlight() {
+        // 1. Combining acute mark (U+0301) and zero-width space (U+200B) never trap start or end handle at col 2.
+        for (mark in listOf("\u0301", "\u200B")) {
+            setup()
+            feed("\r\nab${mark}cdefghi\r\nsecond")
+            val down = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(0).toFloat(), view.getPointY(1) + 2f, 0)
+            try { view.startTextSelectionMode(down) } finally { down.recycle() }
+            val cursors = cursors()
+            val startHandle = cursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
+                .get(cursors) as TextSelectionHandleView
+            val endHandle = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+                .get(cursors) as TextSelectionHandleView
+            val sel = IntArray(4)
+
+            cursors.updatePosition(endHandle, view.getPointX(1), view.getPointY(1) + 1)
+            cursors.updatePosition(endHandle, view.getPointX(8), view.getPointY(1) + 1)
+            cursors.getSelectors(sel)
+            assertEquals(mark, 8, sel[3])
+            assertEquals(mark, "ab${mark}cdefghi", view.selectedText)
+
+            cursors.updatePosition(endHandle, view.getPointX(3), view.getPointY(2) + 1)
+            cursors.updatePosition(startHandle, view.getPointX(6), view.getPointY(1) + 1)
+            cursors.getSelectors(sel)
+            assertEquals(mark, 6, sel[2])
+            assertEquals(mark, "ghi\nseco", view.selectedText)
+            view.dismissTextSelectionMode()
+        }
+
+        // 2. 8-column row ending in a 2-column wide character (`abcdef界` at cols 6..7):
+        // dragging end handle to col 6 aligns inclusive end column to 7 so highlight and copied text match.
+        setup()
+        view.mEmulator.resize(8, 4, 10, 20)
+        feed("abcdef\u754C\r\nnext")
+        val downWide = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(1).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downWide) } finally { downWide.recycle() }
+        val cursors = cursors()
+        val startHandle = cursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        val endHandle = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        cursors.updatePosition(startHandle, view.getPointX(0), view.getPointY(0) + 1)
+        cursors.updatePosition(endHandle, view.getPointX(5), view.getPointY(0) + 1)
+        assertEquals("abcdef", view.selectedText)
+
+        cursors.updatePosition(endHandle, view.getPointX(6), view.getPointY(0) + 1)
+        val sel = IntArray(4)
+        cursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 0, 0, 7), sel)
+        assertEquals("abcdef\u754C", view.selectedText)
         view.dismissTextSelectionMode()
     }
 }

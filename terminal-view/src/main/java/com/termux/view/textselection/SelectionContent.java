@@ -38,7 +38,7 @@ public abstract class SelectionContent {
         return null;
     }
 
-    /** Notifies the host once when handle dragging transitions an entity selection into free selection. */
+    /** Notifies the host once when handle movement actually changes the initial selection into a user-adjusted free selection. */
     public void onFreeSelection() {}
 
     public abstract boolean isCurrent();

@@ -95,8 +95,12 @@ public class TextSelectionCursorController implements CursorController {
         return true;
     }
 
+    private boolean isUserFreeSelection() {
+        return freeSelection && mHandleMoved;
+    }
+
     public void validateContent() {
-        if (isActive() && !freeSelection && content != null && !content.isCurrent())
+        if (isActive() && !isUserFreeSelection() && content != null && !content.isCurrent())
             terminalView.dismissTextSelectionMode();
     }
 
@@ -158,7 +162,13 @@ public class TextSelectionCursorController implements CursorController {
             if (changed) paste.setEnabled(canPaste);
             return added || changed;
         }
-        java.util.List<SelectionContent.Item> items = content.actions(freeSelection);
+        boolean free = isUserFreeSelection();
+        if (!free && !content.isCurrent()) {
+            boolean hadItems = menu.size() > 0;
+            menu.clear();
+            return hadItems;
+        }
+        java.util.List<SelectionContent.Item> items = content.actions(free);
         boolean changed = items.size() != menu.size();
         for (SelectionContent.Item item : items) {
             if (menu.findItem(item.id) == null) changed = true;
@@ -201,7 +211,7 @@ public class TextSelectionCursorController implements CursorController {
 
                 if (content != null) {
                     SelectionContent selected = content;
-                    boolean free = freeSelection;
+                    boolean free = isUserFreeSelection();
                     for (SelectionContent.Item action : selected.actions(free)) {
                         if (action.id != item.getItemId() || !item.isEnabled()) continue;
                         if (!free && !action.paste && !selected.isCurrent()) break;
@@ -300,11 +310,7 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
-        boolean wasInitialSelection = !freeSelection || !mHandleMoved;
-        mHandleMoved = true;
-        freeSelection = true;
-        mSelSpans = null;
-        mEntitySelectedText = null;
+        final int prevX1 = mSelX1, prevY1 = mSelY1, prevX2 = mSelX2, prevY2 = mSelY2;
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
         final int maxCol = Math.max(0, terminalView.mEmulator.mColumns - 1);
@@ -350,7 +356,7 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, mSelX1)));
+            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, mSelX1, true, maxCol)));
             if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
                 mSelX1 = mSelX2;
             }
@@ -395,26 +401,36 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX2 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY2, mSelX2)));
+            mSelX2 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY2, mSelX2, false, maxCol)));
             if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
                 mSelX2 = mSelX1;
             }
         }
 
-        if (wasInitialSelection) {
-            if (content != null) {
-                content.onFreeSelection();
-            }
-            if (mActionMode == null) {
-                setActionModeCallBacks();
-            } else {
+        final boolean changed = mSelX1 != prevX1 || mSelY1 != prevY1 || mSelX2 != prevX2 || mSelY2 != prevY2;
+        if (changed) {
+            boolean wasInitialSelection = !freeSelection || !mHandleMoved;
+            mHandleMoved = true;
+            freeSelection = true;
+            mSelSpans = null;
+            mEntitySelectedText = null;
+            if (wasInitialSelection) {
+                if (content != null) {
+                    content.onFreeSelection();
+                }
+                if (mActionMode == null) {
+                    setActionModeCallBacks();
+                } else {
+                    mActionMode.invalidate();
+                }
+            } else if (mActionMode != null) {
                 mActionMode.invalidate();
             }
         }
         terminalView.invalidate();
     }
 
-    private int getValidCurX(TerminalBuffer screen, int cy, int cx) {
+    private int getValidCurX(TerminalBuffer screen, int cy, int cx, boolean isStart, int maxCol) {
         String line = screen.getSelectedText(0, cy, cx, cy);
         if (!TextUtils.isEmpty(line)) {
             int col = 0;
@@ -432,12 +448,20 @@ public class TextSelectionCursorController implements CursorController {
                     wc = WcWidth.width(ch1);
                 }
 
-                final int cend = col + wc;
-                if (cx > col && cx < cend) {
-                    return cend;
+                if (wc <= 0) {
+                    continue;
                 }
-                if (cend == col) {
-                    return col;
+
+                final int cend = col + wc;
+                if (isStart) {
+                    if (cx == col) {
+                        return col;
+                    }
+                    if (cx > col && cx < cend) {
+                        return cend <= maxCol ? cend : col;
+                    }
+                } else if (cx >= col && cx < cend) {
+                    return Math.min(maxCol, cend - 1);
                 }
                 col = cend;
             }
@@ -509,6 +533,9 @@ public class TextSelectionCursorController implements CursorController {
         if (!freeSelection && content != null) {
             String entity = mEntitySelectedText != null ? mEntitySelectedText : content.entityText;
             return content.isCurrent() ? entity : "";
+        }
+        if (!mHandleMoved && content != null && !content.isCurrent()) {
+            return "";
         }
         return terminalView.mEmulator.getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
     }
