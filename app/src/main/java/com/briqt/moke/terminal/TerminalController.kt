@@ -418,11 +418,10 @@ class TerminalController(
         return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator))
     }
 
-    /** [choice] indexes [linkChoices] for link actions; the action must still be offered for that address. */
-    internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int? = null) {
+    /** [choice] indexes [linkChoices] for link actions (defaulting to the full recognized address); the action must still be offered. */
+    internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
         if (!current(link)) return
-        // Without an explicit choice, an address the user has to pick is not acted on.
-        val target = link.hit.linkChoices.getOrNull(choice ?: if (link.hit.needsChoice) -1 else 0)
+        val target = link.hit.linkChoices.getOrNull(choice)
         if (link.hit.url != null && target == null) return
         if (action !in (target?.actions ?: link.hit.actions)) return
         link.consume()
@@ -593,9 +592,9 @@ class TerminalController(
             override fun actions(free: Boolean): List<SelectionContent.Item> = when {
                 free || selected == null -> ordinary
                 entityMenu -> listOf(items.getValue(TextAction.PASTE))
-                selected.hit.needsChoice -> {
-                    // Without a Compose confirmation/candidate host, never offer unconfirmed OPEN or SHARE.
-                    val safe = if (selected.hit.linkChoices.size == 1 && TextAction.COPY_LINK in selected.hit.actions) {
+                selected.hit.url != null && selected.hit.mayBeCut -> {
+                    // Without EntityActionMenu showing the address and truncation hint, keep native fallback copy-only.
+                    val safe = if (TextAction.COPY_LINK in selected.hit.actions) {
                         listOf(TextAction.COPY_LINK, TextAction.PASTE)
                     } else {
                         listOf(TextAction.PASTE)
@@ -612,7 +611,7 @@ class TerminalController(
                     TextAction.PASTE -> paste(session, initialPaste.token)
                     TextAction.SHARE -> {
                         if (!free && selected != null && selected.hit.url != null) {
-                            if (selected.hit.needsChoice) return
+                            if (selected.hit.mayBeCut) return
                             if (onContentAction != null) {
                                 performContentAction(TextAction.SHARE, selected, choice = 0)
                             } else if (current(selected) && TextAction.SHARE in selected.hit.actions) {
@@ -628,10 +627,12 @@ class TerminalController(
                         }
                     }
                     TextAction.COPY_LINK -> if (!free && selected != null) {
-                        val safeChoice = if (selected.hit.linkChoices.size == 1) 0 else null
-                        performContentAction(TextAction.COPY_LINK, selected, choice = safeChoice)
+                        performContentAction(TextAction.COPY_LINK, selected, choice = 0)
                     }
-                    else -> if (!free && selected != null) performContentAction(action, selected)
+                    else -> if (!free && selected != null) {
+                        if (selected.hit.url != null && selected.hit.mayBeCut) return
+                        performContentAction(action, selected, choice = 0)
+                    }
                 }
             }
         }

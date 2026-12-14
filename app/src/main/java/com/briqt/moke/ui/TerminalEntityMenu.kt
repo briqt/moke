@@ -17,21 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,15 +42,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
@@ -67,18 +54,23 @@ import com.briqt.moke.terminal.linkChoices
 import com.briqt.moke.ui.theme.MokeDimens
 import com.briqt.moke.ui.theme.MokeMono
 import com.briqt.moke.ui.theme.MokeShapes
-import com.briqt.moke.ui.theme.mokeFieldBorderColor
 
-/** The full target the menu shows on top: the chosen address, or the absolute file a path resolves to. */
-internal fun entityMenuTitle(hit: TextHit, choice: Int): String = when (hit.entity) {
-    TextEntity.URL -> hit.linkChoices.getOrNull(choice)?.url ?: hit.copyText
+/** Whether [url] includes a path, query, or fragment delimiter after `://`, proving its host and port ended. */
+internal fun urlAuthorityTerminated(url: String): Boolean {
+    val afterScheme = url.substringAfter("://", missingDelimiterValue = "")
+    return afterScheme.any { it == '/' || it == '?' || it == '#' }
+}
+
+/** The full target the menu shows on top: the recognized address, or the absolute file a path resolves to. */
+internal fun entityMenuTitle(hit: TextHit, choice: Int = 0): String = when (hit.entity) {
+    TextEntity.URL -> hit.linkChoices.getOrNull(choice)?.url ?: hit.url ?: hit.copyText
     else -> hit.path?.resolved ?: hit.copyText
 }
 
-/** Menu actions offered for [choice]; copy-only links omit Share. */
-internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<TextAction> = when (hit.entity) {
+/** Menu actions offered for [hit]; copy-only links omit Share. */
+internal fun entityMenuActions(hit: TextHit, choice: Int = 0, alive: Boolean): List<TextAction> = when (hit.entity) {
     TextEntity.URL -> {
-        val offered = hit.linkChoices.getOrNull(choice)?.actions.orEmpty()
+        val offered = hit.linkChoices.getOrNull(choice)?.actions ?: hit.actions
         val canOpen = TextAction.OPEN in offered || (alive && TextAction.FORWARD_OPEN in offered)
         offered.filter {
             it == TextAction.OPEN || it == TextAction.COPY_LINK ||
@@ -92,18 +84,12 @@ internal fun entityMenuActions(hit: TextHit, choice: Int, alive: Boolean): List<
     TextEntity.TEXT -> emptyList()
 }
 
-/**
- * Initial candidate index: `-1` (unselected) only when there are two or more inferred candidates to choose
- * between; `0` when there is a single target (where external open confirmation is handled in-place without
- * a fake single-choice chip or disabled copy button).
- */
-internal fun entityMenuInitialChoice(hit: TextHit): Int =
-    if (hit.entity == TextEntity.URL && hit.linkChoices.size >= 2) -1 else 0
+/** Every recognized entity defaults immediately to index `0` (the full recognized address or path). */
+internal fun entityMenuInitialChoice(@Suppress("UNUSED_PARAMETER") hit: TextHit): Int = 0
 
 /**
  * Instance-scoped UI state for one opened entity menu:
- * - Preserves [choice] and [confirmed] when scrolling or content-version updates shift [TextHit] via [syncHit];
- * - Resets cleanly whenever a fresh menu instance opens (even on the exact same stationary address).
+ * keeps [hit] and full per-row [activeSpans] synchronized across scrollback shifts via [syncHit].
  */
 internal class EntityMenuSession(initialHit: TextHit) {
     var hit by mutableStateOf(initialHit)
@@ -112,41 +98,12 @@ internal class EntityMenuSession(initialHit: TextHit) {
     var choice by mutableIntStateOf(entityMenuInitialChoice(initialHit))
         private set
 
-    var confirmed by mutableStateOf(false)
-        private set
-
     val activeSpans: List<GridSpan>
-        get() = hit.linkChoices.getOrNull(choice)?.spans ?: hit.spans
-
-    fun selectChoice(index: Int) {
-        val count = hit.linkChoices.size.coerceAtLeast(1)
-        if (index in -1 until count) {
-            choice = index
-        }
-    }
-
-    fun confirmAddress() {
-        confirmed = true
-    }
+        get() = hit.spans
 
     fun syncHit(refreshed: TextHit) {
-        if (refreshed === hit) return
-        val oldChoices = hit.linkChoices
-        val newChoices = refreshed.linkChoices
-        val equivalent = oldChoices.size == newChoices.size &&
-            oldChoices.zip(newChoices).all { (a, b) ->
-                a.url == b.url && a.forward == b.forward && a.actions == b.actions
-            } &&
-            hit.entity == refreshed.entity &&
-            hit.mayBeCut == refreshed.mayBeCut &&
-            hit.needsConfirm == refreshed.needsConfirm &&
-            hit.inferred == refreshed.inferred
-        hit = refreshed
-        if (!equivalent) {
-            choice = entityMenuInitialChoice(refreshed)
-            confirmed = false
-        } else if (choice >= newChoices.size && newChoices.isNotEmpty()) {
-            choice = entityMenuInitialChoice(refreshed)
+        if (refreshed !== hit) {
+            hit = refreshed
         }
     }
 }
@@ -163,61 +120,28 @@ private fun orderedEntityButtons(actions: List<TextAction>): List<TextAction> {
 }
 
 internal data class EntityMenuPresentation(
-    val showSegmentedChoices: Boolean,
     val hintRes: Int?,
-    val showConfirmToOpen: Boolean,
     val visibleActions: List<TextAction>,
-    val actionChoiceIndex: Int,
 )
 
-/** Computes the exact visible controls of [EntityActionMenu] without fake single chips or disabled button rows. */
+/** Computes the exact visible controls of [EntityActionMenu]: optional 1-line truncation hint and direct action row. */
 internal fun entityMenuPresentation(
     hit: TextHit,
-    choice: Int,
-    confirmed: Boolean,
     alive: Boolean,
 ): EntityMenuPresentation {
-    val choices = hit.linkChoices
-    val multiChoice = hit.entity == TextEntity.URL && choices.size >= 2
-    if (multiChoice) {
-        val actions = if (choice >= 0) orderedEntityButtons(entityMenuActions(hit, choice, alive)) else emptyList()
-        return EntityMenuPresentation(
-            showSegmentedChoices = true,
-            hintRes = R.string.link_join_hint,
-            showConfirmToOpen = false,
-            visibleActions = actions,
-            actionChoiceIndex = choice,
-        )
-    }
     val offered = entityMenuActions(hit, 0, alive)
     val canOpen = offered.any { it == TextAction.OPEN || it == TextAction.FORWARD_OPEN }
-    val needsConfirm = hit.entity == TextEntity.URL && (hit.mayBeCut || hit.needsConfirm || hit.inferred)
     val hintRes = when {
-        hit.entity != TextEntity.URL -> null
-        hit.mayBeCut && !canOpen -> R.string.link_incomplete_copy_hint
-        hit.mayBeCut -> R.string.link_cut_hint
-        hit.needsConfirm || hit.inferred -> R.string.link_ambiguous_hint
-        else -> null
-    }
-    val awaitingConfirm = needsConfirm && canOpen && !confirmed
-    val visible = if (awaitingConfirm) {
-        offered.filter { it == TextAction.COPY_LINK }
-    } else {
-        orderedEntityButtons(offered)
+        hit.entity != TextEntity.URL || !hit.mayBeCut -> null
+        !canOpen && !urlAuthorityTerminated(hit.url.orEmpty()) -> R.string.link_incomplete_copy_hint
+        else -> R.string.link_cut_hint
     }
     return EntityMenuPresentation(
-        showSegmentedChoices = false,
         hintRes = hintRes,
-        showConfirmToOpen = awaitingConfirm,
-        visibleActions = visible,
-        actionChoiceIndex = 0,
+        visibleActions = orderedEntityButtons(offered),
     )
 }
 
-/**
- * Whether [EntityActionMenu] should anchor near the top of the viewport so it does not cover a selection
- * or its handles in the lower portion of the visible terminal rows.
- */
 /**
  * Computes top clearance for [EntityActionMenu] when [searchOpen] is active, clamping against
  * [viewportHeight] so an ultra-short viewport (such as 96.dp with a 68.dp search bar) still leaves
@@ -235,6 +159,10 @@ internal fun entityMenuSearchClearance(
     return raw.coerceAtMost(maxClearance)
 }
 
+/**
+ * Whether [EntityActionMenu] should anchor near the top of the viewport so it does not cover a selection
+ * or its handles in the lower portion of the visible terminal rows.
+ */
 internal fun entityMenuAnchorsTop(spans: List<GridSpan>, topRow: Int, visibleRows: Int): Boolean {
     if (visibleRows <= 0 || spans.isEmpty()) return false
     val minScreenRow = spans.minOf { it.row - topRow }
@@ -247,68 +175,9 @@ internal fun entityMenuAnchorsTop(spans: List<GridSpan>, topRow: Int, visibleRow
 }
 
 /**
- * The target text with every other row after an inferred row join marked, so the user can see where the rows
- * were put together.
- */
-internal fun entityMenuText(hit: TextHit, choice: Int, joined: SpanStyle): AnnotatedString {
-    val title = entityMenuTitle(hit, choice.coerceAtLeast(0))
-    val joins = if (hit.entity == TextEntity.URL && hit.inferred) {
-        hit.joins.map { it.toInt() }.filter { it in 1 until title.length }
-    } else emptyList()
-    if (joins.isEmpty()) return AnnotatedString(title)
-    val bounds = listOf(0) + joins + title.length
-    return buildAnnotatedString {
-        bounds.zipWithNext().forEachIndexed { i, (start, end) ->
-            if (i % 2 == 1) withStyle(joined) { append(title.substring(start, end)) } else append(title.substring(start, end))
-        }
-    }
-}
-
-/** Labels of multi-candidate inferred address choices: the whole address, then each shorter candidate by row count. */
-@Composable
-private fun linkChoiceLabels(hit: TextHit): List<String> =
-    listOf(stringResource(R.string.link_choice_whole)) +
-        hit.candidates.map {
-            val rows = it.spans.size
-            if (rows <= 1) stringResource(R.string.link_choice_first_line)
-            else pluralStringResource(R.plurals.link_choice_first_rows, rows, rows)
-        }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EntitySegmentedChoices(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val baseShape = RoundedCornerShape(10.dp)
-    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, text ->
-            SegmentedButton(
-                selected = selectedIndex == index,
-                onClick = { onSelect(index) },
-                modifier = Modifier.testTag("entity_menu_choice_$index"),
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = baseShape),
-                icon = {},
-                border = SegmentedButtonDefaults.borderStroke(color = mokeFieldBorderColor()),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
-                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) {
-                Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-/**
- * Single floating ink card for a recognized link or path: opaque `surfaceContainerHigh` matching
- * `TerminalSearchBar`, complete monospace target with subtle seam underline on inferred joins,
- * top-right close button, integrated long-press Paste on the left, and zero fake chips or disabled buttons.
+ * Unified 2-row floating ink card for a recognized link or path: opaque `surfaceContainerHigh` matching
+ * `TerminalSearchBar`, full scrollable plain monospace target, optional 1-line truncation or path subtitle,
+ * top-right close button, integrated long-press Paste on the left, and direct 1-tap actions on the right.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -323,19 +192,16 @@ internal fun EntityActionMenu(
     canPaste: Boolean = false,
     announcesUpload: Boolean = false,
     onPaste: () -> Unit = {},
-    onChoiceChanged: (Int) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onChoiceChanged: (Int) -> Unit = {},
     onInteract: () -> Unit = {},
 ) {
     val hit = session.hit
-    val choice = session.choice
-    val confirmed = session.confirmed
-    val choices = hit.linkChoices
-    val state = entityMenuPresentation(hit, choice, confirmed, alive)
-    val showBottomRow = canPaste || state.visibleActions.isNotEmpty() || state.showConfirmToOpen
+    val state = entityMenuPresentation(hit, alive)
+    val showBottomRow = canPaste || state.visibleActions.isNotEmpty()
     val titleScroll = rememberScrollState()
     val cardFallbackScroll = rememberScrollState()
 
-    LaunchedEffect(session, choice) {
+    LaunchedEffect(session) {
         titleScroll.scrollTo(0)
         cardFallbackScroll.scrollTo(0)
     }
@@ -394,16 +260,8 @@ internal fun EntityActionMenu(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 7.dp).size(18.dp),
                     )
-                    val title = entityMenuText(
-                        hit,
-                        choice,
-                        SpanStyle(
-                            background = MaterialTheme.colorScheme.surfaceVariant,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                    )
                     Text(
-                        title,
+                        entityMenuTitle(hit),
                         fontFamily = MokeMono,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -426,9 +284,9 @@ internal fun EntityActionMenu(
                         )
                     }
                 }
-                if (previewTarget != null && TextAction.PREVIEW in entityMenuActions(hit, 0, alive)) {
+                if (!previewTarget.isNullOrEmpty() && TextAction.PREVIEW in state.visibleActions) {
                     Text(
-                        stringResource(R.string.path_preview_target, previewTarget),
+                        previewTarget,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
@@ -448,18 +306,6 @@ internal fun EntityActionMenu(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 2.dp),
-                    )
-                }
-                if (state.showSegmentedChoices) {
-                    EntitySegmentedChoices(
-                        options = linkChoiceLabels(hit).take(choices.size),
-                        selectedIndex = choice,
-                        onSelect = { index ->
-                            session.selectChoice(index)
-                            onInteract()
-                            onChoiceChanged(index)
-                        },
-                        modifier = Modifier.padding(start = 26.dp, end = 6.dp, top = 6.dp),
                     )
                 }
                 if (showBottomRow) {
@@ -494,7 +340,7 @@ internal fun EntityActionMenu(
                                 action == TextAction.PREVIEW
                             if (isPrimary) {
                                 FilledTonalButton(
-                                    onClick = { onAction(action, state.actionChoiceIndex) },
+                                    onClick = { onAction(action, 0) },
                                     shape = MokeShapes.control,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.filledTonalButtonColors(
@@ -509,26 +355,11 @@ internal fun EntityActionMenu(
                                 }
                             } else {
                                 TextButton(
-                                    onClick = { onAction(action, state.actionChoiceIndex) },
+                                    onClick = { onAction(action, 0) },
                                     modifier = Modifier.testTag("entity_menu_action_${action.name}"),
                                 ) {
                                     Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
                                 }
-                            }
-                        }
-                        if (state.showConfirmToOpen) {
-                            TextButton(
-                                onClick = {
-                                    session.confirmAddress()
-                                    onInteract()
-                                },
-                                modifier = Modifier.testTag("entity_menu_confirm"),
-                            ) {
-                                Text(
-                                    stringResource(R.string.link_confirm_open),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Medium,
-                                )
                             }
                         }
                     }

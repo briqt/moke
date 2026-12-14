@@ -500,20 +500,10 @@
     <string name="fwd_local_port_invalid">Enter 1024–65535, or leave empty</string>
     <string name="fwd_open_failed">Could not forward port %1$d</string>
     <string name="link_forward_open">Forward &amp; open</string>
-    <string name="link_choice_whole">Whole address</string>
-    <string name="link_choice_first_line">First line only</string>
-    <string name="link_join_hint">Rows were joined without a line-break marker. Choose an address.</string>
-    <plurals name="link_choice_first_rows">
-        <item quantity="one">First %d line</item>
-        <item quantity="other">First %d lines</item>
-    </plurals>
-    <string name="link_cut_hint">The address may be cut off at its end. Check it before using it.</string>
-    <string name="link_incomplete_copy_hint">Host or port may be incomplete; copy only.</string>
-    <string name="link_ambiguous_hint">Address boundary is ambiguous; check before opening.</string>
-    <string name="link_confirm_open">Check address…</string>
-    <string name="path_preview_target">Preview from %1$s</string>
-    <string name="path_directory_unknown">Working directory unknown; copy only</string>
-    <string name="path_directory_changed">The working directory has changed. Long-press the path again.</string>
+    <string name="link_cut_hint">Address may be incomplete</string>
+    <string name="link_incomplete_copy_hint">Host or port may be incomplete. Copy only.</string>
+    <string name="path_directory_unknown">Can\'t resolve path. Copy only.</string>
+    <string name="path_directory_changed">Directory changed. Select the path again.</string>
     <string name="viewer_file_missing">File not found: %1$s</string>
     <string name="menu_port_forward">Port forwarding</string>
     <string name="field_forward_ports">Forward ports</string>

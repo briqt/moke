@@ -124,9 +124,6 @@ internal val TextHit.linkChoices: List<LinkChoice>
             candidates.map { LinkChoice(it.url, it.forward, it.actions, it.spans) }
     }
 
-/** Whether the user must explicitly confirm or choose before external open/share. */
-internal val TextHit.needsChoice: Boolean get() = url != null && (inferred || mayBeCut || needsConfirm)
-
 object TerminalLinks {
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
     internal fun hit(

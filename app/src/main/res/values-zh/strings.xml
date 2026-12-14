@@ -494,19 +494,10 @@
     <string name="fwd_local_port_invalid">请输入 1024–65535，或留空</string>
     <string name="fwd_open_failed">无法转发端口 %1$d</string>
     <string name="link_forward_open">转发并打开</string>
-    <string name="link_choice_whole">整段地址</string>
-    <string name="link_choice_first_line">仅首行</string>
-    <string name="link_join_hint">这几行是按内容推断接起来的，请选择要用的地址。</string>
-    <plurals name="link_choice_first_rows">
-        <item quantity="other">前 %d 行</item>
-    </plurals>
-    <string name="link_cut_hint">地址在末尾或边界处可能不完整，请核对后再用。</string>
-    <string name="link_incomplete_copy_hint">地址或端口可能不完整，仅可复制。</string>
-    <string name="link_ambiguous_hint">地址边界存在歧义，打开前请核对。</string>
-    <string name="link_confirm_open">核对地址…</string>
-    <string name="path_preview_target">从 %1$s 预览</string>
-    <string name="path_directory_unknown">工作目录未知，仅可复制</string>
-    <string name="path_directory_changed">工作目录已变化，请重新长按路径。</string>
+    <string name="link_cut_hint">地址可能不完整</string>
+    <string name="link_incomplete_copy_hint">主机或端口可能不完整，仅可复制</string>
+    <string name="path_directory_unknown">无法确定路径，仅可复制</string>
+    <string name="path_directory_changed">目录已变化，请重新选择</string>
     <string name="viewer_file_missing">文件不存在：%1$s</string>
     <string name="menu_port_forward">端口转发</string>
     <string name="field_forward_ports">转发端口</string>
