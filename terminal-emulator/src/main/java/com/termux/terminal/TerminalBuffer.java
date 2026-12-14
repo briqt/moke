@@ -133,6 +133,15 @@ public final class TerminalBuffer {
         return builder.toString();
     }
 
+    private boolean rowJoinsNextForWordLookup(int row) {
+        if (mColumns <= 0 || row < -getActiveTranscriptRows() || row >= mScreenRows - 1) return false;
+        if (getLineWrap(row)) return true;
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        if (r == null) return false;
+        int used = r.getSpaceUsed();
+        return used > 0 && r.mText[used - 1] != ' ';
+    }
+
     public String getWordAtLocation(int x, int y) {
         final int minRow = -getActiveTranscriptRows();
         if (x < 0 || x >= mColumns || y < minRow || y >= mScreenRows) return "";
@@ -148,10 +157,10 @@ public final class TerminalBuffer {
         // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
         int y1 = y;
         int y2 = y;
-        while (y1 > minRow && !getSelectedText(0, y1 - 1, mColumns, y, true, true).contains("\n")) {
+        while (y1 > minRow && rowJoinsNextForWordLookup(y1 - 1)) {
             y1--;
         }
-        while (y2 + 1 < mScreenRows && !getSelectedText(0, y, mColumns, y2 + 1, true, true).contains("\n")) {
+        while (y2 + 1 < mScreenRows && rowJoinsNextForWordLookup(y2)) {
             y2++;
         }
 

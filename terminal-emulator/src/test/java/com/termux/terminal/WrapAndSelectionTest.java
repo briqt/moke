@@ -277,14 +277,30 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFGHIJ\033[2;1H\bZ");
         assertLinesAre(" DEZ ", " GHI ", " J   ");
 
-        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;1H\033[L\033[3;1H\bZ");
-        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;1H\033[L\033[4;1H\bZ");
+        assertLinesAre("     ", " ABC ", " DEZ ", " G   ");
 
-        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[T\033[3;1H\bZ");
-        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[T\033[4;1H\bZ");
+        assertLinesAre("     ", " ABC ", " DEZ ", " G   ");
 
-        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;1H\033M\033[3;1H\bZ");
-        assertLinesAre("     ", " ABZ ", " D   ", "     ");
+        withTerminalSized(5, 4).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;1H\033M\033[4;1H\bZ");
+        assertLinesAre("     ", " ABC ", " DEZ ", " G   ");
+
+        // MF-R4-2: Horizontal margins combined with DECSTBM vertical scroll regions break wraps across fixed boundaries.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[2;3r\033[L\033[r\033[2;1H\bZ");
+        assertLinesAre(" ABC ", " Z   ", " D   ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[2;3r\033[M\033[r\033[2;1H\bZ");
+        assertLinesAre(" ABC ", " Z   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;2r\033[S\033[2;1H\bZ");
+        assertLinesAre(" DEF ", " Z   ", " G   ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;2r\033[2;1H\n\033[2;1H\bZ");
+        assertLinesAre(" DEF ", " Z   ", " G   ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCDEFG\033[1;2r\033[2;1H\033D\033[2;1H\bZ");
+        assertLinesAre(" DEF ", " Z   ", " G   ");
 
         // MF-R3-2: Changing DECSLRM or toggling DECLRMM while in alternate screen invalidates stale main-screen margin wraps.
         withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?1049h\033[1;4s\033[?1049l\033[2;1H\bZ");
@@ -325,6 +341,17 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         assertLinesAre("A    ", "FBC J", "KGHIO");
         withTerminalSized(5, 3).enterString("中\u0301CDE\r\nFGHIJ\r\nKLMNO\033[?69h\033[2;4s\033[1;2H\033[L");
         assertLinesAre("    E", "F CDJ", "KGHIO");
+
+        // MF-R4-3: Horizontal-margin IL, SD, and RI preserve per-column visual attributes of intact wide glyphs,
+        // and subsequent DECSERA retains those per-column attributes.
+        for (String moveSeq : new String[] {"\033[1;1H\033[L", "\033[T", "\033[1;1H\033M"}) {
+            withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sA中\033[1;3;1;3;7$r\033[2;1H\033[2K" + moveSeq);
+            assertEquals(0, TextStyle.decodeEffect(getStyleAt(1, 2)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+            assertEquals(TextStyle.CHARACTER_ATTRIBUTE_INVERSE, TextStyle.decodeEffect(getStyleAt(1, 3)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+            enterString("\033[2;2;2;3${");
+            assertEquals(0, TextStyle.decodeEffect(getStyleAt(1, 2)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+            assertEquals(TextStyle.CHARACTER_ATTRIBUTE_INVERSE, TextStyle.decodeEffect(getStyleAt(1, 3)) & TextStyle.CHARACTER_ATTRIBUTE_INVERSE);
+        }
     }
 
     public void testDecalnClearsHistoryBoundaryWrap() {
@@ -336,6 +363,15 @@ public class WrapAndSelectionTest extends TerminalTestCase {
     public void testGetWordAtLocationSupportsNegativeTranscriptRow() {
         withTerminalSized(5, 2).enterString("abcdefghijk");
         assertEquals("abcdefghijk", mTerminal.getScreen().getWordAtLocation(0, -1));
+
+        // SF-R4-2: Long multi-hundred-row wrapped token in scrollback resolves linearly without O(N^2) string copies.
+        mTerminal = new TerminalEmulator(mOutput, 10, 4, 10, 20, 800, null);
+        StringBuilder longToken = new StringBuilder(5000);
+        for (int i = 0; i < 5000; i++) longToken.append((char) ('a' + (i % 26)));
+        String expectedWord = longToken.toString();
+        enterString(expectedWord);
+        assertEquals(expectedWord, mTerminal.getScreen().getWordAtLocation(2, 3));
+        assertEquals(expectedWord, mTerminal.getScreen().getWordAtLocation(2, -100));
     }
 
     public void testWideGlyphProtectionInheritanceAndBoundaryEraseWrapBreaking() {
@@ -404,5 +440,18 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         assertFalse(mTerminal.getScreen().getLineWrap(0));
         assertEquals(0, TextStyle.decodeEffect(getStyleAt(0, 3)) & TextStyle.CHARACTER_ATTRIBUTE_BOLD);
         assertEquals(TextStyle.CHARACTER_ATTRIBUTE_BOLD, TextStyle.decodeEffect(getStyleAt(0, 4)) & TextStyle.CHARACTER_ATTRIBUTE_BOLD);
+
+        // MF-R4-1: Thousands of repeated partial EL and DECSEL erases on a complex row containing a wide glyph
+        // never grow the underlying mText array capacity beyond its initial allocation.
+        withTerminalSized(80, 3).enterString("中");
+        TerminalRow complexRow = mTerminal.getScreen().allocateFullLineIfNecessary(mTerminal.getScreen().externalToInternalRow(0));
+        int initialCapacity = complexRow.mText.length;
+        assertEquals(120, initialCapacity);
+        for (int i = 0; i < 4096; i++) {
+            enterString("\033[K");
+            enterString("\033[?0K");
+        }
+        assertEquals(initialCapacity, complexRow.mText.length);
+        assertEquals(79, complexRow.getSpaceUsed());
     }
 }

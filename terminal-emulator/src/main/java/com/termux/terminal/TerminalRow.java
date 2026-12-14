@@ -129,6 +129,9 @@ public final class TerminalRow {
                 latestNonCombiningWidth = w;
             }
             setChar(destinationX, codePoint, sourceStyles[sourceX1]);
+            if (w == 2 && destinationX + 1 < mStyle.length && sourceX1 + 1 < sourceStyles.length) {
+                mStyle[destinationX + 1] = sourceStyles[sourceX1 + 1];
+            }
         }
         if (endingAtFirstHalfOfWideChar) {
             setChar(destinationX + latestNonCombiningWidth, ' ', trailingSplitStyle);
@@ -184,7 +187,7 @@ public final class TerminalRow {
                     }
                 }
             } else {
-                char[] dst = new char[mText.length + mColumns];
+                char[] dst = new char[mSpaceUsed + mColumns];
                 int dstLen = 0;
                 boolean stillComplex = false;
                 int idx = 0;
@@ -273,7 +276,14 @@ public final class TerminalRow {
                     dst[dstLen++] = ' ';
                     col++;
                 }
-                mText = dst;
+                final int defaultCap = (int) (1.5f * mColumns);
+                if (mText.length > 2 * mColumns && dstLen <= defaultCap) {
+                    mText = Arrays.copyOf(dst, Math.max(dstLen, defaultCap));
+                } else if (dstLen <= mText.length) {
+                    System.arraycopy(dst, 0, mText, 0, dstLen);
+                } else {
+                    mText = Arrays.copyOf(dst, dstLen);
+                }
                 mSpaceUsed = (short) dstLen;
                 mHasNonOneWidthOrSurrogateChars = stillComplex;
             }

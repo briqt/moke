@@ -1603,8 +1603,12 @@ public final class TerminalEmulator {
             }
         } else {
             if (newCursorRow == mBottomMargin) {
-                if (mLeftMargin == 0 && mRightMargin == mColumns && mBottomMargin < mRows) {
-                    mScreen.clearLineWrap(mBottomMargin - 1);
+                if (mBottomMargin < mRows) {
+                    if (mLeftMargin == 0 && mRightMargin == mColumns) {
+                        mScreen.clearLineWrap(mBottomMargin - 1);
+                    } else {
+                        mScreen.clearMarginWrap(mBottomMargin - 1);
+                    }
                 }
                 scrollDownOneLine();
                 newCursorRow = mBottomMargin - 1;
@@ -1885,7 +1889,7 @@ public final class TerminalEmulator {
                         blockClear(0, mCursorRow, mColumns, linesToInsert);
                     } else {
                         int width = mRightMargin - mLeftMargin;
-                        if (mCursorRow > mTopMargin) {
+                        if (mCursorRow > 0) {
                             mScreen.clearMarginWrap(mCursorRow - 1);
                         }
                         mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mCursorRow, linesToMove, mCursorRow + linesToInsert);
@@ -1920,7 +1924,7 @@ public final class TerminalEmulator {
                         blockClear(0, mCursorRow + linesToMove, mColumns, linesToDelete);
                     } else {
                         int width = mRightMargin - mLeftMargin;
-                        if (mCursorRow > mTopMargin) {
+                        if (mCursorRow > 0) {
                             mScreen.clearMarginWrap(mCursorRow - 1);
                         }
                         mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mCursorRow + linesToDelete, linesToMove, mCursorRow);
@@ -1950,8 +1954,12 @@ public final class TerminalEmulator {
             case 'S': { // "${CSI}${N}S" - scroll up ${N} lines (default = 1) (SU).
                 final int linesToScroll = getArg0(1);
                 for (int i = 0; i < linesToScroll; i++) {
-                    if (mLeftMargin == 0 && mRightMargin == mColumns && mBottomMargin < mRows) {
-                        mScreen.clearLineWrap(mBottomMargin - 1);
+                    if (mBottomMargin < mRows) {
+                        if (mLeftMargin == 0 && mRightMargin == mColumns) {
+                            mScreen.clearLineWrap(mBottomMargin - 1);
+                        } else {
+                            mScreen.clearMarginWrap(mBottomMargin - 1);
+                        }
                     }
                     scrollDownOneLine();
                 }
