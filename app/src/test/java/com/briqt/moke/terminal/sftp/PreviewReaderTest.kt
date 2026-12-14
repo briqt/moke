@@ -60,6 +60,16 @@ class PreviewReaderTest {
 
     private fun noCacheFiles() = assertFalse(cache.root.walkTopDown().any { it.isFile })
 
+    @Test fun directoryIsRejectedBeforeAnyReadOrReconnect() {
+        val source = Source(0)
+        val directory = snapshot("dir", 0).copy(isDir = true)
+        val error = assertThrows(DirectoryPreviewException::class.java) {
+            source.readPreview(directory, cache.root, { false }, false) { _, _ -> }
+        }
+        assertFalse(shouldRetrySftpBrowse(error))
+        assertTrue(source.passes.isEmpty())
+    }
+
     @Test fun confirmationAndHardLimitsNeverReadPastTheProbe() {
         for (name in listOf("a.png", "a.svg", "a.pdf")) {
             val source = Source(30_000_000)

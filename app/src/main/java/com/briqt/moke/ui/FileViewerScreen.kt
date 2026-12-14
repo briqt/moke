@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
 import com.briqt.moke.terminal.sftp.LineEnding
@@ -102,6 +103,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun FileViewerScreen(
     state: FileViewerUiState,
+    hostId: String,
     primaryFontId: String = FontCatalog.DEFAULT_ID,
     fallbackFontId: String = "",
     schemeId: String = TerminalThemes.DEFAULT_ID,
@@ -492,6 +494,7 @@ fun FileViewerScreen(
                     )
                     state.error.isNotBlank() && content == null -> ViewerErrorState(
                         error = state.error,
+                        hostId = hostId,
                         recovery = state.recovery,
                         onRetry = onRetry,
                         onRecover = onRecover,
@@ -869,8 +872,9 @@ private fun ViewerSearchBar(
 }
 
 @Composable
-private fun ViewerErrorState(
+internal fun ViewerErrorState(
     error: String,
+    hostId: String,
     recovery: NetworkRecovery?,
     onRetry: () -> Unit,
     onRecover: (NetworkRecovery) -> Unit,
@@ -894,9 +898,9 @@ private fun ViewerErrorState(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    if (recovery != null) {
+                    if (recovery != null && recovery.kind != RecoveryKind.RETRY) {
                         TextButton(onClick = { onRecover(recovery) }) {
-                            Text(stringResource(recoveryActionLabel(recovery)))
+                            Text(stringResource(recoveryActionLabel(recovery, hostId)))
                         }
                     }
                     FilledTonalButton(onClick = onRetry) {

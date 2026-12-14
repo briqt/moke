@@ -16,11 +16,14 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
+import com.briqt.moke.data.resolveRouteSummaries
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.SshTransport
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
+import com.briqt.moke.terminal.sftp.DirectoryPreviewException
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
@@ -69,6 +72,7 @@ class PreviewTestSftp {
         }
     }
 
+    @Implementation fun homePath() = "/"
     @Implementation fun ensureConnected() { connect(); operations.add("directory connection") }
     @Implementation fun list(path: String): List<RemoteEntry> {
         connect()
@@ -82,7 +86,8 @@ class PreviewTestSftp {
         operations.add(path)
         when (path) {
             "/missing" -> throw SftpStatusException(SftpStatus.NO_SUCH_FILE, "no such file")
-            "/directory" -> throw IOException("Target is a directory")
+            "/directory" -> throw DirectoryPreviewException()
+            "/retry" -> if (operations.count { it == path } == 1) throw java.net.SocketTimeoutException()
             "/private" -> throw IOException("Permission denied")
             "/restricted" -> throw IOException("Authentication failed")
         }
@@ -99,6 +104,36 @@ class TerminalPreviewTest {
         val generic = app.localized(R.string.session_connect_failed)
         assertEquals(generic, TerminalSession.statusText.connectFailed(generic))
         assertEquals(app.localized(R.string.term_connect_failed, "detail"), TerminalSession.statusText.connectFailed("detail"))
+    }
+
+    @Test fun filesRetryRechecksTheStoredRouteAndReopensOnlyTheFailedFile(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = Host()
+        assertTrue(app.hostStore.save(listOf(host)))
+        val vm = MokeViewModel(app)
+        val ops = PreviewTestSftp.operations
+        ops.clear()
+        suspend fun awaitState(check: () -> Boolean) = withTimeout(5_000) {
+            while (!check()) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
+        }
+        try {
+            awaitState { resolveRouteSummaries(host.id, vm.hostsState.value, vm.networksState.value, vm.keysState.value) is Route.Ok }
+            vm.openFiles(host.summary())
+            awaitState { vm.filesState.value.path == "/" }
+            ops.clear()
+            vm.openFileViewer(RemoteEntry("retry", "/retry", false, false, 1, 0, ""))
+            awaitState { vm.fileViewerState.value.error.isNotEmpty() }
+            assertEquals(RecoveryKind.RETRY, vm.fileViewerState.value.recovery?.kind)
+            vm.retryFileViewer(host.id)
+            awaitState { vm.fileViewerState.value.content != null }
+            assertEquals(listOf("/retry", "/retry"), ops.toList())
+            assertTrue(app.hostStore.save(emptyList()))
+            vm.retryFileViewer(host.id)
+            assertEquals(app.localized(R.string.route_missing_host), vm.fileViewerState.value.error)
+            assertEquals(listOf("/retry", "/retry"), ops.toList())
+        } finally {
+            vm.closeFiles()
+        }
     }
 
     @Test fun previewReadsOnlyTheSelectedSessionPathAndRechecksTheSavedRoute(): Unit = runBlocking {
@@ -183,6 +218,7 @@ class TerminalPreviewTest {
                 awaitState { vm.fileViewerState.value.error.isNotEmpty() }
                 assertNull(vm.fileViewerState.value.content)
                 assertEquals(path, vm.fileViewerState.value.path)
+                if (path == "/directory") assertEquals(app.localized(R.string.viewer_is_directory), vm.fileViewerState.value.error)
             }
             val before = ops.toList()
             assertEquals(listOf("/directory", "/private", "/restricted"), before.takeLast(3))

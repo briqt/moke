@@ -1009,11 +1009,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                                     openNetworkRecovery(recovery, recoveryReturn)
                                 RecoveryKind.EDIT_HOST ->
                                     filesStateTop.host?.let { editHost(resolveRecoveryHost(it, recovery), recoveryReturn) }
-                                RecoveryKind.RETRY -> {
-                                    vm.retryNetworkReads()
-                                    screen = recoveryReturn
-                                }
-                                RecoveryKind.USE_SSH -> Unit
+                                RecoveryKind.RETRY, RecoveryKind.USE_SSH -> Unit
                             }
                         } finally {
                             recovering = false
@@ -1023,16 +1019,22 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             }
             FileViewerScreen(
                 state = fileViewerState,
+                hostId = s.hostId,
                 primaryFontId = vm.fonts.effectivePrimaryId(primaryFontId),
                 fallbackFontId = vm.fonts.effectiveFallbackId(fallbackFontId),
                 schemeId = effectiveSchemeId,
                 openFontStream = vm.fonts::openFontStream,
                 onRetry = {
-                    if (direct == null) vm.retryFileViewer()
-                    else if (!recovering) {
+                    if (!recovering) {
                         recovering = true
                         viewerScope.launch {
                             try {
+                                if (screen !== s) return@launch
+                                if (fileViewerState.recovery?.kind == RecoveryKind.RETRY) vm.retryNetworkReads()
+                                if (direct == null) {
+                                    vm.retryFileViewer(s.hostId)
+                                    return@launch
+                                }
                                 val ts = vm.sessions.get(direct.parent.sessionId)
                                 val retried = ts != null &&
                                     vm.openTerminalPreview(ts, direct.path, retry = true) { screen === s }

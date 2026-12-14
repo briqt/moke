@@ -345,8 +345,9 @@ fun recoveryActionLabel(kind: RecoveryKind): Int = when (kind) {
     RecoveryKind.USE_SSH -> R.string.action_use_ssh
 }
 
-fun recoveryActionLabel(recovery: NetworkRecovery): Int = when {
-    recovery.kind == RecoveryKind.EDIT_HOST && recovery.targetHostId != null -> R.string.action_edit_jump_host
+fun recoveryActionLabel(recovery: NetworkRecovery, hostId: String?): Int = when {
+    recovery.kind == RecoveryKind.EDIT_HOST && hostId != null &&
+        recovery.targetHostId != null && recovery.targetHostId != hostId -> R.string.action_edit_jump_host
     else -> recoveryActionLabel(recovery.kind)
 }
 

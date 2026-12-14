@@ -422,7 +422,7 @@ fun HomeScreen(
             is MokeViewModel.Preflight.Refused -> ConfirmDialog(
                 title = stringResource(R.string.preflight_refused_title),
                 message = p.reason,
-                confirmLabel = stringResource(p.recovery?.let(::recoveryActionLabel) ?: R.string.action_ok),
+                confirmLabel = stringResource(p.recovery?.let { recoveryActionLabel(it, host.id) } ?: R.string.action_ok),
                 onConfirm = { pendingPreflight = null; p.recovery?.let { onRecover(host, it) } },
                 onDismiss = { pendingPreflight = null },
             )

@@ -408,7 +408,7 @@ fun FilesScreen(
 
             if (state.error.isNotBlank()) {
                 val recovery = state.recovery ?: state.loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
-                ErrorBanner(state.error, onClearError, recovery, onRecover)
+                ErrorBanner(state.error, onClearError, recovery, state.host?.id, onRecover)
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { entriesBottom = it.boundsInRoot().bottom }) {
@@ -854,7 +854,13 @@ private fun Crumbs(path: String, onNavigate: (String) -> Unit) {
 }
 
 @Composable
-private fun ErrorBanner(message: String, onDismiss: () -> Unit, recovery: NetworkRecovery?, onRecover: (NetworkRecovery) -> Unit) {
+private fun ErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    recovery: NetworkRecovery?,
+    hostId: String?,
+    onRecover: (NetworkRecovery) -> Unit,
+) {
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
         CenteredItem {
             Row(
@@ -868,11 +874,7 @@ private fun ErrorBanner(message: String, onDismiss: () -> Unit, recovery: Networ
                     modifier = Modifier.weight(1f),
                 )
                 if (recovery != null) {
-                    val label = when {
-                        recovery.kind == RecoveryKind.EDIT_HOST && recovery.targetHostId != null -> R.string.action_edit_jump_host
-                        recovery.kind == RecoveryKind.EDIT_HOST -> R.string.host_edit_title
-                        else -> recoveryActionLabel(recovery)
-                    }
+                    val label = recoveryActionLabel(recovery, hostId)
                     TextButton(onClick = { onRecover(recovery) }) {
                         Text(stringResource(label), color = MaterialTheme.colorScheme.onErrorContainer)
                     }

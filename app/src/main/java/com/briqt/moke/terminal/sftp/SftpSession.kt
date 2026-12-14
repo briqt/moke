@@ -32,10 +32,13 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 
+internal class DirectoryPreviewException : IOException()
+
 /** A rejected identity, approval or route needs explicit recovery. */
 internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
     failure.causeChain().none {
-        it is SshIdentityException || it is TailscaleSshAuthException || it is RouteUnavailable || it is CancellationException
+        it is SshIdentityException || it is TailscaleSshAuthException || it is RouteUnavailable ||
+            it is CancellationException || it is DirectoryPreviewException
     }
 
 /** True when an SFTP status error came from a live server response rather than a broken transport. */
@@ -253,7 +256,7 @@ class SftpSession(
     ): RemoteFileContent.TailText = withReconnect(cancelled) { s ->
         checkPreviewActive(cancelled)
         val snapshot = readSnapshotFromClient(s, path)
-        if (snapshot.isDir) throw IOException("Target is a directory")
+        if (snapshot.isDir) throw DirectoryPreviewException()
         s.open(path, EnumSet.of(SftpOpenMode.READ)).use { file ->
             readPreviewTail(snapshot, cancelled, previewFile(file::read))
         }
@@ -589,7 +592,7 @@ internal fun PreviewSource.readPreview(
     confirmed: Boolean,
     onProgress: (Long, Long) -> Unit,
 ): RemoteFileContent {
-    if (snapshot.isDir) throw IOException("Target is a directory")
+    if (snapshot.isDir) throw DirectoryPreviewException()
     checkPreviewActive(cancelled)
     val plan = planPreview(snapshot.name, snapshot.size, confirmed, null)
     val text = when (plan.read) {

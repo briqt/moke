@@ -29,6 +29,7 @@ import com.briqt.moke.terminal.TmuxScope
 import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.sameInstance
 import com.briqt.moke.terminal.sftp.DecodedText
+import com.briqt.moke.terminal.sftp.DirectoryPreviewException
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
@@ -178,7 +179,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val previous = _state.value
         if (previous.host?.id != host.id) return
         val config = Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch)
-        if (configuration == config && work.isAttached()) return
+        val reconnect = _viewerState.value.recovery?.kind == RecoveryKind.RETRY
+        if (!reconnect && configuration == config && work.isAttached()) return
         disconnect()
         bind(config, previous, loading = false)
     }
@@ -508,8 +510,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val rec = t.networkRecovery()
                 work.commit(ticket) {
                     val notice = ticket.page.connection.consumeNotice()
-                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    val msg = withConnectionNotice(base, notice)
+                    val msg = withConnectionNotice(viewerFailureText(t, targetPath), notice)
                     _viewerState.update {
                         it.copy(
                             refreshing = false,
@@ -530,6 +531,12 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 cleanupViewerContent(unownedLoaded.getAndSet(null))
             }
         }
+    }
+
+    private fun viewerFailureText(t: Throwable, path: String): String = when {
+        t is DirectoryPreviewException -> appContext.localized(R.string.viewer_is_directory)
+        isMissingSftpPath(t) -> appContext.localized(R.string.viewer_file_missing, path)
+        else -> t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
     }
 
     private fun loadViewerCurrentPath() {
@@ -592,11 +599,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val rec = t.networkRecovery()
                 work.commit(ticket) {
                     val notice = ticket.page.connection.consumeNotice()
-                    val base = if (isMissingSftpPath(t)) {
-                        appContext.localized(R.string.viewer_file_missing, targetPath)
-                    } else {
-                        t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    }
+                    val base = viewerFailureText(t, targetPath)
                     _viewerState.update {
                         it.copy(
                             loading = false,
@@ -672,7 +675,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             } catch (t: Throwable) {
                 val rec = t.networkRecovery()
                 work.commit(ticket) {
-                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
+                    val base = viewerFailureText(t, cur.path)
                     _viewerState.update { it.copy(loading = false, refreshing = false, error = base, recovery = rec) }
                 }
             } finally {

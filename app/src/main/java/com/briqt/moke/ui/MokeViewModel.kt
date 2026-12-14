@@ -1207,16 +1207,17 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
-    suspend fun filesResumeForRecovery(hostId: String) {
-        if (filesController.terminalPreviewSessionId != null) return
+    suspend fun filesResumeForRecovery(hostId: String): Boolean {
+        if (filesController.terminalPreviewSessionId != null) return false
         val before = filesState.value
-        val host = before.host?.takeIf { it.id == hostId } ?: return
+        val host = before.host?.takeIf { it.id == hostId } ?: return false
         val route = sessions.storedRouteOf(hostId)
         currentCoroutineContext().ensureActive()
-        if (filesState.value !== before) return
+        if (filesState.value !== before) return false
         val ok = route as? Route.Ok
         val epoch = sessions.networkEpoch(ok?.network?.id)
         filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
+        return true
     }
 
     suspend fun filesGoto(path: String): Boolean { invalidateUploadSelection(); return filesController.goto(path) }
@@ -1238,7 +1239,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         filesController.openViewer(entry)
     }
     fun closeFileViewer() = filesController.closeViewer()
-    fun retryFileViewer() = filesController.retryViewer()
+    suspend fun retryFileViewer(hostId: String) {
+        val viewer = fileViewerState.value
+        if (!viewer.active || viewer.loading || viewer.saving || filesController.terminalPreviewSessionId != null) return
+        if (filesResumeForRecovery(hostId) && fileViewerState.value === viewer) filesController.retryViewer()
+    }
+
     fun refreshFileViewer() = filesController.refreshViewer()
     fun continueFileViewerPreview() = filesController.continueLargePreview()
     fun cancelFileViewerLargePreview(): Boolean = filesController.cancelLargePreview()
