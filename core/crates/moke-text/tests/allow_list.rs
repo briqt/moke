@@ -31,12 +31,9 @@ fn opens(hit: &TextHit) -> bool {
 }
 
 fn has_external_action(hit: &TextHit) -> bool {
-    hit.actions.iter().any(|a| {
-        matches!(
-            a,
-            TextAction::Open | TextAction::ForwardOpen | TextAction::Share
-        )
-    })
+    hit.actions
+        .iter()
+        .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen))
 }
 
 #[test]
@@ -79,11 +76,7 @@ fn an_ellipsis_before_padding_or_a_border_is_a_cut() {
         {
             // Even the host or port may be cut: copy only.
             assert!(!has_external_action(&hit), "{line}: {hit:?}");
-            assert_eq!(
-                hit.actions,
-                [TextAction::CopyLink, TextAction::Paste],
-                "{line}"
-            );
+            assert_eq!(hit.actions, [TextAction::CopyLink], "{line}");
         }
     }
     // Sentence colons after a path or an explicit port still open directly.
@@ -164,7 +157,7 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             assert!(!direct(&hit), "{list} at {col}: {hit:?}");
             assert!(!hit.may_be_cut, "{list} at {col}: {hit:?}");
             assert!(!has_external_action(&hit), "{list} at {col}: {hit:?}");
-            assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+            assert_eq!(hit.actions, [TextAction::CopyLink]);
         }
     }
     // Two addresses glued together by a scheme character (`.`, `+`, `-`, letter, digit), or a
@@ -207,7 +200,7 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
                     !has_external_action(&hit),
                     "{glued} w={width} {touch:?}: {hit:?}"
                 );
-                assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+                assert_eq!(hit.actions, [TextAction::CopyLink]);
             }
         }
     }
@@ -219,7 +212,7 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             (0, col),
         );
         assert!(!has_external_action(&hit), "col={col}: {hit:?}");
-        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+        assert_eq!(hit.actions, [TextAction::CopyLink]);
     }
 }
 
@@ -266,7 +259,7 @@ fn copy_only_offers_no_share() {
     let mut s = screen(&["https://docs.example.org", "# Notes"], &[], 24, (0, 5));
     s.stamp.alternate = true;
     let hit = recognize_selection(&s, ALL).unwrap();
-    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(hit.actions, [TextAction::CopyLink]);
     let no_forward = SelectionCaps {
         can_forward: false,
         ..ALL
@@ -276,7 +269,7 @@ fn copy_only_offers_no_share() {
         no_forward,
     )
     .unwrap();
-    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(hit.actions, [TextAction::CopyLink]);
 
     // Headless fallback without open or forward callbacks still withholds Share on loopback URLs,
     // while keeping Share on public URLs.
@@ -288,21 +281,14 @@ fn copy_only_offers_no_share() {
     for loopback in ["http://127.0.0.1:8080 ", "http://[::1]:8080 "] {
         let hit =
             recognize_selection(&screen(&[loopback, ""], &[], 40, (0, 5)), no_callbacks).unwrap();
-        assert_eq!(
-            hit.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{loopback}"
-        );
+        assert_eq!(hit.actions, [TextAction::CopyLink], "{loopback}");
     }
     let public_hit = recognize_selection(
         &screen(&["https://example.org/docs ", ""], &[], 40, (0, 5)),
         no_callbacks,
     )
     .unwrap();
-    assert_eq!(
-        public_hit.actions,
-        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
-    );
+    assert_eq!(public_hit.actions, [TextAction::CopyLink]);
 }
 
 #[test]
@@ -335,7 +321,7 @@ fn ambiguous_multi_query_or_bracket_plus_query_withholds_external_actions() {
                     !has_external_action(&hit),
                     "{line} width={width} touch={touch:?}: {hit:?}"
                 );
-                assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+                assert_eq!(hit.actions, [TextAction::CopyLink]);
             }
         }
     }
@@ -684,12 +670,10 @@ fn every_direct_address_meets_the_allow_list() {
                 }
             }
             for cand in &hit.candidates {
-                let cand_ext = cand.actions.iter().any(|a| {
-                    matches!(
-                        a,
-                        TextAction::Open | TextAction::ForwardOpen | TextAction::Share
-                    )
-                });
+                let cand_ext = cand
+                    .actions
+                    .iter()
+                    .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen));
                 if cand_ext {
                     let schemes = all_scheme_offsets(&cand.url);
                     assert!(schemes.len() <= 2, "{row:?}: {cand:?}");
@@ -757,12 +741,7 @@ fn every_direct_address_meets_the_allow_list() {
 
 #[test]
 fn visible_prose_assignments_brackets_and_pipes_keep_open_and_share_actions() {
-    let open_actions = [
-        TextAction::Open,
-        TextAction::CopyLink,
-        TextAction::Share,
-        TextAction::Paste,
-    ];
+    let open_actions = [TextAction::Open, TextAction::CopyLink];
     for (lines, cols, touch, expected_url, expected_cut) in [
         (
             vec!["a=b=https://docs.example.org   ", ""],
@@ -884,13 +863,9 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
         for col in [6, 18, (4 + token.len() - 4) as i32] {
             let hit = at(&[&line, ""], cols, (0, col));
             assert!(!has_external_action(&hit), "{token} col={col}: {hit:?}");
-            assert_eq!(
-                hit.actions,
-                [TextAction::CopyLink, TextAction::Paste],
-                "{token} col={col}"
-            );
+            assert_eq!(hit.actions, [TextAction::CopyLink], "{token} col={col}");
             for cand in &hit.candidates {
-                assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+                assert_eq!(cand.actions, [TextAction::CopyLink]);
             }
         }
     }
@@ -908,7 +883,7 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
         let hit = at(&[bad, ""], cols, touch);
         assert!(hit.may_be_cut, "{bad}: {hit:?}");
         assert!(!has_external_action(&hit), "{bad}: {hit:?}");
-        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+        assert_eq!(hit.actions, [TextAction::CopyLink]);
     }
 
     // Single-level embedded bracket inside outer wrapper or after IPv6 authority remains openable.
@@ -926,12 +901,7 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
     );
     assert_eq!(
         outer_wrapped.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
+        [TextAction::Open, TextAction::CopyLink]
     );
 
     let ipv6_nested = at(
@@ -948,11 +918,6 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
     );
     assert_eq!(
         ipv6_nested.actions,
-        [
-            TextAction::ForwardOpen,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
+        [TextAction::ForwardOpen, TextAction::CopyLink]
     );
 }

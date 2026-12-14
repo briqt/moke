@@ -85,7 +85,6 @@ pub enum TextAction {
     CopyLink,
     Copy,
     Paste,
-    Share,
 }
 
 #[uniffi::remote(Record)]

@@ -44,15 +44,7 @@ fn full_rows_without_wrap_marker_join_by_inference_with_a_first_row_alternative(
             let first = &hit.candidates[0];
             assert_eq!(first.url, &URL[..30]);
             assert_eq!(first.spans.len(), 1);
-            assert_eq!(
-                first.actions,
-                [
-                    TextAction::Open,
-                    TextAction::CopyLink,
-                    TextAction::Share,
-                    TextAction::Paste
-                ]
-            );
+            assert_eq!(first.actions, [TextAction::Open, TextAction::CopyLink]);
             assert_eq!(hit.spans.len(), url_rows);
         }
     }
@@ -351,9 +343,9 @@ fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_s
         let hit = at(&glued_lines, &[], glued_r0.len() as i32, touch);
         assert_eq!(hit.url.as_deref(), Some(glued_whole.as_str()), "{touch:?}");
         assert!(hit.inferred && !hit.may_be_cut);
-        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+        assert_eq!(hit.actions, [TextAction::CopyLink]);
         for cand in &hit.candidates {
-            assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+            assert_eq!(cand.actions, [TextAction::CopyLink]);
         }
     }
 
@@ -366,7 +358,7 @@ fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_s
         let hit = at(&split_lines, &[], split_r0.len() as i32, touch);
         assert_eq!(hit.url.as_deref(), Some(split_whole.as_str()), "{touch:?}");
         assert!(hit.inferred && !hit.may_be_cut);
-        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+        assert_eq!(hit.actions, [TextAction::CopyLink]);
     }
 
     // Legitimate single-query-value redirect URL continuing across an inferred row stays directly openable.
@@ -378,15 +370,7 @@ fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_s
         let hit = at(&valid_lines, &[], valid_r0.len() as i32, touch);
         assert_eq!(hit.url.as_deref(), Some(valid_whole.as_str()), "{touch:?}");
         assert!(hit.inferred && !hit.may_be_cut);
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
     }
 }
 
@@ -394,12 +378,9 @@ fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_s
 fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_withhold_external_actions()
  {
     let has_external = |actions: &[TextAction]| {
-        actions.iter().any(|a| {
-            matches!(
-                a,
-                TextAction::Open | TextAction::ForwardOpen | TextAction::Share
-            )
-        })
+        actions
+            .iter()
+            .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen))
     };
 
     // Mixed margin + soft-wrap continuation failing url::parse must still propagate unsafe_token
@@ -422,7 +403,7 @@ fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_with
             assert_eq!(hit0.url.as_deref(), Some(r0.trim_end()), "{r0} + {r2}");
             assert!(!hit0.may_be_cut, "{r0} + {r2}: {hit0:?}");
             assert!(!has_external(&hit0.actions), "{r0} + {r2}: {hit0:?}");
-            assert_eq!(hit0.actions, [TextAction::CopyLink, TextAction::Paste]);
+            assert_eq!(hit0.actions, [TextAction::CopyLink]);
             for cand in &hit0.candidates {
                 assert!(!has_external(&cand.actions));
             }
@@ -456,15 +437,7 @@ fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_with
         Some("https://example.org/quickst")
     );
     assert!(!clean_hit.may_be_cut);
-    assert_eq!(
-        clean_hit.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
-    );
+    assert_eq!(clean_hit.actions, [TextAction::Open, TextAction::CopyLink]);
 
     // Inferred 2-row unclosed bracket scheme and non-web scheme withhold external actions on
     // both the whole hit and every row-prefix candidate.
@@ -479,11 +452,11 @@ fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_with
             let hit = at(&lines, &[], top.len() as i32, touch);
             assert!(hit.inferred, "{top} + {bottom} {touch:?}: {hit:?}");
             assert!(!has_external(&hit.actions), "{top} + {bottom}: {hit:?}");
-            assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+            assert_eq!(hit.actions, [TextAction::CopyLink]);
             assert!(!hit.candidates.is_empty(), "{top} + {bottom}");
             for cand in &hit.candidates {
                 assert!(!has_external(&cand.actions), "{cand:?}");
-                assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+                assert_eq!(cand.actions, [TextAction::CopyLink]);
             }
         }
     }
@@ -510,19 +483,14 @@ fn closed_multi_row_embedded_bracket_keeps_whole_openable_while_unclosed_prefix_
             assert_eq!(hit.url.as_deref(), Some(whole.as_str()), "{r0} {touch:?}");
             assert_eq!(
                 hit.actions,
-                [
-                    expected_primary,
-                    TextAction::CopyLink,
-                    TextAction::Share,
-                    TextAction::Paste,
-                ],
+                [expected_primary, TextAction::CopyLink],
                 "{r0} {touch:?}"
             );
             assert_eq!(hit.candidates.len(), 1, "{r0} {touch:?}");
             assert_eq!(hit.candidates[0].url, r0);
             assert_eq!(
                 hit.candidates[0].actions,
-                [TextAction::CopyLink, TextAction::Paste],
+                [TextAction::CopyLink],
                 "{r0} {touch:?}: candidate must not inherit outer closing bracket"
             );
         }

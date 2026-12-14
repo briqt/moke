@@ -146,29 +146,19 @@ fn every_touch_offers_only_its_annotated_address() {
                     if bare_authority && touches_pane_edge {
                         assert_eq!(
                             cand.actions,
-                            [TextAction::CopyLink, TextAction::Paste],
+                            [TextAction::CopyLink],
                             "{file:?} at {row},{col}: {cand:?}"
                         );
                     } else if cand.forward.is_some() {
                         assert_eq!(
                             cand.actions,
-                            [
-                                TextAction::ForwardOpen,
-                                TextAction::CopyLink,
-                                TextAction::Share,
-                                TextAction::Paste,
-                            ],
+                            [TextAction::ForwardOpen, TextAction::CopyLink],
                             "{file:?} at {row},{col}: {cand:?}"
                         );
                     } else {
                         assert_eq!(
                             cand.actions,
-                            [
-                                TextAction::Open,
-                                TextAction::CopyLink,
-                                TextAction::Share,
-                                TextAction::Paste,
-                            ],
+                            [TextAction::Open, TextAction::CopyLink],
                             "{file:?} at {row},{col}: {cand:?}"
                         );
                     }

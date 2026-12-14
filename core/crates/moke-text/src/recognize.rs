@@ -497,31 +497,6 @@ impl Line {
         tok_first..tok_end
     }
 
-    /// Whether the non-visible-whitespace character slice containing `self.touch` is a
-    /// `scheme://`-shaped string tainted by control, invisible, or variation-selector characters.
-    /// Splitting on visible whitespace characters prevents a space cell carrying a trailing
-    /// zero-width mark (`"hello \u{200b}https://..."`) from tainting the independent plain word on
-    /// its left while still keeping the mark attached to the URL on its right.
-    fn is_unsafe_scheme_token(&self) -> bool {
-        let is_visible_ws = |c: char| c.is_whitespace() && !url::invisible_control(c);
-        let tap = &self.cells[self.touch].bytes;
-        if tap.is_empty() || self.text[tap.clone()].starts_with(is_visible_ws) {
-            return false;
-        }
-        let left = self.text[..tap.start]
-            .rfind(is_visible_ws)
-            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8());
-        let right = self.text[tap.end..]
-            .find(is_visible_ws)
-            .map_or(self.text.len(), |i| tap.end + i);
-        let tok = &self.text[left..right];
-        if !tok.chars().any(unsafe_token_char) {
-            return false;
-        }
-        let stripped: String = tok.chars().filter(|c| !unsafe_token_char(*c)).collect();
-        !all_schemes(&stripped, 0..stripped.len()).is_empty()
-    }
-
     /// The address around the touch, together with truncation, token-safety, and context-certainty
     /// assessments, plus any unsafe-token grid spans discovered before full URL parsing.
     fn link_with_risk(
@@ -977,13 +952,13 @@ fn link_actions(forward: &Option<ForwardEndpoint>, caps: SelectionCaps) -> Vec<T
             actions.push(TextAction::ForwardOpen);
         }
     }
-    actions.extend([TextAction::CopyLink, TextAction::Share, TextAction::Paste]);
+    actions.push(TextAction::CopyLink);
     actions
 }
 
-/// Copying the address is all it offers; paste stays reachable from the selection.
+/// Copying the address is all it offers.
 fn copy_only() -> Vec<TextAction> {
-    vec![TextAction::CopyLink, TextAction::Paste]
+    vec![TextAction::CopyLink]
 }
 
 fn url_hit(
@@ -1336,7 +1311,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         if caps.can_sftp && path.resolved.is_some() {
             actions.push(TextAction::Preview);
         }
-        actions.extend([TextAction::Copy, TextAction::Paste]);
+        actions.push(TextAction::Copy);
         return Some(TextHit {
             stamp: snapshot.stamp.clone(),
             spans: line.spans(cells, true),
@@ -1357,23 +1332,29 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
     let span = line.spans(range.clone(), false);
     let text = &line.text[line.cells[range.start].bytes.start..line.cells[range.end - 1].bytes.end];
     let row = snapshot.rows.iter().find(|r| r.row == snapshot.touch_row)?;
-    let copy_text = if row.wraps_next && span.last()?.end_col == snapshot.columns {
-        if line.cells[range.end - 1].bytes.is_empty() {
-            format!("{text} ")
-        } else {
-            text.into()
-        }
+    let last_row_cell = line
+        .cells
+        .iter()
+        .rfind(|c| c.span.row == snapshot.touch_row)?;
+    let effective_end_col = if last_row_cell.bytes.is_empty() {
+        last_row_cell.span.start_col
+    } else {
+        snapshot.columns
+    };
+    let copy_text = if line.cells[range.end - 1].bytes.is_empty() {
+        String::new()
+    } else if row.wraps_next && span.last()?.end_col == effective_end_col {
+        text.into()
     } else {
         text.trim_end_matches(' ').into()
     };
-    let restrict_share = line.is_unsafe_scheme_token()
-        || raw_chain
-            .as_ref()
-            .is_some_and(|c| c.line.is_unsafe_scheme_token());
-    let actions = if restrict_share {
-        vec![TextAction::Copy, TextAction::Paste]
+    let blank_or_invisible = text
+        .chars()
+        .all(|c| c.is_whitespace() || url::invisible_control(c) || url::variation_selector(c));
+    let actions = if blank_or_invisible {
+        vec![TextAction::Paste]
     } else {
-        free_selection_actions()
+        vec![TextAction::Copy, TextAction::Paste]
     };
     Some(TextHit {
         stamp: snapshot.stamp.clone(),

@@ -97,7 +97,6 @@ pub enum TextAction {
     CopyLink,
     Copy,
     Paste,
-    Share,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,5 +175,5 @@ pub use recognize::recognize_selection;
 pub use url::forward_endpoint;
 
 pub fn free_selection_actions() -> Vec<TextAction> {
-    vec![TextAction::Copy, TextAction::Paste, TextAction::Share]
+    vec![TextAction::Copy]
 }

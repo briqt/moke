@@ -132,15 +132,7 @@ fn real_world_56_column_tui_screen_handles_cjk_labels_and_padded_wrap() {
         let hit = at(&lines, 56, (0, col));
         assert_eq!(hit.url.as_deref(), Some("https://docs.example.org"));
         assert!(direct(&hit), "col {col}: {hit:?}");
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
         assert_eq!(
             hit.spans,
             [GridSpan {
@@ -203,15 +195,7 @@ fn real_world_56_column_tui_screen_handles_cjk_labels_and_padded_wrap() {
     let hit_tight = at(&tight, 56, (1, 8));
     assert_eq!(hit_tight.url.as_deref(), Some("https://www.example.tech"));
     assert!(!hit_tight.may_be_cut);
-    assert_eq!(
-        hit_tight.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
-    );
+    assert_eq!(hit_tight.actions, [TextAction::Open, TextAction::CopyLink]);
 }
 
 #[test]
@@ -528,7 +512,7 @@ fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
     );
     assert!(!glued.may_be_cut);
     assert!(!glued.needs_confirm);
-    assert_eq!(glued.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(glued.actions, [TextAction::CopyLink]);
 
     // Host-only URL with visible chained assignment (`a=b=https://...`) and clean right blank margin:
     // NOT marked cut and retains Open/Share directly.
@@ -541,24 +525,19 @@ fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
     assert!(host_ambiguous.needs_confirm);
     assert_eq!(
         host_ambiguous.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
+        [TextAction::Open, TextAction::CopyLink]
     );
 
     // Host-only URL touching right screen edge: may be cut -> stripped to copy-only.
     let host_cut = at(&["https://docs.example.org", ""], 24, (0, 8));
     assert!(host_cut.may_be_cut);
     assert!(!host_cut.needs_confirm);
-    assert_eq!(host_cut.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(host_cut.actions, [TextAction::CopyLink]);
 }
 
 #[test]
 fn fullwidth_ports_and_unclosed_authority_right_boundaries_stay_copy_only_or_text() {
-    let copy_only = [TextAction::CopyLink, TextAction::Paste];
+    let copy_only = [TextAction::CopyLink];
 
     // M1a: Full-width colon + full-width port digits must NEVER direct-open or forward default port.
     for (line, expected_url) in [
@@ -612,12 +591,7 @@ fn fullwidth_ports_and_unclosed_authority_right_boundaries_stay_copy_only_or_tex
         assert!(!hit.may_be_cut, "{line}: {hit:?}");
         assert_eq!(
             hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ],
+            [TextAction::Open, TextAction::CopyLink],
             "{line}"
         );
     }
@@ -650,10 +624,7 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
     );
     assert!(!hit_in_prefix.may_be_cut);
     assert!(!hit_in_prefix.needs_confirm);
-    assert_eq!(
-        hit_in_prefix.actions,
-        [TextAction::CopyLink, TextAction::Paste]
-    );
+    assert_eq!(hit_in_prefix.actions, [TextAction::CopyLink]);
 
     // M2c: U+202E RIGHT-TO-LEFT OVERRIDE merged into `'问'` in same-token suffix forces copy-only
     // with `may_be_cut = false` (spoofing, not truncation).
@@ -666,11 +637,7 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
         assert!(hit_bidi.url.is_some(), "{line}");
         assert!(!hit_bidi.may_be_cut, "{line}: {hit_bidi:?}");
         assert!(!hit_bidi.needs_confirm, "{line}: {hit_bidi:?}");
-        assert_eq!(
-            hit_bidi.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{line}"
-        );
+        assert_eq!(hit_bidi.actions, [TextAction::CopyLink], "{line}");
     }
 
     // Bidi combined with a genuinely unclosed full-width port still flags `may_be_cut = true` + copy-only.
@@ -681,10 +648,7 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
     );
     let hit_bidi_cut = recognize_selection(&s_bidi_cut, ALL).unwrap();
     assert!(hit_bidi_cut.may_be_cut);
-    assert_eq!(
-        hit_bidi_cut.actions,
-        [TextAction::CopyLink, TextAction::Paste]
-    );
+    assert_eq!(hit_bidi_cut.actions, [TextAction::CopyLink]);
 }
 
 #[test]
@@ -827,18 +791,10 @@ fn mixed_margin_and_full_width_chains_validate_tails_and_per_candidate_actions()
         );
         assert_eq!(
             hit.candidates[0].actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
+            [TextAction::Open, TextAction::CopyLink]
         );
         assert_eq!(hit.candidates[1].url, "https://docs.example.org");
-        assert_eq!(
-            hit.candidates[1].actions,
-            [TextAction::CopyLink, TextAction::Paste]
-        );
+        assert_eq!(hit.candidates[1].actions, [TextAction::CopyLink]);
     }
 }
 
@@ -862,11 +818,7 @@ fn adjacent_pane_open_brackets_never_alter_authority_permissions() {
         );
         assert!(hit.may_be_cut, "{right0}: {hit:?}");
         assert!(!hit.needs_confirm, "{right0}: {hit:?}");
-        assert_eq!(
-            hit.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{right0}"
-        );
+        assert_eq!(hit.actions, [TextAction::CopyLink], "{right0}");
 
         // `https://docs.example.org。)` is 24 + 2 + 1 = 27 columns -> pad 2 spaces to reach col 29.
         let dot_rows = [
@@ -880,7 +832,7 @@ fn adjacent_pane_open_brackets_never_alter_authority_permissions() {
         assert_eq!(dot_hit.entity, TextEntity::Text, "{right0}");
         assert_eq!(
             dot_hit.actions,
-            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            [TextAction::Copy, TextAction::Paste],
             "{right0}"
         );
     }
@@ -892,10 +844,7 @@ fn adjacent_pane_open_brackets_never_alter_authority_permissions() {
         Some("https://docs.example.org")
     );
     assert!(unconfirmed_bar.may_be_cut);
-    assert_eq!(
-        unconfirmed_bar.actions,
-        [TextAction::CopyLink, TextAction::Paste]
-    );
+    assert_eq!(unconfirmed_bar.actions, [TextAction::CopyLink]);
 }
 
 #[test]
@@ -908,11 +857,7 @@ fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() 
         let hit = recognize_selection(&s, ALL).unwrap();
         assert!(!direct(&hit), "{sep:?}: {hit:?}");
         assert!(!hit.may_be_cut, "{sep:?}: {hit:?}");
-        assert_eq!(
-            hit.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{sep:?}: {hit:?}"
-        );
+        assert_eq!(hit.actions, [TextAction::CopyLink], "{sep:?}: {hit:?}");
     }
 
     // R2-M2b: Variation selectors (U+E0100, U+FE00, U+FE0F) attached to ASCII inside or at the end
@@ -925,7 +870,7 @@ fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() 
         assert!(!hit_labeled.may_be_cut, "{vs:?}: {hit_labeled:?}");
         assert_eq!(
             hit_labeled.actions,
-            [TextAction::CopyLink, TextAction::Paste],
+            [TextAction::CopyLink],
             "{vs:?}: {hit_labeled:?}"
         );
 
@@ -936,7 +881,7 @@ fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() 
         assert!(!hit_plain.may_be_cut, "{vs:?}: {hit_plain:?}");
         assert_eq!(
             hit_plain.actions,
-            [TextAction::CopyLink, TextAction::Paste],
+            [TextAction::CopyLink],
             "{vs:?}: {hit_plain:?}"
         );
 
@@ -1151,12 +1096,7 @@ fn new_pane_appearing_below_never_truncates_upper_host_or_port() {
         assert!(hit0.candidates.is_empty(), "col={col}: {hit0:?}");
         assert_eq!(
             hit0.actions,
-            [
-                TextAction::ForwardOpen,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ],
+            [TextAction::ForwardOpen, TextAction::CopyLink],
             "col={col}"
         );
     }
@@ -1168,7 +1108,7 @@ fn new_pane_appearing_below_never_truncates_upper_host_or_port() {
         assert!(hit1.candidates.is_empty(), "col={col}: {hit1:?}");
         assert_eq!(
             hit1.actions,
-            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            [TextAction::Copy, TextAction::Paste],
             "col={col}"
         );
     }
@@ -1189,12 +1129,7 @@ fn new_pane_appearing_below_never_truncates_upper_host_or_port() {
     assert!(direct(&hit_remote0), "{hit_remote0:?}");
     assert_eq!(
         hit_remote0.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
+        [TextAction::Open, TextAction::CopyLink]
     );
     for col in 0..5 {
         let hit_remote1 = at(&remote_port_lines, 52, (1, col));
@@ -1244,15 +1179,7 @@ fn ambiguous_path_seams_require_confirm_in_single_left_and_right_panes_and_non_h
             !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
             "col={col}: {hit:?}"
         );
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
     }
     assert_eq!(at(&single_33, 33, (1, 2)).entity, TextEntity::RelativePath);
 
@@ -1268,15 +1195,7 @@ fn ambiguous_path_seams_require_confirm_in_single_left_and_right_panes_and_non_h
             !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
             "left col={col}: {hit:?}"
         );
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
     }
     assert_eq!(at(&left_60, 60, (1, 2)).entity, TextEntity::RelativePath);
 
@@ -1292,15 +1211,7 @@ fn ambiguous_path_seams_require_confirm_in_single_left_and_right_panes_and_non_h
             !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
             "right col={col}: {hit:?}"
         );
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
     }
     assert_eq!(at(&right_60, 60, (1, 29)).url, None);
 
@@ -1332,15 +1243,7 @@ fn ambiguous_path_seams_require_confirm_in_single_left_and_right_panes_and_non_h
             !direct(&hit) && hit.needs_confirm && !hit.may_be_cut,
             "quick col={col}: {hit:?}"
         );
-        assert_eq!(
-            hit.actions,
-            [
-                TextAction::Open,
-                TextAction::CopyLink,
-                TextAction::Share,
-                TextAction::Paste,
-            ]
-        );
+        assert_eq!(hit.actions, [TextAction::Open, TextAction::CopyLink]);
     }
     let lower_path = at(&quick_path, 29, (1, 2));
     assert_eq!(lower_path.entity, TextEntity::RelativePath);
@@ -1400,7 +1303,7 @@ fn complete_variation_selectors_and_default_ignorables_never_allow_direct_open()
                 );
                 assert_eq!(
                     hit.actions,
-                    [TextAction::CopyLink, TextAction::Paste],
+                    [TextAction::CopyLink],
                     "U+{:04X} at col={col}",
                     zw as u32
                 );
@@ -1465,15 +1368,7 @@ fn uncompleted_middle_percent_escapes_and_percent_completed_paths_and_neighbor_u
                 !direct(&hit0) && hit0.needs_confirm,
                 "x={x_count} tail={bad_tail:?}: {hit0:?}"
             );
-            assert_eq!(
-                hit0.actions,
-                [
-                    TextAction::Open,
-                    TextAction::CopyLink,
-                    TextAction::Share,
-                    TextAction::Paste,
-                ]
-            );
+            assert_eq!(hit0.actions, [TextAction::Open, TextAction::CopyLink]);
             let hit1 = at(&broken, 29, (1, 0));
             assert_eq!(hit1.url, None, "x={x_count} tail={bad_tail:?}: {hit1:?}");
         }
@@ -2109,11 +2004,7 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
         let s = zero_width_screen(&[cut_line, ""], 80, (0, 10));
         let hit = recognize_selection(&s, ALL).unwrap();
         assert!(hit.may_be_cut, "{cut_line}: {hit:?}");
-        assert_eq!(
-            hit.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{cut_line}"
-        );
+        assert_eq!(hit.actions, [TextAction::CopyLink], "{cut_line}");
     }
 
     // Isolated CJK quote inside prose explanation after a clause mark stays copy-only without false cut.
@@ -2127,10 +2018,7 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
     );
     let hit_prose_quote = recognize_selection(&s_prose_quote, ALL).unwrap();
     assert!(!hit_prose_quote.may_be_cut, "{hit_prose_quote:?}");
-    assert_eq!(
-        hit_prose_quote.actions,
-        [TextAction::CopyLink, TextAction::Paste]
-    );
+    assert_eq!(hit_prose_quote.actions, [TextAction::CopyLink]);
 
     // Control/invisible characters inside URL-shaped tokens falling back to Text withhold Share,
     // while preserving verbatim copy_text and keeping Share on ordinary non-URL words.
@@ -2157,7 +2045,7 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
         assert_eq!(hit.entity, TextEntity::Text, "{ordinary}");
         assert_eq!(
             hit.actions,
-            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            [TextAction::Copy, TextAction::Paste],
             "{ordinary}"
         );
     }
@@ -2171,18 +2059,10 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
     ];
     let left_hit = recognize_selection(&zero_width_screen(&split_rows, 64, (0, 12)), ALL).unwrap();
     assert_eq!(left_hit.url.as_deref(), Some("https://example.org/q"));
-    assert_eq!(left_hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    assert_eq!(left_hit.actions, [TextAction::CopyLink]);
     let right_hit = recognize_selection(&zero_width_screen(&split_rows, 64, (0, 35)), ALL).unwrap();
     assert_eq!(right_hit.url.as_deref(), Some("https://clean.example/docs"));
-    assert_eq!(
-        right_hit.actions,
-        [
-            TextAction::Open,
-            TextAction::CopyLink,
-            TextAction::Share,
-            TextAction::Paste,
-        ]
-    );
+    assert_eq!(right_hit.actions, [TextAction::Open, TextAction::CopyLink]);
 
     // An independent plain word or path separated by a visible space from a zero-width-prefixed URL
     // keeps its own actions, while the right-hand URL retains its prefix restriction.
@@ -2194,7 +2074,7 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
         assert_eq!(word_hit.copy_text, "hello", "{zw:?}");
         assert_eq!(
             word_hit.actions,
-            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            [TextAction::Copy, TextAction::Paste],
             "{zw:?}"
         );
 
@@ -2205,19 +2085,12 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
             Some("https://example.org/a"),
             "{zw:?}"
         );
-        assert_eq!(
-            url_hit.actions,
-            [TextAction::CopyLink, TextAction::Paste],
-            "{zw:?}"
-        );
+        assert_eq!(url_hit.actions, [TextAction::CopyLink], "{zw:?}");
     }
 
     let path_row = "/tmp/demo \u{200b}https://example.org/a";
     let path_hit =
         recognize_selection(&zero_width_screen(&[path_row, ""], 60, (0, 2)), ALL).unwrap();
     assert_eq!(path_hit.entity, TextEntity::AbsolutePath);
-    assert_eq!(
-        path_hit.actions,
-        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
-    );
+    assert_eq!(path_hit.actions, [TextAction::Preview, TextAction::Copy]);
 }

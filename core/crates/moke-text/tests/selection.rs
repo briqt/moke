@@ -112,7 +112,7 @@ fn annotated_actions_and_spans() {
                 if f["action"] == "copy" {
                     // The host may be cut: copy only.
                     assert!(hit.may_be_cut);
-                    assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+                    assert_eq!(hit.actions, [TextAction::CopyLink]);
                     continue;
                 }
                 let action = if f["action"] == "forward" {
@@ -129,15 +129,7 @@ fn annotated_actions_and_spans() {
                     opened += 1;
                     TextAction::Open
                 };
-                assert_eq!(
-                    hit.actions,
-                    [
-                        action,
-                        TextAction::CopyLink,
-                        TextAction::Share,
-                        TextAction::Paste
-                    ]
-                );
+                assert_eq!(hit.actions, [action, TextAction::CopyLink]);
             } else if let Some(path) = f["path"].as_str().filter(|_| (start..end).contains(&point))
             {
                 let abs = path.starts_with('/');
@@ -168,12 +160,9 @@ fn annotated_actions_and_spans() {
                     ),
                     (start, end)
                 );
-                let copy = [TextAction::Copy, TextAction::Paste];
+                let copy = [TextAction::Copy];
                 if abs {
-                    assert_eq!(
-                        hit.actions,
-                        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
-                    );
+                    assert_eq!(hit.actions, [TextAction::Preview, TextAction::Copy]);
                 } else {
                     assert_eq!(hit.actions, copy);
                 }
@@ -192,9 +181,13 @@ fn annotated_actions_and_spans() {
                 );
             } else {
                 assert_eq!(hit.entity, TextEntity::Text);
+                let expected: &[TextAction] = if hit.copy_text.chars().all(char::is_whitespace) {
+                    &[TextAction::Paste]
+                } else {
+                    &[TextAction::Copy, TextAction::Paste]
+                };
                 assert_eq!(
-                    hit.actions,
-                    free_selection_actions(),
+                    hit.actions, expected,
                     "unexpected action at {point} in {file:?}"
                 );
             }
@@ -237,7 +230,7 @@ fn boundaries_authorities_and_capabilities() {
     }
     let mut s = snapshot(&["HTTP://LOCALHOST/a_(b))"], 50);
     // Without forwarding a loopback address can only be copied.
-    for (open, forward, len) in [(true, true, 4), (true, false, 2), (false, true, 3)] {
+    for (open, forward, len) in [(true, true, 2), (true, false, 1), (false, true, 1)] {
         let hit = recognize_selection(
             &s,
             SelectionCaps {
@@ -293,7 +286,8 @@ fn pad_is_skipped_but_both_halves_of_a_wide_glyph_hit() {
     s.touch_col = 12;
     let pad = recognize_selection(&s, caps).unwrap();
     assert!(pad.url.is_none());
-    assert_eq!(pad.copy_text, " ");
+    assert_eq!(pad.copy_text, "");
+    assert_eq!(pad.actions, [TextAction::Paste]);
 }
 
 #[test]
@@ -314,10 +308,7 @@ fn fallback_word_is_physical_and_nested_links_belong_to_outer_uri() {
     s.touch_col = 35;
     let hit = recognize_selection(&s, caps).unwrap();
     assert_eq!(hit.url.as_deref(), Some(uri));
-    assert_eq!(
-        hit.actions,
-        [TextAction::CopyLink, TextAction::Share, TextAction::Paste]
-    );
+    assert_eq!(hit.actions, [TextAction::CopyLink]);
 }
 
 #[test]
@@ -389,24 +380,21 @@ fn relative_paths_preview_only_with_a_directory() {
     let hit = recognize_selection(&s, common::ALL).unwrap();
     assert_eq!(hit.entity, TextEntity::RelativePath);
     assert_eq!(hit.path.as_ref().unwrap().resolved, None);
-    assert_eq!(hit.actions, [TextAction::Copy, TextAction::Paste]);
+    assert_eq!(hit.actions, [TextAction::Copy]);
     s.directories = dir("/work/demo/", 0, false);
     let hit = recognize_selection(&s, common::ALL).unwrap();
     assert_eq!(
         hit.path.unwrap().resolved.as_deref(),
         Some("/work/demo/src/main.rs")
     );
-    assert_eq!(
-        hit.actions,
-        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
-    );
+    assert_eq!(hit.actions, [TextAction::Preview, TextAction::Copy]);
     let no_sftp = SelectionCaps {
         can_sftp: false,
         ..common::ALL
     };
     assert_eq!(
         recognize_selection(&s, no_sftp).unwrap().actions,
-        [TextAction::Copy, TextAction::Paste]
+        [TextAction::Copy]
     );
     // Output written after the next directory report belongs to whatever came next.
     s.directories = vec![DirectoryEvidence {
@@ -505,5 +493,105 @@ fn relative_paths_preview_only_with_a_directory() {
             expected,
             "{dir} {spelling}"
         );
+    }
+}
+
+#[test]
+fn dead_cells_trailing_spaces_blanks_and_free_selection_actions() {
+    assert_eq!(free_selection_actions(), vec![TextAction::Copy]);
+
+    // 5-col wrapped row "abc " + dead cell followed by "中   ":
+    // touching col 3 (real space before dead cell) preserves " " with Paste-only;
+    // touching col 4 (dead cell) returns "" with Paste-only;
+    // touching cols 0..3 ("abc") returns "abc" with [Copy, Paste].
+    let mut s = snapshot(&["abc ", "中"], 5);
+    s.rows[0].text = "abc ".into();
+    s.rows[0].layout = vec![1, 1, 1, 1, 1, 1, 1, 1, 1, 0];
+
+    s.touch_row = 0;
+    s.touch_col = 1;
+    let word = recognize_selection(&s, common::ALL).unwrap();
+    assert_eq!(word.copy_text, "abc");
+    assert_eq!(word.actions, [TextAction::Copy, TextAction::Paste]);
+
+    s.touch_col = 3;
+    let real_space = recognize_selection(&s, common::ALL).unwrap();
+    assert_eq!(real_space.copy_text, " ");
+    assert_eq!(real_space.actions, [TextAction::Paste]);
+
+    s.touch_col = 4;
+    let dead_cell = recognize_selection(&s, common::ALL).unwrap();
+    assert_eq!(dead_cell.copy_text, "");
+    assert_eq!(dead_cell.actions, [TextAction::Paste]);
+
+    // Blank / non-ASCII whitespace / invisible-only cells offer Paste only.
+    for (text, layout) in [
+        ("     ", vec![1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        ("\u{3000}   ", vec![2, 1, 1, 1, 1, 1, 1, 1]),
+        ("\u{00a0}    ", vec![1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        (" \u{200b}    ", vec![1, 2, 1, 1, 1, 1, 1, 1, 1, 1]),
+        (" \u{fe0f}    ", vec![1, 2, 1, 1, 1, 1, 1, 1, 1, 1]),
+    ] {
+        let snap = TextSnapshot {
+            stamp: stamp(),
+            columns: 5,
+            touch_row: 0,
+            touch_col: 0,
+            left: TextEdge::Start,
+            right: TextEdge::Margin,
+            rows: vec![TextRow {
+                row: 0,
+                start_col: 0,
+                wraps_next: false,
+                text: text.into(),
+                layout,
+            }],
+            explicit_links: None,
+            grid: None,
+            pane_lines: None,
+            directories: Vec::new(),
+        };
+        let hit = recognize_selection(&snap, common::ALL).unwrap();
+        assert_eq!(hit.entity, TextEntity::Text, "{text:?}");
+        assert_eq!(hit.actions, [TextAction::Paste], "{text:?}");
+    }
+
+    // Visible words with combining marks or embedded invisible characters offer [Copy, Paste]
+    // and preserve verbatim copy_text.
+    for (text, layout, expected_copy) in [
+        (
+            "e\u{0301}    ",
+            vec![1, 2, 1, 1, 1, 1, 1, 1, 1, 1],
+            "e\u{0301}",
+        ),
+        (
+            "a\u{200b}b   ",
+            vec![1, 2, 1, 1, 1, 1, 1, 1, 1, 1],
+            "a\u{200b}b",
+        ),
+    ] {
+        let snap = TextSnapshot {
+            stamp: stamp(),
+            columns: 5,
+            touch_row: 0,
+            touch_col: 0,
+            left: TextEdge::Start,
+            right: TextEdge::Margin,
+            rows: vec![TextRow {
+                row: 0,
+                start_col: 0,
+                wraps_next: false,
+                text: text.into(),
+                layout,
+            }],
+            explicit_links: None,
+            grid: None,
+            pane_lines: None,
+            directories: Vec::new(),
+        };
+        let hit = recognize_selection(&snap, common::ALL).unwrap();
+        assert_eq!(hit.entity, TextEntity::Text);
+        assert_eq!(hit.copy_text, expected_copy);
+        assert_eq!(hit.actions, [TextAction::Copy, TextAction::Paste]);
     }
 }
