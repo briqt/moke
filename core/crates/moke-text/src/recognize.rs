@@ -204,17 +204,23 @@ fn matched_by_prior_openers(mut stack: Vec<char>, closers: &str) -> bool {
     true
 }
 
-/// Whether every bracket in `text` is closed in order.
-fn balanced(text: &str) -> bool {
+/// Number of still-open brackets at the end of `text`, or `None` if any closing bracket in `text`
+/// is unmatched or mismatched.
+fn bracket_depth(text: &str) -> Option<usize> {
     let mut open = Vec::new();
     for c in text.chars() {
         if let Some((_, close)) = BRACKETS.iter().find(|(o, _)| *o == c) {
             open.push(*close);
         } else if BRACKETS.iter().any(|(_, close)| *close == c) && open.pop() != Some(c) {
-            return false;
+            return None;
         }
     }
-    open.is_empty()
+    Some(open.len())
+}
+
+/// Whether every bracket in `text` is closed in order.
+fn balanced(text: &str) -> bool {
+    bracket_depth(text) == Some(0)
 }
 
 /// Where `text` closes a round or square bracket it did not open.
@@ -491,62 +497,24 @@ impl Line {
         tok_first..tok_end
     }
 
-    /// Grid spans of the touched unbroken token when that token carries control/invisible/variation
-    /// characters or unapproved extra schemes, recorded even if full-chain URL parsing later fails.
-    fn touched_unsafe_spans(&self) -> Option<Vec<GridSpan>> {
-        let tok_cells = self.token_cells();
-        if tok_cells.is_empty() {
-            return None;
-        }
-        let token =
-            self.cells[tok_cells.start].bytes.start..self.cells[tok_cells.end - 1].bytes.end;
-        if token.is_empty() {
-            return None;
-        }
-        if self.text[token.clone()].chars().any(unsafe_token_char) {
-            return Some(self.spans(tok_cells, true));
-        }
-        let tap = &self.cells[self.touch].bytes;
-        let stop = |c: char| url::delimiter(c) || c == '|';
-        if tap.is_empty() || self.text[tap.clone()].chars().any(stop) {
-            return None;
-        }
-        let left = self.text[..tap.start]
-            .rfind(stop)
-            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8());
-        let right = self.text[tap.end..]
-            .find(stop)
-            .map_or(self.text.len(), |i| tap.end + i);
-        let schemes = schemes(&self.text, left..right);
-        let first = *schemes.first()?;
-        let mut addresses = Vec::new();
-        let mut current = first;
-        for &next in &schemes[1..] {
-            if let Some(cut) = unbalanced_close(&self.text[current..next]) {
-                addresses.push(current..current + cut);
-                current = next;
-            }
-        }
-        addresses.push(current..right);
-        let owner = addresses
-            .iter()
-            .rposition(|a| a.start <= tap.start)
-            .unwrap_or(0);
-        let Range { start, end } = addresses[owner].clone();
-        let uri = url::trim_end(&self.text[start..end]);
-        let uri_end = start + uri.len();
-        (!self.schemes_approved(token, start..uri_end)).then(|| self.spans(tok_cells, true))
-    }
-
-    /// Whether the touched unbroken token is a `scheme://`-shaped string tainted by control,
-    /// invisible, or variation-selector characters.
+    /// Whether the non-visible-whitespace character slice containing `self.touch` is a
+    /// `scheme://`-shaped string tainted by control, invisible, or variation-selector characters.
+    /// Splitting on visible whitespace characters prevents a space cell carrying a trailing
+    /// zero-width mark (`"hello \u{200b}https://..."`) from tainting the independent plain word on
+    /// its left while still keeping the mark attached to the URL on its right.
     fn is_unsafe_scheme_token(&self) -> bool {
-        let tok_cells = self.token_cells();
-        if tok_cells.is_empty() {
+        let is_visible_ws = |c: char| c.is_whitespace() && !url::invisible_control(c);
+        let tap = &self.cells[self.touch].bytes;
+        if tap.is_empty() || self.text[tap.clone()].starts_with(is_visible_ws) {
             return false;
         }
-        let tok = &self.text
-            [self.cells[tok_cells.start].bytes.start..self.cells[tok_cells.end - 1].bytes.end];
+        let left = self.text[..tap.start]
+            .rfind(is_visible_ws)
+            .map_or(0, |i| i + self.text[i..].chars().next().unwrap().len_utf8());
+        let right = self.text[tap.end..]
+            .find(is_visible_ws)
+            .map_or(self.text.len(), |i| tap.end + i);
+        let tok = &self.text[left..right];
         if !tok.chars().any(unsafe_token_char) {
             return false;
         }
@@ -555,18 +523,28 @@ impl Line {
     }
 
     /// The address around the touch, together with truncation, token-safety, and context-certainty
-    /// assessments.
-    fn link(
+    /// assessments, plus any unsafe-token grid spans discovered before full URL parsing.
+    fn link_with_risk(
         &self,
         left_edge: TextEdge,
         right_edge: TextEdge,
         border_after_end: bool,
         prior_openers: &[char],
-    ) -> Option<Found<'_>> {
+    ) -> (Option<Found<'_>>, Option<Vec<GridSpan>>) {
+        let tok_cells = self.token_cells();
+        if tok_cells.is_empty() {
+            return (None, None);
+        }
+        let token =
+            self.cells[tok_cells.start].bytes.start..self.cells[tok_cells.end - 1].bytes.end;
+        if token.is_empty() {
+            return (None, None);
+        }
+        let has_invisible = self.text[token.clone()].chars().any(unsafe_token_char);
         let tap = &self.cells[self.touch].bytes;
         let stop = |c: char| url::delimiter(c) || c == '|';
         if tap.is_empty() || self.text[tap.clone()].chars().any(stop) {
-            return None;
+            return (None, has_invisible.then(|| self.spans(tok_cells, true)));
         }
         // An unencoded vertical bar may be a pane border: the address never reaches across it.
         let left = self.text[..tap.start]
@@ -575,18 +553,10 @@ impl Line {
         let right = self.text[tap.end..]
             .find(stop)
             .map_or(self.text.len(), |i| tap.end + i);
-        let tok_cells = self.token_cells();
-        if tok_cells.is_empty() {
-            return None;
-        }
-        let token =
-            self.cells[tok_cells.start].bytes.start..self.cells[tok_cells.end - 1].bytes.end;
         let schemes = schemes(&self.text, left..right);
-        let first = *schemes.first()?;
-        // A pane border touching the address can hide its left-hand context.
-        if self.text[left..first].ends_with(|c| matches!(c, '\u{2500}'..='\u{257f}')) {
-            return None;
-        }
+        let Some(&first) = schemes.first() else {
+            return (None, has_invisible.then(|| self.spans(tok_cells, true)));
+        };
         // A later scheme starts an address of its own only where the one before has visibly ended, at a
         // bracket it did not open (`[a](...)[b](...)`). Otherwise it is part of the address before it, as
         // in `?next=https://...` or `?next=(https://...)`, so no address is ever cut after an open bracket.
@@ -604,17 +574,24 @@ impl Line {
             .rposition(|a| a.start <= tap.start)
             .unwrap_or(0);
         let Range { start, end } = addresses[owner].clone();
+        let uri = url::trim_end(&self.text[start..end]);
+        let uri_end = start + uri.len();
+        let unsafe_token = has_invisible || !self.schemes_approved(token.clone(), start..uri_end);
+        let risk_spans = unsafe_token.then(|| self.spans(tok_cells, true));
+
+        // A pane border touching the address can hide its left-hand context.
+        if self.text[left..first].ends_with(|c| matches!(c, '\u{2500}'..='\u{257f}')) {
+            return (None, risk_spans);
+        }
         if owner == 0 && left == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
-            return None;
+            return (None, risk_spans);
         }
         let reaches_edge = end == right && token.end == self.text.len();
         if reaches_edge && !matches!(right_edge, TextEdge::Separated) {
-            return None;
+            return (None, risk_spans);
         }
-        let uri = url::trim_end(&self.text[start..end]);
-        let uri_end = start + uri.len();
         if tap.start < start || tap.end > uri_end {
-            return None;
+            return (None, risk_spans);
         }
         let mut open_stack = prior_openers.to_vec();
         let prose_prefix_start = self.text[..start]
@@ -631,7 +608,7 @@ impl Line {
                 && uri.ends_with(char::is_alphanumeric)
                 && following.is_some_and(char::is_alphanumeric)
             {
-                return None;
+                return (None, risk_spans);
             }
             if next.is_some_and(url::host_dot)
                 && !url::authority_ends(uri)
@@ -643,13 +620,13 @@ impl Line {
                         &self.text[end + '\u{3002}'.len_utf8()..token.end],
                     );
                 if !paired_sentence_close {
-                    return None;
+                    return (None, risk_spans);
                 }
             }
         }
-        let forward = url::parse(uri)?;
-        let has_invisible = self.text[token.clone()].chars().any(unsafe_token_char);
-        let unsafe_token = has_invisible || !self.schemes_approved(token.clone(), start..uri_end);
+        let Some(forward) = url::parse(uri) else {
+            return (None, risk_spans);
+        };
         let base_cut =
             self.right_may_be_cut(token.clone(), start..uri_end, right_edge, border_after_end);
         let authority_cut = !url::authority_ends(uri)
@@ -664,15 +641,32 @@ impl Line {
                 right_edge,
                 border_after_end,
             );
-        Some(Found {
-            cells: self.covering_cells(start..uri_end)?,
-            uri,
-            forward,
-            reaches_edge,
-            right_cut,
-            unsafe_token,
-            certain,
-        })
+        let Some(cells) = self.covering_cells(start..uri_end) else {
+            return (None, risk_spans);
+        };
+        (
+            Some(Found {
+                cells,
+                uri,
+                forward,
+                reaches_edge,
+                right_cut,
+                unsafe_token,
+                certain,
+            }),
+            risk_spans,
+        )
+    }
+
+    fn link(
+        &self,
+        left_edge: TextEdge,
+        right_edge: TextEdge,
+        border_after_end: bool,
+        prior_openers: &[char],
+    ) -> Option<Found<'_>> {
+        self.link_with_risk(left_edge, right_edge, border_after_end, prior_openers)
+            .0
     }
 
     /// Whether there is truncation evidence at the URL's right end: running into an unseparated
@@ -893,10 +887,13 @@ impl Line {
                     return false;
                 }
                 let head = &self.text[address.start..s];
-                let in_brackets = subtoken_balanced
+                let depth = bracket_depth(head);
+                let top_level_query = depth == Some(0) && query_value_start(head);
+                let single_bracket = depth == Some(1)
+                    && subtoken_balanced
                     && head.matches("://").count() == 1
                     && head.ends_with(|c| BRACKETS.iter().any(|(o, _)| *o == c));
-                if !query_value_start(head) && !in_brackets {
+                if !top_level_query && !single_bracket {
                     return false;
                 }
             } else if !wrapped {
@@ -1062,7 +1059,15 @@ fn prefix_at(
         || after.starts_with('…')
         || raw_prefix.ends_with(['~', '…'])
         || raw_prefix.ends_with("..");
-    let actions = if unsafe_token || (boundary_cut && !url::authority_ends(raw_prefix)) {
+    let tok_cells = line.token_cells();
+    let tok_start = if tok_cells.is_empty() {
+        start
+    } else {
+        line.cells[tok_cells.start].bytes.start.min(start)
+    };
+    let prefix_unsafe =
+        unsafe_token || !line.schemes_approved(tok_start..raw_end, start..start + prefix.len());
+    let actions = if prefix_unsafe || (boundary_cut && !url::authority_ends(raw_prefix)) {
         copy_only()
     } else {
         link_actions(&forward, caps)
@@ -1075,115 +1080,123 @@ fn prefix_at(
     })
 }
 
-fn chain_url_hit(
+fn chain_url_hit_with_risk(
     snapshot: &TextSnapshot,
     grid: &Grid<'_>,
     chain: &Chain,
     caps: SelectionCaps,
-) -> Option<(TextHit, bool)> {
-    let first_chain_row = chain.line.cells.first()?.span.row;
-    let prior_openers = grid.prior_pane_openers(first_chain_row, snapshot.touch_col);
-    let found = chain
-        .line
-        .link(chain.left, chain.right, chain.bordered, &prior_openers)?;
-    let (cells, uri, forward) = (found.cells, found.uri, found.forward);
-    let first_row = chain.line.cells[cells.start].span.row;
-    let last = &chain.line.cells[cells.end - 1];
-    let crossed_non_wrap = chain
-        .joins
-        .iter()
-        .any(|(row, kind)| *kind != Join::Wrap && (first_row..last.span.row).contains(row));
-    let inferred: Vec<(i32, Join)> = chain
-        .joins
-        .iter()
-        .copied()
-        .filter(|(row, kind)| kind.is_inferred() && (first_row..last.span.row).contains(row))
-        .collect();
-    // Every content-margin (`Join::Margin`) continuation must keep the exact same authority and
-    // forwarding endpoint as the upper prefix before the join. Check `authority_ends` before
-    // `trim_end` so an upper row ending in `?` (e.g. `https://docs.example.org?` + `key=value`)
-    // preserves its terminated authority.
-    for &(row, kind) in &inferred {
-        if kind == Join::Margin {
-            let last_cell = cells
-                .clone()
-                .rfind(|i| chain.line.cells[*i].span.row <= row)?;
-            let start = chain.line.cells[cells.start].bytes.start;
-            let raw_prefix = &chain.line.text[start..chain.line.cells[last_cell].bytes.end];
-            let raw_without_pct = if let Some(stem) = raw_prefix.strip_suffix('%') {
-                stem
-            } else if raw_prefix.len() >= 2
-                && raw_prefix.as_bytes()[raw_prefix.len() - 2] == b'%'
-                && raw_prefix.as_bytes()[raw_prefix.len() - 1].is_ascii_hexdigit()
-            {
-                &raw_prefix[..raw_prefix.len() - 2]
-            } else {
-                raw_prefix
-            };
-            let clean_prefix = url::trim_end(raw_without_pct);
-            let prefix_forward = url::parse(clean_prefix)?;
-            if !url::authority_ends(raw_without_pct)
-                || authority_of(clean_prefix) != authority_of(uri)
-                || prefix_forward != forward
-            {
-                return None;
+) -> (Option<(TextHit, bool)>, Option<Vec<GridSpan>>) {
+    let Some(first_cell) = chain.line.cells.first() else {
+        return (None, None);
+    };
+    let prior_openers = grid.prior_pane_openers(first_cell.span.row, snapshot.touch_col);
+    let (found_opt, risk_spans) =
+        chain
+            .line
+            .link_with_risk(chain.left, chain.right, chain.bordered, &prior_openers);
+    let hit = (|| -> Option<(TextHit, bool)> {
+        let found = found_opt?;
+        let (cells, uri, forward) = (found.cells, found.uri, found.forward);
+        let first_row = chain.line.cells[cells.start].span.row;
+        let last = &chain.line.cells[cells.end - 1];
+        let crossed_non_wrap = chain
+            .joins
+            .iter()
+            .any(|(row, kind)| *kind != Join::Wrap && (first_row..last.span.row).contains(row));
+        let inferred: Vec<(i32, Join)> = chain
+            .joins
+            .iter()
+            .copied()
+            .filter(|(row, kind)| kind.is_inferred() && (first_row..last.span.row).contains(row))
+            .collect();
+        // Every content-margin (`Join::Margin`) continuation must keep the exact same authority and
+        // forwarding endpoint as the upper prefix before the join. Check `authority_ends` before
+        // `trim_end` so an upper row ending in `?` (e.g. `https://docs.example.org?` + `key=value`)
+        // preserves its terminated authority.
+        for &(row, kind) in &inferred {
+            if kind == Join::Margin {
+                let last_cell = cells
+                    .clone()
+                    .rfind(|i| chain.line.cells[*i].span.row <= row)?;
+                let start = chain.line.cells[cells.start].bytes.start;
+                let raw_prefix = &chain.line.text[start..chain.line.cells[last_cell].bytes.end];
+                let raw_without_pct = if let Some(stem) = raw_prefix.strip_suffix('%') {
+                    stem
+                } else if raw_prefix.len() >= 2
+                    && raw_prefix.as_bytes()[raw_prefix.len() - 2] == b'%'
+                    && raw_prefix.as_bytes()[raw_prefix.len() - 1].is_ascii_hexdigit()
+                {
+                    &raw_prefix[..raw_prefix.len() - 2]
+                } else {
+                    raw_prefix
+                };
+                let clean_prefix = url::trim_end(raw_without_pct);
+                let prefix_forward = url::parse(clean_prefix)?;
+                if !url::authority_ends(raw_without_pct)
+                    || authority_of(clean_prefix) != authority_of(uri)
+                    || prefix_forward != forward
+                {
+                    return None;
+                }
             }
         }
-    }
-    // For an unpadded full-width (`Join::Inferred`) join, the short last row is claimed on direct
-    // touch only when it reads as address syntax or the row before it ends inside the address.
-    // Content-margin (`Join::Margin`) joins already pass the strict short-tail & margin guards, so
-    // touching either row returns the exact same candidates symmetrically.
-    let text_of = |row: i32| {
-        cells
-            .clone()
-            .filter(|i| chain.line.cells[*i].span.row == row)
-            .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
-            .collect::<String>()
-    };
-    let last_join_full_width = inferred
-        .iter()
-        .any(|(row, kind)| *row == last.span.row - 1 && *kind == Join::Inferred);
-    let foreign_tail = last_join_full_width
-        && !chain.margin_verified_tail
-        && snapshot.touch_row == last.span.row
-        && last.span.end_col < chain.pane_end
-        && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
-        && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
-    if foreign_tail {
-        return None;
-    }
-    let mut candidates: Vec<LinkCandidate> = Vec::new();
-    for (row, kind) in [inferred.last(), inferred.first()].into_iter().flatten() {
-        if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.unsafe_token, caps)
-            && c.url != uri
-            && candidates.iter().all(|p| p.url != c.url)
-        {
-            candidates.push(c);
-        }
-    }
-    let start = chain.line.cells[cells.start].bytes.start;
-    let joins = inferred
-        .iter()
-        .filter_map(|(row, _)| {
-            let end = cells
+        // For an unpadded full-width (`Join::Inferred`) join, the short last row is claimed on direct
+        // touch only when it reads as address syntax or the row before it ends inside the address.
+        // Content-margin (`Join::Margin`) joins already pass the strict short-tail & margin guards, so
+        // touching either row returns the exact same candidates symmetrically.
+        let text_of = |row: i32| {
+            cells
                 .clone()
-                .filter(|i| chain.line.cells[*i].span.row <= *row)
-                .map(|i| chain.line.cells[i].bytes.end)
-                .max()?;
-            u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
-        })
-        .collect();
-    let (seam_failed, suspect_seam) = single_line_seam_risks(&chain.line, &cells, chain);
-    let seam_cut = seam_failed && (chain.maybe_cut || !matches!(chain.right, TextEdge::Separated));
-    let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
-    hit.inferred = !inferred.is_empty();
-    hit.candidates = candidates;
-    hit.joins = joins;
-    let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut || seam_cut;
-    let certain = found.certain && !seam_failed && !suspect_seam;
-    apply_uncertainty(&mut hit, certain, may_be_cut, found.unsafe_token);
-    Some((hit, crossed_non_wrap))
+                .filter(|i| chain.line.cells[*i].span.row == row)
+                .map(|i| &chain.line.text[chain.line.cells[i].bytes.clone()])
+                .collect::<String>()
+        };
+        let last_join_full_width = inferred
+            .iter()
+            .any(|(row, kind)| *row == last.span.row - 1 && *kind == Join::Inferred);
+        let foreign_tail = last_join_full_width
+            && !chain.margin_verified_tail
+            && snapshot.touch_row == last.span.row
+            && last.span.end_col < chain.pane_end
+            && !text_of(last.span.row).contains(['=', '&', '%', '?', '#'])
+            && !text_of(last.span.row - 1).ends_with(['/', '?', '&', '=', '#']);
+        if foreign_tail {
+            return None;
+        }
+        let mut candidates: Vec<LinkCandidate> = Vec::new();
+        for (row, kind) in [inferred.last(), inferred.first()].into_iter().flatten() {
+            if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.unsafe_token, caps)
+                && c.url != uri
+                && candidates.iter().all(|p| p.url != c.url)
+            {
+                candidates.push(c);
+            }
+        }
+        let start = chain.line.cells[cells.start].bytes.start;
+        let joins = inferred
+            .iter()
+            .filter_map(|(row, _)| {
+                let end = cells
+                    .clone()
+                    .filter(|i| chain.line.cells[*i].span.row <= *row)
+                    .map(|i| chain.line.cells[i].bytes.end)
+                    .max()?;
+                u32::try_from(chain.line.text[start..end].encode_utf16().count()).ok()
+            })
+            .collect();
+        let (seam_failed, suspect_seam) = single_line_seam_risks(&chain.line, &cells, chain);
+        let seam_cut =
+            seam_failed && (chain.maybe_cut || !matches!(chain.right, TextEdge::Separated));
+        let mut hit = url_hit(snapshot, &chain.line, cells, uri, forward, caps);
+        hit.inferred = !inferred.is_empty();
+        hit.candidates = candidates;
+        hit.joins = joins;
+        let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut || seam_cut;
+        let certain = found.certain && !seam_failed && !suspect_seam;
+        apply_uncertainty(&mut hit, certain, may_be_cut, found.unsafe_token);
+        Some((hit, crossed_non_wrap))
+    })();
+    (hit, risk_spans)
 }
 
 /// Returns `(seam_failed, suspect_seam)` when `found` on the single logical `line` ends right at
@@ -1228,25 +1241,24 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
     let raw_chain = grid
         .as_ref()
         .and_then(|g| g.chain(snapshot.touch_row, snapshot.touch_col));
-    let chain_unsafe_spans = raw_chain
+    let (chained, chain_unsafe_spans) = grid
         .as_ref()
-        .and_then(|c| c.line.touched_unsafe_spans());
+        .zip(raw_chain.as_ref())
+        .map_or((None, None), |(g, c)| {
+            chain_url_hit_with_risk(snapshot, g, c, caps)
+        });
     let overlaps_unsafe_chain = |spans: &[GridSpan]| -> bool {
         chain_unsafe_spans
             .as_deref()
             .is_some_and(|u| spans_overlap(spans, u))
     };
-    let chained = grid
-        .as_ref()
-        .zip(raw_chain.as_ref())
-        .and_then(|(g, c)| chain_url_hit(snapshot, g, c, caps));
     if split {
         if let Some((hit, _)) = chained {
             return Some(hit);
         }
         if let Some((mut hit, _)) = grid.as_ref().zip(raw_chain.as_ref()).and_then(|(g, c)| {
             let single = g.single_row_chain(snapshot.touch_row, snapshot.touch_col, c)?;
-            chain_url_hit(snapshot, g, &single, caps)
+            chain_url_hit_with_risk(snapshot, g, &single, caps).0
         }) {
             if overlaps_unsafe_chain(&hit.spans) {
                 let cut = hit.may_be_cut;
@@ -1350,10 +1362,9 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
         text.trim_end_matches(' ').into()
     };
     let restrict_share = line.is_unsafe_scheme_token()
-        || raw_chain.as_ref().is_some_and(|c| {
-            c.line.is_unsafe_scheme_token()
-                && spans_overlap(&span, &c.line.spans(c.line.token_cells(), false))
-        });
+        || raw_chain
+            .as_ref()
+            .is_some_and(|c| c.line.is_unsafe_scheme_token());
     let actions = if restrict_share {
         vec![TextAction::Copy, TextAction::Paste]
     } else {

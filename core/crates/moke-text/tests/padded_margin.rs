@@ -2183,4 +2183,41 @@ fn internal_variation_selectors_do_not_hide_truncation_markers_and_tainted_url_t
             TextAction::Paste,
         ]
     );
+
+    // An independent plain word or path separated by a visible space from a zero-width-prefixed URL
+    // keeps its own actions, while the right-hand URL retains its prefix restriction.
+    for zw in ['\u{200b}', '\u{fe0f}'] {
+        let row = format!("hello {zw}https://example.org/a");
+        let word_hit =
+            recognize_selection(&zero_width_screen(&[&row, ""], 60, (0, 2)), ALL).unwrap();
+        assert_eq!(word_hit.entity, TextEntity::Text, "{zw:?}");
+        assert_eq!(word_hit.copy_text, "hello", "{zw:?}");
+        assert_eq!(
+            word_hit.actions,
+            [TextAction::Copy, TextAction::Paste, TextAction::Share],
+            "{zw:?}"
+        );
+
+        let url_hit =
+            recognize_selection(&zero_width_screen(&[&row, ""], 60, (0, 10)), ALL).unwrap();
+        assert_eq!(
+            url_hit.url.as_deref(),
+            Some("https://example.org/a"),
+            "{zw:?}"
+        );
+        assert_eq!(
+            url_hit.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{zw:?}"
+        );
+    }
+
+    let path_row = "/tmp/demo \u{200b}https://example.org/a";
+    let path_hit =
+        recognize_selection(&zero_width_screen(&[path_row, ""], 60, (0, 2)), ALL).unwrap();
+    assert_eq!(path_hit.entity, TextEntity::AbsolutePath);
+    assert_eq!(
+        path_hit.actions,
+        [TextAction::Preview, TextAction::Copy, TextAction::Paste]
+    );
 }

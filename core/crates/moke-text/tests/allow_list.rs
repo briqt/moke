@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Only an address whose extent and host are certain is offered to open without asking.
+//! Context certainty, authority completeness, and external action authorization invariants.
 
 mod common;
 
@@ -12,7 +12,7 @@ fn at(lines: &[&str], columns: i32, touch: (i32, i32)) -> TextHit {
     recognize_selection(&screen(lines, &[], columns, touch), ALL).unwrap()
 }
 
-/// Offered to open without a choice.
+/// Single-line canonical context certainty with immediate open/forward authorization.
 fn direct(hit: &TextHit) -> bool {
     hit.url.is_some()
         && !hit.may_be_cut
@@ -306,7 +306,7 @@ fn copy_only_offers_no_share() {
 }
 
 #[test]
-fn ambiguous_multi_query_or_bracket_plus_query_requires_explicit_choice() {
+fn ambiguous_multi_query_or_bracket_plus_query_withholds_external_actions() {
     for line in [
         "https://a.test/r?a=1?x=2&url=https://b.test/b",
         "https://a.test/r(https://b.test/x)?url=https://c.test/c",
@@ -418,7 +418,7 @@ fn offset_at(row: &str, col: i32) -> usize {
     row.len()
 }
 
-fn balanced(text: &str) -> bool {
+fn bracket_depth(text: &str) -> Option<usize> {
     let pairs = [
         ('(', ')'),
         ('[', ']'),
@@ -434,10 +434,14 @@ fn balanced(text: &str) -> bool {
         if let Some((_, close)) = pairs.iter().find(|(o, _)| *o == c) {
             open.push(*close);
         } else if pairs.iter().any(|(_, close)| *close == c) && open.pop() != Some(c) {
-            return false;
+            return None;
         }
     }
-    open.is_empty()
+    Some(open.len())
+}
+
+fn balanced(text: &str) -> bool {
+    bracket_depth(text) == Some(0)
 }
 
 fn all_scheme_offsets(text: &str) -> Vec<usize> {
@@ -525,6 +529,9 @@ fn every_direct_address_meets_the_allow_list() {
         "https://a.test/a?next=https://b.test/b(https://c.test/c)",
         "https://a.test/a,ftp://b.test/b",
         "https://a.test/a+SSH://b.test/b",
+        "https://a.test/a((https://b.test/b))",
+        "https://a.test/a([https://b.test/b])",
+        "https://a.test/a?next=((https://b.test/b))",
     ];
     let before = [
         "", "", "(", "[", "<", "\"", "'", "url=", "|", "\u{2502}", "x", "see:", "\u{ff08}", "a|",
@@ -584,6 +591,32 @@ fn every_direct_address_meets_the_allow_list() {
             let hit = at(&lines, width, (0, col));
             // Every URL hit offering Open, ForwardOpen, or Share (even when needs_confirm,
             // may_be_cut, or inferred) must obey the multi-scheme and authority-cut rules.
+            if hit.entity == TextEntity::Url && has_external_action(&hit) {
+                let url = hit.url.as_deref().unwrap();
+                if hit.may_be_cut {
+                    assert!(
+                        url.split_once("://").unwrap().1.contains(['/', '?', '#']),
+                        "{row:?} at {col}: cut URL {url} must have terminated authority"
+                    );
+                }
+                let schemes = all_scheme_offsets(url);
+                assert!(schemes.len() <= 2, "{row:?} at {col}: {url}");
+                if schemes.len() == 2 {
+                    assert!(balanced(url), "{row:?} at {col}: {url}");
+                    let head = &url[..schemes[1]];
+                    let depth = bracket_depth(head);
+                    assert!(
+                        (depth == Some(0) && is_top_level_query_param_prefix(head))
+                            || (depth == Some(1)
+                                && head.matches("://").count() == 1
+                                && head.ends_with([
+                                    '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}',
+                                    '\u{ff08}',
+                                ])),
+                        "{row:?} at {col}: {url} (head={head:?}, depth={depth:?})"
+                    );
+                }
+            }
             if hit.entity == TextEntity::Url && has_external_action(&hit) && hit.spans.len() == 1 {
                 let url = hit.url.as_deref().unwrap();
                 let start = offset_at(&row, hit.spans[0].start_col);
@@ -633,17 +666,44 @@ fn every_direct_address_meets_the_allow_list() {
                         assert_eq!(embedded, 1, "{what}: multiple embedded schemes");
                         assert!(balanced(url), "{what}: unbalanced url with embedded scheme");
                         let head = &url[..pos - addr_rel.start];
-                        let in_brackets = balanced(subtoken)
+                        let depth = bracket_depth(head);
+                        let top_query = depth == Some(0) && is_top_level_query_param_prefix(head);
+                        let in_brackets = depth == Some(1)
+                            && balanced(subtoken)
                             && head.matches("://").count() == 1
                             && head.ends_with([
                                 '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
                             ]);
                         assert!(
-                            is_top_level_query_param_prefix(head) || in_brackets,
-                            "{what} embedded scheme at {pos} (head={head:?})"
+                            top_query || in_brackets,
+                            "{what} embedded scheme at {pos} (head={head:?}, depth={depth:?})"
                         );
                     } else {
                         assert!(wrapped_sub, "{what} outside scheme at {pos}");
+                    }
+                }
+            }
+            for cand in &hit.candidates {
+                let cand_ext = cand.actions.iter().any(|a| {
+                    matches!(
+                        a,
+                        TextAction::Open | TextAction::ForwardOpen | TextAction::Share
+                    )
+                });
+                if cand_ext {
+                    let schemes = all_scheme_offsets(&cand.url);
+                    assert!(schemes.len() <= 2, "{row:?}: {cand:?}");
+                    if schemes.len() == 2 {
+                        assert!(balanced(&cand.url), "{row:?}: {cand:?}");
+                        let head = &cand.url[..schemes[1]];
+                        let depth = bracket_depth(head);
+                        assert!(
+                            (depth == Some(0) && is_top_level_query_param_prefix(head))
+                                || (depth == Some(1)
+                                    && head.matches("://").count() == 1
+                                    && head.ends_with(['(', '[', '{', '<'])),
+                            "{row:?}: {cand:?}"
+                        );
                     }
                 }
             }
@@ -797,6 +857,10 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
         ("https://example.org/a(https://example.org/b]", 60),
         ("(https://example.org/a(https://example.org/b)", 60),
         ("https://example.org/a?next=(https://example.org/b", 64),
+        ("https://example.org/a((https://example.org/b))", 64),
+        ("https://example.org/a([https://example.org/b])", 64),
+        ("https://example.org/a?next=((https://example.org/b))", 68),
+        ("https://example.org/a(foo?url=https://example.org/b)", 68),
         (
             "https://example.org/a?next=https://example.org/b(https://example.org/c)",
             84,
@@ -846,4 +910,49 @@ fn unclosed_or_nested_bracket_schemes_and_non_web_schemes_withhold_external_acti
         assert!(!has_external_action(&hit), "{bad}: {hit:?}");
         assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
     }
+
+    // Single-level embedded bracket inside outer wrapper or after IPv6 authority remains openable.
+    let outer_wrapped = at(
+        &[
+            "see (https://example.org/a?next=(https://example.org/b)) ok",
+            "",
+        ],
+        80,
+        (0, 12),
+    );
+    assert_eq!(
+        outer_wrapped.url.as_deref(),
+        Some("https://example.org/a?next=(https://example.org/b)")
+    );
+    assert_eq!(
+        outer_wrapped.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
+
+    let ipv6_nested = at(
+        &[
+            "see http://[::1]:8080/a?next=(https://example.org/b) ok",
+            "",
+        ],
+        80,
+        (0, 12),
+    );
+    assert_eq!(
+        ipv6_nested.url.as_deref(),
+        Some("http://[::1]:8080/a?next=(https://example.org/b)")
+    );
+    assert_eq!(
+        ipv6_nested.actions,
+        [
+            TextAction::ForwardOpen,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
 }

@@ -488,3 +488,43 @@ fn mixed_wrap_failed_continuations_and_inferred_unclosed_or_non_web_schemes_with
         }
     }
 }
+
+#[test]
+fn closed_multi_row_embedded_bracket_keeps_whole_openable_while_unclosed_prefix_candidate_is_copy_only()
+ {
+    for (r0, expected_primary) in [
+        (
+            "https://example.org/a(https://b.example/b",
+            TextAction::Open,
+        ),
+        (
+            "http://127.0.0.1:8080/a(https://b.example/b",
+            TextAction::ForwardOpen,
+        ),
+    ] {
+        let r1 = ")?x=1";
+        let whole = format!("{r0}{r1}");
+        let lines = [r0, r1, ""];
+        for touch in [(0, 5), (1, 3)] {
+            let hit = at(&lines, &[], r0.len() as i32, touch);
+            assert_eq!(hit.url.as_deref(), Some(whole.as_str()), "{r0} {touch:?}");
+            assert_eq!(
+                hit.actions,
+                [
+                    expected_primary,
+                    TextAction::CopyLink,
+                    TextAction::Share,
+                    TextAction::Paste,
+                ],
+                "{r0} {touch:?}"
+            );
+            assert_eq!(hit.candidates.len(), 1, "{r0} {touch:?}");
+            assert_eq!(hit.candidates[0].url, r0);
+            assert_eq!(
+                hit.candidates[0].actions,
+                [TextAction::CopyLink, TextAction::Paste],
+                "{r0} {touch:?}: candidate must not inherit outer closing bracket"
+            );
+        }
+    }
+}
