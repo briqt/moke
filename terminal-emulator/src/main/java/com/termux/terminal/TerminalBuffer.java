@@ -247,6 +247,40 @@ public final class TerminalBuffer {
         r.mWideCharSkippedLastCol = false;
     }
 
+    public void setMarginWrap(int row, int rightMargin) {
+        allocateFullLineIfNecessary(externalToInternalRow(row)).mMarginWrapRightCol = rightMargin;
+    }
+
+    public void clearMarginWrap(int row) {
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        if (r != null) r.mMarginWrapRightCol = -1;
+    }
+
+    public void clearAllMarginWraps() {
+        for (TerminalRow r : mLines) {
+            if (r != null) r.mMarginWrapRightCol = -1;
+        }
+    }
+
+    public boolean hasMarginWrap(int row, int rightMargin) {
+        if (rightMargin <= 0) return false;
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        return r != null && r.mMarginWrapRightCol == rightMargin;
+    }
+
+    public void shiftMarginWraps(int sy, int h, int dy, int rightMargin) {
+        if (h <= 0 || sy == dy) return;
+        boolean copyingUp = sy > dy;
+        for (int i = 0; i < h; i++) {
+            int offset = copyingUp ? i : (h - 1 - i);
+            if (hasMarginWrap(sy + offset, rightMargin)) {
+                setMarginWrap(dy + offset, rightMargin);
+            } else {
+                clearMarginWrap(dy + offset);
+            }
+        }
+    }
+
     public boolean hasWideCharSkippedLastCol(int row) {
         TerminalRow r = mLines[externalToInternalRow(row)];
         return r != null && r.mLineWrap && r.mWideCharSkippedLastCol;
@@ -530,11 +564,24 @@ public final class TerminalBuffer {
             throw new IllegalArgumentException(
                 "Illegal arguments! blockSet(" + sx + ", " + sy + ", " + w + ", " + h + ", " + val + ", " + mColumns + ", " + mScreenRows + ")");
         }
-        boolean clearsToRightEdge = (sx + w == mColumns) && (val == ' ');
+        if (w <= 0 || h <= 0) return;
         for (int y = 0; y < h; y++) {
+            int row = sy + y;
+            TerminalRow r = allocateFullLineIfNecessary(externalToInternalRow(row));
+            boolean wasWrapped = r.mLineWrap;
+            boolean wasDeadLastCol = wasWrapped && mColumns >= 2 && r.mWideCharSkippedLastCol;
+            int wrapBoundaryCol = wasDeadLastCol ? (mColumns - 2) : (mColumns - 1);
+            int marginBoundaryCol = r.mMarginWrapRightCol - 1;
+            int actualStart = (sx > 0 && r.wideDisplayCharacterStartingAt(sx - 1)) ? (sx - 1) : sx;
+            int actualEnd = (sx + w < mColumns && r.wideDisplayCharacterStartingAt(sx + w - 1)) ? (sx + w + 1) : (sx + w);
             for (int x = 0; x < w; x++)
-                setChar(sx + x, sy + y, val, style);
-            if (clearsToRightEdge) clearLineWrap(sy + y);
+                r.setChar(sx + x, val, style);
+            if (wasWrapped && ((actualStart <= wrapBoundaryCol && wrapBoundaryCol < actualEnd) || actualEnd == mColumns)) {
+                clearLineWrap(row);
+            }
+            if (marginBoundaryCol >= 0 && actualStart <= marginBoundaryCol && marginBoundaryCol < actualEnd) {
+                r.mMarginWrapRightCol = -1;
+            }
         }
     }
 

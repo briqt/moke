@@ -1386,7 +1386,7 @@ internal fun TerminalTopBarOverflowMenu(
         pasteSession?.revoke()
         pasteSession = null
     }
-    DisposableEffect(sessionKey, controller, lifecycleOwner) {
+    DisposableEffect(sessionKey, controller, lifecycleOwner, hostView) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
                 event == androidx.lifecycle.Lifecycle.Event.ON_STOP
@@ -1394,9 +1394,18 @@ internal fun TerminalTopBarOverflowMenu(
                 pasteSession?.revoke()
             }
         }
+        val hostFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            pasteSession?.onHostFocusChanged(focused)
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
+        if (hostView.viewTreeObserver.isAlive) {
+            hostView.viewTreeObserver.addOnWindowFocusChangeListener(hostFocusListener)
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (hostView.viewTreeObserver.isAlive) {
+                hostView.viewTreeObserver.removeOnWindowFocusChangeListener(hostFocusListener)
+            }
             pasteSession?.revoke()
         }
     }
@@ -1434,17 +1443,10 @@ internal fun TerminalTopBarOverflowMenu(
                     popupWindowFocused = focused
                     activePasteSession?.onPopupFocusChanged(focused)
                 }
-                val hostFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
-                    activePasteSession?.onHostFocusChanged(focused)
-                }
                 popupView.viewTreeObserver.addOnWindowFocusChangeListener(popupFocusListener)
-                hostView.viewTreeObserver.addOnWindowFocusChangeListener(hostFocusListener)
                 onDispose {
                     if (popupView.viewTreeObserver.isAlive) {
                         popupView.viewTreeObserver.removeOnWindowFocusChangeListener(popupFocusListener)
-                    }
-                    if (hostView.viewTreeObserver.isAlive) {
-                        hostView.viewTreeObserver.removeOnWindowFocusChangeListener(hostFocusListener)
                     }
                     activePasteSession?.revoke()
                 }

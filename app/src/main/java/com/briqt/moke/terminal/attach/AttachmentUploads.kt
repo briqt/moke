@@ -68,6 +68,8 @@ class AttachmentUploads(
 ) {
     private val appContext = context.applicationContext
     private val batches = ConcurrentHashMap<String, Batch>()
+    internal var uploaderForTest: (suspend (TermSession, List<Uri>, Batch) -> Pair<String, List<String>>)? = null
+    internal fun hasActiveBatch(id: String): Boolean = batches[id]?.job?.isActive == true
     private class Source(val uris: List<Uri>, val input: AttachmentInput?)
     private val sources = ConcurrentHashMap<String, Source>()
     private val pending = ConcurrentHashMap<String, List<Uri>>()
@@ -154,7 +156,12 @@ class AttachmentUploads(
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
         batch.job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = runCatching { withContext(Dispatchers.IO) { upload(ts, uris, batch) } }
+            val uploader = uploaderForTest
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    if (uploader != null) uploader(ts, uris, batch) else upload(ts, uris, batch)
+                }
+            }
             if (!batches.remove(ts.id, batch)) return@launch
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&

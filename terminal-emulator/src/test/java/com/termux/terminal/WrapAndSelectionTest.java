@@ -243,23 +243,68 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         assertEquals("abcdefg", mTerminal.getScreen().getTranscriptText());
     }
 
-    public void testMarginBackspaceScrollRegionGuardsDecalnHistoryAndTranscriptWordLookup() {
+    public void testMarginAutowrapBackspaceAndLifecycleInvalidation() {
         // SF2: Backspace across DECLRMM horizontal-margin autowrap rewinds cursor without physical mLineWrap.
         withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\b\bZ");
         assertLinesAre(" ABZ ", " D   ", "     ");
         assertFalse(mTerminal.getScreen().getLineWrap(0));
 
+        // MF-R2-3: ED (clear screen), alt-buffer switch, EL (erase line), DECLRMM reset, and in-place right-margin
+        // overwrite all invalidate stale margin wrap so subsequent BS stays on row 1.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[2J\033[2;1H\bZ");
+        assertLinesAre("     ", " Z   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?1049h\033[2;1H\bZ");
+        assertLinesAre("     ", " Z   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;1H\033[2K\033[2;1H\bZ");
+        assertLinesAre("     ", " Z   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?69l\033[?69h\033[2;4s\033[2;1H\bZ");
+        assertLinesAre(" ABC ", " Z   ", "     ");
+
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[1;3HX\033[2;1H\bZ");
+        assertLinesAre(" ABX ", " Z   ", "     ");
+
+        // Selective erase skipping a protected right-margin cell preserves margin autowrap backspace.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sAB\033[1\"qCD\033[0\"q\033[1;1H\033[?2K\033[2;1H\bZ");
+        assertLinesAre("   Z ", " D   ", "     ");
+    }
+
+    public void testScrollRegionBoundsIgnoredLineOpsAndMarginWideGlyphClipping() {
         // SF3: IL, DL, and RI outside the vertical scrolling region do not shift or scroll the region; RI above topMargin steps up.
         withTerminalSized(5, 4).enterString("11111\r\n22222\r\n33333\r\n44444\033[2;3r\033[1;1H\033[L\033[M\033M");
         assertLinesAre("11111", "22222", "33333", "44444");
         assertCursorAt(0, 0);
 
+        // SF-R2-2: Ignored IL/DL outside the scroll region preserve pending mAboutToAutoWrap state.
+        withTerminalSized(5, 3).enterString("\033[2;3rABCDE\033[LF");
+        assertLinesAre("ABCDE", "F    ", "     ");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("ABCDEF", mTerminal.getScreen().getTranscriptText());
+        withTerminalSized(5, 3).enterString("\033[2;3rABCDE\033[MF");
+        assertLinesAre("ABCDE", "F    ", "     ");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("ABCDEF", mTerminal.getScreen().getTranscriptText());
+
         // SF3: IL and DL inside DECLRMM left/right margins shift only the margin columns.
         withTerminalSized(5, 4).enterString("ABCDE\r\nFGHIJ\r\nKLMNO\r\nPQRST\033[2;3r\033[?69h\033[2;4s\033[2;2H\033[L");
-        assertLinesAre("ABCDE", "F   J", "KGHIJ".replace("KGHIJ", "KGHIO"), "PQRST");
+        assertLinesAre("ABCDE", "F   J", "KGHIO", "PQRST");
         withTerminalSized(5, 4).enterString("ABCDE\r\nFGHIJ\r\nKLMNO\r\nPQRST\033[2;3r\033[?69h\033[2;4s\033[2;2H\033[M");
         assertLinesAre("ABCDE", "FLMNJ", "K   O", "PQRST");
 
+        // SF-R2-2: Wide glyphs straddling right or left DECLRMM margins blank split destination cells on IL, DL, and RI.
+        withTerminalSized(5, 3).enterString("ABC中\r\nFGHIJ\r\nKLMNO\033[?69h\033[2;4s\033[1;2H\033[L");
+        assertLinesAre("A    ", "FBC J", "KGHIO");
+        withTerminalSized(5, 3).enterString("ABCDE\r\nFGH中\r\nKLMNO\033[?69h\033[2;4s\033[1;2H\033[M");
+        assertLinesAre("AGH E", "FLMN ", "K   O");
+        withTerminalSized(5, 3).enterString("ABC中\r\nFGHIJ\r\nKLMNO\033[?69h\033[2;4s\033[1;2H\033M");
+        assertLinesAre("A    ", "FBC J", "KGHIO");
+        withTerminalSized(5, 3).enterString("中\u0301CDE\r\nFGHIJ\r\nKLMNO\033[?69h\033[2;4s\033[1;2H\033[L");
+        assertLinesAre("    E", "F CDJ", "KGHIO");
+    }
+
+    public void testDecalnHistoryBoundaryAndNegativeTranscriptWordLookup() {
         // SF4: DECALN clears wrap between last transcript row (-1) and overwritten screen row 0.
         withTerminalSized(5, 4).enterString("abcdefghijklmnopqrstu\033#8");
         assertFalse(mTerminal.getScreen().getLineWrap(-1));
@@ -268,5 +313,49 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         // SF5: getWordAtLocation supports negative transcript row coordinates.
         withTerminalSized(5, 2).enterString("abcdefghijk");
         assertEquals("abcdefghijk", mTerminal.getScreen().getWordAtLocation(0, -1));
+    }
+
+    public void testWideGlyphProtectionInheritanceAndBoundaryEraseWrapBreaking() {
+        // MF-R2-1: Unprotected wide glyph overwriting a protected trailing cell does NOT inherit protection.
+        withTerminalSized(5, 3).enterString("abcd\033[1\"qX\033[0\"q\033[1;4H中F\033[1;1H\033[?2K");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("F", mTerminal.getScreen().getTranscriptText());
+
+        // Reverse direction: protected wide glyph overwriting unprotected cells protects both columns.
+        withTerminalSized(5, 3).enterString("abcXY\033[1;4H\033[1\"q中F\033[0\"q\033[1;1H\033[?2K");
+        assertTrue(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("中F", mTerminal.getScreen().getTranscriptText());
+
+        // Overwriting the leading half of a protected wide glyph with an unprotected width-1 char clears
+        // protection on the split trailing space so DECSEL erases the whole row and breaks wrap.
+        withTerminalSized(5, 3).enterString("abc\033[1\"q中F\033[0\"q\033[1;4HA\033[1;1H\033[?2K");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("F", mTerminal.getScreen().getTranscriptText());
+
+        // MF-R2-2: Partial erase of wide lead cell, effective last col before dead cell, and non-selective
+        // DECERA/DECFRA/ECH/EL on dead or boundary cells break stale soft-wrap.
+        withTerminalSized(5, 3).enterString("abc中F\033[1;4;1;4${");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abc\nF", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcd中\033[1;4;1;4${");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abc\n中", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcd中\033[1;5;1;5$z");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abcd\n中", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcd中\033[88;1;5;1;5$x");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abcdX\n中", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abc中F\033[1;4H\033[1X");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abc\nF", mTerminal.getScreen().getTranscriptText());
+
+        withTerminalSized(5, 3).enterString("abcd中\033[1;4H\033[1X");
+        assertFalse(mTerminal.getScreen().getLineWrap(0));
+        assertEquals("abc\n中", mTerminal.getScreen().getTranscriptText());
     }
 }

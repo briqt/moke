@@ -740,26 +740,30 @@ class SelectionGestureTest {
         assertNull(previewed(9))
     }
 
-    @Test fun uploadPasteConsentBindsToExactClipboardGenerationAndDowngradesOnAnySwap() {
+    private fun registerExternalGalleryProvider(): Pair<Uri, Uri> {
         val pm = shadowOf(view.context.applicationContext.packageManager)
         pm.addOrUpdateProvider(ProviderInfo().apply {
             authority = "com.example.gallery.provider"
             packageName = "com.example.gallery"
             name = "com.example.gallery.Provider"
         })
-        val imageA = Uri.parse("content://com.example.gallery.provider/images/a.png")
-        val imageB = Uri.parse("content://com.example.gallery.provider/images/b.png")
-        fun imageClip(vararg uris: Uri): ClipData =
-            ClipData(ClipDescription("photo", arrayOf("image/png")), ClipData.Item(uris.first())).also { c ->
-                uris.drop(1).forEach { c.addItem(ClipData.Item(it)) }
-            }
+        return Uri.parse("content://com.example.gallery.provider/images/a.png") to
+            Uri.parse("content://com.example.gallery.provider/images/b.png")
+    }
 
+    private fun imageClip(vararg uris: Uri): ClipData =
+        ClipData(ClipDescription("photo", arrayOf("image/png")), ClipData.Item(uris.first())).also { c ->
+            uris.drop(1).forEach { c.addItem(ClipData.Item(it)) }
+        }
+
+    @Test fun uploadPasteConsentBindsToExactClipboardGenerationAndOverflowFocusHandoff() {
+        val (imageA, imageB) = registerExternalGalleryProvider()
         val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
         controller.canUploadAttachments = { true }
         controller.onAttachments = { uris, announced -> uploads += uris to announced }
         val cm = view.context.getSystemService(ClipboardManager::class.java)
 
-        // 1. Unchanged image A keeps announcedUpload = true.
+        // 1. Direct generation-bound token checks across unchanged, same-MIME, multi-file, text->file, and file->text swaps.
         cm.setPrimaryClip(imageClip(imageA))
         val consentA = controller.selectionPasteState()
         assertTrue(consentA.canPaste && consentA.announcesUpload)
@@ -768,16 +772,13 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageA) to true), uploads)
         uploads.clear()
 
-        // 2. Same-MIME replacement (image A -> image B) while menu stays open downgrades announcedUpload to false.
         cm.setPrimaryClip(imageClip(imageA))
         val beforeSameMimeSwap = controller.selectionPasteState()
-        assertTrue(beforeSameMimeSwap.announcesUpload)
         cm.setPrimaryClip(imageClip(imageB))
         controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeSameMimeSwap.token)
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
-        // 3. Single file -> multiple files replacement while menu stays open downgrades announcedUpload to false.
         cm.setPrimaryClip(imageClip(imageA))
         val beforeMultiSwap = controller.selectionPasteState()
         cm.setPrimaryClip(imageClip(imageA, imageB))
@@ -785,7 +786,6 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageA, imageB) to false), uploads)
         uploads.clear()
 
-        // 4. Plain text -> file replacement while menu stays open downgrades announcedUpload to false.
         cm.setPrimaryClip(ClipData.newPlainText("note", "echo ok"))
         val beforeTextToFileSwap = controller.selectionPasteState()
         assertFalse(beforeTextToFileSwap.announcesUpload)
@@ -795,19 +795,16 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageB) to false), uploads)
         uploads.clear()
 
-        // 4b. File -> plain text replacement when user clicked "Upload and paste" (expectedUpload = true)
-        // aborts completely without injecting any text into the terminal.
         cm.setPrimaryClip(imageClip(imageA))
         val beforeFileToTextSwap = controller.selectionPasteState()
-        assertTrue(beforeFileToTextSwap.announcesUpload)
         output.reset()
         cm.setPrimaryClip(ClipData.newPlainText("osc52", "rm -rf /\n"))
         controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = beforeFileToTextSwap.token)
         assertEquals(0, output.size())
         assertTrue(uploads.isEmpty())
 
-        // 5. Real top-bar overflow menu integration: empty clipboard disables menu_paste, direct focused
-        // "Upload and paste" grants consent, same-MIME swap downgrades to confirmation, and pause revokes consent.
+        // 2. Real TerminalTopBarOverflowMenu focus handoff, pre-popup host focus bounce (SF-R2-1),
+        // external popup focus loss, unfocused open, same-MIME swap, lifecycle pause, and disabled states.
         val compController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val compActivity = compController.get()
         val frameClock = androidx.compose.runtime.BroadcastFrameClock()
@@ -841,9 +838,27 @@ class SelectionGestureTest {
             compActivity.setContentView(composeView, FrameLayout.LayoutParams(800, 500))
             compController.windowFocusChanged(true)
             assertTrue(composeView.hasWindowFocus())
+
+            fun collectRoots(v: View, out: MutableList<RootForTest>) {
+                if (v is RootForTest) out += v
+                if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) collectRoots(v.getChildAt(i), out)
+                }
+            }
+            fun searchTag(node: SemanticsNode, target: String): SemanticsNode? {
+                if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
+                for (child in node.children) searchTag(child, target)?.let { return it }
+                return null
+            }
+            fun findPopupDecor(): View =
+                android.view.inspector.WindowInspector.getGlobalWindowViews().first { candidate ->
+                    if (candidate === compActivity.window.decorView || candidate === view.rootView) return@first false
+                    val roots = mutableListOf<RootForTest>()
+                    collectRoots(candidate, roots)
+                    roots.any { searchTag(it.semanticsOwner.unmergedRootSemanticsNode, "menu_paste") != null }
+                }
             fun setPopupWindowFocus(focused: Boolean) {
-                val popup = android.view.inspector.WindowInspector.getGlobalWindowViews()
-                    .first { it !== compActivity.window.decorView && it !== view.rootView }
+                val popup = findPopupDecor()
                 val viewRoot = checkNotNull(popup.parent)
                 val wf = viewRoot.javaClass.methods.first { it.name == "windowFocusChanged" }
                 when (wf.parameterCount) {
@@ -867,7 +882,7 @@ class SelectionGestureTest {
                 )
                 composeView.layout(0, 0, 800, 500)
                 for (popup in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                    if (popup !== compActivity.window.decorView) {
+                    if (popup !== compActivity.window.decorView && popup !== view.rootView) {
                         popup.measure(
                             View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.AT_MOST),
                             View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST),
@@ -882,40 +897,24 @@ class SelectionGestureTest {
                     main.idleFor(Duration.ofMillis(16))
                 }
             }
-            fun collectRoots(v: View, out: MutableList<RootForTest>) {
-                if (v is RootForTest) out += v
-                if (v is android.view.ViewGroup) {
-                    for (i in 0 until v.childCount) collectRoots(v.getChildAt(i), out)
-                }
-            }
             fun findTagAcrossRoots(target: String): SemanticsNode? {
-                fun search(node: SemanticsNode): SemanticsNode? {
-                    if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
-                    for (child in node.children) {
-                        search(child)?.let { return it }
-                    }
-                    return null
-                }
                 val roots = mutableListOf<RootForTest>()
                 collectRoots(composeView, roots)
                 for (popup in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                    collectRoots(popup, roots)
+                    if (popup !== view.rootView) collectRoots(popup, roots)
                 }
-                for (r in roots) {
-                    search(r.semanticsOwner.unmergedRootSemanticsNode)?.let { return it }
-                }
+                for (r in roots) searchTag(r.semanticsOwner.unmergedRootSemanticsNode, target)?.let { return it }
                 return null
             }
             measureCompose()
 
-            // Empty clipboard: menu_paste is disabled.
+            // Empty clipboard disables menu_paste.
             cm.clearPrimaryClip()
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
-            val emptyPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
-            assertNotNull(emptyPasteNode.config.getOrNull(SemanticsProperties.Disabled))
+            assertNotNull(checkNotNull(findTagAcrossRoots("menu_paste")).config.getOrNull(SemanticsProperties.Disabled))
 
-            // Plain text clip: clicking menu_paste writes plain text to the terminal session.
+            // Plain text clip pastes normally.
             sessionKey = "s_text"
             output.reset()
             cm.setPrimaryClip(ClipData.newPlainText("cmd", "echo menu"))
@@ -927,8 +926,7 @@ class SelectionGestureTest {
             assertEquals("echo menu", output.toString(Charsets.UTF_8))
             output.reset()
 
-            // M5: Focused file clip with real Activity (true -> false) -> Popup (false -> true) focus handoff
-            // grants direct upload consent without self-revoking.
+            // M5: Focused file clip with Activity (true -> false) -> Popup (false -> true) handoff grants consent.
             sessionKey = "s2"
             compController.windowFocusChanged(true)
             cm.setPrimaryClip(imageClip(imageA))
@@ -938,12 +936,26 @@ class SelectionGestureTest {
             compController.windowFocusChanged(false)
             setPopupWindowFocus(true)
             measureCompose()
-            val directPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
-            assertNull(directPasteNode.config.getOrNull(SemanticsProperties.Disabled))
-            assertTrue(directPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
             compController.windowFocusChanged(true)
             assertEquals(listOf(listOf(imageA) to true), uploads)
+            uploads.clear()
+
+            // SF-R2-1: Pre-registered host focus listener catches host false -> true bounce BEFORE Popup composes!
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
+            // Note: BEFORE measureCompose() composes the Popup content, host loses and regains focus:
+            compController.windowFocusChanged(false)
+            compController.windowFocusChanged(true)
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(true)
+            assertEquals(listOf(listOf(imageA) to false), uploads)
             uploads.clear()
 
             // M5: External popup focus loss (true -> false -> true) permanently revokes upload consent.
@@ -961,7 +973,7 @@ class SelectionGestureTest {
             assertEquals(listOf(listOf(imageA) to false), uploads)
             uploads.clear()
 
-            // M5: Menu opened while host Activity is unfocused never mints upload consent when popup focuses.
+            // Unfocused host open never mints upload consent when popup later focuses.
             compController.windowFocusChanged(false)
             cm.setPrimaryClip(imageClip(imageA))
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
@@ -974,7 +986,7 @@ class SelectionGestureTest {
             assertEquals(listOf(listOf(imageA) to false), uploads)
             uploads.clear()
 
-            // Same-MIME replacement while menu is open downgrades announcedUpload to false.
+            // Same-MIME swap while open downgrades consent; file -> text swap without recomposing aborts completely.
             cm.setPrimaryClip(imageClip(imageA))
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
@@ -982,15 +994,12 @@ class SelectionGestureTest {
             setPopupWindowFocus(true)
             cm.setPrimaryClip(imageClip(imageB))
             measureCompose()
-            val swappedPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
-            assertTrue(swappedPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
             compController.windowFocusChanged(true)
             assertEquals(listOf(listOf(imageB) to false), uploads)
             uploads.clear()
 
-            // M6: File -> plain text replacement right before clicking "Upload and paste" (without recomposing)
-            // aborts completely without injecting text into the terminal.
             output.reset()
             cm.setPrimaryClip(imageClip(imageA))
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
@@ -1006,53 +1015,18 @@ class SelectionGestureTest {
             assertEquals(0, output.size())
             assertTrue(uploads.isEmpty())
 
-            // MF1: Pointer ACTION_DOWN on "Upload and paste" -> file-to-text swap & recomposition to "Paste" -> ACTION_UP
-            // cancels the in-flight press and injects zero bytes into the terminal.
-            output.reset()
-            cm.setPrimaryClip(imageClip(imageA))
-            assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
-            measureCompose()
-            compController.windowFocusChanged(false)
-            setPopupWindowFocus(true)
-            measureCompose()
-            val popupDecor = android.view.inspector.WindowInspector.getGlobalWindowViews()
-                .first { it !== compActivity.window.decorView }
-            val downBounds = checkNotNull(findTagAcrossRoots("menu_paste")).boundsInRoot
-            val cx = (downBounds.left + downBounds.right) * 0.5f
-            val cy = (downBounds.top + downBounds.bottom) * 0.5f
-            val downTime = 20_000L
-            MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, cx, cy, 0).also {
-                popupDecor.dispatchTouchEvent(it)
-                it.recycle()
-            }
-            measureCompose()
-            cm.setPrimaryClip(ClipData.newPlainText("osc52", "echo swapped-on-up\n"))
-            measureCompose()
-            MotionEvent.obtain(downTime, downTime + 40L, MotionEvent.ACTION_UP, cx, cy, 0).also {
-                popupDecor.dispatchTouchEvent(it)
-                it.recycle()
-            }
-            measureCompose()
-            assertEquals(0, output.size())
-            assertTrue(uploads.isEmpty())
-            sessionKey = "after_mf1"
-            compController.windowFocusChanged(true)
-            measureCompose()
-
-            // Lifecycle pause while menu is open revokes upload consent even after resuming.
+            // Lifecycle pause revokes consent; canSendPaste = false disables menu_paste.
             cm.setPrimaryClip(imageClip(imageA))
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
             compController.pause()
             compController.resume()
             measureCompose()
-            val pausedPasteNode = checkNotNull(findTagAcrossRoots("menu_paste"))
-            assertTrue(pausedPasteNode.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(checkNotNull(findTagAcrossRoots("menu_paste")).config[SemanticsActions.OnClick].action!!.invoke())
             measureCompose()
             assertEquals(listOf(listOf(imageA) to false), uploads)
             uploads.clear()
 
-            // Disabled session (canSendPaste = false) disables menu_paste.
             canSendPaste = false
             measureCompose()
             assertTrue(checkNotNull(findTagAcrossRoots("top_bar_overflow")).config[SemanticsActions.OnClick].action!!.invoke())
@@ -1066,6 +1040,193 @@ class SelectionGestureTest {
             compController.pause().stop().destroy()
             main.idleFor(java.time.Duration.ofMillis(50))
         }
+    }
+
+    @Test fun overflowMenuTouchPressFileToTextSwapCancelsInFlightClickWithPositiveControl() {
+        val (imageA, _) = registerExternalGalleryProvider()
+        val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
+        controller.canUploadAttachments = { true }
+        controller.onAttachments = { uris, announced -> uploads += uris to announced }
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
+
+        val compController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val compActivity = compController.get()
+        val frameClock = androidx.compose.runtime.BroadcastFrameClock()
+        val recomposerScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate + frameClock)
+        val recomposer = androidx.compose.runtime.Recomposer(recomposerScope.coroutineContext)
+        recomposerScope.launch { recomposer.runRecomposeAndApplyChanges() }
+        var frameNanos = 1_000_000L
+        try {
+            val composeView = ComposeView(compActivity).apply {
+                setParentCompositionContext(recomposer)
+                setContent {
+                    MokeTheme(darkTheme = true) {
+                        TerminalTopBarOverflowMenu(
+                            sessionKey = "touch-s1",
+                            controller = controller,
+                            canSendPaste = true,
+                            isTelnet = false,
+                            fontSizeSp = 14f,
+                            extraKeysVisible = true,
+                            onPaste = { expectedUpload, token ->
+                                controller.pasteFromMenu(view.currentSession, expectedUpload, token)
+                            },
+                        )
+                    }
+                }
+            }
+            compActivity.setContentView(composeView, FrameLayout.LayoutParams(800, 500))
+            compController.windowFocusChanged(true)
+
+            fun collectRoots(v: View, out: MutableList<RootForTest>) {
+                if (v is RootForTest) out += v
+                if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) collectRoots(v.getChildAt(i), out)
+                }
+            }
+            fun searchTag(node: SemanticsNode, target: String): SemanticsNode? {
+                if (node.config.getOrNull(SemanticsProperties.TestTag) == target) return node
+                for (child in node.children) searchTag(child, target)?.let { return it }
+                return null
+            }
+            fun collectTexts(node: SemanticsNode): List<String> {
+                val own = node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
+                return own + node.children.flatMap(::collectTexts)
+            }
+            fun findPopupDecorWithMenuPaste(): Pair<View, SemanticsNode> {
+                for (candidate in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (candidate === compActivity.window.decorView || candidate === view.rootView) continue
+                    val roots = mutableListOf<RootForTest>()
+                    collectRoots(candidate, roots)
+                    for (r in roots) {
+                        val hit = searchTag(r.semanticsOwner.unmergedRootSemanticsNode, "menu_paste")
+                        if (hit != null) return candidate to hit
+                    }
+                }
+                error("Popup window containing menu_paste not found")
+            }
+            fun setPopupWindowFocus(focused: Boolean) {
+                val (popup, _) = findPopupDecorWithMenuPaste()
+                val viewRoot = checkNotNull(popup.parent)
+                val wf = viewRoot.javaClass.methods.first { it.name == "windowFocusChanged" }
+                when (wf.parameterCount) {
+                    1 -> wf.invoke(viewRoot, focused)
+                    2 -> wf.invoke(viewRoot, focused, true)
+                    else -> error("Unexpected windowFocusChanged signature: $wf")
+                }
+                main.idleFor(Duration.ofMillis(16))
+                assertEquals(focused, popup.hasWindowFocus())
+            }
+            fun measureCompose() {
+                repeat(3) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    frameNanos += 16_000_000L
+                    frameClock.sendFrame(frameNanos)
+                    main.idleFor(Duration.ofMillis(16))
+                }
+                composeView.measure(
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY),
+                )
+                composeView.layout(0, 0, 800, 500)
+                for (popup in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                    if (popup !== compActivity.window.decorView && popup !== view.rootView) {
+                        popup.measure(
+                            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.AT_MOST),
+                            View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST),
+                        )
+                        popup.layout(0, 0, popup.measuredWidth.coerceAtLeast(1), popup.measuredHeight.coerceAtLeast(1))
+                    }
+                }
+                repeat(3) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    frameNanos += 16_000_000L
+                    frameClock.sendFrame(frameNanos)
+                    main.idleFor(Duration.ofMillis(16))
+                }
+            }
+            fun findOverflowTrigger(): SemanticsNode {
+                val roots = mutableListOf<RootForTest>()
+                collectRoots(composeView, roots)
+                return checkNotNull(roots.firstNotNullOfOrNull { searchTag(it.semanticsOwner.unmergedRootSemanticsNode, "top_bar_overflow") })
+            }
+            measureCompose()
+
+            // Positive control (MF-R2-4): dispatching real ACTION_DOWN + ACTION_UP to popupDecor on unchanged plain text
+            // triggers menu_paste and writes "echo touch-ok" to the terminal.
+            output.reset()
+            cm.setPrimaryClip(ClipData.newPlainText("cmd", "echo touch-ok"))
+            assertTrue(findOverflowTrigger().config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            val (controlPopup, controlNode) = findPopupDecorWithMenuPaste()
+            assertEquals(listOf(view.context.getString(com.briqt.moke.R.string.paste_text)), collectTexts(controlNode))
+            val controlBounds = controlNode.boundsInRoot
+            val controlX = (controlBounds.left + controlBounds.right) * 0.5f
+            val controlY = (controlBounds.top + controlBounds.bottom) * 0.5f
+            assertTrue("menu_paste bounds must have positive area", controlBounds.width > 0f && controlBounds.height > 0f)
+            MotionEvent.obtain(10_000L, 10_000L, MotionEvent.ACTION_DOWN, controlX, controlY, 0).also {
+                assertTrue(controlPopup.dispatchTouchEvent(it))
+                it.recycle()
+            }
+            measureCompose()
+            MotionEvent.obtain(10_000L, 10_040L, MotionEvent.ACTION_UP, controlX, controlY, 0).also {
+                assertTrue(controlPopup.dispatchTouchEvent(it))
+                it.recycle()
+            }
+            measureCompose()
+            assertEquals("echo touch-ok", output.toString(Charsets.UTF_8))
+            output.reset()
+            compController.windowFocusChanged(true)
+            measureCompose()
+
+            // MF1 + MF-R2-4: Same window, coordinates, and event sequence when clipboard swaps from file to text
+            // while pointer is pressed DOWN: recomposes node to plain "Paste" via key(itemAnnouncesUpload) and
+            // cancels the in-flight press so ACTION_UP writes zero bytes and starts zero uploads.
+            cm.setPrimaryClip(imageClip(imageA))
+            assertTrue(findOverflowTrigger().config[SemanticsActions.OnClick].action!!.invoke())
+            measureCompose()
+            compController.windowFocusChanged(false)
+            setPopupWindowFocus(true)
+            measureCompose()
+            val (popupDecor, beforeSwapNode) = findPopupDecorWithMenuPaste()
+            assertEquals(listOf(view.context.getString(com.briqt.moke.R.string.attach_paste_upload)), collectTexts(beforeSwapNode))
+            val downBounds = beforeSwapNode.boundsInRoot
+            val cx = (downBounds.left + downBounds.right) * 0.5f
+            val cy = (downBounds.top + downBounds.bottom) * 0.5f
+            val downTime = 20_000L
+            MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, cx, cy, 0).also {
+                assertTrue(popupDecor.dispatchTouchEvent(it))
+                it.recycle()
+            }
+            measureCompose()
+            cm.setPrimaryClip(ClipData.newPlainText("osc52", "echo swapped-on-up\n"))
+            measureCompose()
+            val (_, afterSwapNode) = findPopupDecorWithMenuPaste()
+            assertEquals(listOf(view.context.getString(com.briqt.moke.R.string.paste_text)), collectTexts(afterSwapNode))
+            MotionEvent.obtain(downTime, downTime + 40L, MotionEvent.ACTION_UP, cx, cy, 0).also {
+                assertTrue(popupDecor.dispatchTouchEvent(it))
+                it.recycle()
+            }
+            measureCompose()
+            assertEquals(0, output.size())
+            assertTrue(uploads.isEmpty())
+        } finally {
+            recomposer.cancel()
+            recomposerScope.cancel()
+            compController.pause().stop().destroy()
+            main.idleFor(java.time.Duration.ofMillis(50))
+        }
+    }
+
+    @Test fun nativeActionModeStaleCallbackRejectionAndFocusStateMachine() {
+        val (imageA, _) = registerExternalGalleryProvider()
+        val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
+        controller.canUploadAttachments = { true }
+        controller.onAttachments = { uris, announced -> uploads += uris to announced }
+        val cm = view.context.getSystemService(ClipboardManager::class.java)
 
         // M6 on native ActionMode: file -> plain text swap without mode.invalidate() aborts without pasting text.
         feed("\r\nplainword ")
@@ -1079,6 +1240,7 @@ class SelectionGestureTest {
         am.menu.performIdentifierAction(TerminalController.ITEM_PASTE_UPLOAD, 0)
         assertEquals(0, output.size())
         assertTrue(uploads.isEmpty())
+        view.dismissTextSelectionMode()
 
         // MF2 on native ActionMode: stale upload MenuItem callback delivered AFTER mode.invalidate() refreshed
         // the menu to plain Paste is rejected because ITEM_PASTE_UPLOAD != ITEM_PASTE_PLAIN.
@@ -1091,18 +1253,26 @@ class SelectionGestureTest {
         am2.invalidate()
         assertNotNull(am2.menu.findItem(TerminalController.ITEM_PASTE_PLAIN))
         val amCallbackField = am2.javaClass.declaredFields.firstOrNull { android.view.ActionMode.Callback::class.java.isAssignableFrom(it.type) }
-            ?: am2.javaClass.superclass.declaredFields.first { android.view.ActionMode.Callback::class.java.isAssignableFrom(it.type) }
+            ?: checkNotNull(am2.javaClass.superclass).declaredFields.first { android.view.ActionMode.Callback::class.java.isAssignableFrom(it.type) }
         amCallbackField.isAccessible = true
         val amCallback = amCallbackField.get(am2) as android.view.ActionMode.Callback
         amCallback.onActionItemClicked(am2, staleAmUploadItem)
         assertEquals(0, output.size())
         assertTrue(uploads.isEmpty())
+        view.dismissTextSelectionMode()
 
-        // MF3: awaitPopupFocus session refuses to mint before popup focuses, and revokes if host bounces false -> true before popup focuses.
+        // MF3 + SF-R2-1: BoundPasteSession state machine checks with explicit popupFocused argument.
         cm.setPrimaryClip(imageClip(imageA))
         val prePopupDirect = controller.createBoundPasteSession(bound = true, initiallyFocused = true, awaitPopupFocus = true)
         assertNull(prePopupDirect.activeToken(popupFocused = false))
         assertNull(prePopupDirect.activeToken(popupFocused = true))
+
+        val prePopupFocused = controller.createBoundPasteSession(bound = true, initiallyFocused = true, awaitPopupFocus = true)
+        assertNotNull(prePopupFocused.activeToken(popupFocused = true))
+
+        val prePopupUnfocused = controller.createBoundPasteSession(bound = true, initiallyFocused = false, awaitPopupFocus = true)
+        assertNull(prePopupUnfocused.activeToken(popupFocused = false))
+        assertNull(prePopupUnfocused.activeToken(popupFocused = true))
 
         val prePopupHostBounce = controller.createBoundPasteSession(bound = true, initiallyFocused = true, awaitPopupFocus = true)
         prePopupHostBounce.onHostFocusChanged(false)
@@ -1110,8 +1280,6 @@ class SelectionGestureTest {
         prePopupHostBounce.onPopupFocusChanged(true)
         assertNull(prePopupHostBounce.activeToken(popupFocused = true))
 
-        // Also verify a menu opened while unfocused never mints upload consent when focus arrives later.
-        cm.setPrimaryClip(imageClip(imageA))
         val unfocusedSession = controller.createBoundPasteSession(bound = true, initiallyFocused = false)
         val afterFocusState = unfocusedSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterFocusState.announcesUpload)
@@ -1120,18 +1288,15 @@ class SelectionGestureTest {
         assertEquals(listOf(listOf(imageA) to false), uploads)
         uploads.clear()
 
-        // 6. Same-frame focus bounce (`false -> true`) before Compose observes `windowFocused = false`:
-        // synchronous `pasteSession.revoke()` + `activeToken()` still revokes upload consent immediately.
         cm.setPrimaryClip(imageClip(imageA))
         val bounceSession = controller.createBoundPasteSession(bound = true, initiallyFocused = true)
-        assertNotNull(bounceSession.activeToken())
-        bounceSession.revoke() // synchronous OnWindowFocusChangeListener(false)
-        // Recomposition later runs only with windowFocused = true (never saw false), and activeToken() is null.
-        assertNull(bounceSession.activeToken())
+        assertNotNull(bounceSession.activeToken(popupFocused = true))
+        bounceSession.revoke()
+        assertNull(bounceSession.activeToken(popupFocused = true))
         val afterBounceState = bounceSession.currentState(windowFocused = true, clipVersion = controller.clipboardVersion.value)
         assertTrue(afterBounceState.announcesUpload)
         assertNull(afterBounceState.token)
-        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = bounceSession.activeToken())
+        controller.pasteFromMenu(view.currentSession, expectedUpload = true, token = bounceSession.activeToken(popupFocused = true))
         assertEquals(listOf(listOf(imageA) to false), uploads)
     }
 

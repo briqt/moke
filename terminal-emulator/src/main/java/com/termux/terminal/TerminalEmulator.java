@@ -272,34 +272,7 @@ public final class TerminalEmulator {
      * this will move to the next line.
      */
     private boolean mAboutToAutoWrap;
-    /** Tracks autowrap within active DECLRMM horizontal margins without marking the physical row wrapped. */
-    private boolean[] mMarginLineWrap = new boolean[0];
-
-    private boolean getMarginLineWrap(int row) {
-        return row >= 0 && row < mMarginLineWrap.length && mMarginLineWrap[row];
-    }
-
-    private void setMarginLineWrap(int row, boolean wrapped) {
-        if (row < 0) return;
-        if (row >= mMarginLineWrap.length) {
-            if (!wrapped) return;
-            mMarginLineWrap = Arrays.copyOf(mMarginLineWrap, Math.max(mRows, row + 1));
-        }
-        mMarginLineWrap[row] = wrapped;
-    }
-
-    private void clearAllMarginLineWraps() {
-        Arrays.fill(mMarginLineWrap, false);
-    }
-
-    private void shiftMarginLineWraps(int sy, int h, int dy) {
-        if (h <= 0 || sy == dy) return;
-        boolean copyingUp = sy > dy;
-        for (int i = 0; i < h; i++) {
-            int offset = copyingUp ? i : (h - 1 - i);
-            setMarginLineWrap(dy + offset, getMarginLineWrap(sy + offset));
-        }
-    }
+    private int[] mScratchGlyphWidths = new int[0];
 
     /**
      * If the cursor blinking is enabled. It requires cursor itself to be enabled, which is controlled
@@ -509,6 +482,8 @@ public final class TerminalEmulator {
             mRightMargin = mColumns;
         }
 
+        mMainBuffer.clearAllMarginWraps();
+        mAltBuffer.clearAllMarginWraps();
         resizeScreen();
     }
 
@@ -833,8 +808,8 @@ public final class TerminalEmulator {
                             mScreen.clearLineWrap(previousRow);
                             setCursorRowCol(previousRow, mRightMargin - 1);
                         }
-                    } else if (previousRow >= mTopMargin && getMarginLineWrap(previousRow)) {
-                        setMarginLineWrap(previousRow, false);
+                    } else if (previousRow >= mTopMargin && mScreen.hasMarginWrap(previousRow, mRightMargin)) {
+                        mScreen.clearMarginWrap(previousRow);
                         setCursorRowCol(previousRow, mRightMargin - 1);
                     }
                 } else {
@@ -1466,6 +1441,7 @@ public final class TerminalEmulator {
                 if (!setting) {
                     mLeftMargin = 0;
                     mRightMargin = mColumns;
+                    mScreen.clearAllMarginWraps();
                 }
                 break;
             case 1000:
@@ -1652,7 +1628,6 @@ public final class TerminalEmulator {
                 for (int row = 0; row < mRows; row++) {
                     mScreen.clearLineWrap(row);
                 }
-                clearAllMarginLineWraps();
                 break;
             default:
                 unknownSequence(b);
@@ -1889,10 +1864,10 @@ public final class TerminalEmulator {
                 break;
             case 'L': // "${CSI}{N}L" - insert ${N} lines (IL).
             {
-                mAboutToAutoWrap = false;
                 if (mCursorRow < mTopMargin || mCursorRow >= mBottomMargin || mCursorCol < mLeftMargin || mCursorCol >= mRightMargin) {
                     break;
                 }
+                mAboutToAutoWrap = false;
                 int linesAfterCursor = mBottomMargin - mCursorRow;
                 int linesToInsert = Math.min(getArg0(1), linesAfterCursor);
                 if (linesToInsert > 0) {
@@ -1911,25 +1886,24 @@ public final class TerminalEmulator {
                     } else {
                         int width = mRightMargin - mLeftMargin;
                         if (mCursorRow > mTopMargin) {
-                            setMarginLineWrap(mCursorRow - 1, false);
+                            mScreen.clearMarginWrap(mCursorRow - 1);
                         }
                         mScreen.blockCopy(mLeftMargin, mCursorRow, width, linesToMove, mLeftMargin, mCursorRow + linesToInsert);
-                        shiftMarginLineWraps(mCursorRow, linesToMove, mCursorRow + linesToInsert);
+                        mScreen.shiftMarginWraps(mCursorRow, linesToMove, mCursorRow + linesToInsert, mRightMargin);
                         if (linesToMove > 0) {
-                            setMarginLineWrap(mBottomMargin - 1, false);
+                            mScreen.clearMarginWrap(mBottomMargin - 1);
                         }
                         blockClear(mLeftMargin, mCursorRow, width, linesToInsert);
-                        for (int r = 0; r < linesToInsert; r++) setMarginLineWrap(mCursorRow + r, false);
                     }
                 }
             }
             break;
             case 'M': // "${CSI}${N}M" - delete N lines (DL).
             {
-                mAboutToAutoWrap = false;
                 if (mCursorRow < mTopMargin || mCursorRow >= mBottomMargin || mCursorCol < mLeftMargin || mCursorCol >= mRightMargin) {
                     break;
                 }
+                mAboutToAutoWrap = false;
                 int linesAfterCursor = mBottomMargin - mCursorRow;
                 int linesToDelete = Math.min(getArg0(1), linesAfterCursor);
                 if (linesToDelete > 0) {
@@ -1948,15 +1922,14 @@ public final class TerminalEmulator {
                     } else {
                         int width = mRightMargin - mLeftMargin;
                         if (mCursorRow > mTopMargin) {
-                            setMarginLineWrap(mCursorRow - 1, false);
+                            mScreen.clearMarginWrap(mCursorRow - 1);
                         }
                         mScreen.blockCopy(mLeftMargin, mCursorRow + linesToDelete, width, linesToMove, mLeftMargin, mCursorRow);
-                        shiftMarginLineWraps(mCursorRow + linesToDelete, linesToMove, mCursorRow);
+                        mScreen.shiftMarginWraps(mCursorRow + linesToDelete, linesToMove, mCursorRow, mRightMargin);
                         if (linesToMove > 0) {
-                            setMarginLineWrap(mCursorRow + linesToMove - 1, false);
+                            mScreen.clearMarginWrap(mCursorRow + linesToMove - 1);
                         }
                         blockClear(mLeftMargin, mCursorRow + linesToMove, width, linesToDelete);
-                        for (int r = 0; r < linesToDelete; r++) setMarginLineWrap(mCursorRow + linesToMove + r, false);
                     }
                 }
             }
@@ -2105,8 +2078,13 @@ public final class TerminalEmulator {
             case 's':
                 if (isDecsetInternalBitSet(DECSET_BIT_LEFTRIGHT_MARGIN_MODE)) {
                     // Set left and right margins (DECSLRM - http://www.vt100.net/docs/vt510-rm/DECSLRM).
-                    mLeftMargin = Math.min(getArg0(1) - 1, mColumns - 2);
-                    mRightMargin = Math.max(mLeftMargin + 1, Math.min(getArg1(mColumns), mColumns));
+                    int newLeft = Math.min(getArg0(1) - 1, mColumns - 2);
+                    int newRight = Math.max(newLeft + 1, Math.min(getArg1(mColumns), mColumns));
+                    if (newLeft != mLeftMargin || newRight != mRightMargin) {
+                        mScreen.clearAllMarginWraps();
+                    }
+                    mLeftMargin = newLeft;
+                    mRightMargin = newRight;
                     // DECSLRM moves the cursor to column 1, line 1 of the page.
                     setCursorPosition(0, 0);
                 } else {
@@ -2596,7 +2574,7 @@ public final class TerminalEmulator {
         boolean selective,
         boolean keepVisualAttributes
     ) {
-        if (row < 0 || row >= mRows) return;
+        if (row < 0 || row >= mRows || mColumns <= 0) return;
         int start = Math.max(0, colStart);
         int end = Math.min(mColumns, colEnd);
         if (start >= end) return;
@@ -2604,44 +2582,70 @@ public final class TerminalEmulator {
         boolean wasWrapped = mScreen.getLineWrap(row);
         boolean wasDeadLastCol = wasWrapped && mColumns >= 2 && mScreen.hasWideCharSkippedLastCol(row);
         int wrapBoundaryCol = wasDeadLastCol ? (mColumns - 2) : (mColumns - 1);
-        boolean boundaryModified = false;
-        for (int col = start; col < end; col++) {
-            if (selective && wasDeadLastCol && col == mColumns - 1) {
-                continue;
-            }
-            int glyphStart = col;
-            int glyphEnd = col + 1;
-            if (col > 0 && rowObj.wideDisplayCharacterStartingAt(col - 1)) {
-                glyphStart = col - 1;
-                glyphEnd = col + 1;
-            } else if (col + 1 < mColumns && rowObj.wideDisplayCharacterStartingAt(col)) {
-                glyphStart = col;
-                glyphEnd = col + 2;
-            }
-            if (selective) {
-                boolean glyphProtected = false;
-                for (int c = glyphStart; c < glyphEnd; c++) {
-                    if ((TextStyle.decodeEffect(mScreen.getStyleAt(row, c)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
-                        glyphProtected = true;
-                        break;
-                    }
+        int marginBoundaryCol = rowObj.mMarginWrapRightCol - 1;
+        boolean breakPhysicalWrap = false;
+        boolean breakMarginWrap = false;
+        if (!rowObj.mHasNonOneWidthOrSurrogateChars) {
+            for (int col = start; col < end; col++) {
+                if (selective && wasDeadLastCol && col == mColumns - 1) {
+                    continue;
                 }
-                if (glyphProtected) {
+                if (selective && (TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
+                    continue;
+                }
+                long targetStyle = keepVisualAttributes ? mScreen.getStyleAt(row, col) : fillStyle;
+                mScreen.setChar(col, row, fillChar, targetStyle);
+                if (wasWrapped && (col == wrapBoundaryCol || (!selective && col == mColumns - 1))) {
+                    breakPhysicalWrap = true;
+                }
+                if (marginBoundaryCol >= 0 && col == marginBoundaryCol) {
+                    breakMarginWrap = true;
+                }
+            }
+        } else {
+            if (mScratchGlyphWidths.length < mColumns) {
+                mScratchGlyphWidths = new int[mColumns];
+            }
+            int[] widths = mScratchGlyphWidths;
+            rowObj.populateColumnGlyphWidths(widths);
+            for (int col = start; col < end; col++) {
+                if (selective && wasDeadLastCol && col == mColumns - 1) {
+                    continue;
+                }
+                int glyphStart = col;
+                int glyphEnd = col + 1;
+                int w = widths[col];
+                if (w == -1 && col > 0) {
+                    glyphStart = col - 1;
+                    glyphEnd = col + 1;
+                } else if (w == 2 && col + 1 < mColumns) {
+                    glyphStart = col;
+                    glyphEnd = col + 2;
+                }
+                if (selective && (TextStyle.decodeEffect(mScreen.getStyleAt(row, glyphStart)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
                     col = Math.min(end, glyphEnd) - 1;
                     continue;
                 }
-            }
-            long targetStyle = keepVisualAttributes ? mScreen.getStyleAt(row, col) : fillStyle;
-            mScreen.setChar(col, row, fillChar, targetStyle);
-            if (end == mColumns && glyphStart <= wrapBoundaryCol && wrapBoundaryCol < glyphEnd) {
-                boundaryModified = true;
+                long targetStyle = keepVisualAttributes ? mScreen.getStyleAt(row, col) : fillStyle;
+                mScreen.setChar(col, row, fillChar, targetStyle);
+                // Re-sync local width markers if setChar split a wide glyph into single-width spaces.
+                if (glyphEnd - glyphStart == 2) {
+                    widths[glyphStart] = 1;
+                    if (glyphStart + 1 < mColumns) widths[glyphStart + 1] = 1;
+                }
+                if (wasWrapped && ((glyphStart <= wrapBoundaryCol && wrapBoundaryCol < glyphEnd) || (!selective && col == mColumns - 1))) {
+                    breakPhysicalWrap = true;
+                }
+                if (marginBoundaryCol >= 0 && glyphStart <= marginBoundaryCol && marginBoundaryCol < glyphEnd) {
+                    breakMarginWrap = true;
+                }
             }
         }
-        if (end == mColumns && boundaryModified) {
+        if (breakPhysicalWrap) {
             mScreen.clearLineWrap(row);
         }
-        if (start <= mRightMargin - 1 && end >= mRightMargin) {
-            setMarginLineWrap(row, false);
+        if (breakMarginWrap) {
+            mScreen.clearMarginWrap(row);
         }
     }
 
@@ -2663,12 +2667,11 @@ public final class TerminalEmulator {
             blockClear(0, mTopMargin, mColumns, linesToScroll);
         } else {
             mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesToMove, mLeftMargin, mTopMargin + linesToScroll);
-            shiftMarginLineWraps(mTopMargin, linesToMove, mTopMargin + linesToScroll);
+            mScreen.shiftMarginWraps(mTopMargin, linesToMove, mTopMargin + linesToScroll, mRightMargin);
             if (linesToMove > 0) {
-                setMarginLineWrap(mBottomMargin - 1, false);
+                mScreen.clearMarginWrap(mBottomMargin - 1);
             }
             blockClear(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesToScroll);
-            for (int r = 0; r < linesToScroll; r++) setMarginLineWrap(mTopMargin + r, false);
         }
     }
 
@@ -2678,11 +2681,13 @@ public final class TerminalEmulator {
         if (mLeftMargin != 0 || mRightMargin != mColumns) {
             // Horizontal margin: Do not put anything into scroll history, just non-margin part of screen up.
             int linesToMove = mBottomMargin - mTopMargin - 1;
+            if (mTopMargin > 0) {
+                mScreen.clearMarginWrap(mTopMargin - 1);
+            }
             mScreen.blockCopy(mLeftMargin, mTopMargin + 1, mRightMargin - mLeftMargin, linesToMove, mLeftMargin, mTopMargin);
-            shiftMarginLineWraps(mTopMargin + 1, linesToMove, mTopMargin);
+            mScreen.shiftMarginWraps(mTopMargin + 1, linesToMove, mTopMargin, mRightMargin);
             // .. and blank bottom row between margins:
             mScreen.blockSet(mLeftMargin, mBottomMargin - 1, mRightMargin - mLeftMargin, 1, ' ', currentStyle);
-            setMarginLineWrap(mBottomMargin - 1, false);
         } else {
             if (mTopMargin > 0) {
                 if (mScreen.getActiveTranscriptRows() > 0) {
@@ -2953,7 +2958,7 @@ public final class TerminalEmulator {
                     mScreen.setLineWrap(mCursorRow);
                     if (skippedLastCol) mScreen.markWideCharSkippedLastCol(mCursorRow);
                 } else {
-                    setMarginLineWrap(mCursorRow, true);
+                    mScreen.setMarginWrap(mCursorRow, mRightMargin);
                 }
                 mCursorCol = mLeftMargin;
                 if (mCursorRow + 1 < mBottomMargin) {
@@ -3046,7 +3051,8 @@ public final class TerminalEmulator {
         mBottomMargin = mRows;
         mRightMargin = mColumns;
         mAboutToAutoWrap = false;
-        clearAllMarginLineWraps();
+        mMainBuffer.clearAllMarginWraps();
+        mAltBuffer.clearAllMarginWraps();
         mForeColor = mSavedStateMain.mSavedForeColor = mSavedStateAlt.mSavedForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
         mBackColor = mSavedStateMain.mSavedBackColor = mSavedStateAlt.mSavedBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
         setDefaultTabStops();

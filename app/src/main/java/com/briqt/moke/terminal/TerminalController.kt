@@ -544,7 +544,7 @@ class TerminalController(
             consentRevoked = true
         }
 
-        fun activeToken(popupFocused: Boolean = true): PasteConsentToken? {
+        fun activeToken(popupFocused: Boolean): PasteConsentToken? {
             if (!awaitPopupFocus) {
                 if (!popupFocused) {
                     consentRevoked = true
