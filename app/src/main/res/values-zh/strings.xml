@@ -11,7 +11,7 @@
     <string name="action_cancel">取消</string>
     <string name="action_save">保存</string>
     <string name="action_retry">重试</string>
-    <string name="action_use_ssh">改用 SSH 连接</string>
+    <string name="action_use_ssh">本次改用 SSH</string>
     <string name="action_refresh">刷新</string>
     <string name="action_ok">确定</string>
     <string name="action_close">关闭</string>
@@ -340,7 +340,7 @@
     <string name="sftp_permission_denied">服务器拒绝访问。</string>
     <string name="sftp_unsupported">服务器不支持此文件操作。</string>
     <string name="sftp_operation_failed">远端文件操作失败。</string>
-    <string name="ssh_auth_failed">SSH 认证失败，请检查用户名、密码或私钥。</string>
+    <string name="ssh_auth_failed">SSH 认证失败，请检查登录凭据。</string>
     <string name="ssh_unknown_host">无法解析主机名。</string>
     <string name="ssh_connection_reset">SSH 连接已断开。</string>
     <string name="ssh_protocol_error">SSH 协议错误。</string>
@@ -429,10 +429,10 @@
     <!-- 0.1.20：凭据存储 / 连接反馈 / 字体说明 -->
     <string name="hosts_unreadable_title">无法读取已保存的主机。原数据已保留。</string>
     <string name="ssh_connecting">[moke] 正在连接 %1$s…</string>
-    <string name="mosh_bootstrap_unparsed">无法启动 mosh\n%1$s</string>
-    <string name="mosh_server_missing">服务器上找不到 mosh-server。请先在服务器上安装 mosh（已安装的话，确认它在 SSH 登录的 PATH 里），或改用 SSH。</string>
+    <string name="mosh_bootstrap_unparsed">无法启动 mosh</string>
+    <string name="mosh_server_missing">远端找不到 mosh-server。请检查安装和 PATH。</string>
     <string name="mosh_server_exit_status">mosh-server 退出，状态码 %1$d</string>
-    <string name="mosh_bootstrap_timeout">mosh-server 在 %1$d 秒内没有响应</string>
+    <string name="mosh_bootstrap_timeout">mosh-server 响应超时（%1$d 秒）</string>
     <string name="font_note_jetbrains_mono">内置默认 · 未选回退字体时中文使用系统字体</string>
     <string name="font_note_noto_sans_sc">本地中文字体 · 常用汉字</string>
     <string name="font_note_fira_code">连字</string>

@@ -29,6 +29,12 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun Context.moshStartupError(diagnostics: String, status: Int? = null): String {
+    val detail = diagnostics.ifBlank { status?.let { localized(R.string.mosh_server_exit_status, it) }.orEmpty() }
+    val message = localized(R.string.mosh_bootstrap_unparsed)
+    return if (detail.isBlank()) message else "$message\n$detail"
+}
+
 /**
  * mosh 传输（总纲 §5.5 的落地）：
  *  1. SSH 连上并执行 `mosh-server new`，解析 `MOSH CONNECT <udp_port> <base64_key>`（见 {@link MoshBootstrap}）。
@@ -145,8 +151,7 @@ class MoshTransport internal constructor(
                 check(!closed) { "session closed during bootstrap" }
                 val connect = MoshBootstrap.parse(bootstrap.stdout)
                     ?: throw IllegalStateException(
-                        appContext.localized(
-                            R.string.mosh_bootstrap_unparsed,
+                        appContext.moshStartupError(
                             MoshBootstrap.diagnostics(
                                 listOf(bootstrap.stdout, bootstrap.stderr).filter { it.isNotBlank() }.joinToString("\n"),
                             ),
@@ -308,12 +313,7 @@ class MoshTransport internal constructor(
                 when (val failure = MoshBootstrap.classify(outcome.exitStatus, stderr)) {
                     null -> Unit
                     MoshBootstrap.Failure.ServerMissing -> throw MoshServerMissing(appContext.localized(R.string.mosh_server_missing))
-                    is MoshBootstrap.Failure.Exited -> error(
-                        appContext.localized(
-                            R.string.mosh_bootstrap_unparsed,
-                            failure.diagnostics.ifEmpty { appContext.localized(R.string.mosh_server_exit_status, failure.status ?: -1) },
-                        )
-                    )
+                    is MoshBootstrap.Failure.Exited -> error(appContext.moshStartupError(failure.diagnostics, failure.status))
                 }
                 BootstrapOutput(stdout, stderr, startup.nonce)
             },

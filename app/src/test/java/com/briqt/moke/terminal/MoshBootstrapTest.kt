@@ -69,6 +69,8 @@ class MoshBootstrapTest {
         assertTrue(failure.diagnostics.endsWith("mosh-server needs a UTF-8 native locale to run."))
         assertEquals(6, failure.diagnostics.lines().size)
         assertEquals(MoshBootstrap.Failure.Exited(null, ""), MoshBootstrap.classify(null, ""))
+        assertEquals(MoshBootstrap.Failure.Exited(null, ""), MoshBootstrap.classify(-1, ""))
+        assertEquals(MoshBootstrap.Failure.Exited(null, "detail"), MoshBootstrap.classify(-1, "detail"))
         assertTrue(MoshBootstrap.diagnostics("x".repeat(2000)).length <= 601)
     }
 }

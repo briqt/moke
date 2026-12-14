@@ -509,7 +509,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 work.commit(ticket) {
                     val notice = ticket.page.connection.consumeNotice()
                     val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    val msg = if (notice.isNullOrBlank()) base else "$notice\n$base"
+                    val msg = withConnectionNotice(base, notice)
                     _viewerState.update {
                         it.copy(
                             refreshing = false,
@@ -601,7 +601,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                         it.copy(
                             loading = false,
                             refreshing = false,
-                            error = if (notice.isNullOrBlank()) base else "$notice\n$base",
+                            error = withConnectionNotice(base, notice),
                             recovery = rec,
                         )
                     }
@@ -915,7 +915,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             val base = if (t is InvalidUploadNames) appContext.localized(R.string.files_upload_name_invalid)
                 else t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
             _state.update { it.copy(
-                loading = false, error = if (notice.isNullOrBlank()) base else "$notice\n$base", notice = "",
+                loading = false, error = withConnectionNotice(base, notice), notice = "",
                 recovery = recovery, loginNetwork = recovery?.takeIf { it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
             ) }
         }
@@ -1220,3 +1220,6 @@ internal object TerminalPathProbe {
         captured.generation <= current.generation && stillCurrent(captured.binding, current.binding) &&
         captured.pane.id == current.pane.id && captured.pane.path == current.pane.path
 }
+
+internal fun withConnectionNotice(message: String, notice: String?): String =
+    if (notice.isNullOrBlank() || notice == message) message else "$notice\n$message"

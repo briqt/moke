@@ -31,7 +31,7 @@ val NetworkException.recovery: NetworkRecovery?
     }
 
 /** Identity-based traversal also tolerates malformed/custom Throwable cause cycles. */
-private fun Throwable.causeChain(): Sequence<Throwable> = sequence {
+internal fun Throwable.causeChain(): Sequence<Throwable> = sequence {
     val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
     var next: Throwable? = this@causeChain
     while (next != null && seen.add(next)) {

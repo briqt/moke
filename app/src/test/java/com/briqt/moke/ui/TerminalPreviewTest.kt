@@ -94,6 +94,13 @@ class PreviewTestSftp {
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class, PreviewTestShell::class, PreviewTestSftp::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalPreviewTest {
+    @Test fun genericTerminalFailuresAreDisplayedOnce() {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val generic = app.localized(R.string.session_connect_failed)
+        assertEquals(generic, TerminalSession.statusText.connectFailed(generic))
+        assertEquals(app.localized(R.string.term_connect_failed, "detail"), TerminalSession.statusText.connectFailed("detail"))
+    }
+
     @Test fun previewReadsOnlyTheSelectedSessionPathAndRechecksTheSavedRoute(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val vm = MokeViewModel(app)

@@ -7,10 +7,13 @@ import com.briqt.moke.core.uniffi.PreviewRead
 import com.briqt.moke.core.uniffi.planPreview
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.Route
 import com.briqt.moke.localized
+import com.briqt.moke.net.causeChain
 import com.briqt.moke.terminal.RustSshConnection
 import com.briqt.moke.terminal.SshConnector
+import com.briqt.moke.terminal.SshIdentityException
 import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
 import com.briqt.moke.terminal.TmuxOwnerProof
@@ -29,9 +32,11 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 
-/** An explicit approval failure needs a user retry, not a second hidden authentication. */
+/** A rejected identity, approval or route needs explicit recovery. */
 internal fun shouldRetrySftpBrowse(failure: Throwable): Boolean =
-    failure !is TailscaleSshAuthException && failure !is CancellationException
+    failure.causeChain().none {
+        it is SshIdentityException || it is TailscaleSshAuthException || it is RouteUnavailable || it is CancellationException
+    }
 
 /** True when an SFTP status error came from a live server response rather than a broken transport. */
 internal fun isMissingSftpPath(t: Throwable): Boolean =

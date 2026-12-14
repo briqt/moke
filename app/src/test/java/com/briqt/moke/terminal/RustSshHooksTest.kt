@@ -29,6 +29,7 @@ import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.terminal.sftp.SftpStatus
 import com.briqt.moke.terminal.sftp.SftpStatusException
 import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
+import com.briqt.moke.terminal.sftp.shouldRetrySftpBrowse
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -76,6 +77,50 @@ class RustSshHooksTest {
         val error = assertThrows(RouteUnavailable::class.java) { hooks.connect(null, false, null) }
         assertSame(failure, error)
         assertEquals("target", error.networkRecovery()?.targetHostId)
+    }
+
+    @Test fun acceptedKeysGiveOneNoticeAndChangedKeysGiveOnlyAnException() {
+        val notices = mutableListOf<String>()
+        val attempt = RustSshHooks(context, access, access.bind(route), known) { notices += it }
+        val key = SshHostKeyInfo("ssh-ed25519", "SHA256:first", null)
+        val id = KnownHosts.idOf(route.host.host, route.host.port)
+        val previous = HostKeyPrompt.autoTrust
+        try {
+            HostKeyPrompt.autoTrust = true
+            assertEquals(SshHostKeyVerdict.TRUST, attempt.verifyHostKey(SshHop.TARGET, key))
+            assertTrue(notices.single().contains(key.sha256))
+            notices.clear()
+            val changed = key.copy(sha256 = "SHA256:changed")
+            assertEquals(SshHostKeyVerdict.CHANGED, attempt.verifyHostKey(SshHop.TARGET, changed))
+            assertTrue(notices.isEmpty())
+            val failure = attempt.translate(SshException.HostKeyChanged())
+            assertTrue(failure.message!!.contains(changed.sha256))
+            assertFalse(shouldRetrySftpBrowse(failure))
+        } finally {
+            HostKeyPrompt.autoTrust = previous
+            known.forget(id)
+            HostKeyChangePrompt.dismiss()
+        }
+    }
+
+    @Test fun rejectedKeysAndFailedCredentialsDoNotRetryEvenWhenWrapped() {
+        for (error in listOf(SshException.HostKeyRejected(), SshException.HostKeyChanged(), SshException.AuthFailed())) {
+            val failure = hooks.translate(error)
+            assertTrue(failure is SshIdentityException)
+            assertFalse(shouldRetrySftpBrowse(failure))
+            assertFalse(shouldRetrySftpBrowse(IOException(failure)))
+        }
+    }
+
+    @Test fun missingExitStatusAndClosedConnectionsDoNotRepeatGenericDiagnostics() {
+        val failure = MoshBootstrap.classify(-1, "") as MoshBootstrap.Failure.Exited
+        val generic = context.localized(R.string.mosh_bootstrap_unparsed)
+        assertEquals(generic, context.moshStartupError(failure.diagnostics, failure.status))
+        assertEquals("$generic\ndetail", context.moshStartupError("detail", 1))
+        assertEquals("$generic\n" + context.localized(R.string.mosh_server_exit_status, 2), context.moshStartupError("", 2))
+        val reset = hooks.translate(SshException.Io(SshIoKind.RESET))
+        assertEquals(context.localized(R.string.ssh_connection_reset), context.sshDisconnectText(reset.message))
+        assertEquals(context.localized(R.string.ssh_connection_lost, "detail"), context.sshDisconnectText("detail"))
     }
 
     @Test fun onlyFirstHopUsesTheNetworkFingerprintNamespace() {

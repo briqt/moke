@@ -42,7 +42,7 @@ object MoshBootstrap {
     fun classify(exitStatus: Int?, stderr: String): Failure? = when {
         exitStatus == 0 -> null
         exitStatus == 127 || MISSING.containsMatchIn(stderr) -> Failure.ServerMissing
-        else -> Failure.Exited(exitStatus, diagnostics(stderr))
+        else -> Failure.Exited(exitStatus?.takeIf { it > 0 }, diagnostics(stderr))
     }
 
     /** 报错只留末尾几行：远端 shell 的启动脚本可能刷屏，真正的原因在最后。 */

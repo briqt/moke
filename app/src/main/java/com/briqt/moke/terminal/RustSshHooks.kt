@@ -33,6 +33,9 @@ import java.net.UnknownHostException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicReference
 
+/** A new handshake cannot resolve a rejected host key or invalid credentials. */
+internal class SshIdentityException(message: String) : IOException(message)
+
 /** One connection attempt. Only the credential callback reads key material or a password. */
 internal class RustSshHooks(
     private val context: Context,
@@ -128,11 +131,13 @@ internal class RustSshHooks(
     override fun verifyHostKey(hop: SshHop, key: SshHostKeyInfo): SshHostKeyVerdict = callback {
         // The logical name and port are independent of the relay address used for the socket.
         val host = hop.host()
-        val verifier = MokeHostKeyVerifier(knownHosts, context, { notice ->
-            hostKeyNotice = notice
-            onNotice(notice)
-        }, hop.network()?.id)
-        verifier.verifyFingerprint(host.host, host.port, key, promptOwner)
+        var message: String? = null
+        val verifier = MokeHostKeyVerifier(knownHosts, context, { message = it }, hop.network()?.id)
+        val verdict = verifier.verifyFingerprint(host.host, host.port, key, promptOwner)
+        // Only successful first use is informational. Rejections travel with the exception.
+        if (verdict == SshHostKeyVerdict.TRUST) message?.let(onNotice)
+        else hostKeyNotice = message
+        verdict
     }
 
     override fun credentials(hop: SshHop): SshCredential = callback {
@@ -186,8 +191,8 @@ internal class RustSshHooks(
                 SshIoKind.OTHER -> failed()
             }
             is SshException.HostKeyRejected, is SshException.HostKeyChanged ->
-                IOException(hostKeyNotice ?: context.localized(R.string.hostkey_changed_rejected))
-            is SshException.AuthFailed -> IOException(context.localized(R.string.ssh_auth_failed))
+                SshIdentityException(hostKeyNotice ?: context.localized(R.string.hostkey_changed_rejected))
+            is SshException.AuthFailed -> SshIdentityException(context.localized(R.string.ssh_auth_failed))
             is SshException.TailscaleAuth -> {
                 val kind = when (error.kind) {
                     SshApprovalKind.CANCELLED -> TailscaleSshAuthFailureKind.CANCELLED

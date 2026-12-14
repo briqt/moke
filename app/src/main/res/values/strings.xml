@@ -11,7 +11,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
     <string name="action_retry">Retry</string>
-    <string name="action_use_ssh">Connect with SSH</string>
+    <string name="action_use_ssh">Use SSH this time</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_ok">OK</string>
     <string name="action_close">Close</string>
@@ -346,7 +346,7 @@
     <string name="sftp_permission_denied">Permission denied by the server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
-    <string name="ssh_auth_failed">SSH authentication failed. Check the username, password or private key.</string>
+    <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
     <string name="ssh_unknown_host">Could not resolve the host name.</string>
     <string name="ssh_connection_reset">The SSH connection was closed.</string>
     <string name="ssh_protocol_error">SSH protocol error.</string>
@@ -435,10 +435,10 @@
     <!-- 0.1.20: credential store / connect feedback / font notes -->
     <string name="hosts_unreadable_title">Couldn\'t read saved hosts. The stored data has been kept.</string>
     <string name="ssh_connecting">[moke] Connecting to %1$s…</string>
-    <string name="mosh_bootstrap_unparsed">Could not start mosh\n%1$s</string>
-    <string name="mosh_server_missing">mosh-server was not found on the server. Install mosh there (if it is installed, make sure it is on the PATH for SSH logins), or use SSH.</string>
+    <string name="mosh_bootstrap_unparsed">Could not start mosh</string>
+    <string name="mosh_server_missing">Couldn\'t find mosh-server. Check its installation and PATH.</string>
     <string name="mosh_server_exit_status">mosh-server exited with status %1$d</string>
-    <string name="mosh_bootstrap_timeout">mosh-server did not respond within %1$d seconds</string>
+    <string name="mosh_bootstrap_timeout">mosh-server timed out after %1$d seconds.</string>
     <string name="font_note_jetbrains_mono">Bundled default · CJK uses the system unless a fallback is selected</string>
     <string name="font_note_noto_sans_sc">Local CJK font · Common Han characters</string>
     <string name="font_note_fira_code">Ligatures</string>

@@ -19,6 +19,11 @@ import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun Context.sshDisconnectText(reason: String?): String {
+    val reset = localized(R.string.ssh_connection_reset)
+    return if (reason.isNullOrBlank() || reason == reset) reset else localized(R.string.ssh_connection_lost, reason)
+}
+
 /**
  * SSH 传输：
  *  - 主机密钥走 TOFU 校验（[MokeHostKeyVerifier] + [KnownHosts]）：首次记录、变更告警。
@@ -192,7 +197,7 @@ class SshTransport internal constructor(
                         t.networkRecovery()?.let(onRecovery)
                         session.onTransportConnectFailed(t.connectFailureText(appContext))
                     } else {
-                        feed(session, "\r\n" + appContext.localized(R.string.ssh_connection_lost, t.message ?: "") + "\r\n")
+                        feed(session, "\r\n" + appContext.sshDisconnectText(t.message) + "\r\n")
                         session.onTransportFinished(1)
                     }
                 }

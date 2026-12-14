@@ -18,6 +18,12 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class FilesWorkTest {
+    @Test fun connectionNoticeIsOnlyAddedWhenItProvidesAnotherMessage() {
+        assertEquals("reason", withConnectionNotice("reason", "reason"))
+        assertEquals("reason", withConnectionNotice("reason", null))
+        assertEquals("notice\nreason", withConnectionNotice("reason", "notice"))
+    }
+
     private class Connection : Closeable {
         val closes = AtomicInteger()
         @Volatile var live = false

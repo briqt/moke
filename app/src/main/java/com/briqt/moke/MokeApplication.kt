@@ -156,7 +156,9 @@ class MokeApplication : Application() {
     private fun installTerminalStatusText() {
         TerminalSession.statusText = object : TerminalSession.StatusText {
             override fun connectFailed(reason: String): String =
-                localized(R.string.term_connect_failed, reason)
+                if (reason.isBlank() || reason == localized(R.string.session_connect_failed)) {
+                    localized(R.string.session_connect_failed)
+                } else localized(R.string.term_connect_failed, reason)
 
             override fun sessionEnded(exitCode: Int): String = when {
                 exitCode > 0 -> localized(R.string.term_session_ended_code, exitCode)
