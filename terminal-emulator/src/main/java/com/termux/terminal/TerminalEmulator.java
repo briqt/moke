@@ -1891,6 +1891,9 @@ public final class TerminalEmulator {
                         int width = mRightMargin - mLeftMargin;
                         if (mCursorRow > 0) {
                             mScreen.clearMarginWrap(mCursorRow - 1);
+                            if (mLeftMargin == 0) mScreen.clearLineWrap(mCursorRow - 1);
+                        } else if (mLeftMargin == 0 && mScreen.getActiveTranscriptRows() > 0) {
+                            mScreen.clearLineWrap(-1);
                         }
                         mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mCursorRow, linesToMove, mCursorRow + linesToInsert);
                         if (linesToMove > 0) {
@@ -1926,6 +1929,9 @@ public final class TerminalEmulator {
                         int width = mRightMargin - mLeftMargin;
                         if (mCursorRow > 0) {
                             mScreen.clearMarginWrap(mCursorRow - 1);
+                            if (mLeftMargin == 0) mScreen.clearLineWrap(mCursorRow - 1);
+                        } else if (mLeftMargin == 0 && mScreen.getActiveTranscriptRows() > 0) {
+                            mScreen.clearLineWrap(-1);
                         }
                         mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mCursorRow + linesToDelete, linesToMove, mCursorRow);
                         if (linesToMove > 0) {
@@ -2603,6 +2609,9 @@ public final class TerminalEmulator {
         } else {
             if (mTopMargin > 0) {
                 mScreen.clearMarginWrap(mTopMargin - 1);
+                if (mLeftMargin == 0) mScreen.clearLineWrap(mTopMargin - 1);
+            } else if (mLeftMargin == 0 && mScreen.getActiveTranscriptRows() > 0) {
+                mScreen.clearLineWrap(-1);
             }
             mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mTopMargin, linesToMove, mTopMargin + linesToScroll);
             if (linesToMove > 0) {
@@ -2620,6 +2629,9 @@ public final class TerminalEmulator {
             int linesToMove = mBottomMargin - mTopMargin - 1;
             if (mTopMargin > 0) {
                 mScreen.clearMarginWrap(mTopMargin - 1);
+                if (mLeftMargin == 0) mScreen.clearLineWrap(mTopMargin - 1);
+            } else if (mLeftMargin == 0 && mScreen.getActiveTranscriptRows() > 0) {
+                mScreen.clearLineWrap(-1);
             }
             mScreen.copyMarginRegion(mLeftMargin, mRightMargin, mTopMargin + 1, linesToMove, mTopMargin);
             // .. and blank bottom row between margins:
@@ -2894,7 +2906,10 @@ public final class TerminalEmulator {
                     mScreen.setLineWrap(mCursorRow);
                     if (skippedLastCol) mScreen.markWideCharSkippedLastCol(mCursorRow);
                 } else {
-                    mScreen.setMarginWrap(mCursorRow, mLeftMargin, mRightMargin);
+                    boolean skippedMarginLastCol = !mAboutToAutoWrap && displayWidth == 2
+                        && (mRightMargin - mLeftMargin >= 2)
+                        && mScreen.isColSingleBlank(mCursorRow, mRightMargin - 1);
+                    mScreen.setMarginWrap(mCursorRow, mLeftMargin, mRightMargin, skippedMarginLastCol);
                 }
                 mCursorCol = mLeftMargin;
                 if (mCursorRow + 1 < mBottomMargin) {

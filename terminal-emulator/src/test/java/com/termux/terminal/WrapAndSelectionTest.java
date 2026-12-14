@@ -308,6 +308,26 @@ public class WrapAndSelectionTest extends TerminalTestCase {
 
         withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sABCD\033[?1049h\033[?69l\033[?69h\033[2;4s\033[?1049l\033[2;1H\bZ");
         assertLinesAre(" ABC ", " Z   ", "     ");
+
+        // MF-R5-1: Horizontal-margin vertical shifts (DL, 2M, SU, 2S, LF, IND) overwriting the physical right-edge
+        // wrap boundary invalidate stale physical mLineWrap for both selection copy and subsequent full-width BS.
+        for (String op : new String[] {"\033[M", "\033[2M", "\033[S", "\033[2S", "\033[2;2H\n", "\033[2;2H\033D"}) {
+            withTerminalSized(5, 3).enterString("abcdeF\033[?69h\033[2;5s\033[1;2r\033[1;2H" + op + "\033[?69l\033[r");
+            assertFalse("Stale physical wrap must be cleared for op=" + op, mTerminal.getScreen().getLineWrap(0));
+            assertEquals("a\nF", mTerminal.getScreen().getTranscriptText());
+            enterString("\033[2;1H\bZ");
+            assertLinesAre("a    ", "Z    ", "     ");
+        }
+
+        // MF-R5-2: Horizontal-margin wide-char dead-cell autowrap preserves backspace across DECSEL when all
+        // written cells are protected, and breaks wrap when the effective last cell before the dead cell is erased.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4s\033[1\"qAB中\033[0\"q\033[1;1H\033[?2K\033[2;1H\bZ");
+        assertLinesAre(" ABZ ", " 中  ", "     ");
+
+        for (String eraseEffectiveEnd : new String[] {"\033[1;2H\033[X", "\033[1;2;1;2$z", "\033[1;2;1;2${"}) {
+            withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sAB中" + eraseEffectiveEnd + "\033[2;1H\bZ");
+            assertLinesAre(" A   ", " Z   ", "     ");
+        }
     }
 
     public void testScrollRegionBoundsIgnoredLineOpsAndMarginWideGlyphClipping() {
@@ -453,5 +473,14 @@ public class WrapAndSelectionTest extends TerminalTestCase {
         }
         assertEquals(initialCapacity, complexRow.mText.length);
         assertEquals(79, complexRow.getSpaceUsed());
+
+        // SF-R5-1: Wide glyph overwriting a single-width character that carried combining marks (including 15 marks
+        // at MAX_COMBINING_CHARACTERS_PER_COLUMN) removes all old combining marks without contaminating the new wide glyph.
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sA中\u0300\033[2;1Hxyu\u0301\033[1;1H\033[L");
+        assertEquals("A中\u0300", mTerminal.getSelectedText(1, 1, 3, 1));
+
+        String fifteenAcute = "\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301";
+        withTerminalSized(5, 3).enterString("\033[?6h\033[?69h\033[2;4sA中\u0300\033[2;1Hxyu" + fifteenAcute + "\033[1;1H\033[L");
+        assertEquals("A中\u0300", mTerminal.getSelectedText(1, 1, 3, 1));
     }
 }

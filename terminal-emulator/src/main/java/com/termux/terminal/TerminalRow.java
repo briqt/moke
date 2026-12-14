@@ -50,6 +50,8 @@ public final class TerminalRow {
     /** Left and right margin columns at which DECLRMM horizontal-margin autowrap occurred on this row, or -1. */
     int mMarginWrapLeftCol = -1;
     int mMarginWrapRightCol = -1;
+    /** True iff DECLRMM horizontal-margin autowrap skipped an unwritten trailing blank at {@code mMarginWrapRightCol - 1}. */
+    boolean mMarginWrapSkippedLastCol;
     /** The style bits of each cell in the row. See {@link TextStyle}. */
     final long[] mStyle;
     /** If this row might contain chars with width != 1, used for deactivating fast path */
@@ -82,14 +84,25 @@ public final class TerminalRow {
         mWideCharSkippedLastCol = source.mWideCharSkippedLastCol;
         mMarginWrapLeftCol = source.mMarginWrapLeftCol;
         mMarginWrapRightCol = source.mMarginWrapRightCol;
+        mMarginWrapSkippedLastCol = source.mMarginWrapSkippedLastCol;
+    }
+
+    /** True iff {@code col} is a standalone width-1 ASCII space with no combining characters. */
+    public boolean isColSingleBlank(int col) {
+        if (col < 0 || col >= mColumns) return false;
+        if (!mHasNonOneWidthOrSurrogateChars) {
+            return mText[col] == ' ';
+        }
+        if (col > 0 && wideDisplayCharacterStartingAt(col - 1)) return false;
+        if (wideDisplayCharacterStartingAt(col)) return false;
+        int start = findStartOfColumn(col);
+        int end = (col + 1 < mColumns) ? findStartOfColumn(col + 1) : getSpaceUsed();
+        return end - start == 1 && mText[start] == ' ';
     }
 
     /** True iff the last column is a standalone width-1 ASCII space with no combining characters. */
     public boolean isLastColSingleBlank() {
-        if (mColumns <= 0) return false;
-        if (mColumns >= 2 && wideDisplayCharacterStartingAt(mColumns - 2)) return false;
-        int start = findStartOfColumn(mColumns - 1);
-        return getSpaceUsed() - start == 1 && mText[start] == ' ';
+        return isColSingleBlank(mColumns - 1);
     }
 
     /** NOTE: The sourceX2 is exclusive. */
@@ -164,7 +177,14 @@ public final class TerminalRow {
         final boolean wasWrapped = mLineWrap;
         final boolean wasDeadLastCol = wasWrapped && mColumns >= 2 && mWideCharSkippedLastCol;
         final int wrapBoundaryCol = wasDeadLastCol ? (mColumns - 2) : (mColumns - 1);
-        final int marginBoundaryCol = mMarginWrapRightCol - 1;
+        final boolean hasMarginWrap = mMarginWrapRightCol > 0 && mMarginWrapRightCol > mMarginWrapLeftCol;
+        final boolean wasDeadMarginCol = hasMarginWrap
+            && (mMarginWrapRightCol - mMarginWrapLeftCol >= 2)
+            && mMarginWrapSkippedLastCol;
+        final int marginDeadCol = wasDeadMarginCol ? (mMarginWrapRightCol - 1) : -1;
+        final int marginBoundaryCol = hasMarginWrap
+            ? (wasDeadMarginCol ? (mMarginWrapRightCol - 2) : (mMarginWrapRightCol - 1))
+            : -1;
         final int fillWidth = WcWidth.width(fillCodePoint);
         int flags = 0;
 
@@ -172,7 +192,9 @@ public final class TerminalRow {
             final char fillCh = (char) fillCodePoint;
             if (!mHasNonOneWidthOrSurrogateChars) {
                 for (int col = start; col < end; col++) {
-                    if (selective && wasDeadLastCol && col == mColumns - 1) continue;
+                    if (selective && ((wasDeadLastCol && col == mColumns - 1) || (wasDeadMarginCol && col == marginDeadCol))) {
+                        continue;
+                    }
                     if (selective && (TextStyle.decodeEffect(mStyle[col]) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
                         continue;
                     }
@@ -182,7 +204,7 @@ public final class TerminalRow {
                     if (wasWrapped && (col == wrapBoundaryCol || (!selective && col == mColumns - 1))) {
                         flags |= ERASE_BREAK_PHYSICAL_WRAP;
                     }
-                    if (marginBoundaryCol >= 0 && col == marginBoundaryCol) {
+                    if (hasMarginWrap && (col == marginBoundaryCol || (!selective && col == mMarginWrapRightCol - 1))) {
                         flags |= ERASE_BREAK_MARGIN_WRAP;
                     }
                 }
@@ -228,7 +250,8 @@ public final class TerminalRow {
                     final int gStart = col;
                     final int gEnd = Math.min(mColumns, col + w);
 
-                    boolean skipDeadCell = selective && wasDeadLastCol && gStart == mColumns - 1;
+                    boolean skipDeadCell = selective
+                        && ((wasDeadLastCol && gStart == mColumns - 1) || (wasDeadMarginCol && gStart == marginDeadCol));
                     boolean outsideRange = (gEnd <= start || gStart >= end);
                     boolean glyphProtected = false;
                     if (!skipDeadCell && !outsideRange && selective) {
@@ -264,7 +287,7 @@ public final class TerminalRow {
                             if (wasWrapped && (c == wrapBoundaryCol || (!selective && c == mColumns - 1))) {
                                 flags |= ERASE_BREAK_PHYSICAL_WRAP;
                             }
-                            if (marginBoundaryCol >= 0 && c == marginBoundaryCol) {
+                            if (hasMarginWrap && (c == marginBoundaryCol || (!selective && c == mMarginWrapRightCol - 1))) {
                                 flags |= ERASE_BREAK_MARGIN_WRAP;
                             }
                         }
@@ -291,7 +314,9 @@ public final class TerminalRow {
             // Fallback for non-BMP or non-single-width fill code points.
             long[] savedStyles = keepVisualAttributes ? Arrays.copyOf(mStyle, mColumns) : null;
             for (int col = start; col < end; col++) {
-                if (selective && wasDeadLastCol && col == mColumns - 1) continue;
+                if (selective && ((wasDeadLastCol && col == mColumns - 1) || (wasDeadMarginCol && col == marginDeadCol))) {
+                    continue;
+                }
                 if (selective && (TextStyle.decodeEffect(mStyle[col]) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
                     continue;
                 }
@@ -300,7 +325,7 @@ public final class TerminalRow {
                 if (wasWrapped && (col == wrapBoundaryCol || (!selective && col == mColumns - 1))) {
                     flags |= ERASE_BREAK_PHYSICAL_WRAP;
                 }
-                if (marginBoundaryCol >= 0 && col == marginBoundaryCol) {
+                if (hasMarginWrap && (col == marginBoundaryCol || (!selective && col == mMarginWrapRightCol - 1))) {
                     flags |= ERASE_BREAK_MARGIN_WRAP;
                 }
             }
@@ -312,6 +337,7 @@ public final class TerminalRow {
         if ((flags & ERASE_BREAK_MARGIN_WRAP) != 0) {
             mMarginWrapLeftCol = -1;
             mMarginWrapRightCol = -1;
+            mMarginWrapSkippedLastCol = false;
         }
         return flags;
     }
@@ -386,6 +412,7 @@ public final class TerminalRow {
         mWideCharSkippedLastCol = false;
         mMarginWrapLeftCol = -1;
         mMarginWrapRightCol = -1;
+        mMarginWrapSkippedLastCol = false;
     }
 
     // https://github.com/steven676/Android-Terminal-Emulator/commit/9a47042620bec87617f0b4f5d50568535668fe26
@@ -397,11 +424,16 @@ public final class TerminalRow {
         if (columnToSet == mColumns - 1 || (columnToSet == mColumns - 2 && newCodePointDisplayWidth == 2)) {
             mWideCharSkippedLastCol = false;
         }
-        if (mMarginWrapRightCol > 0 && newCodePointDisplayWidth > 0
-            && columnToSet <= mMarginWrapRightCol - 1
-            && columnToSet + newCodePointDisplayWidth >= mMarginWrapRightCol) {
-            mMarginWrapLeftCol = -1;
-            mMarginWrapRightCol = -1;
+        if (mMarginWrapRightCol > 0 && newCodePointDisplayWidth > 0) {
+            int marginBoundary = (mMarginWrapSkippedLastCol && mMarginWrapRightCol - mMarginWrapLeftCol >= 2)
+                ? (mMarginWrapRightCol - 2)
+                : (mMarginWrapRightCol - 1);
+            if ((columnToSet <= marginBoundary && columnToSet + newCodePointDisplayWidth > marginBoundary)
+                || (columnToSet <= mMarginWrapRightCol - 1 && columnToSet + newCodePointDisplayWidth >= mMarginWrapRightCol)) {
+                mMarginWrapLeftCol = -1;
+                mMarginWrapRightCol = -1;
+                mMarginWrapSkippedLastCol = false;
+            }
         }
         if (newCodePointDisplayWidth > 0) {
             mStyle[columnToSet] = style;
@@ -505,9 +537,16 @@ public final class TerminalRow {
             if (columnToSet + 1 < mStyle.length) {
                 mStyle[columnToSet + 1] = style;
             }
-            if (mMarginWrapRightCol > 0 && columnToSet <= mMarginWrapRightCol - 1 && columnToSet + 2 >= mMarginWrapRightCol) {
-                mMarginWrapLeftCol = -1;
-                mMarginWrapRightCol = -1;
+            if (mMarginWrapRightCol > 0) {
+                int marginBoundary = (mMarginWrapSkippedLastCol && mMarginWrapRightCol - mMarginWrapLeftCol >= 2)
+                    ? (mMarginWrapRightCol - 2)
+                    : (mMarginWrapRightCol - 1);
+                if ((columnToSet <= marginBoundary && columnToSet + 2 > marginBoundary)
+                    || (columnToSet <= mMarginWrapRightCol - 1 && columnToSet + 2 >= mMarginWrapRightCol)) {
+                    mMarginWrapLeftCol = -1;
+                    mMarginWrapRightCol = -1;
+                    mMarginWrapSkippedLastCol = false;
+                }
             }
 
             ++mSpaceUsed;
@@ -518,9 +557,22 @@ public final class TerminalRow {
                 // Truncate the line to the second part of this wide char:
                 mSpaceUsed = (short) newNextColumnIndex;
             } else {
-                // Overwrite the contents of the next column, which mean we actually remove java characters. Due to the
-                // check at the beginning of this method we know that we are not overwriting a wide char.
+                // Overwrite the contents of the next column, removing both its base char and any trailing combining marks.
+                // Due to the check earlier in this method we know that we are not overwriting a wide char.
                 int newNextNextColumnIndex = newNextColumnIndex + (Character.isHighSurrogate(mText[newNextColumnIndex]) ? 2 : 1);
+                while (newNextNextColumnIndex < mSpaceUsed) {
+                    char nextCh = mText[newNextNextColumnIndex];
+                    if (Character.isHighSurrogate(nextCh) && newNextNextColumnIndex + 1 < mSpaceUsed) {
+                        if (WcWidth.width(Character.toCodePoint(nextCh, mText[newNextNextColumnIndex + 1])) <= 0) {
+                            newNextNextColumnIndex += 2;
+                            continue;
+                        }
+                    } else if (WcWidth.width(nextCh) <= 0) {
+                        newNextNextColumnIndex++;
+                        continue;
+                    }
+                    break;
+                }
                 int nextLen = newNextNextColumnIndex - newNextColumnIndex;
 
                 // Shift the array leftwards.

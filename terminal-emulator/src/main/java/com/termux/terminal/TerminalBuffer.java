@@ -256,10 +256,11 @@ public final class TerminalBuffer {
         r.mWideCharSkippedLastCol = false;
     }
 
-    public void setMarginWrap(int row, int leftMargin, int rightMargin) {
+    public void setMarginWrap(int row, int leftMargin, int rightMargin, boolean skippedLastCol) {
         TerminalRow r = allocateFullLineIfNecessary(externalToInternalRow(row));
         r.mMarginWrapLeftCol = leftMargin;
         r.mMarginWrapRightCol = rightMargin;
+        r.mMarginWrapSkippedLastCol = skippedLastCol;
     }
 
     public void clearMarginWrap(int row) {
@@ -267,6 +268,7 @@ public final class TerminalBuffer {
         if (r != null) {
             r.mMarginWrapLeftCol = -1;
             r.mMarginWrapRightCol = -1;
+            r.mMarginWrapSkippedLastCol = false;
         }
     }
 
@@ -275,6 +277,7 @@ public final class TerminalBuffer {
             if (r != null) {
                 r.mMarginWrapLeftCol = -1;
                 r.mMarginWrapRightCol = -1;
+                r.mMarginWrapSkippedLastCol = false;
             }
         }
     }
@@ -301,16 +304,31 @@ public final class TerminalBuffer {
             int offset = copyingUp ? i : (h - 1 - i);
             int srcRow = sy + offset;
             int dstRow = dy + offset;
-            boolean wrapped = hasMarginWrap(srcRow, leftMargin, rightMargin);
             TerminalRow source = allocateFullLineIfNecessary(externalToInternalRow(srcRow));
+            boolean wrapped = hasMarginWrap(srcRow, leftMargin, rightMargin);
+            boolean skipped = wrapped && source.mMarginWrapSkippedLastCol;
             TerminalRow dest = allocateFullLineIfNecessary(externalToInternalRow(dstRow));
+            if (dest.mLineWrap) {
+                int destWrapBoundary = (mColumns >= 2 && dest.mWideCharSkippedLastCol) ? (mColumns - 2) : (mColumns - 1);
+                int actualDestStart = (leftMargin > 0 && dest.wideDisplayCharacterStartingAt(leftMargin - 1))
+                    ? (leftMargin - 1)
+                    : leftMargin;
+                int actualDestEnd = (rightMargin < mColumns && rightMargin > 0 && dest.wideDisplayCharacterStartingAt(rightMargin - 1))
+                    ? (rightMargin + 1)
+                    : rightMargin;
+                if ((actualDestStart <= destWrapBoundary && destWrapBoundary < actualDestEnd) || actualDestEnd == mColumns) {
+                    clearLineWrap(dstRow);
+                }
+            }
             dest.copyInterval(source, leftMargin, rightMargin, leftMargin);
             if (wrapped) {
                 dest.mMarginWrapLeftCol = leftMargin;
                 dest.mMarginWrapRightCol = rightMargin;
+                dest.mMarginWrapSkippedLastCol = skipped;
             } else {
                 dest.mMarginWrapLeftCol = -1;
                 dest.mMarginWrapRightCol = -1;
+                dest.mMarginWrapSkippedLastCol = false;
             }
         }
     }
@@ -335,6 +353,11 @@ public final class TerminalBuffer {
     public boolean hasWideCharSkippedLastCol(int row) {
         TerminalRow r = mLines[externalToInternalRow(row)];
         return r != null && r.mLineWrap && r.mWideCharSkippedLastCol;
+    }
+
+    public boolean isColSingleBlank(int row, int col) {
+        TerminalRow r = mLines[externalToInternalRow(row)];
+        return r == null ? (col >= 0 && col < mColumns) : r.isColSingleBlank(col);
     }
 
     public boolean isLastColSingleBlank(int row) {
