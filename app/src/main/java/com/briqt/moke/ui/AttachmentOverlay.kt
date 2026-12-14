@@ -167,7 +167,7 @@ internal fun AttachmentOverlay(
                             if (manual && canInsert) {
                                 TextButton(onClick = { uploads.insert(ts) }) { Text(stringResource(R.string.attach_insert)) }
                             }
-                            TextButton(onClick = { uploads.copy(ts) }) { Text(stringResource(R.string.attach_copy)) }
+                            TextButton(onClick = { uploads.copy(ts) }) { Text(stringResource(R.string.files_copy_path)) }
                         }
                         is AttachmentStatus.Failed -> if (status.canRetry && canInsert) {
                             TextButton(onClick = { uploads.retry(ts) }) { Text(stringResource(R.string.action_retry)) }

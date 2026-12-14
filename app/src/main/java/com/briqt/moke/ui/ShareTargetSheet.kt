@@ -3,6 +3,7 @@ package com.briqt.moke.ui
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -123,7 +124,6 @@ private fun ShareFileSummary(request: ShareUpload) {
     }
     val size = summary?.bytes?.let { " · " + Formatter.formatShortFileSize(context, it) }.orEmpty()
     Text(label + size, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-    AttachmentHint(stringResource(R.string.share_upload_hint))
 }
 
 @Composable
@@ -134,7 +134,11 @@ internal fun AttachmentHint(text: String, maxLines: Int = Int.MAX_VALUE) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AttachmentSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun AttachmentSheet(
+    onDismiss: () -> Unit,
+    titleRes: Int = R.string.share_target_label,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -148,7 +152,7 @@ internal fun AttachmentSheet(onDismiss: () -> Unit, content: @Composable ColumnS
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    stringResource(R.string.share_target_label), Modifier.weight(1f),
+                    stringResource(titleRes), Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                 )
                 IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, stringResource(R.string.action_close)) }
@@ -206,8 +210,9 @@ internal fun ShareTargetSheet(
     }.sortedBy { it.reason != null }
     val available = targets.filter { it.reason == null }.map { it.session }
     var selection by remember(request) { mutableStateOf(available.singleOrNull()) }
-    val selected = selection?.takeIf { it in available }
-    LaunchedEffect(selected) { if (selected == null) selection = null }
+    // Keep a choice even while unavailable. A disappearing session must never redirect a share.
+    val single = targets.size == 1
+    val selected = (selection ?: targets.singleOrNull()?.session)?.takeIf { it in available }
     var submitting by remember(request) { mutableStateOf(false) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
@@ -218,16 +223,11 @@ internal fun ShareTargetSheet(
             Text(stringResource(R.string.share_no_session))
             Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.share_connect)) }
         } else {
-            Text(
-                stringResource(R.string.tmux_select_session), style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            SettingsGroup(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).selectableGroup(),
-            ) {
+            val list = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+            SettingsGroup(if (single) list else list.selectableGroup()) {
                 targets.forEach { target ->
                     key(target.session) {
-                        ShareTargetRow(target, selected === target.session, !submitting) {
+                        ShareTargetRow(target, selected === target.session, !submitting, single) {
                             selection = target.session
                             error = null
                         }
@@ -258,15 +258,20 @@ internal fun ShareTargetSheet(
 }
 
 @Composable
-private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Boolean, single: Boolean, onSelect: () -> Unit) {
     val ts = target.session
     val title by ts.displayTitle.collectAsState()
     val via = ts.jumpHost?.let { stringResource(R.string.tmux_via_jump, it.displayName) }.orEmpty()
     val canSelect = enabled && target.reason == null
     val colors = MaterialTheme.colorScheme
+    val action = when {
+        !single -> Modifier.selectable(selected, enabled = canSelect, role = Role.RadioButton, onClick = onSelect)
+        !selected && canSelect -> Modifier.clickable(onClick = onSelect)
+        else -> Modifier
+    }
     Row(
         Modifier.fillMaxWidth().background(if (selected) colors.surfaceContainerHighest else colors.surface)
-            .selectable(selected, enabled = canSelect, role = Role.RadioButton, onClick = onSelect)
+            .then(action)
             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -277,7 +282,8 @@ private fun ShareTargetRow(target: ShareTarget, selected: Boolean, enabled: Bool
             )
             AttachmentHint(tmuxTargetLabel(ts.protocol, ts.host.username, ts.host.host, ts.host.port, via), maxLines = 2)
             target.reason?.let { AttachmentHint(stringResource(it)) }
+            if (single && !selected && canSelect) AttachmentHint(stringResource(R.string.attach_changed))
         }
-        RadioButton(selected = selected, onClick = null, enabled = canSelect)
+        if (!single) RadioButton(selected = selected, onClick = null, enabled = canSelect)
     }
 }

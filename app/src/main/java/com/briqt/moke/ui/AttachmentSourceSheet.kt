@@ -9,15 +9,12 @@ import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVis
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,39 +56,19 @@ internal fun AttachmentSourceSheet(
 ) {
     val reason = observeAttachmentBlocker(ts, uploads)
     val status by ts.attachments.collectAsState()
-    AttachmentSheet(onDismiss) {
+    AttachmentSheet(onDismiss, titleRes = R.string.attach_menu) {
         Text(targetLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Column(
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val progress = status as? AttachmentStatus.Uploading
-            val receipt = status as? AttachmentStatus.Uploaded
-            if (receipt != null) {
-                AttachmentHint(attachmentMessage(receipt))
-                if (!receipt.inserted) {
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = {
-                            if (ts.attachments.value === receipt) uploads.insert(ts)
-                            if (ts.attachments.value == null) onDismiss()
-                        }) { Text(stringResource(R.string.attach_insert)) }
-                        TextButton(onClick = {
-                            if (ts.attachments.value === receipt) uploads.copy(ts)
-                            if (ts.attachments.value == null) onDismiss()
-                        }) { Text(stringResource(R.string.attach_copy)) }
-                    }
-                }
-            }
             when {
-                progress != null -> AttachmentHint(attachmentMessage(progress))
-                reason != null -> AttachmentHint(stringResource(reason))
-                else -> {
-                    AttachmentHint(stringResource(R.string.attach_source_hint))
-                    if (receipt?.inserted == false) AttachmentHint(stringResource(R.string.attach_replace_receipt))
-                    SettingsGroup {
-                        NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
-                        NavRow(Icons.Filled.Description, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
-                    }
+                progress != null -> AttachmentHint(attachmentMessage(progress), maxLines = 1)
+                reason != null -> AttachmentHint(stringResource(reason), maxLines = 1)
+                else -> SettingsGroup {
+                    NavRow(Icons.Filled.Image, stringResource(R.string.attach_images), onClick = { onChoose(true) })
+                    NavRow(Icons.Filled.Description, stringResource(R.string.attach_documents), onClick = { onChoose(false) })
                 }
             }
         }

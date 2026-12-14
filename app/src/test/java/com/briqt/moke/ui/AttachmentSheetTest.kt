@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -37,7 +38,7 @@ class AttachmentSheetTest {
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val manager = app.sessions
 
-    private fun sheet(content: @Composable () -> Unit, check: (List<SemanticsNode>) -> Unit) {
+    private fun sheet(content: @Composable () -> Unit, check: (List<SemanticsNode>, () -> List<SemanticsNode>) -> Unit) {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -53,7 +54,13 @@ class AttachmentSheetTest {
             }
             root.measureAndLayoutForTest()
             root.updateSemanticsForTest()
-            check(nodes(root.semanticsOwner.unmergedRootSemanticsNode))
+            fun refresh(): List<SemanticsNode> {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
+                root.measureAndLayoutForTest()
+                root.updateSemanticsForTest()
+                return nodes(root.semanticsOwner.unmergedRootSemanticsNode)
+            }
+            check(refresh(), ::refresh)
         } finally {
             activity.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
@@ -72,7 +79,7 @@ class AttachmentSheetTest {
         val request = ShareUpload(listOf(Uri.parse("content://missing.example.org/file")))
         sheet({
             ShareTargetSheet(request, sessions, manager, { true }, {}, {}, {})
-        }) { all ->
+        }) { all, _ ->
             val list = all.single { SemanticsProperties.VerticalScrollAxisRange in it.config }
             assertTrue(list.config[SemanticsProperties.VerticalScrollAxisRange].maxValue() > 0)
             val labels = nodes(list).mapNotNull { it.text() }
@@ -82,7 +89,8 @@ class AttachmentSheetTest {
             val header = all.single { it.text() == app.getString(R.string.share_target_label) }
             val submit = all.single { it.text() == app.resources.getQuantityString(R.plurals.share_submit, 1) }
             assertTrue(header.text() !in labels && submit.text() !in labels)
-            assertTrue(app.getString(R.string.share_upload_hint) !in labels)
+            assertTrue(all.none { it.text() == app.getString(R.string.tmux_select_session) })
+            assertEquals(sessions.size, all.count { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton })
             assertTrue(header.boundsInRoot.bottom <= list.boundsInRoot.top)
             assertTrue(submit.boundsInRoot.top >= list.boundsInRoot.bottom)
             assertTrue(submit.boundsInRoot.height > 0)
@@ -96,23 +104,58 @@ class AttachmentSheetTest {
         }
     }
 
-    @Test fun sourceOffersReceiptActionsBeforeReplacingPaths() {
+    private fun List<SemanticsNode>.submitEnabled(): Boolean {
+        val label = app.resources.getQuantityString(R.plurals.share_submit, 1)
+        val button = single { node -> SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == label } }
+        return SemanticsProperties.Disabled !in button.config
+    }
+
+    @Test fun oneConnectingTargetBecomesReadyWithoutASecondSelection() {
+        val ts = manager.open(Host(username = "u").summary())
+        val request = ShareUpload(listOf(Uri.EMPTY))
+        sheet({
+            ShareTargetSheet(request, listOf(ts), manager, { true }, {}, {}, {})
+        }) { all, refresh ->
+            assertTrue(!all.submitEnabled())
+            ts.dataReady.value = true
+            val ready = refresh()
+            assertTrue(ready.submitEnabled())
+            assertTrue(ready.none { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton })
+        }
+    }
+
+    @Test fun losingAnExplicitChoiceRequiresSelectingTheRemainingCard() {
+        val sessions = List(2) { manager.open(Host(username = "u").summary()).apply { dataReady.value = true } }
+        val request = ShareUpload(listOf(Uri.EMPTY))
+        sheet({
+            ShareTargetSheet(request, sessions, manager, { true }, {}, {}, {})
+        }) { all, refresh ->
+            val choice = all.first { it.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton }
+            assertTrue(choice.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(refresh().submitEnabled())
+            sessions.first().connectFailed.value = true
+            val remaining = refresh()
+            assertTrue(!remaining.submitEnabled())
+            val card = remaining.single { node ->
+                SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(R.string.attach_changed) }
+            }
+            assertTrue(card.config[SemanticsActions.OnClick].action!!.invoke())
+            assertTrue(refresh().submitEnabled())
+        }
+    }
+
+    @Test fun sourceShowsOnlyItsTitleTargetAndPickersEvenWithAManualReceipt() {
         val ts = manager.open(Host(username = "user", host = "example.org").summary())
         ts.dataReady.value = true
         ts.attachments.value = AttachmentStatus.Uploaded(listOf("/tmp/file"), "/tmp", false)
         val target = "x".repeat(500)
         sheet({
             AttachmentSourceSheet(ts, manager.attachmentUploads, target, { error("Unexpected picker") }, {})
-        }) { all ->
+        }) { all, _ ->
             val labels = all.mapNotNull { it.text() }
             assertTrue(all.single { it.text() == target }.size.height <= 60 * app.resources.displayMetrics.density)
-            assertTrue(app.getString(R.string.attach_replace_receipt) in labels)
-            for (label in listOf(R.string.attach_insert, R.string.attach_copy)) {
-                assertTrue(all.any { node ->
-                    SemanticsActions.OnClick in node.config && nodes(node).any { it.text() == app.getString(label) }
-                })
-            }
-            assertEquals(1, labels.count { it == app.getString(R.string.attach_documents) })
+            assertEquals(listOf(app.getString(R.string.attach_menu), target,
+                app.getString(R.string.attach_images), app.getString(R.string.attach_documents)), labels)
         }
     }
 }

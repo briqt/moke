@@ -760,7 +760,6 @@
     <string name="host_section_auth">Authentication &amp; session</string>
     <!-- 终端附件：粘贴或分享文件上传 -->
     <string name="attach_menu">Upload attachments</string>
-    <string name="attach_source_hint">Selected files will upload to a temporary folder on the remote host. Moke will try to insert the paths without pressing Enter.</string>
     <string name="attach_images">Choose images</string>
     <string name="attach_documents">Choose files</string>
     <string name="attach_picker_failed">Could not open the file picker.</string>
@@ -778,22 +777,19 @@
         <item quantity="other">Uploaded %1$d files to %2$s</item>
     </plurals>
     <plurals name="attach_confirm">
-        <item quantity="one">The clipboard holds %1$d file. Upload it to this host and insert its path?</item>
-        <item quantity="other">The clipboard holds %1$d files. Upload them to this host and insert their paths?</item>
+        <item quantity="one">Upload %1$d clipboard file and insert its path?</item>
+        <item quantity="other">Upload %1$d clipboard files and insert their paths?</item>
     </plurals>
     <string name="attach_upload">Upload</string>
-    <string name="attach_session_gone">The session is disconnected. Can\'t upload or insert.</string>
+    <string name="attach_session_gone">Session disconnected</string>
     <string name="attach_insert">Insert path</string>
-    <string name="attach_copy">Copy path</string>
     <string name="attach_insert_failed">Could not insert the path. Try again or copy it.</string>
-    <string name="attach_replace_receipt">Starting another upload replaces these paths.</string>
     <string name="attach_copy_failed">Could not copy path. Try again.</string>
     <string name="attach_failed">Upload failed: %1$s</string>
     <string name="attach_unsafe_dir">The remote folder %1$s is not private to this account. Upload stopped.</string>
     <string name="attach_unreadable">Couldn\'t read the file to upload.</string>
     <string name="attach_telnet">Telnet sessions can\'t upload files.</string>
-    <string name="attach_busy">The previous files are still uploading.</string>
-    <string name="attach_no_user">This host has no user name, so there is no upload folder.</string>
+    <string name="attach_busy">Upload in progress</string>
     <string name="attach_no_name">Too many files with this name on the server. Couldn\'t create a new one.</string>
     <string name="share_target_label">Upload to terminal</string>
     <plurals name="share_title">
@@ -801,12 +797,11 @@
         <item quantity="other">%1$d files</item>
     </plurals>
     <string name="share_files_named">%1$s (%2$s total)</string>
-    <string name="share_upload_hint">Uploads to a temporary folder on the remote host and tries to insert the paths without pressing Enter.</string>
     <plurals name="share_submit">
         <item quantity="one">Upload and insert path</item>
         <item quantity="other">Upload and insert paths</item>
     </plurals>
-    <string name="share_no_session">No sessions available. Connect to SSH or mosh, then choose attachments from the terminal.</string>
+    <string name="share_no_session">No sessions available. Connect, then select the files again.</string>
     <string name="share_connect">Go to connections</string>
     <string name="attach_upload_in_progress">Uploading</string>
     <string name="attach_connecting">Connecting</string>

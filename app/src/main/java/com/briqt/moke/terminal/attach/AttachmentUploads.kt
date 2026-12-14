@@ -72,6 +72,14 @@ class AttachmentUploads(
     private val sources = ConcurrentHashMap<String, Source>()
     private val pending = ConcurrentHashMap<String, List<Uri>>()
 
+    // Confirmation, progress and failure temporarily cover an unhandled receipt.
+    private val receipts = ConcurrentHashMap<String, AttachmentStatus.Uploaded>()
+
+    private fun preserveReceipt(ts: TermSession) {
+        val receipt = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
+        if (!receipt.inserted) receipts[ts.id] = receipt
+    }
+
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
     internal class Batch {
         lateinit var job: Job
@@ -118,13 +126,14 @@ class AttachmentUploads(
             return
         }
         if (!admissible(ts, uris)) return
+        preserveReceipt(ts)
         pending[ts.id] = uris
         ts.attachments.value = AttachmentStatus.Confirm(uris.size)
     }
 
     fun confirm(ts: TermSession) {
         val uris = pending.remove(ts.id) ?: return
-        ts.attachments.value = null
+        ts.attachments.value = receipts.remove(ts.id)
         start(ts, uris)
     }
 
@@ -136,6 +145,7 @@ class AttachmentUploads(
         input: AttachmentInput? = ts.attachmentInput(),
     ): Boolean {
         if (!admissible(ts, uris, onRejected)) return false
+        preserveReceipt(ts)
         pending.remove(ts.id)
         sources[ts.id] = Source(uris, input)
         // The picker has already returned. Any subsequent background trip invalidates this batch.
@@ -150,10 +160,11 @@ class AttachmentUploads(
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
                     TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
                     input != null && ts.attachmentInput() == input && tryInsert(ts, paths)
+                receipts.remove(ts.id)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
                 ts.attachments.value = when (error) {
-                    is CancellationException -> null
+                    is CancellationException -> receipts.remove(ts.id)
                     else -> AttachmentStatus.Failed(message(error), canRetry = error !is AttachmentProblem && error !is SecurityException && canTake(ts))
                 }
             }
@@ -165,13 +176,15 @@ class AttachmentUploads(
 
     fun retry(ts: TermSession) {
         val source = sources[ts.id] ?: return
-        ts.attachments.value = null
+        ts.attachments.value = receipts.remove(ts.id)
         start(ts, source.uris, input = source.input)
     }
 
     fun cancel(ts: TermSession) {
+        if (ts.attachments.value !is AttachmentStatus.Uploading) return
         stop(ts.id)
-        ts.attachments.value = null
+        sources.remove(ts.id)
+        ts.attachments.value = receipts.remove(ts.id)
     }
 
     fun dismiss(ts: TermSession, expected: AttachmentStatus) {
@@ -179,7 +192,7 @@ class AttachmentUploads(
         if (batches[ts.id]?.job?.isActive == true) return
         pending.remove(ts.id)
         sources.remove(ts.id)
-        ts.attachments.value = null
+        ts.attachments.value = receipts.remove(ts.id)
     }
 
     private fun tryInsert(ts: TermSession, paths: List<String>): Boolean =
@@ -189,7 +202,7 @@ class AttachmentUploads(
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
-        if (tryInsert(ts, done.paths)) dismiss(ts, done)
+        if (tryInsert(ts, done.paths)) ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
         else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
     }
 
@@ -213,6 +226,7 @@ class AttachmentUploads(
     /** Session closed: stop its batch and forget what it was given. */
     fun forget(id: String) {
         stop(id)
+        receipts.remove(id)
         pending.remove(id)
         sources.remove(id)
     }
@@ -243,7 +257,7 @@ class AttachmentUploads(
     }
 
     private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): Pair<String, List<String>> {
-        val directory = attachmentDirectory(ts.host.username) ?: throw AttachmentProblem(R.string.attach_no_user)
+        val directory = attachmentDirectory(ts.host.username) ?: throw AttachmentProblem(R.string.attach_missing_user)
         val described = uris.map {
             currentCoroutineContext().ensureActive()
             runCatching { Attachments.describe(appContext, it) }.getOrElse { throw AttachmentProblem(R.string.attach_unreadable) }

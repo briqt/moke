@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.attach
 
 import android.app.Application
+import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -257,7 +258,41 @@ class AttachmentInsertionTest {
         }
     }
 
-    @Test fun readyAndAcceptedAreBothRequiredToDismissTheReceipt() {
+    @Test fun cancelledConfirmationCancelledUploadAndFailureRestoreTheManualReceipt() {
+        val uri = Uri.parse("content://files/document")
+        shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+            authority = uri.authority
+            packageName = "documents"
+            name = "documents.Provider"
+        })
+        ts.attachments.value = receipt
+        uploads.offer(ts, listOf(uri), announced = false)
+        uploads.dismiss(ts, ts.attachments.value as AttachmentStatus.Confirm)
+        assertSame(receipt, ts.attachments.value)
+
+        uploads.offer(ts, listOf(uri), announced = true)
+        assertTrue(ts.attachments.value is AttachmentStatus.Uploading)
+        uploads.cancel(ts)
+        assertSame(receipt, ts.attachments.value)
+
+        uploads.offer(ts, listOf(uri), announced = false)
+        uploads.confirm(ts)
+        // No remote username, so the worker fails before opening a connection.
+        val frames = shadowOf(Looper.getMainLooper())
+        val deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos()
+        while (ts.attachments.value is AttachmentStatus.Uploading && System.nanoTime() < deadline) {
+            frames.idle()
+            Thread.sleep(5)
+        }
+        val failure = ts.attachments.value as AttachmentStatus.Failed
+        assertEquals(app.getString(R.string.attach_missing_user), failure.message)
+        uploads.dismiss(ts, failure)
+        assertSame(receipt, ts.attachments.value)
+        uploads.dismiss(ts, receipt)
+        assertNull(ts.attachments.value)
+    }
+
+    @Test fun acceptedInsertionLeavesACopyableReceiptAndCannotInsertTwice() {
         ts.attachments.value = receipt
         assertTrue(uploads.canTake(ts))
         session.initializeEmulator(80, 24, 10, 20)
@@ -276,7 +311,8 @@ class AttachmentInsertionTest {
         session.emulator.append(enable, enable.size)
         accept = true
         uploads.insert(ts)
-        assertNull(ts.attachments.value)
+        assertEquals(receipt.copy(inserted = true), ts.attachments.value)
+        uploads.insert(ts)
         assertEquals(2, attempts.size)
         assertEquals("\u001b[200~/dir/图.png /dir/b.txt \u001b[201~", attempts.last())
     }

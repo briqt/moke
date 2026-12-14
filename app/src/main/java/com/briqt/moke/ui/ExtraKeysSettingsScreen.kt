@@ -987,13 +987,7 @@ private fun SlotEditorSheet(
 
                     key(activeTab) {
                         when (activeSpec) {
-                            null -> {
-                                Text(
-                                    stringResource(R.string.extra_keys_secondary_none_hint),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            null -> Unit
                             is ExtraKeySpec.Builtin -> {
                                 BuiltinKeyGridPicker(
                                     selectedId = activeSpec.id,

@@ -3,13 +3,13 @@
     <string name="key_with_secondary">%1$s, swipe up for %2$s</string>
     <string name="extra_keys_summary_format">2 × %1$d · %2$s</string>
 
-    <string name="extra_keys_preview_idle">Tap, hold, or swipe up to test</string>
+    <string name="extra_keys_preview_idle">Tap, hold or swipe up</string>
     <string name="extra_keys_preview_swipe">Swipe: %1$s</string>
     <string name="extra_keys_mod_off">%1$s, off</string>
 
     <string name="extra_keys_mode_edit">Edit</string>
     <string name="extra_keys_mode_try">Try</string>
-    <string name="extra_keys_slots_hint">Tap a slot to edit; touch and hold to drag and swap</string>
+    <string name="extra_keys_slots_hint">Tap to edit, hold to drag</string>
     <string name="extra_keys_section_layout">Layout &amp; appearance</string>
 
     <string name="extra_keys_columns">Columns per row</string>
@@ -29,7 +29,6 @@
     <string name="extra_keys_tab_primary">Primary</string>
     <string name="extra_keys_tab_secondary">Swipe up</string>
     <string name="extra_keys_secondary_none">None</string>
-    <string name="extra_keys_secondary_none_hint">Swiping up on this key performs no secondary action.</string>
 
     <string name="extra_keys_type_builtin">Built-in</string>
     <string name="extra_keys_type_combo">Key combo</string>
