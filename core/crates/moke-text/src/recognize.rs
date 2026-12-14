@@ -26,10 +26,15 @@ struct Found<'a> {
     reaches_edge: bool,
     /// There is truncation or unclosed-authority evidence at the right end of the address.
     right_cut: bool,
-    /// The unbroken token around the address contains a bidirectional control character.
-    has_bidi: bool,
+    /// The unbroken token contains invisible/control/variation-selector characters or unapproved
+    /// glued schemes, so external open/forward/share actions must be withheld.
+    unsafe_token: bool,
     /// Its extent is certain by every rule of `Line::certain`.
     certain: bool,
+}
+
+fn unsafe_token_char(c: char) -> bool {
+    c.is_control() || url::invisible_control(c) || url::variation_selector(c)
 }
 
 fn scheme_char(c: char) -> bool {
@@ -527,19 +532,15 @@ impl Line {
             }
         }
         let forward = url::parse(uri)?;
-        let has_bidi = self.text[token.clone()].chars().any(url::bidi_control);
+        let has_invisible = self.text[token.clone()].chars().any(unsafe_token_char);
+        let unsafe_token = has_invisible || !self.schemes_approved(token.clone(), start..uri_end);
         let base_cut =
             self.right_may_be_cut(token.clone(), start..uri_end, right_edge, border_after_end);
         let authority_cut = !url::authority_ends(uri)
-            && !self.authority_right_complete(
-                token.clone(),
-                start..uri_end,
-                base_cut,
-                has_bidi,
-                &open_stack,
-            );
-        let right_cut = base_cut || has_bidi || authority_cut;
+            && !self.authority_right_complete(token.clone(), start..uri_end, base_cut, &open_stack);
+        let right_cut = base_cut || authority_cut;
         let certain = !right_cut
+            && !unsafe_token
             && self.certain(
                 token.clone(),
                 start..uri_end,
@@ -553,7 +554,7 @@ impl Line {
             forward,
             reaches_edge,
             right_cut,
-            has_bidi,
+            unsafe_token,
             certain,
         })
     }
@@ -574,8 +575,8 @@ impl Line {
         let subtoken_end = self.text[address.end..token.end]
             .find('|')
             .map_or(token.end, |i| address.end + i);
-        let subtoken = &self.text[address.start..subtoken_end];
-        let after = &self.text[address.end..subtoken_end];
+        let subtoken = self.text[address.start..subtoken_end].trim_end_matches(unsafe_token_char);
+        let after = self.text[address.end..subtoken_end].trim_matches(unsafe_token_char);
         if url::host_only(&self.text[address.clone()])
             && (after.starts_with(':') || after == "\u{ff1a}")
         {
@@ -600,27 +601,23 @@ impl Line {
         token: Range<usize>,
         address: Range<usize>,
         base_cut: bool,
-        has_bidi: bool,
         open_stack: &[char],
     ) -> bool {
-        if base_cut || has_bidi {
+        if base_cut {
             return false;
         }
-        let full_token = &self.text[token.clone()];
-        if full_token
-            .chars()
-            .any(|c| c.is_control() || url::invisible_control(c) || url::variation_selector(c))
-        {
-            return false;
-        }
-        let before = &self.text[token.start..address.start];
-        let after = &self.text[address.end..token.end];
+        let clean = |s: &str| -> String { s.chars().filter(|c| !unsafe_token_char(*c)).collect() };
+        let before = clean(&self.text[token.start..address.start]);
+        let after = clean(&self.text[address.end..token.end]);
         if after.is_empty() {
             return true;
         }
         if after.contains('|') {
             return false;
         }
+        let full_token = clean(&self.text[token]);
+        let full_token = full_token.as_str();
+        let after = after.as_str();
         let address_text = &self.text[address];
         let post_ok = |post: &str| -> bool {
             if post.is_empty() {
@@ -688,12 +685,7 @@ impl Line {
         border_after_end: bool,
     ) -> bool {
         let text = &self.text[token.clone()];
-        if text.contains('|')
-            || !balanced(text)
-            || text
-                .chars()
-                .any(|c| c.is_control() || url::invisible_control(c) || url::variation_selector(c))
-        {
+        if text.contains('|') || !balanced(text) || text.chars().any(unsafe_token_char) {
             return false;
         }
         if token.start == 0 && !matches!(left_edge, TextEdge::Start | TextEdge::Separated) {
@@ -737,9 +729,37 @@ impl Line {
         if address_text.ends_with('~') || text.ends_with(['~', '…']) || text.ends_with("..") {
             return false;
         }
-        // Schemes other than the address's own, including `http(s)://` glued onto letters, digits,
-        // `.`, `+` or `-` (`a.https://...`, `?list=https://...+https://...`).
-        for s in all_schemes(&self.text, token.clone()) {
+        self.schemes_approved(token.clone(), address)
+            && !self.border_near(token.end, border_after_end)
+    }
+
+    /// Whether every scheme inside the `|`-delimited subtoken containing `address` is either
+    /// `address` itself, a single top-level `?name=` / `&name=` query value or bracketed value
+    /// inside `address`, or another address outside a paired wrapper around `address`.
+    fn schemes_approved(&self, token: Range<usize>, address: Range<usize>) -> bool {
+        let sub_start = self.text[token.start..address.start]
+            .rfind('|')
+            .map_or(token.start, |i| token.start + i + 1);
+        let sub_end = self.text[address.end..token.end]
+            .find('|')
+            .map_or(token.end, |i| address.end + i);
+        let subtoken = sub_start..sub_end;
+        let before = &self.text[subtoken.start..address.start];
+        let after = &self.text[address.end..subtoken.end];
+        let wrapped = before
+            .chars()
+            .next_back()
+            .and_then(|open| {
+                let close = closer(open)?;
+                let quotes_ok = if matches!(open, '"' | '\'' | '`') {
+                    before.matches(open).count() % 2 == 1 && after.matches(open).count() % 2 == 1
+                } else {
+                    true
+                };
+                (quotes_ok && after.starts_with(close)).then_some(())
+            })
+            .is_some();
+        for s in all_schemes(&self.text, subtoken) {
             if s == address.start {
                 continue;
             }
@@ -753,7 +773,7 @@ impl Line {
                 return false;
             }
         }
-        !self.border_near(token.end, border_after_end)
+        true
     }
 
     /// Whether a border (a box line or a vertical bar) follows `offset` on its row, after at most one
@@ -864,13 +884,13 @@ fn url_hit(
 }
 
 /// Separates actual right-end truncation risk (`may_be_cut`) from non-cut context ambiguity
-/// (`needs_confirm`), stripping `OPEN`/`SHARE` to copy-only when the host or port itself may be
-/// truncated or when bidirectional control characters appear in the token.
-fn apply_uncertainty(hit: &mut TextHit, certain: bool, may_be_cut: bool, has_bidi: bool) {
-    let cut = may_be_cut || has_bidi;
-    hit.may_be_cut = cut;
-    hit.needs_confirm = !certain && !cut;
-    if has_bidi || (cut && hit.url.as_deref().is_some_and(|u| !url::authority_ends(u))) {
+/// (`needs_confirm`), stripping external open/forward/share actions to copy-only when the host or
+/// port itself may be truncated, when control/invisible/variation-selector characters appear in
+/// the token, or when extra schemes are glued into the token outside approved query/bracket forms.
+fn apply_uncertainty(hit: &mut TextHit, certain: bool, may_be_cut: bool, unsafe_token: bool) {
+    hit.may_be_cut = may_be_cut;
+    hit.needs_confirm = !certain && !may_be_cut && !unsafe_token;
+    if unsafe_token || (may_be_cut && hit.url.as_deref().is_some_and(|u| !url::authority_ends(u))) {
         hit.actions = copy_only();
     }
 }
@@ -887,7 +907,7 @@ fn prefix_at(
     cells: &Range<usize>,
     boundary: i32,
     join_kind: Join,
-    has_bidi: bool,
+    unsafe_token: bool,
     caps: SelectionCaps,
 ) -> Option<LinkCandidate> {
     let line = &chain.line;
@@ -903,8 +923,7 @@ fn prefix_at(
     let spans = line.spans(covered, true);
     let end_col = line.cells[last].span.end_col;
     let after = &raw_prefix[prefix.len()..];
-    let boundary_cut = has_bidi
-        || (end_col == chain.pane_end && join_kind == Join::Inferred)
+    let boundary_cut = (end_col == chain.pane_end && join_kind == Join::Inferred)
         || (chain.bordered && chain.pane_end - end_col <= 1)
         || (url::host_only(prefix) && after.starts_with([':', '\u{ff1a}']))
         || prefix.ends_with('~')
@@ -912,7 +931,7 @@ fn prefix_at(
         || after.starts_with('…')
         || raw_prefix.ends_with(['~', '…'])
         || raw_prefix.ends_with("..");
-    let actions = if has_bidi || (boundary_cut && !url::authority_ends(raw_prefix)) {
+    let actions = if unsafe_token || (boundary_cut && !url::authority_ends(raw_prefix)) {
         copy_only()
     } else {
         link_actions(&forward, caps)
@@ -1005,7 +1024,7 @@ fn chain_url_hit(
     }
     let mut candidates: Vec<LinkCandidate> = Vec::new();
     for (row, kind) in [inferred.last(), inferred.first()].into_iter().flatten() {
-        if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.has_bidi, caps)
+        if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.unsafe_token, caps)
             && c.url != uri
             && candidates.iter().all(|p| p.url != c.url)
         {
@@ -1032,7 +1051,7 @@ fn chain_url_hit(
     hit.joins = joins;
     let may_be_cut = (chain.maybe_cut && found.reaches_edge) || found.right_cut || seam_cut;
     let certain = found.certain && !seam_failed && !suspect_seam;
-    apply_uncertainty(&mut hit, certain, may_be_cut, found.has_bidi);
+    apply_uncertainty(&mut hit, certain, may_be_cut, found.unsafe_token);
     Some((hit, crossed_non_wrap))
 }
 
@@ -1112,7 +1131,7 @@ pub fn recognize_selection(snapshot: &TextSnapshot, caps: SelectionCaps) -> Opti
             let certain = found.certain && !seam_failed && !suspect_seam;
             let right_cut = found.right_cut || seam_cut;
             let mut hit = url_hit(snapshot, &line, found.cells, found.uri, found.forward, caps);
-            apply_uncertainty(&mut hit, certain, right_cut, found.has_bidi);
+            apply_uncertainty(&mut hit, certain, right_cut, found.unsafe_token);
             return Some(hit);
         }
         if let Some((hit, false)) = chained {

@@ -517,7 +517,7 @@ fn split_panes_keep_padded_inference_strictly_inside_touched_pane() {
 
 #[test]
 fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
-    // Glued multi-URL inside row: not cut at right end, requires context confirmation.
+    // Glued multi-URL inside row: not cut at right end, stripped to copy-only without Open/Share.
     let glued = at(
         &[
             "see https://a.test/r?list=https://b.test/b+https://c.test/c ok",
@@ -527,11 +527,11 @@ fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
         (0, 12),
     );
     assert!(!glued.may_be_cut);
-    assert!(glued.needs_confirm);
-    assert!(glued.actions.contains(&TextAction::Open));
+    assert!(!glued.needs_confirm);
+    assert_eq!(glued.actions, [TextAction::CopyLink, TextAction::Paste]);
 
-    // Host-only URL with ambiguous left prefix (`a=b=https://...`) but clean right blank margin:
-    // requires confirmation, NOT falsely marked cut and NOT stripped to copy-only.
+    // Host-only URL with visible chained assignment (`a=b=https://...`) and clean right blank margin:
+    // NOT marked cut and retains Open/Share directly.
     let host_ambiguous = at(&["a=b=https://docs.example.org   ", ""], 45, (0, 12));
     assert_eq!(
         host_ambiguous.url.as_deref(),
@@ -539,7 +539,15 @@ fn may_be_cut_and_needs_confirm_are_strictly_decoupled() {
     );
     assert!(!host_ambiguous.may_be_cut);
     assert!(host_ambiguous.needs_confirm);
-    assert!(host_ambiguous.actions.contains(&TextAction::Open));
+    assert_eq!(
+        host_ambiguous.actions,
+        [
+            TextAction::Open,
+            TextAction::CopyLink,
+            TextAction::Share,
+            TextAction::Paste,
+        ]
+    );
 
     // Host-only URL touching right screen edge: may be cut -> stripped to copy-only.
     let host_cut = at(&["https://docs.example.org", ""], 24, (0, 8));
@@ -629,7 +637,7 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
     assert_eq!(hit_in_url.entity, TextEntity::Text);
     assert!(!direct(&hit_in_url));
 
-    // M2b: U+2060 WORD JOINER merged into `'网'` in the same-token prefix prevents direct open.
+    // M2b: U+2060 WORD JOINER merged into `'网'` in the same-token prefix forces copy-only without fake truncation.
     let s_in_prefix = zero_width_screen(
         &["官网\u{2060}：https://docs.example.org/abcdef", ""],
         80,
@@ -640,10 +648,15 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
         hit_in_prefix.url.as_deref(),
         Some("https://docs.example.org/abcdef")
     );
-    assert!(hit_in_prefix.needs_confirm);
-    assert!(!direct(&hit_in_prefix));
+    assert!(!hit_in_prefix.may_be_cut);
+    assert!(!hit_in_prefix.needs_confirm);
+    assert_eq!(
+        hit_in_prefix.actions,
+        [TextAction::CopyLink, TextAction::Paste]
+    );
 
-    // M2c: U+202E RIGHT-TO-LEFT OVERRIDE merged into `'问'` in same-token suffix forces copy-only.
+    // M2c: U+202E RIGHT-TO-LEFT OVERRIDE merged into `'问'` in same-token suffix forces copy-only
+    // with `may_be_cut = false` (spoofing, not truncation).
     for line in [
         "官网：https://docs.example.org，访问\u{202e}",
         "官网：https://docs.example.org/abcdef，访问\u{202e}",
@@ -651,7 +664,7 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
         let s_bidi = zero_width_screen(&[line, ""], 80, (0, 14));
         let hit_bidi = recognize_selection(&s_bidi, ALL).unwrap();
         assert!(hit_bidi.url.is_some(), "{line}");
-        assert!(hit_bidi.may_be_cut, "{line}: {hit_bidi:?}");
+        assert!(!hit_bidi.may_be_cut, "{line}: {hit_bidi:?}");
         assert!(!hit_bidi.needs_confirm, "{line}: {hit_bidi:?}");
         assert_eq!(
             hit_bidi.actions,
@@ -659,6 +672,19 @@ fn zero_width_and_bidi_controls_in_cjk_labeled_tokens_never_bypass_checks() {
             "{line}"
         );
     }
+
+    // Bidi combined with a genuinely unclosed full-width port still flags `may_be_cut = true` + copy-only.
+    let s_bidi_cut = zero_width_screen(
+        &["官网：https://docs.example.org：８０８０\u{202e}", ""],
+        80,
+        (0, 14),
+    );
+    let hit_bidi_cut = recognize_selection(&s_bidi_cut, ALL).unwrap();
+    assert!(hit_bidi_cut.may_be_cut);
+    assert_eq!(
+        hit_bidi_cut.actions,
+        [TextAction::CopyLink, TextAction::Paste]
+    );
 }
 
 #[test]
@@ -875,29 +901,44 @@ fn adjacent_pane_open_brackets_never_alter_authority_permissions() {
 #[test]
 fn zero_width_line_separators_and_variation_selectors_never_allow_direct_open() {
     // R2-M2a: U+2028 / U+2029 merged onto preceding `'l'` must NOT split the token to manufacture
-    // a clean left boundary for a second glued `https://b.test/y`.
+    // a clean left boundary for a second glued `https://b.test/y` -> stripped to copy-only.
     for sep in ['\u{2028}', '\u{2029}'] {
         let line = format!("https://a.test/x?url=evil{sep}https://b.test/y");
         let s = zero_width_screen(&[&line, ""], 80, (0, 33));
         let hit = recognize_selection(&s, ALL).unwrap();
         assert!(!direct(&hit), "{sep:?}: {hit:?}");
-        assert!(hit.needs_confirm || hit.may_be_cut, "{sep:?}: {hit:?}");
+        assert!(!hit.may_be_cut, "{sep:?}: {hit:?}");
+        assert_eq!(
+            hit.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{sep:?}: {hit:?}"
+        );
     }
 
     // R2-M2b: Variation selectors (U+E0100, U+FE00, U+FE0F) attached to ASCII inside or at the end
-    // of a URL prevent direct open (and force copy-only when glued onto a bare host).
+    // of a URL strip Open/ForwardOpen/Share to copy-only (or plain Text on bare host).
     for vs in ['\u{e0100}', '\u{fe00}', '\u{fe0f}'] {
         let labeled = format!("官网：https://docs.example.org/abc{vs}def");
         let s_labeled = zero_width_screen(&[&labeled, ""], 80, (0, 14));
         let hit_labeled = recognize_selection(&s_labeled, ALL).unwrap();
         assert!(!direct(&hit_labeled), "{vs:?}: {hit_labeled:?}");
-        assert!(hit_labeled.needs_confirm, "{vs:?}: {hit_labeled:?}");
+        assert!(!hit_labeled.may_be_cut, "{vs:?}: {hit_labeled:?}");
+        assert_eq!(
+            hit_labeled.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{vs:?}: {hit_labeled:?}"
+        );
 
         let plain = format!("https://docs.example.org/abc{vs}def");
         let s_plain = zero_width_screen(&[&plain, ""], 80, (0, 10));
         let hit_plain = recognize_selection(&s_plain, ALL).unwrap();
         assert!(!direct(&hit_plain), "{vs:?}: {hit_plain:?}");
-        assert!(hit_plain.needs_confirm, "{vs:?}: {hit_plain:?}");
+        assert!(!hit_plain.may_be_cut, "{vs:?}: {hit_plain:?}");
+        assert_eq!(
+            hit_plain.actions,
+            [TextAction::CopyLink, TextAction::Paste],
+            "{vs:?}: {hit_plain:?}"
+        );
 
         let host_vs = format!("https://docs.example.org{vs}");
         let s_host = zero_width_screen(&[&host_vs, ""], 80, (0, 10));
@@ -1346,22 +1387,19 @@ fn complete_variation_selectors_and_default_ignorables_never_allow_direct_open()
                 "U+{:04X} at col={col} must never direct-open: {hit:?}",
                 zw as u32
             );
-            if zw == '\u{180f}' {
+            if hit.url.is_some() {
                 assert!(
-                    hit.url.is_some() && hit.needs_confirm,
-                    "U+180F at col={col}: {hit:?}"
+                    !hit.may_be_cut && !hit.needs_confirm,
+                    "U+{:04X} at col={col}: {hit:?}",
+                    zw as u32
                 );
                 assert_eq!(
                     hit.actions,
-                    [
-                        TextAction::Open,
-                        TextAction::CopyLink,
-                        TextAction::Share,
-                        TextAction::Paste,
-                    ],
-                    "U+180F at col={col}"
+                    [TextAction::CopyLink, TextAction::Paste],
+                    "U+{:04X} at col={col}",
+                    zw as u32
                 );
-            } else if hit.url.is_none() {
+            } else {
                 assert_eq!(
                     hit.entity,
                     TextEntity::Text,
@@ -1372,12 +1410,6 @@ fn complete_variation_selectors_and_default_ignorables_never_allow_direct_open()
                     hit.actions,
                     [TextAction::Copy, TextAction::Paste, TextAction::Share],
                     "U+{:04X} at col={col}",
-                    zw as u32
-                );
-            } else {
-                assert!(
-                    hit.needs_confirm || hit.may_be_cut,
-                    "U+{:04X} at col={col}: {hit:?}",
                     zw as u32
                 );
             }

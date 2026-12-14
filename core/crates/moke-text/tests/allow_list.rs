@@ -30,6 +30,15 @@ fn opens(hit: &TextHit) -> bool {
         .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen))
 }
 
+fn has_external_action(hit: &TextHit) -> bool {
+    hit.actions.iter().any(|a| {
+        matches!(
+            a,
+            TextAction::Open | TextAction::ForwardOpen | TextAction::Share
+        )
+    })
+}
+
 #[test]
 fn a_short_split_never_joins_the_right_column() {
     for right in ["log=https://b.test/b", "URL:https://b.test/b", "other"] {
@@ -69,7 +78,12 @@ fn an_ellipsis_before_padding_or_a_border_is_a_cut() {
             .is_some_and(|u| !u.split_once("://").unwrap().1.contains('/'))
         {
             // Even the host or port may be cut: copy only.
-            assert!(!opens(&hit), "{line}: {hit:?}");
+            assert!(!has_external_action(&hit), "{line}: {hit:?}");
+            assert_eq!(
+                hit.actions,
+                [TextAction::CopyLink, TextAction::Paste],
+                "{line}"
+            );
         }
     }
     // Sentence colons after a path or an explicit port still open directly.
@@ -136,7 +150,7 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             assert!(direct(&hit), "{outer} at {col}: {hit:?}");
         }
     }
-    // A list of addresses in one value is kept whole, but not opened without asking.
+    // A list of addresses in one value is kept whole, and external open/share actions are withheld.
     for list in [
         "https://a.test/r?urls=https://b.test/b,https://c.test/c",
         "https://a.test/r?list=https://b.test/b+https://c.test/c",
@@ -148,11 +162,14 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             let hit = at(&[&line, ""], 80, (0, col));
             assert_eq!(hit.url.as_deref(), Some(list), "{list} at {col}");
             assert!(!direct(&hit), "{list} at {col}: {hit:?}");
+            assert!(!hit.may_be_cut, "{list} at {col}: {hit:?}");
+            assert!(!has_external_action(&hit), "{list} at {col}: {hit:?}");
+            assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
         }
     }
     // Two addresses glued together by a scheme character (`.`, `+`, `-`, letter, digit), or a
-    // second address after `#`, a second `?`, or a nested query's `&name=`, are never opened
-    // directly at any width, including soft-wrapped rows.
+    // second address after `#`, a second `?`, or a nested query's `&name=`, withhold external
+    // open/share actions at every width, including soft-wrapped rows.
     for glued in [
         "https://a.test/a.https://b.test/b",
         "https://a.test/a+https://b.test/b",
@@ -181,8 +198,28 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
                     "{glued} w={width} {touch:?}"
                 );
                 assert!(!direct(&hit), "{glued} w={width} {touch:?}: {hit:?}");
+                assert_eq!(
+                    hit.may_be_cut,
+                    glued.len().is_multiple_of(width),
+                    "{glued} w={width} {touch:?}: {hit:?}"
+                );
+                assert!(
+                    !has_external_action(&hit),
+                    "{glued} w={width} {touch:?}: {hit:?}"
+                );
+                assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
             }
         }
+    }
+    // Shared middle quote `"url1"url2"` is not a paired wrapper around either address.
+    for col in [6, 28] {
+        let hit = at(
+            &[r#"see "https://a.test/a"https://b.test/b" ok"#, ""],
+            60,
+            (0, col),
+        );
+        assert!(!has_external_action(&hit), "col={col}: {hit:?}");
+        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
     }
 }
 
@@ -263,6 +300,16 @@ fn ambiguous_multi_query_or_bracket_plus_query_requires_explicit_choice() {
                     "{line} width={width} touch={touch:?}: {hit:?}"
                 );
                 assert_eq!(hit.url.as_deref(), Some(line));
+                assert_eq!(
+                    hit.may_be_cut,
+                    line.len().is_multiple_of(width),
+                    "{line} width={width} touch={touch:?}"
+                );
+                assert!(
+                    !has_external_action(&hit),
+                    "{line} width={width} touch={touch:?}: {hit:?}"
+                );
+                assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
             }
         }
     }
@@ -565,4 +612,85 @@ fn every_direct_address_meets_the_allow_list() {
         }
     }
     assert!(directs > 1000, "{directs}");
+}
+
+#[test]
+fn visible_prose_assignments_brackets_and_pipes_keep_open_and_share_actions() {
+    let open_actions = [
+        TextAction::Open,
+        TextAction::CopyLink,
+        TextAction::Share,
+        TextAction::Paste,
+    ];
+    for (lines, cols, touch, expected_url, expected_cut) in [
+        (
+            vec!["a=b=https://docs.example.org   ", ""],
+            45,
+            (0, 12),
+            "https://docs.example.org",
+            false,
+        ),
+        (
+            vec![
+                "https://example.com/download/v1/abcdefgh",
+                "<https://b.example/x>",
+                "",
+            ],
+            40,
+            (1, 5),
+            "https://b.example/x",
+            false,
+        ),
+        (
+            vec!["https://a.test/a|https://b.test/b", ""],
+            45,
+            (0, 22),
+            "https://b.test/b",
+            false,
+        ),
+        (
+            vec!["https://a.test/a|https://b.test/b", ""],
+            45,
+            (0, 5),
+            "https://a.test/a",
+            true,
+        ),
+        (
+            vec!["[a](https://a.test/a)[b](https://b.test/b)", ""],
+            50,
+            (0, 8),
+            "https://a.test/a",
+            false,
+        ),
+        (
+            vec!["[a](https://a.test/a)[b](https://b.test/b)", ""],
+            50,
+            (0, 30),
+            "https://b.test/b",
+            false,
+        ),
+        (
+            vec!["(https://example.org/docs", ""],
+            40,
+            (0, 10),
+            "https://example.org/docs",
+            false,
+        ),
+        (
+            vec!["https://a.test/login?redirect_uri=https://b.test/cb", ""],
+            64,
+            (0, 12),
+            "https://a.test/login?redirect_uri=https://b.test/cb",
+            false,
+        ),
+    ] {
+        let hit = at(&lines, cols, touch);
+        assert_eq!(
+            hit.url.as_deref(),
+            Some(expected_url),
+            "{lines:?} {touch:?}"
+        );
+        assert_eq!(hit.may_be_cut, expected_cut, "{lines:?} {touch:?}: {hit:?}");
+        assert_eq!(hit.actions, open_actions, "{lines:?} {touch:?}: {hit:?}");
+    }
 }

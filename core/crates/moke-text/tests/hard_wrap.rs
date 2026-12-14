@@ -339,3 +339,53 @@ fn bounded_rows_and_invalid_grids_degrade_safely() {
     s.grid.as_mut().unwrap()[1].row = 5;
     assert!(recognize_selection(&s, ALL).unwrap().url.is_none());
 }
+
+#[test]
+fn inferred_multi_row_glued_schemes_withhold_external_actions_while_oauth_urls_stay_openable() {
+    // Unapproved multi-scheme list continuing onto an inferred second row -> copy-only.
+    let glued_r0 = "https://a.test/r?list=https://b.test/b+https://c.test/c";
+    let glued_r1 = "&state=12345";
+    let glued_whole = format!("{glued_r0}{glued_r1}");
+    let glued_lines = [glued_r0, glued_r1, ""];
+    for touch in [(0, 6), (0, 42), (1, 0), (1, 5)] {
+        let hit = at(&glued_lines, &[], glued_r0.len() as i32, touch);
+        assert_eq!(hit.url.as_deref(), Some(glued_whole.as_str()), "{touch:?}");
+        assert!(hit.inferred && !hit.may_be_cut);
+        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+        for cand in &hit.candidates {
+            assert_eq!(cand.actions, [TextAction::CopyLink, TextAction::Paste]);
+        }
+    }
+
+    // Even when the extra glued scheme itself splits `http` + `s://` across an inferred seam -> copy-only.
+    let split_r0 = "https://a.test/r?list=https://b.test/b+http";
+    let split_r1 = "s://c.test/c&state=1";
+    let split_whole = format!("{split_r0}{split_r1}");
+    let split_lines = [split_r0, split_r1, ""];
+    for touch in [(0, 6), (1, 4)] {
+        let hit = at(&split_lines, &[], split_r0.len() as i32, touch);
+        assert_eq!(hit.url.as_deref(), Some(split_whole.as_str()), "{touch:?}");
+        assert!(hit.inferred && !hit.may_be_cut);
+        assert_eq!(hit.actions, [TextAction::CopyLink, TextAction::Paste]);
+    }
+
+    // Legitimate single-query-value redirect URL continuing across an inferred row stays directly openable.
+    let valid_r0 = "https://auth.example.org/oauth?redirect_uri=https://app.example.org/cb";
+    let valid_r1 = "&state=xyz123";
+    let valid_whole = format!("{valid_r0}{valid_r1}");
+    let valid_lines = [valid_r0, valid_r1, ""];
+    for touch in [(0, 8), (0, 50), (1, 0), (1, 6)] {
+        let hit = at(&valid_lines, &[], valid_r0.len() as i32, touch);
+        assert_eq!(hit.url.as_deref(), Some(valid_whole.as_str()), "{touch:?}");
+        assert!(hit.inferred && !hit.may_be_cut);
+        assert_eq!(
+            hit.actions,
+            [
+                TextAction::Open,
+                TextAction::CopyLink,
+                TextAction::Share,
+                TextAction::Paste,
+            ]
+        );
+    }
+}
