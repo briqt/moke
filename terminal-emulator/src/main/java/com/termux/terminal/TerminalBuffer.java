@@ -76,23 +76,27 @@ public final class TerminalBuffer {
     public String getSelectedText(int selX1, int selY1, int selX2, int selY2, boolean joinBackLines, boolean joinFullLines) {
         final StringBuilder builder = new StringBuilder();
         final int columns = mColumns;
+        if (columns <= 0 || mScreenRows <= 0) return "";
 
         if (selY1 < -getActiveTranscriptRows()) selY1 = -getActiveTranscriptRows();
         if (selY2 >= mScreenRows) selY2 = mScreenRows - 1;
 
         for (int row = selY1; row <= selY2; row++) {
             int x1 = (row == selY1) ? selX1 : 0;
+            if (x1 < 0) x1 = 0;
+            else if (x1 > columns) x1 = columns;
             int x2;
             if (row == selY2) {
-                x2 = selX2 + 1;
+                x2 = (selX2 < 0) ? 0 : selX2 + 1;
                 if (x2 > columns) x2 = columns;
             } else {
                 x2 = columns;
             }
+            if (x1 > x2) x1 = x2;
             TerminalRow lineObject = mLines[externalToInternalRow(row)];
             int x1Index = lineObject.findStartOfColumn(x1);
             int x2Index = (x2 < mColumns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-            if (x2Index == x1Index) {
+            if (x2Index == x1Index && x2 < columns) {
                 // Selected the start of a wide character.
                 x2Index = lineObject.findStartOfColumn(x2 + 1);
             }

@@ -92,23 +92,25 @@ public final class TerminalRow {
 
     /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
-        if (column == mColumns) return getSpaceUsed();
+        if (column <= 0) return 0;
+        if (column >= mColumns) return getSpaceUsed();
 
         int currentColumn = 0;
         int currentCharIndex = 0;
-        while (true) { // 0<2 1 < 2
+        while (currentCharIndex < mSpaceUsed) {
             int newCharIndex = currentCharIndex;
-            char c = mText[newCharIndex++]; // cci=1, cci=2
+            char c = mText[newCharIndex++];
             boolean isHigh = Character.isHighSurrogate(c);
-            int codePoint = isHigh ? Character.toCodePoint(c, mText[newCharIndex++]) : c;
-            int wcwidth = WcWidth.width(codePoint); // 1, 2
+            int codePoint = (isHigh && newCharIndex < mSpaceUsed) ? Character.toCodePoint(c, mText[newCharIndex++]) : c;
+            int wcwidth = WcWidth.width(codePoint);
             if (wcwidth > 0) {
                 currentColumn += wcwidth;
                 if (currentColumn == column) {
                     while (newCharIndex < mSpaceUsed) {
                         // Skip combining chars.
                         if (Character.isHighSurrogate(mText[newCharIndex])) {
-                            if (WcWidth.width(Character.toCodePoint(mText[newCharIndex], mText[newCharIndex + 1])) <= 0) {
+                            if (newCharIndex + 1 < mSpaceUsed
+                                    && WcWidth.width(Character.toCodePoint(mText[newCharIndex], mText[newCharIndex + 1])) <= 0) {
                                 newCharIndex += 2;
                             } else {
                                 break;
@@ -127,6 +129,7 @@ public final class TerminalRow {
             }
             currentCharIndex = newCharIndex;
         }
+        return mSpaceUsed;
     }
 
     private boolean wideDisplayCharacterStartingAt(int column) {

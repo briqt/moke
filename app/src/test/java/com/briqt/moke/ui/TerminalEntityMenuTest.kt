@@ -122,7 +122,6 @@ class TerminalEntityMenuTest {
         val first = LinkCandidate("https://docs.example.org/guides/getting-sta", null, firstSpans, linkActions)
         val crossLineHit = link(whole, candidates = listOf(first), spans = wholeSpans)
 
-        assertEquals(0, entityMenuInitialChoice(crossLineHit))
         assertEquals(whole, entityMenuTitle(crossLineHit))
         val crossLineSession = EntityMenuSession(crossLineHit)
         assertEquals(0, crossLineSession.choice)
@@ -132,7 +131,7 @@ class TerminalEntityMenuTest {
         assertEquals(listOf(TextAction.COPY_LINK, TextAction.SHARE, TextAction.OPEN), crossLineState.visibleActions)
 
         val singleLineHit = link("https://docs.example.org")
-        assertEquals(0, entityMenuInitialChoice(singleLineHit))
+        assertEquals(0, EntityMenuSession(singleLineHit).choice)
         val singleLineState = entityMenuPresentation(singleLineHit, alive = true)
         assertEquals(crossLineState, singleLineState)
 
@@ -172,6 +171,19 @@ class TerminalEntityMenuTest {
         val cutLoopbackPortState = entityMenuPresentation(cutLoopbackPort, alive = true)
         assertEquals(R.string.link_incomplete_copy_hint, cutLoopbackPortState.hintRes)
         assertEquals(listOf(TextAction.COPY_LINK), cutLoopbackPortState.visibleActions)
+
+        val separatedIpv6Port = link(
+            "http://[::1]:8080",
+            forward = ForwardEndpoint("::1", 8080u),
+            actions = copyOnly,
+            mayBeCut = false,
+        )
+        assertNull(entityMenuPresentation(separatedIpv6Port, alive = true).hintRes)
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuPresentation(separatedIpv6Port, alive = true).visibleActions)
+
+        val cutIpv6Port = separatedIpv6Port.copy(mayBeCut = true)
+        assertEquals(R.string.link_incomplete_copy_hint, entityMenuPresentation(cutIpv6Port, alive = true).hintRes)
+        assertEquals(listOf(TextAction.COPY_LINK), entityMenuPresentation(cutIpv6Port, alive = true).visibleActions)
 
         // 3. Loopback with complete authority (127.0.0.1:8080/...) where session cannot forward:
         // must show `link_cut_hint` rather than falsely claiming host/port is incomplete.

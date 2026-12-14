@@ -580,17 +580,19 @@ class TerminalController(
         val entityMenu = selected != null && entity != null && onEntitySelected != null
         if (entityMenu) onEntitySelected?.invoke(selected)
         val entitySpans = entity?.spans?.toRowSpans()
+        var handleMoved = false
         return object : SelectionContent(first?.row ?: row, first?.startCol ?: column,
             last?.row ?: row, last?.endCol?.minus(1)?.coerceAtLeast(last.startCol) ?: column, entity?.copyText) {
             override fun hostShowsActions() = entityMenu
             override fun rowSpans() = entitySpans
             override fun isCurrent() = selected != null && current(selected)
             override fun onFreeSelection() {
+                handleMoved = true
                 if (entityMenu) onEntityReleased?.invoke(selected)
             }
 
             override fun actions(free: Boolean): List<SelectionContent.Item> = when {
-                free || selected == null -> ordinary
+                handleMoved || selected == null -> ordinary
                 entityMenu -> listOf(items.getValue(TextAction.PASTE))
                 selected.hit.url != null && selected.hit.mayBeCut -> {
                     // Without EntityActionMenu showing the address and truncation hint, keep native fallback copy-only.
@@ -610,6 +612,7 @@ class TerminalController(
                     TextAction.COPY -> setClipboard(selectedText)
                     TextAction.PASTE -> paste(session, initialPaste.token)
                     TextAction.SHARE -> {
+                        if (!handleMoved && selected != null && TextAction.SHARE !in selected.hit.actions) return
                         if (!free && selected != null && selected.hit.url != null) {
                             if (selected.hit.mayBeCut) return
                             if (onContentAction != null) {

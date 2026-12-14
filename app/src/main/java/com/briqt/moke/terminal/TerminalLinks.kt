@@ -114,8 +114,8 @@ internal fun List<GridSpan>.toRowSpans(): IntArray {
 }
 
 /**
- * The whole recognized address first; when its rows were joined by inference, also at most two shorter ones (up
- * to the last row filled to the edge, then the first row), so the user picks with the full text in view.
+ * Index `0` is always the primary recognized address used by the unified link action card; any shorter
+ * inferred row-boundary prefixes returned by the recognizer follow for refresh equality and diagnostics.
  */
 internal val TextHit.linkChoices: List<LinkChoice>
     get() {

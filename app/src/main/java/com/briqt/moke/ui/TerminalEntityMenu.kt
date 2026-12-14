@@ -33,7 +33,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,19 +83,16 @@ internal fun entityMenuActions(hit: TextHit, choice: Int = 0, alive: Boolean): L
     TextEntity.TEXT -> emptyList()
 }
 
-/** Every recognized entity defaults immediately to index `0` (the full recognized address or path). */
-internal fun entityMenuInitialChoice(@Suppress("UNUSED_PARAMETER") hit: TextHit): Int = 0
-
 /**
  * Instance-scoped UI state for one opened entity menu:
  * keeps [hit] and full per-row [activeSpans] synchronized across scrollback shifts via [syncHit].
+ * [choice] is a constant `0` (always targeting the full recognized address) retained for host call-site compatibility.
  */
 internal class EntityMenuSession(initialHit: TextHit) {
     var hit by mutableStateOf(initialHit)
         private set
 
-    var choice by mutableIntStateOf(entityMenuInitialChoice(initialHit))
-        private set
+    val choice: Int = 0
 
     val activeSpans: List<GridSpan>
         get() = hit.spans
@@ -192,6 +188,7 @@ internal fun EntityActionMenu(
     canPaste: Boolean = false,
     announcesUpload: Boolean = false,
     onPaste: () -> Unit = {},
+    // Retained as an optional no-op callback for host call-site source compatibility.
     @Suppress("UNUSED_PARAMETER") onChoiceChanged: (Int) -> Unit = {},
     onInteract: () -> Unit = {},
 ) {

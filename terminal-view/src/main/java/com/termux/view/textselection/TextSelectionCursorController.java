@@ -32,6 +32,7 @@ public class TextSelectionCursorController implements CursorController {
     private ActionMode mActionMode;
     private SelectionContent content;
     private boolean freeSelection;
+    private boolean mHandleMoved;
     private int[] mSelSpans;
     private String mEntitySelectedText;
 
@@ -86,6 +87,7 @@ public class TextSelectionCursorController implements CursorController {
         content = null;
         mSelSpans = null;
         mEntitySelectedText = null;
+        mHandleMoved = false;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
         if (mode != null) mode.finish();
@@ -116,6 +118,7 @@ public class TextSelectionCursorController implements CursorController {
         mSelY1 = mSelY2 = columnAndRow[1];
 
         content = terminalView.mClient.selectText(terminalView, mSelX1, mSelY1);
+        mHandleMoved = false;
         freeSelection = content == null || content.entityText == null;
         mSelSpans = !freeSelection && content != null ? copySpans(content.rowSpans()) : null;
         mEntitySelectedText = !freeSelection && content != null ? content.entityText : null;
@@ -297,17 +300,21 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
-        boolean wasEntity = !freeSelection;
+        boolean wasInitialSelection = !freeSelection || !mHandleMoved;
+        mHandleMoved = true;
         freeSelection = true;
         mSelSpans = null;
         mEntitySelectedText = null;
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
+        final int maxCol = Math.max(0, terminalView.mEmulator.mColumns - 1);
         if (handle == mStartHandle) {
             mSelX1 = terminalView.getCursorX(x);
             mSelY1 = terminalView.getCursorY(y);
             if (mSelX1 < 0) {
                 mSelX1 = 0;
+            } else if (mSelX1 > maxCol) {
+                mSelX1 = maxCol;
             }
 
             if (mSelY1 < -scrollRows) {
@@ -343,13 +350,18 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX1 = getValidCurX(screen, mSelY1, mSelX1);
+            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, mSelX1)));
+            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
+                mSelX1 = mSelX2;
+            }
 
         } else {
             mSelX2 = terminalView.getCursorX(x);
             mSelY2 = terminalView.getCursorY(y);
             if (mSelX2 < 0) {
                 mSelX2 = 0;
+            } else if (mSelX2 > maxCol) {
+                mSelX2 = maxCol;
             }
 
             if (mSelY2 < -scrollRows) {
@@ -383,10 +395,13 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX2 = getValidCurX(screen, mSelY2, mSelX2);
+            mSelX2 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY2, mSelX2)));
+            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
+                mSelX2 = mSelX1;
+            }
         }
 
-        if (wasEntity) {
+        if (wasInitialSelection) {
             if (content != null) {
                 content.onFreeSelection();
             }

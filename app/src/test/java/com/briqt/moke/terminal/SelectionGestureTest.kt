@@ -306,9 +306,9 @@ class SelectionGestureTest {
         for ((text, touchCol, expectedHint) in listOf(
             Triple("http://127.0.0.1:8080/view end", 3, null),
             Triple("https://docs.example.org:80...  end", 3, com.briqt.moke.R.string.link_incomplete_copy_hint),
-            Triple("官网：https://docs.example.org，访问‮ end", 14, null),
-            Triple("官网：https://docs.example.org/abc️def end", 14, null),
-            Triple("官网：https://docs.example.org/abc᠏def end", 14, null),
+            Triple("官网：https://docs.example.org，访问\u202E end", 14, null),
+            Triple("官网：https://docs.example.org/abc\uFE0Fdef end", 14, null),
+            Triple("官网：https://docs.example.org/abc\u180Fdef end", 14, null),
             Triple("see https://a.test/r?list=https://b.test/b+https://c.test/c end", 10, null),
         )) {
             setup()
@@ -974,5 +974,150 @@ class SelectionGestureTest {
         assertNotNull(modeJoined.menu.findItem(TextAction.SHARE.ordinal + 1))
         modeJoined.menu.performIdentifierAction(TextAction.OPEN.ordinal + 1, 0)
         assertEquals(listOf("https://portal.example.org/docs/getting-started"), opened)
+
+        // When both Compose entity menu and open callback are absent and forwarding is unavailable,
+        // loopback URLs omit SHARE while public URLs retain SHARE.
+        for ((urlText, expectsShare) in listOf(
+            "http://127.0.0.1:8080 " to false,
+            "http://[::1]:8080 " to false,
+            "https://example.org/docs " to true,
+        )) {
+            setup()
+            controller.onEntitySelected = null
+            controller.onContentAction = null
+            controller.canForwardLink = { false }
+            feed("\r\n$urlText")
+            val down = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(1) + 2f, 0)
+            try { view.startTextSelectionMode(down) } finally { down.recycle() }
+            val mode = checkNotNull(cursors().actionMode)
+            assertNull(urlText, mode.menu.findItem(TextAction.OPEN.ordinal + 1))
+            assertNull(urlText, mode.menu.findItem(TextAction.FORWARD_OPEN.ordinal + 1))
+            assertNotNull(urlText, mode.menu.findItem(TextAction.COPY_LINK.ordinal + 1))
+            if (expectsShare) {
+                assertNotNull(urlText, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+            } else {
+                assertNull(urlText, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+            }
+            view.dismissTextSelectionMode()
+        }
+    }
+
+    @Test fun taintedUrlShapedPlainTextWithholdsShareOnInitialLongPressUntilHandleMoves() {
+        for (tainted in listOf(
+            "https://example.org/a\u202Eb",
+            "https://example.org\u2060\uFF1A\uFF18\uFF10",
+        )) {
+            setup()
+            var entityShown: ContentSelection? = null
+            controller.onEntitySelected = { entityShown = it }
+            feed("\r\n$tainted end")
+            val down = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(1) + 2f, 0)
+            try { view.startTextSelectionMode(down) } finally { down.recycle() }
+            assertNull(tainted, entityShown)
+            val cursors = cursors()
+            val mode = checkNotNull(cursors.actionMode)
+            assertNotNull(tainted, mode.menu.findItem(TextAction.COPY.ordinal + 1))
+            assertNotNull(tainted, mode.menu.findItem(TextAction.PASTE.ordinal + 1))
+            assertNull(tainted, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+
+            // Dragging a selection handle transitions to user-chosen free selection and restores Share.
+            val end = cursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+                .get(cursors) as TextSelectionHandleView
+            cursors.updatePosition(end, view.getPointX(10), view.getPointY(1) + 1)
+            cursors.render()
+            assertNotNull(tainted, mode.menu.findItem(TextAction.SHARE.ordinal + 1))
+            view.dismissTextSelectionMode()
+        }
+
+        // Ordinary non-URL plain text still offers Share immediately on initial long-press.
+        setup()
+        feed("\r\nhello world")
+        val downPlain = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(2).toFloat(), view.getPointY(1) + 2f, 0)
+        try { view.startTextSelectionMode(downPlain) } finally { downPlain.recycle() }
+        val plainMode = checkNotNull(cursors().actionMode)
+        assertNotNull(plainMode.menu.findItem(TextAction.SHARE.ordinal + 1))
+        view.dismissTextSelectionMode()
+    }
+
+    @Test fun mixedWrapFallbackUnclosedBracketsNonWebSchemesVariationDotsAndAdjacentMarkdownBehaveAccurately() {
+        var shown: ContentSelection? = null
+
+        // 1. Mixed margin + soft-wrap continuation failing parse propagates copy-only to row 0.
+        setup()
+        view.mEmulator.resize(29, 8, 10, 20)
+        controller.onEntitySelected = { shown = it }
+        feed("https://example.org/quickst  \r\n" + "a".repeat(29) + "b\u202Ec\r\n")
+        val downMixed = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(8).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downMixed) } finally { downMixed.recycle() }
+        val mixedHit = checkNotNull(shown).hit
+        assertEquals("https://example.org/quickst", mixedHit.url)
+        assertFalse(mixedHit.mayBeCut)
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), mixedHit.actions)
+        view.dismissTextSelectionMode()
+
+        // 2. Unclosed bracket embedded scheme across inferred 2-row seam -> copy-only on hit and candidates.
+        setup()
+        shown = null
+        view.mEmulator.resize(25, 8, 10, 20)
+        controller.onEntitySelected = { shown = it }
+        feed("https://example.org/a(htt\r\nps://b.example/b?x=1\r\n\r\n")
+        val downUnclosed = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downUnclosed) } finally { downUnclosed.recycle() }
+        val unclosedHit = checkNotNull(shown).hit
+        assertEquals(listOf(TextAction.COPY_LINK, TextAction.PASTE), unclosedHit.actions)
+        assertTrue(unclosedHit.candidates.all { it.actions == listOf(TextAction.COPY_LINK, TextAction.PASTE) })
+        view.dismissTextSelectionMode()
+
+        // 3. Non-web scheme glued in token and variation selector splitting `..` truncation marker.
+        for ((line, expectsCut) in listOf(
+            "https://example.org/a,ftp://example.org/b end" to false,
+            "https://docs.example.org/a.\uFE0F. end" to true,
+        )) {
+            setup()
+            shown = null
+            controller.onEntitySelected = { shown = it }
+            feed("\r\n$line")
+            val down = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(8).toFloat(), view.getPointY(1) + 2f, 0)
+            try { view.startTextSelectionMode(down) } finally { down.recycle() }
+            val hit = checkNotNull(shown).hit
+            assertEquals(line, expectsCut, hit.mayBeCut)
+            assertEquals(line, listOf(TextAction.COPY_LINK, TextAction.PASTE), hit.actions)
+            view.dismissTextSelectionMode()
+        }
+
+        // 4. Bare-host adjacent Markdown links both recognize cleanly without false truncation.
+        setup()
+        view.mEmulator.resize(80, 6, 10, 20)
+        controller.onEntitySelected = { shown = it }
+        feed("\r\n[a](https://a.example)[b](https://b.example) ")
+        for ((col, expectedUrl) in listOf(10 to "https://a.example", 34 to "https://b.example")) {
+            shown = null
+            val downMd = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(col).toFloat(), view.getPointY(1) + 2f, 0)
+            try { view.startTextSelectionMode(downMd) } finally { downMd.recycle() }
+            val mdHit = checkNotNull(shown).hit
+            assertEquals(expectedUrl, mdHit.url)
+            assertFalse(mdHit.mayBeCut)
+            assertTrue(TextAction.OPEN in mdHit.actions && TextAction.SHARE in mdHit.actions)
+            view.dismissTextSelectionMode()
+        }
+    }
+
+    @Test fun multiRowEntityToFreeSelectionClampsOutOfBoundsHandleColumnWithoutThrowing() {
+        view.mEmulator.resize(29, 6, 10, 20)
+        var shown: ContentSelection? = null
+        controller.onEntitySelected = { shown = it }
+        feed("https://example.org/quickst  \r\nart\r\n")
+        val down = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(8).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(down) } finally { down.recycle() }
+        assertEquals("https://example.org/quickstart", checkNotNull(shown).hit.url)
+
+        val cursors = cursors()
+        val startHandle = cursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
+            .get(cursors) as TextSelectionHandleView
+        cursors.updatePosition(startHandle, view.getPointX(58), view.getPointY(0) + 1)
+        val selX1 = cursors.javaClass.getDeclaredField("mSelX1").apply { isAccessible = true }.getInt(cursors)
+        assertEquals(28, selX1)
+        assertEquals("\nart", view.selectedText)
+        view.dismissTextSelectionMode()
     }
 }

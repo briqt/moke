@@ -424,9 +424,24 @@ public class TerminalRowTest extends TestCase {
 		row.setChar(COLUMNS - 1, 'ö', 0);
 		assertEquals('Z', row.mText[row.findStartOfColumn(COLUMNS - 2)]);
 		assertEquals('ö', row.mText[row.findStartOfColumn(COLUMNS - 1)]);
-		// line.setChar(COLUMNS - 1, ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1);
-		// assertEquals('Z', line.mText[line.findStartOfColumn(COLUMNS - 2)]);
-		// assertEquals(' ', line.mText[line.findStartOfColumn(COLUMNS - 1)]);
+	}
+
+	public void testOutOfBoundsColumnAndSelectedTextClamping() {
+		assertEquals(0, row.findStartOfColumn(-5));
+		assertEquals(0, row.findStartOfColumn(0));
+		assertEquals(row.getSpaceUsed(), row.findStartOfColumn(COLUMNS));
+		assertEquals(row.getSpaceUsed(), row.findStartOfColumn(COLUMNS * 2));
+
+		TerminalBuffer buffer = new TerminalBuffer(29, 10, 4);
+		String row0 = "https://example.org/quickst";
+		for (int i = 0; i < row0.length(); i++) {
+			buffer.setChar(i, 0, row0.charAt(i), 0);
+		}
+		buffer.setChar(0, 1, 'a', 0);
+		buffer.setChar(1, 1, 'r', 0);
+		buffer.setChar(2, 1, 't', 0);
+		assertEquals("\nart", buffer.getSelectedText(58, 0, 2, 1));
+		assertEquals("https://example.org/quickst", buffer.getSelectedText(-4, 0, 99, 0));
 	}
 
 }
