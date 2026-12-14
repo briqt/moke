@@ -346,8 +346,8 @@ fun recoveryActionLabel(kind: RecoveryKind): Int = when (kind) {
 }
 
 fun recoveryActionLabel(recovery: NetworkRecovery, hostId: String?): Int = when {
-    recovery.kind == RecoveryKind.EDIT_HOST && hostId != null &&
-        recovery.targetHostId != null && recovery.targetHostId != hostId -> R.string.action_edit_jump_host
+    recovery.kind == RecoveryKind.EDIT_HOST && !hostId.isNullOrBlank() &&
+        !recovery.targetHostId.isNullOrBlank() && recovery.targetHostId != hostId -> R.string.action_edit_jump_host
     else -> recoveryActionLabel(recovery.kind)
 }
 

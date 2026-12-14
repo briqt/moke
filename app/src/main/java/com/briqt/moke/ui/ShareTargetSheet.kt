@@ -211,8 +211,9 @@ internal fun ShareTargetSheet(
     val available = targets.filter { it.reason == null }.map { it.session }
     var selection by remember(request) { mutableStateOf(available.singleOrNull()) }
     // Keep a choice even while unavailable. A disappearing session must never redirect a share.
+    val initialSingle = remember(request) { targets.singleOrNull()?.session }
     val single = targets.size == 1
-    val selected = (selection ?: targets.singleOrNull()?.session)?.takeIf { it in available }
+    val selected = (selection ?: initialSingle)?.takeIf { it in available }
     var submitting by remember(request) { mutableStateOf(false) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()

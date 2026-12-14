@@ -356,9 +356,12 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, mSelX1, true, maxCol)));
+            int rawSelX1 = mSelX1;
+            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, rawSelX1, true, maxCol)));
             if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX1 = mSelX2;
+                int endCol = getValidCurX(screen, mSelY1, rawSelX1, false, maxCol);
+                int prevStart = rawSelX1 > 0 ? getValidCurX(screen, mSelY1, rawSelX1 - 1, true, maxCol) : 0;
+                mSelX1 = (endCol == mSelX2 && prevStart < mSelX2) ? prevStart : mSelX2;
             }
 
         } else {

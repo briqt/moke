@@ -1169,6 +1169,20 @@ class SelectionGestureTest {
         controller.performContentAction(TextAction.OPEN, selected, choice = 0)
         assertEquals(listOf("https://example.org/a(https://b.example/b)?x=1"), opened)
         view.dismissTextSelectionMode()
+
+        opened.clear()
+        shown = null
+        setup()
+        view.mEmulator.resize(41, 8, 10, 20)
+        controller.onEntitySelected = { shown = it }
+        feed("https://example.org/a/bbbbbbbbbbbbbbbbbbb\r\ncccc?x=1\r\n\r\n")
+        val downOpenable = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(6).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downOpenable) } finally { downOpenable.recycle() }
+        val openableHit = checkNotNull(shown)
+        assertTrue(TextAction.OPEN in openableHit.hit.candidates.single().actions)
+        controller.performContentAction(TextAction.OPEN, openableHit, choice = 1)
+        assertTrue(opened.isEmpty())
+        view.dismissTextSelectionMode()
     }
 
     @Test fun initialPlainTextValidatesInPlaceOverwriteIgnoresSameCellJitterAndPreservesNeighborShare() {
@@ -1314,6 +1328,23 @@ class SelectionGestureTest {
         cursors.getSelectors(sel)
         assertArrayEquals(intArrayOf(0, 0, 0, 7), sel)
         assertEquals("abcdef\u754C", view.selectedText)
+        view.dismissTextSelectionMode()
+
+        setup()
+        view.mEmulator.resize(8, 4, 10, 20)
+        feed("a\u754Cb\r\n")
+        val downMid = MotionEvent.obtain(0, 1, MotionEvent.ACTION_DOWN, view.getPointX(0).toFloat(), view.getPointY(0) + 2f, 0)
+        try { view.startTextSelectionMode(downMid) } finally { downMid.recycle() }
+        val midCursors = cursors()
+        val midStart = midCursors.javaClass.getDeclaredField("mStartHandle").apply { isAccessible = true }
+            .get(midCursors) as TextSelectionHandleView
+        val midEnd = midCursors.javaClass.getDeclaredField("mEndHandle").apply { isAccessible = true }
+            .get(midCursors) as TextSelectionHandleView
+        midCursors.updatePosition(midEnd, view.getPointX(1), view.getPointY(0) + 1)
+        midCursors.updatePosition(midStart, view.getPointX(2), view.getPointY(0) + 1)
+        midCursors.getSelectors(sel)
+        assertArrayEquals(intArrayOf(0, 0, 1, 2), sel)
+        assertEquals("\u754C", view.selectedText)
         view.dismissTextSelectionMode()
     }
 }

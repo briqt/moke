@@ -1164,7 +1164,12 @@ fn chain_url_hit_with_risk(
             return None;
         }
         let mut candidates: Vec<LinkCandidate> = Vec::new();
-        for (row, kind) in [inferred.last(), inferred.first()].into_iter().flatten() {
+        let candidate_seams: &[&(i32, Join)] = match (inferred.last(), inferred.first()) {
+            (Some(last), Some(first)) if last.0 != first.0 => &[last, first],
+            (Some(only), _) => &[only],
+            (None, _) => &[],
+        };
+        for &(row, kind) in candidate_seams {
             if let Some(c) = prefix_at(chain, &cells, *row, *kind, found.unsafe_token, caps)
                 && c.url != uri
                 && candidates.iter().all(|p| p.url != c.url)
