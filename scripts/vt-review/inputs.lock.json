@@ -96,5 +96,9 @@
   "notices": {
     "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_Bjoern_Hoehrmann": "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd",
     "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_unicode": "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175"
+  },
+  "patch": {
+    "file": "regional-indicators.patch",
+    "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643"
   }
 }

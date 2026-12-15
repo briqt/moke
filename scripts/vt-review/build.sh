@@ -69,7 +69,7 @@ KTS
 # pins, target options, build scripts, notices and both static archives.
 export MOKE_VT_NATIVE="$project/core/crates/moke-vt/native"
 mkdir -p "$MOKE_VT_NATIVE"
-cp scripts/vt-review/{build.sh,native.py,inputs.lock.json} "$MOKE_VT_NATIVE/"
+cp scripts/vt-review/{build.sh,native.py,inputs.lock.json,regional-indicators.patch} "$MOKE_VT_NATIVE/"
 python3 "$MOKE_VT_NATIVE/native.py" "$MOKE_VT_NATIVE"
 if [[ $# -ne 0 ]]; then
     exec bash scripts/vt-review/host.sh "$captures"
