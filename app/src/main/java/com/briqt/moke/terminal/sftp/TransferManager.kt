@@ -23,7 +23,6 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.refusalText
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,30 +51,11 @@ internal class TransferAttempt(
     val taskId: String,
     val attemptId: Long,
 ) {
-    val abortReason = AtomicReference<AttemptAbort?>(null)
-    // Worker-owned checkpoint. Publishing UI progress is throttled, acknowledging a completed write is not.
+    // All mutable fields are guarded by the queue state lock.
+    var abortReason: AttemptAbort? = null
     var confirmedOffset: Long? = null
-    private val closeable = AtomicReference<AutoCloseable?>(null)
-
-    val isAborted: Boolean get() = abortReason.get() != null
-
-    fun attach(resource: AutoCloseable, abortAsync: (AutoCloseable) -> Unit) {
-        closeable.set(resource)
-        if (isAborted && closeable.compareAndSet(resource, null)) {
-            abortAsync(resource)
-        }
-    }
-
-    fun detach(resource: AutoCloseable) {
-        closeable.compareAndSet(resource, null)
-    }
-
-    fun abort(reason: AttemptAbort, abortAsync: (AutoCloseable) -> Unit) {
-        if (!abortReason.compareAndSet(null, reason) && reason == AttemptAbort.CANCELLED) {
-            abortReason.set(AttemptAbort.CANCELLED)
-        }
-        closeable.getAndSet(null)?.let(abortAsync)
-    }
+    var lastProgressAt = 0L
+    val resources = mutableSetOf<AutoCloseable>()
 }
 
 internal sealed interface EnqueueResult {
@@ -146,7 +126,7 @@ class TransferManager internal constructor(
     internal interface AttemptCallbacks {
         val isAborted: Boolean
         fun attachCloseable(resource: AutoCloseable, abortAsync: (AutoCloseable) -> Unit)
-        fun detachCloseable(resource: AutoCloseable)
+        fun detachCloseable(resource: AutoCloseable): Boolean
         fun updateTask(transform: (TransferTask) -> TransferTask)
         fun reportProgress(done: Long)
         fun currentTask(): TransferTask?
@@ -342,79 +322,101 @@ class TransferManager internal constructor(
         }
     }
 
-    fun cancel(id: String) {
-        val attempt = synchronized(stateLock) {
-            _tasks.value = _tasks.value.map {
-                if (it.id == id) it.copy(state = TransferState.CANCELLED) else it
-            }
-            activeAttempts.remove(id)
-        }
-        attempt?.abort(AttemptAbort.CANCELLED, ::abortResourceOffMain)
-        persist()
-    }
+    fun cancel(id: String) = stopActive(id, AttemptAbort.CANCELLED)
 
-    /** 系统前台服务配额用尽时优雅暂停活动任务，保留断点供后续继续。 */
-    fun interruptActive() {
-        val message = strings.interrupted()
-        val aborts = mutableListOf<TransferAttempt>()
+    fun interruptActive() = stopActive(null, AttemptAbort.INTERRUPTED)
+
+    private fun stopActive(id: String?, reason: AttemptAbort) {
+        val message = if (reason == AttemptAbort.INTERRUPTED) strings.interrupted() else ""
+        val resources = mutableListOf<AutoCloseable>()
         synchronized(stateLock) {
+            if (_tasks.value.none { it.active && (id == null || it.id == id) }) return
             _tasks.value = _tasks.value.map { task ->
-                when (task.state) {
-                    TransferState.RUNNING, TransferState.QUEUED -> {
-                        activeAttempts.remove(task.id)?.let(aborts::add)
-                        task.copy(state = TransferState.FAILED, error = message)
-                    }
-                    else -> task
+                if (!task.active || (id != null && task.id != id)) return@map task
+                val attempt = activeAttempts.remove(task.id)
+                attempt?.let {
+                    it.abortReason = reason
+                    resources.addAll(it.resources)
+                    it.resources.clear()
                 }
+                uploadPermissions[task.id]?.replacement = null
+                task.copy(
+                    done = attempt?.confirmedOffset ?: task.done,
+                    state = if (reason == AttemptAbort.INTERRUPTED) TransferState.FAILED else TransferState.CANCELLED,
+                    error = message,
+                )
             }
+            persist()
         }
-        aborts.forEach { it.abort(AttemptAbort.INTERRUPTED, ::abortResourceOffMain) }
-        persist()
+        resources.forEach(::abortResourceOffMain)
     }
 
-    /** 继续/重试：递增代际并回到队列，正在收尾的旧尝试不得覆盖新尝试。 */
-    fun retry(id: String) {
-        val stale = synchronized(stateLock) {
+    /** Only an explicit response to the current request may discard a checkpoint. */
+    fun retry(id: String, restartId: Long? = null) {
+        var retired: UploadPermission? = null
+        synchronized(stateLock) {
+            val task = _tasks.value.firstOrNull { it.id == id } ?: return
+            if (task.active || task.finished || task.restartId != restartId) return
+            val next = if (restartId == null) {
+                uploadPermissions[id]?.replacement = null
+                task
+            } else {
+                if (task.direction == TransferDirection.UPLOAD) {
+                    val old = uploadPermissions[id] ?: return
+                    retired = old
+                    uploadPermissions[id] = UploadPermission(old.destination, old.restartTarget)
+                }
+                task.copy(
+                    done = 0, total = -1, remoteSize = -1, remoteMtime = -1, sourceVerified = false,
+                    remoteUid = null, remoteGid = null, restartId = null, appendSupported = true,
+                    localUri = if (task.direction == TransferDirection.DOWNLOAD) "" else task.localUri,
+                )
+            }
             generations[id] = (generations[id] ?: 1L) + 1L
             _tasks.value = _tasks.value.map {
-                if (it.id == id) it.copy(state = TransferState.QUEUED, error = "") else it
+                if (it.id == id) next.copy(state = TransferState.QUEUED, error = "") else it
             }
-            activeAttempts.remove(id)
+            persist()
         }
-        stale?.abort(AttemptAbort.INTERRUPTED, ::abortResourceOffMain)
-        persist()
+        retired?.release()
         start()
     }
 
     fun remove(id: String) {
-        val stale = synchronized(stateLock) {
-            generations[id] = (generations[id] ?: 1L) + 1L
+        val resources = mutableListOf<AutoCloseable>()
+        val permission = synchronized(stateLock) {
+            generations.remove(id)
+            activeAttempts.remove(id)?.let {
+                it.abortReason = AttemptAbort.CANCELLED
+                resources.addAll(it.resources)
+                it.resources.clear()
+            }
             _tasks.value = _tasks.value.filterNot { it.id == id }
-            activeAttempts.remove(id)
+            persist()
+            uploadPermissions.remove(id)
         }
-        uploadPermissions.remove(id)
-        stale?.abort(AttemptAbort.CANCELLED, ::abortResourceOffMain)
-        persist()
+        resources.forEach(::abortResourceOffMain)
+        permission?.release()
     }
 
     fun clearFinished() {
-        val removed = synchronized(stateLock) {
-            val before = _tasks.value
-            val kept = before.filter { it.active || it.state == TransferState.FAILED }
+        val permissions = synchronized(stateLock) {
+            val (removed, kept) = _tasks.value.partition { it.finished || it.state == TransferState.CANCELLED }
             _tasks.value = kept
-            before.filterNot { it.active || it.state == TransferState.FAILED }
+            persist()
+            removed.mapNotNull { generations.remove(it.id); uploadPermissions.remove(it.id) }
         }
-        removed.forEach { uploadPermissions.remove(it.id) }
-        persist()
+        permissions.forEach { it.release() }
     }
 
     // ---------- 执行 ----------
 
     private fun start() {
-        synchronized(pumpLock) {
+        val next = synchronized(pumpLock) {
             if (pump != null) return
-            pump = scope.launch { pumpLoop() }
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { pumpLoop() }.also { pump = it }
         }
+        next.start()
     }
 
     private fun claimNextQueued(): ClaimedAttempt? = synchronized(stateLock) {
@@ -445,7 +447,8 @@ class TransferManager internal constructor(
     }
 
     private fun isCurrentAttemptLocked(attempt: TransferAttempt): Boolean =
-        generations[attempt.taskId] == attempt.attemptId
+        generations[attempt.taskId] == attempt.attemptId && activeAttempts[attempt.taskId] === attempt &&
+            attempt.abortReason == null && _tasks.value.any { it.id == attempt.taskId && it.active }
 
     private fun currentForAttempt(attempt: TransferAttempt): TransferTask? = synchronized(stateLock) {
         if (!isCurrentAttemptLocked(attempt)) null else _tasks.value.firstOrNull { it.id == attempt.taskId }
@@ -455,11 +458,12 @@ class TransferManager internal constructor(
         synchronized(stateLock) {
             if (!isCurrentAttemptLocked(attempt)) return
             _tasks.value = _tasks.value.map { if (it.id == attempt.taskId) transform(it) else it }
+            persist()
         }
     }
 
     private fun markRunning(attempt: TransferAttempt): TransferTask? = synchronized(stateLock) {
-        if (!isCurrentAttemptLocked(attempt) || attempt.isAborted) return null
+        if (!isCurrentAttemptLocked(attempt)) return null
         val current = _tasks.value.firstOrNull { it.id == attempt.taskId } ?: return null
         if (current.state != TransferState.QUEUED) return null
         val running = current.copy(state = TransferState.RUNNING, error = "")
@@ -468,95 +472,52 @@ class TransferManager internal constructor(
     }
 
     private fun failBeforeRunning(attempt: TransferAttempt, reason: String) {
-        val changed = synchronized(stateLock) {
-            if (!isCurrentAttemptLocked(attempt) || attempt.isAborted) return@synchronized false
-            val current = _tasks.value.firstOrNull { it.id == attempt.taskId } ?: return@synchronized false
-            if (current.state != TransferState.QUEUED) return@synchronized false
+        synchronized(stateLock) {
+            if (!isCurrentAttemptLocked(attempt)) return
+            val current = _tasks.value.firstOrNull { it.id == attempt.taskId } ?: return
+            if (current.state != TransferState.QUEUED) return
             _tasks.value = _tasks.value.map {
                 if (it.id == attempt.taskId) it.copy(state = TransferState.FAILED, error = reason) else it
             }
             activeAttempts.remove(attempt.taskId, attempt)
-            true
-        }
-        if (changed) persist()
-    }
-
-    private fun finishAttempt(attempt: TransferAttempt, pos: Long) {
-        var uploadCompleted: TransferTask? = null
-        val changed = synchronized(stateLock) {
-            if (!isCurrentAttemptLocked(attempt)) return@synchronized false
-            activeAttempts.remove(attempt.taskId, attempt)
-            val abort = attempt.abortReason.get()
-            _tasks.value = _tasks.value.map { task ->
-                if (task.id != attempt.taskId) return@map task
-                when (abort) {
-                    AttemptAbort.INTERRUPTED -> task.copy(
-                        done = pos,
-                        state = TransferState.FAILED,
-                        error = strings.interrupted(),
-                    )
-                    AttemptAbort.CANCELLED -> task.copy(
-                        done = pos,
-                        state = TransferState.CANCELLED,
-                    )
-                    null -> {
-                        val completed = task.copy(
-                            state = TransferState.DONE,
-                            done = pos,
-                        )
-                        if (completed.direction == TransferDirection.UPLOAD) {
-                            uploadCompleted = completed
-                        }
-                        completed
-                    }
-                }
-            }
-            if (abort == null) {
-                uploadPermissions.remove(attempt.taskId)
-            }
-            true
-        }
-        if (changed) {
-            uploadCompleted?.let { _uploadCompletions.tryEmit(UploadCompletion(it.hostId, RemotePath.parent(it.remotePath))) }
             persist()
         }
     }
 
-    private fun failAttempt(attempt: TransferAttempt, t: Throwable, notice: String?) {
-        val changed = synchronized(stateLock) {
-            if (!isCurrentAttemptLocked(attempt)) return@synchronized false
-            activeAttempts.remove(attempt.taskId, attempt)
-            val abort = attempt.abortReason.get()
-            _tasks.value = _tasks.value.map { task ->
-                if (task.id != attempt.taskId) return@map task
-                val confirmed = attempt.confirmedOffset ?: task.done
-                when (abort) {
-                    AttemptAbort.INTERRUPTED -> task.copy(
-                        done = confirmed,
-                        state = TransferState.FAILED,
-                        error = strings.interrupted(),
-                    )
-                    AttemptAbort.CANCELLED -> task.copy(
-                        done = confirmed,
-                        state = TransferState.CANCELLED,
-                        error = "",
-                    )
-                    null -> task.copy(
-                        done = confirmed,
-                        state = TransferState.FAILED,
-                        error = if (t is TransferFailure) strings.transferFailure(t.result) else strings.describeFailure(t, notice),
-                        restartId = attempt.attemptId.takeIf { t is TransferFailure && t.result == TransferResult.NeedsConfirmation },
-                    )
-                }
+    private fun finishAttempt(attempt: TransferAttempt, pos: Long) {
+        var permission: UploadPermission? = null
+        val task = synchronized(stateLock) {
+            if (!isCurrentAttemptLocked(attempt)) return
+            val current = _tasks.value.firstOrNull { it.id == attempt.taskId && it.state == TransferState.RUNNING } ?: return
+            activeAttempts.remove(current.id)
+            permission = uploadPermissions.remove(current.id)
+            _tasks.value = _tasks.value.map {
+                if (it.id == current.id) current.copy(state = TransferState.DONE, done = pos) else it
             }
-            true
+            persist()
+            current
         }
-        if (changed) persist()
+        permission?.release()
+        if (task.direction == TransferDirection.UPLOAD) {
+            _uploadCompletions.tryEmit(UploadCompletion(task.hostId, RemotePath.parent(task.remotePath)))
+        }
     }
 
-    private fun detachAttempt(attempt: TransferAttempt) {
+    private fun failAttempt(attempt: TransferAttempt, t: Throwable, notice: String?, restartTarget: SftpAttributes? = null) {
+        val error = if (t is TransferFailure) strings.transferFailure(t.result) else strings.describeFailure(t, notice)
         synchronized(stateLock) {
-            activeAttempts.remove(attempt.taskId, attempt)
+            if (!isCurrentAttemptLocked(attempt)) return
+            activeAttempts.remove(attempt.taskId)
+            uploadPermissions[attempt.taskId]?.restartTarget = restartTarget
+            _tasks.value = _tasks.value.map { task ->
+                if (task.id != attempt.taskId) task else task.copy(
+                    done = attempt.confirmedOffset ?: task.done,
+                    state = TransferState.FAILED,
+                    error = error,
+                    restartId = attempt.attemptId.takeIf { t is TransferFailure && t.result == TransferResult.NeedsConfirmation },
+                )
+            }
+            persist()
         }
     }
 
@@ -586,21 +547,35 @@ class TransferManager internal constructor(
             val runningTask = markRunning(attempt) ?: return
             val callbacks = object : AttemptCallbacks {
                 override val isAborted: Boolean
-                    get() = attempt.isAborted || currentForAttempt(attempt) == null
-                override fun attachCloseable(resource: AutoCloseable, abortAsync: (AutoCloseable) -> Unit) =
-                    attempt.attach(resource, abortAsync)
-                override fun detachCloseable(resource: AutoCloseable) = attempt.detach(resource)
+                    get() = currentForAttempt(attempt) == null
+                override fun attachCloseable(resource: AutoCloseable, abortAsync: (AutoCloseable) -> Unit) {
+                    val late = synchronized(stateLock) {
+                        if (isCurrentAttemptLocked(attempt)) {
+                            attempt.resources.add(resource)
+                            false
+                        } else true
+                    }
+                    if (late) abortAsync(resource)
+                }
+                override fun detachCloseable(resource: AutoCloseable) =
+                    synchronized(stateLock) { attempt.resources.remove(resource) }
                 override fun updateTask(transform: (TransferTask) -> TransferTask) =
                     updateForAttempt(attempt, transform)
                 override fun reportProgress(done: Long) = progress(attempt, done)
                 override fun currentTask(): TransferTask? = currentForAttempt(attempt)
             }
 
-            val replacement = permission?.replacement
-            permission?.replacement = null
+            val replacement = synchronized(stateLock) {
+                if (!isCurrentAttemptLocked(attempt)) return
+                permission?.replacement.also { permission?.replacement = null }
+            }
             if (customExecutor != null) {
                 val (pos, _) = customExecutor.execute(runningTask, route, replacement != null, callbacks)
-                finishAttempt(attempt, pos)
+                // The test executor models an EOF with successful closes.
+                val stream = TransferStream(0, runningTask.total.knownLength(), {}, { callbacks.isAborted })
+                stream.facts.pos = pos
+                stream.facts.eof = true
+                finishAttempt(attempt, stream.finish())
                 return
             }
 
@@ -621,23 +596,24 @@ class TransferManager internal constructor(
                 finishAttempt(attempt, pos)
             } catch (t: Throwable) {
                 if (t is CancellationException) currentCoroutineContext().ensureActive()
+                var observed: SftpAttributes? = null
                 if (t is TransferFailure && t.result == TransferResult.NeedsConfirmation && !callbacks.isAborted) {
                     if (permission != null) {
                         try {
-                            permission.restartTarget = session.inspectUpload(initialTask.remotePath)
+                            observed = session.inspectUpload(initialTask.remotePath)
                         } catch (e: Exception) {
                             failAttempt(attempt, TransferFailure(TransferResult.Unverifiable), null)
                             return
                         }
                     }
                 }
-                failAttempt(attempt, t, session.consumeNotice())
+                failAttempt(attempt, t, session.consumeNotice(), observed)
             } finally {
-                callbacks.detachCloseable(session)
-                runCatching { session.close() }
+                if (callbacks.detachCloseable(session)) session.close()
             }
-        } finally {
-            detachAttempt(attempt)
+        } catch (t: Throwable) {
+            if (t is CancellationException) currentCoroutineContext().ensureActive()
+            failAttempt(attempt, t, null)
         }
     }
 
@@ -648,14 +624,17 @@ class TransferManager internal constructor(
     // ---------- 小工具 ----------
 
     /** 进度更新做节流：每 250ms 或每 1MB 才推一次，避免高频重组把 UI 拖垮。 */
-    private var lastProgressAt = 0L
     private fun progress(attempt: TransferAttempt, done: Long) {
-        attempt.confirmedOffset = done
         val now = System.currentTimeMillis()
-        val prev = currentForAttempt(attempt)?.done ?: 0
-        if (now - lastProgressAt < 250 && done - prev < 1_000_000) return
-        lastProgressAt = now
-        updateForAttempt(attempt) { it.copy(done = done) }
+        synchronized(stateLock) {
+            if (!isCurrentAttemptLocked(attempt)) return
+            val task = _tasks.value.firstOrNull { it.id == attempt.taskId && it.state == TransferState.RUNNING } ?: return
+            attempt.confirmedOffset = done
+            if (now - attempt.lastProgressAt < 250 && done - task.done < 1_000_000) return
+            attempt.lastProgressAt = now
+            _tasks.value = _tasks.value.map { if (it.id == task.id) it.copy(done = done) else it }
+            persist()
+        }
     }
 
     private fun persist() {

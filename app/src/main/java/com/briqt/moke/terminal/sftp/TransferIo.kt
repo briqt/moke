@@ -16,6 +16,7 @@ import com.briqt.moke.core.uniffi.TransferStage
 import com.briqt.moke.core.uniffi.UploadCheckpoint
 import com.briqt.moke.core.uniffi.planTransfer
 import java.io.FileInputStream
+import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,16 @@ internal class TransferIo(
     private val path = task.remotePath
     private val client get() = session.transferClient()
 
+    private inline fun <C : Closeable, T> C.owned(block: (C) -> T): T {
+        callbacks.attachCloseable(this) { it.close() }
+        try {
+            if (callbacks.isAborted) throw TransferFailure(TransferResult.Cancelled)
+            return block(this)
+        } finally {
+            if (callbacks.detachCloseable(this)) close()
+        }
+    }
+
     private fun stream(plan: TransferPlan) =
         TransferStream(plan.offset, plan.total, callbacks::reportProgress) { callbacks.isAborted }
 
@@ -126,7 +137,7 @@ internal class TransferIo(
             } else checkpointRead {
                 ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(resolver.openFileDescriptor(uri, "r")))
             }
-            input.use {
+            input.owned {
                 val sample = if (plan.offset == 0L) byteArrayOf() else checkpointRead {
                     (input as FileInputStream).uploadSample(plan)
                 }
@@ -198,11 +209,11 @@ internal class TransferIo(
                     }
                     beforeWrite()
                     client.verifyDownload(file, path, attrs, 0, byteArrayOf())
-                    checkNotNull(resolver.openOutputStream(created)).use { sink -> copyDownload(io, file, sink) }
+                    checkNotNull(resolver.openOutputStream(created)).owned { sink -> copyDownload(io, file, sink) }
                 } else {
                     target = local
                     val sample = checkpointRead {
-                        ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(resolver.openFileDescriptor(local, "r"))).use {
+                        ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(resolver.openFileDescriptor(local, "r"))).owned {
                             it.channel.downloadSample(plan)
                         }
                     }
@@ -216,7 +227,7 @@ internal class TransferIo(
                         // "rw" keeps the existing bytes. Require a seekable descriptor and
                         // re-read the tail on that descriptor before any append.
                         val pfd = checkpointRead { checkNotNull(resolver.openFileDescriptor(local, "rw")) }
-                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).owned { out ->
                             checkpointRead {
                                 val check = ByteArray(sample.size)
                                 var read = 0
