@@ -255,3 +255,47 @@ fn missing_reply_and_idle_metadata_each_time_out() {
         assert_eq!(stat.unwrap_err(), expected);
     });
 }
+
+async fn status(peer: &mut DuplexStream, id: u32, code: u32) {
+    peer.write_u32(17).await.unwrap();
+    peer.write_u8(101).await.unwrap();
+    peer.write_u32(id).await.unwrap();
+    peer.write_u32(code).await.unwrap();
+    peer.write_u64(0).await.unwrap();
+}
+
+#[test]
+fn permissions_are_sent_on_the_handle_and_verified_even_for_zero() {
+    block_on(async {
+        for (requested, reply, actual) in [(0, 0, 0), (0o1640, 0, 0o1640), (0, 3, 0), (0, 0, 0o600)]
+        {
+            let (_client, file, mut peer) = fixture().await;
+            let (result, ()) = tokio::join!(file.sync_permissions(requested), async {
+                let Packet::FSetStat(set) = request(&mut peer).await else {
+                    panic!()
+                };
+                assert_eq!(set.handle.as_bytes(), &[1]);
+                assert_eq!(set.attrs.permissions, Some(requested));
+                assert_eq!(set.attrs.size, None);
+                assert_eq!(set.attrs.uid, None);
+                assert_eq!(set.attrs.mtime, None);
+                status(&mut peer, set.id, reply).await;
+                if reply == 0 {
+                    let Packet::Fstat(get) = request(&mut peer).await else {
+                        panic!()
+                    };
+                    assert_eq!(get.handle.as_bytes(), &[1]);
+                    peer.write_u32(13).await.unwrap();
+                    peer.write_u8(105).await.unwrap(); // ATTRS
+                    peer.write_u32(get.id).await.unwrap();
+                    peer.write_u32(4).await.unwrap();
+                    peer.write_u32(0o100000 | actual).await.unwrap();
+                }
+            });
+            assert_eq!(result.is_ok(), reply == 0 && actual == requested);
+            if reply == 3 {
+                assert_eq!(result, Err(SshError::Sftp { status: 3 }));
+            }
+        }
+    });
+}

@@ -474,6 +474,26 @@ impl SftpFile {
             .await
     }
 
+    /// Change only the open file, then verify the server applied the entire mask.
+    async fn sync_permissions(&self, mask: u32) -> Result<SftpAttrs, SshError> {
+        self.state
+            .run(async {
+                let file = self.handle.lock().await;
+                let file = file.as_ref().ok_or(SshError::Cancelled)?;
+                self.state
+                    .raw
+                    .fsetstat(file, permissions(Some(mask)))
+                    .await?;
+                Ok(())
+            })
+            .await?;
+        let attrs = self.stat().await?;
+        if attrs.mode.map(|mode| mode & 0o177777) != Some(0o100000 | mask) {
+            return Err(SshError::protocol("file permissions not applied"));
+        }
+        Ok(attrs)
+    }
+
     pub async fn set_len(&self, len: u64) -> Result<(), SshError> {
         self.state
             .run(async {
