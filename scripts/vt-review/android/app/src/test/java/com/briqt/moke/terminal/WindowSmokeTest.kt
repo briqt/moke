@@ -49,10 +49,12 @@ class WindowSmokeTest {
             val after = vt.resize(VtSize(7, 5, 8, 16), VtPoint(0, 3))
             assertNotNull(after.anchor)
             assertThrows(VtException.Stale::class.java) { vt.readRows(before.version, 0, 1) }
+            assertThrows(VtException.Limit::class.java) { vt.readRows(after.version, 0, 257) }
+            assertThrows(VtException.Bounds::class.java) { vt.selectedText(after.version, VtPoint(0, -1), VtPoint(0, 1)) }
             assertEquals(1, vt.search(after.version, "9界").size)
             vt.reset()
             vt.shutdown()
-            assertThrows(VtException.Unavailable::class.java) { vt.feed(byteArrayOf(65), false) }
+            assertThrows(VtException.Closed::class.java) { vt.feed(byteArrayOf(65), false) }
             assertEquals(2, page.lines[1].widths[0].toInt())
         }
     }
@@ -63,7 +65,12 @@ class WindowSmokeTest {
         val client = TerminalController(activity)
         val session = TerminalSession(transport, 2000, client)
         ReviewEngine.enabled = true
-        ReviewEngine.inject(session, client)
+        ReviewEngine.inject(session, client) { size, total ->
+            object : VtSession(size, total) {
+                override fun search(version: Long, query: String) =
+                    if (query == "limit") throw VtException.Limit() else super.search(version, query)
+            }
+        }
         ReviewEngine.enabled = false
         val view = TerminalView(activity, null)
         client.view = view
@@ -81,6 +88,8 @@ class WindowSmokeTest {
         assertTrue((0 until 40).any { bitmap.getPixel(1, it) != 0 })
         assertEquals("界", session.emulator.getSelectedText(1, 0, 1, 0))
         assertEquals("👩\u200d💻", session.emulator.getSelectedText(4, 0, 4, 0))
+        assertTrue(session.emulator.screen.searchWindow("limit").matches.isEmpty())
+        assertTrue(session.isRunning)
         val span = session.emulator.screen.searchWindow("💻").matches.single().spans.single()
         assertEquals(3, span.startCol)
         assertEquals(5, span.endCol)

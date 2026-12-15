@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Debug, uniffi::Error)]
 pub enum VtError {
     Stale,
+    Bounds,
+    Limit,
+    Closed,
     Unavailable,
 }
 impl std::fmt::Display for VtError {
@@ -19,7 +22,10 @@ impl From<Error> for VtError {
     fn from(value: Error) -> Self {
         match value {
             Error::Stale => Self::Stale,
-            _ => Self::Unavailable,
+            Error::Bounds => Self::Bounds,
+            Error::Limit => Self::Limit,
+            Error::Closed => Self::Closed,
+            Error::Native => Self::Unavailable,
         }
     }
 }
@@ -33,7 +39,7 @@ impl VtPoint {
     fn point(self) -> Result<Point, VtError> {
         Ok(Point {
             row: self.row,
-            col: dimension(self.col)?,
+            col: self.col.try_into().map_err(|_| VtError::Bounds)?,
         })
     }
 }
@@ -296,7 +302,7 @@ impl VtSession {
             .read_rows(
                 version as u64,
                 first,
-                count.try_into().map_err(|_| VtError::Unavailable)?,
+                count.try_into().map_err(|_| VtError::Bounds)?,
             )?
             .into())
     }

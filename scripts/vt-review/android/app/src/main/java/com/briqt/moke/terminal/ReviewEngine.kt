@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.briqt.moke.core.uniffi.VtEffect
+import com.briqt.moke.core.uniffi.VtException
 import com.briqt.moke.core.uniffi.VtPoint
 import com.briqt.moke.core.uniffi.VtSession
 import com.briqt.moke.core.uniffi.VtSize
@@ -84,6 +85,18 @@ private class Grid(
         }
     }
 
+    // A rejected read leaves the live parser and transport untouched.
+    private inline fun <T> queryOr(fallback: () -> T, action: () -> T): T = guarded(fallback) {
+        try {
+            action()
+        } catch (failure: VtException) {
+            when (failure) {
+                is VtException.Bounds, is VtException.Limit, is VtException.Stale -> fallback()
+                else -> throw failure
+            }
+        }
+    }
+
     override fun release() {
         if (closed) return
         closed = true
@@ -132,10 +145,10 @@ private class Grid(
 
     override fun select(x1: Int, y1: Int, x2: Int, y2: Int): String {
         if (y1 > y2 || (y1 == y2 && x1 > x2)) return ""
-        return guarded({ "" }) { vt.selectedText(version, VtPoint(y1, x1), VtPoint(y2, x2)) }
+        return queryOr({ "" }) { vt.selectedText(version, VtPoint(y1, x1), VtPoint(y2, x2)) }
     }
 
-    override fun search(query: String): Array<TerminalBufferSearch.Match> = guarded({ emptyArray() }) {
+    override fun search(query: String): Array<TerminalBufferSearch.Match> = queryOr({ emptyArray() }) {
         vt.search(version, query).map { hit ->
             TerminalBufferSearch.Match(hit.map {
                 TerminalBufferSearch.Span(it.row, it.startCol, it.endCol)
@@ -168,17 +181,22 @@ private class Grid(
         }
     }
 
-    override fun readRows(first: Int, count: Int): Array<TerminalRow> = guarded({
+    override fun readRows(first: Int, count: Int): Array<TerminalRow> = queryOr({
         Array(count) { TerminalRow.emptyWindow(emulator.mColumns) }
     }) {
         val rows = ArrayList<TerminalRow>(count)
-        val limit = minOf(256, 65536 / emulator.mColumns)
+        var limit = minOf(256, 65536 / emulator.mColumns)
         while (rows.size < count) {
             val start = first + rows.size
             val n = minOf(limit, count - rows.size)
             android.os.Trace.beginSection("Terminal.readRows")
             val page = try {
                 vt.readRows(version, start, n)
+            } catch (_: VtException.Limit) {
+                // The byte budget can be reached before the row or cell cap.
+                if (n > 1) limit = n / 2
+                else rows.add(TerminalRow.emptyWindow(emulator.mColumns))
+                continue
             } finally {
                 android.os.Trace.endSection()
             }
