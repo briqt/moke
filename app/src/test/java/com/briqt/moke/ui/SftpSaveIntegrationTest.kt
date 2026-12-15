@@ -1,0 +1,92 @@
+package com.briqt.moke.ui
+
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.UniffiLib
+import com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.HostKeyPrompt
+import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.SftpSession
+import com.briqt.moke.terminal.sftp.TextCodec
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Optional integration against a disposable server with a writable home directory. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
+class SftpSaveIntegrationTest {
+    @Test fun confirmationRechecksTheVersionAcrossTheNativeBoundary(): Unit = runBlocking {
+        val server = System.getenv("MOKE_SSH_IT")
+        assumeTrue(server != null)
+        uniffiCallbackInterfaceSshHooks.register(UniffiLib)
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = Host(
+            host = server!!.substringBeforeLast(':').removeSurrounding("[", "]"),
+            port = server.substringAfterLast(':').toInt(),
+            username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
+            password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
+        )
+        assertTrue(app.hostStore.save(listOf(host)))
+        val files = FilesController(app, this)
+        val trust = HostKeyPrompt.autoTrust
+        HostKeyPrompt.autoTrust = true
+        try {
+            files.open(host.summary(), null, null, null)
+            withTimeout(15_000) { files.state.first { it.path.isNotEmpty() || it.error.isNotEmpty() } }
+            assertEquals("", files.state.value.error)
+            val name = "save-${UUID.randomUUID()}.txt"
+            assertTrue(files.createFile(name))
+            val path = files.viewerState.value.path
+            SftpSession(host.summary(), null, app).use { other ->
+                suspend fun replace(body: String) = withContext(Dispatchers.IO) {
+                    val expected = checkNotNull(other.inspectSnapshot(path).evidence)
+                    val result = other.saveTextFile(path, expected, body, TextCodec.decodeText(byteArrayOf()), false)
+                    assertTrue(result is SaveResult.Committed)
+                }
+                suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
+                try {
+                    replace("first")
+                    files.updateViewerEditorState(true, true, false)
+                    files.saveViewerText("draft\n")
+                    val first = checkNotNull(settled().pendingSave)
+                    replace("second version")
+                    files.confirmViewerConflictOverwrite(first.id)
+                    val next = checkNotNull(settled().pendingSave)
+                    files.confirmViewerConflictOverwrite(first.id)
+                    files.dismissViewerConflict(first.id)
+                    assertSame(next, files.viewerState.value.pendingSave)
+                    assertEquals(14L, next.expected.attributes?.size)
+                    files.confirmViewerConflictOverwrite(next.id)
+                    files.confirmViewerConflictOverwrite(next.id)
+                    val saved = settled()
+                    assertEquals(1, saved.savedCount)
+                    assertFalse(saved.dirty)
+                    assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
+                    val loaded = withContext(Dispatchers.IO) { other.inspectAndRead(path, app.cacheDir) }
+                    assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
+                } finally {
+                    withContext(Dispatchers.IO) { other.deleteEntry(path, isDir = false, isLink = false) }
+                }
+            }
+        } finally {
+            files.close()
+            HostKeyPrompt.autoTrust = trust
+        }
+    }
+}
