@@ -50,6 +50,9 @@ pub use transfer_plan::*;
 uniffi::setup_scaffolding!("moke_core");
 
 #[cfg(feature = "vt-review")]
+mod vt;
+
+#[cfg(feature = "vt-review")]
 #[uniffi::export]
 pub fn vt_link_probe() -> bool {
     moke_vt::link_probe()

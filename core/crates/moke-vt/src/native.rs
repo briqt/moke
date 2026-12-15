@@ -98,6 +98,12 @@ pub(super) struct Native {
     handle: NonNull<c_void>,
     dcs: reply::Dcs,
 }
+// SAFETY: The handle owns the terminal, renderer and tracked top. Both
+// supported targets use the C allocator. All callbacks are synchronous,
+// and no Rust borrow survives a call. Ownership may move between calls,
+// but sharing still requires external serialization.
+unsafe impl Send for Native {}
+
 pub(super) struct Mark(NonNull<c_void>);
 impl Drop for Native {
     fn drop(&mut self) {
