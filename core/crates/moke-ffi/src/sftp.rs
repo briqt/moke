@@ -107,6 +107,39 @@ pub struct SftpClient(pub(crate) ssh::SftpClient);
 
 #[uniffi::export]
 impl SftpClient {
+    pub fn open_upload_checked(
+        &self,
+        path: String,
+        expected: Option<SftpAttrs>,
+        offset: u64,
+        total: Option<u64>,
+        sample: Vec<u8>,
+        checkpoint: Arc<UploadCheckpoint>,
+    ) -> Result<Option<Arc<SftpFile>>, SshError> {
+        Ok(block_on(self.0.open_upload_checked(
+            &path,
+            expected.as_ref(),
+            offset,
+            total,
+            &sample,
+            &checkpoint.0,
+        ))?
+        .map(|file| Arc::new(SftpFile(file))))
+    }
+
+    pub fn verify_download(
+        &self,
+        file: Arc<SftpFile>,
+        path: String,
+        expected: SftpAttrs,
+        offset: u64,
+        sample: Vec<u8>,
+    ) -> Result<bool, SshError> {
+        Ok(block_on(self.0.verify_download(
+            &file.0, &path, &expected, offset, &sample,
+        ))?)
+    }
+
     pub fn save_evidence(&self, path: String) -> Result<SaveEvidence, SshError> {
         Ok(block_on(self.0.save_evidence(&path))?)
     }
@@ -198,15 +231,6 @@ impl SftpFile {
         Ok(block_on(self.0.write_at(offset, &data))?)
     }
 
-    pub fn rewind_upload(
-        &self,
-        offset: u64,
-        expected: u64,
-        sample: Vec<u8>,
-    ) -> Result<bool, SshError> {
-        Ok(block_on(self.0.rewind_upload(offset, expected, &sample))?)
-    }
-
     pub fn set_len(&self, length: u64) -> Result<(), SshError> {
         Ok(block_on(self.0.set_len(length))?)
     }
@@ -214,5 +238,26 @@ impl SftpFile {
     /// Wait for the server's CLOSE reply before publishing a completed write.
     pub fn finish(&self) -> Result<(), SshError> {
         Ok(block_on(self.0.close())?)
+    }
+}
+
+#[derive(uniffi::Object, Default)]
+pub struct UploadCheckpoint(ssh::UploadCheckpoint);
+
+#[uniffi::export]
+impl UploadCheckpoint {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn write(
+        &self,
+        file: Arc<SftpFile>,
+        path: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<(), SshError> {
+        Ok(block_on(self.0.write(&file.0, &path, offset, data))?)
     }
 }

@@ -3,33 +3,103 @@
 
 use moke_domain::{self as domain, *};
 
-#[uniffi::remote(Enum)]
-pub enum DownloadWrite {
-    Create,
-    Truncate,
-    Append,
+#[uniffi::remote(Record)]
+pub struct TransferSource {
+    pub path: String,
+    pub size: Option<i64>,
+    pub modified: Option<i64>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
 }
 
 #[uniffi::remote(Record)]
-pub struct DownloadPlan {
-    pub offset: i64,
-    pub write: DownloadWrite,
+pub struct TransferInput {
+    pub upload: bool,
+    pub done: i64,
+    pub expected: Option<i64>,
+    pub source: TransferSource,
+    pub saved: Option<TransferSource>,
+    pub target_exists: bool,
+    pub target_size: Option<i64>,
+    pub replace_confirmed: bool,
+    pub append_supported: bool,
 }
 
 #[uniffi::remote(Enum)]
-pub enum UploadWrite {
-    Exclusive,
+pub enum TransferAction {
+    Create,
     Replace,
     Resume,
+    Verify,
+    Confirm,
+    Changed,
+    Unverifiable,
 }
 
 #[uniffi::remote(Record)]
-pub struct UploadPlan {
+pub struct TransferPlan {
+    pub action: TransferAction,
     pub offset: i64,
-    /// None requires explicit confirmation before opening either stream.
-    pub write: Option<UploadWrite>,
-    /// If present, verify this length on the open handle before discarding the unacknowledged tail.
-    pub rewind_from: Option<i64>,
+    pub total: Option<i64>,
+    pub sample_size: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TransferStage {
+    Open,
+    Read,
+    Write,
+    Flush,
+    Close,
+    Verify,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TransferEffect {
+    Untouched,
+    PossiblyPartial,
+    Unknown,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TransferStop {
+    Cancelled,
+    Interrupted,
+}
+
+#[uniffi::remote(Record)]
+pub struct TransferFacts {
+    pub start: i64,
+    pub pos: i64,
+    pub expected: Option<i64>,
+    pub eof: bool,
+    pub closed: bool,
+    pub source_size: Option<i64>,
+    pub target_size: Option<i64>,
+    pub stop: Option<TransferStop>,
+    pub failure: Option<TransferStage>,
+    pub effect: TransferEffect,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TransferResult {
+    Completed {
+        pos: i64,
+    },
+    LengthMismatch {
+        expected: i64,
+        actual: i64,
+    },
+    Changed,
+    Unverifiable,
+    NeedsConfirmation,
+    Failed {
+        stage: TransferStage,
+        confirmed: i64,
+        effect: TransferEffect,
+    },
+    Cancelled,
+    Interrupted,
 }
 
 #[uniffi::remote(Enum)]
@@ -65,45 +135,18 @@ pub fn transfer_authorized(
 }
 
 #[uniffi::export]
-pub fn plan_download(
-    local_length: i64,
-    append_supported: bool,
-    saved_size: i64,
-    saved_mtime: i64,
-    remote_size: i64,
-    remote_mtime: i64,
-    directory: bool,
-) -> DownloadPlan {
-    domain::plan_download(
-        local_length,
-        append_supported,
-        saved_size,
-        saved_mtime,
-        remote_size,
-        remote_mtime,
-        directory,
-    )
+pub fn plan_transfer(input: TransferInput) -> TransferPlan {
+    domain::plan_transfer(input)
+}
+
+#[uniffi::export]
+pub fn finish_transfer(facts: TransferFacts) -> TransferResult {
+    domain::finish_transfer(facts)
 }
 
 #[uniffi::export]
 pub fn upload_batch_bytes() -> i64 {
     domain::UPLOAD_BATCH_BYTES
-}
-
-#[uniffi::export]
-pub fn plan_upload(
-    done: i64,
-    total: i64,
-    local_size: i64,
-    remote_size: Option<i64>,
-    allow_overwrite: bool,
-) -> UploadPlan {
-    domain::plan_upload(done, total, local_size, remote_size, allow_overwrite)
-}
-
-#[uniffi::export]
-pub fn upload_write(offset: i64, allow_overwrite: bool) -> UploadWrite {
-    domain::upload_write(offset, allow_overwrite)
 }
 
 #[uniffi::export]
