@@ -83,9 +83,9 @@ class StoreResilienceTest {
     }
 
     @Test
-    fun `TransferStore degrades gracefully when DataStore read or write throws IOException`() = runBlocking {
+    fun transferStoragePropagatesFailuresAndRejectsDamagedRows() = runBlocking {
         val store = TransferStore(FailingPreferencesDataStore { IOException("locked preferences") })
-        assertTrue(store.load().isEmpty())
+        assertTrue(runCatching { store.load() }.exceptionOrNull() is IOException)
         val task = TransferTask(
             id = "t1",
             hostId = "h1",
@@ -98,7 +98,14 @@ class StoreResilienceTest {
             done = 512L,
             state = TransferState.FAILED,
         )
-        // Must not throw IOException out to background SupervisorScope
-        store.save(listOf(task))
+        assertTrue(runCatching { store.save(listOf(task)) }.exceptionOrNull() is IOException)
+        val key = androidx.datastore.preferences.core.stringPreferencesKey("tasks_json")
+        for (raw in listOf("[", "[{}]", "[] garbage", "[${task.toJson()},${task.toJson()}]")) {
+            val bad = object : DataStore<Preferences> {
+                override val data = kotlinx.coroutines.flow.flowOf(androidx.datastore.preferences.core.preferencesOf(key to raw))
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = error("unexpected write")
+            }
+            assertTrue(runCatching { TransferStore(bad).load() }.isFailure)
+        }
     }
 }

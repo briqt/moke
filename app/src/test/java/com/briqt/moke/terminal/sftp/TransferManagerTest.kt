@@ -651,4 +651,56 @@ class TransferManagerTest {
             scope.cancel()
         }
     }
+
+    @Test fun readFailureGatesWritesAndTheLastEmptySnapshotRetriesWithoutAnotherMutation() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val loaded = checkpoint()
+        val early = loaded.copy(id = "early", state = TransferState.QUEUED)
+        val calls = AtomicInteger()
+        val loads = AtomicInteger()
+        val saves = AtomicInteger()
+        val emptySaved = CompletableDeferred<Unit>()
+        val store = object : TransferManager.BackingStore {
+            override suspend fun load(): List<TransferTask> {
+                if (loads.incrementAndGet() == 1) throw IOException()
+                return listOf(loaded, early.copy(done = 1))
+            }
+            override suspend fun save(list: List<TransferTask>) {
+                when (saves.incrementAndGet()) {
+                    1 -> {
+                        check(list.first().id == loaded.id && list.last().finished)
+                        check(list.size == 2)
+                    }
+                    2 -> throw IOException()
+                    else -> {
+                        check(filterPersistableTransfers(list).isEmpty())
+                        emptySaved.complete(Unit)
+                    }
+                }
+            }
+        }
+        try {
+            val manager = TransferManager(null, scope, store, { okRoute }, TestStrings) { task, _, _, _ ->
+                calls.incrementAndGet()
+                task.total to null
+            }
+            withTimeout(5_000) {
+                manager.storage.first { it == TransferStorage.ReadFailed }
+                manager.enqueueTasksForTest(listOf(early))
+                manager.tasks.first { it.singleOrNull()?.finished == true }
+                assertEquals(0, saves.get())
+                manager.retryStorage()
+                val ready = manager.storage.first { it is TransferStorage.Ready && it.savedSeq > 0 } as TransferStorage.Ready
+                manager.remove(loaded.id)
+                val pending = manager.storage.first { it is TransferStorage.WritePending } as TransferStorage.WritePending
+                assertTrue(pending.seq > ready.savedSeq)
+                emptySaved.await()
+                manager.storage.first { it == TransferStorage.Ready(pending.seq) }
+                assertEquals(1, calls.get())
+                assertEquals(3, saves.get())
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
 }

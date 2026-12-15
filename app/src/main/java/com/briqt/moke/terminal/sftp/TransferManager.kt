@@ -201,24 +201,65 @@ class TransferManager internal constructor(
 
     private data class ClaimedAttempt(val task: TransferTask, val attempt: TransferAttempt)
 
+    private val _storage = MutableStateFlow<TransferStorage>(TransferStorage.Loading)
+    val storage: StateFlow<TransferStorage> = _storage.asStateFlow()
+    private val retryWakeup = Channel<Unit>(Channel.CONFLATED)
+
+    fun retryStorage() {
+        if (storage.value is TransferStorage.ReadFailed || storage.value is TransferStorage.WritePending) {
+            retryWakeup.trySend(Unit)
+        }
+    }
+
     init {
-        scope.launch {
-            // 仅恢复未完成/已中断的下载任务：上传在进程重启后无 SAF 读写与覆盖授权，历史已完成/已取消也不跨启动残留。
-            val loaded = backingStore.load()
-            val restored = restorePersistedTransfers(loaded, strings.interrupted())
-            synchronized(stateLock) {
-                val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
-                val nonConflicting = restored.filterNot { it.id in existingIds }
-                nonConflicting.forEach { generations[it.id] = 1L }
-                _tasks.value = nonConflicting + _tasks.value
-                if (mutationSeq > 0L || restored.size != loaded.size) persist()
+        scope.launch { maintainCheckpoints() }
+    }
+
+    /** One reader/writer owns the persisted sequence. Never write until the first successful read. */
+    private suspend fun maintainCheckpoints() {
+        while (true) {
+            _storage.value = TransferStorage.Loading
+            try {
+                val loaded = backingStore.load()
+                val restored = restorePersistedTransfers(loaded, strings.interrupted())
+                synchronized(stateLock) {
+                    val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
+                    val older = restored.filterNot { it.id in existingIds }
+                    older.forEach { generations[it.id] = 1L }
+                    _tasks.value = older + _tasks.value
+                    _storage.value = TransferStorage.Ready(0)
+                    if (restored != loaded || older.size != restored.size) persist()
+                }
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _storage.value = TransferStorage.ReadFailed
+                retryWakeup.receive()
             }
-            var savedSeq = 0L
-            for (signal in persistWakeup) {
-                val (targetSeq, snapshot) = synchronized(stateLock) { mutationSeq to _tasks.value }
-                if (targetSeq > savedSeq) {
+        }
+        var savedSeq = 0L
+        var backoff = 500L
+        for (signal in persistWakeup) {
+            while (true) {
+                val (seq, snapshot) = synchronized(stateLock) {
+                    mutationSeq to _tasks.value.map { task ->
+                        val offset = activeAttempts[task.id]?.confirmedOffset
+                        if (offset != null) task.copy(done = offset) else task
+                    }
+                }
+                if (seq == savedSeq) break
+                try {
                     backingStore.save(snapshot)
-                    savedSeq = targetSeq
+                    savedSeq = seq
+                    _storage.value = TransferStorage.Ready(seq)
+                    backoff = 500L
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _storage.value = TransferStorage.WritePending(seq, e is java.io.IOException)
+                    kotlinx.coroutines.withTimeoutOrNull(backoff) { retryWakeup.receive() }
+                    backoff = minOf(backoff * 2, 30_000L)
                 }
             }
         }
@@ -307,8 +348,8 @@ class TransferManager internal constructor(
         synchronized(stateLock) {
             list.forEach { generations[it.id] = 1L }
             _tasks.value = _tasks.value + list
+            persist()
         }
-        persist()
         start()
     }
 
@@ -468,6 +509,7 @@ class TransferManager internal constructor(
         if (current.state != TransferState.QUEUED) return null
         val running = current.copy(state = TransferState.RUNNING, error = "")
         _tasks.value = _tasks.value.map { if (it.id == attempt.taskId) running else it }
+        persist()
         running
     }
 
