@@ -1414,8 +1414,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resumeTransfer(id: String) {
-        transfers.retry(id)
+    fun resumeTransfer(id: String, restartId: Long?) {
+        transfers.retry(id, restartId)
         ensureTransferService()
     }
 
