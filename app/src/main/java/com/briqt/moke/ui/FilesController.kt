@@ -70,7 +70,13 @@ class UploadTarget internal constructor(
     internal val operation: Long,
 )
 
-class UploadInspection internal constructor(val target: UploadTarget, val names: List<String>, val clashes: List<String>)
+class UploadInspection internal constructor(
+    val target: UploadTarget,
+    val names: List<String>,
+    val confirmedTargets: Map<String, com.briqt.moke.terminal.sftp.SftpAttributes>,
+) {
+    val clashes = confirmedTargets.keys.toList()
+}
 data class UploadConflict(val uris: List<android.net.Uri>, val names: List<String>, val inspection: UploadInspection? = null)
 
 /** A failure never replaces an already displayed directory with a fictional empty listing. */
@@ -926,7 +932,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     /** Capture before launching the document picker; returning null grants no upload permission. */
     fun captureUploadTarget(): UploadTarget? {
-        val ticket = work.snapshot() ?: return null
+        val ticket = work.begin() ?: return null
         var target: UploadTarget? = null
         work.commit(ticket) {
             val state = _state.value
@@ -957,10 +963,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val ticket = work.snapshot()?.takeIf { it.operation == target.operation } ?: return null
         val captured = names.toList()
         return try {
-            val clashes = withContext(Dispatchers.IO) {
-                work.inspectNames(ticket, captured) { s, name -> s.stat(RemotePath.join(target.directory, name)) != null }
+            val observed = withContext(Dispatchers.IO) {
+                work.inspectEntries(ticket, captured) { s, name -> s.inspectUpload(RemotePath.join(target.directory, name)) }
             } ?: return null
-            if (!isUploadTargetCurrent(target)) null else UploadInspection(target, captured, clashes)
+            if (!isUploadTargetCurrent(target)) null else UploadInspection(target, captured, observed)
         } catch (t: CancellationException) { throw t }
         catch (t: Throwable) { fail(ticket, t); null }
     }

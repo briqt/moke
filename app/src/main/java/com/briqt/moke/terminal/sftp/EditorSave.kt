@@ -3,7 +3,6 @@ package com.briqt.moke.terminal.sftp
 import com.briqt.moke.core.uniffi.SaveEvidence
 import com.briqt.moke.core.uniffi.SaveLink
 import com.briqt.moke.core.uniffi.SaveRequest
-import com.briqt.moke.core.uniffi.SftpAttrs
 
 /** Keep mutable binding records out of the viewer and its confirmation state. */
 @ConsistentCopyVisibility
@@ -16,7 +15,7 @@ data class FileEvidence internal constructor(
 ) {
     internal fun request(path: String, content: String, meta: DecodedText, reviewOnly: Boolean): SaveRequest {
         require(meta.canEdit && this.path == path)
-        val attrs = attributes?.run { SftpAttrs(size?.toULong(), mtime?.toUInt(), uid, gid, mode) }
+        val attrs = attributes?.wire()
         val link = rawLink?.let { SaveLink(it, requireNotNull(resolvedLink)) }
         return SaveRequest(
             path, SaveEvidence(this.path, attrs, link, recreateMask),

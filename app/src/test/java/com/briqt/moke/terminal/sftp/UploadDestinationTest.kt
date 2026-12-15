@@ -11,34 +11,6 @@ import org.junit.Test
 class UploadDestinationTest {
     private val host = Host(id = "target", host = "server.example", port = 22, username = "user")
 
-    @Test fun uploadFlagsMatchTheWireProtocol() {
-        fun flags(offset: Long, allowOverwrite: Boolean) =
-            uploadOpenModes(offset, allowOverwrite).fold(0) { bits, mode -> bits or mode.flag }
-        assertEquals(1, SftpOpenMode.READ.flag)
-        assertEquals(2, flags(1, false))
-        assertEquals(2 or 8 or 32, flags(0, false))
-        assertEquals(2 or 8 or 16, flags(0, true))
-    }
-
-    @Test fun `an unconfirmed upload can only create a new file atomically`() {
-        val modes = uploadOpenModes(0, false)
-        assertTrue(SftpOpenMode.EXCL in modes)
-        assertTrue(SftpOpenMode.CREAT in modes)
-        assertFalse(SftpOpenMode.TRUNC in modes)
-    }
-
-    @Test fun `only explicit replacement can truncate an existing file`() {
-        val modes = uploadOpenModes(0, true)
-        assertTrue(SftpOpenMode.TRUNC in modes)
-        assertFalse(SftpOpenMode.EXCL in modes)
-    }
-
-    @Test fun `resume never creates a missing file with a hole`() {
-        val modes = uploadOpenModes(42, false)
-        assertEquals(setOf(SftpOpenMode.WRITE), modes.toSet())
-        assertEquals(modes, uploadOpenModes(42, true))
-    }
-
     @Test fun `the checked destination rejects another host port or account`() {
         val checked = UploadDestination.from(host.summary(), null, null)
         assertTrue(checked.matches(Route.Ok(host.summary(), null, null)))

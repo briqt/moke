@@ -361,55 +361,18 @@ class SftpSession(
         cancelled: () -> Boolean,
     ): Long {
         return client().open(remote, EnumSet.of(SftpOpenMode.READ)).use { file ->
-            downloadBlocks(sink, offset, onProgress, cancelled, file::read)
+            val stream = TransferStream(offset, null, onProgress, cancelled)
+            stream.download(sink, file::read)
+            stream.facts.pos
         }
     }
 
-    /**
-     * 上传 [source] 到 [remote]，从 [offset] 字节处续写。
-     *
-     * 续传只打开已存在文件，不截断、不重建；新上传默认排他创建，只有明确确认过覆盖才允许截断。
-     */
-    fun upload(
-        source: InputStream,
-        remote: String,
-        offset: Long,
-        onProgress: (Long) -> Unit,
-        cancelled: () -> Boolean,
-        allowOverwrite: Boolean = false,
-    ): Long = uploadPlanned(source, remote, offset, onProgress, cancelled, allowOverwrite, null, UploadBatch())
+    internal fun transferClient(): RustSftpClient = client()
 
-    internal fun uploadPlanned(
-        source: InputStream,
-        remote: String,
-        offset: Long,
-        onProgress: (Long) -> Unit,
-        cancelled: () -> Boolean,
-        allowOverwrite: Boolean,
-        rewindFrom: Long?,
-        batch: UploadBatch,
-        confirmedTail: ByteArray? = null,
-    ): Long {
-        if (cancelled()) return offset
-        val modes = uploadOpenModes(offset, allowOverwrite)
-        val s = client()
-        if (rewindFrom != null) {
-            if (offset <= 0L || confirmedTail == null || !batch.canRewind(offset, rewindFrom) ||
-                lstatOrNull(s, remote)?.type != SftpFileType.REGULAR
-            ) throw UploadTargetChanged()
-            modes.add(SftpOpenMode.READ)
-        }
-        val opened = openUpload(modes, { lstatOrNull(s, remote) != null }) { s.open(remote, modes) }
-        return opened.use { file ->
-            if (rewindFrom != null) {
-                val attrs = file.fetchAttributes()
-                if (cancelled()) return offset
-                batch.rewind(offset, rewindFrom, attrs) {
-                    if (!file.rewindUpload(it, rewindFrom, checkNotNull(confirmedTail))) throw UploadTargetChanged()
-                }
-            }
-            uploadBlocks(source, offset, onProgress, cancelled) { pos, bytes ->
-                batch.write(pos, bytes, file::write)
+    internal fun inspectUpload(path: String): SftpAttributes? = withReconnect { s ->
+        lstatOrNull(s, path)?.also {
+            if (it.type != SftpFileType.REGULAR || it.size == null || it.mtime == null) {
+                throw IOException(appContext.localized(R.string.transfer_unverified))
             }
         }
     }

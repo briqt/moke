@@ -1,11 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
-import com.briqt.moke.core.uniffi.DownloadPlan
-import com.briqt.moke.core.uniffi.DownloadWrite
-import com.briqt.moke.core.uniffi.UploadPlan
-import com.briqt.moke.core.uniffi.UploadWrite
-import com.briqt.moke.core.uniffi.planDownload
-import com.briqt.moke.core.uniffi.planUpload
+import com.briqt.moke.core.uniffi.TransferSource
 import org.json.JSONObject
 import java.util.UUID
 
@@ -49,7 +44,12 @@ data class TransferTask(
     /** 上次看到的远端大小/修改时间：续传前用来判断远端文件是否还是同一个。 */
     val remoteSize: Long = -1,
     val remoteMtime: Long = -1,
-    /** 本地目标是否支持追加写（部分 DocumentsProvider 不支持 "wa"）；false=只能整传。 */
+    /** Only snapshots taken on an opened source are eligible for resume. */
+    val sourceVerified: Boolean = false,
+    val remoteUid: UInt? = null,
+    val remoteGid: UInt? = null,
+    /** A one-use restart request, never persisted. */
+    val restartId: Long? = null,
     val appendSupported: Boolean = true,
     val createdAt: Long = 0L,
     val destination: UploadDestination? = null,
@@ -75,6 +75,9 @@ data class TransferTask(
         put("error", error)
         put("remoteSize", remoteSize)
         put("remoteMtime", remoteMtime)
+        put("sourceVerified", sourceVerified)
+        remoteUid?.let { put("remoteUid", it.toLong()) }
+        remoteGid?.let { put("remoteGid", it.toLong()) }
         put("appendSupported", appendSupported)
         put("createdAt", createdAt)
     }
@@ -98,20 +101,16 @@ data class TransferTask(
             error = o.optString("error", ""),
             remoteSize = o.optLong("remoteSize", -1),
             remoteMtime = o.optLong("remoteMtime", -1),
+            sourceVerified = o.optBoolean("sourceVerified", false),
+            remoteUid = if (o.has("remoteUid")) o.get("remoteUid").toString().toUInt() else null,
+            remoteGid = if (o.has("remoteGid")) o.get("remoteGid").toString().toUInt() else null,
             appendSupported = o.optBoolean("appendSupported", true),
             createdAt = o.optLong("createdAt", 0L),
         )
-
-        fun canResume(task: TransferTask, current: RemoteStat?): Boolean =
-            current != null && task.downloadPlan(current, task.done).write == DownloadWrite.APPEND
-
-        fun canResumeUpload(task: TransferTask, remoteExisting: Long, localSize: Long): Boolean =
-            task.uploadPlan(localSize, remoteExisting, allowOverwrite = false).write == UploadWrite.RESUME
     }
 }
 
-internal fun TransferTask.downloadPlan(remote: RemoteStat, localLength: Long): DownloadPlan =
-    planDownload(localLength, appendSupported, remoteSize, remoteMtime, remote.size, remote.mtime, remote.isDir)
+internal fun Long.knownLength(): Long? = takeIf { it >= 0 }
 
-internal fun TransferTask.uploadPlan(localSize: Long, remoteSize: Long?, allowOverwrite: Boolean): UploadPlan =
-    planUpload(done, total, localSize, remoteSize, allowOverwrite)
+internal fun TransferTask.downloadSource(): TransferSource? = if (!sourceVerified) null else
+    TransferSource(remotePath, remoteSize.knownLength(), remoteMtime.knownLength(), remoteUid, remoteGid)

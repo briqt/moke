@@ -133,9 +133,9 @@ class FilesWorkTest {
         val work = FilesWork<Connection>()
         val ticket = work.attach(Connection())
         val denied = java.io.IOException("permission denied")
-        val error = runCatching { work.inspectNames(ticket, listOf("file")) { _, _ -> throw denied } }.exceptionOrNull()
+        val error = runCatching { work.inspectEntries<Boolean>(ticket, listOf("file")) { _, _ -> throw denied } }.exceptionOrNull()
         assertSame(denied, error)
-        assertEquals(emptyList<String>(), work.inspectNames(ticket, listOf("file")) { _, _ -> false })
+        assertEquals(emptyMap<String, Boolean>(), work.inspectEntries<Boolean>(ticket, listOf("file")) { _, _ -> null })
     }
 
     @Test fun `changing directory during stat returns no upload authorization not an empty clash list`() {
@@ -145,8 +145,8 @@ class FilesWorkTest {
         val release = CountDownLatch(1)
         val pool = Executors.newSingleThreadExecutor()
         try {
-            val inspected = pool.submit<List<String>?> { runBlocking {
-                work.inspectNames(original, listOf("file")) { _, _ ->
+            val inspected = pool.submit<Map<String, Boolean>?> { runBlocking {
+                work.inspectEntries<Boolean>(original, listOf("file")) { _, _ ->
                     entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); false
                 }
             } }
@@ -166,19 +166,19 @@ class FilesWorkTest {
         work.attach(replacement) // Resume is only attachment: no connection IO or old operation replay.
         assertFalse(replacement.live)
         assertEquals(0, replacement.closes.get())
-        assertNull(work.inspectNames(first, listOf("file")) { _, _ -> error("old upload touched replacement host") })
+        assertNull(work.inspectEntries<Boolean>(first, listOf("file")) { _, _ -> error("old upload touched replacement host") })
     }
 
     @Test fun `upload metadata is a basename and is never silently trimmed`() = runBlocking {
         val work = FilesWork<Connection>()
         val ticket = work.attach(Connection())
         listOf("", ".", "..", "/absolute", "a/b", "a\u0000b").forEach { name ->
-            val error = runCatching { work.inspectNames(ticket, listOf(name)) { _, _ -> error("invalid basename reached stat") } }.exceptionOrNull()
+            val error = runCatching { work.inspectEntries<Boolean>(ticket, listOf(name)) { _, _ -> error("invalid basename reached stat") } }.exceptionOrNull()
             assertTrue("invalid name: $name", error is IllegalArgumentException)
         }
         val seen = mutableListOf<String>()
         val names = listOf(" name ", "a\\b", "a\nb", "目录")
-        assertEquals(names, work.inspectNames(ticket, names) { _, name -> seen += name; true })
+        assertEquals(names.associateWith { true }, work.inspectEntries<Boolean>(ticket, names) { _, name -> seen += name; true })
         assertEquals(names, seen)
     }
 

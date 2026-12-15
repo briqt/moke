@@ -1,126 +1,73 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.TransferAction
+import com.briqt.moke.core.uniffi.TransferInput
+import com.briqt.moke.core.uniffi.TransferResult
+import com.briqt.moke.core.uniffi.TransferSource
+import com.briqt.moke.core.uniffi.planTransfer
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import org.junit.Assert.assertArrayEquals
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
-import org.junit.Assert.assertSame
+import java.io.RandomAccessFile
+import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class SftpBlocksTest {
-    private val offset = 4_500_000_000L
-    private val source = ByteArray(SFTP_BLOCK_BYTES + 17) { (it % 251).toByte() }
+    @get:Rule val folder = TemporaryFolder()
 
-    @Test fun shortProviderReadsAreCombinedWithoutPaddingTheLastWrite() {
-        val input = object : ByteArrayInputStream(source) {
-            override fun read(dst: ByteArray, off: Int, len: Int): Int = super.read(dst, off, minOf(len, 8191))
+    @Test fun samplesStayWithinTheLastWindowAndLeaveTheSourceAtTheCheckpoint() {
+        val file = folder.newFile()
+        for (p in listOf(1L, 65536L, 65537L, 2_147_483_651L)) {
+            val bytes = ByteArray(minOf(p, 65536).toInt()) { (it % 251).toByte() }
+            RandomAccessFile(file, "rw").use {
+                it.setLength(p)
+                it.seek(p - bytes.size)
+                it.write(bytes)
+            }
+            val source = TransferSource("file", p, 0, 0u, 0u)
+            val plan = planTransfer(TransferInput(true, p, p, source, source, true, p, false, true))
+            assertEquals(TransferAction.VERIFY, plan.action)
+            file.inputStream().use {
+                assertArrayEquals(bytes, it.channel.downloadSample(plan))
+                assertEquals(0L, it.channel.position())
+                assertArrayEquals(bytes, it.uploadSample(plan))
+                assertEquals(p, it.channel.position())
+            }
         }
-        val writes = mutableListOf<Int>()
+    }
+
+    @Test fun bothStreamsProbeEofAndNeverPublishAnUnacknowledgedBatch() {
+        val bytes = ByteArray(SFTP_BLOCK_BYTES + 17) { it.toByte() }
+        for (upload in listOf(true, false)) {
+            for (length in listOf(null, 0L, 60L, bytes.size.toLong(), bytes.size + 1L)) {
+                val sink = ByteArrayOutputStream()
+                val io = TransferStream(0, length, { assertEquals(sink.size().toLong(), it) }, { false })
+                if (upload) {
+                    val input = object : ByteArrayInputStream(bytes) {
+                        override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(997, len))
+                    }
+                    io.upload(input) { _, data -> sink.write(data) }
+                } else io.download(sink) { pos, count ->
+                    val i = pos.toInt()
+                    bytes.copyOfRange(i, minOf(i + minOf(count, 997), bytes.size))
+                }
+                val sent = minOf(length ?: Long.MAX_VALUE, bytes.size.toLong())
+                assertArrayEquals(bytes.copyOf(sent.toInt()), sink.toByteArray())
+                if (length == null || length == bytes.size.toLong()) assertEquals(sent, io.finish())
+                else assertTrue(assertThrows(TransferFailure::class.java) { io.finish() }.result is TransferResult.LengthMismatch)
+            }
+        }
         val progress = mutableListOf<Long>()
-        val sent = ByteArrayOutputStream()
-        val end = uploadBlocks(input, offset, { progress += it }, { false }) { pos, bytes ->
-            assertEquals(offset + sent.size(), pos)
-            writes += bytes.size
-            sent.write(bytes)
-        }
-        assertArrayEquals(source, sent.toByteArray())
-        assertEquals(listOf(SFTP_BLOCK_BYTES, 17), writes)
-        assertEquals(listOf(offset + SFTP_BLOCK_BYTES, offset + source.size), progress)
-        assertEquals(offset + source.size, end)
-    }
-
-    @Test fun cancelledOrFailedWritesDoNotAdvancePastTheLastAcknowledgement() {
-        val progress = mutableListOf<Long>()
+        val io = TransferStream(0, null, progress::add, { false })
         assertThrows(IOException::class.java) {
-            uploadBlocks(source.inputStream(), offset, { progress += it }, { false }) { pos, _ ->
-                if (pos != offset) throw IOException("closed")
-            }
+            io.upload(bytes.inputStream()) { pos, _ -> if (pos > 0) throw IOException() }
         }
-        assertEquals(listOf(offset + SFTP_BLOCK_BYTES), progress)
-        val input = source.inputStream()
-        val stopped = uploadBlocks(input, offset, { error("unexpected progress") }, { input.available() < source.size }) { _, _ ->
-            error("cancelled before submitting the write")
-        }
-        assertEquals(offset, stopped)
-    }
-
-    @Test fun downloadsUseActualLengthsAndStopBeforeWritingCancelledData() {
-        val sink = ByteArrayOutputStream()
-        val end = downloadBlocks(sink, offset, {}, { false }) { pos, length ->
-            assertEquals(SFTP_BLOCK_BYTES, length)
-            assertEquals(offset + sink.size(), pos)
-            source.copyOfRange(sink.size(), minOf(source.size, sink.size() + 10_003))
-        }
-        assertArrayEquals(source, sink.toByteArray())
-        assertEquals(offset + source.size, end)
-        var cancelled = false
-        val stopped = downloadBlocks(sink, end, { error("unexpected progress") }, { cancelled }) { _, _ ->
-            cancelled = true
-            byteArrayOf(1)
-        }
-        assertEquals(end, stopped)
-        assertEquals(source.size, sink.size())
-    }
-
-    @Test fun onlyAnExclusiveOpenCollisionAsksForOverwrite() {
-        val failure = SftpStatusException(SftpStatus.FAILURE, "write failed")
-        val exclusive = uploadOpenModes(0, false)
-        assertThrows(SftpEntryExistsException::class.java) {
-            openUpload<Unit>(exclusive, { true }) { throw failure }
-        }
-        for (modes in listOf(uploadOpenModes(1, false), uploadOpenModes(0, true))) {
-            assertSame(failure, assertThrows(SftpStatusException::class.java) {
-                openUpload<Unit>(modes, { true }) { throw failure }
-            })
-        }
-        for (failOnClose in listOf(true, false)) {
-            val error = assertThrows(SftpStatusException::class.java) {
-                openUpload(exclusive, { true }) {
-                    AutoCloseable { if (failOnClose) throw failure }
-                }.use { if (!failOnClose) throw failure }
-            }
-            assertSame(failure, error)
-        }
-    }
-
-    @Test fun onlyAnInterruptedWriteCanAuthorizeARewindOnTheSameLengthHandle() {
-        val batch = UploadBatch()
-        val expected = offset + 12
-        val handle = SftpAttributes(size = expected, mode = 0x81a4u)
-        fun refuse(attrs: SftpAttributes) {
-            assertThrows(UploadTargetChanged::class.java) {
-                batch.rewind(offset, expected, attrs) { error("unexpected truncation") }
-            }
-        }
-        refuse(handle)
-        batch.write(offset, source) { _, _ -> }
-        refuse(handle)
-        assertThrows(IOException::class.java) {
-            batch.write(offset, ByteArray(13)) { _, _ -> throw IOException("interrupted") }
-        }
-        refuse(handle.copy(size = expected + 1))
-        refuse(handle.copy(size = null))
-        refuse(handle.copy(mode = 0xa1ffu))
-        assertEquals(false, batch.canRewind(offset, offset + 14))
-        val lengths = mutableListOf<Long>()
-        batch.rewind(offset, expected, handle) { lengths += it }
-        assertEquals(listOf(offset), lengths)
-        refuse(handle)
-    }
-
-    @Test fun rewindSamplesOnlyTheLastConfirmedBytesAndPreservesTheNextByte() {
-        for (checkpoint in listOf(1, 4095, 4096, 4097, 9999)) {
-            val input = source.inputStream()
-            val sample = positionUpload(input, checkpoint.toLong(), true) { stream, distance ->
-                assertEquals(distance, stream.skip(distance))
-            }
-            assertArrayEquals(source.copyOfRange(maxOf(0, checkpoint - 4096), checkpoint), sample)
-            assertEquals(source[checkpoint].toInt() and 255, input.read())
-        }
-        assertThrows(IOException::class.java) {
-            positionUpload(byteArrayOf(1).inputStream(), 2, true) { _, _ -> error("unexpected skip") }
+        assertEquals(listOf(SFTP_BLOCK_BYTES.toLong()), progress)
+        assertTrue(io.failure().result is TransferResult.Failed)
+        assertThrows(ArithmeticException::class.java) {
+            TransferStream(Long.MAX_VALUE, null, {}, { false }).upload(bytes.inputStream()) { _, _ -> fail() }
         }
     }
 }

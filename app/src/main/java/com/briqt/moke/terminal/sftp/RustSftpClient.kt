@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.UploadCheckpoint
+import com.briqt.moke.core.uniffi.TransferPlan
 import com.briqt.moke.core.uniffi.SaveRequest
 import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.core.uniffi.SftpClient
@@ -41,6 +43,16 @@ internal class RustSftpClient(
         return RustSftpFile(hooks.call { client.open(path, flags.toUInt(), permissions?.toUInt()) }, hooks)
     }
 
+    fun openUpload(path: String, expected: SftpAttributes?, plan: TransferPlan, sample: ByteArray, checkpoint: UploadCheckpoint) =
+        hooks.call {
+            client.openUploadChecked(path, expected?.wire(), plan.offset.toULong(), plan.total?.toULong(), sample, checkpoint)
+                ?.let { RustSftpFile(it, hooks) } ?: needsConfirmation()
+        }
+
+    fun verifyDownload(file: RustSftpFile, path: String, attrs: SftpAttributes, offset: Long, sample: ByteArray) {
+        if (!hooks.call { client.verifyDownload(file.file, path, attrs.wire(), offset.toULong(), sample) }) needsConfirmation()
+    }
+
     fun abort() {
         if (closed.compareAndSet(false, true)) client.use { it.abort() }
     }
@@ -50,7 +62,7 @@ internal class RustSftpClient(
     }
 }
 
-internal class RustSftpFile(private val file: SftpFile, private val hooks: RustSshHooks) : Closeable {
+internal class RustSftpFile(internal val file: SftpFile, private val hooks: RustSshHooks) : Closeable {
     private val closed = AtomicBoolean()
 
     fun fetchAttributes() = hooks.call { file.stat().attributes() }
@@ -65,11 +77,13 @@ internal class RustSftpFile(private val file: SftpFile, private val hooks: RustS
         hooks.call { file.writeAt(offset.toULong(), data) }
     }
 
-    fun rewindUpload(offset: Long, expected: Long, sample: ByteArray): Boolean =
-        hooks.call { file.rewindUpload(offset.toULong(), expected.toULong(), sample) }
+    fun writeBatch(batch: UploadCheckpoint, path: String, offset: Long, data: ByteArray) =
+        hooks.call { batch.write(file, path, offset.toULong(), data) }
 
     override fun close() {
         // A successful write also requires the server to acknowledge CLOSE.
         if (closed.compareAndSet(false, true)) file.use { hooks.call { it.finish() } }
     }
 }
+
+internal fun SftpAttributes.wire() = SftpAttrs(size?.toULong(), mtime?.toUInt(), uid, gid, mode)
