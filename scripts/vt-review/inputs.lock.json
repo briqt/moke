@@ -1,0 +1,100 @@
+{
+  "minisign": {
+    "version": "2.0.1",
+    "commit": "b9f8a1081cf14b19db99268af3a03288a9bd3f63",
+    "key": "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3",
+    "url": "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-macos.zip",
+    "sha256": "ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6",
+    "binary_sha256": "f0bf67c934607dbd08b3933cfeebcd65998a2b67f745fe3fb74b58da002da4d8"
+  },
+  "zig": {
+    "version": "0.17.1",
+    "commit": "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe",
+    "key": "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U",
+    "url": "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
+    "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
+    "binary_sha256": "bb6397b497438ce9e9d0d668fbfb42e777082f2b0af87ab06dec5ec928e19df5"
+  },
+  "vt": {
+    "version": "1.1.0",
+    "commit": "58deb5fb92503433c9da25047f9e7932b0ef1a2c",
+    "key": "RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV",
+    "base_url": "https://release.files.ghostty.org/libghostty-vt/1.1.0/",
+    "files": {
+      "SHA256SUMS": "2616632d7cf70106507500255b2643021a656002d2f14be0e26f9cacdf3d6d7a",
+      "libghostty-vt-1.1.0.tar.gz": "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570",
+      "libghostty-vt-1.1.0-deps.tar.gz": "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8"
+    }
+  },
+  "packages": [
+    {
+      "name": "aro",
+      "kind": "zig-package",
+      "version": "0.0.0",
+      "commit": "d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b",
+      "url": "https://deps.files.ghostty.org/aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz",
+      "hash": "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",
+      "license": "MIT AND Unicode-3.0",
+      "use": "build",
+      "archive_sha256": "846c423b015ca9cfb5579e63ff8ae6bcc970bc84911c5c00e5e2b9087acb680f"
+    },
+    {
+      "name": "highway",
+      "kind": "zig-package",
+      "version": "1.2.0",
+      "commit": "66486a10623fa0d72fe91260f96c892e41aceb06",
+      "url": "https://deps.files.ghostty.org/highway-66486a10623fa0d72fe91260f96c892e41aceb06.tar.gz",
+      "hash": "N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "use": "linked",
+      "archive_sha256": "87d4f8893ef4e08f224973608ffebf94268a81380ba79c12e8841968c80aa212"
+    },
+    {
+      "name": "simdutf",
+      "kind": "vendored",
+      "version": "9.0.0",
+      "commit": null,
+      "url": "https://github.com/simdutf/simdutf",
+      "path": "pkg/simdutf/vendor",
+      "license": "Apache-2.0 OR MIT",
+      "use": "linked"
+    },
+    {
+      "name": "translate_c",
+      "kind": "zig-package",
+      "version": "2.0.0",
+      "commit": "02ff0c523fb92a38939b04d0145c4a9602a74d56",
+      "url": "https://deps.files.ghostty.org/translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56.tar.gz",
+      "hash": "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5",
+      "license": "MIT",
+      "use": "linked",
+      "archive_sha256": "d7788fc965d4841417845ec029bccac2b55d22b0d0acc04d2fc39f33215d75ed"
+    },
+    {
+      "name": "uucode",
+      "kind": "zig-package",
+      "version": "0.2.0",
+      "commit": "1fb73433bba5d93366c57f23ff2e9d7939746500",
+      "url": "https://deps.files.ghostty.org/uucode-1fb73433bba5d93366c57f23ff2e9d7939746500.tar.gz",
+      "hash": "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv",
+      "license": "MIT AND Unicode-3.0",
+      "use": "linked",
+      "archive_sha256": "7d94d8545374375d11d13cbededa4c9132ea101ab8b53a6404ae86d66e958266"
+    },
+    {
+      "name": "wuffs",
+      "kind": "zig-package",
+      "version": "0.4.0-alpha.10",
+      "commit": "7411f488fe2e2c205c3d3b3d28638b7356522930",
+      "url": "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz",
+      "hash": "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
+      "license": "Apache-2.0 OR MIT",
+      "use": "linked",
+      "archive_sha256": "17877d346f7988651d6c62e45b2e3b05c86809a6442c5e34612374b2a9719a1c"
+    }
+  ],
+  "notices": {
+    "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_Bjoern_Hoehrmann": "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd",
+    "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_unicode": "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175"
+  }
+}
