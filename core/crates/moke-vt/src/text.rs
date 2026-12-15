@@ -1,0 +1,199 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub row: i32,
+    pub start: u16,
+    pub end: u16,
+}
+
+fn fold(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
+}
+
+impl Cell {
+    fn end(&self) -> u16 {
+        self.col + if self.width == Width::Double { 2 } else { 1 }
+    }
+    fn glyph(&self) -> &str {
+        if self.text.is_empty() {
+            " "
+        } else {
+            &self.text
+        }
+    }
+    fn printable(&self) -> bool {
+        matches!(self.width, Width::Single | Width::Double)
+    }
+}
+
+impl Terminal {
+    fn text_row(&self, raw: usize, row: i32) -> Result<Row> {
+        let mut budget = 8 << 20;
+        self.engine()?.row(
+            (raw as i64 + i64::from(row)) as u32,
+            self.size.cols,
+            &mut budget,
+        )
+    }
+    /// Select inclusive physical coordinates, including both halves of a wide cell.
+    pub fn select(&self, version: u64, a: Point, b: Point) -> Result<String> {
+        self.check(version)?;
+        let (raw, alt) = self.engine()?.screen()?;
+        if a.row < -(self.depth(raw, alt) as i32)
+            || b.row >= self.size.rows.into()
+            || (a.row, a.col) > (b.row, b.col)
+            || a.col >= self.size.cols
+            || b.col >= self.size.cols
+        {
+            return Err(Error::Bounds);
+        }
+        let mut text = String::new();
+        for y in a.row..=b.row {
+            let row = self.text_row(raw, y)?;
+            let start = if y == a.row { a.col } else { 0 };
+            let end = if y == b.row {
+                b.col + 1
+            } else {
+                self.size.cols
+            };
+            let width = self.size.cols
+                - u16::from(row.cells.last().is_some_and(|c| c.width == Width::Padding));
+            let mut line = String::new();
+            for c in row
+                .cells
+                .iter()
+                .filter(|c| c.printable() && c.col < end && c.end() > start)
+            {
+                line.push_str(c.glyph());
+            }
+            text.push_str(if row.wrapped && end >= width {
+                &line
+            } else {
+                line.trim_end_matches(' ')
+            });
+            if !row.wrapped && y < b.row {
+                text.push('\n');
+            }
+            if text.len() > 8 << 20 {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(text)
+    }
+
+    /// Map every folded byte to its original cluster. Lookup never recomputes width.
+    pub fn search(&self, version: u64, query: &str) -> Result<Vec<Vec<Span>>> {
+        self.check(version)?;
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let needle = fold(query);
+        let (raw, alt) = self.engine()?.screen()?;
+        let mut matches = Vec::new();
+        let mut text = String::new();
+        let mut map = Vec::<Span>::new();
+        let mut utf16 = 0;
+        for y in -(self.depth(raw, alt) as i32)..self.size.rows.into() {
+            let row = self.text_row(raw, y)?;
+            let wrapped = row.wrapped && y + 1 < i32::from(self.size.rows);
+            let mut end = row.cells.len();
+            if !wrapped {
+                while end > 0 && row.cells[end - 1].glyph() == " " {
+                    end -= 1;
+                }
+            }
+            for cell in row.cells[..end].iter().filter(|c| c.printable()) {
+                let part = fold(cell.glyph());
+                utf16 += part.encode_utf16().count();
+                text.push_str(&part);
+                map.resize(
+                    text.len(),
+                    Span {
+                        row: y,
+                        start: cell.col,
+                        end: cell.end(),
+                    },
+                );
+            }
+            if wrapped && utf16 < 32768 {
+                continue;
+            }
+            for (pos, _) in text.match_indices(&needle) {
+                let mut spans = Vec::<Span>::new();
+                for &part in &map[pos..pos + needle.len()] {
+                    if let Some(prev) = spans.last_mut()
+                        && prev.row == part.row
+                    {
+                        prev.end = part.end;
+                    } else {
+                        spans.push(part);
+                    }
+                }
+                matches.push(spans);
+            }
+            text.clear();
+            map.clear();
+            utf16 = 0;
+        }
+        Ok(matches)
+    }
+}
+
+#[test]
+fn search_tracks_original_columns_across_wraps() {
+    let mut t = Terminal::new(
+        Size {
+            cols: 5,
+            rows: 3,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        100,
+    )
+    .unwrap();
+    let v = t.feed("İςaX界e\u{301}".as_bytes()).unwrap().version;
+    for (query, expected) in [
+        (
+            "i\u{307}Σ",
+            vec![Span {
+                row: 0,
+                start: 0,
+                end: 2,
+            }],
+        ),
+        (
+            "x界E",
+            vec![
+                Span {
+                    row: 0,
+                    start: 3,
+                    end: 4,
+                },
+                Span {
+                    row: 1,
+                    start: 0,
+                    end: 3,
+                },
+            ],
+        ),
+        (
+            "\u{301}",
+            vec![Span {
+                row: 1,
+                start: 2,
+                end: 3,
+            }],
+        ),
+    ] {
+        assert_eq!(t.search(v, query).unwrap(), [expected]);
+    }
+    assert_eq!(
+        t.select(v, Point { row: 0, col: 3 }, Point { row: 1, col: 0 })
+            .unwrap(),
+        "X界"
+    );
+}

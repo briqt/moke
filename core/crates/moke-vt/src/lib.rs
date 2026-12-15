@@ -5,8 +5,10 @@
 
 mod native;
 mod osc;
+mod text;
 use native::Native;
 use osc::Osc;
+pub use text::Span;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
