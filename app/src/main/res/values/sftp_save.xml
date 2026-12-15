@@ -1,0 +1,22 @@
+<resources>
+    <string name="sftp_save_missing">Cannot save safely. The server did not report %1$s.</string>
+    <string name="sftp_save_separator">", "</string>
+    <string name="sftp_save_size">file size</string>
+    <string name="sftp_save_mtime">modification time</string>
+    <string name="sftp_save_mode">file type and permissions</string>
+    <string name="sftp_save_invalid">Cannot verify a regular file. Save stopped.</string>
+    <string name="sftp_save_denied">Permission denied. File not saved.</string>
+    <string name="sftp_save_permissions">Could not verify permissions. File not saved.</string>
+    <string name="sftp_save_failed">File not saved. Check the connection and try again.</string>
+    <string name="sftp_save_verify">Could not verify the remote file. File not saved.</string>
+    <string name="sftp_save_replace">Could not replace the remote file.</string>
+    <string name="sftp_save_residue">A temporary file may remain.</string>
+    <string name="sftp_save_refresh">Saved. Refresh before editing again.</string>
+    <string name="sftp_save_partial">Remote file may be empty or incomplete. Check it before overwriting.</string>
+    <string name="sftp_save_unknown">Save status unknown. Check the remote file first.</string>
+    <string name="sftp_save_check">Check file</string>
+    <string name="sftp_save_review">Remote file checked. Overwrite it with this draft?</string>
+    <string name="sftp_save_missing_prompt">The remote file is missing. Recreate it?</string>
+    <string name="sftp_save_recreate">Recreate</string>
+    <string name="sftp_save_changed">The remote file changed. Overwrite it with this draft?</string>
+</resources>

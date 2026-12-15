@@ -1,0 +1,22 @@
+<resources>
+    <string name="sftp_save_missing">服务器未提供%1$s，无法安全保存。</string>
+    <string name="sftp_save_separator">"、"</string>
+    <string name="sftp_save_size">文件大小</string>
+    <string name="sftp_save_mtime">修改时间</string>
+    <string name="sftp_save_mode">类型和权限</string>
+    <string name="sftp_save_invalid">无法核实普通文件，已停止保存。</string>
+    <string name="sftp_save_denied">权限不足，未保存。</string>
+    <string name="sftp_save_permissions">无法核实权限，未保存。</string>
+    <string name="sftp_save_failed">未保存，请检查连接后重试。</string>
+    <string name="sftp_save_verify">无法核实远端文件，未保存。</string>
+    <string name="sftp_save_replace">无法替换远端文件。</string>
+    <string name="sftp_save_residue">可能残留临时文件。</string>
+    <string name="sftp_save_refresh">已保存，刷新后可继续编辑。</string>
+    <string name="sftp_save_partial">远端文件可能为空或不完整，请先核对。</string>
+    <string name="sftp_save_unknown">保存结果未知，请先核对远端文件。</string>
+    <string name="sftp_save_check">核对远端</string>
+    <string name="sftp_save_review">已核对远端文件，是否用草稿覆盖？</string>
+    <string name="sftp_save_missing_prompt">远端文件已不存在，是否重新创建？</string>
+    <string name="sftp_save_recreate">重新创建</string>
+    <string name="sftp_save_changed">远端文件已变更，是否用草稿覆盖？</string>
+</resources>
