@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use std::{ffi::c_void, ptr::NonNull};
+use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
 
 type Handle = *mut c_void;
 type Emit = unsafe extern "C" fn(Handle, u32, *const u8, usize);
@@ -148,6 +148,35 @@ impl Mark {
     }
 }
 
+// The C accessor writes into caller storage. Reuse one buffer across
+// the window and take ownership only on the first occurrence of a URI.
+#[derive(Default)]
+pub(super) struct Links {
+    scratch: Vec<u8>,
+    indices: HashMap<Vec<u8>, usize>,
+}
+
+impl Links {
+    fn intern(&mut self, len: usize, budget: &mut usize) -> Result<usize> {
+        let uri = &self.scratch[..len];
+        if let Some(&index) = self.indices.get(uri) {
+            return Ok(index);
+        }
+        *budget = budget.checked_sub(len).ok_or(Error::Limit)?;
+        let index = self.indices.len();
+        self.indices.insert(uri.to_vec(), index);
+        Ok(index)
+    }
+
+    pub fn finish(self) -> Vec<Vec<u8>> {
+        let mut links = vec![Vec::new(); self.indices.len()];
+        for (uri, index) in self.indices {
+            links[index] = uri;
+        }
+        links
+    }
+}
+
 impl Native {
     pub fn new(size: Size, history: usize) -> Result<Self> {
         let ptr = unsafe { vt_new(size.cols, size.rows, history, emit) };
@@ -216,16 +245,25 @@ impl Native {
             )
         }
     }
-    pub fn row(&self, y: u32, cols: u16, budget: &mut usize) -> Result<Row> {
+    pub fn row(
+        &self,
+        y: u32,
+        cols: u16,
+        budget: &mut usize,
+        mut links: Option<&mut Links>,
+    ) -> Result<Row> {
         let mut row = Row {
             wrapped: false,
             cells: Vec::with_capacity(cols.into()),
         };
         let mut chars = vec![0u32; 8];
-        let mut uri = vec![0u8; 128];
         for x in 0..cols {
             let mut raw = RawCell::default();
             loop {
+                let (uri, bytes) = match links.as_deref_mut() {
+                    Some(table) => (table.scratch.as_mut_ptr(), table.scratch.len()),
+                    None => (std::ptr::null_mut(), 0),
+                };
                 // Both output buffers are valid for their indicated capacities.
                 // The bridge resolves a fresh grid reference on every attempt.
                 let rc = unsafe {
@@ -236,23 +274,27 @@ impl Native {
                         &mut raw,
                         chars.as_mut_ptr(),
                         chars.len(),
-                        uri.as_mut_ptr(),
-                        uri.len(),
+                        uri,
+                        bytes,
                     )
                 };
                 if rc == 0 {
                     break;
                 }
-                check(rc == 1 && (raw.chars > chars.len() || raw.uri > uri.len()))?;
-                if raw.chars > *budget / 4 || raw.uri > *budget {
+                check(rc == 1 && (raw.chars > chars.len() || raw.uri > bytes))?;
+                if raw.chars > *budget / 4 || raw.uri > 8 << 20 {
                     return Err(Error::Limit);
                 }
                 chars.resize(raw.chars.max(chars.len()), 0);
-                uri.resize(raw.uri.max(uri.len()), 0);
+                if raw.uri > bytes {
+                    links
+                        .as_deref_mut()
+                        .ok_or(Error::Native)?
+                        .scratch
+                        .resize(raw.uri, 0);
+                }
             }
-            *budget = budget
-                .checked_sub(raw.chars * 4 + raw.uri)
-                .ok_or(Error::Limit)?;
+            *budget = budget.checked_sub(raw.chars * 4).ok_or(Error::Limit)?;
             let text = chars[..raw.chars]
                 .iter()
                 .map(|&c| char::from_u32(c).ok_or(Error::Native))
@@ -271,7 +313,16 @@ impl Native {
                 col: x,
                 text,
                 width,
-                link: (raw.uri > 0).then(|| uri[..raw.uri].to_vec()),
+                link_index: if raw.uri == 0 {
+                    None
+                } else {
+                    Some(
+                        links
+                            .as_deref_mut()
+                            .ok_or(Error::Native)?
+                            .intern(raw.uri, budget)?,
+                    )
+                },
                 style: Style {
                     fg: raw.fg,
                     bg: raw.bg,

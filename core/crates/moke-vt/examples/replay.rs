@@ -95,7 +95,8 @@ fn show(t: &mut Terminal, version: u64) {
     );
     while first < i32::from(f.size.rows) {
         let count = (i32::from(f.size.rows) - first).min(64) as usize;
-        for row in t.read_rows(version, first, count).unwrap().rows {
+        let page = t.read_rows(version, first, count).unwrap();
+        for row in page.rows {
             let mut s = format!("R {} {}", first, row.wrapped);
             for cell in row.cells {
                 let w = match cell.width {
@@ -121,8 +122,8 @@ fn show(t: &mut Terminal, version: u64) {
                     style.bg
                 )
                 .unwrap();
-                if let Some(uri) = cell.link {
-                    println!("L {} {} {}", first, cell.col, hex(uri));
+                if let Some(i) = cell.link_index {
+                    println!("L {} {} {}", first, cell.col, hex(&page.links[i]));
                 }
             }
             println!("{s}");
@@ -225,9 +226,8 @@ fn run(traces: &[Trace], palette: &Palette, dump: bool, times: &mut Times) {
                     println!(
                         "U {}",
                         f.rows[0].cells[p.col as usize]
-                            .link
-                            .as_ref()
-                            .map(hex)
+                            .link_index
+                            .map(|i| hex(&f.links[i]))
                             .unwrap_or("-".into())
                     );
                 }

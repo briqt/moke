@@ -220,7 +220,8 @@ int vt_cell(Vt *v, uint16_t x, uint32_t y, Cell *out,
     out->wrap = wrap;
     out->protected_cell = protected_cell;
     GhosttyResult a = ghostty_grid_ref_graphemes(&ref, chars, cap, &out->chars);
-    GhosttyResult b = ghostty_grid_ref_hyperlink_uri(&ref, uri, bytes, &out->uri);
+    GhosttyResult b = GHOSTTY_SUCCESS;
+    if (uri) b = ghostty_grid_ref_hyperlink_uri(&ref, uri, bytes, &out->uri);
     if ((a && a != GHOSTTY_OUT_OF_SPACE) || (b && b != GHOSTTY_OUT_OF_SPACE)) return -1;
     return a || b;
 }

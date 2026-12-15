@@ -37,6 +37,7 @@ impl Terminal {
             (raw as i64 + i64::from(row)) as u32,
             self.size.cols,
             &mut budget,
+            None,
         )
     }
     /// Select inclusive physical coordinates, including both halves of a wide cell.

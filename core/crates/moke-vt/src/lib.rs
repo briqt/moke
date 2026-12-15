@@ -93,7 +93,8 @@ pub struct Cell {
     pub text: String,
     pub width: Width,
     pub style: Style,
-    pub link: Option<Vec<u8>>,
+    /// Index into the owning frame link table.
+    pub link_index: Option<usize>,
 }
 #[derive(Debug)]
 pub struct Row {
@@ -131,6 +132,7 @@ pub struct Frame {
     pub modes: Modes,
     pub first: i32,
     pub rows: Vec<Row>,
+    pub links: Vec<Vec<u8>>,
 }
 
 pub struct Terminal {
@@ -363,12 +365,14 @@ impl Terminal {
             reverse,
         ] = view.modes.map(|m| m != 0);
         let mut budget = 8 << 20;
+        let mut links = native::Links::default();
         let rows = (0..count)
             .map(|i| {
                 engine.row(
                     (raw as i64 + first as i64 + i as i64) as u32,
                     self.size.cols,
                     &mut budget,
+                    Some(&mut links),
                 )
             })
             .collect::<Result<_>>()?;
@@ -402,6 +406,7 @@ impl Terminal {
             },
             first,
             rows,
+            links: links.finish(),
         })
     }
 }
@@ -441,7 +446,9 @@ mod tests {
         assert!(!frame.modes.cluster);
         assert_eq!(frame.rows[0].cells[1].width, Width::Tail);
         assert_eq!(
-            frame.rows[0].cells[0].link.as_deref(),
+            frame.rows[0].cells[0]
+                .link_index
+                .map(|i| frame.links[i].as_slice()),
             Some(&b"urn:test"[..])
         );
         assert!(matches!(vt.read_rows(v, 0, 257), Err(Error::Limit)));
@@ -464,6 +471,31 @@ mod tests {
         assert!(matches!(vt.resize(SIZE, None), Err(Error::Closed)));
         assert!(matches!(vt.read_rows(v, 0, 1), Err(Error::Closed)));
     }
+    #[test]
+    fn window_charges_a_repeated_link_once() {
+        let mut vt = Terminal::new(
+            Size {
+                cols: 100,
+                rows: 100,
+                ..SIZE
+            },
+            2000,
+        )
+        .unwrap();
+        let uri = format!("urn:{}", "x".repeat(1024));
+        let data = format!("\x1b]8;;{uri}\x07{}\x1b]8;;\x07", "x".repeat(10000));
+        let version = vt.feed(data.as_bytes()).unwrap().version;
+        let frame = vt.read_rows(version, 0, 100).unwrap();
+        assert_eq!(frame.links, [uri.as_bytes()]);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|cell| cell.link_index == Some(0))
+        );
+    }
+
     #[test]
     fn control_string_policy() {
         let mut t = Terminal::new(SIZE, 12).unwrap();
