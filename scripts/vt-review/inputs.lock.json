@@ -99,6 +99,7 @@
   },
   "patch": {
     "file": "regional-indicators.patch",
-    "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643"
+    "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643",
+    "terminal_zig_sha256": "6995271504ff1759dad8b18d806d69cec7afd6277392a49ace37d94bd8c7ae3a"
   }
 }

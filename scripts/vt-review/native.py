@@ -112,6 +112,7 @@ def build():
         zig, src, deps, dirs = prepare(work)
         subprocess.run(["git", "apply", "--whitespace=error", "-"], cwd=src,
                        input=changes, check=True)
+        verify(src / "src/terminal/Terminal.zig", patch["terminal_zig_sha256"])
         os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(work / "global")
         notices(zig, src, dirs)
         shutil.copytree(src / "include/ghostty", OUTPUT / "include/ghostty")
