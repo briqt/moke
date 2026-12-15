@@ -288,3 +288,116 @@ fn same_length_replacement_is_not_truncated() {
         client.remove(&path).await.unwrap();
     });
 }
+
+#[test]
+#[ignore = "needs a non-root MOKE_SSH_IT"]
+fn editor_save_preserves_modes_links_and_the_original_on_disconnect() {
+    use moke_ssh::save::{SaveRequest, SaveResult};
+
+    async fn save(client: &SftpClient, path: &str, bytes: Vec<u8>) -> SaveResult {
+        client
+            .save_text(SaveRequest {
+                path: path.into(),
+                expected: client.save_evidence(path).await.unwrap(),
+                bytes,
+                review_only: false,
+            })
+            .await
+    }
+
+    block_on(async {
+        let (session, client) = connect().await;
+        let dir = unique_name();
+        let path = format!("{dir}/doc");
+        let link = format!("{dir}/link");
+        client.mkdir(&dir, Some(0o700)).await.unwrap();
+        client
+            .open(&path, EXCLUSIVE, Some(0o600))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        client.chmod(&path, 0o640).await.unwrap();
+        let bytes = vec![0x41; 2_100_000];
+        let result = save(&client, &path, bytes.clone()).await;
+        assert!(matches!(result, SaveResult::Committed { .. }), "{result:?}");
+        assert_eq!(client.stat(&path).await.unwrap().mode, Some(0o100640));
+        let read = client.open(&path, READ, None).await.unwrap();
+        for (i, chunk) in bytes.chunks(1_000_000).enumerate() {
+            assert_eq!(
+                read.read_at((i * 1_000_000) as u64, 1_000_000)
+                    .await
+                    .unwrap(),
+                chunk
+            );
+        }
+        read.close().await.unwrap();
+
+        let command = session.open_exec().await.unwrap();
+        assert!(matches!(
+            command
+                .run(&format!("ln -s doc {link}"), Duration::from_secs(5), false)
+                .await
+                .unwrap(),
+            ExecOutcome::Closed {
+                exit_status: Some(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            save(&client, &link, vec![]).await,
+            SaveResult::Committed { .. }
+        ));
+        assert_eq!(client.readlink(&link).await.unwrap(), "doc");
+        assert_eq!(client.stat(&path).await.unwrap().size, Some(0));
+        client.chmod(&dir, 0o500).await.unwrap();
+        assert!(matches!(
+            save(&client, &path, b"stable".to_vec()).await,
+            SaveResult::Committed { .. }
+        ));
+        client.chmod(&dir, 0o700).await.unwrap();
+
+        let (_other, writer) = connect().await;
+        let interrupted = save(&writer, &path, vec![0x42; 5_000_000]);
+        tokio::pin!(interrupted);
+        let result = tokio::select! {
+            result = &mut interrupted => panic!("missed pending save: {result:?}"),
+            () = async {
+                loop {
+                    if client.list(&dir).await.unwrap().iter().any(|e| e.name.starts_with(".moke-tmp-")) {
+                        writer.abort();
+                        break;
+                    }
+                }
+            } => interrupted.await,
+        };
+        assert!(matches!(
+            result,
+            SaveResult::NotWritten {
+                temporary_left: true,
+                ..
+            }
+        ));
+        let read = client.open(&path, READ, None).await.unwrap();
+        assert_eq!(read.read_at(0, 100).await.unwrap(), b"stable");
+        read.close().await.unwrap();
+        for entry in client.list(&dir).await.unwrap() {
+            if entry.name.starts_with(".moke-tmp-") {
+                client
+                    .remove(&format!("{dir}/{}", entry.name))
+                    .await
+                    .unwrap();
+            }
+        }
+        client.chmod(&path, 0).await.unwrap();
+        assert!(matches!(
+            save(&client, &path, vec![]).await,
+            SaveResult::Committed { .. }
+        ));
+        assert_eq!(client.stat(&path).await.unwrap().mode, Some(0o100000));
+        client.remove(&link).await.unwrap();
+        client.remove(&path).await.unwrap();
+        client.rmdir(&dir).await.unwrap();
+    });
+}
