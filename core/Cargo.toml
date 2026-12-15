@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["crates/moke-vt"]
 members = [
     "crates/moke-domain",
     "crates/moke-pty",

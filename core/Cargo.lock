@@ -1396,6 +1396,7 @@ dependencies = [
  "moke-sync",
  "moke-telnet",
  "moke-text",
+ "moke-vt",
  "uniffi",
 ]
 
@@ -1449,6 +1450,10 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
+
+[[package]]
+name = "moke-vt"
+version = "0.1.0"
 
 [[package]]
 name = "multiversion_no_op"
