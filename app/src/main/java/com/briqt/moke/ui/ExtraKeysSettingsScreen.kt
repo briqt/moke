@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
@@ -242,24 +243,21 @@ fun ExtraKeysSettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) {
-                CenteredScrollColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(0.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     if (!pinPreview) {
-                        Surface(
-                            shape = MokeShapes.card,
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            ExtraKeysBarEditor(
-                                config = config,
-                                onTapSlot = { slot -> editingSlot = slot },
-                                onSwapSlots = { from, to -> applyConfig(currentConfig.swapSlots(from, to)) },
-                            )
-                        }
+                        // Too short to pin: same full width as the terminal bar, scrolling away with the settings.
+                        ExtraKeysBarEditor(
+                            config = config,
+                            onTapSlot = { slot -> editingSlot = slot },
+                            onSwapSlots = { from, to -> applyConfig(currentConfig.swapSlots(from, to)) },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
+                    Column(
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                            .widthIn(max = MokeDimens.contentMaxWidth).fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
 
                     ExtraKeysSectionHeader(stringResource(R.string.extra_keys_section_layout))
                     val columnOptions = listOf(
@@ -296,6 +294,7 @@ fun ExtraKeysSettingsScreen(
                             onCheckedChange = { applyConfig(currentConfig.copy(compactSymbols = it)) },
                         )
                     }
+                }
                 }
             }
         }
