@@ -18,5 +18,5 @@
     <string name="sftp_save_review">已核对远端文件，是否用草稿覆盖？</string>
     <string name="sftp_save_missing_prompt">远端文件已不存在，是否重新创建？</string>
     <string name="sftp_save_recreate">重新创建</string>
-    <string name="sftp_save_changed">远端文件已变更，是否用草稿覆盖？</string>
+    <string name="sftp_save_link">是否覆盖此链接当前指向的文件？</string>
 </resources>

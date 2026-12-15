@@ -4,6 +4,9 @@ import android.content.Context
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.PreviewMode
 import com.briqt.moke.core.uniffi.PreviewTextKind
+import com.briqt.moke.core.uniffi.SaveReason
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.newFilePreviewFormat
 import com.briqt.moke.core.uniffi.previewMode
 import com.briqt.moke.localized
@@ -35,9 +38,6 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.RenameValidation
-import com.briqt.moke.core.uniffi.SaveReason
-import com.briqt.moke.core.uniffi.SaveResult
-import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.terminal.sftp.SftpSession
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination

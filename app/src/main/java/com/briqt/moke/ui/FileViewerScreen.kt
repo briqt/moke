@@ -741,14 +741,22 @@ fun FileViewerScreen(
     }
 
     state.pendingSave?.let { pending ->
-        val missing = pending.expected.attributes == null
+        val attrs = pending.expected.attributes
+        val missing = attrs == null
+        val question = stringResource(when {
+            missing -> R.string.sftp_save_missing_prompt
+            pending.expected.rawLink != null -> R.string.sftp_save_link
+            pending.reviewOnly -> R.string.sftp_save_review
+            else -> R.string.viewer_conflict_message
+        })
+        val details = if (attrs?.size != null && attrs.mtime != null) {
+            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", LocalLocale.current.platformLocale)
+                .format(Date(attrs.mtime * 1000))
+            "${RemotePath.formatSize(attrs.size)} · $time"
+        } else null
         ConfirmDialog(
-            title = stringResource(R.string.viewer_conflict_title),
-            message = stringResource(when {
-                missing -> R.string.sftp_save_missing_prompt
-                pending.reviewOnly -> R.string.sftp_save_review
-                else -> R.string.sftp_save_changed
-            }),
+            title = stringResource(if (pending.reviewOnly) R.string.sftp_save_check else R.string.viewer_conflict_title),
+            message = listOfNotNull(details, question, state.saveError.takeIf { it.isNotBlank() }).joinToString("\n"),
             confirmLabel = stringResource(if (missing) R.string.sftp_save_recreate else R.string.files_overwrite_confirm),
             dismissLabel = stringResource(R.string.action_cancel),
             destructive = true,
