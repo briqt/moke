@@ -79,7 +79,7 @@ private class Grid(
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
             ReviewEngine.disable()
-            release()
+            emulator.releaseWindow()
             session.windowFailure()
             fallback()
         }

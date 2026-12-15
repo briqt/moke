@@ -88,7 +88,7 @@
 +        if (window != null) window.primaryOnly(ignore);
      }
 
-@@ -388,4 +389,62 @@
+@@ -388,4 +389,72 @@
      }
 
 +    private WindowEngine window;
@@ -106,7 +106,17 @@
 +    }
 +
 +    public boolean hasWindow() { return window != null; }
-+    public void releaseWindow() { if (window != null) window.release(); }
++    public void releaseWindow() {
++        if (window == null) return;
++        clearWindowRows();
++        window.release();
++    }
++
++    private void clearWindowRows() {
++        mMainBuffer.clearWindowRows(mColumns, mRows);
++        mAltBuffer.clearWindowRows(mColumns, mRows);
++        mappedAnchor = null;
++    }
 +    public void refreshPalette() {
 +        mColors.reset();
 +        if (window != null) window.palette();
@@ -151,7 +161,7 @@
 +
      public TerminalEmulator(TerminalOutput session, int columns, int rows, int cellWidthPixels, int cellHeightPixels, Integer transcriptRows, TerminalSessionClient client) {
          mSession = session;
-@@ -454,4 +513,15 @@
+@@ -454,4 +523,16 @@
 
      public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
 +        if (window != null) {
@@ -161,31 +171,32 @@
 +            mRows = rows;
 +            mCellWidthPixels = cellWidthPixels;
 +            mCellHeightPixels = cellHeightPixels;
++            clearWindowRows();
 +            window.resize(columns, rows, cellWidthPixels, cellHeightPixels, windowAnchor);
 +            windowAnchor = null;
 +            return;
 +        }
          this.mCellWidthPixels = cellWidthPixels;
          this.mCellHeightPixels = cellHeightPixels;
-@@ -492,4 +562,5 @@
+@@ -492,4 +573,5 @@
       */
      public void setResizeAnchor(int row, int column) {
 +        if (window != null) { windowAnchor = new int[]{column, row}; return; }
          ResizeAnchor anchor = row >= -mScreen.getActiveTranscriptRows() && row < mScreen.mScreenRows
              && column >= 0 && column < mScreen.mColumns ? new ResizeAnchor(row, column, mScreen) : null;
-@@ -518,4 +589,5 @@
+@@ -518,4 +600,5 @@
      /** Consume this buffer's mapped {column, row}, or null after loss, clear/reset, or no mark. */
      public int[] takeResizeAnchor() {
 +        if (window != null) { int[] p = mappedAnchor; windowAnchor = mappedAnchor = null; return p; }
          ResizeAnchor anchor = getCurrentResizeAnchor();
          setCurrentResizeAnchor(null);
-@@ -630,4 +702,5 @@
+@@ -630,4 +713,5 @@
       */
      public void append(byte[] buffer, int length) {
 +        if (window != null) { window.append(buffer, length); return; }
          if (length > 0) mContentVersion++;
          for (int i = 0; i < length; i++)
-@@ -2989,4 +3062,5 @@
+@@ -2989,4 +3073,5 @@
      /** Reset terminal state so user can interact with it regardless of present state. */
      public void reset() {
 +        if (window != null) { window.reset(); return; }
@@ -193,7 +204,7 @@
          mInputModeGeneration++;
 --- a/terminal-emulator/src/main/java/com/termux/terminal/TerminalBuffer.java
 +++ b/terminal-emulator/src/main/java/com/termux/terminal/TerminalBuffer.java
-@@ -45,4 +45,46 @@
+@@ -45,4 +45,53 @@
       *                   the top of the screen.
       */
 +    TerminalBuffer(int columns, int total, int rows, WindowEngine window) {
@@ -206,13 +217,17 @@
 +    private TerminalRow[] cached;
 +    private int first;
 +
-+    void project(int columns, int rows, int history, long shift, long epoch) {
++    void clearWindowRows(int columns, int rows) {
 +        mColumns = columns;
 +        mScreenRows = rows;
++        cached = null;
++    }
++
++    void project(int columns, int rows, int history, long shift, long epoch) {
++        clearWindowRows(columns, rows);
 +        mActiveTranscriptRows = history;
 +        mHistoryShift = shift;
 +        mHistoryGeneration = epoch;
-+        cached = null;
 +    }
 +
 +    public boolean hasWindow() { return window != null; }
@@ -231,7 +246,10 @@
 +        if (row < -mActiveTranscriptRows || row >= mScreenRows) return new TerminalRow(mColumns, TextStyle.NORMAL);
 +        if (cached == null || row < first || row >= first + cached.length)
 +            prepareRows(row - 16, 33);
-+        return cached[row - first];
++        int index = row - first;
++        if (cached == null || index < 0 || index >= cached.length || cached[index].columns() != mColumns)
++            return TerminalRow.emptyWindow(mColumns);
++        return cached[index];
 +    }
 +
 +    public TerminalBufferSearch.Result searchWindow(String query) {
@@ -240,7 +258,7 @@
 +
      public TerminalBuffer(int columns, int totalRows, int screenRows) {
          mColumns = columns;
-@@ -82,4 +124,17 @@
+@@ -82,4 +131,17 @@
          if (selY2 >= mScreenRows) selY2 = mScreenRows - 1;
          if (selY1 > selY2) return "";
 +        if (window != null) {
@@ -248,10 +266,10 @@
 +            int left = Math.max(0, selX1), right = Math.min(columns - 1, selX2);
 +            if (selY1 == selY2 && left == right) {
 +                TerminalRow row = rowAt(selY1);
-+                if (row.windowWidths == null) return "";
++                if (row.windowCells == null) return "";
 +                int col = row.leader(left);
-+                int offset = col == 0 ? 0 : row.windowEnds[col - 1];
-+                String glyph = new String(row.mText, offset, row.windowEnds[col] - offset);
++                int offset = col == 0 ? 0 : row.windowCells.ends[col - 1];
++                String glyph = new String(row.mText, offset, row.windowCells.ends[col] - offset);
 +                return glyph.equals(" ") && !(row.mLineWrap && left == columns - 1) ? "" : glyph;
 +            }
 +            return window.select(left, selY1, right, selY2);
@@ -260,20 +278,35 @@
          for (int row = selY1; row <= selY2; row++) {
 --- a/terminal-emulator/src/main/java/com/termux/terminal/TerminalRow.java
 +++ b/terminal-emulator/src/main/java/com/termux/terminal/TerminalRow.java
-@@ -59,4 +59,40 @@
+@@ -58,6 +58,55 @@
+     boolean mHasNonOneWidthOrSurrogateChars;
 
-     /** Construct a blank row (containing only whitespace, ' ') with a specified style. */
-+    public byte[] windowWidths;
-+    public int[] windowEnds;
-+    public int[] linkIndices;
-+    public byte[][] linkTable;
++    /** Only projected rows carry a column map and hyperlink table. */
++    public static final class WindowCells {
++        public final byte[] widths;
++        public final int[] ends;
++        public final int[] linkIndices;
++        public final byte[][] linkTable;
++
++        WindowCells(byte[] widths, int[] ends, int[] links, byte[][] table) {
++            this.widths = widths;
++            this.ends = ends;
++            this.linkIndices = links;
++            this.linkTable = table;
++        }
++    }
++
++    public final WindowCells windowCells;
++
++    public int columns() { return mColumns; }
 +
 +    public static TerminalRow emptyWindow(int columns) {
 +        return new TerminalRow(columns, TextStyle.NORMAL);
 +    }
 +
 +    public int leader(int x) {
-+        return x > 0 && windowWidths != null && windowWidths[x] == 0 ? x - 1 : x;
++        int col = Math.max(0, Math.min(x, mColumns - 1));
++        return col > 0 && windowCells != null && windowCells.widths[col] == 0 ? col - 1 : col;
 +    }
 +
 +    private static int projectedColor(int color, int fallback) {
@@ -284,10 +317,7 @@
 +                       boolean wrap, boolean padding, int[] links, byte[][] table) {
 +        mColumns = widths.length;
 +        mText = text.toCharArray();
-+        windowWidths = widths;
-+        windowEnds = ends;
-+        linkIndices = links;
-+        linkTable = table;
++        windowCells = new WindowCells(widths, ends, links, table);
 +        mLineWrap = wrap;
 +        mWideCharSkippedLastCol = padding;
 +        mStyle = new long[mColumns];
@@ -299,21 +329,24 @@
 +        }
 +    }
 +
+     /** Construct a blank row (containing only whitespace, ' ') with a specified style. */
      public TerminalRow(int columns, long style) {
++        windowCells = null;
          mColumns = columns;
-@@ -344,4 +380,5 @@
+         mText = new char[(int) (SPARE_CAPACITY_FACTOR * columns)];
+@@ -344,4 +393,5 @@
 
      public int getSpaceUsed() {
-+        if (windowWidths != null) return mText.length;
++        if (windowCells != null) return mText.length;
          return mSpaceUsed;
      }
-@@ -349,4 +386,9 @@
+@@ -349,4 +399,9 @@
      /** Note that the column may end of second half of wide character. */
      public int findStartOfColumn(int column) {
-+        if (windowWidths != null) {
++        if (windowCells != null) {
 +            if (column >= mColumns) return mText.length;
 +            int x = leader(column);
-+            return x <= 0 ? 0 : windowEnds[x - 1];
++            return x <= 0 ? 0 : windowCells.ends[x - 1];
 +        }
          if (column <= 0) return 0;
          if (column >= mColumns) return getSpaceUsed();
@@ -329,9 +362,9 @@
 @@ -171,4 +171,14 @@
              int col = 0, offset = 0;
              while (col < actualCols && offset < used) {
-+                if (source != null && source.windowWidths != null) {
-+                    int width = source.windowWidths[col];
-+                    int next = source.windowEnds[col];
++                if (source != null && source.windowCells != null) {
++                    int width = source.windowCells.widths[col];
++                    int next = source.windowCells.ends[col];
 +                    if (width < 1 || col + width > actualCols || next - offset > 255) return null;
 +                    col += width;
 +                    offset = next;
@@ -385,8 +418,8 @@
              int codePoint = Character.codePointAt(text, index, used);
 -            int width = Math.max(1, WcWidth.width(codePoint));
 -            int next = clusterEnd(text, index, used);
-+            int width = row.windowWidths == null ? Math.max(1, WcWidth.width(codePoint)) : row.windowWidths[column];
-+            int next = row.windowEnds == null ? clusterEnd(text, index, used) : row.windowEnds[column];
++            int width = row.windowCells == null ? Math.max(1, WcWidth.width(codePoint)) : row.windowCells.widths[column];
++            int next = row.windowCells == null ? clusterEnd(text, index, used) : row.windowCells.ends[column];
              long style = row.getStyle(column);
              boolean cursor = cursorX == column || (width == 2 && cursorX == column + 1);
 @@ -259,6 +260,6 @@
@@ -394,29 +427,30 @@
                      int cp = Character.codePointAt(text, index, end);
 -                    int width = Math.max(1, WcWidth.width(cp));
 -                    int next = clusterEnd(text, index, end);
-+                    int width = row.windowWidths == null ? Math.max(1, WcWidth.width(cp)) : row.windowWidths[column];
-+                    int next = row.windowEnds == null ? clusterEnd(text, index, end) : row.windowEnds[column];
++                    int width = row.windowCells == null ? Math.max(1, WcWidth.width(cp)) : row.windowCells.widths[column];
++                    int next = row.windowCells == null ? clusterEnd(text, index, end) : row.windowCells.ends[column];
                      boolean nextHighlighted = column + width < gridColumns && searchHighlight != null
                          && searchHighlight.cellState(screen, externalRow, column + width, historyShift, historyGeneration)
 @@ -289,5 +290,6 @@
          int codePoint = Character.codePointAt(text, index, nextIndex);
          boolean nextBlank = column + columns < gridColumns && nextIndex < used
 -            && text[nextIndex] == ' ' && clusterEnd(text, nextIndex, used) == nextIndex + 1;
-+            && text[nextIndex] == ' ' && (row.windowEnds == null ? clusterEnd(text, nextIndex, used)
-+                : row.windowEnds[column + columns]) == nextIndex + 1;
++            && text[nextIndex] == ' ' && (row.windowCells == null ? clusterEnd(text, nextIndex, used)
++                : row.windowCells.ends[column + columns]) == nextIndex + 1;
          boolean cursorConflict = cursorX == column || cursorX == column + columns;
          boolean selectionConflict = searchConflict || isCellSelected(externalRow, column, sel1, sel2, selectionSpans) || isCellSelected(externalRow, column + columns, sel1, sel2, selectionSpans);
 --- a/terminal-view/src/main/java/com/termux/view/textselection/TextSelectionCursorController.java
 +++ b/terminal-view/src/main/java/com/termux/view/textselection/TextSelectionCursorController.java
-@@ -448,4 +448,12 @@
+@@ -448,4 +448,13 @@
 
      private int getValidCurX(TerminalBuffer screen, int cy, int cx, boolean isStart, int maxCol) {
 +        if (screen.hasWindow()) {
 +            com.termux.terminal.TerminalRow row = screen.rowAt(cy);
++            maxCol = Math.min(maxCol, row.columns() - 1);
 +            int x = Math.max(0, Math.min(cx, maxCol));
-+            if (row.windowWidths == null) return x;
++            if (row.windowCells == null) return x;
 +            int leader = row.leader(x);
-+            int end = leader + row.windowWidths[leader];
++            int end = leader + row.windowCells.widths[leader];
 +            return isStart ? (x == leader || end > maxCol ? leader : end) : Math.min(end - 1, maxCol);
 +        }
          String line = screen.getSelectedText(0, cy, cx, cy);

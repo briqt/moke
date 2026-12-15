@@ -65,11 +65,12 @@ class WindowSmokeTest {
         val client = TerminalController(activity)
         val session = TerminalSession(transport, 2000, client)
         ReviewEngine.enabled = true
+        lateinit var handle: VtSession
         ReviewEngine.inject(session, client) { size, total ->
             object : VtSession(size, total) {
                 override fun search(version: Long, query: String) =
                     if (query == "limit") throw VtException.Limit() else super.search(version, query)
-            }
+            }.also { handle = it }
         }
         ReviewEngine.enabled = false
         val view = TerminalView(activity, null)
@@ -99,6 +100,13 @@ class WindowSmokeTest {
         session.onTransportFinished(0)
         main.idle()
         assertTrue(session.emulator.screen.transcriptText.contains("tail"))
+        val emulator = session.emulator
+        val old = emulator.screen.rowAt(0)
+        handle.shutdown()
+        emulator.append(byteArrayOf(65), 1)
+        session.updateSize(old.columns() + 10, emulator.mRows, 8, 16)
+        assertEquals(old.columns() + 10, emulator.screen.rowAt(0).columns())
+        assertTrue(old.leader(emulator.mColumns - 1) < old.columns())
         session.releaseWindow()
     }
 
