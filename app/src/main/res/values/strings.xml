@@ -358,6 +358,7 @@
     <string name="mosh_client_starting">[moke] Port %1$d</string>
     <string name="mosh_connect_failed">[mosh failed: %1$s]</string>
     <string name="hostkey_first_seen">First connection to %1$s; host fingerprint saved: %2$s</string>
+    <string name="hostkey_first_seen_unsaved">First connection to %1$s; trusted this time, but the host fingerprint %2$s could not be saved</string>
     <string name="hostkey_changed">Host key changed. Connection rejected.\nSaved %1$s\nThis connection %2$s</string>
     <string name="hostkey_changed_title">Host key changed</string>
     <string name="hostkey_changed_rejected">Connection rejected.</string>
@@ -372,6 +373,7 @@
     <string name="hostkey_clear_hint">Saved: %1$s</string>
     <string name="hostkey_none">No fingerprint saved for this host yet</string>
     <string name="hostkey_cleared">Cleared</string>
+    <string name="hostkey_clear_failed">Couldn\'t clear the host fingerprint. Try again.</string>
 
     <!-- 覆盖 vendored terminal-view 的选中菜单文案（app 资源优先于 library，随 App 语言本地化；不改 vendored 组件） -->
     <string name="copy_text">Copy</string>

@@ -259,6 +259,7 @@ fun HostEditScreen(
     }
     val fingerprintTarget = if (!isTelnet && validPort != null && FormValidation.host(host)) current() else null
     var fingerprintReads by remember { mutableIntStateOf(0) }
+    var fingerprintClearFailed by remember(fingerprintTarget?.host, fingerprintTarget?.port, fingerprintTarget?.fingerprintNamespace) { mutableStateOf(false) }
     val fingerprint = fingerprintReads.let { fingerprintTarget?.let(savedFingerprint) }
     var confirmFingerprint by remember(base.id) { mutableStateOf<Pair<Host, String>?>(null) }
     var fingerprintCleared by remember(fingerprintTarget?.host, fingerprintTarget?.port, fingerprintTarget?.fingerprintNamespace) { mutableStateOf(false) }
@@ -514,6 +515,7 @@ fun HostEditScreen(
                 Text(when {
                     validPort == null -> stringResource(R.string.form_port_invalid)
                     fingerprintCleared -> stringResource(R.string.hostkey_cleared)
+                    fingerprintClearFailed && fingerprint != null -> stringResource(R.string.hostkey_clear_failed) + "\n" + stringResource(R.string.hostkey_clear_hint, fingerprint)
                     fingerprint != null -> stringResource(R.string.hostkey_clear_hint, fingerprint)
                     else -> stringResource(R.string.hostkey_none)
                 }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -526,7 +528,10 @@ fun HostEditScreen(
             onConfirm = {
                 confirmFingerprint = null
                 scope.launch {
-                    if (onClearFingerprint(target, shown)) fingerprintCleared = true else fingerprintReads++
+                    val cleared = onClearFingerprint(target, shown)
+                    fingerprintCleared = cleared
+                    fingerprintClearFailed = !cleared
+                    if (!cleared) fingerprintReads++
                 }
             }, onDismiss = { confirmFingerprint = null })
     }

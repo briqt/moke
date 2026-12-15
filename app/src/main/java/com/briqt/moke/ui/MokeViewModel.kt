@@ -300,8 +300,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Clears only the fingerprint the dialog showed; a record changed meanwhile is left alone. */
     fun clearChangedFingerprint(request: HostKeyChangePrompt.Request) = viewModelScope.launch {
-        withContext(Dispatchers.IO) { knownHosts.compareAndSet(request.target, request.saved, null) }
-        HostKeyChangePrompt.dismiss(request.id)
+        val claimed = HostKeyChangePrompt.claim(request.id) ?: return@launch
+        when (val commit = withContext(Dispatchers.IO) { knownHosts.compareAndSet(claimed.target, claimed.saved, null) }) {
+            KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> Unit
+            // Show what is stored now; if that is already the server's current key there is nothing to clear.
+            is KnownHosts.Commit.Conflict -> commit.current?.takeIf { it != claimed.current }
+                ?.let { HostKeyChangePrompt.offer(claimed.target, it, claimed.current) }
+            KnownHosts.Commit.NotSaved, KnownHosts.Commit.Cancelled -> _networkNotice.value = str(R.string.hostkey_clear_failed)
+        }
     }
 
     fun dismissHostKeyChange(request: HostKeyChangePrompt.Request) = HostKeyChangePrompt.dismiss(request.id)
@@ -453,7 +459,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                         !it.isTelnet && it.id != host.id && it.host == host.host && it.port == host.port && it.fingerprintNamespace == host.fingerprintNamespace
                     }
                 ) {
-                    knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
+                    withContext(Dispatchers.IO) { knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)) }
                 }
             }
             res

@@ -36,6 +36,13 @@ object HostKeyChangePrompt {
         _pending.value = null
     }
 
+    /** Take the request the user answered, once; null if it was already taken or replaced. */
+    fun claim(id: String): Request? {
+        var taken: Request? = null
+        _pending.update { cur -> if (cur?.id == id) { taken = cur; null } else cur }
+        return taken
+    }
+
     /** Close only the request the user answered; a newer request stays. */
     fun dismiss(id: String) {
         _pending.update { cur -> if (cur?.id == id) null else cur }

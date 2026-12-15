@@ -35,15 +35,18 @@ internal class MokeHostKeyVerifier(
         val id = KnownHosts.idOf(hostname, port, namespace)
         val address = KnownHosts.idOf(hostname, port)
         val fp = key.sha256
+        // A timed-out or cancelled handshake can still be waiting for the locks here; never write for it.
+        val live = { owner?.isCancelled != true }
         // A conflicting commit or a superseded prompt means another connection got there first: decide once more.
         for (attempt in 0..1) {
             val stored = known.stored(id)
             when (val decision = hostKeyDecision(stored, fp, key.legacySpkiSha256)) {
                 HostKeyDecision.Trust -> return SshHostKeyVerdict.TRUST
                 HostKeyDecision.MigrateLegacy -> {
-                    if (owner?.isCancelled == true) return SshHostKeyVerdict.REJECT
-                    if (underRoute { known.compareAndSet(id, stored, fp) } !is KnownHosts.Commit.Conflict) {
-                        return SshHostKeyVerdict.TRUST
+                    when (underRoute { known.compareAndSet(id, stored, fp, live) }) {
+                        KnownHosts.Commit.Cancelled -> return SshHostKeyVerdict.REJECT
+                        is KnownHosts.Commit.Conflict -> Unit
+                        else -> return SshHostKeyVerdict.TRUST
                     }
                 }
                 is HostKeyDecision.Changed -> return changed(id, decision.saved, fp)
@@ -59,12 +62,16 @@ internal class MokeHostKeyVerifier(
                         }
                     }
                     try {
-                        if (owner?.isCancelled == true) return SshHostKeyVerdict.REJECT
-                        when (val commit = underRoute { known.compareAndSet(id, null, fp) }) {
+                        when (val commit = underRoute { known.compareAndSet(id, null, fp, live) }) {
+                            KnownHosts.Commit.Cancelled -> return SshHostKeyVerdict.REJECT
                             KnownHosts.Commit.AlreadyDone -> return SshHostKeyVerdict.TRUST
-                            // Not saved still trusts this handshake: the user approved it; the next connection asks again.
-                            KnownHosts.Commit.Written, KnownHosts.Commit.NotSaved -> {
+                            KnownHosts.Commit.Written -> {
                                 onMessage(context.localized(R.string.hostkey_first_seen, address, fp))
+                                return SshHostKeyVerdict.TRUST
+                            }
+                            // Still trusts this handshake: the user approved it; the next connection asks again.
+                            KnownHosts.Commit.NotSaved -> {
+                                onMessage(context.localized(R.string.hostkey_first_seen_unsaved, address, fp))
                                 return SshHostKeyVerdict.TRUST
                             }
                             is KnownHosts.Commit.Conflict -> {

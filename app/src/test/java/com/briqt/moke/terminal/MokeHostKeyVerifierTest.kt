@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SshHostKeyInfo
 import com.briqt.moke.core.uniffi.SshHostKeyVerdict
 import java.util.concurrent.ArrayBlockingQueue
@@ -44,10 +45,27 @@ class MokeHostKeyVerifierTest {
         known.replaceAll(emptyMap())
     }
 
-    private fun verifyAsync(v: MokeHostKeyVerifier, info: SshHostKeyInfo): ArrayBlockingQueue<SshHostKeyVerdict> {
+    private fun verifyAsync(
+        v: MokeHostKeyVerifier,
+        info: SshHostKeyInfo,
+        owner: TailscaleSshAuth.Owner? = null,
+    ): ArrayBlockingQueue<SshHostKeyVerdict> = verifyThread(v, info, owner).second
+
+    private fun verifyThread(
+        v: MokeHostKeyVerifier,
+        info: SshHostKeyInfo,
+        owner: TailscaleSshAuth.Owner? = null,
+    ): Pair<Thread, ArrayBlockingQueue<SshHostKeyVerdict>> {
         val result = ArrayBlockingQueue<SshHostKeyVerdict>(1)
-        Thread { result.put(v.verifyFingerprint("host.example", 22, info)) }.start()
-        return result
+        val thread = Thread { result.put(v.verifyFingerprint("host.example", 22, info, owner)) }.apply { start() }
+        return thread to result
+    }
+
+    private fun awaitBlocked(thread: Thread) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (thread.state != Thread.State.WAITING && thread.state != Thread.State.TIMED_WAITING &&
+            thread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(5)
+        assertTrue("thread did not block: ${thread.state}", thread.state != Thread.State.RUNNABLE)
     }
 
     private fun awaitPending(): HostKeyPrompt.Request {
@@ -120,8 +138,8 @@ class MokeHostKeyVerifierTest {
         val first = verifyAsync(verifier(), key)
         val request = awaitPending()
         val other = key.copy(sha256 = "SHA256:second", legacySpkiSha256 = null)
-        val second = verifyAsync(verifier(), other)
-        Thread.sleep(200)
+        val (waiting, second) = verifyThread(verifier(), other)
+        awaitBlocked(waiting)
         assertEquals(request.id, HostKeyPrompt.pending.value?.id)
 
         HostKeyPrompt.resolve(request.id, true)
@@ -183,6 +201,70 @@ class MokeHostKeyVerifierTest {
         val v = MokeHostKeyVerifier(flaky, context, { notices += it }, null)
         assertEquals(SshHostKeyVerdict.TRUST, v.verifyFingerprint("host.example", 22, key))
         assertNull(flaky.stored(direct))
+        assertEquals(listOf(context.getString(R.string.hostkey_first_seen_unsaved, direct, key.sha256)), notices)
         assertEquals(KnownHosts.Commit.Written, flaky.compareAndSet(direct, null, key.sha256))
+    }
+
+    @Test fun aHandshakeCancelledWhileWaitingForTheLocksWritesNothing() {
+        HostKeyPrompt.autoTrust = true
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit -> gate.await(); commit() }
+        val owner = TailscaleSshAuth.Owner()
+        val (thread, result) = verifyThread(waiting, key, owner)
+        awaitBlocked(thread)
+        owner.cancel()
+        gate.countDown()
+        assertEquals(SshHostKeyVerdict.REJECT, result.poll(2, TimeUnit.SECONDS))
+        assertNull(known.stored(direct))
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test fun anApprovedPromptCancelledBeforeTheCommitWritesNothingAndFreesTheTarget() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit -> gate.await(); commit() }
+        val owner = TailscaleSshAuth.Owner()
+        val (thread, result) = verifyThread(waiting, key, owner)
+        val request = awaitPending()
+        HostKeyPrompt.resolve(request.id, true)
+        awaitBlocked(thread)
+        owner.cancel()
+        gate.countDown()
+        assertEquals(SshHostKeyVerdict.REJECT, result.poll(2, TimeUnit.SECONDS))
+        assertNull(known.stored(direct))
+        // The reservation is released, so the next connection gets its own prompt.
+        val next = verifyAsync(verifier(), key)
+        val again = awaitPending()
+        assertTrue(again.id != request.id)
+        HostKeyPrompt.resolve(again.id, false)
+        assertEquals(SshHostKeyVerdict.REJECT, next.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test fun readersNeverSeeAWriteThatIsBeingRolledBack() {
+        val inWrite = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var first = true
+        val flaky = KnownHosts(context) { editor ->
+            editor.commit()
+            if (first) { first = false; inWrite.countDown(); release.await(); false } else true
+        }
+        val writer = ArrayBlockingQueue<KnownHosts.Commit>(1)
+        Thread { writer.put(flaky.compareAndSet(direct, null, key.sha256)) }.start()
+        assertTrue(inWrite.await(2, TimeUnit.SECONDS))
+        val read = ArrayBlockingQueue<Any>(1)
+        Thread { read.put(flaky.stored(direct) ?: "none") }.start()
+        assertNull(read.poll(200, TimeUnit.MILLISECONDS))
+        release.countDown()
+        assertEquals(KnownHosts.Commit.NotSaved, writer.poll(2, TimeUnit.SECONDS))
+        assertEquals("none", read.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test fun aLegacyRecordReplacedBeforeMigrationBecomesAChange() {
+        known.store(direct, "SHA256:legacy")
+        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
+            known.store(direct, "SHA256:other")
+            commit()
+        }
+        assertEquals(SshHostKeyVerdict.CHANGED, racing.verifyFingerprint("host.example", 22, key))
+        assertEquals("SHA256:other", known.stored(direct))
     }
 }

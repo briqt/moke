@@ -22,7 +22,8 @@ class KnownHosts internal constructor(
     private val prefs = context.applicationContext
         .getSharedPreferences("moke_known_hosts", Context.MODE_PRIVATE)
 
-    fun stored(id: String): String? = prefs.getString(id, null)
+    // Reads share the write lock so a value that is being rolled back is never observed.
+    fun stored(id: String): String? = synchronized(lock) { prefs.getString(id, null) }
 
     /** Result of [compareAndSet]. */
     sealed interface Commit {
@@ -32,19 +33,22 @@ class KnownHosts internal constructor(
         data class Conflict(val current: String?) : Commit
         /** The edit did not reach disk; the previous value was put back. */
         data object NotSaved : Commit
+        /** [compareAndSet]'s `proceed` check failed after the locks were taken; nothing was written. */
+        data object Cancelled : Commit
     }
 
     /**
-     * Write [next] (null removes the record) only while the record still holds [expected].
+     * Write [next] (null removes the record) only while the record still holds [expected] and
+     * [proceed] (checked under the lock, right before writing) still holds.
      * SharedPreferences updates memory before it tries the disk, so a failed commit is rolled back
      * here; if the rollback fails too the in-memory value stays (a known, logged residual risk).
      */
-    fun compareAndSet(id: String, expected: String?, next: String?): Commit = synchronized(lock) {
+    fun compareAndSet(id: String, expected: String?, next: String?, proceed: () -> Boolean = { true }): Commit = synchronized(lock) {
         val current = stored(id)
         when (val decision = fingerprintCommit(current, expected, next)) {
             FingerprintCommit.AlreadyDone -> Commit.AlreadyDone
             is FingerprintCommit.Conflict -> Commit.Conflict(decision.current)
-            FingerprintCommit.Write -> if (write(id, next)) Commit.Written else {
+            FingerprintCommit.Write -> if (!proceed()) Commit.Cancelled else if (write(id, next)) Commit.Written else {
                 if (!write(id, current)) Log.w(TAG, "fingerprint rollback failed")
                 Commit.NotSaved
             }
@@ -67,7 +71,7 @@ class KnownHosts internal constructor(
     fun forget(id: String): Commit = synchronized(lock) { compareAndSet(id, stored(id), null) }
 
     /** 全部已记录的指纹（同步导出用）。 */
-    fun all(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+    fun all(): Map<String, String> = synchronized(lock) { prefs.all }.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
 
     /** 整体写成 [entries]（同步恢复用；合并与否由调用方算好）。同步提交，返回是否落盘。 */
     fun replaceAll(entries: Map<String, String>): Boolean = synchronized(lock) {
