@@ -45,17 +45,21 @@ class WindowSmokeTest {
     @Test fun lifecycle() {
         VtSession(VtSize(10, 5, 8, 16), 2000).use { vt ->
             val before = vt.feed("123456789界".toByteArray(), false)
-            val page = vt.readRows(before.version, 0, 2)
+            val projection = WindowProjection()
+            val page = projection.decode(vt.readRows(before.version, 0, 2, -1), before.version, 0, 2, 10, IntArray(259))
+            val next = vt.feed(byteArrayOf(65), false)
+            val delta = vt.readRows(next.version, 0, 2, before.version)
+            assertSame(page[0], projection.decode(delta, next.version, 0, 2, 10, IntArray(259))[0])
             val after = vt.resize(VtSize(7, 5, 8, 16), VtPoint(0, 3))
             assertNotNull(after.anchor)
-            assertThrows(VtException.Stale::class.java) { vt.readRows(before.version, 0, 1) }
-            assertThrows(VtException.Limit::class.java) { vt.readRows(after.version, 0, 257) }
+            assertThrows(VtException.Stale::class.java) { vt.readRows(before.version, 0, 1, -1) }
+            assertThrows(VtException.Limit::class.java) { vt.readRows(after.version, 0, 257, -1) }
             assertThrows(VtException.Bounds::class.java) { vt.selectedText(after.version, VtPoint(0, -1), VtPoint(0, 1)) }
             assertEquals(1, vt.search(after.version, "9界").size)
             vt.reset()
             vt.shutdown()
             assertThrows(VtException.Closed::class.java) { vt.feed(byteArrayOf(65), false) }
-            assertEquals(2, page.lines[1].widths[0].toInt())
+            assertEquals(2, page[1].windowCells.widths[0].toInt())
         }
     }
 

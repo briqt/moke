@@ -11,7 +11,6 @@ import com.briqt.moke.core.uniffi.VtPoint
 import com.briqt.moke.core.uniffi.VtSession
 import com.briqt.moke.core.uniffi.VtSize
 import com.briqt.moke.core.uniffi.VtUpdate
-import com.briqt.moke.core.uniffi.VtWindow
 import com.termux.terminal.TerminalBufferSearch
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalRow
@@ -61,6 +60,7 @@ private class Grid(
 ) : WindowEngine {
     private lateinit var emulator: TerminalEmulator
     private var closed = false
+    private val projection = WindowProjection()
     private var version = 0L
     private var sequence = 0L
 
@@ -68,7 +68,7 @@ private class Grid(
         emulator = TerminalEmulator(session, client, size.columns, size.rows, total, this)
         publish(vt.palette(emulator.mColors.mCurrentColors.toList()))
         // Confirm the grid can be read before the transport owns any bytes.
-        check(vt.readRows(version, 0, 1).lines.size == 1)
+        projection.read(vt, emulator, version, 0, 1)
         return emulator
     }
 
@@ -100,12 +100,14 @@ private class Grid(
     override fun release() {
         if (closed) return
         closed = true
+        projection.clear()
         runCatching { vt.shutdown() }
         runCatching { vt.close() }
     }
 
     private fun publish(state: VtUpdate) {
         check(state.version > version)
+        if (state.epoch != emulator.screenEpoch) projection.clear()
         version = state.version
         emulator.project(
             version, state.epoch, state.shift, state.history, state.alternate,
@@ -156,53 +158,30 @@ private class Grid(
         }.toTypedArray()
     }
 
-    private fun project(page: VtWindow, result: MutableList<TerminalRow>) {
-        val table = page.links.toTypedArray()
-        page.colors.forEachIndexed { i, color -> emulator.mColors.mCurrentColors[i] = color }
-        for (line in page.lines) {
-            val widths = line.widths
-            check(widths.size == emulator.mColumns)
-            var start = 0
-            var col = 0
-            while (col < widths.size) {
-                val width = widths[col].toInt()
-                val end = line.ends[col]
-                check(width in 1..2 && end > start && end <= line.text.length)
-                if (width == 2) check(widths[col+1].toInt() == 0 && line.ends[col+1] == end)
-                start = end
-                col += width
-            }
-            check(start == line.text.length)
-            result.add(TerminalRow(
-                line.text, widths, line.ends.toIntArray(), line.foreground.toIntArray(),
-                line.background.toIntArray(), line.flags.toIntArray(), line.wrapped, line.padded,
-                line.links.toIntArray(), table,
-            ))
-        }
-    }
-
     override fun readRows(first: Int, count: Int): Array<TerminalRow> = queryOr({
+        projection.clear()
         Array(count) { TerminalRow.emptyWindow(emulator.mColumns) }
     }) {
-        val rows = ArrayList<TerminalRow>(count)
         var limit = minOf(256, 65536 / emulator.mColumns)
-        while (rows.size < count) {
-            val start = first + rows.size
-            val n = minOf(limit, count - rows.size)
-            android.os.Trace.beginSection("Terminal.readRows")
-            val page = try {
-                vt.readRows(version, start, n)
+        var done = 0
+        var batches: ArrayList<TerminalRow>? = null
+        while (done < count) {
+            val n = minOf(limit, count - done)
+            val rows = try {
+                projection.read(vt, emulator, version, first + done, n)
             } catch (_: VtException.Limit) {
-                // The byte budget can be reached before the row or cell cap.
-                if (n > 1) limit = n / 2
-                else rows.add(TerminalRow.emptyWindow(emulator.mColumns))
-                continue
-            } finally {
-                android.os.Trace.endSection()
+                if (n > 1) {
+                    limit = n / 2
+                    continue
+                }
+                projection.clear()
+                arrayOf(TerminalRow.emptyWindow(emulator.mColumns))
             }
-            check(page.version == version && page.first == start && page.lines.size == n)
-            project(page, rows)
+            if (n == count) return@queryOr rows
+            if (batches == null) batches = ArrayList(count)
+            batches.addAll(rows)
+            done += n
         }
-        rows.toTypedArray()
+        batches?.toTypedArray() ?: emptyArray()
     }
 }

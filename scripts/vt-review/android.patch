@@ -313,20 +313,20 @@
 +        return color < 0 ? fallback : color < 256 ? color : 0xff000000 | color;
 +    }
 +
-+    public TerminalRow(String text, byte[] widths, int[] ends, int[] fg, int[] bg, int[] flags,
++    public static long projectedStyle(int fg, int bg, int flags) {
++        int effects = (flags & 0x7b) | ((flags & 4) << 6) | ((flags & 0x700) != 0 ? 4 : 0);
++        return TextStyle.encode(projectedColor(fg, TextStyle.COLOR_INDEX_FOREGROUND),
++            projectedColor(bg, TextStyle.COLOR_INDEX_BACKGROUND), effects);
++    }
++
++    public TerminalRow(char[] text, byte[] widths, int[] ends, long[] styles,
 +                       boolean wrap, boolean padding, int[] links, byte[][] table) {
 +        mColumns = widths.length;
-+        mText = text.toCharArray();
++        mText = text;
 +        windowCells = new WindowCells(widths, ends, links, table);
 +        mLineWrap = wrap;
 +        mWideCharSkippedLastCol = padding;
-+        mStyle = new long[mColumns];
-+        for (int i = 0; i < mColumns; i++) {
-+            int f = flags[i];
-+            int effects = (f & 0x7b) | ((f & 4) << 6) | ((f & 0x700) != 0 ? 4 : 0);
-+            mStyle[i] = TextStyle.encode(projectedColor(fg[i], TextStyle.COLOR_INDEX_FOREGROUND),
-+                projectedColor(bg[i], TextStyle.COLOR_INDEX_BACKGROUND), effects);
-+        }
++        mStyle = styles;
 +    }
 +
      /** Construct a blank row (containing only whitespace, ' ') with a specified style. */
