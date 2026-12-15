@@ -5,7 +5,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.core.uniffi.RestoreOverall
+import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
+import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkEntry
@@ -44,6 +47,8 @@ class RestoreApplyTest {
     private var cleanupFailure = StoreFailure.IO
     private var nextPreferenceFailure: Exception? = null
     private lateinit var networks: NetworkStore
+    private lateinit var hosts: HostStore
+    private lateinit var keys: KeyStore
     private lateinit var settings: SettingsStore
     private lateinit var trust: KnownHosts
     private lateinit var controller: SyncController
@@ -77,8 +82,10 @@ class RestoreApplyTest {
             override fun refreshNetworks() {}
             override fun defaultDeviceName() = "device"
         }
-        controller = SyncController(app, SyncConfigStore(app), HostStore(data("hosts"), { it }, { it }),
-            KeyStore(app), networks, settings, trust, ops)
+        hosts = HostStore(data("hosts"), { it }, { it })
+        keys = KeyStore(data("keys"), { it }, { it })
+        runBlocking { keys.update { emptyList() } }
+        controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, ops)
     }
 
     @After
@@ -133,7 +140,12 @@ class RestoreApplyTest {
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.HOSTS)
         settings.setHostGroupOrder(listOf("late", "keep"))
         settings.setHostCollapsedGroups(setOf("late"))
-        assertTrue(controller.apply(plan, bundle).failed.isEmpty())
+        // The layout changed after the preview: the old plan is refused and nothing is written.
+        val stale = controller.apply(plan, bundle)
+        assertEquals(mapOf(RestoreCategory.HOSTS to StepOutcome.Skipped(StepReason.STALE)), stale.outcomes)
+        assertEquals(RestoreOverall.FAILED, stale.overall)
+        assertEquals(listOf("late", "keep"), settings.hostGroupOrder.first())
+        assertTrue(controller.apply(preview(bundle, RestoreMode.MERGE, RestoreCategory.HOSTS), bundle).failed.isEmpty())
         assertEquals(listOf("late", "keep", "backup"), settings.hostGroupOrder.first())
         assertEquals(setOf("late"), settings.hostCollapsedGroups.first())
         assertTrue(controller.apply(preview(bundle, RestoreMode.REPLACE, RestoreCategory.HOSTS), bundle).failed.isEmpty())
@@ -171,7 +183,6 @@ class RestoreApplyTest {
         val replacement = reset.copy(controlUrl = "new")
         val bundle = emptyBundle.copy(networks = listOf(replacement))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
-        networks.update { emptyList() }
         assertTrue(controller.apply(plan, bundle).failed.isEmpty())
         assertEquals(listOf("reset", "remove"), calls)
         assertEquals(listOf(replacement), savedNetworks())
@@ -185,7 +196,56 @@ class RestoreApplyTest {
         val bundle = emptyBundle.copy(networks = listOf(network(9)))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.NETWORKS)
         networks.update { original + network(8) }
-        assertEquals(setOf(RestoreCategory.NETWORKS), controller.apply(plan, bundle).failed)
+        assertEquals(mapOf(RestoreCategory.NETWORKS to StepOutcome.Skipped(StepReason.STALE)), controller.apply(plan, bundle).outcomes)
         assertEquals(original + network(8), savedNetworks())
     }
+
+    @Test
+    fun `a key deleted after the preview does not come back`() = runBlocking {
+        val kept = KeyEntry(id = "local", name = "Local", privateKeyPem = "pem-local")
+        val imported = KeyEntry(id = "file", name = "File", privateKeyPem = "pem-file")
+        assertTrue(keys.update { listOf(kept) })
+        val bundle = emptyBundle.copy(keys = listOf(imported))
+        val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.KEYS)
+        assertTrue(keys.update { emptyList() })
+        val result = controller.apply(plan, bundle)
+        assertEquals(mapOf(RestoreCategory.KEYS to StepOutcome.Skipped(StepReason.STALE)), result.outcomes)
+        assertTrue((keys.state.first() as ListState.Ready).items.isEmpty())
+        assertTrue(result.stale)
+    }
+
+    @Test
+    fun `a fingerprint trusted again after the preview is kept`() = runBlocking {
+        trust.store("b", "original")
+        val bundle = emptyBundle.copy(knownHosts = mapOf("b" to "backup", "c" to "backup"))
+        val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
+        trust.store("b", "trusted-again")
+        val result = controller.apply(plan, bundle)
+        assertEquals(mapOf(RestoreCategory.FINGERPRINTS to StepOutcome.Partial(StepReason.STALE)), result.outcomes)
+        assertEquals(RestoreOverall.PARTLY_RESTORED, result.overall)
+        assertEquals(mapOf("b" to "trusted-again", "c" to "backup"), trust.all())
+    }
+
+    @Test
+    fun `a failed control plane switch holds back the hosts and fingerprints that use it`() = runBlocking {
+        val old = NetworkEntry(id = "n", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "https://old")
+        assertTrue(networks.update { listOf(old) })
+        val behind = Host(id = "h", host = "h.example", networkId = "n")
+        val free = Host(id = "free", host = "free.example")
+        val bundle = emptyBundle.copy(
+            networks = listOf(old.copy(controlUrl = "https://new")),
+            hosts = listOf(behind, free),
+            knownHosts = mapOf("n/h.example:22" to "SHA256:h", "free.example:22" to "SHA256:free"),
+        )
+        val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.NETWORKS, RestoreCategory.HOSTS, RestoreCategory.FINGERPRINTS)
+        val result = controller.apply(plan, bundle)
+        assertEquals(StepOutcome.Skipped(StepReason.CLEANUP), result.outcomes[RestoreCategory.NETWORKS])
+        assertEquals(StepOutcome.Partial(StepReason.DEPENDENCY), result.outcomes[RestoreCategory.HOSTS])
+        assertEquals(StepOutcome.Partial(StepReason.DEPENDENCY), result.outcomes[RestoreCategory.FINGERPRINTS])
+        assertEquals(RestoreOverall.PARTLY_RESTORED, result.overall)
+        assertEquals(listOf(old), savedNetworks())
+        assertEquals(listOf("free"), (hosts.state.first() as ListState.Ready).items.map { it.id })
+        assertEquals(mapOf("free.example:22" to "SHA256:free"), trust.all())
+    }
+
 }

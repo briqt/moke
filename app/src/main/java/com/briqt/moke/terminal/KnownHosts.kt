@@ -5,7 +5,6 @@ import android.util.Log
 import com.briqt.moke.core.uniffi.FingerprintCommit
 import com.briqt.moke.core.uniffi.fingerprintCommit
 import com.briqt.moke.core.uniffi.fingerprintKey
-import com.briqt.moke.core.uniffi.reconcileFingerprints
 
 /**
  * 已知主机指纹存储（TOFU）。用 SharedPreferences（同步 API，数据量小，适合在连接线程读写）。
@@ -80,8 +79,18 @@ class KnownHosts internal constructor(
         persist(editor)
     }
 
-    fun reconcile(planned: Map<String, String>, removedKeys: Set<String>): Boolean = synchronized(lock) {
-        replaceAll(reconcileFingerprints(all(), planned, removedKeys.toList()))
+    /**
+     * Restore writes: [transform] maps the current records to the next ones under the lock. A write
+     * that does not reach disk is rolled back. Returns whether the result is on disk.
+     */
+    fun restore(transform: (Map<String, String>) -> Map<String, String>): Boolean = synchronized(lock) {
+        val current = all()
+        val next = transform(current)
+        if (next == current) return@synchronized true
+        if (replaceAll(next)) true else {
+            if (!replaceAll(current)) Log.w(TAG, "fingerprint rollback failed")
+            false
+        }
     }
 
     companion object {

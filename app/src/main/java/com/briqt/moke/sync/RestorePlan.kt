@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.core.uniffi.RestoreChanges
 import com.briqt.moke.core.uniffi.RestoreFingerprint
 import com.briqt.moke.core.uniffi.RestoreHost
 import com.briqt.moke.core.uniffi.RestoreKey
@@ -21,7 +22,7 @@ enum class RestoreCategory { HOSTS, KEYS, NETWORKS, FINGERPRINTS, SETTINGS }
 /** 合并：文件里有的新增或覆盖，本机独有的保留。替换：勾上的类别变得和文件完全一致。 */
 enum class RestoreMode { MERGE, REPLACE }
 
-/** 恢复前的本机快照（只读）。 */
+/** 恢复前的本机快照（只读）。也是预览基线：应用时与当前值比较，变了就拒绝这份计划。 */
 data class LocalState(
     val hosts: List<Host>,
     val networks: List<NetworkEntry>,
@@ -29,6 +30,16 @@ data class LocalState(
     val hostGroupOrder: List<String>,
     val hostCollapsedGroups: List<String>,
     val keys: List<KeyEntry> = emptyList(),
+    /** 同步白名单里的偏好与界面语言。 */
+    val settings: Map<String, PrefValue> = emptyMap(),
+    val language: String = "",
+)
+
+/** What the preview was computed from; [SyncController.apply] re-checks it before each write. */
+class RestoreBaseline internal constructor(
+    val local: LocalState,
+    internal val options: RestoreOptions,
+    internal val changes: RestoreChanges,
 )
 
 data class Diff<T>(val added: List<T>, val updated: List<T>, val removed: List<T>) {
@@ -83,7 +94,16 @@ data class RestorePlan(
     val keys: KeyPlan? = null,
     /** 恢复后引用的密钥在本机不存在的主机数（用户取消了自动勾选的「密钥」时会出现）。 */
     val danglingKeyRefs: Int = 0,
+    val baseline: RestoreBaseline? = null,
 ) {
+    val categories: Set<RestoreCategory> get() = buildSet {
+        if (hosts != null) add(RestoreCategory.HOSTS)
+        if (keys != null) add(RestoreCategory.KEYS)
+        if (networks != null) add(RestoreCategory.NETWORKS)
+        if (fingerprints != null) add(RestoreCategory.FINGERPRINTS)
+        if (settings) add(RestoreCategory.SETTINGS)
+    }
+
     val hasRemovals: Boolean get() =
         hosts?.diff?.removed.orEmpty().isNotEmpty() ||
             keys?.diff?.removed.orEmpty().isNotEmpty() ||
@@ -105,7 +125,7 @@ object RestorePlanner {
         knownHosts.map { (key, value) -> RestoreFingerprint(key, value) }, hostGroupOrder, hostCollapsedGroups,
     )
 
-    private fun LocalState.snapshot() = RestoreSnapshot(
+    internal fun LocalState.snapshot() = RestoreSnapshot(
         hosts.map(Host::toCore), networks.map(NetworkEntry::toCore), keys.map(KeyEntry::toCore),
         knownHosts.map { (key, value) -> RestoreFingerprint(key, value) }, hostGroupOrder, hostCollapsedGroups,
     )
@@ -160,6 +180,7 @@ object RestorePlanner {
             danglingKeyRefs = changes.danglingKeys,
             danglingNetworkRefs = changes.danglingNetworks,
             settings = RestoreCategory.SETTINGS in categories,
+            baseline = RestoreBaseline(local, options, changes),
         )
     }
 

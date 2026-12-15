@@ -1,0 +1,550 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Commit conditions for applying a previewed restore: refuse a plan whose local base changed,
+//! hold back records whose dependencies are no longer what the plan assumed, write fingerprints
+//! key by key over the previewed value, and summarise what actually happened.
+
+use crate::restore_plan::{
+    RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreNetworkKind, RestoreOptions,
+    RestoreSnapshot, same_synced_host, same_synced_key,
+};
+use std::collections::{HashMap, HashSet};
+
+/// Categories whose local base changed since the preview. Any `true` means the plan is stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestoreStaleness {
+    pub hosts: bool,
+    pub layout: bool,
+    pub keys: bool,
+    pub networks: bool,
+}
+
+impl RestoreStaleness {
+    pub fn any(&self) -> bool {
+        self.hosts || self.layout || self.keys || self.networks
+    }
+}
+
+fn same_by_id<T>(a: &[T], b: &[T], id: impl Fn(&T) -> &str, same: impl Fn(&T, &T) -> bool) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let index: HashMap<_, _> = b.iter().map(|v| (id(v), v)).collect();
+    index.len() == b.len()
+        && a.iter()
+            .all(|v| index.get(id(v)).is_some_and(|w| same(v, w)))
+}
+
+/// Compare the previewed local state with the current one. Runtime fields (last connection,
+/// tmux memory) are ignored; networks compare every field because a login moves the revision.
+/// Keys and networks are checked whenever the plan maps references to them, even unselected.
+pub fn restore_stale(
+    preview: &RestoreSnapshot,
+    current: &RestoreSnapshot,
+    opts: &RestoreOptions,
+) -> RestoreStaleness {
+    let maps_keys = opts.keys || opts.hosts;
+    let maps_networks = opts.networks || opts.hosts || opts.fingerprints;
+    RestoreStaleness {
+        hosts: opts.hosts
+            && !same_by_id(&preview.hosts, &current.hosts, |h| &h.id, same_synced_host),
+        layout: opts.hosts
+            && (preview.group_order != current.group_order
+                || preview.collapsed_groups.iter().collect::<HashSet<_>>()
+                    != current.collapsed_groups.iter().collect()
+                || preview
+                    .hosts
+                    .iter()
+                    .map(|h| &h.id)
+                    .ne(current.hosts.iter().map(|h| &h.id))),
+        keys: maps_keys && !same_by_id(&preview.keys, &current.keys, |k| &k.id, same_synced_key),
+        networks: maps_networks
+            && !same_by_id(
+                &preview.networks,
+                &current.networks,
+                |n| &n.id,
+                |a, b| a == b,
+            ),
+    }
+}
+
+/// Records a step must not write because what they point at is not what the plan assumed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreBlocked {
+    pub host_ids: Vec<String>,
+    pub fingerprint_keys: Vec<String>,
+}
+
+fn same_network_identity(a: &RestoreNetwork, b: &RestoreNetwork) -> bool {
+    a.kind == b.kind
+        && match a.kind {
+            RestoreNetworkKind::Tailscale => a.control_url == b.control_url,
+            RestoreNetworkKind::Proxy => {
+                a.proxy_type == b.proxy_type
+                    && a.proxy_host == b.proxy_host
+                    && a.proxy_port == b.proxy_port
+            }
+        }
+}
+
+fn same_key_material(a: &RestoreKey, b: &RestoreKey) -> bool {
+    same_synced_key(a, b)
+}
+
+fn find<'a, T>(items: &'a [T], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {
+    items.iter().find(|v| key(v) == id)
+}
+
+/// Check the dependencies of every record the plan writes against the current stores. The
+/// expected network or key is the plan's own result when that category is part of the plan,
+/// otherwise the previewed local record. Jump hosts block transitively.
+pub fn restore_blocked(
+    changes: &RestoreChanges,
+    preview: &RestoreSnapshot,
+    current: &RestoreSnapshot,
+) -> RestoreBlocked {
+    let network_ok = |id: &str| -> bool {
+        let expected = match &changes.networks {
+            Some(plan) => find(&plan.result, id, |n| &n.id),
+            None => find(&preview.networks, id, |n| &n.id),
+        };
+        match (expected, find(&current.networks, id, |n| &n.id)) {
+            (Some(e), Some(c)) => same_network_identity(e, c),
+            _ => false,
+        }
+    };
+    let key_ok = |id: &str| -> bool {
+        let expected = match &changes.keys {
+            Some(plan) => find(&plan.result, id, |k| &k.id),
+            None => find(&preview.keys, id, |k| &k.id),
+        };
+        match (expected, find(&current.keys, id, |k| &k.id)) {
+            (Some(e), Some(c)) => same_key_material(e, c),
+            _ => false,
+        }
+    };
+
+    let mut blocked_hosts: Vec<String> = vec![];
+    if let Some(plan) = &changes.hosts {
+        let writes: Vec<&RestoreHost> = plan.added.iter().chain(&plan.updated).collect();
+        let written: HashSet<&str> = writes.iter().map(|h| h.id.as_str()).collect();
+        let mut blocked: HashSet<String> = writes
+            .iter()
+            .filter(|h| {
+                (!h.network_id.trim().is_empty() && !network_ok(&h.network_id))
+                    || (!h.key_id.trim().is_empty() && !key_ok(&h.key_id))
+            })
+            .map(|h| h.id.clone())
+            .collect();
+        // A jump outside this write must still be the previewed host; one inside must not be blocked.
+        loop {
+            let before = blocked.len();
+            for h in &writes {
+                let jump = h.jump_host_id.trim();
+                if jump.is_empty() || blocked.contains(&h.id) {
+                    continue;
+                }
+                let ok = if written.contains(jump) {
+                    !blocked.contains(jump)
+                } else {
+                    match (
+                        find(&preview.hosts, jump, |v| &v.id),
+                        find(&current.hosts, jump, |v| &v.id),
+                    ) {
+                        (Some(p), Some(c)) => same_synced_host(p, c),
+                        _ => false,
+                    }
+                };
+                if !ok {
+                    blocked.insert(h.id.clone());
+                }
+            }
+            if blocked.len() == before {
+                break;
+            }
+        }
+        blocked_hosts = blocked.into_iter().collect();
+        blocked_hosts.sort_unstable();
+    }
+
+    let mut blocked_keys: Vec<String> = vec![];
+    if let Some(plan) = &changes.fingerprints {
+        let mut keys: Vec<&String> = plan.upserts.keys().chain(&plan.removed_keys).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            if let Some((network, _)) = key.split_once('/')
+                && !network.is_empty()
+                && !network_ok(network)
+            {
+                blocked_keys.push(key.clone());
+            }
+        }
+    }
+    RestoreBlocked {
+        host_ids: blocked_hosts,
+        fingerprint_keys: blocked_keys,
+    }
+}
+
+/// Fingerprints written key by key: a record is changed only while it still holds the
+/// previewed value, so anything forgotten or re-trusted after the preview is kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreFingerprintApply {
+    pub result: HashMap<String, String>,
+    pub written: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub blocked: Vec<String>,
+}
+
+pub fn apply_fingerprint_plan(
+    current: &HashMap<String, String>,
+    preview: &HashMap<String, String>,
+    upserts: &HashMap<String, String>,
+    removed_keys: &[String],
+    blocked_keys: &[String],
+) -> RestoreFingerprintApply {
+    let blocked_set: HashSet<&str> = blocked_keys.iter().map(String::as_str).collect();
+    let mut out = RestoreFingerprintApply {
+        result: current.clone(),
+        ..Default::default()
+    };
+    let mut wanted: Vec<(&String, Option<&String>)> =
+        upserts.iter().map(|(k, v)| (k, Some(v))).collect();
+    wanted.extend(
+        removed_keys
+            .iter()
+            .filter(|k| !upserts.contains_key(*k))
+            .map(|k| (k, None)),
+    );
+    wanted.sort_by(|a, b| a.0.cmp(b.0));
+    for (key, next) in wanted {
+        let now = current.get(key);
+        if now == next {
+            continue;
+        }
+        if blocked_set.contains(key.as_str()) {
+            out.blocked.push(key.clone());
+        } else if now == preview.get(key) {
+            match next {
+                Some(v) => out.result.insert(key.clone(), v.clone()),
+                None => out.result.remove(key),
+            };
+            out.written.push(key.clone());
+        } else {
+            out.conflicts.push(key.clone());
+        }
+    }
+    out
+}
+
+/// What one restore step did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreStep {
+    Committed,
+    Unchanged,
+    Partial,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreOverall {
+    AllSucceeded,
+    PartlyRestored,
+    Failed,
+}
+
+/// Derived from what was written, never from how many categories were ticked.
+pub fn summarize_restore(steps: &[RestoreStep]) -> RestoreOverall {
+    let wrote = steps
+        .iter()
+        .any(|s| matches!(s, RestoreStep::Committed | RestoreStep::Partial));
+    let clean = steps
+        .iter()
+        .all(|s| matches!(s, RestoreStep::Committed | RestoreStep::Unchanged));
+    match (clean, wrote) {
+        (true, _) => RestoreOverall::AllSucceeded,
+        (false, true) => RestoreOverall::PartlyRestored,
+        (false, false) => RestoreOverall::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::restore_plan::*;
+
+    fn host(id: &str) -> RestoreHost {
+        RestoreHost {
+            id: id.into(),
+            label: id.into(),
+            host_protocol: RestoreHostProtocol::Ssh,
+            host: format!("{id}.example"),
+            port: 22,
+            username: "u".into(),
+            auth_type: RestoreAuthType::Password,
+            password: String::new(),
+            key_id: String::new(),
+            private_key_pem: String::new(),
+            passphrase: String::new(),
+            use_mosh: false,
+            jump_host_id: String::new(),
+            network_id: String::new(),
+            startup_command: String::new(),
+            login_command: String::new(),
+            group: String::new(),
+            last_connected_at: 0,
+            persistence: RestoreSessionPersistence::None,
+            tmux_session_name: String::new(),
+            forward_ports: String::new(),
+            tmux_target_stamp: String::new(),
+            telnet_charset: RestoreTelnetCharset::Utf8,
+            telnet_backspace: RestoreTelnetBackspace::Del,
+        }
+    }
+
+    fn tailnet(id: &str, control: &str) -> RestoreNetwork {
+        RestoreNetwork {
+            id: id.into(),
+            name: id.into(),
+            kind: RestoreNetworkKind::Tailscale,
+            revision: 1,
+            control_url: control.into(),
+            device_name: "d".into(),
+            proxy_type: RestoreProxyType::Socks5,
+            proxy_host: String::new(),
+            proxy_port: 0,
+            username: String::new(),
+            password: String::new(),
+            extra_ca_pem: String::new(),
+        }
+    }
+
+    fn key(id: &str, pem: &str) -> RestoreKey {
+        RestoreKey {
+            id: id.into(),
+            name: id.into(),
+            private_key_pem: pem.into(),
+            passphrase: String::new(),
+            public_key: String::new(),
+            fingerprint: String::new(),
+            algorithm_label: String::new(),
+            created_at: 0,
+        }
+    }
+
+    fn snapshot(
+        hosts: Vec<RestoreHost>,
+        networks: Vec<RestoreNetwork>,
+        keys: Vec<RestoreKey>,
+    ) -> RestoreSnapshot {
+        RestoreSnapshot {
+            hosts,
+            networks,
+            keys,
+            fingerprints: vec![],
+            group_order: vec![],
+            collapsed_groups: vec![],
+        }
+    }
+
+    fn opts(hosts: bool, keys: bool, networks: bool, fingerprints: bool) -> RestoreOptions {
+        RestoreOptions {
+            replace: false,
+            hosts,
+            networks,
+            keys,
+            fingerprints,
+            default_device_name: "d".into(),
+        }
+    }
+
+    fn map(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn runtime_fields_do_not_make_a_plan_stale_but_edits_and_deletions_do() {
+        let preview = snapshot(
+            vec![host("a")],
+            vec![tailnet("n", "https://one")],
+            vec![key("k", "pem")],
+        );
+        let mut touched = preview.clone();
+        touched.hosts[0].last_connected_at = 42;
+        touched.hosts[0].tmux_session_name = "s".into();
+        assert!(!restore_stale(&preview, &touched, &opts(true, true, true, true)).any());
+
+        let mut deleted = preview.clone();
+        deleted.keys.clear();
+        assert!(restore_stale(&preview, &deleted, &opts(false, true, false, false)).keys);
+        // Hosts map key references, so an unselected key category still counts.
+        assert!(restore_stale(&preview, &deleted, &opts(true, false, false, false)).keys);
+        assert!(!restore_stale(&preview, &deleted, &opts(false, false, true, true)).any());
+
+        let mut relogged = preview.clone();
+        relogged.networks[0].revision = 2;
+        assert!(restore_stale(&preview, &relogged, &opts(false, false, false, true)).networks);
+
+        let mut edited = preview.clone();
+        edited.hosts[0].port = 2222;
+        assert!(restore_stale(&preview, &edited, &opts(true, false, false, false)).hosts);
+    }
+
+    #[test]
+    fn host_order_and_groups_are_layout() {
+        let preview = snapshot(vec![host("a"), host("b")], vec![], vec![]);
+        let mut moved = preview.clone();
+        moved.hosts.reverse();
+        let s = restore_stale(&preview, &moved, &opts(true, false, false, false));
+        assert!(s.layout && !s.hosts);
+    }
+
+    #[test]
+    fn hosts_and_fingerprints_behind_a_switched_control_plane_are_held_back() {
+        let local = tailnet("n", "https://old");
+        let preview = snapshot(vec![], vec![local.clone()], vec![]);
+        let mut target = host("h");
+        target.network_id = "n".into();
+        let mut free = host("free");
+        free.network_id = String::new();
+        let changes = RestoreChanges {
+            hosts: Some(RestoreHostPlan {
+                result: vec![target.clone(), free.clone()],
+                added: vec![target, free],
+                updated: vec![],
+                removed: vec![],
+                group_order: vec![],
+                collapsed_groups: vec![],
+                layout_changed: false,
+            }),
+            keys: None,
+            networks: Some(RestoreNetworkPlan {
+                result: vec![tailnet("n", "https://new")],
+                added: vec![],
+                updated: vec![tailnet("n", "https://new")],
+                removed: vec![],
+                identity_reset: vec![local.clone()],
+                skipped: vec![],
+            }),
+            fingerprints: Some(RestoreFingerprintPlan {
+                result: HashMap::new(),
+                upserts: map(&[
+                    ("n/h.example:22", "SHA256:x"),
+                    ("free.example:22", "SHA256:y"),
+                ]),
+                added: 2,
+                updated: 0,
+                removed_keys: vec![],
+            }),
+            dangling_keys: 0,
+            dangling_networks: 0,
+        };
+        // The reset failed: the store still holds the old control plane.
+        let current = snapshot(vec![], vec![local], vec![]);
+        let blocked = restore_blocked(&changes, &preview, &current);
+        assert_eq!(blocked.host_ids, vec!["h".to_string()]);
+        assert_eq!(blocked.fingerprint_keys, vec!["n/h.example:22".to_string()]);
+    }
+
+    #[test]
+    fn replaced_key_material_and_blocked_jumps_hold_back_their_hosts() {
+        let preview = snapshot(vec![host("j")], vec![], vec![key("k", "pem-a")]);
+        let mut by_key = host("h1");
+        by_key.auth_type = RestoreAuthType::Key;
+        by_key.key_id = "k".into();
+        let mut via_jump = host("h2");
+        via_jump.jump_host_id = "h1".into();
+        let mut via_outside_jump = host("h3");
+        via_outside_jump.jump_host_id = "j".into();
+        let changes = RestoreChanges {
+            hosts: Some(RestoreHostPlan {
+                result: vec![],
+                added: vec![by_key, via_jump, via_outside_jump],
+                updated: vec![],
+                removed: vec![],
+                group_order: vec![],
+                collapsed_groups: vec![],
+                layout_changed: false,
+            }),
+            keys: None,
+            networks: None,
+            fingerprints: None,
+            dangling_keys: 0,
+            dangling_networks: 0,
+        };
+        let mut moved_jump = host("j");
+        moved_jump.host = "elsewhere.example".into();
+        let current = snapshot(vec![moved_jump], vec![], vec![key("k", "pem-b")]);
+        let blocked = restore_blocked(&changes, &preview, &current);
+        assert_eq!(
+            blocked.host_ids,
+            vec!["h1".to_string(), "h2".into(), "h3".into()]
+        );
+    }
+
+    #[test]
+    fn fingerprints_change_only_over_the_previewed_value() {
+        let preview = map(&[
+            ("a:22", "SHA256:A"),
+            ("b:22", "SHA256:B"),
+            ("c:22", "SHA256:C"),
+        ]);
+        // After the preview the user forgot a, re-trusted b, and left c alone.
+        let current = map(&[("b:22", "SHA256:B2"), ("c:22", "SHA256:C")]);
+        let upserts = map(&[
+            ("a:22", "SHA256:A"),
+            ("b:22", "SHA256:B"),
+            ("d:22", "SHA256:D"),
+        ]);
+        let out = apply_fingerprint_plan(&current, &preview, &upserts, &["c:22".into()], &[]);
+        assert_eq!(out.conflicts, vec!["a:22".to_string(), "b:22".into()]);
+        assert_eq!(out.written, vec!["c:22".to_string(), "d:22".into()]);
+        assert_eq!(
+            out.result,
+            map(&[("b:22", "SHA256:B2"), ("d:22", "SHA256:D")])
+        );
+    }
+
+    #[test]
+    fn blocked_and_unchanged_fingerprints_are_reported_apart() {
+        let current = map(&[("x:22", "SHA256:X")]);
+        let upserts = map(&[("x:22", "SHA256:X"), ("n/y:22", "SHA256:Y")]);
+        let out =
+            apply_fingerprint_plan(&current, &HashMap::new(), &upserts, &[], &["n/y:22".into()]);
+        assert!(out.written.is_empty() && out.conflicts.is_empty());
+        assert_eq!(out.blocked, vec!["n/y:22".to_string()]);
+        assert_eq!(out.result, current);
+    }
+
+    #[test]
+    fn overall_follows_what_was_written() {
+        use RestoreStep::*;
+        assert_eq!(
+            summarize_restore(&[Committed, Unchanged]),
+            RestoreOverall::AllSucceeded
+        );
+        assert_eq!(
+            summarize_restore(&[Committed, Failed]),
+            RestoreOverall::PartlyRestored
+        );
+        assert_eq!(
+            summarize_restore(&[Partial]),
+            RestoreOverall::PartlyRestored
+        );
+        assert_eq!(summarize_restore(&[Failed, Failed]), RestoreOverall::Failed);
+        assert_eq!(
+            summarize_restore(&[Unchanged, Skipped]),
+            RestoreOverall::Failed
+        );
+        assert_eq!(
+            summarize_restore(&[Unchanged, Failed]),
+            RestoreOverall::Failed
+        );
+    }
+}

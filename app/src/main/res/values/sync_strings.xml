@@ -10,7 +10,6 @@
     <string name="sync_backups">Backups</string>
     <string name="sync_loading">Loading…</string>
     <string name="sync_no_backups">No backups yet. Tap \"Upload this device\'s setup\" to create one.</string>
-    <string name="sync_this_device">This device</string>
 
     <string name="webdav_url">Server URL</string>
     <string name="webdav_url_hint">Starts with https://, for example https://dav.example.com/remote.php/dav/files/me/</string>
@@ -106,7 +105,17 @@
     <string name="sync_delete_title">Delete this backup?</string>
     <string name="sync_delete_message">%1$s will be permanently deleted from WebDAV. Settings on this device are not affected.</string>
     <string name="sync_result_title">Restored</string>
-    <string name="sync_result_failed">These could not be written: %1$s</string>
+    <string name="sync_result_partial">Partly restored</string>
+    <string name="sync_result_none">Nothing was restored</string>
+    <string name="sync_result_line_partial">%1$s: partly done; %2$s</string>
+    <string name="sync_result_line_skipped">%1$s: not written; %2$s</string>
+    <string name="sync_result_line_failed">%1$s: could not be written</string>
+    <string name="sync_reason_stale">local data changed after the preview</string>
+    <string name="sync_reason_dependency">a network or key it relies on differs from the preview</string>
+    <string name="sync_reason_capacity">the tailnet limit was reached</string>
+    <string name="sync_reason_cleanup">some networks could not be signed out and were kept</string>
+    <string name="sync_reason_layout">the group layout could not be saved</string>
+    <string name="sync_result_repreview">Preview again</string>
     <string name="sync_result_login">Networks that need to sign in on this device</string>
     <string name="sync_result_login_hint">Each device joins Tailscale as its own device and signs in once.</string>
     <string name="sync_done">Done</string>

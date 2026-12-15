@@ -291,3 +291,81 @@ pub fn same_synced_key(a: RestoreKey, b: RestoreKey) -> bool {
 pub fn same_synced_network(a: RestoreNetwork, b: RestoreNetwork) -> bool {
     domain::same_synced_network(&a, &b)
 }
+
+use moke_sync::restore_apply::{
+    self as apply, RestoreBlocked, RestoreFingerprintApply, RestoreOverall, RestoreStaleness,
+    RestoreStep,
+};
+
+#[uniffi::remote(Record)]
+pub struct RestoreStaleness {
+    pub hosts: bool,
+    pub layout: bool,
+    pub keys: bool,
+    pub networks: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RestoreBlocked {
+    pub host_ids: Vec<String>,
+    pub fingerprint_keys: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RestoreFingerprintApply {
+    pub result: HashMap<String, String>,
+    pub written: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub blocked: Vec<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RestoreStep {
+    Committed,
+    Unchanged,
+    Partial,
+    Skipped,
+    Failed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RestoreOverall {
+    AllSucceeded,
+    PartlyRestored,
+    Failed,
+}
+
+/// Once before any side effect, and again inside each step's store lock.
+#[uniffi::export]
+pub fn restore_stale(
+    preview: RestoreSnapshot,
+    current: RestoreSnapshot,
+    opts: RestoreOptions,
+) -> RestoreStaleness {
+    apply::restore_stale(&preview, &current, &opts)
+}
+
+#[uniffi::export]
+pub fn restore_blocked(
+    changes: RestoreChanges,
+    preview: RestoreSnapshot,
+    current: RestoreSnapshot,
+) -> RestoreBlocked {
+    apply::restore_blocked(&changes, &preview, &current)
+}
+
+#[uniffi::export]
+pub fn apply_fingerprint_plan(
+    current: HashMap<String, String>,
+    preview: HashMap<String, String>,
+    upserts: HashMap<String, String>,
+    removed_keys: Vec<String>,
+    blocked_keys: Vec<String>,
+) -> RestoreFingerprintApply {
+    apply::apply_fingerprint_plan(&current, &preview, &upserts, &removed_keys, &blocked_keys)
+}
+
+#[uniffi::export]
+pub fn summarize_restore(steps: Vec<RestoreStep>) -> RestoreOverall {
+    apply::summarize_restore(&steps)
+}

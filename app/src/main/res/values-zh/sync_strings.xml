@@ -10,7 +10,6 @@
     <string name="sync_backups">云端备份</string>
     <string name="sync_loading">正在读取…</string>
     <string name="sync_no_backups">还没有备份。点「上传本机配置」创建第一个。</string>
-    <string name="sync_this_device">本机</string>
 
     <string name="webdav_url">服务器地址</string>
     <string name="webdav_url_hint">以 https:// 开头，例如 https://dav.example.com/remote.php/dav/files/me/</string>
@@ -101,7 +100,17 @@
     <string name="sync_delete_title">删除这个备份？</string>
     <string name="sync_delete_message">将从 WebDAV 永久删除 %1$s，无法恢复。本机配置不受影响。</string>
     <string name="sync_result_title">已恢复</string>
-    <string name="sync_result_failed">以下内容没能写入：%1$s</string>
+    <string name="sync_result_partial">部分已恢复</string>
+    <string name="sync_result_none">未能恢复</string>
+    <string name="sync_result_line_partial">%1$s：部分完成，%2$s</string>
+    <string name="sync_result_line_skipped">%1$s：未写入，%2$s</string>
+    <string name="sync_result_line_failed">%1$s：写入失败</string>
+    <string name="sync_reason_stale">预览后本机配置有变化</string>
+    <string name="sync_reason_dependency">所依赖的网络或密钥与预览不一致</string>
+    <string name="sync_reason_capacity">已达 tailnet 数量上限</string>
+    <string name="sync_reason_cleanup">部分网络未能退出登录，已保留原样</string>
+    <string name="sync_reason_layout">分组布局未能保存</string>
+    <string name="sync_result_repreview">重新预览</string>
     <string name="sync_result_login">需要在本机登录的网络</string>
     <string name="sync_result_login_hint">每台设备在 Tailscale 里都是独立的设备，需要各自登录一次。</string>
     <string name="sync_done">完成</string>

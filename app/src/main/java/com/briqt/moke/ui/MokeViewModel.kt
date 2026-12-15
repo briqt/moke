@@ -686,14 +686,53 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         data class Ready(val settings: com.briqt.moke.sync.SyncSettings?) : SyncSettingsState
     }
 
-    /** 最近一次恢复的结果（按文件名），离开详情页去登录网络再回来时仍能看到。 */
-    private val _lastRestore = MutableStateFlow<Pair<String, com.briqt.moke.sync.ApplyResult>?>(null)
-    val lastRestore: StateFlow<Pair<String, com.briqt.moke.sync.ApplyResult>?> = _lastRestore.asStateFlow()
+    /**
+     * 一次恢复：属于 ViewModel，页面离开、旋转都不影响它跑完。[visit] 是打开详情页的那一次访问，
+     * 结果只给同一次访问看（去登录网络再回来仍是同一次；从列表重新进入就是新的访问）。
+     */
+    data class RestoreRun(val visit: String, val result: com.briqt.moke.sync.ApplyResult?, val languageHandled: Boolean = false)
 
-    suspend fun applyRestore(name: String, plan: com.briqt.moke.sync.RestorePlan, bundle: com.briqt.moke.sync.SyncBundle): com.briqt.moke.sync.ApplyResult =
-        viewModelScope.async { sync.apply(plan, bundle) }.await().also { _lastRestore.value = name to it }
+    enum class BackupOp { RESTORE, DELETE }
 
-    fun clearLastRestore() { _lastRestore.value = null }
+    private val _restoreRun = MutableStateFlow<RestoreRun?>(null)
+    val restoreRun: StateFlow<RestoreRun?> = _restoreRun.asStateFlow()
+
+    /** 恢复与删除互斥，同一时间只允许一个。 */
+    private val _backupOp = MutableStateFlow<BackupOp?>(null)
+    val backupOp: StateFlow<BackupOp?> = _backupOp.asStateFlow()
+
+    fun startRestore(visit: String, plan: com.briqt.moke.sync.RestorePlan, bundle: com.briqt.moke.sync.SyncBundle): Boolean {
+        if (!_backupOp.compareAndSet(null, BackupOp.RESTORE)) return false
+        _restoreRun.value = RestoreRun(visit, null)
+        viewModelScope.launch {
+            try {
+                val result = try {
+                    sync.apply(plan, bundle)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false)
+                }
+                _restoreRun.value = RestoreRun(visit, result)
+            } finally {
+                _backupOp.value = null
+            }
+        }
+        return true
+    }
+
+    /** null：另一项恢复或删除正在进行。 */
+    suspend fun deleteBackup(name: String): com.briqt.moke.sync.SyncOutcome<Unit>? {
+        if (!_backupOp.compareAndSet(null, BackupOp.DELETE)) return null
+        return viewModelScope.async {
+            try { sync.delete(name) } finally { _backupOp.value = null }
+        }.await()
+    }
+
+    fun markRestoreLanguageHandled(visit: String) =
+        _restoreRun.update { if (it?.visit == visit) it.copy(languageHandled = true) else it }
+
+    fun clearRestore(visit: String) = _restoreRun.update { if (it?.visit == visit && it.result != null) null else it }
 
     private suspend fun forgetNetwork(entry: NetworkSummary): StoreResult<Unit> = withContext(Dispatchers.IO) {
         try {

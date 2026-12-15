@@ -63,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.summary
+import com.briqt.moke.core.uniffi.RestoreOverall
 import com.briqt.moke.sync.ApplyResult
+import com.briqt.moke.sync.StepOutcome
+import com.briqt.moke.sync.StepReason
 import com.briqt.moke.sync.BackupName
 import com.briqt.moke.sync.DecryptOutcome
 import com.briqt.moke.sync.LocalState
@@ -128,11 +131,11 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun platformLabel(platform: String): String = if (platform == BackupName.PLATFORM_ANDROID) "Android" else platform
 
-/** 「2026年11月15日 14:30 · Android · v0.2.2」（随应用语言）。 */
+/** 「2026年11月15日 14:30 · Android · v0.2.2」（随应用语言）。名字解析不了时为 null：标题已经是文件名。 */
 @Composable
-fun backupSubtitle(b: RemoteBackup): String {
+fun backupSubtitle(b: RemoteBackup): String? {
     val locale = LocalConfiguration.current.locales[0]
-    val p = b.parsed ?: return b.name
+    val p = b.parsed ?: return null
     val time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withLocale(locale).format(p.time)
     return listOf(time, platformLabel(p.platform), "v" + p.version).joinToString(" · ")
 }
@@ -211,7 +214,7 @@ fun SyncScreen(
                 uploadError?.let { InfoNote(syncErrorText(it), error = true) }
                 uploadNote?.let { (name, _) ->
                     val parsed = BackupName.parse(name)
-                    InfoNote(stringResource(R.string.sync_uploaded, parsed?.let { backupSubtitle(RemoteBackup(com.briqt.moke.sync.RemoteFile(name, 0, null), it, true)) } ?: name))
+                    InfoNote(stringResource(R.string.sync_uploaded, parsed?.let { backupSubtitle(RemoteBackup(com.briqt.moke.sync.RemoteFile(name, 0, null), it)) } ?: name))
                 }
                 SectionTitle(stringResource(R.string.sync_backups))
                 when (val l = listing) {
@@ -234,12 +237,8 @@ fun SyncScreen(
                                     ListRow(
                                         icon = Icons.Filled.PhoneAndroid,
                                         title = b.parsed?.device ?: b.name,
-                                        subtitle = AnnotatedString(backupSubtitle(b)),
+                                        subtitle = backupSubtitle(b)?.let(::AnnotatedString),
                                         onClick = { onOpen(b) },
-                                        trailing = {
-                                            if (b.fromThisDevice) MokeBadge(stringResource(R.string.sync_this_device),
-                                                MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 12.dp))
-                                        },
                                     )
                                 }
                             }
@@ -395,9 +394,13 @@ fun BackupScreen(
     onDecrypt: suspend (ByteArray, String?) -> DecryptOutcome,
     onLocalState: suspend () -> LocalState?,
     onPlan: (SyncBundle, LocalState, Set<RestoreCategory>, RestoreMode) -> RestorePlan,
-    onApply: suspend (RestorePlan, SyncBundle) -> ApplyResult,
-    onDelete: suspend (String) -> SyncOutcome<Unit>,
-    lastResult: ApplyResult?,
+    run: MokeViewModel.RestoreRun?,
+    busy: MokeViewModel.BackupOp?,
+    onStartRestore: (RestorePlan, SyncBundle) -> Unit,
+    onLanguageHandled: () -> Unit,
+    onClearRun: () -> Unit,
+    /** null：另一项恢复或删除正在进行。 */
+    onDelete: suspend (String) -> SyncOutcome<Unit>?,
     networkLive: MokeViewModel.NetworkLive,
     loginFlows: Map<String, MokeViewModel.LoginFlow>,
     onWatchNetworks: (Boolean) -> Unit,
@@ -408,13 +411,21 @@ fun BackupScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
+    LaunchedEffect(run?.result, run?.languageHandled) {
+        val r = run ?: return@LaunchedEffect
+        if (r.result?.languageChanged == true && !r.languageHandled) {
+            onLanguageHandled()
+            (context as? Activity)?.recreate()
+        }
+    }
     var attempt by remember { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<SyncError?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(attempt) {
-        if (lastResult != null) return@LaunchedEffect
+        // Back from signing in to a network: this visit's result is still shown, nothing is downloaded again.
+        if (run != null) return@LaunchedEffect
         detail = Detail.Loading
         detail = when (val r = onDownload(backup.name)) {
             is SyncOutcome.Failed -> Detail.Failed(r.error)
@@ -428,10 +439,22 @@ fun BackupScreen(
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(backupSubtitle(backup), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp))
-            if (lastResult != null) {
-                RestoreResultView(lastResult, networkLive, loginFlows, onWatchNetworks, onLogin, onDone)
+            backupSubtitle(backup)?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            if (run != null) {
+                val result = run.result
+                if (result == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(stringResource(R.string.sync_restoring), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
+                    }
+                } else {
+                    RestoreResultView(result, networkLive, loginFlows, onWatchNetworks, onLogin, onDone,
+                        onRepreview = { onClearRun(); attempt++ })
+                }
                 return@CenteredScrollColumn
             }
             when (val d = detail) {
@@ -450,13 +473,11 @@ fun BackupScreen(
                     detail = Detail.Loading
                     scope.launch { detail = decryptToDetail(d.blob, entered, onDecrypt, onLocalState) }
                 }
-                is Detail.Ready -> RestoreForm(d.bundle, d.local, onPlan, onApply = { plan ->
-                    val result = onApply(plan, d.bundle)
-                    if (result.languageChanged) (context as? Activity)?.recreate()
-                })
+                is Detail.Ready -> RestoreForm(d.bundle, d.local, onPlan, busy = busy != null,
+                    onApply = { plan -> onStartRestore(plan, d.bundle) })
             }
             deleteError?.let { InfoNote(syncErrorText(it), error = true) }
-            TextButton(onClick = { confirmDelete = true }, enabled = !deleting, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
+            TextButton(onClick = { confirmDelete = true }, enabled = !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
             }
         }
@@ -475,6 +496,7 @@ fun BackupScreen(
                     when (val r = onDelete(backup.name)) {
                         is SyncOutcome.Ok -> onBack()
                         is SyncOutcome.Failed -> deleteError = r.error
+                        null -> Unit
                     }
                     deleting = false
                 }
@@ -515,9 +537,9 @@ private fun RestoreForm(
     bundle: SyncBundle,
     local: LocalState?,
     onPlan: (SyncBundle, LocalState, Set<RestoreCategory>, RestoreMode) -> RestorePlan,
-    onApply: suspend (RestorePlan) -> Unit,
+    busy: Boolean,
+    onApply: (RestorePlan) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     if (local == null) {
         InfoNote(stringResource(R.string.sync_err_local_unreadable), error = true)
         return
@@ -526,7 +548,7 @@ private fun RestoreForm(
     var mode by remember { mutableStateOf(RestoreMode.MERGE) }
     var autoKeys by remember { mutableStateOf(false) }
     var autoNetworks by remember { mutableStateOf(false) }
-    var applying by remember { mutableStateOf(false) }
+    val applying = busy
     var confirm by remember { mutableStateOf(false) }
     val plan = remember(categories, mode) { onPlan(bundle, local, categories, mode) }
 
@@ -607,10 +629,7 @@ private fun RestoreForm(
             destructive = plan.hasRemovals,
             onConfirm = {
                 confirm = false
-                applying = true
-                scope.launch {
-                    try { onApply(plan) } finally { applying = false }
-                }
+                onApply(plan)
             },
             onDismiss = { confirm = false },
         )
@@ -669,7 +688,10 @@ private fun PlanPreview(plan: RestorePlan) {
     if (plan.settings) lines += stringResource(R.string.sync_preview_settings) to false
     if (plan.danglingKeyRefs > 0) lines += pluralStringResource(R.plurals.sync_preview_dangling_keys, plan.danglingKeyRefs, plan.danglingKeyRefs) to true
     if (plan.danglingNetworkRefs > 0) lines += pluralStringResource(R.plurals.sync_preview_dangling, plan.danglingNetworkRefs, plan.danglingNetworkRefs) to true
-    if (!plan.hasChanges) lines.clear()
+    // Without other changes, keep only the note about networks the limit kept out.
+    val skippedNote = plan.networks?.skipped?.takeIf { it.isNotEmpty() }
+        ?.let { stringResource(R.string.sync_preview_skipped, names(it.map { n -> n.name })) }
+    if (!plan.hasChanges) lines.retainAll { it.first == skippedNote }
     if (lines.isEmpty()) {
         Text(stringResource(R.string.sync_preview_none), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
@@ -691,21 +713,42 @@ private fun RestoreResultView(
     onWatch: (Boolean) -> Unit,
     onLogin: (NetworkEntry) -> Unit,
     onDone: () -> Unit,
+    onRepreview: () -> Unit,
 ) {
     androidx.compose.runtime.DisposableEffect(Unit) { onWatch(true); onDispose { onWatch(false) } }
-    Text(stringResource(R.string.sync_result_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+    Text(stringResource(when (result.overall) {
+        RestoreOverall.ALL_SUCCEEDED -> R.string.sync_result_title
+        RestoreOverall.PARTLY_RESTORED -> R.string.sync_result_partial
+        RestoreOverall.FAILED -> R.string.sync_result_none
+    }), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(horizontal = 4.dp))
-    if (result.failed.isNotEmpty()) {
-        val names = result.failed.map { c ->
-            stringResource(when (c) {
-                RestoreCategory.HOSTS -> R.string.sync_cat_hosts
-                RestoreCategory.KEYS -> R.string.sync_cat_keys
-                RestoreCategory.NETWORKS -> R.string.sync_cat_networks
-                RestoreCategory.FINGERPRINTS -> R.string.sync_cat_fingerprints
-                RestoreCategory.SETTINGS -> R.string.sync_cat_settings
-            })
+    result.outcomes.forEach { (c, outcome) ->
+        val name = stringResource(when (c) {
+            RestoreCategory.HOSTS -> R.string.sync_cat_hosts
+            RestoreCategory.KEYS -> R.string.sync_cat_keys
+            RestoreCategory.NETWORKS -> R.string.sync_cat_networks
+            RestoreCategory.FINGERPRINTS -> R.string.sync_cat_fingerprints
+            RestoreCategory.SETTINGS -> R.string.sync_cat_settings
+        })
+        @Composable
+        fun reason(r: StepReason) = stringResource(when (r) {
+            StepReason.STALE -> R.string.sync_reason_stale
+            StepReason.DEPENDENCY -> R.string.sync_reason_dependency
+            StepReason.CAPACITY -> R.string.sync_reason_capacity
+            StepReason.CLEANUP -> R.string.sync_reason_cleanup
+            StepReason.LAYOUT -> R.string.sync_reason_layout
+        })
+        when (outcome) {
+            StepOutcome.Committed, StepOutcome.Unchanged -> Unit
+            is StepOutcome.Partial -> InfoNote(stringResource(R.string.sync_result_line_partial, name, reason(outcome.reason)), error = true)
+            is StepOutcome.Skipped -> InfoNote(stringResource(R.string.sync_result_line_skipped, name, reason(outcome.reason)), error = true)
+            StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), error = true)
         }
-        InfoNote(stringResource(R.string.sync_result_failed, names.joinToString(stringResource(R.string.sync_list_separator))), error = true)
+    }
+    if (result.stale) {
+        OutlinedButton(onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
+            Text(stringResource(R.string.sync_result_repreview))
+        }
     }
     if (result.needsLogin.isNotEmpty()) {
         SectionTitle(stringResource(R.string.sync_result_login))

@@ -86,7 +86,11 @@ sealed interface Screen {
     /** 设置 → 同步（WebDAV 配置网盘）及其 WebDAV 设置页、单个备份的详情页。 */
     data object Sync : Screen
     data object SyncSetup : Screen
-    data class SyncBackup(val backup: com.briqt.moke.sync.RemoteBackup) : Screen
+    /** [visit] identifies one opening of the detail page; a restore result is shown only to the same visit. */
+    data class SyncBackup(
+        val backup: com.briqt.moke.sync.RemoteBackup,
+        val visit: String = java.util.UUID.randomUUID().toString(),
+    ) : Screen
 
     /** Resolve the saved row only inside the editor. */
     data class NetworkEdit(val kind: NetworkKind, val entryId: String?, val back: Screen) : Screen
@@ -126,7 +130,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val hosts by vm.hosts.collectAsState()
     val hostsState by vm.hostsState.collectAsState()
     val syncSettings by vm.syncSettings.collectAsState()
-    val lastRestore by vm.lastRestore.collectAsState()
+    val restoreRun by vm.restoreRun.collectAsState()
+    val backupOp by vm.backupOp.collectAsState()
     val syncSubtitle = (syncSettings as? MokeViewModel.SyncSettingsState.Ready)?.let { ready ->
         syncSummary(ready.settings) ?: androidx.compose.ui.res.stringResource(com.briqt.moke.R.string.menu_sync_off)
     }.orEmpty()
@@ -586,21 +591,24 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             onClose = { if (screen == s) screen = Screen.Sync },
         )
 
-        is Screen.SyncBackup -> key(s.backup.name) {
+        is Screen.SyncBackup -> key(s.visit) {
             BackupScreen(
                 backup = s.backup,
                 onDownload = vm.sync::download,
                 onDecrypt = vm.sync::decrypt,
                 onLocalState = vm.sync::localState,
                 onPlan = vm.sync::plan,
-                onApply = { plan, bundle -> vm.applyRestore(s.backup.name, plan, bundle) },
-                onDelete = vm.sync::delete,
-                lastResult = lastRestore?.takeIf { it.first == s.backup.name }?.second,
+                run = restoreRun?.takeIf { it.visit == s.visit },
+                busy = backupOp,
+                onStartRestore = { plan, bundle -> vm.startRestore(s.visit, plan, bundle) },
+                onLanguageHandled = { vm.markRestoreLanguageHandled(s.visit) },
+                onClearRun = { vm.clearRestore(s.visit) },
+                onDelete = vm::deleteBackup,
                 networkLive = networkLive,
                 loginFlows = loginFlows,
                 onWatchNetworks = vm::watchNetworks,
                 onLogin = { e -> screen = Screen.NetworkEdit(e.kind, e.id, s) },
-                onDone = { vm.clearLastRestore(); screen = Screen.Sync },
+                onDone = { vm.clearRestore(s.visit); screen = Screen.Sync },
                 onBack = { screen = Screen.Sync },
             )
         }
