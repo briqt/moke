@@ -3,7 +3,6 @@
 
 #include <ghostty/vt.h>
 #include <stdlib.h>
-#include <string.h>
 
 enum { QUERY_PREFIX_CAP = 256 };
 
@@ -110,15 +109,26 @@ static bool primary_query(Vt *v) {
     return true;
 }
 
+void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {
+    v->sink = sink;
+    ghostty_terminal_vt_write(v->term, p, n);
+    v->sink = NULL;
+}
+
 // The parser identifies split OSC and DCS introducers. Cancel OSC before
 // the payload reaches it. DCS stays with the parser for normal processing.
 int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     // Isolate a possible DA final. Keep ordinary text in the batched path.
     // OSC can stop the write early. Bound lookahead on OSC-heavy streams.
     if (n > 4096) n = 4096;
-    const uint8_t *c = p;
-    while ((c = memchr(c, 'c', (size_t)(p + n - c)))) {
-        if (c == p) {
+    uint32_t boundaries = 0;
+    for (size_t i = 0; i < n; i++) {
+        // Include split ESC introducers and both single-byte forms. If
+        // neither string can start, use the ordinary streaming decoder.
+        if (p[i] == ']' || p[i] == 0x9d) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_OSC_START;
+        if (p[i] == 'P' || p[i] == 0x90) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_DCS_START;
+        if (p[i] != 'c') continue;
+        if (i == 0) {
             bool ground;
             if (GET(VT_GROUND, &ground)) return -1;
             if (!ground) {
@@ -126,16 +136,25 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
                 v->primary_query = primary_query(v);
                 break;
             }
-        } else if (c[-1] <= 0x1f || c[-1] == 0x7f || c[-1] == '[' || c[-1] == ';' || (c[-1] >= '0' && c[-1] <= '9')) {
-            n = (size_t)(c - p);
-            break;
+        } else {
+            const uint8_t prev = p[i - 1];
+            if (prev <= 0x1f || prev == 0x7f || prev == '[' || prev == ';' ||
+                (prev >= '0' && prev <= '9')) {
+                n = i;
+                break;
+            }
         }
-        c++;
+    }
+    if (!boundaries) {
+        vt_complete(v, sink, p, n);
+        v->primary_query = false;
+        *used = n;
+        return 0;
     }
     GhosttyTerminalWriteStop stop = GHOSTTY_INIT_SIZED(GhosttyTerminalWriteStop);
     v->sink = sink;
     GhosttyResult rc = ghostty_terminal_vt_write_until(v->term, p, n,
-        GHOSTTY_TERMINAL_BOUNDARY_OSC_START | GHOSTTY_TERMINAL_BOUNDARY_DCS_START, &stop);
+        boundaries, &stop);
     v->primary_query = false;
     v->sink = NULL;
     *used = stop.consumed;
@@ -146,12 +165,6 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
         return 1;
     }
     return stop.introducer == GHOSTTY_TERMINAL_STRING_INTRODUCER_ESC ? 2 : 0;
-}
-
-void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {
-    v->sink = sink;
-    ghostty_terminal_vt_write(v->term, p, n);
-    v->sink = NULL;
 }
 
 bool vt_screen(Vt *v, size_t *history, bool *alternate) {
