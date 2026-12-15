@@ -39,9 +39,9 @@ impl UploadCheckpoint {
             offset,
             bytes,
         });
-        file.write_at(offset, &batch.bytes).await?;
-        *pending = None;
-        Ok(())
+        // The queue can still be cancelled before it records this acknowledgement.
+        // Keep the last batch until the next write or a verified reopen supersedes it.
+        file.write_at(offset, &batch.bytes).await
     }
 }
 
@@ -217,6 +217,7 @@ mod tests {
             bytes: vec![1, 2, 3],
         };
         assert_eq!(p.prefix("file", 7, 9), Some(&[1, 2][..]));
+        assert_eq!(p.prefix("file", 7, 10), Some(&[1, 2, 3][..]));
         for (path, start, end) in [
             ("file", 7, 11),
             ("file", 7, 6),
