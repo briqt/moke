@@ -10,7 +10,8 @@ fn main() {
         target => panic!("unsupported target: {target}"),
     };
     println!("cargo:rerun-if-env-changed=MOKE_VT_NATIVE");
-    let root = env::var_os("MOKE_VT_NATIVE").expect("missing static library directory");
+    let root = env::var_os("MOKE_VT_NATIVE")
+        .expect("missing MOKE_VT_NATIVE: use this feature only through scripts/vt-review/build.sh");
     let dir = PathBuf::from(root).join(platform);
     let archive = dir.join("libghostty-vt.a");
     assert!(archive.is_file(), "missing {}", archive.display());

@@ -1,4 +1,5 @@
 """Build the two static archives offline from pinned release files."""
+import base64
 import hashlib
 import json
 import os
@@ -63,6 +64,13 @@ def prepare(work):
     packages = json.loads((src / "deps/libghostty-vt-third-party.json").read_text())["third_party"]
     require(packages == [{k: v for k, v in p.items() if k != "archive_sha256"}
                          for p in LOCK["packages"]], "dependency and license manifest")
+    archives = json.loads((src / "deps/packages.json").read_text())
+    for package in LOCK["packages"]:
+        if "archive_sha256" in package:
+            entry = archives[package["hash"]]
+            digest = base64.b64encode(bytes.fromhex(package["archive_sha256"])).decode("ascii")
+            require(entry["url"] == package["url"] and entry["hash"] == "sha256-" + digest,
+                    package["name"] + " archive metadata")
     dirs = {p["name"]: deps / p["hash"] for p in packages if "hash" in p}
     require(set(dirs.values()) == set(deps.iterdir()), "offline package set")
     for path in dirs.values():

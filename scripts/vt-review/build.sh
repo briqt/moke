@@ -51,7 +51,7 @@ cat >> app/build.gradle.kts <<'KTS'
 
 android {
     buildTypes.getByName("debug") {
-        applicationIdSuffix = ".review"
+        applicationIdSuffix = ".vtreview"
         signingConfig = signingConfigs.getByName("debug")
     }
 }
