@@ -78,7 +78,11 @@ bash scripts/test-verify-netbridge.sh
 (cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
 ```
 
-CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接及 Debug 构建、随包字体校验、JVM 测试和 Android Lint。发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
+CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接及 Debug 构建、随包字体校验、JVM 测试和 Android Lint。
+
+安全巡检工作流每周检查 Rust、Go 和文件预览模块的依赖漏洞。推送到 `main` 的改动涉及受监测的依赖文件或巡检工作流本身时，也会触发检查。
+
+发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
 
 ## 代码约定
 

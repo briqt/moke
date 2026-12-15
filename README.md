@@ -19,7 +19,8 @@
 - **Proxies**: HTTP / HTTPS / SOCKS4 / SOCKS5 proxies, selectable per host.
 - **Sessions & tmux**: multiple sessions, background connections, remote tmux session management, and port forwarding that listens only on the device's loopback interface.
 - **Files**: SFTP browsing with working-directory tracking, create / rename / delete, uploads and downloads with resume, built-in file preview (code, Markdown, HTML, images, PDF) and lightweight text editing, and sending file paths to the terminal.
-- **Terminal**: scrollback text search, customizable bottom extra keys and key combos, IME input, text-block input, in-app link opening, clipboard and notification support, fonts and color schemes, and English / Chinese interfaces.
+- **Terminal**: scrollback text search, customizable bottom extra keys and key combos, IME input, text-block input, clipboard and notification support, fonts and color schemes, and English / Chinese interfaces.
+- **Terminal links and files** — Long-press a web address to open it in the system browser or a remote path to preview the file. Paste an image or file, share it to Moke, or choose it from the terminal menu to upload it and insert its remote path.
 - **Backup & restore**: upload end-to-end encrypted backups over HTTPS WebDAV, and preview changes before merging or replacing selected categories.
 
 Host credentials, SSH private keys, network credentials, and tailnet login state are encrypted with the Android Keystore.

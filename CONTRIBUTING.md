@@ -78,7 +78,11 @@ The unqualified Gradle tasks cover all modules. Go race tests require a host C c
 (cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
 ```
 
-CI runs Rust tests and clippy, Go race tests, builds the Rust core, network bridge and debug APK, verifies bundled fonts, and runs JVM tests and Android Lint. The release workflow additionally builds mosh native artifacts, signs the APK and verifies packaged native libraries and fonts.
+CI runs Rust tests and Clippy, Go race tests, JVM tests and Android Lint. It also builds the Rust core, network bridge and debug APK and verifies the bundled fonts.
+
+The Security Audit workflow checks Rust, Go and web viewer dependencies weekly and whenever a push to `main` changes the monitored dependency files or the workflow itself.
+
+The release workflow also builds mosh native artifacts, signs the APK and verifies packaged native libraries and fonts.
 
 ## Code conventions
 
