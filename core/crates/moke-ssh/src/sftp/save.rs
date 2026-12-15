@@ -300,8 +300,9 @@ impl Save<'_> {
             if !same(&handle, expected) {
                 return Err(stopped(Verify, SaveReason::InvalidTarget));
             }
-            if let Err(error) = file.set_len(0).await {
-                return Err(if refused(&error) {
+            let mut started = false;
+            if let Err(error) = file.set_len_tracked(0, &mut started).await {
+                return Err(if !started || refused(&error) {
                     failed(Truncate)(error)
                 } else {
                     Unknown {
@@ -402,9 +403,14 @@ impl Save<'_> {
             Ok(attrs)
         }
         .await;
+        let mut started = false;
         let result = match ready {
             Err(result) => result,
-            Ok(attrs) => match self.client.rename(&temp, target, overwrite).await {
+            Ok(attrs) => match self
+                .client
+                .rename_tracked(&temp, target, overwrite, &mut started)
+                .await
+            {
                 Ok(()) => return self.refresh(&attrs, true).await,
                 Err(SshError::Sftp { status: 8 }) if overwrite => {
                     if !self.cleanup(&temp, witness.as_ref()).await {
@@ -412,6 +418,7 @@ impl Save<'_> {
                     }
                     return self.in_place().await;
                 }
+                Err(error) if !started => failed(Rename)(error),
                 Err(error) if !refused(&error) => {
                     return Unknown {
                         stage: Rename,

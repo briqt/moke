@@ -270,6 +270,17 @@ impl SftpClient {
     }
 
     pub async fn rename(&self, old: &str, new: &str, overwrite: bool) -> Result<(), SshError> {
+        self.rename_tracked(old, new, overwrite, &mut false).await
+    }
+
+    // Cancellation may win before the raw request is polled.
+    async fn rename_tracked(
+        &self,
+        old: &str,
+        new: &str,
+        overwrite: bool,
+        started: &mut bool,
+    ) -> Result<(), SshError> {
         self.0
             .run(async {
                 if overwrite {
@@ -278,8 +289,10 @@ impl SftpClient {
                             status: StatusCode::OpUnsupported as u32,
                         });
                     }
+                    *started = true;
                     self.0.raw.posix_rename(old, new).await?;
                 } else {
+                    *started = true;
                     self.0.raw.rename(old, new).await?;
                 }
                 Ok(())
@@ -496,10 +509,15 @@ impl SftpFile {
     }
 
     pub async fn set_len(&self, len: u64) -> Result<(), SshError> {
+        self.set_len_tracked(len, &mut false).await
+    }
+
+    async fn set_len_tracked(&self, len: u64, started: &mut bool) -> Result<(), SshError> {
         self.state
             .run(async {
                 let file = self.handle.lock().await;
                 let file = file.as_ref().ok_or(SshError::Cancelled)?;
+                *started = true;
                 self.state
                     .raw
                     .fsetstat(

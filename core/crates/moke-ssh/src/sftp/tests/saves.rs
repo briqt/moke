@@ -111,7 +111,7 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     3
                 } else if case == "cancel-before" || (committed && case == "cancel-after") {
                     client.abort();
-                    continue;
+                    return (save.await, trace);
                 } else if missing {
                     2
                 } else {
@@ -222,7 +222,7 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                     trace.live.clear();
                     if case == "direct-lost" {
                         client.abort();
-                        continue;
+                        return (save.await, trace);
                     }
                     0
                 }
@@ -278,7 +278,7 @@ async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::Sav
                         committed = true;
                         if case == "lost" {
                             client.abort();
-                            continue;
+                            return (save.await, trace);
                         }
                         0
                     }
@@ -491,5 +491,26 @@ fn lost_replies_and_post_commit_failures_keep_their_stage() {
                 }
             );
         }
+    });
+}
+
+#[test]
+fn cancellation_before_dispatch_is_not_a_lost_reply() {
+    block_on(async {
+        let (client, file, _peer) = fixture_with_limits(true, 4).await;
+        client.abort();
+        let mut started = false;
+        assert_eq!(
+            client
+                .rename_tracked("temp", "target", true, &mut started)
+                .await,
+            Err(SshError::Cancelled)
+        );
+        assert!(!started);
+        assert_eq!(
+            file.set_len_tracked(0, &mut started).await,
+            Err(SshError::Cancelled)
+        );
+        assert!(!started);
     });
 }
