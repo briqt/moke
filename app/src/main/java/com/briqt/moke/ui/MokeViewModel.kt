@@ -1306,8 +1306,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun updateFileViewerEditorState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) =
         filesController.updateViewerEditorState(dirty, canUndo, canRedo)
     fun saveFileViewerText(content: String) = filesController.saveViewerText(content)
-    fun confirmFileViewerConflictOverwrite() = filesController.confirmViewerConflictOverwrite()
-    fun dismissFileViewerConflict() = filesController.dismissViewerConflict()
+    fun confirmFileViewerConflictOverwrite(requestId: Long) = filesController.confirmViewerConflictOverwrite(requestId)
+    fun dismissFileViewerConflict(requestId: Long) = filesController.dismissViewerConflict(requestId)
     fun clearFileViewerSaveError() = filesController.clearViewerSaveError()
     suspend fun downloadFileForExternalApp(remotePath: String, fileName: String): java.io.File? =
         filesController.downloadForExternalApp(remotePath, fileName)

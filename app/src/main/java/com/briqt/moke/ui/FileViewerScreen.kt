@@ -118,8 +118,8 @@ fun FileViewerScreen(
     onToggleWrap: () -> Unit,
     onEditorState: (dirty: Boolean, canUndo: Boolean, canRedo: Boolean) -> Unit,
     onSave: (String) -> Unit,
-    onConfirmConflictOverwrite: () -> Unit,
-    onDismissConflict: () -> Unit,
+    onConfirmConflictOverwrite: (Long) -> Unit,
+    onDismissConflict: (Long) -> Unit,
     onClearSaveError: () -> Unit,
     onDownload: (RemoteFileSnapshot) -> Unit,
     onDownloadExternal: suspend (remotePath: String, fileName: String) -> File?,
@@ -743,8 +743,8 @@ fun FileViewerScreen(
             confirmLabel = stringResource(R.string.files_overwrite_confirm),
             dismissLabel = stringResource(R.string.action_cancel),
             destructive = true,
-            onConfirm = onConfirmConflictOverwrite,
-            onDismiss = onDismissConflict,
+            onConfirm = { onConfirmConflictOverwrite(state.conflictRequestId) },
+            onDismiss = { onDismissConflict(state.conflictRequestId) },
         )
     }
 }

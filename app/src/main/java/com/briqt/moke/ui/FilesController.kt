@@ -107,6 +107,7 @@ data class FileViewerUiState(
     val canRedo: Boolean = false,
     val saving: Boolean = false,
     val saveError: String = "",
+    val conflictRequestId: Long = 0,
     val conflictPendingContent: String? = null,
     val sharingExternal: Boolean = false,
     val savedAtLeastOnce: Boolean = false,
@@ -712,11 +713,13 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         _viewerState.update { it.copy(saveError = "", error = if (it.content != null) "" else it.error) }
     }
 
-    fun dismissViewerConflict() {
+    fun dismissViewerConflict(requestId: Long) {
+        if (_viewerState.value.conflictRequestId != requestId) return
         _viewerState.update { it.copy(conflictPendingContent = null) }
     }
 
-    fun confirmViewerConflictOverwrite() {
+    fun confirmViewerConflictOverwrite(requestId: Long) {
+        if (_viewerState.value.conflictRequestId != requestId || work.snapshot()?.operation != requestId) return
         val pending = _viewerState.value.conflictPendingContent ?: return
         saveViewerText(pending, forceOverwrite = true)
     }
@@ -752,7 +755,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                     when (outcome) {
                         is SaveOutcome.Conflict -> {
                             _viewerState.update {
-                                it.copy(saving = false, conflictPendingContent = newContent)
+                                it.copy(saving = false, conflictPendingContent = newContent, conflictRequestId = ticket.operation)
                             }
                         }
                         is SaveOutcome.Saved -> {
