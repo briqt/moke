@@ -58,6 +58,48 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+// Each of these reports is delivered in one write callback by the pinned
+// parser. Advertise only capabilities provided by the host input path.
+fn host_reply(bytes: &[u8]) -> Option<&[u8]> {
+    struct Rule {
+        prefix: &'static [u8],
+        end: &'static [u8],
+        reply: Option<&'static [u8]>,
+    }
+    const RULES: &[Rule] = &[
+        Rule {
+            prefix: b"\x1b[?",
+            end: b"c",
+            reply: Some(b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+        },
+        Rule {
+            prefix: b"\x1b[>",
+            end: b"c",
+            reply: Some(b"\x1b[>41;320;0c"),
+        },
+        Rule {
+            prefix: b"\x1bP>|",
+            end: b"\x1b\\",
+            reply: None,
+        },
+        Rule {
+            prefix: b"\x1b[>4;",
+            end: b"m",
+            reply: None,
+        },
+    ];
+    for rule in RULES {
+        if let Some(body) = bytes
+            .strip_prefix(rule.prefix)
+            .and_then(|rest| rest.strip_suffix(rule.end))
+            && !body.contains(&0x1b)
+        {
+            return rule.reply;
+        }
+    }
+    Some(bytes)
+}
+
 // The bridge installs this sink only during one synchronous call. It never
 // calls the host or keeps a pointer to this vector or a borrowed byte slice.
 unsafe extern "C" fn emit(sink: Handle, kind: u32, data: *const u8, len: usize) {
@@ -68,7 +110,10 @@ unsafe extern "C" fn emit(sink: Handle, kind: u32, data: *const u8, len: usize) 
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     effects.push(match kind {
-        0 => Effect::Reply(bytes.to_vec()),
+        0 => match host_reply(bytes) {
+            Some(reply) => Effect::Reply(reply.to_vec()),
+            None => return,
+        },
         1 => Effect::Bell,
         2 => Effect::Title(String::from_utf8_lossy(bytes).into_owned()),
         _ => Effect::Reset,
@@ -258,5 +303,39 @@ impl Terminal {
                 Ok(buf[..n].to_vec())
             })
             .collect()
+    }
+}
+
+#[test]
+fn host_capability_replies() {
+    let size = Size {
+        cols: 20,
+        rows: 5,
+        cell_width: 8,
+        cell_height: 16,
+    };
+    let cases: &[(&[u8], &[u8])] = &[
+        (b"\x1b[c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+        (b"\x1b[>0c", b"\x1b[>41;320;0c"),
+        (b"\x1b[>q", b""),
+        (b"\x1b[?4m", b""),
+        (b"\x1b[>4;2m\x1b[?4m", b""),
+        (b"\x1b[>q\x1b[6n\x1b[?4m\x1b[5n", b"\x1b[1;1R\x1b[0n"),
+    ];
+    for &(query, expected) in cases {
+        let mut t = Terminal::new(size, 2000).unwrap();
+        let mut replies = Vec::new();
+        let mut seq = 0;
+        for chunk in query.chunks(2) {
+            for event in t.feed(chunk).unwrap().events {
+                seq += 1;
+                assert_eq!(event.sequence, seq);
+                let Effect::Reply(data) = event.effect else {
+                    panic!("unexpected effect")
+                };
+                replies.extend(data);
+            }
+        }
+        assert_eq!(replies, expected, "{query:?}");
     }
 }
