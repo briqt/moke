@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Blocking file operations on the shared SSH runtime. File and directory handles
-//! stay in Rust; only metadata and bounded chunks cross the platform boundary.
+//! stay in Rust; each editor save crosses the platform boundary once.
 
 use std::sync::Arc;
 
-use moke_ssh::{self as ssh, runtime::block_on};
+use moke_ssh::{self as ssh, SftpAttrs, runtime::block_on, save::*};
 
 use crate::SshError;
 
-#[derive(uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct SftpAttrs {
     pub size: Option<u64>,
     pub mtime: Option<u32>,
@@ -19,16 +19,81 @@ pub struct SftpAttrs {
     pub mode: Option<u32>,
 }
 
-impl From<ssh::SftpAttrs> for SftpAttrs {
-    fn from(a: ssh::SftpAttrs) -> Self {
-        Self {
-            size: a.size,
-            mtime: a.mtime,
-            uid: a.uid,
-            gid: a.gid,
-            mode: a.mode,
-        }
-    }
+#[uniffi::remote(Record)]
+pub struct SaveLink {
+    pub raw: String,
+    pub resolved: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SaveEvidence {
+    pub path: String,
+    pub attrs: Option<SftpAttrs>,
+    pub link: Option<SaveLink>,
+    /// Only a conflict with a missing entry can authorize recreation.
+    pub recreate_mask: Option<u32>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SaveRequest {
+    pub path: String,
+    pub expected: SaveEvidence,
+    pub bytes: Vec<u8>,
+    pub review_only: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SaveStage {
+    Verify,
+    Create,
+    Open,
+    Write,
+    Permissions,
+    Close,
+    Rename,
+    Truncate,
+    Cleanup,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SaveField {
+    Size,
+    Mtime,
+    Mode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SaveReason {
+    MissingAttributes { fields: Vec<SaveField> },
+    InvalidTarget,
+    Denied,
+    Failed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SaveResult {
+    Conflict {
+        observed: SaveEvidence,
+        temporary_left: bool,
+    },
+    NotWritten {
+        stage: SaveStage,
+        reason: SaveReason,
+        temporary_left: bool,
+    },
+    Committed {
+        snapshot: SaveEvidence,
+    },
+    CommittedNeedsRefresh {
+        reason: SaveReason,
+    },
+    PossiblyPartial {
+        stage: SaveStage,
+    },
+    Unknown {
+        stage: SaveStage,
+        temporary_left: bool,
+    },
 }
 
 #[derive(uniffi::Record)]
@@ -42,6 +107,14 @@ pub struct SftpClient(pub(crate) ssh::SftpClient);
 
 #[uniffi::export]
 impl SftpClient {
+    pub fn save_evidence(&self, path: String) -> Result<SaveEvidence, SshError> {
+        Ok(block_on(self.0.save_evidence(&path))?)
+    }
+
+    pub fn save_text(&self, request: SaveRequest) -> SaveResult {
+        block_on(self.0.save_text(request))
+    }
+
     pub fn canonicalize(&self, path: String) -> Result<String, SshError> {
         Ok(block_on(self.0.canonicalize(&path))?)
     }
@@ -55,17 +128,17 @@ impl SftpClient {
             .into_iter()
             .map(|entry| SftpDirEntry {
                 name: entry.name,
-                attrs: entry.attrs.into(),
+                attrs: entry.attrs,
             })
             .collect())
     }
 
     pub fn stat(&self, path: String) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.stat(&path))?.into())
+        Ok(block_on(self.0.stat(&path))?)
     }
 
     pub fn lstat(&self, path: String) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.lstat(&path))?.into())
+        Ok(block_on(self.0.lstat(&path))?)
     }
 
     pub fn open(
@@ -114,7 +187,7 @@ pub struct SftpFile(ssh::SftpFile);
 #[uniffi::export]
 impl SftpFile {
     pub fn stat(&self) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.stat())?.into())
+        Ok(block_on(self.0.stat())?)
     }
 
     pub fn read_at(&self, offset: u64, length: u32) -> Result<Vec<u8>, SshError> {
