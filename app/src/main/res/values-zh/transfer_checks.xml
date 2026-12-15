@@ -7,4 +7,6 @@
     <string name="transfer_restart">重新传输</string>
     <string name="transfer_restart_upload">从头上传并覆盖已有远端文件？</string>
     <string name="transfer_restart_download">保留原文件并重新下载到新文件？</string>
+    <string name="transfer_store_read">无法读取传输记录。</string>
+    <string name="transfer_store_write">传输进度未保存，正在重试。</string>
 </resources>
