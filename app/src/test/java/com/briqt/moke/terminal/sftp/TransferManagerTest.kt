@@ -1,5 +1,8 @@
 package com.briqt.moke.terminal.sftp
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.Route
@@ -34,7 +37,7 @@ class TransferManagerTest {
 
     private class MemoryStore : TransferManager.BackingStore {
         val saves = Collections.synchronizedList(mutableListOf<List<TransferTask>>())
-        override suspend fun load(): List<TransferTask> = emptyList()
+        override suspend fun load() = LoadedTransfers(emptyList())
         override suspend fun save(list: List<TransferTask>) {
             saves.add(list)
         }
@@ -318,7 +321,7 @@ class TransferManagerTest {
 
         val savedSnapshots = CompletableDeferred<List<TransferTask>>()
         val legacyStore = object : TransferManager.BackingStore {
-            override suspend fun load(): List<TransferTask> = all
+            override suspend fun load() = LoadedTransfers(all)
             override suspend fun save(list: List<TransferTask>) {
                 savedSnapshots.complete(filterPersistableTransfers(list))
             }
@@ -580,7 +583,7 @@ class TransferManagerTest {
             try {
                 val executed = AtomicInteger()
                 val store = object : TransferManager.BackingStore {
-                    override suspend fun load() = listOf(TransferTask.fromJson(saved.toJson()))
+                    override suspend fun load() = LoadedTransfers(listOf(TransferTask.fromJson(saved.toJson())))
                     override suspend fun save(list: List<TransferTask>) {}
                 }
                 val manager = TransferManager(null, scope, store, { route }, TestStrings) { resumed, _, _, _ ->
@@ -616,9 +619,9 @@ class TransferManagerTest {
         val concurrent = AtomicInteger()
         val peak = AtomicInteger()
         val store = object : TransferManager.BackingStore {
-            override suspend fun load(): List<TransferTask> {
+            override suspend fun load(): LoadedTransfers {
                 allowLoad.await()
-                return listOf(loaded)
+                return LoadedTransfers(listOf(loaded))
             }
             override suspend fun save(list: List<TransferTask>) {
                 peak.accumulateAndGet(concurrent.incrementAndGet(), ::maxOf)
@@ -659,11 +662,13 @@ class TransferManagerTest {
         val calls = AtomicInteger()
         val loads = AtomicInteger()
         val saves = AtomicInteger()
+        val allowRecovery = CompletableDeferred<Unit>()
         val emptySaved = CompletableDeferred<Unit>()
         val store = object : TransferManager.BackingStore {
-            override suspend fun load(): List<TransferTask> {
+            override suspend fun load(): LoadedTransfers {
                 if (loads.incrementAndGet() == 1) throw IOException()
-                return listOf(loaded, early.copy(done = 1))
+                allowRecovery.await()
+                return LoadedTransfers(listOf(loaded, early.copy(done = 1)))
             }
             override suspend fun save(list: List<TransferTask>) {
                 when (saves.incrementAndGet()) {
@@ -689,7 +694,7 @@ class TransferManagerTest {
                 manager.enqueueTasksForTest(listOf(early))
                 manager.tasks.first { it.singleOrNull()?.finished == true }
                 assertEquals(0, saves.get())
-                manager.retryStorage()
+                allowRecovery.complete(Unit)
                 val ready = manager.storage.first { it is TransferStorage.Ready && it.savedSeq > 0 } as TransferStorage.Ready
                 manager.remove(loaded.id)
                 val pending = manager.storage.first { it is TransferStorage.WritePending } as TransferStorage.WritePending
@@ -701,6 +706,39 @@ class TransferManagerTest {
             }
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test fun damagedRowsDoNotBlockRecoveryOrLaterWrites() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dir = java.nio.file.Files.createTempDirectory("transfer-rows").toFile()
+        try {
+            val file = dir.resolve("tasks.preferences_pb")
+            val data = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
+            val store = TransferStore(data, file)
+            val first = checkpoint().copy(state = TransferState.FAILED)
+            val second = first.copy(id = "second")
+            val bad = second.toJson().put("done", -2)
+            data.edit {
+                it[stringPreferencesKey("tasks_json")] =
+                    "[${first.toJson()},null,{},$bad,${first.toJson()},${second.toJson()}]"
+            }
+            val manager = TransferManager(null, scope, store, { okRoute }, TestStrings)
+            withTimeout(5_000) {
+                val ready = manager.storage.first { it is TransferStorage.Ready && it.savedSeq > 0 } as TransferStorage.Ready
+                val notice = checkNotNull(ready.recovery)
+                assertEquals(4, notice.discarded)
+                assertTrue(notice.claim())
+                assertEquals(listOf(first, second), manager.tasks.value)
+                assertNull(store.load().recovery)
+                manager.remove(first.id)
+                val newer = manager.storage.first { it is TransferStorage.Ready && it.savedSeq > ready.savedSeq }
+                assertFalse(checkNotNull((newer as TransferStorage.Ready).recovery).claim())
+                assertEquals(listOf(second), store.load().tasks)
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
         }
     }
 }

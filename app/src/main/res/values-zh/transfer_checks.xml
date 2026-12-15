@@ -10,4 +10,6 @@
     <string name="transfer_store_read">无法读取传输记录。</string>
     <string name="transfer_store_write">传输进度未保存，正在重试。</string>
     <string name="transfer_source_changed">来源已变更，请重新选择文件。</string>
+    <string name="transfer_store_skipped">已跳过 %1$d 条损坏的传输记录。</string>
+    <string name="transfer_store_reset">传输记录已损坏，已备份并重置。</string>
 </resources>

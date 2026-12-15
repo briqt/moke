@@ -10,4 +10,6 @@
     <string name="transfer_store_read">Cannot load transfer history.</string>
     <string name="transfer_store_write">Transfer progress not saved. Retrying.</string>
     <string name="transfer_source_changed">Source changed. Select the file again.</string>
+    <string name="transfer_store_skipped">Damaged transfer records skipped: %1$d</string>
+    <string name="transfer_store_reset">Damaged transfer history backed up and reset.</string>
 </resources>

@@ -180,6 +180,15 @@ fun FilesScreen(
     var newFileOpen by remember { mutableStateOf(false) }
     var mkdirOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
+    val recoveryNotice = (storage as? TransferStorage.Ready)?.recovery
+    var showRecovery by remember(recoveryNotice) { mutableStateOf(false) }
+    LaunchedEffect(recoveryNotice) {
+        if (recoveryNotice?.claim() == true) {
+            showRecovery = true
+            kotlinx.coroutines.delay(5_000)
+            showRecovery = false
+        }
+    }
     var restart by remember { mutableStateOf<TransferTask?>(null) }
     var selected by remember { mutableStateOf<RemoteEntry?>(null) }
     var renameTarget by remember { mutableStateOf<RemoteEntry?>(null) }
@@ -411,14 +420,19 @@ fun FilesScreen(
                 HorizontalDivider()
             }
 
-            if (storage is TransferStorage.ReadFailed || storage is TransferStorage.WritePending) {
+            if (showRecovery || storage is TransferStorage.ReadFailed || storage is TransferStorage.WritePending) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        stringResource(if (storage is TransferStorage.ReadFailed) R.string.transfer_store_read else R.string.transfer_store_write),
+                        when (storage) {
+                            TransferStorage.ReadFailed -> stringResource(R.string.transfer_store_read)
+                            is TransferStorage.WritePending -> stringResource(R.string.transfer_store_write)
+                            else -> recoveryNotice?.discarded?.let { stringResource(R.string.transfer_store_skipped, it) }
+                                ?: stringResource(R.string.transfer_store_reset)
+                        },
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onRetryStorage) { Text(stringResource(R.string.action_retry)) }
+                    if (!showRecovery) TextButton(onClick = onRetryStorage) { Text(stringResource(R.string.action_retry)) }
                 }
             }
             if (state.error.isNotBlank()) {

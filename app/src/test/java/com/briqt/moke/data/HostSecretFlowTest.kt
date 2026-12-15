@@ -80,7 +80,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             store.save(listOf(TransferTask(hostId = host.id, hostLabel = route.host.displayName, name = "sample",
                 direction = TransferDirection.DOWNLOAD, remotePath = "/sample", destination = destination)))
             safe(raw(backing, "tasks_json"))
-            assertEquals(destination, store.load().single().destination)
+            assertEquals(destination, store.load().tasks.single().destination)
 
             shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             TerminalAlerts.enabled = true

@@ -91,7 +91,7 @@ class TransferManager internal constructor(
     ) : this(
         appContext = context.applicationContext,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        backingStore = StoreAdapter(TransferStore(context.applicationContext)),
+        backingStore = TransferStore(context.applicationContext),
         routeResolver = { hostId ->
             resolveRouteSummaries(hostId, hostStore.summaries.first(), networkStore.summaries.first(), keyStore.summaries.first())
         },
@@ -100,7 +100,7 @@ class TransferManager internal constructor(
     )
 
     internal interface BackingStore {
-        suspend fun load(): List<TransferTask>
+        suspend fun load(): LoadedTransfers
         suspend fun save(list: List<TransferTask>)
     }
 
@@ -139,11 +139,6 @@ class TransferManager internal constructor(
             allowOverwrite: Boolean,
             callbacks: AttemptCallbacks,
         ): Pair<Long, String?>
-    }
-
-    private class StoreAdapter(private val delegate: TransferStore) : BackingStore {
-        override suspend fun load(): List<TransferTask> = delegate.load()
-        override suspend fun save(list: List<TransferTask>) = delegate.save(list)
     }
 
     private class ContextStrings(private val context: Context) : Strings {
@@ -215,29 +210,34 @@ class TransferManager internal constructor(
         scope.launch { maintainCheckpoints() }
     }
 
-    /** One reader/writer owns the persisted sequence. Never write until the first successful read. */
-    private suspend fun maintainCheckpoints() {
+    private suspend fun restoreCheckpoints(): TransferRecovery? {
+        var backoff = 500L
         while (true) {
-            _storage.value = TransferStorage.Loading
             try {
-                val loaded = backingStore.load()
+                val (loaded, notice) = backingStore.load()
                 val restored = restorePersistedTransfers(loaded, strings.interrupted())
                 synchronized(stateLock) {
                     val existingIds = _tasks.value.mapTo(HashSet()) { it.id }
                     val older = restored.filterNot { it.id in existingIds }
                     older.forEach { generations[it.id] = 1L }
                     _tasks.value = older + _tasks.value
-                    _storage.value = TransferStorage.Ready(0)
-                    if (restored != loaded || older.size != restored.size) persist()
+                    _storage.value = TransferStorage.Ready(0, notice)
+                    if (notice != null || restored != loaded || older.size != restored.size) persist()
                 }
-                break
+                return notice
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 _storage.value = TransferStorage.ReadFailed
-                retryWakeup.receive()
+                kotlinx.coroutines.withTimeoutOrNull(backoff) { retryWakeup.receive() }
+                backoff = minOf(backoff * 2, 30_000L)
             }
         }
+    }
+
+    /** One reader/writer owns the persisted sequence. Never write until the first successful read. */
+    private suspend fun maintainCheckpoints() {
+        val recovery = restoreCheckpoints()
         var savedSeq = 0L
         var backoff = 500L
         for (signal in persistWakeup) {
@@ -252,7 +252,7 @@ class TransferManager internal constructor(
                 try {
                     backingStore.save(snapshot)
                     savedSeq = seq
-                    _storage.value = TransferStorage.Ready(seq)
+                    _storage.value = TransferStorage.Ready(seq, recovery)
                     backoff = 500L
                 } catch (e: CancellationException) {
                     throw e
