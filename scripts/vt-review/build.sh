@@ -50,6 +50,9 @@ mkdir -p "$project/app/libs" "$project/app/src/main/jniLibs/arm64-v8a"
 aar="$(readlink -f app/libs/netbridge.aar)"
 cp "$aar" "$aar.fingerprint" "$project/app/libs/"
 cp app/src/main/jniLibs/arm64-v8a/libmosh-client.so "$project/app/src/main/jniLibs/arm64-v8a/"
+if [[ $# -eq 0 ]]; then
+    bash scripts/vt-review/android.sh "$project"
+fi
 cd "$project"
 
 cat >> app/build.gradle.kts <<'KTS'
@@ -76,7 +79,8 @@ if [[ $# -ne 0 ]]; then
 fi
 cp "$MOKE_VT_NATIVE/NOTICES.txt" app/src/main/assets/vt-notices.txt
 bash scripts/build-rust-core.sh
-./gradlew --offline --no-build-cache :app:assembleDebug
+./gradlew --offline --no-build-cache :app:assembleDebug :app:testDebugUnitTest \
+    --tests 'com.briqt.moke.terminal.WindowSmokeTest'
 apk=app/build/outputs/apk/debug/app-debug.apk
 bash scripts/verify-elf-alignment.sh apk "$apk"
 echo "APK: $project/$apk"

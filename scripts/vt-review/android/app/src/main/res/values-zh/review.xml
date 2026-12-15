@@ -1,0 +1,4 @@
+<resources>
+    <string name="review_terminal">新终端引擎</string>
+    <string name="review_terminal_note">仅对新会话生效</string>
+</resources>

@@ -1,0 +1,4 @@
+<resources>
+    <string name="review_terminal">New terminal engine</string>
+    <string name="review_terminal_note">Applies to new sessions only</string>
+</resources>
