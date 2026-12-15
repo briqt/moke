@@ -29,14 +29,15 @@ private val resetKey = booleanPreferencesKey("recovered_corruption")
 
 /** Replace the previous backup only after the entire new copy is durable. */
 private fun backup(file: File, bytes: ByteArray) {
-    val backup = file.resolveSibling("moke_transfers.corrupt")
-    val temp = Files.createTempFile(backup.parentFile!!.toPath(), "transfers-", ".tmp")
+    val directory = Files.createDirectories(file.toPath().resolveSibling("transfer-recovery"))
+    val backup = directory.resolve("moke_transfers.corrupt")
+    val temp = Files.createTempFile(directory, "transfers-", ".tmp")
     try {
         temp.toFile().outputStream().use {
             it.write(bytes)
             it.fd.sync()
         }
-        Files.move(temp, backup.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        Files.move(temp, backup, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     } finally {
         Files.deleteIfExists(temp)
     }

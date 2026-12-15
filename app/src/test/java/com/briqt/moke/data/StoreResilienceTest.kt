@@ -112,7 +112,7 @@ class StoreResilienceTest {
                 val result = recovering.load()
                 assertTrue(result.tasks.isEmpty())
                 assertEquals(null, checkNotNull(result.recovery).discarded)
-                assertEquals(raw, dir.resolve("moke_transfers.corrupt").readText())
+                assertEquals(raw, dir.resolve("transfer-recovery/moke_transfers.corrupt").readText())
                 recovering.save(listOf(task))
                 assertEquals(listOf(task), recovering.load().tasks)
             }
