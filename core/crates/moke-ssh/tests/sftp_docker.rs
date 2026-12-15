@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use moke_ssh::UploadCheckpoint;
 use moke_ssh::{
     ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SftpClient,
     SshConnect, SshError, SshHooks, SshSession, Target, runtime::block_on,
@@ -228,19 +229,23 @@ fn interrupted_write_recovers_only_from_the_confirmed_boundary() {
         let file = client.open(&path, EXCLUSIVE, None).await.unwrap();
         file.write_at(0, &data[..checkpoint]).await.unwrap();
         let done = checkpoint as u64;
+        let batch = UploadCheckpoint::default();
         throttle.store(true, Ordering::Release);
         let (write, partial) = timeout(Duration::from_secs(8), async {
-            tokio::join!(file.write_at(done, &data[checkpoint..]), async {
-                loop {
-                    let size = observer.stat(&path).await.unwrap().size.unwrap();
-                    if size > done {
-                        assert!(size < data.len() as u64);
-                        client.abort();
-                        return size;
+            tokio::join!(
+                batch.write(&file, &path, done, data[checkpoint..].to_vec()),
+                async {
+                    loop {
+                        let size = observer.stat(&path).await.unwrap().size.unwrap();
+                        if size > done {
+                            assert!(size < data.len() as u64);
+                            client.abort();
+                            return size;
+                        }
+                        sleep(Duration::from_millis(5)).await;
                     }
-                    sleep(Duration::from_millis(5)).await;
                 }
-            })
+            )
         })
         .await
         .unwrap();
@@ -250,16 +255,47 @@ fn interrupted_write_recovers_only_from_the_confirmed_boundary() {
         let _ = relay.await;
 
         let (_resumed, resumed) = connect().await;
-        let file = resumed.open(&path, READ | WRITE, None).await.unwrap();
-        let size = file.stat().await.unwrap().size.unwrap();
+        let attrs = resumed.lstat(&path).await.unwrap();
+        let size = attrs.size.unwrap();
         assert!((partial..data.len() as u64).contains(&size));
-        let sample = &data[checkpoint - 4096..checkpoint];
+        let sample = &data[checkpoint - 65536..checkpoint];
         let mut different = sample.to_vec();
         different[0] ^= 1;
-        assert!(!file.rewind_upload(done, size, &different).await.unwrap());
-        assert!(!file.rewind_upload(done, size + 1, sample).await.unwrap());
-        assert_eq!(file.stat().await.unwrap().size, Some(size));
-        assert!(file.rewind_upload(done, size, sample).await.unwrap());
+        let total = Some(data.len() as u64);
+        for (tail, proof) in [
+            (different.as_slice(), &batch),
+            (sample, &UploadCheckpoint::default()),
+        ] {
+            assert!(
+                resumed
+                    .open_upload_checked(&path, Some(&attrs), done, total, tail, proof)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let alter = resumed.open(&path, WRITE, None).await.unwrap();
+        alter.write_at(done, &[!data[checkpoint]]).await.unwrap();
+        let changed = alter.stat().await.unwrap();
+        assert!(
+            resumed
+                .open_upload_checked(&path, Some(&changed), done, total, sample, &batch)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(alter.stat().await.unwrap().size, Some(size));
+        alter
+            .write_at(done, &data[checkpoint..checkpoint + 1])
+            .await
+            .unwrap();
+        alter.close().await.unwrap();
+        let attrs = resumed.lstat(&path).await.unwrap();
+        let file = resumed
+            .open_upload_checked(&path, Some(&attrs), done, total, sample, &batch)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(file.stat().await.unwrap().size, Some(done));
         file.write_at(done, &data[checkpoint..]).await.unwrap();
         file.close().await.unwrap();
@@ -279,11 +315,55 @@ fn same_length_replacement_is_not_truncated() {
         let file = client.open(&path, EXCLUSIVE, None).await.unwrap();
         file.write_at(0, b"new tail").await.unwrap();
         file.close().await.unwrap();
-        let opened = client.open(&path, READ | WRITE, None).await.unwrap();
-        assert!(!opened.rewind_upload(3, 8, b"old").await.unwrap());
+        let attrs = client.lstat(&path).await.unwrap();
+        let batch = UploadCheckpoint::default();
+        assert!(
+            client
+                .open_upload_checked(&path, Some(&attrs), 8, Some(10), b"old tail", &batch)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let opened = client
+            .open_upload_checked(&path, Some(&attrs), 8, Some(10), b"new tail", &batch)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(opened.read_at(0, 8).await.unwrap(), b"new tail");
-        assert!(opened.rewind_upload(3, 8, b"new").await.unwrap());
-        assert_eq!(opened.read_at(0, 8).await.unwrap(), b"new");
+        batch
+            .write(&opened, &path, 8, b"++".to_vec())
+            .await
+            .unwrap();
+        opened.close().await.unwrap();
+        assert!(
+            client
+                .open_upload_checked(&path, Some(&attrs), 0, Some(0), b"", &batch)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let current = client.stat(&path).await.unwrap();
+        let read = client.open(&path, READ, None).await.unwrap();
+        assert!(
+            !client
+                .verify_download(&read, &path, &current, 8, b"old tail")
+                .await
+                .unwrap()
+        );
+        assert!(
+            client
+                .verify_download(&read, &path, &current, 8, b"new tail")
+                .await
+                .unwrap()
+        );
+        assert_eq!(read.read_at(0, 11).await.unwrap(), b"new tail++");
+        read.close().await.unwrap();
+        let opened = client
+            .open_upload_checked(&path, Some(&current), 0, Some(0), b"", &batch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.stat().await.unwrap().size, Some(0));
         opened.close().await.unwrap();
         client.remove(&path).await.unwrap();
     });
