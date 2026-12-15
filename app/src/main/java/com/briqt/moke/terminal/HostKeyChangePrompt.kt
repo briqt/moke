@@ -38,9 +38,15 @@ object HostKeyChangePrompt {
 
     /** Take the request the user answered, once; null if it was already taken or replaced. */
     fun claim(id: String): Request? {
-        var taken: Request? = null
-        _pending.update { cur -> if (cur?.id == id) { taken = cur; null } else cur }
-        return taken
+        while (true) {
+            val cur = _pending.value?.takeIf { it.id == id } ?: return null
+            if (_pending.compareAndSet(cur, null)) return cur
+        }
+    }
+
+    /** Show a refreshed request only when no other request has appeared meanwhile. */
+    fun offerIfIdle(target: String, saved: String, current: String) {
+        _pending.compareAndSet(null, Request(UUID.randomUUID().toString(), target, saved, current))
     }
 
     /** Close only the request the user answered; a newer request stays. */

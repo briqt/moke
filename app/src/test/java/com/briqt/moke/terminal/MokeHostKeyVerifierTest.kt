@@ -267,4 +267,15 @@ class MokeHostKeyVerifierTest {
         assertEquals(SshHostKeyVerdict.CHANGED, racing.verifyFingerprint("host.example", 22, key))
         assertEquals("SHA256:other", known.stored(direct))
     }
+
+    @Test fun aChangeRequestIsClaimedOnceAndARefreshNeverReplacesANewerOne() {
+        HostKeyChangePrompt.offer(direct, "SHA256:old", "SHA256:new")
+        val first = HostKeyChangePrompt.pending.value!!
+        assertEquals(first, HostKeyChangePrompt.claim(first.id))
+        assertNull(HostKeyChangePrompt.claim(first.id))
+        HostKeyChangePrompt.offer(viaNetwork, "SHA256:a", "SHA256:b")
+        val newer = HostKeyChangePrompt.pending.value!!
+        HostKeyChangePrompt.offerIfIdle(direct, "SHA256:other", "SHA256:new")
+        assertEquals(newer, HostKeyChangePrompt.pending.value)
+    }
 }

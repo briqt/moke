@@ -77,7 +77,11 @@ internal class RustSshHooks(
         return SshConnect(spec, this).use { attempt ->
             synchronized(lock) { connecting = attempt }
             // Remove this listener on handoff. A submitted command can outlive its data session.
-            val release = owner?.onCancel { synchronized(lock) { connecting?.cancel() } }
+            // Cancel the prompt owner too, so a host key callback still waiting for its commit sees it.
+            val release = owner?.onCancel {
+                synchronized(lock) { connecting?.cancel() }
+                promptOwner.cancel()
+            }
             try {
                 RustSshConnection(call { attempt.connect() }, this)
             } finally {

@@ -305,7 +305,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> Unit
             // Show what is stored now; if that is already the server's current key there is nothing to clear.
             is KnownHosts.Commit.Conflict -> commit.current?.takeIf { it != claimed.current }
-                ?.let { HostKeyChangePrompt.offer(claimed.target, it, claimed.current) }
+                ?.let { HostKeyChangePrompt.offerIfIdle(claimed.target, it, claimed.current) }
             KnownHosts.Commit.NotSaved, KnownHosts.Commit.Cancelled -> _networkNotice.value = str(R.string.hostkey_clear_failed)
         }
     }
