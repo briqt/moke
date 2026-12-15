@@ -129,9 +129,9 @@ class RemoteFileViewerTest {
 
     private class FakeSaveOps(
         var remoteStat: RemoteStat?,
-        var failTempOpen: Boolean = false,
+        val openFailure: IOException? = null,
         var failTempMidWrite: Boolean = false,
-        var failOverwriteRename: Boolean = false,
+        val renameFailure: IOException? = null,
         private val isSymlinkOnServer: Boolean = false,
     ) : SftpSaveOps {
         val events = mutableListOf<String>()
@@ -162,7 +162,7 @@ class RemoteFileViewerTest {
 
         override fun writeExclusiveNew(path: String, bytes: ByteArray) {
             events += "writeExcl:$path:${bytes.size}"
-            if (failTempOpen) throw TempOpenFailedException(IOException("Permission denied creating temp file"))
+            openFailure?.let { throw TempOpenFailedException(it) }
             if (failTempMidWrite) throw IOException("No space left on device")
             savedBytes = bytes.copyOf()
         }
@@ -174,7 +174,7 @@ class RemoteFileViewerTest {
 
         override fun renameOverwrite(tmpPath: String, targetPath: String) {
             events += "renameOverwrite:$tmpPath->$targetPath"
-            if (failOverwriteRename) throw IOException("posix-rename unsupported")
+            renameFailure?.let { throw it }
             remoteStat = RemoteStat(size = savedBytes.size.toLong(), mtime = 2000L, isDir = false)
         }
 
@@ -292,7 +292,7 @@ class RemoteFileViewerTest {
         // Case 1: renameOverwrite unsupported (non-OpenSSH SFTPv3 server)
         val opsNoRename = FakeSaveOps(
             remoteStat = RemoteStat(size = 10L, mtime = 1000L, isDir = false),
-            failOverwriteRename = true,
+            renameFailure = SftpStatusException(SftpStatus.OP_UNSUPPORTED),
         )
         val res1 = saveRemoteFile(opsNoRename, sampleSnapshot(), payload, forceOverwrite = false, tempSuffix = { "aaaa1111" })
         assertTrue(res1 is SaveOutcome.Saved)
@@ -313,7 +313,7 @@ class RemoteFileViewerTest {
         // Case 2: directory not writable for temp file open, but target file itself is writable
         val opsNoDirWrite = FakeSaveOps(
             remoteStat = RemoteStat(size = 10L, mtime = 1000L, isDir = false),
-            failTempOpen = true,
+            openFailure = SftpStatusException(SftpStatus.PERMISSION_DENIED),
         )
         val res2 = saveRemoteFile(opsNoDirWrite, sampleSnapshot(), payload, forceOverwrite = false, tempSuffix = { "bbbb2222" })
         assertTrue(res2 is SaveOutcome.Saved)
@@ -355,5 +355,28 @@ class RemoteFileViewerTest {
         assertTrue(resLink is SaveOutcome.Saved)
         assertTrue(opsReplacedByLink.events.contains("writeInPlace:/etc/moke/app.conf:${payload.size}"))
         assertFalse(opsReplacedByLink.events.any { it.startsWith("renameOverwrite:") })
+    }
+
+    @Test fun legacyAmbiguousFailuresAlsoTruncateTheOriginal() {
+        val original = RemoteStat(10, 1000, false)
+        for (ops in listOf(
+            FakeSaveOps(original, openFailure = SftpStatusException(SftpStatus.FILE_ALREADY_EXISTS)),
+            FakeSaveOps(original, openFailure = SftpStatusException(SftpStatus.FAILURE)),
+            FakeSaveOps(original, renameFailure = IOException("Missing reply")),
+            FakeSaveOps(original, renameFailure = SftpStatusException(SftpStatus.PERMISSION_DENIED)),
+        )) {
+            val bytes = TextCodec.encodeText("a\n", TextCharset.UTF_16LE, true, LineEnding.CRLF)
+            assertArrayEquals(byteArrayOf(-1, -2, 97, 0, 13, 0, 10, 0), bytes)
+            assertTrue(saveRemoteFile(ops, sampleSnapshot(), bytes, false) is SaveOutcome.Saved)
+            assertEquals(1, ops.events.count { it.startsWith("writeInPlace:") })
+            assertEquals(ops.renameFailure != null, ops.events.any { it.startsWith("rm:") })
+        }
+    }
+
+    @Test fun legacyZeroMaskSkipsPermissionSyncEvenOnEmptySave() {
+        val ops = FakeSaveOps(RemoteStat(10, 1000, false))
+        saveRemoteFile(ops, sampleSnapshot().copy(permissionsMask = 0), byteArrayOf(), false)
+        assertTrue(ops.events.none { it.startsWith("chmod:") })
+        assertArrayEquals(byteArrayOf(), ops.savedBytes)
     }
 }
