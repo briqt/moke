@@ -5,6 +5,7 @@
 
 mod native;
 mod osc;
+mod reply;
 mod text;
 use native::Native;
 use osc::Osc;

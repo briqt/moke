@@ -15,13 +15,14 @@ typedef struct {
     GhosttyTrackedGridRef top;
     GhosttySizeReportSize size;
     Emit emit;
+    bool primary_query;
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
 
 static void reply(GhosttyTerminal t, void *data, const uint8_t *p, size_t n) {
     (void)t;
     Vt *v = data;
-    if (v->sink) v->emit(v->sink, 0, p, n);
+    if (v->sink) v->emit(v->sink, v->primary_query ? 4 : 0, p, n);
 }
 
 static void bell(GhosttyTerminal t, void *data) {
@@ -96,23 +97,21 @@ bool vt_resize(Vt *v, void *sink, uint16_t cols, uint16_t rows, uint32_t w, uint
     return rc == GHOSTTY_SUCCESS;
 }
 
-// DA1 loses its input parameter in the write callback. Consult the parser's
-// own pending sequence before the final byte, even across unrelated writes.
-static bool ignore_primary(Vt *v) {
+// ESC Z and primary CSI queries produce identical reports. Only mark a
+// recognized CSI final with an omitted or zero first parameter.
+static bool primary_query(Vt *v) {
     uint8_t seq[QUERY_PREFIX_CAP];
     size_t len;
-    if (ghostty_terminal_continuation_buf(v->term, seq, sizeof(seq), &len))
-        return true; // No claim of support for an uninspectable request.
-    if (len < 2 || seq[0] != 0x1b || seq[1] != '[') return false;
+    if (ghostty_terminal_continuation_buf(v->term, seq, sizeof(seq), &len) ||
+        len < 2 || seq[0] != 0x1b || seq[1] != '[') return false;
     for (size_t i = 2; i < len && seq[i] != ';'; i++) {
-        if (seq[i] >= '1' && seq[i] <= '9') return true;
-        if (seq[i] >= 0x20 && seq[i] != '0') return false;
+        if (seq[i] >= 0x20 && seq[i] != 0x7f && seq[i] != '0') return false;
     }
-    return false;
+    return true;
 }
 
-// Let the upstream parser identify OSC, including split introducers. Cancel
-// before any payload reaches it; only complete, permitted frames are replayed.
+// The parser identifies split OSC and DCS introducers. Cancel OSC before
+// the payload reaches it. DCS stays with the parser for normal processing.
 int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     // Isolate a possible DA final. Keep ordinary text in the batched path.
     // OSC can stop the write early. Bound lookahead on OSC-heavy streams.
@@ -124,10 +123,10 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
             if (GET(VT_GROUND, &ground)) return -1;
             if (!ground) {
                 n = 1;
-                if (ignore_primary(v)) sink = NULL;
+                v->primary_query = primary_query(v);
                 break;
             }
-        } else if (c[-1] <= 0x1f || c[-1] == 0x7f || c[-1] == ';' || (c[-1] >= '0' && c[-1] <= '9')) {
+        } else if (c[-1] <= 0x1f || c[-1] == 0x7f || c[-1] == '[' || c[-1] == ';' || (c[-1] >= '0' && c[-1] <= '9')) {
             n = (size_t)(c - p);
             break;
         }
@@ -136,11 +135,17 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     GhosttyTerminalWriteStop stop = GHOSTTY_INIT_SIZED(GhosttyTerminalWriteStop);
     v->sink = sink;
     GhosttyResult rc = ghostty_terminal_vt_write_until(v->term, p, n,
-        GHOSTTY_TERMINAL_BOUNDARY_OSC_START, &stop);
-    if (rc == GHOSTTY_SUCCESS) ghostty_terminal_vt_write(v->term, (const uint8_t *)"\030", 1);
+        GHOSTTY_TERMINAL_BOUNDARY_OSC_START | GHOSTTY_TERMINAL_BOUNDARY_DCS_START, &stop);
+    v->primary_query = false;
     v->sink = NULL;
     *used = stop.consumed;
-    return rc == GHOSTTY_SUCCESS ? 1 : (rc == GHOSTTY_NO_VALUE ? 0 : -1);
+    if (rc == GHOSTTY_NO_VALUE) return 0;
+    if (rc != GHOSTTY_SUCCESS) return -1;
+    if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
+        ghostty_terminal_vt_write(v->term, (const uint8_t *)"\030", 1);
+        return 1;
+    }
+    return stop.introducer == GHOSTTY_TERMINAL_STRING_INTRODUCER_ESC ? 2 : 0;
 }
 
 void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {

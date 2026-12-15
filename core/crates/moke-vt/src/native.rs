@@ -60,63 +60,6 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-// Each of these reports is delivered in one write callback by the pinned
-// parser. Advertise only capabilities provided by the host input path.
-fn host_reply(bytes: &[u8]) -> Option<&[u8]> {
-    struct Rule {
-        prefix: &'static [u8],
-        end: &'static [u8],
-        reply: Option<&'static [u8]>,
-    }
-    const RULES: &[Rule] = &[
-        Rule {
-            prefix: b"\x1b[?",
-            end: b"c",
-            reply: Some(b"\x1b[?64;1;2;6;9;15;18;21;22c"),
-        },
-        Rule {
-            prefix: b"\x1b[>",
-            end: b"c",
-            reply: Some(b"\x1b[>41;320;0c"),
-        },
-        Rule {
-            prefix: b"\x1bP!|",
-            end: b"\x1b\\",
-            reply: None,
-        },
-        Rule {
-            prefix: b"\x1b[?",
-            end: b"u",
-            reply: None,
-        },
-        Rule {
-            prefix: b"\x1bP1$r>4;",
-            end: b"m\x1b\\",
-            reply: None,
-        },
-        Rule {
-            prefix: b"\x1bP>|",
-            end: b"\x1b\\",
-            reply: None,
-        },
-        Rule {
-            prefix: b"\x1b[>4;",
-            end: b"m",
-            reply: None,
-        },
-    ];
-    for rule in RULES {
-        if let Some(body) = bytes
-            .strip_prefix(rule.prefix)
-            .and_then(|rest| rest.strip_suffix(rule.end))
-            && !body.contains(&0x1b)
-        {
-            return rule.reply;
-        }
-    }
-    Some(bytes)
-}
-
 // The bridge installs this sink only during one synchronous call. It never
 // calls the host or keeps a pointer to this vector or a borrowed byte slice.
 unsafe extern "C" fn emit(sink: Handle, kind: u32, data: *const u8, len: usize) {
@@ -127,13 +70,21 @@ unsafe extern "C" fn emit(sink: Handle, kind: u32, data: *const u8, len: usize) 
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     effects.push(match kind {
-        0 => match host_reply(bytes) {
-            Some(reply) => Effect::Reply(reply.to_vec()),
+        0 | 4 => match reply::filter(
+            if kind == 4 {
+                reply::Source::Primary
+            } else {
+                reply::Source::Report
+            },
+            bytes,
+        ) {
+            Some(reply) => reply,
             None => return,
         },
         1 => Effect::Bell,
         2 => Effect::Title(String::from_utf8_lossy(bytes).into_owned()),
-        _ => Effect::Reset,
+        3 => Effect::Reset,
+        _ => return,
     });
 }
 
@@ -143,11 +94,14 @@ fn check(ok: bool) -> Result<()> {
 
 // Neither handle can be cloned, sent or shared. The only destructor owns
 // the matching resource. Tracked references may outlive their terminal.
-pub(super) struct Native(NonNull<c_void>);
+pub(super) struct Native {
+    handle: NonNull<c_void>,
+    dcs: reply::Dcs,
+}
 pub(super) struct Mark(NonNull<c_void>);
 impl Drop for Native {
     fn drop(&mut self) {
-        unsafe { vt_free(self.0.as_ptr()) }
+        unsafe { vt_free(self.handle.as_ptr()) }
     }
 }
 impl Drop for Mark {
@@ -197,14 +151,17 @@ impl Links {
 impl Native {
     pub fn new(size: Size, history: usize) -> Result<Self> {
         let ptr = unsafe { vt_new(size.cols, size.rows, history, emit) };
-        let mut engine = Self(NonNull::new(ptr).ok_or(Error::Native)?);
+        let mut engine = Self {
+            handle: NonNull::new(ptr).ok_or(Error::Native)?,
+            dcs: reply::Dcs::default(),
+        };
         engine.resize(size, &mut Vec::new())?;
         Ok(engine)
     }
     pub fn resize(&mut self, size: Size, events: &mut Vec<Effect>) -> Result<()> {
         check(unsafe {
             vt_resize(
-                self.0.as_ptr(),
+                self.handle.as_ptr(),
                 std::ptr::from_mut(events).cast(),
                 size.cols,
                 size.rows,
@@ -214,42 +171,44 @@ impl Native {
         })
     }
     pub fn limit(&mut self, history: usize) -> Result<()> {
-        check(unsafe { vt_limit(self.0.as_ptr(), history) })
+        check(unsafe { vt_limit(self.handle.as_ptr(), history) })
     }
     pub fn set_palette(&mut self, colors: &Palette) -> Result<()> {
-        check(unsafe { vt_palette(self.0.as_ptr(), colors.as_ptr()) })
+        check(unsafe { vt_palette(self.handle.as_ptr(), colors.as_ptr()) })
     }
     pub fn screen(&self) -> Result<(usize, bool)> {
         let (mut history, mut alt) = (0, false);
         check(
-            unsafe { vt_screen(self.0.as_ptr(), &mut history, &mut alt) }
+            unsafe { vt_screen(self.handle.as_ptr(), &mut history, &mut alt) }
                 && history <= i32::MAX as usize,
         )?;
         Ok((history, alt))
     }
     pub fn mark_top(&mut self) -> Result<()> {
-        check(unsafe { vt_mark_top(self.0.as_ptr()) })
+        check(unsafe { vt_mark_top(self.handle.as_ptr()) })
     }
     pub fn top_shift(&self, history: usize) -> Option<usize> {
         let mut y = 0;
-        unsafe { vt_top_y(self.0.as_ptr(), &mut y) }.then(|| history.saturating_sub(y as usize))
+        unsafe { vt_top_y(self.handle.as_ptr(), &mut y) }
+            .then(|| history.saturating_sub(y as usize))
     }
     pub fn track(&self, x: u16, y: u32) -> Result<Mark> {
-        NonNull::new(unsafe { vt_track(self.0.as_ptr(), x, y) })
+        NonNull::new(unsafe { vt_track(self.handle.as_ptr(), x, y) })
             .map(Mark)
             .ok_or(Error::Native)
     }
     pub fn view(&mut self) -> Result<View> {
         // All fields are integers, including the ten mode flags.
         let mut view: View = unsafe { std::mem::zeroed() };
-        check(unsafe { vt_view(self.0.as_ptr(), &mut view) })?;
+        check(unsafe { vt_view(self.handle.as_ptr(), &mut view) })?;
         Ok(view)
     }
     pub fn write(&mut self, bytes: &[u8], events: &mut Vec<Effect>) -> Result<(usize, bool)> {
+        let first_event = events.len();
         let mut used = 0;
         let rc = unsafe {
             vt_write(
-                self.0.as_ptr(),
+                self.handle.as_ptr(),
                 std::ptr::from_mut(events).cast(),
                 bytes.as_ptr(),
                 bytes.len(),
@@ -257,12 +216,17 @@ impl Native {
             )
         };
         check(rc >= 0 && (1..=bytes.len()).contains(&used))?;
+        if let Some(effect) = self.dcs.advance(&bytes[..used], rc == 2) {
+            // Later bytes in this write can already have emitted other effects.
+            events.insert(first_event, effect);
+        }
         Ok((used, rc == 1))
     }
     pub fn complete(&mut self, bytes: &[u8], events: &mut Vec<Effect>) {
+        self.dcs = reply::Dcs::default();
         unsafe {
             vt_complete(
-                self.0.as_ptr(),
+                self.handle.as_ptr(),
                 std::ptr::from_mut(events).cast(),
                 bytes.as_ptr(),
                 bytes.len(),
@@ -292,7 +256,7 @@ impl Native {
                 // The bridge resolves a fresh grid reference on every attempt.
                 let rc = unsafe {
                     vt_cell(
-                        self.0.as_ptr(),
+                        self.handle.as_ptr(),
                         x,
                         y,
                         &mut raw,
@@ -373,7 +337,7 @@ impl Terminal {
             -> bool;
         }
         let v = self.engine()?;
-        let term = unsafe { vt_probe_terminal(v.0.as_ptr()) };
+        let term = unsafe { vt_probe_terminal(v.handle.as_ptr()) };
         (0..9)
             .map(|i| {
                 let mut buf = [0u8; 128];
