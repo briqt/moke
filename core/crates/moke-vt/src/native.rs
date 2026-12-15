@@ -78,6 +78,21 @@ fn host_reply(bytes: &[u8]) -> Option<&[u8]> {
             reply: Some(b"\x1b[>41;320;0c"),
         },
         Rule {
+            prefix: b"\x1bP!|",
+            end: b"\x1b\\",
+            reply: None,
+        },
+        Rule {
+            prefix: b"\x1b[?",
+            end: b"u",
+            reply: None,
+        },
+        Rule {
+            prefix: b"\x1bP1$r>4;",
+            end: b"m\x1b\\",
+            reply: None,
+        },
+        Rule {
             prefix: b"\x1bP>|",
             end: b"\x1b\\",
             reply: None,
@@ -368,25 +383,33 @@ fn host_capability_replies() {
     let cases: &[(&[u8], &[u8])] = &[
         (b"\x1b[c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
         (b"\x1b[>0c", b"\x1b[>41;320;0c"),
+        (b"\x1b[?u", b""),
+        (b"\x1b[>3u\x1b[?u", b""),
+        (b"\x1b[=c", b""),
+        (b"\x1b[1c", b""),
+        (b"\x1b[01;0c\x1b[0c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+        (b"\x1bP$q>4m\x1b\\", b""),
         (b"\x1b[>q", b""),
         (b"\x1b[?4m", b""),
         (b"\x1b[>4;2m\x1b[?4m", b""),
         (b"\x1b[>q\x1b[6n\x1b[?4m\x1b[5n", b"\x1b[1;1R\x1b[0n"),
     ];
     for &(query, expected) in cases {
-        let mut t = Terminal::new(size, 2000).unwrap();
-        let mut replies = Vec::new();
-        let mut seq = 0;
-        for chunk in query.chunks(2) {
-            for event in t.feed(chunk).unwrap().events {
-                seq += 1;
-                assert_eq!(event.sequence, seq);
-                let Effect::Reply(data) = event.effect else {
-                    panic!("unexpected effect")
-                };
-                replies.extend(data);
+        for chunk_size in [1, 2, query.len()] {
+            let mut t = Terminal::new(size, 2000).unwrap();
+            let mut replies = Vec::new();
+            let mut seq = 0;
+            for chunk in query.chunks(chunk_size) {
+                for event in t.feed(chunk).unwrap().events {
+                    seq += 1;
+                    assert_eq!(event.sequence, seq);
+                    let Effect::Reply(data) = event.effect else {
+                        panic!("unexpected effect")
+                    };
+                    replies.extend(data);
+                }
             }
+            assert_eq!(replies, expected, "{query:?} chunk {chunk_size}");
         }
-        assert_eq!(replies, expected, "{query:?}");
     }
 }
