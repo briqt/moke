@@ -411,9 +411,11 @@ fun BackupScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
-    LaunchedEffect(run?.result, run?.languageHandled) {
-        val r = run ?: return@LaunchedEffect
-        if (r.result?.languageChanged == true && !r.languageHandled) {
+    // A restored language applies when the result is left, so the result itself stays readable.
+    fun leave(next: () -> Unit) {
+        val r = run
+        next()
+        if (r?.result?.languageChanged == true && !r.languageHandled) {
             onLanguageHandled()
             (context as? Activity)?.recreate()
         }
@@ -433,7 +435,7 @@ fun BackupScreen(
         }
     }
 
-    Scaffold(topBar = { SyncTopBar(backup.parsed?.device ?: backup.name, onBack) }) { padding ->
+    Scaffold(topBar = { SyncTopBar(backup.parsed?.device ?: backup.name, { leave(onBack) }) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
@@ -452,7 +454,7 @@ fun BackupScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
                     }
                 } else {
-                    RestoreResultView(result, networkLive, loginFlows, onWatchNetworks, onLogin, onDone,
+                    RestoreResultView(result, networkLive, loginFlows, onWatchNetworks, onLogin, { leave(onDone) },
                         onRepreview = { onClearRun(); attempt++ })
                 }
                 return@CenteredScrollColumn

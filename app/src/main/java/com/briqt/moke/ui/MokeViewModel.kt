@@ -705,16 +705,17 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (!_backupOp.compareAndSet(null, BackupOp.RESTORE)) return false
         _restoreRun.value = RestoreRun(visit, null)
         viewModelScope.launch {
+            var result: com.briqt.moke.sync.ApplyResult? = null
             try {
-                val result = try {
-                    sync.apply(plan, bundle)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false)
-                }
-                _restoreRun.value = RestoreRun(visit, result)
+                result = sync.apply(plan, bundle)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Reported below as failed.
             } finally {
+                // Never leave the page on "restoring": an interrupted run is reported as failed.
+                _restoreRun.value = RestoreRun(visit, result
+                    ?: com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false))
                 _backupOp.value = null
             }
         }

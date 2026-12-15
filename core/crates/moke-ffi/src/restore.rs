@@ -348,10 +348,11 @@ pub fn restore_stale(
 #[uniffi::export]
 pub fn restore_blocked(
     changes: RestoreChanges,
+    file: RestoreSnapshot,
     preview: RestoreSnapshot,
     current: RestoreSnapshot,
 ) -> RestoreBlocked {
-    apply::restore_blocked(&changes, &preview, &current)
+    apply::restore_blocked(&changes, &file, &preview, &current)
 }
 
 #[uniffi::export]

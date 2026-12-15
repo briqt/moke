@@ -40,6 +40,8 @@ class RestoreBaseline internal constructor(
     val local: LocalState,
     internal val options: RestoreOptions,
     internal val changes: RestoreChanges,
+    /** The backup itself: what unselected categories are expected to look like. */
+    internal val file: RestoreSnapshot,
 )
 
 data class Diff<T>(val added: List<T>, val updated: List<T>, val removed: List<T>) {
@@ -180,7 +182,7 @@ object RestorePlanner {
             danglingKeyRefs = changes.danglingKeys,
             danglingNetworkRefs = changes.danglingNetworks,
             settings = RestoreCategory.SETTINGS in categories,
-            baseline = RestoreBaseline(local, options, changes),
+            baseline = RestoreBaseline(local, options, changes, bundle.snapshot()),
         )
     }
 

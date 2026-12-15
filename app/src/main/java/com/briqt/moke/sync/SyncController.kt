@@ -260,13 +260,14 @@ class SyncController(
                 if (settingsStore.exportSyncable() != base.local.settings || LocaleManager.currentTag(context) != base.local.language) {
                     StepOutcome.Skipped(StepReason.STALE)
                 } else {
+                    val before = base.local.settings
                     settingsStore.importSyncable(bundle.settings)
                     val lang = bundle.language
                     if (lang != null && lang in setOf(LocaleManager.SYSTEM, LocaleManager.ZH, LocaleManager.EN) && lang != LocaleManager.currentTag(context)) {
                         LocaleManager.setTag(context, lang)
                         languageChanged = true
                     }
-                    StepOutcome.Committed
+                    if (languageChanged || settingsStore.exportSyncable() != before) StepOutcome.Committed else StepOutcome.Unchanged
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -291,13 +292,27 @@ class SyncController(
         var changed = touched.size > failedResetIds.size + failedRemoveIds.size
         val written = ops.withStoreLock {
             networkStore.update { current ->
-                if (current.filter { it.id !in touched } != base.local.networks.filter { it.id !in touched }) {
+                // Others must be untouched; a record being reset or removed may only have moved its revision,
+                // and a reset one must still exist, so an edit or deletion during cleanup is never overwritten.
+                fun NetworkEntry.content() = copy(revision = 0)
+                val previewById = base.local.networks.associateBy { it.id }
+                val currentById = current.associateBy { it.id }
+                val touchedMoved = touched.any { id ->
+                    val now = currentById[id]
+                    val was = previewById[id]
+                    when {
+                        now == null -> id !in removedIds
+                        was == null -> true
+                        else -> now.content() != was.content()
+                    }
+                }
+                if (touchedMoved || current.filter { it.id !in touched } != base.local.networks.filter { it.id !in touched }) {
                     stale = true
                     return@update null
                 }
                 val next = reconcileNetworks(current, np.result, removedIds, failedResetIds, failedRemoveIds)
                 val kept = next.mapTo(HashSet()) { it.id }
-                skipped = np.result.any { it.id !in kept }
+                skipped = np.skipped.isNotEmpty() || np.result.any { it.id !in kept }
                 if (next != current) changed = true
                 next
             }
@@ -355,15 +370,19 @@ class SyncController(
                     stale = true
                     return@updateAll null
                 }
-                blocked = restoreBlocked(base.changes, with(RestorePlanner) { base.local.snapshot() },
+                blocked = restoreBlocked(base.changes, base.file, with(RestorePlanner) { base.local.snapshot() },
                     snapshot(hosts = current, networks = networks, keys = keys)).hostIds.toSet()
                 val byId = current.associateBy { it.id }
                 val planned = hp.result.mapNotNull { h -> if (h.id in blocked) byId[h.id] else h }
-                reconcileHosts(current, planned, removedIds).takeIf { it != current }?.also { changed = true }
+                // A host kept as it was may still use a jump the plan meant to remove.
+                val stillJumpedTo = planned.mapTo(HashSet()) { it.jumpHostId }
+                reconcileHosts(current, planned, removedIds - stillJumpedTo).takeIf { it != current }?.also { changed = true }
             }
         }
         if (stale) return StepOutcome.Skipped(StepReason.STALE)
         if (!written) return StepOutcome.Failed
+        suspend fun layout() = settingsStore.hostGroupOrder.first() to settingsStore.hostCollapsedGroups.first()
+        val layoutBefore = layout()
         val layoutWritten = try {
             when (mode) {
                 RestoreMode.MERGE -> settingsStore.mergeHostGroupOrder(bundle.hostGroupOrder)
@@ -378,9 +397,10 @@ class SyncController(
         } catch (_: Exception) {
             false
         }
-        val any = changed || (layoutWritten && hp.layoutChanged)
+        val layoutMoved = layout() != layoutBefore
+        val any = changed || layoutMoved
         return when {
-            !layoutWritten -> if (changed) StepOutcome.Partial(StepReason.LAYOUT) else StepOutcome.Failed
+            !layoutWritten -> if (any) StepOutcome.Partial(StepReason.LAYOUT) else StepOutcome.Failed
             blocked.isNotEmpty() -> if (any) StepOutcome.Partial(StepReason.DEPENDENCY) else StepOutcome.Skipped(StepReason.DEPENDENCY)
             any -> StepOutcome.Committed
             else -> StepOutcome.Unchanged
@@ -390,7 +410,7 @@ class SyncController(
     private suspend fun applyFingerprints(fp: FingerprintPlan, base: RestoreBaseline): StepOutcome {
         val blockedKeys = ops.withStoreLock {
             val networks = (networkStore.state.first() as? ListState.Ready)?.items ?: return@withStoreLock null
-            restoreBlocked(base.changes, with(RestorePlanner) { base.local.snapshot() }, snapshot(networks = networks)).fingerprintKeys
+            restoreBlocked(base.changes, base.file, with(RestorePlanner) { base.local.snapshot() }, snapshot(networks = networks)).fingerprintKeys
         } ?: return StepOutcome.Failed
         var applied: RestoreFingerprintApply? = null
         val written = knownHosts.restore { current ->

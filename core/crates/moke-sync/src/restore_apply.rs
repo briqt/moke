@@ -6,8 +6,9 @@
 //! key by key over the previewed value, and summarise what actually happened.
 
 use crate::restore_plan::{
-    RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreNetworkKind, RestoreOptions,
-    RestoreSnapshot, same_synced_host, same_synced_key,
+    RestoreAuthType, RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreNetworkKind,
+    RestoreOptions, RestoreSnapshot, restore_key_mapping, restore_network_mapping,
+    same_synced_host, same_synced_key,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +39,8 @@ fn same_by_id<T>(a: &[T], b: &[T], id: impl Fn(&T) -> &str, same: impl Fn(&T, &T
 
 /// Compare the previewed local state with the current one. Runtime fields (last connection,
 /// tmux memory) are ignored; networks compare every field because a login moves the revision.
-/// Keys and networks are checked whenever the plan maps references to them, even unselected.
+/// Keys and networks are checked whenever the plan maps references to them, even unselected;
+/// hosts are checked when a replace may delete keys or networks they could reference.
 pub fn restore_stale(
     preview: &RestoreSnapshot,
     current: &RestoreSnapshot,
@@ -47,7 +49,7 @@ pub fn restore_stale(
     let maps_keys = opts.keys || opts.hosts;
     let maps_networks = opts.networks || opts.hosts || opts.fingerprints;
     RestoreStaleness {
-        hosts: opts.hosts
+        hosts: (opts.hosts || (opts.replace && (opts.keys || opts.networks)))
             && !same_by_id(&preview.hosts, &current.hosts, |h| &h.id, same_synced_host),
         layout: opts.hosts
             && (preview.group_order != current.group_order
@@ -96,33 +98,65 @@ fn find<'a, T>(items: &'a [T], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a
     items.iter().find(|v| key(v) == id)
 }
 
-/// Check the dependencies of every record the plan writes against the current stores. The
-/// expected network or key is the plan's own result when that category is part of the plan,
-/// otherwise the previewed local record. Jump hosts block transitively.
+/// What a record must point at after the restore, by local ID: the plan's result for a category
+/// that is part of the plan, otherwise the backup's own record (mapped to its local ID), and the
+/// previewed local record when the backup has none.
+fn expected<'a, T>(
+    planned: Option<&'a [T]>,
+    file: &'a [T],
+    mapping: &HashMap<String, String>,
+    preview: &'a [T],
+    id: impl Fn(&T) -> &str + Copy,
+    local_id: &str,
+) -> Option<&'a T> {
+    if let Some(result) = planned {
+        return find(result, local_id, id);
+    }
+    file.iter()
+        .find(|v| mapping.get(id(v)).map(String::as_str) == Some(local_id))
+        .or_else(|| find(preview, local_id, id))
+}
+
+/// Check the dependencies of every record the plan writes against the current stores. Only
+/// references a connection actually uses count: the key of key-authenticated hosts, and the
+/// network of hosts without a jump (a jump host's own route applies to the target). Jump hosts
+/// block transitively, and a jump outside the write must still be the previewed host with its own
+/// dependencies intact. Removing a fingerprint is never held back.
 pub fn restore_blocked(
     changes: &RestoreChanges,
+    file: &RestoreSnapshot,
     preview: &RestoreSnapshot,
     current: &RestoreSnapshot,
 ) -> RestoreBlocked {
+    let network_map = restore_network_mapping(&file.networks, &preview.networks);
+    let key_map = restore_key_mapping(&file.keys, &preview.keys);
     let network_ok = |id: &str| -> bool {
-        let expected = match &changes.networks {
-            Some(plan) => find(&plan.result, id, |n| &n.id),
-            None => find(&preview.networks, id, |n| &n.id),
-        };
-        match (expected, find(&current.networks, id, |n| &n.id)) {
+        let planned = changes.networks.as_ref().map(|p| p.result.as_slice());
+        let want = expected(
+            planned,
+            &file.networks,
+            &network_map,
+            &preview.networks,
+            |n| &n.id,
+            id,
+        );
+        match (want, find(&current.networks, id, |n| &n.id)) {
             (Some(e), Some(c)) => same_network_identity(e, c),
             _ => false,
         }
     };
     let key_ok = |id: &str| -> bool {
-        let expected = match &changes.keys {
-            Some(plan) => find(&plan.result, id, |k| &k.id),
-            None => find(&preview.keys, id, |k| &k.id),
-        };
-        match (expected, find(&current.keys, id, |k| &k.id)) {
+        let planned = changes.keys.as_ref().map(|p| p.result.as_slice());
+        let want = expected(planned, &file.keys, &key_map, &preview.keys, |k| &k.id, id);
+        match (want, find(&current.keys, id, |k| &k.id)) {
             (Some(e), Some(c)) => same_key_material(e, c),
             _ => false,
         }
+    };
+    let own_ok = |h: &RestoreHost| -> bool {
+        let uses_network = h.jump_host_id.trim().is_empty() && !h.network_id.trim().is_empty();
+        let uses_key = h.auth_type == RestoreAuthType::Key && !h.key_id.trim().is_empty();
+        (!uses_network || network_ok(&h.network_id)) && (!uses_key || key_ok(&h.key_id))
     };
 
     let mut blocked_hosts: Vec<String> = vec![];
@@ -131,13 +165,9 @@ pub fn restore_blocked(
         let written: HashSet<&str> = writes.iter().map(|h| h.id.as_str()).collect();
         let mut blocked: HashSet<String> = writes
             .iter()
-            .filter(|h| {
-                (!h.network_id.trim().is_empty() && !network_ok(&h.network_id))
-                    || (!h.key_id.trim().is_empty() && !key_ok(&h.key_id))
-            })
+            .filter(|h| !own_ok(h))
             .map(|h| h.id.clone())
             .collect();
-        // A jump outside this write must still be the previewed host; one inside must not be blocked.
         loop {
             let before = blocked.len();
             for h in &writes {
@@ -152,7 +182,7 @@ pub fn restore_blocked(
                         find(&preview.hosts, jump, |v| &v.id),
                         find(&current.hosts, jump, |v| &v.id),
                     ) {
-                        (Some(p), Some(c)) => same_synced_host(p, c),
+                        (Some(p), Some(c)) => same_synced_host(p, c) && own_ok(c),
                         _ => false,
                     }
                 };
@@ -170,9 +200,8 @@ pub fn restore_blocked(
 
     let mut blocked_keys: Vec<String> = vec![];
     if let Some(plan) = &changes.fingerprints {
-        let mut keys: Vec<&String> = plan.upserts.keys().chain(&plan.removed_keys).collect();
+        let mut keys: Vec<&String> = plan.upserts.keys().collect();
         keys.sort_unstable();
-        keys.dedup();
         for key in keys {
             if let Some((network, _)) = key.split_once('/')
                 && !network.is_empty()
@@ -447,7 +476,7 @@ mod tests {
         };
         // The reset failed: the store still holds the old control plane.
         let current = snapshot(vec![], vec![local], vec![]);
-        let blocked = restore_blocked(&changes, &preview, &current);
+        let blocked = restore_blocked(&changes, &preview, &preview, &current);
         assert_eq!(blocked.host_ids, vec!["h".to_string()]);
         assert_eq!(blocked.fingerprint_keys, vec!["n/h.example:22".to_string()]);
     }
@@ -481,11 +510,50 @@ mod tests {
         let mut moved_jump = host("j");
         moved_jump.host = "elsewhere.example".into();
         let current = snapshot(vec![moved_jump], vec![], vec![key("k", "pem-b")]);
-        let blocked = restore_blocked(&changes, &preview, &current);
+        let blocked = restore_blocked(&changes, &preview, &preview, &current);
         assert_eq!(
             blocked.host_ids,
             vec!["h1".to_string(), "h2".into(), "h3".into()]
         );
+    }
+
+    #[test]
+    fn unselected_networks_use_the_backup_identity_and_only_used_references_count() {
+        let local = tailnet("n", "https://old");
+        let preview = snapshot(vec![host("j")], vec![local.clone()], vec![]);
+        let file = snapshot(vec![], vec![tailnet("n", "https://new")], vec![]);
+        let mut by_password = host("p");
+        by_password.key_id = "gone".into();
+        let mut via_jump = host("t");
+        via_jump.jump_host_id = "j".into();
+        via_jump.network_id = "gone".into();
+        let changes = RestoreChanges {
+            hosts: Some(RestoreHostPlan {
+                result: vec![],
+                added: vec![by_password, via_jump],
+                updated: vec![],
+                removed: vec![],
+                group_order: vec![],
+                collapsed_groups: vec![],
+                layout_changed: false,
+            }),
+            keys: None,
+            networks: None,
+            fingerprints: Some(RestoreFingerprintPlan {
+                result: HashMap::new(),
+                upserts: map(&[("n/h.example:22", "SHA256:x")]),
+                added: 1,
+                updated: 0,
+                removed_keys: vec!["n/old.example:22".into()],
+            }),
+            dangling_keys: 0,
+            dangling_networks: 0,
+        };
+        let blocked = restore_blocked(&changes, &file, &preview, &preview);
+        // The backup's n is another control plane: its trust records must not land in the local n.
+        assert_eq!(blocked.fingerprint_keys, vec!["n/h.example:22".to_string()]);
+        // A password host's leftover key and a jumped target's own network are not used.
+        assert!(blocked.host_ids.is_empty());
     }
 
     #[test]
