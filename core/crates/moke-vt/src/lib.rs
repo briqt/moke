@@ -272,8 +272,9 @@ impl Terminal {
                 let allowed = visible && !(used == 1 && self.hidden_escape);
                 self.hidden_escape = !visible && bytes[used - 1] == 0x1b;
                 bytes = &bytes[used..];
-                if start {
-                    self.osc = Some(Osc::new(allowed));
+                if let Some(mut osc) = start {
+                    osc.restrict(allowed);
+                    self.osc = Some(osc);
                 }
             }
         }
@@ -480,6 +481,39 @@ mod tests {
         assert!(matches!(vt.feed(b"x"), Err(Error::Closed)));
         assert!(matches!(vt.resize(SIZE, None), Err(Error::Closed)));
         assert!(matches!(vt.read_rows(v, 0, 1), Err(Error::Closed)));
+    }
+    #[test]
+    fn narrow_history_preserves_text_when_link_capacity_runs_out() {
+        let mut t = Terminal::new(
+            Size {
+                cols: 20,
+                rows: 6,
+                ..SIZE
+            },
+            2000,
+        )
+        .unwrap();
+        for k in 0..1800 {
+            t.feed(format!("\x1b]8;;urn:link:{k}\x07link{k:04}\x1b]8;;\x07\r\n").as_bytes())
+                .unwrap();
+        }
+        let v = t.feed(b"tail").unwrap().version;
+        for start in (0..1800).step_by(100) {
+            let frame = t.read_rows(v, start - 1795, 100).unwrap();
+            for (n, row) in frame.rows.iter().enumerate() {
+                let k = start + n as i32;
+                let text: String = row.cells.iter().map(|c| c.text.as_str()).collect();
+                assert_eq!(text.trim_end(), format!("link{k:04}"));
+                if let Some(i) = row.cells[0].link_index {
+                    assert_eq!(frame.links[i], format!("urn:link:{k}").as_bytes());
+                }
+            }
+        }
+        assert_eq!(
+            t.select(v, Point { col: 0, row: 5 }, Point { col: 3, row: 5 })
+                .unwrap(),
+            "tail"
+        );
     }
     #[test]
     fn window_charges_a_repeated_link_once() {

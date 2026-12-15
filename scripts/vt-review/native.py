@@ -101,9 +101,11 @@ def build():
     ndk = Path(os.environ["ANDROID_NDK_HOME"])
     require("Pkg.Revision = 30.0.16248370" in (ndk / "source.properties").read_text().splitlines(), "NDK")
     authenticate()
-    patch = LOCK["patch"]
-    changes = Path(__file__).with_name(patch["file"]).read_bytes()
-    require(hashlib.sha256(changes).hexdigest() == patch["sha256"], patch["file"])
+    patches = []
+    for patch in LOCK["patches"]:
+        changes = Path(__file__).with_name(patch["file"]).read_bytes()
+        require(hashlib.sha256(changes).hexdigest() == patch["sha256"], patch["file"])
+        patches.append(changes)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="vt-") as tmp:
         work = Path(tmp).resolve()
@@ -111,8 +113,10 @@ def build():
         os.environ["ZIG_LOCAL_CACHE_DIR"] = str(work / "cache")
         zig, src, deps, dirs = prepare(work)
         subprocess.run(["git", "apply", "--whitespace=error", "-"], cwd=src,
-                       input=changes, check=True)
-        verify(src / "src/terminal/Terminal.zig", patch["terminal_zig_sha256"])
+                       input=b"".join(patches), check=True)
+        for patch in LOCK["patches"]:
+            for name, digest in patch["outputs"].items():
+                verify(src / name, digest)
         os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(work / "global")
         notices(zig, src, dirs)
         shutil.copytree(src / "include/ghostty", OUTPUT / "include/ghostty")

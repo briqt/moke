@@ -162,7 +162,7 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     if (rc != GHOSTTY_SUCCESS) return -1;
     if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
         ghostty_terminal_vt_write(v->term, (const uint8_t *)"\030", 1);
-        return 1;
+        return stop.introducer == GHOSTTY_TERMINAL_STRING_INTRODUCER_ESC ? 1 : 3;
     }
     return stop.introducer == GHOSTTY_TERMINAL_STRING_INTRODUCER_ESC ? 2 : 0;
 }

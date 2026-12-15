@@ -1,0 +1,29 @@
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -781,5 +781,8 @@
+                 if (self.effects.reset) |func| func(self);
+             },
+-            .start_hyperlink => try self.terminal.screens.active.startHyperlink(value.uri, value.id),
++            .start_hyperlink => self.terminal.screens.active.startHyperlink(value.uri, value.id) catch |err| switch (err) {
++                error.OutOfSpace => self.terminal.screens.active.endHyperlink(),
++                error.OutOfMemory => return error.OutOfMemory,
++            },
+             .end_hyperlink => self.terminal.screens.active.endHyperlink(),
+             .semantic_prompt => try self.semanticPrompt(value),
+--- a/src/terminal/parse_table.zig
++++ b/src/terminal/parse_table.zig
+@@ -76,9 +76,9 @@
+         single(&result, 0x9F, source, .sos_pm_apc_string, .none);
+
+-        // anywhere => csi_entry
+-        single(&result, 0x9B, source, .csi_entry, .none);
+-
+-        // anywhere => dcs_entry
+-        single(&result, 0x90, source, .dcs_entry, .none);
++        // Ignore 8-bit CSI
++        single(&result, 0x9B, source, .csi_ignore, .none);
++
++        // Ignore 8-bit DCS
++        single(&result, 0x90, source, .dcs_ignore, .none);
+
+         // anywhere => osc_string

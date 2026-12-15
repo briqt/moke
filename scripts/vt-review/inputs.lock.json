@@ -97,9 +97,21 @@
     "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_Bjoern_Hoehrmann": "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd",
     "https://raw.githubusercontent.com/jacobsandlund/uucode/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses/LICENSE_unicode": "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175"
   },
-  "patch": {
-    "file": "regional-indicators.patch",
-    "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643",
-    "terminal_zig_sha256": "6995271504ff1759dad8b18d806d69cec7afd6277392a49ace37d94bd8c7ae3a"
-  }
+  "patches": [
+    {
+      "file": "regional-indicators.patch",
+      "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643",
+      "outputs": {
+        "src/terminal/Terminal.zig": "6995271504ff1759dad8b18d806d69cec7afd6277392a49ace37d94bd8c7ae3a"
+      }
+    },
+    {
+      "file": "stream-guards.patch",
+      "sha256": "804c018b8a8ae4e8e2b9b0919d81a9ced9587ebbc252bd6092427c17c5fd84d2",
+      "outputs": {
+        "src/terminal/stream_terminal.zig": "57a4abad501a6b40eb303247fd3a399c5513d9c6aba78f48d6acfaba38236d30",
+        "src/terminal/parse_table.zig": "54f8641d409287c2d8dc87dd79b7e9a05f8ff5cc078828d2a7f26d454af5cc3f"
+      }
+    }
+  ]
 }

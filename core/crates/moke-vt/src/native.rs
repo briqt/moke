@@ -203,7 +203,11 @@ impl Native {
         check(unsafe { vt_view(self.handle.as_ptr(), &mut view) })?;
         Ok(view)
     }
-    pub fn write(&mut self, bytes: &[u8], events: &mut Vec<Effect>) -> Result<(usize, bool)> {
+    pub fn write(
+        &mut self,
+        bytes: &[u8],
+        events: &mut Vec<Effect>,
+    ) -> Result<(usize, Option<Osc>)> {
         let first_event = events.len();
         let mut used = 0;
         let rc = unsafe {
@@ -220,7 +224,14 @@ impl Native {
             // Later bytes in this write can already have emitted other effects.
             events.insert(first_event, effect);
         }
-        Ok((used, rc == 1))
+        Ok((
+            used,
+            match rc {
+                1 => Some(Osc::new(true)),
+                3 => Some(Osc::discard()),
+                _ => None,
+            },
+        ))
     }
     pub fn complete(&mut self, bytes: &[u8], events: &mut Vec<Effect>) {
         self.dcs = reply::Dcs::default();
@@ -359,6 +370,10 @@ fn host_capability_replies() {
     };
     let cases: &[(&[u8], &[u8])] = &[
         (b"\x1b[c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+        (b"\x1b\x9bc", b""),
+        (b"\x1b\x9b0c\x1b\x9b5n\x1b\x9b6n", b""),
+        (b"\x1b\x9d10;?\x07\x1b\x90+q436F\x1b\\", b""),
+        (b"\x1b\x90$q\"p\x1b\\\x1b\x9b?7$p\x1b[5n", b"\x1b[0n"),
         (b"\x1b[>0c", b"\x1b[>41;320;0c"),
         (b"\x1bZ\x1b[c\x1bZ", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
         (b"\x05\x1b[?15n\x1b[?26n\x1b[?62n\x1b[?63;42n\x1b[?998n", b""),

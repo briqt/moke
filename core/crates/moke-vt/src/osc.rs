@@ -44,6 +44,17 @@ impl Osc {
         }
     }
 
+    pub fn discard() -> Self {
+        Self {
+            invalid: true,
+            ..Self::new(false)
+        }
+    }
+
+    pub fn restrict(&mut self, visible: bool) {
+        self.visible &= visible;
+    }
+
     pub fn consume(
         &mut self,
         input: &mut &[u8],
