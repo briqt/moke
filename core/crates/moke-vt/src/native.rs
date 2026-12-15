@@ -360,6 +360,21 @@ fn host_capability_replies() {
     let cases: &[(&[u8], &[u8])] = &[
         (b"\x1b[c", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
         (b"\x1b[>0c", b"\x1b[>41;320;0c"),
+        (b"\x1bZ\x1b[c\x1bZ", b"\x1b[?64;1;2;6;9;15;18;21;22c"),
+        (b"\x05\x1b[?15n\x1b[?26n\x1b[?62n\x1b[?63;42n\x1b[?998n", b""),
+        (b"\x1b[?2033h\x1b[?2048h\x1b[4$p\x1b[11t\x1b[13t\x1b[20t\x1b[21t", b""),
+        (b"\x1b[14t\x1b[16t\x1b[18t\x1b[19t", b"\x1b[4;80;160t\x1b[6;16;8t\x1b[8;5;20t\x1b[9;5;20t"),
+        (b"\x1b[2;5r\x1b[?6h\x1b[6n\x1b[?6n", b"\x1b[1;1R\x1b[?1;1;1R"),
+        (b"\x1b[?1049h\x1b[?47$p\x1b[?1049$p", b"\x1b[?47;2$y\x1b[?1049;1$y"),
+        (b"\x1b[?1003h\x1b[?1002$p\x1b[?1003$p", b"\x1b[?1002;2$y\x1b[?1003;1$y"),
+        (b"\x1b[?2027$p\x1b[?2027h\x1b[?2027$p", b"\x1b[?2027;0$y\x1b[?2027;0$y"),
+        (b"\x1b[?2048h\x1b[?2048$p\x1b[?7$p", b"\x1b[?2048;0$y\x1b[?7;1$y"),
+        (b"\x1bP$qm\x1b\\\x1bP$qx\x1b\\\x1bP$q\"p\x18", b""),
+        (b"\x1bP$q\"p\x1b\\\x1b[5n\x1bP$q\"p\x1b\\", b"\x1bP1$r64;1\"p\x1b\\\x1b[0n\x1bP1$r64;1\"p\x1b\\"),
+        (b"\x1bP+q544E;524742;436F;5A5A\x1b\\", b"\x1bP1+r524742=38\x1b\\\x1bP1+r436F=323536\x1b\\"),
+        (b"\x1b]4;1;?\x07\x1b]21;foreground=?\x1b\\\x1b]52;c;?\x07", b""),
+        (b"\x1b]10;?;?;?\x07", b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:0000/0000/0000\x07\x1b]12;rgb:ffff/ffff/ffff\x07"),
+        (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
         (b"\x1b[?u", b""),
         (b"\x1b[>3u\x1b[?u", b""),
         (b"\x1b[=c", b""),
@@ -387,6 +402,10 @@ fn host_capability_replies() {
                 }
             }
             assert_eq!(replies, expected, "{query:?} chunk {chunk_size}");
+            if query.starts_with(b"\x1b[?2033h") {
+                let resized = t.resize(Size { rows: 6, ..size }, None).unwrap();
+                assert!(resized.events.is_empty());
+            }
         }
     }
 }

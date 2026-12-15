@@ -127,3 +127,19 @@ fn colors(mut bytes: &[u8]) -> bool {
     }
     true
 }
+
+#[test]
+fn unexpected_or_compound_reports_fail_closed() {
+    for bytes in [
+        b"\x1b[?62;22c".as_slice(), // no confirmed CSI query
+        b"\x1b[4;1;2;3t",
+        b"\x1b[1;2R\x1b[0n",
+        b"\x1b[?7;1;2$y",
+        b"\x1bP1+r524742=39\x1b\\",
+        b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]4;1;?\x07",
+        b"\x1b]10;rgb:ffff/ffff/ffff",
+        b"other",
+    ] {
+        assert!(filter(Source::Report, bytes).is_none());
+    }
+}
