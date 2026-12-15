@@ -302,12 +302,14 @@ bool vt_view(Vt *v, View *out) {
 // from the last render update and must be rebound before each use.
 typedef struct {
     GhosttyRenderStateRowId id;
-    uint8_t dirty, wrapped;
+    uint8_t dirty, wrapped, padded;
 } RowStamp;
 
 bool vt_stamps(Vt *v, uint16_t first, RowStamp *out, size_t count) {
     GhosttyRenderStateDirty dirty;
-    if (ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) ||
+    uint16_t cols;
+    if (GET(COLS, &cols) || !cols ||
+        ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) ||
         ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &v->iterator))
         return false;
     for (size_t i = 0; i < first; i++)
@@ -319,17 +321,23 @@ bool vt_stamps(Vt *v, uint16_t first, RowStamp *out, size_t count) {
             ghostty_render_state_row_get(v->iterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &changed))
             return false;
         out[i].dirty = changed || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
-        // Wrap metadata may change without a visual dirty signal. Read the
-        // current grid rather than the render snapshot for this bit.
+        // Wrap and trailing padding can change without a visual dirty
+        // signal. Read both from the last column of the live grid.
         GhosttyPoint pos = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
+        pos.value.coordinate.x = cols - 1;
         pos.value.coordinate.y = first + i;
         GhosttyGridRef ref;
         GhosttyRow row;
+        GhosttyCell cell;
+        GhosttyCellWide wide;
         bool wrapped;
         if (ghostty_terminal_grid_ref(v->term, pos, &ref) ||
             ghostty_grid_ref_row(&ref, &row) ||
-            ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped)) return false;
+            ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped) ||
+            ghostty_grid_ref_cell(&ref, &cell) ||
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide)) return false;
         out[i].wrapped = wrapped;
+        out[i].padded = wide == GHOSTTY_CELL_WIDE_SPACER_HEAD;
     }
     return true;
 }

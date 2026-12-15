@@ -96,7 +96,8 @@ impl Terminal {
                     || (i >= history
                         && stamp.dirty == 0
                         && stamp.id == b.rows[i].id
-                        && stamp.wrapped == b.rows[i].wrapped))
+                        && stamp.wrapped == b.rows[i].wrapped
+                        && stamp.padded == b.rows[i].padded))
             {
                 put(&mut out, 0);
                 continue;
@@ -213,6 +214,26 @@ mod tests {
     }
     fn int(data: &mut &[u8]) -> i32 {
         i32::from_le_bytes(take(data))
+    }
+
+    #[test]
+    fn overwriting_wrapped_wide_char_invalidates_previous_row_padding() {
+        let size = Size {
+            cols: 8,
+            rows: 3,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut t = Terminal::new(size, 100).unwrap();
+        let first_tag = |bytes: &[u8]| int(&mut &bytes[36 + 259 * 4..]);
+        let base = t.feed("\x1b[1;8H界".as_bytes()).unwrap().version;
+        assert_eq!(first_tag(&t.packed_rows(base, 0, 3, None).unwrap()), 0x87);
+
+        let next = t.feed(b"\ra").unwrap().version;
+        let delta = t.packed_rows(next, 0, 3, Some(base)).unwrap();
+        let full = t.packed_rows(next, 0, 3, None).unwrap();
+        assert_eq!(first_tag(&full), 0x83);
+        assert_eq!(first_tag(&delta), first_tag(&full));
     }
 
     #[test]

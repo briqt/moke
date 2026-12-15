@@ -39,6 +39,7 @@ pub(super) struct RowStamp {
     pub id: [u64; 2],
     pub dirty: u8,
     pub wrapped: u8,
+    pub padded: u8,
 }
 
 unsafe extern "C" {
