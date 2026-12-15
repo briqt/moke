@@ -45,7 +45,7 @@ unsafe extern "C" {
     fn vt_resolve(mark: Handle, x: *mut u16, y: *mut u32) -> bool;
     fn ghostty_tracked_grid_ref_free(mark: Handle);
     fn vt_write(v: Handle, sink: Handle, p: *const u8, n: usize, used: *mut usize) -> i32;
-    fn vt_osc(v: Handle, sink: Handle, p: *const u8, n: usize);
+    fn vt_complete(v: Handle, sink: Handle, p: *const u8, n: usize);
     fn vt_cell(
         v: Handle,
         x: u16,
@@ -161,9 +161,9 @@ impl Native {
         check(rc >= 0 && (1..=bytes.len()).contains(&used))?;
         Ok((used, rc == 1))
     }
-    pub fn osc(&mut self, bytes: &[u8], events: &mut Vec<Effect>) {
+    pub fn complete(&mut self, bytes: &[u8], events: &mut Vec<Effect>) {
         unsafe {
-            vt_osc(
+            vt_complete(
                 self.0.as_ptr(),
                 std::ptr::from_mut(events).cast(),
                 bytes.as_ptr(),
@@ -237,5 +237,26 @@ impl Native {
             });
         }
         Ok(row)
+    }
+}
+
+#[cfg(feature = "replay")]
+impl Terminal {
+    pub fn input_probe(&self) -> Result<Vec<Vec<u8>>> {
+        unsafe extern "C" {
+            fn vt_probe_terminal(v: Handle) -> Handle;
+            fn vt_probe_input(t: Handle, i: u32, out: *mut u8, cap: usize, len: *mut usize)
+            -> bool;
+        }
+        let v = self.engine()?;
+        let term = unsafe { vt_probe_terminal(v.0.as_ptr()) };
+        (0..9)
+            .map(|i| {
+                let mut buf = [0u8; 128];
+                let mut n = 0;
+                check(unsafe { vt_probe_input(term, i, buf.as_mut_ptr(), buf.len(), &mut n) })?;
+                Ok(buf[..n].to_vec())
+            })
+            .collect()
     }
 }

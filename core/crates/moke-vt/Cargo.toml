@@ -10,3 +10,10 @@ base64ct = { version = "=1.8.3", features = ["alloc"] }
 
 [build-dependencies]
 cc = "=1.13.0"
+
+[features]
+replay = []
+
+[[example]]
+name = "replay"
+required-features = ["replay"]

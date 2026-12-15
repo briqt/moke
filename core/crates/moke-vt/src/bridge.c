@@ -61,6 +61,7 @@ Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
     v->emit = emit;
     size_t bytes = history ? SIZE_MAX : 0;
     GhosttyTerminalModeConfig cluster = {GHOSTTY_MODE_GRAPHEME_CLUSTER, false};
+    GhosttyTerminalModeConfig scroll = {GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL, false};
     GhosttyColorRgb light = {255,255,255}, dark = {0,0,0};
     if (ghostty_terminal_new(NULL, &v->term, cols, rows) ||
         ghostty_render_state_new(NULL, &v->render) ||
@@ -68,7 +69,7 @@ Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
         SET(TITLE_CHANGED, title) || SET(RESET, reset) || SET(SIZE, size_report) ||
         SET(SCROLLBACK_MAX_LINES, &history) || SET(SCROLLBACK_MAX_BYTES, &bytes) ||
         SET(COLOR_FOREGROUND, &light) || SET(COLOR_BACKGROUND, &dark) ||
-        SET(COLOR_CURSOR, &light) || SET(MODE_DEFAULT, &cluster)) {
+        SET(COLOR_CURSOR, &light) || SET(MODE_DEFAULT, &scroll) || SET(MODE_DEFAULT, &cluster)) {
         vt_free(v);
         return NULL;
     }
@@ -101,7 +102,7 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
     return rc == GHOSTTY_SUCCESS ? 1 : (rc == GHOSTTY_NO_VALUE ? 0 : -1);
 }
 
-void vt_osc(Vt *v, void *sink, const uint8_t *p, size_t n) {
+void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {
     v->sink = sink;
     ghostty_terminal_vt_write(v->term, p, n);
     v->sink = NULL;
@@ -223,3 +224,7 @@ int vt_cell(Vt *v, uint16_t x, uint32_t y, Cell *out,
     if ((a && a != GHOSTTY_OUT_OF_SPACE) || (b && b != GHOSTTY_OUT_OF_SPACE)) return -1;
     return a || b;
 }
+
+#ifdef VT_REPLAY
+GhosttyTerminal vt_probe_terminal(Vt *v) { return v->term; }
+#endif

@@ -17,7 +17,12 @@ fn main() {
     let headers = root.join("include");
     println!("cargo:rerun-if-changed={}", headers.display());
     println!("cargo:rerun-if-changed=src/bridge.c");
-    cc::Build::new()
+    println!("cargo:rerun-if-changed=src/input_probe.c");
+    let mut build = cc::Build::new();
+    if cfg!(feature = "replay") {
+        build.file("src/input_probe.c").define("VT_REPLAY", None);
+    }
+    build
         .include(headers)
         .file("src/bridge.c")
         .std("c11")

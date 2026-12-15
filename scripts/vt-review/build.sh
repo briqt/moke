@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: MOKE_VT_ROOT=<versioned release directory> bash scripts/vt-review/build.sh
+# Usage: MOKE_VT_ROOT=<versioned release directory> bash scripts/vt-review/build.sh [--host CAPTURE_DIR]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${MOKE_VT_ROOT:?set the directory containing the pinned release files}"
@@ -11,6 +11,11 @@ export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
 
 # Give the existing builder, Gradle source sets and all preBuild checks
 # one private project root. Never switch the normal artifact symlink.
+if [[ $# -ne 0 ]]; then
+    [[ $# -eq 2 && $1 == --host ]] || { echo "Usage: $0 [--host CAPTURE_DIR]" >&2; exit 1; }
+    captures="$(cd "$2" && pwd -P)"
+    case "$captures/" in "$PWD"/*) echo "Use an external capture directory" >&2; exit 1;; esac
+fi
 mkdir -p build/vt-review
 project="$(mktemp -d "$PWD/build/vt-review/project.XXXXXXXX")"
 echo "Project: $project"
@@ -66,6 +71,9 @@ export MOKE_VT_NATIVE="$project/core/crates/moke-vt/native"
 mkdir -p "$MOKE_VT_NATIVE"
 cp scripts/vt-review/{build.sh,native.py,inputs.lock.json} "$MOKE_VT_NATIVE/"
 python3 "$MOKE_VT_NATIVE/native.py" "$MOKE_VT_NATIVE"
+if [[ $# -ne 0 ]]; then
+    exec bash scripts/vt-review/host.sh "$captures"
+fi
 cp "$MOKE_VT_NATIVE/NOTICES.txt" app/src/main/assets/vt-notices.txt
 bash scripts/build-rust-core.sh
 ./gradlew --offline --no-build-cache :app:assembleDebug

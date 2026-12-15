@@ -82,9 +82,11 @@ impl Osc {
     }
 
     fn finish(&self, end: &[u8], native: &mut Native, events: &mut Vec<Effect>) {
-        let Some(sep) = self.bytes.iter().position(|&b| b == b';') else {
-            return;
-        };
+        let sep = self
+            .bytes
+            .iter()
+            .position(|&b| b == b';')
+            .unwrap_or(self.bytes.len());
         let cmd = &self.bytes[..sep];
         if !cmd.iter().all(u8::is_ascii_digit) || cmd.is_empty() {
             return;
@@ -103,7 +105,10 @@ impl Osc {
             }
             return;
         };
-        let body = &frame[sep + 1..];
+        if sep == frame.len() && !matches!(id, Some(0..=2 | 104 | 110..=112)) {
+            return;
+        }
+        let body = frame.get(sep + 1..).unwrap_or_default();
         match id {
             Some(7) => events.push(Effect::Directory(body.into())),
             Some(9) => {
@@ -128,7 +133,7 @@ impl Osc {
             // Only terminal-local title, link and color operations are forwarded.
             Some(0..=2 | 4 | 8 | 10..=12 | 104 | 110..=112) => {
                 let bytes = [b"\x1b]".as_slice(), &self.bytes, end].concat();
-                native.osc(&bytes, events);
+                native.complete(&bytes, events);
             }
             _ => {}
         }

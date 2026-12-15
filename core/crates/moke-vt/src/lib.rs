@@ -137,7 +137,6 @@ pub struct Terminal {
     native: Option<Native>,
     size: Size,
     total: usize,
-    palette: Option<Box<Palette>>,
     version: u64,
     sequence: u64,
     epoch: u64,
@@ -158,7 +157,6 @@ impl Terminal {
             native: Some(engine),
             size,
             total,
-            palette: None,
             version: 0,
             sequence: 0,
             epoch: 0,
@@ -208,22 +206,26 @@ impl Terminal {
         let mut native = self.native.take().ok_or(Error::Closed)?;
         native.set_palette(&colors)?;
         self.native = Some(native);
-        self.palette = Some(Box::new(colors));
         Ok(self.change(Vec::new(), None))
     }
     pub fn reset(&mut self) -> Result<Change> {
-        self.engine()?;
-        // A fresh parser also discards partial UTF-8, CSI and OSC sequences.
-        let mut native = Native::new(self.size, self.total - self.size.rows as usize)?;
-        if let Some(colors) = &self.palette {
-            native.set_palette(colors)?;
-        }
+        let mut native = self.native.take().ok_or(Error::Closed)?;
+        // The local reset preserves the active grid and cursor. Cancel the
+        // partial sequence, issue DECSTR, then clear modes it leaves intact.
+        let mut effects = Vec::new();
+        native.complete(
+            b"\x18\x1b[!p\x1b[?5;9;1000;1002;1003;1004;1005;1006;1007;1015;1016;2004;2026;2027l\
+              \x1b]8;;\x1b\\\x1b]110\x07\x1b]111\x07\x1b]112\x07",
+            &mut effects,
+        );
+        native.screen()?;
+        effects.push(Effect::Reset);
         self.native = Some(native);
         self.osc = None;
         self.hidden_escape = false;
         self.epoch += 1;
         self.shift = 0;
-        Ok(self.change(vec![Effect::Reset], None))
+        Ok(self.change(effects, None))
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Change> {
         self.feed_with_visibility(bytes, false)
@@ -425,6 +427,11 @@ mod tests {
             vt.read_rows(vt.version(), -2, 1).unwrap().rows[0].cells[0].text,
             "1"
         );
+        vt.feed(b"\x1b[?2027;1007;2004h\x1b]52;c;").unwrap();
+        let v = vt.reset().unwrap().version;
+        let f = vt.read_rows(v, -2, 1).unwrap();
+        assert_eq!(f.rows[0].cells[0].text, "1");
+        assert!(!f.modes.cluster && !f.modes.alternate_scroll && !f.modes.paste);
         vt.close().unwrap();
         assert_eq!(frame.rows[0].cells[0].text, "界");
         assert!(matches!(vt.reset(), Err(Error::Closed)));
