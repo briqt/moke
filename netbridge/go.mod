@@ -1,10 +1,10 @@
 module github.com/briqt/moke/netbridge
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	tailscale.com v1.106.4
 )
 
@@ -46,7 +46,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
 	golang.org/x/mod v0.43.0 // indirect
