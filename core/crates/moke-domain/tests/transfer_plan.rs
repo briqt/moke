@@ -155,10 +155,19 @@ fn completion_requires_eof_closed_streams_and_consistent_lengths() {
             actual: 60
         }
     );
+    assert_eq!(
+        finish_transfer(TransferFacts {
+            pos: 0,
+            expected: None,
+            ..f
+        }),
+        Unverifiable
+    );
     for size in [0, 60, i64::MAX] {
         let done = TransferFacts {
             pos: size,
             expected: Some(size),
+            target_size: Some(size),
             ..f
         };
         assert_eq!(finish_transfer(done), Completed { pos: size });

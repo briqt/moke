@@ -244,6 +244,10 @@ pub fn finish_transfer(f: TransferFacts) -> TransferResult {
     if !f.eof {
         return failed(TransferStage::Read);
     }
+    // With no data acknowledgements, an empty destination needs independent evidence.
+    if f.pos == 0 && f.target_size.is_none() {
+        return Unverifiable;
+    }
     Completed { pos: f.pos }
 }
 

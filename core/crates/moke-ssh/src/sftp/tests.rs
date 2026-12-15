@@ -305,3 +305,28 @@ fn permissions_are_sent_on_the_handle_and_verified_even_for_zero() {
 }
 
 mod saves;
+
+#[test]
+fn transfer_samples_fill_short_reads_at_the_requested_offset_only() {
+    block_on(async {
+        let (_client, file, mut peer) = fixture_with_limits(true, BLOCK as u64).await;
+        for pos in [7, 65536, 65537, 2_147_483_651u64] {
+            let size = pos.min(65536);
+            let sample = vec![42; size as usize];
+            let (matched, ()) = tokio::join!(file.matches_tail(pos, &sample), async {
+                let mut cursor = pos - size;
+                while cursor < pos {
+                    let Packet::Read(read) = request(&mut peer).await else {
+                        panic!()
+                    };
+                    assert_eq!(read.offset, cursor);
+                    assert!(cursor + read.len as u64 <= pos);
+                    let count = read.len.min(9973) as usize;
+                    reply_data(&mut peer, read.id, &sample[..count]).await;
+                    cursor += count as u64;
+                }
+            });
+            assert!(matched.unwrap());
+        }
+    });
+}

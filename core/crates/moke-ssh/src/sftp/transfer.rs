@@ -60,7 +60,10 @@ impl SftpFile {
         let mut matched = 0;
         while matched < sample.len() {
             let data = self
-                .read_at(offset + matched as u64, (sample.len() - matched) as u32)
+                .read_at(
+                    offset + matched as u64,
+                    (sample.len() - matched).min(super::BLOCK) as u32,
+                )
                 .await?;
             if data.is_empty() || !sample[matched..].starts_with(&data) {
                 return Ok(false);
@@ -70,7 +73,7 @@ impl SftpFile {
         Ok(true)
     }
 
-    async fn matches_tail(&self, offset: u64, sample: &[u8]) -> Result<bool, SshError> {
+    pub(super) async fn matches_tail(&self, offset: u64, sample: &[u8]) -> Result<bool, SshError> {
         let len = offset.min(SAMPLE);
         if sample.len() as u64 != len {
             return Ok(false);
