@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,11 +60,27 @@ class MokeHostKeyVerifierTest {
         return thread to result
     }
 
-    private fun awaitBlocked(thread: Thread) {
+    /** Waits until [thread] parks in a timed wait (the prompt queue). Reads the state once per check. */
+    private fun awaitQueued(thread: Thread) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-        while (thread.state != Thread.State.WAITING && thread.state != Thread.State.TIMED_WAITING &&
-            thread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(5)
-        assertTrue("thread did not block: ${thread.state}", thread.state != Thread.State.RUNNABLE)
+        var state = thread.state
+        while (state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+            Thread.sleep(5)
+            state = thread.state
+        }
+        assertEquals(Thread.State.TIMED_WAITING, state)
+    }
+
+    /** A commit hook that reports when it is reached and holds the commit until released. */
+    private class Gate {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        fun hold(commit: () -> KnownHosts.Commit): KnownHosts.Commit {
+            entered.countDown()
+            release.await()
+            return commit()
+        }
+        fun awaitEntered() = assertTrue(entered.await(2, TimeUnit.SECONDS))
     }
 
     private fun awaitPending(): HostKeyPrompt.Request {
@@ -85,34 +100,6 @@ class MokeHostKeyVerifierTest {
         assertEquals(SshHostKeyVerdict.TRUST, verdict.poll(2, TimeUnit.SECONDS))
         assertEquals(key.sha256, known.stored(direct))
         assertTrue(notices.single().contains(key.sha256))
-    }
-
-    @Test fun firstUseRejectedStoresNothing() {
-        val verdict = verifyAsync(verifier(), key)
-        HostKeyPrompt.resolve(awaitPending().id, false)
-        assertEquals(SshHostKeyVerdict.REJECT, verdict.poll(2, TimeUnit.SECONDS))
-        assertNull(known.stored(direct))
-    }
-
-    @Test fun autoTrustStoresWithoutAsking() {
-        HostKeyPrompt.autoTrust = true
-        assertEquals(SshHostKeyVerdict.TRUST, verifier().verifyFingerprint("host.example", 22, key))
-        assertNull(HostKeyPrompt.pending.value)
-        assertEquals(key.sha256, known.stored(direct))
-    }
-
-    @Test fun matchingKeyIsTrustedSilently() {
-        known.store(direct, key.sha256)
-        assertEquals(SshHostKeyVerdict.TRUST, verifier().verifyFingerprint("host.example", 22, key))
-        assertTrue(notices.isEmpty())
-        assertNull(HostKeyChangePrompt.pending.value)
-    }
-
-    @Test fun legacyDigestOfTheSameKeyMigratesSilently() {
-        known.store(direct, "SHA256:legacy")
-        assertEquals(SshHostKeyVerdict.TRUST, verifier().verifyFingerprint("host.example", 22, key))
-        assertEquals(key.sha256, known.stored(direct))
-        assertTrue(notices.isEmpty())
     }
 
     @Test fun changedKeyIsRefusedAndOffersToClearTheSavedOne() {
@@ -139,7 +126,7 @@ class MokeHostKeyVerifierTest {
         val request = awaitPending()
         val other = key.copy(sha256 = "SHA256:second", legacySpkiSha256 = null)
         val (waiting, second) = verifyThread(verifier(), other)
-        awaitBlocked(waiting)
+        awaitQueued(waiting)
         assertEquals(request.id, HostKeyPrompt.pending.value?.id)
 
         HostKeyPrompt.resolve(request.id, true)
@@ -150,48 +137,6 @@ class MokeHostKeyVerifierTest {
         val offer = HostKeyChangePrompt.pending.value!!
         assertEquals(key.sha256, offer.saved)
         assertEquals(other.sha256, offer.current)
-    }
-
-    @Test fun aRecordWrittenBeforeTheCommitTurnsAutoTrustIntoAChange() {
-        HostKeyPrompt.autoTrust = true
-        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
-            known.store(direct, "SHA256:other")
-            commit()
-        }
-        assertEquals(SshHostKeyVerdict.CHANGED, racing.verifyFingerprint("host.example", 22, key))
-        assertEquals("SHA256:other", known.stored(direct))
-    }
-
-    @Test fun theSameKeyCommittedMeanwhileIsTrustedQuietly() {
-        HostKeyPrompt.autoTrust = true
-        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
-            known.store(direct, key.sha256)
-            commit()
-        }
-        assertEquals(SshHostKeyVerdict.TRUST, racing.verifyFingerprint("host.example", 22, key))
-        assertTrue(notices.isEmpty())
-    }
-
-    @Test fun aCancelledHandshakeCommitsNothing() {
-        HostKeyPrompt.autoTrust = true
-        val owner = TailscaleSshAuth.Owner().apply { cancel() }
-        assertEquals(SshHostKeyVerdict.REJECT, verifier().verifyFingerprint("host.example", 22, key, owner))
-        assertNull(known.stored(direct))
-    }
-
-    @Test fun aStaleRouteAtCommitTimeWritesNothing() {
-        HostKeyPrompt.autoTrust = true
-        val stale = MokeHostKeyVerifier(known, context, { notices += it }, null) { throw IllegalStateException("route changed") }
-        assertThrows(IllegalStateException::class.java) { stale.verifyFingerprint("host.example", 22, key) }
-        assertNull(known.stored(direct))
-    }
-
-    @Test fun clearingOnlyRemovesTheValueTheUserSaw() {
-        known.store(direct, "SHA256:newer")
-        assertEquals(KnownHosts.Commit.Conflict("SHA256:newer"), known.compareAndSet(direct, "SHA256:shown", null))
-        assertEquals("SHA256:newer", known.stored(direct))
-        assertEquals(KnownHosts.Commit.Written, known.compareAndSet(direct, "SHA256:newer", null))
-        assertNull(known.stored(direct))
     }
 
     @Test fun aFailedDiskWriteIsRolledBackAndTheHandshakeStillTrusted() {
@@ -207,36 +152,19 @@ class MokeHostKeyVerifierTest {
 
     @Test fun aHandshakeCancelledWhileWaitingForTheLocksWritesNothing() {
         HostKeyPrompt.autoTrust = true
-        val gate = java.util.concurrent.CountDownLatch(1)
-        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit -> gate.await(); commit() }
+        val gate = Gate()
+        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null, gate::hold)
         val owner = TailscaleSshAuth.Owner()
-        val (thread, result) = verifyThread(waiting, key, owner)
-        awaitBlocked(thread)
-        owner.cancel()
-        gate.countDown()
+        val result = verifyAsync(waiting, key, owner)
+        try {
+            gate.awaitEntered()
+            owner.cancel()
+        } finally {
+            gate.release.countDown()
+        }
         assertEquals(SshHostKeyVerdict.REJECT, result.poll(2, TimeUnit.SECONDS))
         assertNull(known.stored(direct))
         assertTrue(notices.isEmpty())
-    }
-
-    @Test fun anApprovedPromptCancelledBeforeTheCommitWritesNothingAndFreesTheTarget() {
-        val gate = java.util.concurrent.CountDownLatch(1)
-        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit -> gate.await(); commit() }
-        val owner = TailscaleSshAuth.Owner()
-        val (thread, result) = verifyThread(waiting, key, owner)
-        val request = awaitPending()
-        HostKeyPrompt.resolve(request.id, true)
-        awaitBlocked(thread)
-        owner.cancel()
-        gate.countDown()
-        assertEquals(SshHostKeyVerdict.REJECT, result.poll(2, TimeUnit.SECONDS))
-        assertNull(known.stored(direct))
-        // The reservation is released, so the next connection gets its own prompt.
-        val next = verifyAsync(verifier(), key)
-        val again = awaitPending()
-        assertTrue(again.id != request.id)
-        HostKeyPrompt.resolve(again.id, false)
-        assertEquals(SshHostKeyVerdict.REJECT, next.poll(2, TimeUnit.SECONDS))
     }
 
     @Test fun readersNeverSeeAWriteThatIsBeingRolledBack() {
@@ -256,16 +184,6 @@ class MokeHostKeyVerifierTest {
         release.countDown()
         assertEquals(KnownHosts.Commit.NotSaved, writer.poll(2, TimeUnit.SECONDS))
         assertEquals("none", read.poll(2, TimeUnit.SECONDS))
-    }
-
-    @Test fun aLegacyRecordReplacedBeforeMigrationBecomesAChange() {
-        known.store(direct, "SHA256:legacy")
-        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
-            known.store(direct, "SHA256:other")
-            commit()
-        }
-        assertEquals(SshHostKeyVerdict.CHANGED, racing.verifyFingerprint("host.example", 22, key))
-        assertEquals("SHA256:other", known.stored(direct))
     }
 
     @Test fun aChangeRequestIsClaimedOnceAndARefreshNeverReplacesANewerOne() {

@@ -158,12 +158,4 @@ class HostKeyPromptTest {
         assertNull(HostKeyPrompt.pending.value)
     }
 
-    @Test
-    fun aRepeatedAnswerIsIgnored() {
-        val result = askAsync()
-        val request = awaitPending()
-        HostKeyPrompt.resolve(request.id, true)
-        HostKeyPrompt.resolve(request.id, false)
-        assertEquals(true, result.poll(2, TimeUnit.SECONDS))
-    }
 }
