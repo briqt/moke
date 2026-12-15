@@ -1454,6 +1454,10 @@ dependencies = [
 [[package]]
 name = "moke-vt"
 version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "cc",
+]
 
 [[package]]
 name = "multiversion_no_op"

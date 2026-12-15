@@ -12,7 +12,17 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MOKE_VT_NATIVE");
     let root = env::var_os("MOKE_VT_NATIVE")
         .expect("missing MOKE_VT_NATIVE: use this feature only through scripts/vt-review/build.sh");
-    let dir = PathBuf::from(root).join(platform);
+    let root = PathBuf::from(root);
+    let dir = root.join(platform);
+    let headers = root.join("include");
+    println!("cargo:rerun-if-changed={}", headers.display());
+    println!("cargo:rerun-if-changed=src/bridge.c");
+    cc::Build::new()
+        .include(headers)
+        .file("src/bridge.c")
+        .std("c11")
+        .flag("-fvisibility=hidden")
+        .compile("vt_bridge");
     let archive = dir.join("libghostty-vt.a");
     assert!(archive.is_file(), "missing {}", archive.display());
     println!("cargo:rerun-if-changed={}", archive.display());

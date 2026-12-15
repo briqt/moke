@@ -109,6 +109,7 @@ def build():
         zig, src, deps, dirs = prepare(work)
         os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(work / "global")
         notices(zig, src, dirs)
+        shutil.copytree(src / "include/ghostty", OUTPUT / "include/ghostty")
         for name, target in (("host", "aarch64-macos"), ("android", "aarch64-linux-android.30")):
             prefix = work / name
             subprocess.run([*OFFLINE, zig, "build", "--system", deps, "--prefix", prefix,

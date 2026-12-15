@@ -1,30 +1,489 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::ffi::{c_int, c_void};
-use std::ptr;
+//! Single-owner terminal. No borrowed native view crosses the public boundary.
 
-unsafe extern "C" {
-    fn ghostty_terminal_new(
-        allocator: *const c_void,
-        terminal: *mut *mut c_void,
-        cols: u16,
-        rows: u16,
-    ) -> c_int;
-    fn ghostty_terminal_vt_write(terminal: *mut c_void, data: *const u8, len: usize);
-    fn ghostty_terminal_free(terminal: *mut c_void);
+mod native;
+mod osc;
+use native::Native;
+use osc::Osc;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Closed,
+    Stale,
+    Bounds,
+    Limit,
+    Native,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+pub type Palette = [[u8; 3]; 259];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+impl Size {
+    fn validate(self) -> Result<()> {
+        if self.cols < 2
+            || self.rows < 2
+            || self.cell_width == 0
+            || self.cell_height == 0
+            || usize::from(self.cols) * usize::from(self.rows) > 1_048_576
+        {
+            Err(Error::Bounds)
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Point {
+    pub row: i32,
+    pub col: u16,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Reply(Vec<u8>),
+    Bell,
+    Title(String),
+    Directory(String),
+    Notification(Option<String>, String),
+    Clipboard(String),
+    Reset,
+}
+#[derive(Debug)]
+pub struct Event {
+    pub sequence: u64,
+    pub effect: Effect,
+}
+#[derive(Debug)]
+pub struct Change {
+    pub version: u64,
+    pub events: Vec<Event>,
+    pub anchor: Option<Point>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Width {
+    Single,
+    Double,
+    Tail,
+    Padding,
+}
+#[derive(Debug)]
+pub struct Style {
+    /// -1 means default, 0..255 denotes a palette entry, bit 24 marks explicit RGB.
+    pub fg: i32,
+    pub bg: i32,
+    pub underline: i32,
+    /// Bold, italic, faint, blink, inverse, invisible, strike, overline; underline in bits 8..10.
+    pub flags: u16,
+    pub protected: bool,
+}
+#[derive(Debug)]
+pub struct Cell {
+    pub col: u16,
+    pub text: String,
+    pub width: Width,
+    pub style: Style,
+    pub link: Option<Vec<u8>>,
+}
+#[derive(Debug)]
+pub struct Row {
+    pub wrapped: bool,
+    pub cells: Vec<Cell>,
+}
+#[derive(Debug)]
+pub struct Modes {
+    pub cursor_keys: bool,
+    pub keypad: bool,
+    pub mouse: bool,
+    pub button_motion: bool,
+    pub any_motion: bool,
+    pub sgr: bool,
+    pub alternate_scroll: bool,
+    pub paste: bool,
+    pub cluster: bool,
+    pub reverse: bool,
+    pub keyboard: u8,
+}
+#[derive(Debug)]
+pub struct Frame {
+    pub version: u64,
+    pub epoch: u64,
+    pub alternate: bool,
+    pub history: usize,
+    pub shift: u64,
+    pub size: Size,
+    pub cursor: Point,
+    pub visible: bool,
+    pub pending_wrap: bool,
+    /// Bar, block, underline, hollow block.
+    pub shape: u8,
+    pub colors: Palette,
+    pub modes: Modes,
+    pub first: i32,
+    pub rows: Vec<Row>,
+}
+
+pub struct Terminal {
+    native: Option<Native>,
+    size: Size,
+    total: usize,
+    palette: Option<Box<Palette>>,
+    version: u64,
+    sequence: u64,
+    epoch: u64,
+    shift: u64,
+    osc: Option<Osc>,
+    hidden_escape: bool,
+}
+
+impl Terminal {
+    /// The total row budget includes the visible primary screen.
+    pub fn new(size: Size, total: usize) -> Result<Self> {
+        size.validate()?;
+        if total > 50_000 || total < usize::from(size.rows) {
+            return Err(Error::Bounds);
+        }
+        let engine = Native::new(size, total - usize::from(size.rows))?;
+        Ok(Self {
+            native: Some(engine),
+            size,
+            total,
+            palette: None,
+            version: 0,
+            sequence: 0,
+            epoch: 0,
+            shift: 0,
+            osc: None,
+            hidden_escape: false,
+        })
+    }
+
+    fn engine(&self) -> Result<&Native> {
+        self.native.as_ref().ok_or(Error::Closed)
+    }
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+    pub fn close(&mut self) -> Result<()> {
+        self.native.take().ok_or(Error::Closed)?;
+        self.osc = None;
+        Ok(())
+    }
+    fn check(&self, version: u64) -> Result<()> {
+        self.engine()?;
+        if version != self.version {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+    fn change(&mut self, effects: Vec<Effect>, anchor: Option<Point>) -> Change {
+        self.version += 1;
+        let events = effects
+            .into_iter()
+            .map(|effect| {
+                self.sequence += 1;
+                Event {
+                    sequence: self.sequence,
+                    effect,
+                }
+            })
+            .collect();
+        Change {
+            version: self.version,
+            events,
+            anchor,
+        }
+    }
+    pub fn set_palette(&mut self, colors: Palette) -> Result<Change> {
+        let mut native = self.native.take().ok_or(Error::Closed)?;
+        native.set_palette(&colors)?;
+        self.native = Some(native);
+        self.palette = Some(Box::new(colors));
+        Ok(self.change(Vec::new(), None))
+    }
+    pub fn reset(&mut self) -> Result<Change> {
+        self.engine()?;
+        // A fresh parser also discards partial UTF-8, CSI and OSC sequences.
+        let mut native = Native::new(self.size, self.total - self.size.rows as usize)?;
+        if let Some(colors) = &self.palette {
+            native.set_palette(colors)?;
+        }
+        self.native = Some(native);
+        self.osc = None;
+        self.hidden_escape = false;
+        self.epoch += 1;
+        self.shift = 0;
+        Ok(self.change(vec![Effect::Reset], None))
+    }
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<Change> {
+        self.feed_with_visibility(bytes, false)
+    }
+
+    /// Clipboard requests require visibility throughout the frame. The host
+    /// must check foreground ownership again when applying the event.
+    pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
+        let mut native = self.native.take().ok_or(Error::Closed)?;
+        let (before, alt) = native.screen()?;
+        let top = if !alt {
+            Some(native.track(0, before as u32)?)
+        } else {
+            None
+        };
+        let mut effects = Vec::new();
+        while !bytes.is_empty() {
+            if let Some(osc) = self.osc.as_mut() {
+                if osc.consume(&mut bytes, visible, &mut native, &mut effects) {
+                    self.osc = None;
+                }
+            } else {
+                let (used, start) = native.write(bytes, &mut effects)?;
+                let allowed = visible && !(used == 1 && self.hidden_escape);
+                self.hidden_escape = !visible && bytes[used - 1] == 0x1b;
+                bytes = &bytes[used..];
+                if start {
+                    self.osc = Some(Osc::new(allowed));
+                }
+            }
+        }
+        let (after, now_alt) = native.screen()?;
+        let moved = top.and_then(|mark| mark.resolve(after));
+        if alt != now_alt
+            || effects.contains(&Effect::Reset)
+            || (!alt && (moved.is_none() || after < before))
+        {
+            self.epoch += 1;
+            self.shift = 0;
+        } else if let Some(p) = moved {
+            self.shift += (-p.row).max(0) as u64;
+        }
+        self.native = Some(native);
+        Ok(self.change(effects, None))
+    }
+    fn depth(&self, raw: usize, alternate: bool) -> usize {
+        if alternate {
+            0
+        } else {
+            raw.min(self.total - self.size.rows as usize)
+        }
+    }
+    pub fn history(&self) -> Result<usize> {
+        let (raw, alt) = self.engine()?.screen()?;
+        Ok(self.depth(raw, alt))
+    }
+    pub fn resize(&mut self, size: Size, anchor: Option<Point>) -> Result<Change> {
+        let (history, alt) = self.engine()?.screen()?;
+        size.validate()?;
+        if size.rows as usize > self.total {
+            return Err(Error::Bounds);
+        }
+        let point = anchor.filter(|p| {
+            p.col < self.size.cols
+                && (-(self.depth(history, alt) as i32)..self.size.rows as i32).contains(&p.row)
+        });
+        let mark = point
+            .map(|p| self.engine()?.track(p.col, (history as i32 + p.row) as u32))
+            .transpose()?;
+        let mut native = self.native.take().ok_or(Error::Closed)?;
+        let mut effects = Vec::new();
+        native.resize(size, &mut effects)?;
+        native.limit(self.total - size.rows as usize)?;
+        let (after, alt) = native.screen()?;
+        self.size = size;
+        self.epoch += 1;
+        self.shift = 0;
+        let mapped = mark.and_then(|m| m.resolve(after)).filter(|p| {
+            p.row >= -(self.depth(after, alt) as i32)
+                && p.row < size.rows as i32
+                && p.col < size.cols
+        });
+        self.native = Some(native);
+        Ok(self.change(effects, mapped))
+    }
+
+    pub fn read_rows(&mut self, version: u64, first: i32, count: usize) -> Result<Frame> {
+        self.check(version)?;
+        let (raw, alternate) = self.engine()?.screen()?;
+        let history = self.depth(raw, alternate);
+        if count > 256 || count * usize::from(self.size.cols) > 65536 {
+            return Err(Error::Limit);
+        }
+        if first < -(history as i32) || i64::from(first) + count as i64 > i64::from(self.size.rows)
+        {
+            return Err(Error::Bounds);
+        }
+        let engine = self.native.as_mut().ok_or(Error::Closed)?;
+        let view = engine.view()?;
+        let [
+            cursor_keys,
+            keypad,
+            mouse,
+            button_motion,
+            any_motion,
+            sgr,
+            alternate_scroll,
+            paste,
+            cluster,
+            reverse,
+        ] = view.modes.map(|m| m != 0);
+        let mut budget = 8 << 20;
+        let rows = (0..count)
+            .map(|i| {
+                engine.row(
+                    (raw as i64 + first as i64 + i as i64) as u32,
+                    self.size.cols,
+                    &mut budget,
+                )
+            })
+            .collect::<Result<_>>()?;
+        Ok(Frame {
+            version,
+            epoch: self.epoch,
+            alternate,
+            history,
+            shift: self.shift,
+            size: self.size,
+            cursor: Point {
+                row: i32::from(view.y),
+                col: view.x,
+            },
+            visible: view.visible != 0,
+            pending_wrap: view.pending != 0,
+            shape: view.shape,
+            colors: view.colors,
+            modes: Modes {
+                cursor_keys,
+                keypad,
+                mouse,
+                button_motion,
+                any_motion,
+                sgr,
+                alternate_scroll,
+                paste,
+                cluster,
+                reverse,
+                keyboard: view.keyboard,
+            },
+            first,
+            rows,
+        })
+    }
 }
 
 pub fn link_probe() -> bool {
-    let mut terminal = ptr::null_mut();
-    // SAFETY: The default allocator accepts null. Only a successful call transfers
-    // a handle. The input outlives the write and the handle is freed exactly once.
-    unsafe {
-        if ghostty_terminal_new(ptr::null(), &mut terminal, 80, 24) != 0 || terminal.is_null() {
-            return false;
-        }
-        ghostty_terminal_vt_write(terminal, b"x".as_ptr(), 1);
-        ghostty_terminal_free(terminal);
+    Terminal::new(
+        Size {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        2000,
+    )
+    .and_then(|mut t| t.feed(b"x"))
+    .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: Size = Size {
+        cols: 12,
+        rows: 3,
+        cell_width: 8,
+        cell_height: 16,
+    };
+    #[test]
+    fn owned_window_and_lifetime() {
+        let mut vt = Terminal::new(SIZE, 5).unwrap();
+        let v = vt
+            .feed("\x1b]8;;urn:test\x07界\x1b]8;;\x07".as_bytes())
+            .unwrap()
+            .version;
+        let frame = vt.read_rows(v, 0, 1).unwrap();
+        assert!(!frame.modes.cluster);
+        assert_eq!(frame.rows[0].cells[1].width, Width::Tail);
+        assert_eq!(
+            frame.rows[0].cells[0].link.as_deref(),
+            Some(&b"urn:test"[..])
+        );
+        assert!(matches!(vt.read_rows(v, 0, 257), Err(Error::Limit)));
+        vt.feed(b"\r\n1\r\n2\r\n3\r\n4\r\n5").unwrap();
+        assert!(matches!(vt.read_rows(v, 0, 1), Err(Error::Stale)));
+        assert_eq!(vt.history().unwrap(), 2);
+        assert_eq!(
+            vt.read_rows(vt.version(), -2, 1).unwrap().rows[0].cells[0].text,
+            "1"
+        );
+        vt.close().unwrap();
+        assert_eq!(frame.rows[0].cells[0].text, "界");
+        assert!(matches!(vt.reset(), Err(Error::Closed)));
+        assert!(matches!(vt.feed(b"x"), Err(Error::Closed)));
+        assert!(matches!(vt.resize(SIZE, None), Err(Error::Closed)));
+        assert!(matches!(vt.read_rows(v, 0, 1), Err(Error::Closed)));
     }
-    true
+    #[test]
+    fn control_string_policy() {
+        let mut t = Terminal::new(SIZE, 12).unwrap();
+        for bad in [
+            b"?".as_slice(),
+            b"",
+            b"!",
+            b"/w==",
+            b"YQ=\n=",
+            b"YQ==\x1b]52;c;YQ==",
+            b"YQ==\x7f",
+        ] {
+            let frame = [b"\x1b]52;c;".as_slice(), bad, b"\x07"].concat();
+            assert!(
+                t.feed_with_visibility(&frame, true)
+                    .unwrap()
+                    .events
+                    .is_empty()
+            );
+        }
+        t.feed(b"\x1b]52;c;").unwrap();
+        assert!(
+            t.feed_with_visibility(b"YQ==\x07", true)
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        t.feed_with_visibility(b"\x1b]52;c;YQ==\x1b", true).unwrap();
+        let c = t
+            .feed_with_visibility(
+                b"\\\x07\x1b]7;\xff\x07\x1b]9;4;1\x07\x1b]777;notify;t;b\x07\x1b[6n",
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            c.events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            c.events.into_iter().map(|e| e.effect).collect::<Vec<_>>(),
+            [
+                Effect::Clipboard("a".into()),
+                Effect::Bell,
+                Effect::Directory(String::new()),
+                Effect::Notification(Some("t".into()), "b".into()),
+                Effect::Reply(b"\x1b[1;1R".to_vec())
+            ]
+        );
+        let long = [b"\x1b]52;c;".as_slice(), &vec![b'A'; 1 << 20], b"\x07"].concat();
+        assert!(
+            t.feed_with_visibility(&long, true)
+                .unwrap()
+                .events
+                .is_empty()
+        );
+    }
 }
