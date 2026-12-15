@@ -59,15 +59,6 @@ internal fun uploadBlocks(
     }
 }
 
-internal fun writeContent(bytes: ByteArray, write: (Long, ByteArray) -> Unit) {
-    var pos = 0
-    while (pos < bytes.size) {
-        val end = pos + minOf(SFTP_BLOCK_BYTES, bytes.size - pos)
-        write(pos.toLong(), if (end == bytes.size && pos == 0) bytes else bytes.copyOfRange(pos, end))
-        pos = end
-    }
-}
-
 /** Only a failed exclusive OPEN can be a name collision. Never relabel a later WRITE or CLOSE failure. */
 internal fun <T> openUpload(
     modes: Set<SftpOpenMode>,

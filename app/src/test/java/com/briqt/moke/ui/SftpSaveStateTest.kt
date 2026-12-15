@@ -1,0 +1,111 @@
+package com.briqt.moke.ui
+
+import com.briqt.moke.core.uniffi.SaveEvidence
+import com.briqt.moke.core.uniffi.SaveLink
+import com.briqt.moke.core.uniffi.SaveReason
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
+import com.briqt.moke.core.uniffi.SftpAttrs
+import com.briqt.moke.terminal.sftp.DecodedText
+import com.briqt.moke.terminal.sftp.LineEnding
+import com.briqt.moke.terminal.sftp.RemoteFileContent
+import com.briqt.moke.terminal.sftp.TextCharset
+import com.briqt.moke.terminal.sftp.ViewerFormat
+import com.briqt.moke.terminal.sftp.freeze
+import java.io.Closeable
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SftpSaveStateTest {
+    private val wire = SaveEvidence("/doc", SftpAttrs(0uL, 0u, 0u, 0u, 0x8000u), SaveLink("file", "/file"), null)
+    private val meta = DecodedText("", TextCharset.UTF_16LE, true, LineEnding.CRLF)
+    private val request = EditorSave(7, "/doc", 2, 1, "a\n", wire.freeze(), false)
+    private val current = FileViewerUiState(
+        active = true, path = request.path, dirty = true, savingId = request.id,
+        docMode = DocViewMode.EDIT, modeBeforeEdit = DocViewMode.PREVIEW, editRevision = 1, documentRevision = 2,
+        content = RemoteFileContent.Text(request.expected.snapshot(), ViewerFormat.MARKDOWN, meta),
+    )
+
+    @Test fun bindingRecordsAreFrozenAndEncodedWithoutDisplayFallbacks() {
+        for (attrs in listOf(wire.attrs, SftpAttrs(null, null, 0u, null, null))) {
+            val input = wire.copy(attrs = attrs)
+            val frozen = input.freeze()
+            val snapshot = frozen.snapshot().copy(size = 90)
+            val submit = checkNotNull(snapshot.evidence).request(snapshot.path, request.body, meta, false)
+            assertEquals(input, submit.expected)
+            assertArrayEquals(byteArrayOf(-1, -2, 97, 0, 13, 0, 10, 0), submit.bytes)
+            val check = frozen.request(snapshot.path, request.body, meta, true)
+            assertTrue(check.reviewOnly && check.bytes.isEmpty())
+        }
+    }
+
+    @Test fun dialogsBelongToOneOperationAndOneDraft() {
+        val conflict = SaveResult.Conflict(wire, false)
+        val shown = current.finishSave(request, conflict, "")
+        wire.attrs?.mtime = 9u
+        wire.link?.raw = "other"
+        val pending = checkNotNull(shown.confirmation(7, 7))
+        assertEquals(0L, pending.expected.attributes?.mtime)
+        assertEquals("file", pending.expected.rawLink)
+        assertEquals(request.body, pending.body)
+        assertNull(shown.confirmation(6, 7))
+        assertNull(shown.confirmation(7, 8))
+        assertNull(shown.confirmation(7, null))
+        assertNull(shown.copy(pendingSave = null).confirmation(7, 7))
+        assertNull(shown.copy(savingId = 8, pendingSave = null).confirmation(7, 8))
+        assertNull(shown.copy(path = "/other").confirmation(7, 7))
+        assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
+        assertNull(shown.editorChanged(true, true, false).confirmation(7, 7))
+        assertNull(current.editorChanged(true, true, false).finishSave(request, conflict, "").pendingSave)
+    }
+
+    @Test fun commitsPublishOnlyOnceAndOnlyClearTheMatchingDraft() {
+        for (result in listOf(SaveResult.Committed(wire), SaveResult.CommittedNeedsRefresh(SaveReason.Failed))) {
+            val done = current.finishSave(request, result, "message")
+            assertEquals(1, done.savedCount)
+            assertEquals(1, done.cleanCount)
+            assertEquals(DocViewMode.PREVIEW, done.docMode)
+            assertFalse(done.saving || done.dirty)
+            val text = done.content as RemoteFileContent.Text
+            assertEquals(request.body, text.decoded.text)
+            assertEquals(result is SaveResult.Committed, text.snapshot.evidence != null)
+            assertSame(done, done.finishSave(request, result, ""))
+            val newer = current.editorChanged(true, true, false).finishSave(request, result, "")
+            assertTrue(newer.dirty)
+            assertEquals(DocViewMode.EDIT, newer.docMode)
+            assertEquals(1, newer.savedCount)
+            assertEquals(0, newer.cleanCount)
+        }
+    }
+
+    @Test fun onlyAmbiguousOrPartialWritesRequireReadOnlyReview() {
+        for (result in listOf(
+            SaveResult.NotWritten(SaveStage.OPEN, SaveReason.Denied, false),
+            SaveResult.Unknown(SaveStage.RENAME, true),
+            SaveResult.PossiblyPartial(SaveStage.CLOSE),
+        )) {
+            val failed = current.finishSave(request, result, "message")
+            assertEquals(0, failed.savedCount)
+            assertTrue(failed.dirty && !failed.saving)
+            assertSame(current.content, failed.content)
+            assertEquals(result !is SaveResult.NotWritten, failed.reviewRequired)
+        }
+    }
+
+    @Test fun retiredPagesCannotPublishOrConsumeEvenAtTheSamePath() {
+        val work = FilesWork<Closeable>()
+        val old = work.attach(Closeable {})
+        work.detach()
+        val next = work.attach(Closeable {})
+        assertFalse(work.commit(old) { error("stale publication") })
+        val shown = current.finishSave(request, SaveResult.Conflict(wire, false), "")
+        assertNull(shown.confirmation(request.id, next.operation))
+        val other = current.copy(savingId = next.operation)
+        assertSame(other, other.finishSave(request, SaveResult.Committed(wire), ""))
+    }
+}

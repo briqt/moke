@@ -7,7 +7,6 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.security.SecureRandom
 
 data class RemoteFileSnapshot(
     val path: String,
@@ -19,7 +18,7 @@ data class RemoteFileSnapshot(
     val permissionsMask: Int?,
     val permissions: String,
     /** Unmodified metadata. Display size may reflect the actual preview length. */
-    val attributes: SftpAttributes? = null,
+    val evidence: FileEvidence? = null,
 )
 
 typealias ViewerFormat = PreviewFormat
@@ -107,24 +106,6 @@ sealed interface RemoteFileContent {
         override val snapshot: RemoteFileSnapshot,
         val localCacheFile: File,
     ) : RemoteFileContent
-}
-
-sealed interface SaveOutcome {
-    data class Saved(val snapshot: RemoteFileSnapshot) : SaveOutcome
-    data class Conflict(val currentRemote: RemoteStat?) : SaveOutcome
-}
-
-internal class TempOpenFailedException(cause: Exception) : IOException(cause.message, cause)
-
-internal interface SftpSaveOps {
-    fun statExistence(path: String): RemoteStat?
-    fun isSymlinkNow(path: String): Boolean = false
-    fun statSnapshot(path: String): RemoteFileSnapshot
-    fun writeExclusiveNew(path: String, bytes: ByteArray)
-    fun chmod(path: String, permissionsMask: Int)
-    fun renameOverwrite(tmpPath: String, targetPath: String)
-    fun writeInPlaceTruncate(path: String, bytes: ByteArray)
-    fun rm(path: String)
 }
 
 /** WHATWG encoding label used by the in-WebView `TextDecoder` and the HTTP response charset. */
@@ -410,81 +391,4 @@ object TextCodec {
         }
         return if (expectedLen > 1 && contCount + 1 < expectedLen) idx else bytes.size
     }
-}
-
-private val TEMP_RANDOM = SecureRandom()
-
-internal fun randomTempHex8(): String {
-    val bytes = ByteArray(4)
-    TEMP_RANDOM.nextBytes(bytes)
-    return buildString(8) {
-        for (b in bytes) {
-            append(((b.toInt() ushr 4) and 0xF).toString(16))
-            append((b.toInt() and 0xF).toString(16))
-        }
-    }
-}
-
-/**
- * Coordinates conflict detection and safe remote file replacement:
- * - Re-stats target before writing; aborts with [SaveOutcome.Conflict] if missing or `(size, mtime)` changed
- *   unless [forceOverwrite] is true.
- * - Symlink targets are written directly in-place (`WRITE | CREAT | TRUNC`) so the symlink itself is preserved.
- * - Regular files are written to a sibling hidden `.moke-tmp-<8hex>` file (`WRITE | CREAT | EXCL`), `chmod`ded
- *   to `snapshot.permissionsMask`, and atomically renamed with `posix-rename@openssh.com`;
- *   if temp creation, `chmod`, or `OVERWRITE` rename fails, cleans up the temp file best-effort and falls back
- *   to in-place truncation write.
- */
-internal fun saveRemoteFile(
-    ops: SftpSaveOps,
-    snapshot: RemoteFileSnapshot,
-    bytes: ByteArray,
-    forceOverwrite: Boolean,
-    tempSuffix: () -> String = ::randomTempHex8,
-): SaveOutcome {
-    val currentStat = ops.statExistence(snapshot.path)
-    if (currentStat?.isDir == true) {
-        throw IOException("Target path is a directory")
-    }
-    if (!forceOverwrite) {
-        val changed = currentStat == null ||
-            currentStat.size != snapshot.size ||
-            currentStat.mtime != snapshot.mtime
-        if (changed) {
-            return SaveOutcome.Conflict(currentStat)
-        }
-    }
-
-    val liveIsSymlink = if (currentStat != null) {
-        ops.isSymlinkNow(snapshot.path) || snapshot.isSymlink
-    } else {
-        snapshot.isSymlink
-    }
-
-    if (liveIsSymlink) {
-        ops.writeInPlaceTruncate(snapshot.path, bytes)
-    } else {
-        val parentDir = RemotePath.parent(snapshot.path)
-        val tmpPath = RemotePath.join(parentDir, ".moke-tmp-${tempSuffix()}")
-        var tempWriteCompleted = false
-        try {
-            ops.writeExclusiveNew(tmpPath, bytes)
-            tempWriteCompleted = true
-            if (snapshot.permissionsMask != null && snapshot.permissionsMask != 0) {
-                runCatching { ops.chmod(tmpPath, snapshot.permissionsMask) }
-            }
-            ops.renameOverwrite(tmpPath, snapshot.path)
-        } catch (_: TempOpenFailedException) {
-            ops.writeInPlaceTruncate(snapshot.path, bytes)
-        } catch (e: Exception) {
-            runCatching { ops.rm(tmpPath) }
-            if (!tempWriteCompleted) {
-                throw e
-            }
-            ops.writeInPlaceTruncate(snapshot.path, bytes)
-        }
-    }
-
-    val updated = ops.statSnapshot(snapshot.path)
-    return SaveOutcome.Saved(updated)
 }

@@ -4,6 +4,9 @@ import android.content.Context
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.PreviewRead
+import com.briqt.moke.core.uniffi.SaveReason
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.planPreview
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
@@ -266,20 +269,22 @@ class SftpSession(
         }
     }
 
-    fun saveTextFile(
-        snapshot: RemoteFileSnapshot,
+    internal fun saveTextFile(
+        path: String,
+        expected: FileEvidence,
         content: String,
         decodedMeta: DecodedText,
-        forceOverwrite: Boolean,
-    ): SaveOutcome {
-        val bytes = TextCodec.encodeText(
-            text = content,
-            charset = decodedMeta.charset,
-            hasBom = decodedMeta.hasBom,
-            lineEnding = decodedMeta.lineEnding,
-        )
-        return mutateAfter({ readSftpStat(snapshot.path, it::lstat, it::stat) }) {
-            saveRemoteFile(saveOps(it), snapshot, bytes, forceOverwrite)
+        reviewOnly: Boolean,
+    ): SaveResult {
+        val request = expected.request(path, content, decodedMeta, reviewOnly)
+        return mutateAfter({ lstatOrNull(it, path) }) {
+            // Once dispatched, a bridge failure cannot prove the target was untouched.
+            try {
+                it.save(request)
+            } catch (_: Exception) {
+                if (reviewOnly) SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+                else SaveResult.Unknown(SaveStage.VERIFY, true)
+            }
         }
     }
 
@@ -305,20 +310,18 @@ class SftpSession(
     }
 
     private fun readSnapshotFromClient(s: RustSftpClient, path: String): RemoteFileSnapshot {
-        val linkAttrs = s.lstat(path)
-        val isSymlink = linkAttrs.type == SftpFileType.SYMLINK
-        val targetAttrs = if (isSymlink) s.stat(path) else linkAttrs
-        return RemoteFileSnapshot(
-            path = path,
-            name = RemotePath.name(path),
-            attributes = targetAttrs,
-            size = targetAttrs.size ?: -1,
-            mtime = targetAttrs.mtime ?: -1,
-            isDir = targetAttrs.type == SftpFileType.DIRECTORY,
-            isSymlink = isSymlink,
-            permissionsMask = targetAttrs.permissionsMask,
-            permissions = permissionsOf(targetAttrs, isLinkOverride = isSymlink),
-        )
+        val evidence = try {
+            s.evidence(path)
+        } catch (error: IOException) {
+            // Servers without link resolution can still provide a bounded read-only preview.
+            if (s.lstat(path).type != SftpFileType.SYMLINK) throw error
+            val attrs = s.stat(path)
+            return RemoteFileSnapshot(
+                path, RemotePath.name(path), attrs.size ?: -1, attrs.mtime ?: -1,
+                attrs.type == SftpFileType.DIRECTORY, true, attrs.permissionsMask, permissionsOf(attrs, true),
+            )
+        }
+        return evidence.snapshot()
     }
 
     private fun createFileOps(s: RustSftpClient): SftpCreateFileOps = object : SftpCreateFileOps {
@@ -344,48 +347,6 @@ class SftpSession(
         }
         override fun listRaw(dir: String): List<RawDirEntry> =
             s.ls(dir).map { r -> RawDirEntry(r.name, r.attributes.type) }
-    }
-
-    private fun saveOps(s: RustSftpClient): SftpSaveOps = object : SftpSaveOps {
-        override fun statExistence(path: String): RemoteStat? = readSftpStat(path, s::lstat, s::stat)
-
-        override fun isSymlinkNow(path: String): Boolean =
-            runCatching { s.lstat(path).type == SftpFileType.SYMLINK }.getOrDefault(false)
-
-        override fun statSnapshot(path: String): RemoteFileSnapshot =
-            readSnapshotFromClient(s, path)
-
-        override fun writeExclusiveNew(path: String, bytes: ByteArray) {
-            val remoteFile = try {
-                s.open(path, EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL))
-            } catch (e: Exception) {
-                throw TempOpenFailedException(e)
-            }
-            remoteFile.use { writeContent(bytes, it::write) }
-        }
-
-        override fun chmod(path: String, permissionsMask: Int) {
-            s.chmod(path, permissionsMask)
-        }
-
-        override fun renameOverwrite(tmpPath: String, targetPath: String) {
-            s.rename(tmpPath, targetPath, overwrite = true)
-        }
-
-        override fun writeInPlaceTruncate(path: String, bytes: ByteArray) {
-            s.open(path, EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.TRUNC)).use { file ->
-                if (bytes.isEmpty()) {
-                    // TRUNC is already set. Some servers also accept an explicit size update.
-                    runCatching { file.setLength(0L) }
-                } else {
-                    writeContent(bytes, file::write)
-                }
-            }
-        }
-
-        override fun rm(path: String) {
-            s.rm(path)
-        }
     }
 
     /**
@@ -542,23 +503,6 @@ class SftpSession(
         closed = true
         cancelAuthentication()
         resetConnection()
-    }
-
-    private fun permissionsOf(attrs: SftpAttributes, isLinkOverride: Boolean = false): String {
-        val m = attrs.permissionsMask ?: return ""
-        return buildString {
-            append(
-                when {
-                    isLinkOverride || attrs.type == SftpFileType.SYMLINK -> 'l'
-                    attrs.type == SftpFileType.DIRECTORY -> 'd'
-                    else -> '-'
-                }
-            )
-            val bits = "rwxrwxrwx"
-            for (i in 0 until 9) {
-                append(if (m and (1 shl (8 - i)) != 0) bits[i] else '-')
-            }
-        }
     }
 
     companion object {

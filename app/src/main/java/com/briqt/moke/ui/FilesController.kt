@@ -35,7 +35,9 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.RenameValidation
-import com.briqt.moke.terminal.sftp.SaveOutcome
+import com.briqt.moke.core.uniffi.SaveReason
+import com.briqt.moke.core.uniffi.SaveResult
+import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.terminal.sftp.SftpSession
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
@@ -105,12 +107,13 @@ data class FileViewerUiState(
     val dirty: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
-    val saving: Boolean = false,
+    val savingId: Long? = null,
     val saveError: String = "",
-    val conflictRequestId: Long = 0,
-    val conflictPendingContent: String? = null,
+    val pendingSave: EditorSave? = null,
+    val editRevision: Long = 0,
+    val reviewRequired: Boolean = false,
     val sharingExternal: Boolean = false,
-    val savedAtLeastOnce: Boolean = false,
+    val cleanCount: Int = 0,
     val documentRevision: Int = 0,
     val savedCount: Int = 0,
     /** The user confirmed loading a file between the soft and hard preview limit; refresh/retry keep it. */
@@ -118,7 +121,9 @@ data class FileViewerUiState(
     /** Streaming progress while loading; negative when unknown. */
     val loadedBytes: Long = -1L,
     val totalBytes: Long = -1L,
-)
+) {
+    val saving: Boolean get() = savingId != null
+}
 
 /** One independent SFTP connection per open page. Transfers own separate connections. */
 class FilesController(context: Context, private val scope: CoroutineScope) {
@@ -370,11 +375,11 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun retryViewer() {
         val cur = _viewerState.value
-        if (!cur.active || cur.path.isBlank()) return
+        if (!cur.active || cur.path.isBlank() || cur.dirty || cur.saving) return
         viewerJob?.cancel()
         cleanupViewerContent(cur.content)
         _viewerState.update {
-            it.copy(loading = true, refreshing = false, error = "", saveError = "", recovery = null, content = null,
+            it.copy(loading = true, refreshing = false, error = "", saveError = "", pendingSave = null, recovery = null, content = null,
                 loadedBytes = -1L, totalBytes = -1L)
         }
         loadViewerCurrentPath()
@@ -433,6 +438,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun refreshViewer() {
         val cur = _viewerState.value
         if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.saving) return
+        _viewerState.update { it.copy(pendingSave = null) }
         if (cur.content is RemoteFileContent.TailText) {
             loadViewerTail()
             return
@@ -490,6 +496,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             dirty = false,
                             canUndo = false,
                             canRedo = false,
+                            pendingSave = null, reviewRequired = false,
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -587,6 +594,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             dirty = false,
                             canUndo = false,
                             canRedo = false,
+                            pendingSave = null, reviewRequired = false,
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -625,7 +633,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun loadViewerTail() {
         val cur = _viewerState.value
-        if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing) return
+        if (!cur.active || cur.path.isBlank() || cur.loading || cur.refreshing || cur.dirty || cur.saving) return
         viewerJob?.cancel()
         job?.cancel()
         job = null
@@ -659,6 +667,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                             docMode = DocViewMode.SOURCE,
                             modeBeforeEdit = DocViewMode.SOURCE,
                             dirty = false,
+                            pendingSave = null, reviewRequired = false,
                             documentRevision = prev.documentRevision + 1,
                         )
                     }
@@ -693,9 +702,11 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun setViewerDocMode(mode: DocViewMode) {
         _viewerState.update { prev ->
-            if (mode == DocViewMode.EDIT && (prev.loading || prev.refreshing || prev.saving)) return@update prev
+            if (prev.saving || (mode == DocViewMode.EDIT &&
+                (prev.loading || prev.refreshing || prev.content?.snapshot?.evidence == null))
+            ) return@update prev
             val beforeEdit = if (mode == DocViewMode.EDIT && prev.docMode != DocViewMode.EDIT) prev.docMode else prev.modeBeforeEdit
-            prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "")
+            prev.copy(docMode = mode, modeBeforeEdit = beforeEdit, saveError = "", pendingSave = null)
         }
     }
 
@@ -705,7 +716,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     fun updateViewerEditorState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
         _viewerState.update {
-            if (!it.active) it else it.copy(dirty = dirty, canUndo = canUndo, canRedo = canRedo)
+            it.editorChanged(dirty, canUndo, canRedo)
         }
     }
 
@@ -714,92 +725,73 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     fun dismissViewerConflict(requestId: Long) {
-        if (_viewerState.value.conflictRequestId != requestId) return
-        _viewerState.update { it.copy(conflictPendingContent = null) }
+        _viewerState.update { if (it.pendingSave?.id == requestId) it.copy(pendingSave = null) else it }
     }
 
     fun confirmViewerConflictOverwrite(requestId: Long) {
-        if (_viewerState.value.conflictRequestId != requestId || work.snapshot()?.operation != requestId) return
-        val pending = _viewerState.value.conflictPendingContent ?: return
-        saveViewerText(pending, forceOverwrite = true)
+        val pending = _viewerState.value.confirmation(requestId, work.snapshot()?.operation) ?: return
+        submitSave(pending.body, pending)
     }
 
-    fun saveViewerText(newContent: String, forceOverwrite: Boolean = false) {
+    fun saveViewerText(newContent: String) = submitSave(newContent, null)
+
+    private fun submitSave(body: String, confirmation: EditorSave?) {
         val cur = _viewerState.value
-        val textContent = cur.content as? RemoteFileContent.Text ?: return
-        if (!cur.active || cur.saving || cur.loading || cur.refreshing || !textContent.decoded.canEdit) return
-        viewerJob?.cancel()
-        viewerJob = null
-        job?.cancel()
-        job = null
+        val text = cur.content as? RemoteFileContent.Text ?: return
+        if (!cur.active || cur.saving || cur.loading || cur.refreshing || !cur.dirty ||
+            cur.docMode != DocViewMode.EDIT || !text.decoded.canEdit || cur.pendingSave !== confirmation
+        ) return
+        val evidence = confirmation?.expected ?: text.snapshot.evidence ?: return
         val ticket = work.begin()
         if (ticket == null) {
-            _viewerState.update { it.copy(saveError = appContext.localized(R.string.session_connect_failed)) }
+            _viewerState.update { it.copy(pendingSave = null, saveError = appContext.localized(R.string.session_connect_failed)) }
             return
         }
-        _viewerState.update { it.copy(saving = true, saveError = "", conflictPendingContent = null) }
+        val request = EditorSave(
+            ticket.operation, cur.path, cur.documentRevision, cur.editRevision, body, evidence,
+            reviewOnly = confirmation == null && cur.reviewRequired,
+        )
+        if (!_viewerState.compareAndSet(cur, cur.copy(savingId = request.id, saveError = "", pendingSave = null))) return
+        viewerJob?.cancel()
+        job?.cancel()
+        job = null
         viewerJob = scope.launch {
             val self = kotlin.coroutines.coroutineContext[Job]
             try {
-                val outcome = withContext(Dispatchers.IO) {
-                    work.execute(ticket) { s ->
-                        s.saveTextFile(
-                            snapshot = textContent.snapshot,
-                            content = newContent,
-                            decodedMeta = textContent.decoded,
-                            forceOverwrite = forceOverwrite,
-                        )
-                    }
-                }
-                work.commit(ticket) {
-                    when (outcome) {
-                        is SaveOutcome.Conflict -> {
-                            _viewerState.update {
-                                it.copy(saving = false, conflictPendingContent = newContent, conflictRequestId = ticket.operation)
-                            }
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        work.execute(ticket) { s ->
+                            s.saveTextFile(request.path, evidence, body, text.decoded, request.reviewOnly)
                         }
-                        is SaveOutcome.Saved -> {
-                            val updatedSnapshot = outcome.snapshot
-                            val updatedText = RemoteFileContent.Text(
-                                snapshot = updatedSnapshot,
-                                format = textContent.format,
-                                decoded = textContent.decoded.copy(text = newContent),
-                            )
-                            _viewerState.update { prev ->
-                                prev.copy(
-                                    saving = false,
-                                    saveError = "",
-                                    conflictPendingContent = null,
-                                    content = updatedText,
-                                    dirty = false,
-                                    docMode = prev.modeBeforeEdit,
-                                    savedAtLeastOnce = true,
-                                    savedCount = prev.savedCount + 1,
-                                )
-                            }
-                            _state.update { dirState ->
-                                dirState.copy(
-                                    entries = dirState.entries.map { e ->
-                                        if (e.path == updatedSnapshot.path) {
-                                            e.copy(size = updatedSnapshot.size, mtime = updatedSnapshot.mtime)
-                                        } else e
-                                    }
-                                )
-                            }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    SaveResult.NotWritten(SaveStage.VERIFY, SaveReason.Failed, false)
+                }
+                val message = appContext.saveMessage(result)
+                var refresh = false
+                work.commit(ticket) {
+                    val before = _viewerState.value
+                    val after = before.finishSave(request, result, message)
+                    _viewerState.value = after
+                    refresh = after.savedCount != before.savedCount
+                    if (refresh && result is SaveResult.Committed) {
+                        val snap = checkNotNull(after.content).snapshot
+                        _state.update { directory ->
+                            directory.copy(entries = directory.entries.map {
+                                if (it.path == snap.path) it.copy(size = snap.size, mtime = snap.mtime) else it
+                            })
                         }
                     }
                 }
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                work.commit(ticket) {
-                    val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
-                    _viewerState.update { it.copy(saving = false, saveError = base) }
-                }
+                if (refresh && _state.value.path.isNotBlank()) refreshDirectorySilently(_state.value.path)
             } finally {
                 if (viewerJob === self) {
                     viewerJob = null
-                    _viewerState.update { if (it.saving) it.copy(saving = false) else it }
+                    _viewerState.update {
+                        if (it.savingId == request.id) it.copy(savingId = null, reviewRequired = true) else it
+                    }
                 }
             }
         }
@@ -847,11 +839,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         viewerJob = null
         val prev = _viewerState.value
         cleanupViewerContent(prev.content)
-        val needDirRefresh = prev.savedAtLeastOnce
         _viewerState.value = FileViewerUiState()
-        if (needDirRefresh && work.isAttached() && _state.value.path.isNotBlank() && _state.value.error.isBlank()) {
-            refreshDirectorySilently(_state.value.path)
-        }
     }
 
     private fun refreshDirectorySilently(dir: String) {
@@ -980,6 +968,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         job = null
         viewerJob?.cancel()
         viewerJob = null
+        _viewerState.update {
+            it.copy(pendingSave = null, savingId = null, reviewRequired = it.reviewRequired || it.saving)
+        }
         return work.detachPage()?.also { it.connection.cancelAuthentication() }
     }
     private fun disconnect() {

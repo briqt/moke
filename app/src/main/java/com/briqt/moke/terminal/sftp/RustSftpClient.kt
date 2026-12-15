@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.core.uniffi.SaveRequest
 import com.briqt.moke.core.uniffi.SftpAttrs
 import com.briqt.moke.core.uniffi.SftpClient
 import com.briqt.moke.core.uniffi.SftpFile
@@ -22,6 +23,8 @@ internal class RustSftpClient(
 ) : Closeable {
     private val closed = AtomicBoolean()
 
+    fun evidence(path: String) = hooks.call { client.saveEvidence(path).freeze() }
+    fun save(request: SaveRequest) = hooks.call { client.saveText(request) }
     fun canonicalize(path: String) = hooks.call { client.canonicalize(path) }
     fun ls(path: String) = hooks.call {
         client.listDir(path).map { SftpEntry(it.name, it.attrs.attributes()) }
@@ -31,7 +34,6 @@ internal class RustSftpClient(
     fun mkdir(path: String, permissions: Int? = null) = hooks.call { client.mkdir(path, permissions?.toUInt()) }
     fun rmdir(path: String) = hooks.call { client.rmdir(path) }
     fun rm(path: String) = hooks.call { client.remove(path) }
-    fun chmod(path: String, permissions: Int) = hooks.call { client.chmod(path, permissions.toUInt()) }
     fun rename(old: String, new: String, overwrite: Boolean = false) = hooks.call { client.rename(old, new, overwrite) }
 
     fun open(path: String, modes: Set<SftpOpenMode>, permissions: Int? = null): RustSftpFile {
@@ -65,11 +67,6 @@ internal class RustSftpFile(private val file: SftpFile, private val hooks: RustS
 
     fun rewindUpload(offset: Long, expected: Long, sample: ByteArray): Boolean =
         hooks.call { file.rewindUpload(offset.toULong(), expected.toULong(), sample) }
-
-    fun setLength(length: Long) {
-        require(length >= 0)
-        hooks.call { file.setLen(length.toULong()) }
-    }
 
     override fun close() {
         // A successful write also requires the server to acknowledge CLOSE.

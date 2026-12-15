@@ -123,15 +123,4 @@ class SftpBlocksTest {
             positionUpload(byteArrayOf(1).inputStream(), 2, true) { _, _ -> error("unexpected skip") }
         }
     }
-
-    @Test fun editorWritesCoverEveryByteOnce() {
-        val sink = ByteArrayOutputStream()
-        writeContent(byteArrayOf()) { _, _ -> error("unexpected empty write") }
-        writeContent(source) { pos, bytes ->
-            assertEquals(sink.size().toLong(), pos)
-            assertEquals(minOf(SFTP_BLOCK_BYTES, source.size - sink.size()), bytes.size)
-            sink.write(bytes)
-        }
-        assertArrayEquals(source, sink.toByteArray())
-    }
 }
