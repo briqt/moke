@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -113,5 +114,75 @@ class MokeHostKeyVerifierTest {
         assertEquals(SshHostKeyVerdict.TRUST, verifier("net").verifyFingerprint("host.example", 22, key))
         assertEquals(key.sha256, known.stored(viaNetwork))
         assertEquals("SHA256:other", known.stored(direct))
+    }
+
+    @Test fun concurrentFirstUseWithAnotherKeyBecomesAChangeWithoutASecondPrompt() {
+        val first = verifyAsync(verifier(), key)
+        val request = awaitPending()
+        val other = key.copy(sha256 = "SHA256:second", legacySpkiSha256 = null)
+        val second = verifyAsync(verifier(), other)
+        Thread.sleep(200)
+        assertEquals(request.id, HostKeyPrompt.pending.value?.id)
+
+        HostKeyPrompt.resolve(request.id, true)
+        assertEquals(SshHostKeyVerdict.TRUST, first.poll(2, TimeUnit.SECONDS))
+        assertEquals(SshHostKeyVerdict.CHANGED, second.poll(2, TimeUnit.SECONDS))
+        assertNull(HostKeyPrompt.pending.value)
+        assertEquals(key.sha256, known.stored(direct))
+        val offer = HostKeyChangePrompt.pending.value!!
+        assertEquals(key.sha256, offer.saved)
+        assertEquals(other.sha256, offer.current)
+    }
+
+    @Test fun aRecordWrittenBeforeTheCommitTurnsAutoTrustIntoAChange() {
+        HostKeyPrompt.autoTrust = true
+        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
+            known.store(direct, "SHA256:other")
+            commit()
+        }
+        assertEquals(SshHostKeyVerdict.CHANGED, racing.verifyFingerprint("host.example", 22, key))
+        assertEquals("SHA256:other", known.stored(direct))
+    }
+
+    @Test fun theSameKeyCommittedMeanwhileIsTrustedQuietly() {
+        HostKeyPrompt.autoTrust = true
+        val racing = MokeHostKeyVerifier(known, context, { notices += it }, null) { commit ->
+            known.store(direct, key.sha256)
+            commit()
+        }
+        assertEquals(SshHostKeyVerdict.TRUST, racing.verifyFingerprint("host.example", 22, key))
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test fun aCancelledHandshakeCommitsNothing() {
+        HostKeyPrompt.autoTrust = true
+        val owner = TailscaleSshAuth.Owner().apply { cancel() }
+        assertEquals(SshHostKeyVerdict.REJECT, verifier().verifyFingerprint("host.example", 22, key, owner))
+        assertNull(known.stored(direct))
+    }
+
+    @Test fun aStaleRouteAtCommitTimeWritesNothing() {
+        HostKeyPrompt.autoTrust = true
+        val stale = MokeHostKeyVerifier(known, context, { notices += it }, null) { throw IllegalStateException("route changed") }
+        assertThrows(IllegalStateException::class.java) { stale.verifyFingerprint("host.example", 22, key) }
+        assertNull(known.stored(direct))
+    }
+
+    @Test fun clearingOnlyRemovesTheValueTheUserSaw() {
+        known.store(direct, "SHA256:newer")
+        assertEquals(KnownHosts.Commit.Conflict("SHA256:newer"), known.compareAndSet(direct, "SHA256:shown", null))
+        assertEquals("SHA256:newer", known.stored(direct))
+        assertEquals(KnownHosts.Commit.Written, known.compareAndSet(direct, "SHA256:newer", null))
+        assertNull(known.stored(direct))
+    }
+
+    @Test fun aFailedDiskWriteIsRolledBackAndTheHandshakeStillTrusted() {
+        var failures = 1
+        val flaky = KnownHosts(context) { editor -> editor.commit(); failures-- <= 0 }
+        HostKeyPrompt.autoTrust = true
+        val v = MokeHostKeyVerifier(flaky, context, { notices += it }, null)
+        assertEquals(SshHostKeyVerdict.TRUST, v.verifyFingerprint("host.example", 22, key))
+        assertNull(flaky.stored(direct))
+        assertEquals(KnownHosts.Commit.Written, flaky.compareAndSet(direct, null, key.sha256))
     }
 }

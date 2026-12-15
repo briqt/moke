@@ -22,6 +22,8 @@ object TailscaleSshAuth {
         private var cancelled = false
         private val listeners = linkedSetOf<() -> Unit>()
 
+        val isCancelled: Boolean get() = synchronized(lock) { cancelled }
+
         internal fun onCancel(listener: () -> Unit): () -> Unit {
             val active = synchronized(lock) {
                 if (cancelled) false else { listeners.add(listener); true }

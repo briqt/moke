@@ -1,6 +1,9 @@
 package com.briqt.moke.terminal
 
 import android.content.Context
+import android.util.Log
+import com.briqt.moke.core.uniffi.FingerprintCommit
+import com.briqt.moke.core.uniffi.fingerprintCommit
 import com.briqt.moke.core.uniffi.fingerprintKey
 import com.briqt.moke.core.uniffi.reconcileFingerprints
 
@@ -9,27 +12,59 @@ import com.briqt.moke.core.uniffi.reconcileFingerprints
  * key = "host:port"，value = "SHA256:<base64>"（SSH 线格式公钥的摘要；v0.1.20 及以前存的是旧格式，
  * 连接时由 [MokeHostKeyVerifier] 识别并改存）。
  */
-class KnownHosts(context: Context) {
+class KnownHosts internal constructor(
+    context: Context,
+    /** Persists one edit; returns whether it reached disk. Replaced in tests to simulate failures. */
+    private val persist: (android.content.SharedPreferences.Editor) -> Boolean,
+) {
+    constructor(context: Context) : this(context, { it.commit() })
 
     private val prefs = context.applicationContext
         .getSharedPreferences("moke_known_hosts", Context.MODE_PRIVATE)
 
     fun stored(id: String): String? = prefs.getString(id, null)
 
-    fun store(id: String, fingerprint: String) = synchronized(lock) {
-        prefs.edit().putString(id, fingerprint).apply()
+    /** Result of [compareAndSet]. */
+    sealed interface Commit {
+        data object Written : Commit
+        data object AlreadyDone : Commit
+        /** The record changed since it was read; nothing was written. */
+        data class Conflict(val current: String?) : Commit
+        /** The edit did not reach disk; the previous value was put back. */
+        data object NotSaved : Commit
     }
+
+    /**
+     * Write [next] (null removes the record) only while the record still holds [expected].
+     * SharedPreferences updates memory before it tries the disk, so a failed commit is rolled back
+     * here; if the rollback fails too the in-memory value stays (a known, logged residual risk).
+     */
+    fun compareAndSet(id: String, expected: String?, next: String?): Commit = synchronized(lock) {
+        val current = stored(id)
+        when (val decision = fingerprintCommit(current, expected, next)) {
+            FingerprintCommit.AlreadyDone -> Commit.AlreadyDone
+            is FingerprintCommit.Conflict -> Commit.Conflict(decision.current)
+            FingerprintCommit.Write -> if (write(id, next)) Commit.Written else {
+                if (!write(id, current)) Log.w(TAG, "fingerprint rollback failed")
+                Commit.NotSaved
+            }
+        }
+    }
+
+    private fun write(id: String, value: String?): Boolean =
+        persist(prefs.edit().apply { if (value == null) remove(id) else putString(id, value) })
+
+    /** Unconditional write for tests and fixtures; product code uses [compareAndSet]. */
+    internal fun store(id: String, fingerprint: String) = synchronized(lock) { write(id, fingerprint) }
 
     /**
      * 忘记某主机的指纹（下次连接重新 TOFU）。
      *
      * 指纹以 `host:port` 为键、与连接条目的生命周期无关：服务器换过密钥时，删除并重建连接
-     * **不会**清除它，用户会卡在「主机密钥已变更」上（社区实报）。所以删除连接与编辑页的
-     * 显式动作都要走这里。
+     * **不会**清除它，用户会卡在「主机密钥已变更」上（社区实报）。删除连接时走这里；
+     * 弹窗与编辑页的清除带上显示的旧值，走 [compareAndSet]。
      */
-    fun forget(id: String) = synchronized(lock) {
-        prefs.edit().remove(id).apply()
-    }
+    fun forget(id: String): Commit = synchronized(lock) { compareAndSet(id, stored(id), null) }
 
     /** 全部已记录的指纹（同步导出用）。 */
     fun all(): Map<String, String> = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
@@ -38,7 +73,7 @@ class KnownHosts(context: Context) {
     fun replaceAll(entries: Map<String, String>): Boolean = synchronized(lock) {
         val editor = prefs.edit().clear()
         entries.forEach { (k, v) -> editor.putString(k, v) }
-        editor.commit()
+        persist(editor)
     }
 
     fun reconcile(planned: Map<String, String>, removedKeys: Set<String>): Boolean = synchronized(lock) {
@@ -46,6 +81,7 @@ class KnownHosts(context: Context) {
     }
 
     companion object {
+        private const val TAG = "KnownHosts"
         private val lock = Any()
 
         fun idOf(host: String, port: Int) = fingerprintKey(host, port, null)

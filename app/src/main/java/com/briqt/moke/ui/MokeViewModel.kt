@@ -298,12 +298,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** 主机密钥变更（非空=询问是否清除已保存的指纹）。 */
     val hostKeyChange: StateFlow<HostKeyChangePrompt.Request?> = HostKeyChangePrompt.pending
 
-    fun clearChangedFingerprint(target: String) {
-        knownHosts.forget(target)
-        HostKeyChangePrompt.dismiss()
+    /** Clears only the fingerprint the dialog showed; a record changed meanwhile is left alone. */
+    fun clearChangedFingerprint(request: HostKeyChangePrompt.Request) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { knownHosts.compareAndSet(request.target, request.saved, null) }
+        HostKeyChangePrompt.dismiss(request.id)
     }
 
-    fun dismissHostKeyChange() = HostKeyChangePrompt.dismiss()
+    fun dismissHostKeyChange(request: HostKeyChangePrompt.Request) = HostKeyChangePrompt.dismiss(request.id)
     /** 检查更新是否包含预发布版（关于页开关）。 */
     val includePrerelease: StateFlow<Boolean> = settings.includePrerelease
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -748,9 +749,15 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun savedFingerprint(host: HostSummary): String? =
         if (host.isTelnet) null else knownHosts.stored(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
 
-    /** 显式忘记指纹：服务器换过密钥时的自救路径（编辑页动作）。 */
-    fun clearFingerprint(host: HostSummary) {
-        if (!host.isTelnet) knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace))
+    /**
+     * 显式忘记指纹：服务器换过密钥时的自救路径（编辑页动作）。只清除页面显示的 [expected]；
+     * 返回 false 表示记录已被改过或未能保存，页面应重新读取。
+     */
+    suspend fun clearFingerprint(host: HostSummary, expected: String): Boolean {
+        if (host.isTelnet) return false
+        val id = KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)
+        val commit = withContext(Dispatchers.IO) { knownHosts.compareAndSet(id, expected, null) }
+        return commit == KnownHosts.Commit.Written || commit == KnownHosts.Commit.AlreadyDone
     }
 
     /** 复制主机为新条目（label 加「副本」，新 id，清空最近连接时间与 tmux 绑定记忆）。 */

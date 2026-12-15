@@ -528,7 +528,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     onSaved = { if (screen == s) returnTo(s.back) },
                     onCancel = { if (screen == s) returnTo(s.back) },
                     savedFingerprint = { vm.savedFingerprint(it.summary()) },
-                    onClearFingerprint = { vm.clearFingerprint(it.summary()) },
+                    onClearFingerprint = { host, expected -> vm.clearFingerprint(host.summary(), expected) },
                     networks = networks,
                     networkLive = networkLive,
                     networkState = networksState,
@@ -1149,8 +1149,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     hostKeyChange?.let { req ->
         HostKeyChangedDialog(
             request = req,
-            onClear = { vm.clearChangedFingerprint(req.target) },
-            onCancel = { vm.dismissHostKeyChange() },
+            onClear = { vm.clearChangedFingerprint(req) },
+            onCancel = { vm.dismissHostKeyChange(req) },
         )
     }
 }

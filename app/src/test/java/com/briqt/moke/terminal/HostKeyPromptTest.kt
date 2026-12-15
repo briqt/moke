@@ -26,8 +26,13 @@ class HostKeyPromptTest {
     /** 在后台线程发起一次 ask，返回取答案用的队列。 */
     private fun askAsync(target: String = "example.com:22"): ArrayBlockingQueue<Boolean> {
         val result = ArrayBlockingQueue<Boolean>(1)
-        Thread { result.put(HostKeyPrompt.ask(target, "SHA256:abc", "ssh-ed25519")) }.start()
+        Thread { result.put(HostKeyPrompt.ask(target, "SHA256:abc", "ssh-ed25519").approvedAndReleased()) }.start()
         return result
+    }
+
+    private fun HostKeyPrompt.Answer.approvedAndReleased(): Boolean = when (this) {
+        is HostKeyPrompt.Answer.Approved -> { close(); true }
+        else -> false
     }
 
     private fun awaitPending(): HostKeyPrompt.Request {
@@ -96,7 +101,7 @@ class HostKeyPromptTest {
         val owner = TailscaleSshAuth.Owner()
         val answer = ArrayBlockingQueue<Boolean>(1)
         val second = Thread {
-            answer.put(HostKeyPrompt.ask(request.target, request.fingerprint, request.keyType, owner))
+            answer.put(HostKeyPrompt.ask(request.target, request.fingerprint, request.keyType, owner).approvedAndReleased())
         }.apply { start() }
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
@@ -129,5 +134,36 @@ class HostKeyPromptTest {
         assertEquals("b.example:22", secondReq.target)
         HostKeyPrompt.resolve(secondReq.id, true)
         assertEquals(true, second.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun approvedTargetStaysReservedUntilTheApprovalIsClosed() {
+        val approvals = ArrayBlockingQueue<HostKeyPrompt.Answer>(1)
+        Thread { approvals.put(HostKeyPrompt.ask("same.example:22", "SHA256:a", "ssh-ed25519")) }.start()
+        val request = awaitPending()
+        HostKeyPrompt.resolve(request.id, true)
+        val approval = approvals.poll(2, TimeUnit.SECONDS) as HostKeyPrompt.Answer.Approved
+        assertNull(HostKeyPrompt.pending.value)
+
+        val committed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val later = ArrayBlockingQueue<HostKeyPrompt.Answer>(1)
+        Thread { later.put(HostKeyPrompt.ask("same.example:22", "SHA256:b", "ssh-ed25519") { !committed.get() }) }.start()
+        // The second key waits behind the approved one and is never shown as a first use.
+        assertNull(later.poll(300, TimeUnit.MILLISECONDS))
+        assertNull(HostKeyPrompt.pending.value)
+
+        committed.set(true)
+        approval.close()
+        assertEquals(HostKeyPrompt.Answer.Superseded, later.poll(2, TimeUnit.SECONDS))
+        assertNull(HostKeyPrompt.pending.value)
+    }
+
+    @Test
+    fun aRepeatedAnswerIsIgnored() {
+        val result = askAsync()
+        val request = awaitPending()
+        HostKeyPrompt.resolve(request.id, true)
+        HostKeyPrompt.resolve(request.id, false)
+        assertEquals(true, result.poll(2, TimeUnit.SECONDS))
     }
 }

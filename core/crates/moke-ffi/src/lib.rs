@@ -6,6 +6,7 @@
 mod attachment;
 mod extra_keys;
 mod host_form;
+mod host_trust;
 mod lists;
 mod preview;
 mod pty;
@@ -27,6 +28,7 @@ mod transfer_plan;
 pub use attachment::*;
 pub use extra_keys::*;
 pub use host_form::*;
+pub use host_trust::*;
 pub use lists::*;
 pub use preview::*;
 pub use pty::*;

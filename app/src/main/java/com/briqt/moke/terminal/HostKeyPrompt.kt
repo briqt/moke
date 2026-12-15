@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -57,8 +58,34 @@ object HostKeyPrompt {
     private val changed = lock.newCondition()
     private var current: Pending? = null
 
-    /** One cancelled handshake leaves the prompt available to any other waiters for the same key. */
-    fun ask(target: String, fingerprint: String, keyType: String, owner: TailscaleSshAuth.Owner? = null): Boolean {
+    /** Outcome of [ask]. Close an approval once the caller has committed the key (or given up). */
+    sealed interface Answer {
+        data object Rejected : Answer
+
+        /** Another connection filled the record before this prompt was shown: decide again. */
+        data object Superseded : Answer
+
+        class Approved internal constructor(private val release: () -> Unit) : Answer, AutoCloseable {
+            private val done = AtomicBoolean()
+            override fun close() {
+                if (done.compareAndSet(false, true)) release()
+            }
+        }
+    }
+
+    /**
+     * Wait for the user's answer. After an approval the target stays reserved until every approved
+     * waiter has closed its [Answer.Approved], so a queued request with a different key cannot be
+     * shown as a first use before the approved key is committed. [stillFirstUse] is checked right
+     * before a new prompt is shown. One cancelled handshake leaves the prompt to other waiters.
+     */
+    fun ask(
+        target: String,
+        fingerprint: String,
+        keyType: String,
+        owner: TailscaleSshAuth.Owner? = null,
+        stillFirstUse: () -> Boolean = { true },
+    ): Answer {
         var cancelled = false
         val release = owner?.onCancel {
             lock.withLock {
@@ -75,35 +102,47 @@ object HostKeyPrompt {
                         left = changed.awaitNanos(left)
                         continue
                     }
-                    val pending = active ?: Pending(Request(UUID.randomUUID().toString(), target, fingerprint, keyType)).also {
-                        current = it
-                        _pending.value = it.request
+                    val pending = active ?: run {
+                        if (!stillFirstUse()) return Answer.Superseded
+                        Pending(Request(UUID.randomUUID().toString(), target, fingerprint, keyType)).also {
+                            current = it
+                            _pending.value = it.request
+                        }
                     }
                     pending.waiters++
+                    var approved = false
                     try {
                         while (!cancelled && pending.trusted == null && left > 0) left = changed.awaitNanos(left)
-                        return !cancelled && pending.trusted == true
+                        if (cancelled || pending.trusted != true) return Answer.Rejected
+                        approved = true
+                        return Answer.Approved { lock.withLock { leaveLocked(pending) } }
                     } finally {
-                        pending.waiters--
-                        if (pending.waiters == 0 && current === pending) clearLocked()
+                        if (!approved) leaveLocked(pending)
                     }
                 }
-                return false
+                return Answer.Rejected
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return false
+            return Answer.Rejected
         } finally {
             release?.invoke()
         }
     }
 
-    /** UI 回答。[id] 与当前请求不一致时忽略（过期弹窗）。 */
+    private fun leaveLocked(pending: Pending) {
+        pending.waiters--
+        if (pending.waiters == 0 && current === pending) clearLocked()
+    }
+
+    /** UI 回答。[id] 与当前请求不一致或已回答过时忽略（过期或重复的点击）。 */
     fun resolve(id: String, trusted: Boolean) {
         lock.withLock {
-            val pending = current?.takeIf { it.request.id == id } ?: return
+            val pending = current?.takeIf { it.request.id == id && it.trusted == null } ?: return
             pending.trusted = trusted
-            clearLocked()
+            // The dialog closes now; the target stays reserved until the waiters have committed.
+            _pending.value = null
+            changed.signalAll()
         }
     }
 

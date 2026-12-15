@@ -132,7 +132,9 @@ internal class RustSshHooks(
         // The logical name and port are independent of the relay address used for the socket.
         val host = hop.host()
         var message: String? = null
-        val verifier = MokeHostKeyVerifier(knownHosts, context, { message = it }, hop.network()?.id)
+        val verifier = MokeHostKeyVerifier(knownHosts, context, { message = it }, hop.network()?.id) { commit ->
+            access.commitUnderRoute(binding, commit)
+        }
         val verdict = verifier.verifyFingerprint(host.host, host.port, key, promptOwner)
         // Only successful first use is informational. Rejections travel with the exception.
         if (verdict == SshHostKeyVerdict.TRUST) message?.let(onNotice)

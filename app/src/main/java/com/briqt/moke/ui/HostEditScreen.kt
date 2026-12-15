@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,7 +89,8 @@ fun HostEditScreen(
     onSave: suspend (Host) -> StoreResult<Host>,
     onCancel: () -> Unit,
     savedFingerprint: (Host) -> String? = { null },
-    onClearFingerprint: (Host) -> Unit = {},
+    /** Clears the shown fingerprint only; false means it changed meanwhile or was not saved. */
+    onClearFingerprint: suspend (Host, String) -> Boolean = { _, _ -> false },
     networks: List<NetworkSummary> = emptyList(),
     networkLive: MokeViewModel.NetworkLive = MokeViewModel.NetworkLive(),
     networkEditor: @Composable (kind: NetworkKind, initial: NetworkSummary?, onClose: (String?) -> Unit) -> Unit = { _, _, _ -> },
@@ -256,8 +258,9 @@ fun HostEditScreen(
         }
     }
     val fingerprintTarget = if (!isTelnet && validPort != null && FormValidation.host(host)) current() else null
-    val fingerprint = fingerprintTarget?.let(savedFingerprint)
-    var confirmFingerprint by remember(base.id) { mutableStateOf<Host?>(null) }
+    var fingerprintReads by remember { mutableIntStateOf(0) }
+    val fingerprint = fingerprintReads.let { fingerprintTarget?.let(savedFingerprint) }
+    var confirmFingerprint by remember(base.id) { mutableStateOf<Pair<Host, String>?>(null) }
     var fingerprintCleared by remember(fingerprintTarget?.host, fingerprintTarget?.port, fingerprintTarget?.fingerprintNamespace) { mutableStateOf(false) }
     val notLoggedIn = stringResource(R.string.net_state_not_logged_in)
     val errorColor = MaterialTheme.colorScheme.error
@@ -505,7 +508,7 @@ fun HostEditScreen(
                 }
             }
             if (!isTelnet && host.isNotBlank()) {
-                TextButton(onClick = { confirmFingerprint = fingerprintTarget }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
+                TextButton(onClick = { if (fingerprintTarget != null && fingerprint != null) confirmFingerprint = fingerprintTarget to fingerprint }, enabled = fingerprintTarget != null && fingerprint != null && !fingerprintCleared && !submitting, contentPadding = PaddingValues(0.dp)) {
                     Text(stringResource(R.string.hostkey_clear))
                 }
                 Text(when {
@@ -517,10 +520,15 @@ fun HostEditScreen(
             }
         }
     }
-    confirmFingerprint?.let { target ->
+    confirmFingerprint?.let { (target, shown) ->
         ConfirmDialog(title = stringResource(R.string.hostkey_clear), message = KnownHosts.idOf(target.host, target.port, target.fingerprintNamespace),
             confirmLabel = stringResource(R.string.action_clear_fingerprint), destructive = true,
-            onConfirm = { onClearFingerprint(target); confirmFingerprint = null; fingerprintCleared = true }, onDismiss = { confirmFingerprint = null })
+            onConfirm = {
+                confirmFingerprint = null
+                scope.launch {
+                    if (onClearFingerprint(target, shown)) fingerprintCleared = true else fingerprintReads++
+                }
+            }, onDismiss = { confirmFingerprint = null })
     }
     if (choosingDevice && networkState is ListState.Ready && selectedNetwork?.kind == NetworkKind.TAILSCALE && jumpHostId.isEmpty()) {
         val chosenNetwork = selectedNetwork

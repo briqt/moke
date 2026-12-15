@@ -62,6 +62,10 @@ internal class ConnectionAccess(
     // Called on connection workers. Never hold the store lock over network or user interaction.
     fun check(binding: ConnectionBinding) = runBlocking { mutex.withLock { current(binding); Unit } }
 
+    /** Run a short local commit (no I/O beyond local storage, no UI) while the route is still current. */
+    fun <T> commitUnderRoute(binding: ConnectionBinding, commit: () -> T): T =
+        runBlocking { mutex.withLock { current(binding); commit() } }
+
     fun commands(binding: ConnectionBinding): SessionCommands = runBlocking {
         mutex.withLock {
             val target = current(binding)

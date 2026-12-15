@@ -35,4 +35,9 @@ object HostKeyChangePrompt {
     fun dismiss() {
         _pending.value = null
     }
+
+    /** Close only the request the user answered; a newer request stays. */
+    fun dismiss(id: String) {
+        _pending.update { cur -> if (cur?.id == id) null else cur }
+    }
 }

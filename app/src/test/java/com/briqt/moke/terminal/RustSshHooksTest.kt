@@ -72,6 +72,10 @@ class RustSshHooksTest {
         { error("unexpected read") }, { error("unexpected read") }, { error("unexpected read") })
     private val known = KnownHosts(context)
     private val hooks = RustSshHooks(context, access, access.bind(route), known) {}
+    // Fingerprint commits re-check the route, so trust tests need one that still resolves.
+    private val liveAccess = ConnectionAccess(Mutex(), { 0 }, { null }, { route },
+        { error("unexpected read") }, { error("unexpected read") }, { error("unexpected read") })
+    private val liveHooks = RustSshHooks(context, liveAccess, liveAccess.bind(route), known) {}
 
     @Test fun rethrowTheOriginalRouteFailureBeforeOpeningAnySocket() {
         val error = assertThrows(RouteUnavailable::class.java) { hooks.connect(null, false, null) }
@@ -81,7 +85,7 @@ class RustSshHooksTest {
 
     @Test fun acceptedKeysGiveOneNoticeAndChangedKeysGiveOnlyAnException() {
         val notices = mutableListOf<String>()
-        val attempt = RustSshHooks(context, access, access.bind(route), known) { notices += it }
+        val attempt = RustSshHooks(context, liveAccess, liveAccess.bind(route), known) { notices += it }
         val key = SshHostKeyInfo("ssh-ed25519", "SHA256:first", null)
         val id = KnownHosts.idOf(route.host.host, route.host.port)
         val previous = HostKeyPrompt.autoTrust
@@ -123,13 +127,26 @@ class RustSshHooksTest {
         assertEquals(context.localized(R.string.ssh_connection_lost, "detail"), context.sshDisconnectText("detail"))
     }
 
+    @Test fun aRouteThatNoLongerResolvesCommitsNoFingerprint() {
+        val previous = HostKeyPrompt.autoTrust
+        try {
+            HostKeyPrompt.autoTrust = true
+            assertThrows(SshException.Callback::class.java) {
+                hooks.verifyHostKey(SshHop.TARGET, SshHostKeyInfo("ssh-ed25519", "SHA256:first", null))
+            }
+            assertNull(known.stored(KnownHosts.idOf(route.host.host, route.host.port)))
+        } finally {
+            HostKeyPrompt.autoTrust = previous
+        }
+    }
+
     @Test fun onlyFirstHopUsesTheNetworkFingerprintNamespace() {
         val jump = KnownHosts.idOf("jump.example", 2222, "network")
         val target = KnownHosts.idOf("target.example", 22)
         val key = SshHostKeyInfo("ssh-ed25519", "SHA256:new", "SHA256:old")
         for ((hop, id) in listOf(SshHop.JUMP to jump, SshHop.TARGET to target)) {
             known.store(id, "SHA256:old")
-            assertEquals(SshHostKeyVerdict.TRUST, hooks.verifyHostKey(hop, key))
+            assertEquals(SshHostKeyVerdict.TRUST, liveHooks.verifyHostKey(hop, key))
             assertEquals("SHA256:new", known.stored(id))
         }
         assertNull(known.stored(KnownHosts.idOf("target.example", 22, "network")))
