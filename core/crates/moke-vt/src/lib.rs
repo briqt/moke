@@ -5,6 +5,7 @@
 
 mod native;
 mod osc;
+mod packed;
 mod reply;
 mod text;
 use native::Native;
@@ -149,6 +150,7 @@ pub struct Terminal {
     shift: u64,
     osc: Option<Osc>,
     hidden_escape: bool,
+    exported: Option<packed::Baseline>,
 }
 
 // A line limit is enforced by removing a whole page. Bound the number
@@ -186,6 +188,7 @@ impl Terminal {
             shift: 0,
             osc: None,
             hidden_escape: false,
+            exported: None,
         })
     }
 
@@ -379,7 +382,7 @@ impl Terminal {
         Ok(self.change(effects, mapped))
     }
 
-    pub fn read_rows(&mut self, version: u64, first: i32, count: usize) -> Result<Frame> {
+    fn check_window(&self, version: u64, first: i32, count: usize) -> Result<()> {
         self.check(version)?;
         let (raw, alternate) = self.screen;
         let history = self.depth(raw, alternate);
@@ -390,6 +393,12 @@ impl Terminal {
         {
             return Err(Error::Bounds);
         }
+        Ok(())
+    }
+    pub fn read_rows(&mut self, version: u64, first: i32, count: usize) -> Result<Frame> {
+        self.check_window(version, first, count)?;
+        let (raw, alternate) = self.screen;
+        let history = self.depth(raw, alternate);
         let engine = self.native.as_mut().ok_or(Error::Closed)?;
         let view = engine.view()?;
         let [

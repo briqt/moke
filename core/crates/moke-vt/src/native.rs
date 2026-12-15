@@ -33,7 +33,17 @@ struct RawCell {
     uri: usize,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct RowStamp {
+    pub id: [u64; 2],
+    pub dirty: u8,
+    pub wrapped: u8,
+}
+
 unsafe extern "C" {
+    fn vt_stamps(v: Handle, first: u16, out: *mut RowStamp, count: usize) -> bool;
+    fn vt_clean(v: Handle) -> bool;
     fn vt_new(cols: u16, rows: u16, history: usize, emit: Emit) -> Handle;
     fn vt_limit(v: Handle, history: usize) -> bool;
     fn vt_free(v: Handle);
@@ -217,6 +227,13 @@ impl Native {
         check(unsafe { vt_view(self.handle.as_ptr(), &mut view) })?;
         Ok(view)
     }
+    pub fn stamps(&mut self, first: u16, rows: &mut [RowStamp]) -> Result<()> {
+        // The iterator writes at most rows.len() values into this owned slice.
+        check(unsafe { vt_stamps(self.handle.as_ptr(), first, rows.as_mut_ptr(), rows.len()) })
+    }
+    pub fn clean(&mut self) -> Result<()> {
+        check(unsafe { vt_clean(self.handle.as_ptr()) })
+    }
     pub fn write(
         &mut self,
         bytes: &[u8],
@@ -263,12 +280,41 @@ impl Native {
         y: u32,
         cols: u16,
         budget: &mut usize,
-        mut links: Option<&mut Links>,
+        links: Option<&mut Links>,
     ) -> Result<Row> {
-        let mut row = Row {
-            wrapped: false,
-            cells: Vec::with_capacity(cols.into()),
-        };
+        let mut cells = Vec::with_capacity(cols.into());
+        let wrapped = self.visit_row(
+            y,
+            cols,
+            budget,
+            links,
+            |x, width, style, link_index, chars| {
+                let text = chars
+                    .iter()
+                    .map(|&c| char::from_u32(c).ok_or(Error::Native))
+                    .collect::<Result<String>>()?;
+                cells.push(Cell {
+                    col: x,
+                    text,
+                    width,
+                    style,
+                    link_index,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(Row { wrapped, cells })
+    }
+
+    pub fn visit_row(
+        &self,
+        y: u32,
+        cols: u16,
+        budget: &mut usize,
+        mut links: Option<&mut Links>,
+        mut visit: impl FnMut(u16, Width, Style, Option<usize>, &[u32]) -> Result<()>,
+    ) -> Result<bool> {
+        let mut wrapped = false;
         let mut chars = vec![0u32; 8];
         for x in 0..cols {
             let mut raw = RawCell::default();
@@ -308,12 +354,8 @@ impl Native {
                 }
             }
             *budget = budget.checked_sub(raw.chars * 4).ok_or(Error::Limit)?;
-            let text = chars[..raw.chars]
-                .iter()
-                .map(|&c| char::from_u32(c).ok_or(Error::Native))
-                .collect::<Result<String>>()?;
             if x == 0 {
-                row.wrapped = raw.wrap != 0;
+                wrapped = raw.wrap != 0;
             }
             let width = match raw.wide {
                 0 => Width::Single,
@@ -322,30 +364,26 @@ impl Native {
                 3 => Width::Padding,
                 _ => return Err(Error::Native),
             };
-            row.cells.push(Cell {
-                col: x,
-                text,
-                width,
-                link_index: if raw.uri == 0 {
-                    None
-                } else {
-                    Some(
-                        links
-                            .as_deref_mut()
-                            .ok_or(Error::Native)?
-                            .intern(raw.uri, budget)?,
-                    )
-                },
-                style: Style {
-                    fg: raw.fg,
-                    bg: raw.bg,
-                    underline: raw.underline,
-                    flags: raw.flags,
-                    protected: raw.protected != 0,
-                },
-            });
+            let link = if raw.uri == 0 {
+                None
+            } else {
+                Some(
+                    links
+                        .as_deref_mut()
+                        .ok_or(Error::Native)?
+                        .intern(raw.uri, budget)?,
+                )
+            };
+            let style = Style {
+                fg: raw.fg,
+                bg: raw.bg,
+                underline: raw.underline,
+                flags: raw.flags,
+                protected: raw.protected != 0,
+            };
+            visit(x, width, style, link, &chars[..raw.chars])?;
         }
-        Ok(row)
+        Ok(wrapped)
     }
 }
 

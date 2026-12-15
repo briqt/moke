@@ -11,6 +11,7 @@ typedef void (*Emit)(void *, unsigned, const uint8_t *, size_t);
 typedef struct {
     GhosttyTerminal term;
     GhosttyRenderState render;
+    GhosttyRenderStateRowIterator iterator;
     GhosttyTrackedGridRef top;
     GhosttySizeReportSize size;
     Emit emit;
@@ -53,6 +54,7 @@ static bool size_report(GhosttyTerminal t, void *data, GhosttySizeReportSize *ou
 void vt_free(Vt *v) {
     if (!v) return;
     if (v->top) ghostty_tracked_grid_ref_free(v->top);
+    ghostty_render_state_row_iterator_free(v->iterator);
     ghostty_render_state_free(v->render);
     ghostty_terminal_free(v->term);
     free(v);
@@ -72,6 +74,7 @@ Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
     GhosttyColorRgb light = {255,255,255}, dark = {0,0,0};
     if (ghostty_terminal_new(NULL, &v->term, cols, rows) ||
         ghostty_render_state_new(NULL, &v->render) ||
+        ghostty_render_state_row_iterator_new(NULL, &v->iterator) ||
         SET(CONTINUATION_MAX_BYTES, &prefix_cap) ||
         SET(USERDATA, v) || SET(WRITE_PTY, reply) || SET(BELL, bell) ||
         SET(TITLE_CHANGED, title) || SET(RESET, reset) || SET(SIZE, size_report) ||
@@ -293,6 +296,46 @@ bool vt_view(Vt *v, View *out) {
         out->modes[i] = mode.value;
     }
     return true;
+}
+
+// Copy only stable identifiers and flags. Iterator views are borrowed
+// from the last render update and must be rebound before each use.
+typedef struct {
+    GhosttyRenderStateRowId id;
+    uint8_t dirty, wrapped;
+} RowStamp;
+
+bool vt_stamps(Vt *v, uint16_t first, RowStamp *out, size_t count) {
+    GhosttyRenderStateDirty dirty;
+    if (ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) ||
+        ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &v->iterator))
+        return false;
+    for (size_t i = 0; i < first; i++)
+        if (!ghostty_render_state_row_iterator_next(v->iterator)) return false;
+    for (size_t i = 0; i < count; i++) {
+        bool changed;
+        if (!ghostty_render_state_row_iterator_next(v->iterator) ||
+            ghostty_render_state_row_get(v->iterator, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &out[i].id) ||
+            ghostty_render_state_row_get(v->iterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &changed))
+            return false;
+        out[i].dirty = changed || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
+        // Wrap metadata may change without a visual dirty signal. Read the
+        // current grid rather than the render snapshot for this bit.
+        GhosttyPoint pos = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
+        pos.value.coordinate.y = first + i;
+        GhosttyGridRef ref;
+        GhosttyRow row;
+        bool wrapped;
+        if (ghostty_terminal_grid_ref(v->term, pos, &ref) ||
+            ghostty_grid_ref_row(&ref, &row) ||
+            ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped)) return false;
+        out[i].wrapped = wrapped;
+    }
+    return true;
+}
+
+bool vt_clean(Vt *v) {
+    return !ghostty_render_state_clean(v->render);
 }
 
 bool vt_palette(Vt *v, const uint8_t colors[259][3]) {

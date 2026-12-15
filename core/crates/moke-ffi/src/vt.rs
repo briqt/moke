@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_vt::{Change, Effect, Error, Frame, Point, Size, Terminal, Width};
+use moke_vt::{Change, Effect, Error, Point, Size, Terminal};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug, uniffi::Error)]
@@ -155,94 +155,6 @@ fn update(term: &mut Terminal, change: Change) -> Result<VtUpdate, VtError> {
     })
 }
 
-// Arrays are indexed by physical column. Text ends are exclusive UTF-16
-// offsets; a continuation has zero width and shares its leader's end.
-#[derive(uniffi::Record)]
-pub struct VtLine {
-    pub text: String,
-    pub ends: Vec<i32>,
-    pub widths: Vec<u8>,
-    pub foreground: Vec<i32>,
-    pub background: Vec<i32>,
-    pub flags: Vec<i32>,
-    pub links: Vec<i32>,
-    pub wrapped: bool,
-    pub padded: bool,
-}
-#[derive(uniffi::Record)]
-pub struct VtWindow {
-    pub version: i64,
-    pub first: i32,
-    pub lines: Vec<VtLine>,
-    pub links: Vec<Vec<u8>>,
-    pub colors: Vec<i32>,
-}
-impl From<Frame> for VtWindow {
-    fn from(frame: Frame) -> Self {
-        let colors = frame
-            .colors
-            .into_iter()
-            .map(|[r, g, b]| i32::from_be_bytes([255, r, g, b]))
-            .collect();
-        let lines = frame
-            .rows
-            .into_iter()
-            .map(|row| {
-                let n = row.cells.len();
-                let mut out = VtLine {
-                    text: String::with_capacity(n),
-                    ends: vec![0; n],
-                    widths: vec![0; n],
-                    foreground: vec![0; n],
-                    background: vec![0; n],
-                    flags: vec![0; n],
-                    links: vec![-1; n],
-                    wrapped: row.wrapped,
-                    padded: false,
-                };
-                let mut offset = 0;
-                for cell in row.cells {
-                    let x = usize::from(cell.col);
-                    let width = match cell.width {
-                        Width::Single => 1,
-                        Width::Double => 2,
-                        Width::Tail => 0,
-                        Width::Padding => {
-                            out.padded = true;
-                            1
-                        }
-                    };
-                    if width != 0 {
-                        let s = if cell.text.is_empty() {
-                            " "
-                        } else {
-                            &cell.text
-                        };
-                        out.text.push_str(s);
-                        offset += s.encode_utf16().count() as i32;
-                    }
-                    out.ends[x] = offset;
-                    out.widths[x] = width;
-                    out.foreground[x] = cell.style.fg;
-                    out.background[x] = cell.style.bg;
-                    out.flags[x] = cell.style.flags.into();
-                    if let Some(index) = cell.link_index {
-                        out.links[x] = index as i32;
-                    }
-                }
-                out
-            })
-            .collect();
-        Self {
-            version: frame.version as i64,
-            first: frame.first,
-            lines,
-            links: frame.links,
-            colors,
-        }
-    }
-}
-
 #[derive(uniffi::Object)]
 pub struct VtSession {
     terminal: Mutex<Terminal>,
@@ -296,15 +208,19 @@ impl VtSession {
         let change = t.reset()?;
         update(&mut t, change)
     }
-    pub fn read_rows(&self, version: i64, first: i32, count: i32) -> Result<VtWindow, VtError> {
-        Ok(self
-            .lock()?
-            .read_rows(
-                version as u64,
-                first,
-                count.try_into().map_err(|_| VtError::Bounds)?,
-            )?
-            .into())
+    pub fn read_rows(
+        &self,
+        version: i64,
+        first: i32,
+        count: i32,
+        base: i64,
+    ) -> Result<Vec<u8>, VtError> {
+        Ok(self.lock()?.packed_rows(
+            version as u64,
+            first,
+            count.try_into().map_err(|_| VtError::Bounds)?,
+            u64::try_from(base).ok(),
+        )?)
     }
     pub fn selected_text(
         &self,
