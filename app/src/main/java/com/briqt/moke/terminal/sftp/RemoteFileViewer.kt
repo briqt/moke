@@ -16,8 +16,10 @@ data class RemoteFileSnapshot(
     val mtime: Long,
     val isDir: Boolean,
     val isSymlink: Boolean,
-    val permissionsMask: Int,
+    val permissionsMask: Int?,
     val permissions: String,
+    /** Unmodified metadata. Display size may reflect the actual preview length. */
+    val attributes: SftpAttributes? = null,
 )
 
 typealias ViewerFormat = PreviewFormat
@@ -468,7 +470,7 @@ internal fun saveRemoteFile(
         try {
             ops.writeExclusiveNew(tmpPath, bytes)
             tempWriteCompleted = true
-            if (snapshot.permissionsMask != 0) {
+            if (snapshot.permissionsMask != null && snapshot.permissionsMask != 0) {
                 runCatching { ops.chmod(tmpPath, snapshot.permissionsMask) }
             }
             ops.renameOverwrite(tmpPath, snapshot.path)

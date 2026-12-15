@@ -10,9 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** UID and GID form a single optional field in SFTP v3. Never infer ownership from defaults. */
 internal fun SftpAttrs.attributes(): SftpAttributes {
-    val length = size?.toLong() ?: 0L
-    if (length < 0) throw IOException("Invalid remote file size")
-    return SftpAttributes(length, mtime?.toLong() ?: 0L, uid?.takeIf { gid != null }, mode)
+    val length = size?.toLong()
+    if (length != null && length < 0) throw IOException("Invalid remote file size")
+    return SftpAttributes(length, mtime?.toLong(), uid, mode, gid)
 }
 
 /** One subsystem on an authenticated SSH connection. Shutdown is independent of open file handles. */

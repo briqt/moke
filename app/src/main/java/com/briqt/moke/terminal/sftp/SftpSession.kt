@@ -191,13 +191,13 @@ class SftpSession(
                 isDir = attrs.type == SftpFileType.DIRECTORY ||
                     (link && runCatching { client().stat(child).type == SftpFileType.DIRECTORY }.getOrDefault(false)),
                 isLink = link,
-                size = attrs.size,
-                mtime = attrs.mtime,
+                size = attrs.size ?: -1,
+                mtime = attrs.mtime ?: -1,
                 permissions = permissionsOf(attrs),
             )
         }
 
-    fun stat(path: String): RemoteStat? = withReconnect { readSftpStat(path, it::stat) }
+    fun stat(path: String): RemoteStat? = withReconnect { readSftpStat(path, it::lstat, it::stat) }
 
     private fun <T> mutateAfter(precheck: (RustSftpClient) -> Unit, mutate: (RustSftpClient) -> T): T =
         runMutationWithPrecheck(::client, { closed }, { resetConnection() }, precheck, mutate)
@@ -278,7 +278,7 @@ class SftpSession(
             hasBom = decodedMeta.hasBom,
             lineEnding = decodedMeta.lineEnding,
         )
-        return mutateAfter({ readSftpStat(snapshot.path, it::stat) }) {
+        return mutateAfter({ readSftpStat(snapshot.path, it::lstat, it::stat) }) {
             saveRemoteFile(saveOps(it), snapshot, bytes, forceOverwrite)
         }
     }
@@ -311,8 +311,9 @@ class SftpSession(
         return RemoteFileSnapshot(
             path = path,
             name = RemotePath.name(path),
-            size = targetAttrs.size,
-            mtime = targetAttrs.mtime,
+            attributes = targetAttrs,
+            size = targetAttrs.size ?: -1,
+            mtime = targetAttrs.mtime ?: -1,
             isDir = targetAttrs.type == SftpFileType.DIRECTORY,
             isSymlink = isSymlink,
             permissionsMask = targetAttrs.permissionsMask,
@@ -346,7 +347,7 @@ class SftpSession(
     }
 
     private fun saveOps(s: RustSftpClient): SftpSaveOps = object : SftpSaveOps {
-        override fun statExistence(path: String): RemoteStat? = readSftpStat(path, s::stat)
+        override fun statExistence(path: String): RemoteStat? = readSftpStat(path, s::lstat, s::stat)
 
         override fun isSymlinkNow(path: String): Boolean =
             runCatching { s.lstat(path).type == SftpFileType.SYMLINK }.getOrDefault(false)
@@ -544,8 +545,7 @@ class SftpSession(
     }
 
     private fun permissionsOf(attrs: SftpAttributes, isLinkOverride: Boolean = false): String {
-        if (attrs.mode == null) return ""
-        val m = attrs.permissionsMask
+        val m = attrs.permissionsMask ?: return ""
         return buildString {
             append(
                 when {

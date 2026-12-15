@@ -24,13 +24,14 @@ internal enum class SftpOpenMode(val flag: Int) {
 internal enum class SftpFileType { REGULAR, DIRECTORY, SYMLINK, OTHER }
 
 /** Missing ownership or mode must remain distinguishable from an explicit zero. */
-internal data class SftpAttributes(
-    val size: Long = 0,
-    val mtime: Long = 0,
+data class SftpAttributes(
+    val size: Long? = null,
+    val mtime: Long? = null,
     val uid: UInt? = null,
     val mode: UInt? = null,
+    val gid: UInt? = null,
 ) {
-    val type: SftpFileType
+    internal val type: SftpFileType
         get() = when (mode?.and(0xf000u)) {
             0x8000u -> SftpFileType.REGULAR
             0x4000u -> SftpFileType.DIRECTORY
@@ -38,7 +39,7 @@ internal data class SftpAttributes(
             else -> SftpFileType.OTHER
         }
 
-    val permissionsMask: Int get() = mode?.toInt()?.and(0xfff) ?: 0
+    val permissionsMask: Int? get() = mode?.toInt()?.and(0xfff)
 }
 
 internal data class SftpEntry(val name: String, val attributes: SftpAttributes)

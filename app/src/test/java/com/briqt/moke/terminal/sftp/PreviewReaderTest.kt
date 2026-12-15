@@ -16,7 +16,7 @@ class PreviewReaderTest {
     @get:Rule val cache = TemporaryFolder()
 
     private fun snapshot(name: String, size: Long) =
-        RemoteFileSnapshot("/$name", name, size, 0, false, false, 0, "")
+        RemoteFileSnapshot("/$name", name, size, 0, false, false, 0, "", SftpAttributes(size.takeIf { it >= 0 }))
 
     /** Simulate short reads and a file whose actual length differs from stat. */
     private class Source(
@@ -106,6 +106,14 @@ class PreviewReaderTest {
         val empty = Source(0).load("a") as RemoteFileContent.Text
         assertEquals("", empty.decoded.text)
         noCacheFiles()
+    }
+
+    @Test fun actualPreviewLengthDoesNotReplaceMissingOrStaleMetadata() {
+        for (size in listOf(-1L, 0L, 5L)) {
+            val text = Source(3).load("a", reported = size) as RemoteFileContent.Text
+            assertEquals(3L, text.snapshot.size)
+            assertEquals(size.takeIf { it >= 0 }, text.snapshot.attributes?.size)
+        }
     }
 
     @Test fun confirmedMediaStreamsWithoutAProbe() {

@@ -10,7 +10,7 @@ import org.junit.Test
 
 class PrivateAttachmentTest {
     private fun attrs(type: UInt, uid: UInt? = 0u, permissions: Int? = 0b110_000_000) =
-        SftpAttributes(uid = uid, mode = permissions?.let { type or it.toUInt() })
+        SftpAttributes(uid = uid, gid = 0u, mode = permissions?.let { type or it.toUInt() })
 
     private companion object {
         const val REGULAR = 0x8000u

@@ -5,7 +5,7 @@ import java.io.Closeable
 private const val GROUP_AND_OTHERS = 0b000_111_111
 
 internal fun SftpAttributes.isPrivate(type: SftpFileType): Boolean =
-    uid != null && mode != null && this.type == type && permissionsMask and GROUP_AND_OTHERS == 0
+    uid != null && gid != null && this.type == type && permissionsMask?.and(GROUP_AND_OTHERS) == 0
 
 internal inline fun <T> verifyAttachmentPath(directory: String, read: () -> T): T = try {
     read()
