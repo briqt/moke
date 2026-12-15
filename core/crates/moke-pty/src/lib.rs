@@ -491,18 +491,54 @@ pub fn close_fd(fd: i32) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::time::{Duration, Instant};
+
+    /// Kill and reap the child before failing so a broken run cannot leak it.
+    fn reap_and_fail(pid: i32, why: &str) -> ! {
+        // SAFETY: signalling the child this test spawned.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let _ = wait_for(pid);
+        panic!("{why}");
+    }
+
+    /// A child that never opens the slave leaves the master unreadable on macOS; bound the wait.
+    fn read_bounded(
+        file: &mut std::fs::File,
+        pid: i32,
+        deadline: Instant,
+        buf: &mut [u8],
+    ) -> io::Result<usize> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut pfd = libc::pollfd {
+            fd: file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: one valid pollfd for the duration of the call.
+        if unsafe { libc::poll(&mut pfd, 1, timeout) } <= 0 {
+            reap_and_fail(pid, "timed out waiting for pty output");
+        }
+        file.read(buf)
+    }
 
     #[test]
     fn spawns_shell_isolates_env_and_reports_exit_code() {
+        // macOS resolves /tmp to /private/tmp and the child has no PWD to keep the alias.
+        let cwd = std::fs::canonicalize("/tmp").expect("canonical /tmp");
+        let cwd = cwd.to_str().expect("utf-8 /tmp");
         let sub = spawn_subprocess(
             "/bin/sh",
-            "/tmp",
+            cwd,
             &[
                 "sh".into(),
                 "-c".into(),
-                "printf '%s|%s' \"$TEST_MOKE_ENV\" \"$(pwd)\"; exit 42".into(),
+                // macOS rejects TIOCSWINSZ on the master until the slave is open, so the child
+                // announces itself and then waits for the resize below.
+                "printf ready; IFS= read -r _; printf '%s|%s|%s' \"$TEST_MOKE_ENV\" \"$(pwd)\" \"$(stty size)\"; exit 42"
+                    .into(),
             ],
             &["TEST_MOKE_ENV=hello-rust-pty".into(), "PATH=/usr/bin:/bin".into()],
             24,
@@ -512,18 +548,29 @@ mod tests {
         )
         .expect("spawn /bin/sh");
 
-        set_window_size(sub.master_fd, 30, 100, 9, 18).expect("resize pty");
-
-        // Wrap master_fd in File to read until slave closes (EIO on Linux).
+        // Wrap master_fd in File; read until slave closes (EIO on Linux).
         let mut file = unsafe { std::fs::File::from_raw_fd(sub.master_fd) };
         let mut out = Vec::new();
         let mut buf = [0u8; 256];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !out.windows(5).any(|w| w == b"ready") {
+            match read_bounded(&mut file, sub.pid, deadline, &mut buf) {
+                Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+                other => reap_and_fail(sub.pid, &format!("child not ready ({other:?}): {out:?}")),
+            }
+        }
+        if let Err(e) = set_window_size(sub.master_fd, 30, 100, 9, 18) {
+            reap_and_fail(sub.pid, &format!("resize pty: {e}"));
+        }
+        if let Err(e) = file.write_all(b"\n") {
+            reap_and_fail(sub.pid, &format!("release child: {e}"));
+        }
         loop {
-            match file.read(&mut buf) {
+            match read_bounded(&mut file, sub.pid, deadline, &mut buf) {
                 Ok(0) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
                 Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
-                Err(e) => panic!("unexpected read error: {e}"),
+                Err(e) => reap_and_fail(sub.pid, &format!("unexpected read error: {e}")),
             }
         }
         drop(file);
@@ -531,10 +578,8 @@ mod tests {
         let code = wait_for(sub.pid).expect("wait_for");
         assert_eq!(code, 42);
         let text = String::from_utf8_lossy(&out);
-        assert!(
-            text.contains("hello-rust-pty|/tmp"),
-            "unexpected pty output: {text:?}"
-        );
+        let expected = format!("hello-rust-pty|{cwd}|30 100");
+        assert!(text.contains(&expected), "unexpected pty output: {text:?}");
     }
 
     #[test]

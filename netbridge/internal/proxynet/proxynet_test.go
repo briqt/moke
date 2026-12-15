@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -335,11 +336,37 @@ func TestSOCKS4AndSOCKS4a(t *testing.T) {
 	}
 }
 
-// scriptedProxy uses a different loopback address from the UDP relay so replacing
-// a BND domain or explicit IP with the control connection's IP is observable.
+var (
+	controlLoopbackOnce sync.Once
+	controlLoopbackIP   string
+)
+
+// controlLoopback is the scripted proxy's address: 127.0.0.2 where the host routes
+// all of 127.0.0.0/8 to loopback (Linux); only macOS without
+// `sudo ifconfig lo0 alias 127.0.0.2` falls back to 127.0.0.1.
+func controlLoopback(t *testing.T) string {
+	t.Helper()
+	controlLoopbackOnce.Do(func() {
+		controlLoopbackIP = "127.0.0.2"
+		ln, err := net.Listen("tcp4", "127.0.0.2:0")
+		if err != nil {
+			if runtime.GOOS != "darwin" || !errors.Is(err, syscall.EADDRNOTAVAIL) {
+				t.Fatal(err)
+			}
+			controlLoopbackIP = "127.0.0.1"
+			return
+		}
+		ln.Close()
+	})
+	return controlLoopbackIP
+}
+
+// scriptedProxy listens on controlLoopback, which differs from the UDP relay's
+// address where the host allows, so replacing a BND domain or explicit IP with
+// the control connection's IP is observable.
 func scriptedProxy(t *testing.T, handler func(net.Conn)) Config {
 	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.2:0")
+	ln, err := net.Listen("tcp4", net.JoinHostPort(controlLoopback(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,10 +493,16 @@ func TestUDPRelayEndpointAndRemoteTargetDNS(t *testing.T) {
 	for _, tc := range []struct{ host, want string }{
 		{"127.0.0.1", "127.0.0.1"}, {"::1", "::1"},
 		{"relay.test", "127.0.0.1"}, {"relay.test", "::1"},
-		{"0.0.0.0", "127.0.0.2"}, {"::", "127.0.0.2"},
+		{"0.0.0.0", "control"}, {"::", "control"},
 	} {
 		t.Run(tc.host+"/"+tc.want, func(t *testing.T) {
 			host, want := tc.host, tc.want
+			control := controlLoopback(t)
+			if want == "control" {
+				want = control
+			} else if want == control {
+				t.Skipf("relay %s equals the control address; replacing BND with the control IP would go unnoticed", want)
+			}
 			udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(want)})
 			if err != nil {
 				t.Fatal(err)
@@ -833,15 +866,15 @@ func TestDialProxySetsTCPKeepAlive(t *testing.T) {
 		if sockErr != nil {
 			return
 		}
-		idle, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPIDLE)
+		idle, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpKeepIdleOpt)
 		if sockErr != nil {
 			return
 		}
-		interval, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPINTVL)
+		interval, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpKeepIntervalOpt)
 		if sockErr != nil {
 			return
 		}
-		count, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPCNT)
+		count, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpKeepCountOpt)
 	}); err != nil {
 		t.Fatal(err)
 	}

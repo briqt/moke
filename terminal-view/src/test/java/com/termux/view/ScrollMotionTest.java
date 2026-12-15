@@ -22,7 +22,8 @@ public class ScrollMotionTest {
         double pixels = 0;
         for (int time = 16; time <= 1000; time += 16) pixels += motion.step(time);
         assertTrue(pixels > 0);
-        assertTrue(pixels <= ScrollMotion.REMOTE_FLING_UNITS * 60);
+        // Summing capped steps can land one rounding unit above the budget (Math.exp is platform-dependent).
+        assertTrue(pixels <= ScrollMotion.REMOTE_FLING_UNITS * 60 + 1e-9);
         assertFalse(motion.isRunning());
         assertEquals(0, motion.step(1016), 0);
     }
