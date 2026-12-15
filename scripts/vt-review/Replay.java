@@ -124,6 +124,7 @@ public final class Replay extends TerminalOutput {
     private void run(Trace trace) throws Exception {
         if (dump) System.out.println("T " + trace.name);
         block = sequence = 0;
+        long generation = 0;
         for (Op op : trace.ops) {
             int[] a = op.pos;
             switch(op.kind) {
@@ -131,6 +132,7 @@ public final class Replay extends TerminalOutput {
                     long start = System.nanoTime();
                     term = new TerminalEmulator(this,a[0],a[1],8,16,2000,null);
                     lifecycle += System.nanoTime() - start;
+                    generation = term.getScreen().getHistoryGeneration();
                 }
                 case "data" -> {
                     block++;
@@ -149,6 +151,12 @@ public final class Replay extends TerminalOutput {
                     resize += System.nanoTime() - start;
                     flush();
                     if (dump) System.out.println("A " + (point == null ? "-" : point[0]+" "+point[1]));
+                }
+                case "history" -> {
+                    if (!dump) continue;
+                    TerminalBuffer buffer = term.getScreen();
+                    long epoch = term.getScreenEpoch() + buffer.getHistoryGeneration() - generation;
+                    System.out.println("H " + block + " " + buffer.getActiveTranscriptRows() + " " + epoch + " " + buffer.getHistoryShift());
                 }
                 case "show" -> { if (dump) { long start = System.nanoTime(); show(); export += System.nanoTime()-start; } }
                 case "find" -> {

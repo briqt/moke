@@ -36,7 +36,7 @@ def load(path):
             y, x, uri = value.split()
             result[trace, observation, block, "uri", int(y), int(x)] = uri
         else:
-            assert tag in "ACFIU"
+            assert tag in "ACFHIU"
             commands[tag] += 1
             result[trace, observation + (tag == "A"), block, tag, commands[tag]] = value
     return result

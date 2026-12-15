@@ -43,7 +43,7 @@ impl Terminal {
     /// Select inclusive physical coordinates, including both halves of a wide cell.
     pub fn select(&self, version: u64, a: Point, b: Point) -> Result<String> {
         self.check(version)?;
-        let (raw, alt) = self.engine()?.screen()?;
+        let (raw, alt) = self.screen;
         if a.row < -(self.depth(raw, alt) as i32)
             || b.row >= self.size.rows.into()
             || (a.row, a.col) > (b.row, b.col)
@@ -93,7 +93,7 @@ impl Terminal {
             return Ok(Vec::new());
         }
         let needle = fold(query);
-        let (raw, alt) = self.engine()?.screen()?;
+        let (raw, alt) = self.screen;
         let mut matches = Vec::new();
         let mut text = String::new();
         let mut map = Vec::<Span>::new();

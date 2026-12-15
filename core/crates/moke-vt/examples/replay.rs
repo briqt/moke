@@ -9,6 +9,7 @@ enum Step {
     Resize(Size, Point),
     Reset,
     Show,
+    History,
     Find(String),
     Copy(Point, Point),
     Link(Point),
@@ -54,6 +55,7 @@ fn parse(path: &str) -> Trace {
                 "data" => Step::Data(data()),
                 "reset" => Step::Reset,
                 "show" => Step::Show,
+                "history" => Step::History,
                 "resize" => Step::Resize(size(&p), point(&p[3..])),
                 "copy" => Step::Copy(point(&p[1..]), point(&p[3..])),
                 "find" => Step::Find(String::from_utf8(data()).unwrap()),
@@ -204,6 +206,11 @@ fn run(traces: &[Trace], palette: &Palette, dump: bool, times: &mut Times) {
                     }
                 }
                 _ if !dump => {}
+                Step::History => {
+                    let (raw, epoch, shift) = t.history_probe().unwrap();
+                    println!("H {block} {} {epoch} {shift}", t.history().unwrap());
+                    eprintln!("raw {} {block} {raw}", trace.name);
+                }
                 Step::Show => {
                     println!("B {block}");
                     let start = Instant::now();

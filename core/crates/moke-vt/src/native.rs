@@ -41,6 +41,8 @@ unsafe extern "C" {
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
     fn vt_palette(v: Handle, colors: *const [u8; 3]) -> bool;
+    fn vt_mark_top(v: Handle) -> bool;
+    fn vt_top_y(v: Handle, y: *mut u32) -> bool;
     fn vt_track(v: Handle, x: u16, y: u32) -> Handle;
     fn vt_resolve(mark: Handle, x: *mut u16, y: *mut u32) -> bool;
     fn ghostty_tracked_grid_ref_free(mark: Handle);
@@ -225,6 +227,13 @@ impl Native {
         )?;
         Ok((history, alt))
     }
+    pub fn mark_top(&mut self) -> Result<()> {
+        check(unsafe { vt_mark_top(self.0.as_ptr()) })
+    }
+    pub fn top_shift(&self, history: usize) -> Option<usize> {
+        let mut y = 0;
+        unsafe { vt_top_y(self.0.as_ptr(), &mut y) }.then(|| history.saturating_sub(y as usize))
+    }
     pub fn track(&self, x: u16, y: u32) -> Result<Mark> {
         NonNull::new(unsafe { vt_track(self.0.as_ptr(), x, y) })
             .map(Mark)
@@ -353,6 +362,10 @@ impl Native {
 
 #[cfg(feature = "replay")]
 impl Terminal {
+    pub fn history_probe(&self) -> Result<(usize, u64, u64)> {
+        Ok((self.engine()?.screen()?.0, self.epoch, self.shift))
+    }
+
     pub fn input_probe(&self) -> Result<Vec<Vec<u8>>> {
         unsafe extern "C" {
             fn vt_probe_terminal(v: Handle) -> Handle;

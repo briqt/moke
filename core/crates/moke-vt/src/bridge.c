@@ -12,6 +12,7 @@ typedef void (*Emit)(void *, unsigned, const uint8_t *, size_t);
 typedef struct {
     GhosttyTerminal term;
     GhosttyRenderState render;
+    GhosttyTrackedGridRef top;
     GhosttySizeReportSize size;
     Emit emit;
     void *sink; // Borrowed only for the duration of a mutating call.
@@ -50,6 +51,7 @@ static bool size_report(GhosttyTerminal t, void *data, GhosttySizeReportSize *ou
 
 void vt_free(Vt *v) {
     if (!v) return;
+    if (v->top) ghostty_tracked_grid_ref_free(v->top);
     ghostty_render_state_free(v->render);
     ghostty_terminal_free(v->term);
     free(v);
@@ -153,6 +155,21 @@ bool vt_screen(Vt *v, size_t *history, bool *alternate) {
     if (GET(VT_PROCESSING_ERROR, &failed) || failed ||
         GET(SCROLLBACK_ROWS, history) || GET(ACTIVE_SCREEN, &screen)) return false;
     *alternate = screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    return true;
+}
+
+// Keep one tracked handle for scrolling. Reposition it relative to the
+// active grid instead of walking the history and allocating it per write.
+bool vt_mark_top(Vt *v) {
+    GhosttyPoint top = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
+    if (v->top) return !ghostty_tracked_grid_ref_set(v->top, v->term, top);
+    return !ghostty_terminal_grid_ref_track(v->term, top, &v->top);
+}
+
+bool vt_top_y(Vt *v, uint32_t *y) {
+    GhosttyPointCoordinate pos;
+    if (!v->top || ghostty_tracked_grid_ref_point(v->top, GHOSTTY_POINT_TAG_SCREEN, &pos)) return false;
+    *y = pos.y;
     return true;
 }
 

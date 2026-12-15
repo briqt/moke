@@ -137,6 +137,8 @@ pub struct Frame {
 
 pub struct Terminal {
     native: Option<Native>,
+    // Raw depth and active screen at the last successful mutation.
+    screen: (usize, bool),
     size: Size,
     total: usize,
     version: u64,
@@ -172,6 +174,7 @@ impl Terminal {
         }
         let engine = Native::new(size, native_limit(size, total))?;
         Ok(Self {
+            screen: engine.screen()?,
             native: Some(engine),
             size,
             total,
@@ -236,7 +239,7 @@ impl Terminal {
               \x1b]8;;\x1b\\\x1b]110\x07\x1b]111\x07\x1b]112\x07",
             &mut effects,
         );
-        native.screen()?;
+        self.screen = native.screen()?;
         effects.push(Effect::Reset);
         self.native = Some(native);
         self.osc = None;
@@ -253,12 +256,10 @@ impl Terminal {
     /// must check foreground ownership again when applying the event.
     pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
         let mut native = self.native.take().ok_or(Error::Closed)?;
-        let (before, alt) = native.screen()?;
-        let top = if !alt {
-            Some(native.track(0, before as u32)?)
-        } else {
-            None
-        };
+        let (before, alt) = self.screen;
+        if !alt {
+            native.mark_top()?;
+        }
         let mut effects = Vec::new();
         while !bytes.is_empty() {
             if let Some(osc) = self.osc.as_mut() {
@@ -275,16 +276,21 @@ impl Terminal {
                 }
             }
         }
-        let (after, now_alt) = native.screen()?;
-        let moved = top.and_then(|mark| mark.resolve(after));
+        self.screen = native.screen()?;
+        let (after, now_alt) = self.screen;
+        let moved = if !alt && !now_alt {
+            native.top_shift(after)
+        } else {
+            None
+        };
         if alt != now_alt
             || effects.contains(&Effect::Reset)
             || (!alt && (moved.is_none() || self.depth(after, false) < self.depth(before, false)))
         {
             self.epoch += 1;
             self.shift = 0;
-        } else if let Some(p) = moved {
-            self.shift += (-p.row).max(0) as u64;
+        } else if let Some(rows) = moved {
+            self.shift += rows as u64;
         }
         self.native = Some(native);
         Ok(self.change(effects, None))
@@ -297,11 +303,13 @@ impl Terminal {
         }
     }
     pub fn history(&self) -> Result<usize> {
-        let (raw, alt) = self.engine()?.screen()?;
+        self.engine()?;
+        let (raw, alt) = self.screen;
         Ok(self.depth(raw, alt))
     }
     pub fn resize(&mut self, size: Size, anchor: Option<Point>) -> Result<Change> {
-        let (history, alt) = self.engine()?.screen()?;
+        self.engine()?;
+        let (history, alt) = self.screen;
         size.validate()?;
         if size.rows as usize > self.total {
             return Err(Error::Bounds);
@@ -326,7 +334,8 @@ impl Terminal {
         if new < old {
             native.limit(new)?;
         }
-        let (after, alt) = native.screen()?;
+        self.screen = native.screen()?;
+        let (after, alt) = self.screen;
         self.size = size;
         self.epoch += 1;
         self.shift = 0;
@@ -341,7 +350,7 @@ impl Terminal {
 
     pub fn read_rows(&mut self, version: u64, first: i32, count: usize) -> Result<Frame> {
         self.check(version)?;
-        let (raw, alternate) = self.engine()?.screen()?;
+        let (raw, alternate) = self.screen;
         let history = self.depth(raw, alternate);
         if count > 256 || count * usize::from(self.size.cols) > 65536 {
             return Err(Error::Limit);
