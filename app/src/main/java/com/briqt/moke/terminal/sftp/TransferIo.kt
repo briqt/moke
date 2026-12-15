@@ -272,7 +272,12 @@ internal class TransferIo(
                 if (io.facts.sourceSize == null) io.facts.sourceSize = end.size
                 val changedTime = attrs.mtime != null && end.mtime != null && attrs.mtime != end.mtime
                 val changedOwner = if (attrs.uid != null && attrs.gid != null) {
-                    val finalOwner = if (end.uid != null && end.gid != null) end else client.stat(path)
+                    val finalOwner = if (end.uid != null && end.gid != null) end else try {
+                        client.stat(path)
+                    } catch (e: SftpStatusException) {
+                        if (e.statusCode == SftpStatus.NO_SUCH_FILE) throw TransferFailure(TransferResult.Changed)
+                        throw e
+                    }
                     finalOwner.uid != attrs.uid || finalOwner.gid != attrs.gid
                 } else false
                 if ((changedTime || changedOwner) && (end.size == null || end.size == io.facts.pos)) {
