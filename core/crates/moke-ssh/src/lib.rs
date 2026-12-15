@@ -27,6 +27,7 @@ pub use hostkey::{HostKeyInfo, HostKeyVerdict};
 pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
 
 pub use sftp::save;
+pub use sftp::transfer::UploadCheckpoint;
 pub use sftp::{SftpAttrs, SftpClient, SftpEntry, SftpFile};
 
 /// Version of this crate, for diagnostics.
