@@ -15,6 +15,7 @@ typedef struct {
     GhosttySizeReportSize size;
     Emit emit;
     bool primary_query;
+    bool primary_only;
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
 
@@ -115,6 +116,43 @@ void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {
     v->sink = NULL;
 }
 
+void vt_primary_only(Vt *v, bool enabled) {
+    v->primary_only = enabled;
+}
+
+// A screen-synchronizing transport keeps its local history on the primary
+// grid. Remove only the switch parameters, preserving other mode changes.
+static bool filter_screen_switch(Vt *v, void *sink, uint8_t final) {
+    uint8_t seq[QUERY_PREFIX_CAP];
+    size_t len;
+    if (ghostty_terminal_continuation_buf(v->term, seq, sizeof(seq), &len) ||
+        len < 4 || seq[0] != 27 || seq[1] != '[' || seq[2] != '?') return false;
+    uint8_t kept[QUERY_PREFIX_CAP + 2] = {24, 27, '[', '?'};
+    size_t count = 4;
+    bool removed = false;
+    for (size_t i = 3; i < len;) {
+        size_t start = i;
+        unsigned mode = 0;
+        while (i < len && seq[i] >= '0' && seq[i] <= '9') {
+            mode = mode * 10 + (seq[i++] - '0');
+            if (mode > 65535) return false;
+        }
+        if (i == start || (i < len && seq[i] != ';')) return false;
+        if (mode == 47 || mode == 1047 || mode == 1049) {
+            removed = true;
+        } else {
+            if (count > 4) kept[count++] = ';';
+            while (start < i) kept[count++] = seq[start++];
+        }
+        i++;
+    }
+    if (!removed) return false;
+    if (count == 4) count = 1;
+    else kept[count++] = final;
+    vt_complete(v, sink, kept, count);
+    return true;
+}
+
 // The parser identifies split OSC and DCS introducers. Cancel OSC before
 // the payload reaches it. DCS stays with the parser for normal processing.
 int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
@@ -127,13 +165,18 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
         // neither string can start, use the ordinary streaming decoder.
         if (p[i] == ']' || p[i] == 0x9d) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_OSC_START;
         if (p[i] == 'P' || p[i] == 0x90) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_DCS_START;
-        if (p[i] != 'c') continue;
+        const bool screen_mode = v->primary_only && (p[i] == 'h' || p[i] == 'l');
+        if (p[i] != 'c' && !screen_mode) continue;
         if (i == 0) {
             bool ground;
             if (GET(VT_GROUND, &ground)) return -1;
             if (!ground) {
                 n = 1;
-                v->primary_query = primary_query(v);
+                if (screen_mode && filter_screen_switch(v, sink, p[i])) {
+                    *used = 1;
+                    return 0;
+                }
+                v->primary_query = !screen_mode && primary_query(v);
                 break;
             }
         } else {
@@ -189,6 +232,16 @@ bool vt_top_y(Vt *v, uint32_t *y) {
     if (!v->top || ghostty_tracked_grid_ref_point(v->top, GHOSTTY_POINT_TAG_SCREEN, &pos)) return false;
     *y = pos.y;
     return true;
+}
+
+GhosttyTrackedGridRef vt_directory_mark(Vt *v) {
+    GhosttyPoint p = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
+    GhosttyTrackedGridRef ref = NULL;
+    uint16_t y;
+    if (GET(CURSOR_Y, &y)) return NULL;
+    p.value.coordinate.y = y;
+    if (ghostty_terminal_grid_ref_track(v->term, p, &ref)) return NULL;
+    return ref;
 }
 
 static GhosttyPoint point(uint16_t x, uint32_t y) {

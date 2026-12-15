@@ -41,6 +41,8 @@ unsafe extern "C" {
     fn vt_screen(v: Handle, history: *mut usize, alternate: *mut bool) -> bool;
     fn vt_view(v: Handle, out: *mut View) -> bool;
     fn vt_palette(v: Handle, colors: *const [u8; 3]) -> bool;
+    fn vt_primary_only(v: Handle, enabled: bool);
+    fn vt_directory_mark(v: Handle) -> Handle;
     fn vt_mark_top(v: Handle) -> bool;
     fn vt_top_y(v: Handle, y: *mut u32) -> bool;
     fn vt_track(v: Handle, x: u16, y: u32) -> Handle;
@@ -189,6 +191,12 @@ impl Native {
                 && history <= i32::MAX as usize,
         )?;
         Ok((history, alt))
+    }
+    pub fn primary_only(&mut self, enabled: bool) {
+        unsafe { vt_primary_only(self.handle.as_ptr(), enabled) }
+    }
+    pub fn directory_mark(&self) -> Option<Mark> {
+        NonNull::new(unsafe { vt_directory_mark(self.handle.as_ptr()) }).map(Mark)
     }
     pub fn mark_top(&mut self) -> Result<()> {
         check(unsafe { vt_mark_top(self.handle.as_ptr()) })

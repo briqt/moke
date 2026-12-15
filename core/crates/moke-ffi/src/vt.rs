@@ -65,7 +65,7 @@ pub enum VtEffect {
     Reply { data: Vec<u8> },
     Bell,
     Title { text: String },
-    Directory { uri: String },
+    Directory { uri: String, row: Option<i32> },
     Notification { title: Option<String>, body: String },
     Clipboard { text: String },
     Reset,
@@ -111,7 +111,10 @@ fn update(term: &mut Terminal, change: Change) -> Result<VtUpdate, VtError> {
                 Effect::Reply(data) => VtEffect::Reply { data },
                 Effect::Bell => VtEffect::Bell,
                 Effect::Title(text) => VtEffect::Title { text },
-                Effect::Directory(uri) => VtEffect::Directory { uri },
+                Effect::Directory(uri) => VtEffect::Directory {
+                    uri,
+                    row: ev.directory_row,
+                },
                 Effect::Notification(title, body) => VtEffect::Notification { title, body },
                 Effect::Clipboard(text) => VtEffect::Clipboard { text },
                 Effect::Reset => VtEffect::Reset,
@@ -257,6 +260,10 @@ impl VtSession {
         }))
     }
 
+    pub fn primary_only(&self, enabled: bool) -> Result<(), VtError> {
+        self.lock()?.primary_only(enabled)?;
+        Ok(())
+    }
     pub fn palette(&self, colors: Vec<i32>) -> Result<VtUpdate, VtError> {
         if colors.len() != 259 {
             return Err(VtError::Unavailable);

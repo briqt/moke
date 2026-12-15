@@ -62,6 +62,7 @@ pub enum Effect {
 #[derive(Debug)]
 pub struct Event {
     pub sequence: u64,
+    pub directory_row: Option<i32>,
     pub effect: Effect,
 }
 #[derive(Debug)]
@@ -214,6 +215,7 @@ impl Terminal {
                 self.sequence += 1;
                 Event {
                     sequence: self.sequence,
+                    directory_row: None,
                     effect,
                 }
             })
@@ -249,6 +251,13 @@ impl Terminal {
         self.shift = 0;
         Ok(self.change(effects, None))
     }
+    pub fn primary_only(&mut self, enabled: bool) -> Result<()> {
+        self.native
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .primary_only(enabled);
+        Ok(())
+    }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Change> {
         self.feed_with_visibility(bytes, false)
     }
@@ -262,9 +271,17 @@ impl Terminal {
             native.mark_top()?;
         }
         let mut effects = Vec::new();
+        // Resolve directory reports at their original cursor rows even
+        // when later bytes in this same read have already scrolled them.
+        let mut reports = Vec::new();
         while !bytes.is_empty() {
             if let Some(osc) = self.osc.as_mut() {
+                let start = effects.len();
                 if osc.consume(&mut bytes, visible, &mut native, &mut effects) {
+                    if matches!(effects.get(start), Some(Effect::Directory(_))) {
+                        let (_, screen) = native.screen()?;
+                        reports.push((start, screen, native.directory_mark()));
+                    }
                     self.osc = None;
                 }
             } else {
@@ -295,7 +312,19 @@ impl Terminal {
             self.shift += rows as u64;
         }
         self.native = Some(native);
-        Ok(self.change(effects, None))
+        let mut change = self.change(effects, None);
+        for (index, screen, mark) in reports {
+            if screen == now_alt {
+                change.events[index].directory_row = mark
+                    .and_then(|m| m.resolve(after))
+                    .filter(|p| {
+                        p.row >= -(self.depth(after, now_alt) as i32)
+                            && p.row < i32::from(self.size.rows)
+                    })
+                    .map(|p| p.row);
+            }
+        }
+        Ok(change)
     }
     fn depth(&self, raw: usize, alternate: bool) -> usize {
         if alternate {
@@ -538,6 +567,20 @@ mod tests {
                 .flat_map(|row| &row.cells)
                 .all(|cell| cell.link_index == Some(0))
         );
+    }
+
+    #[test]
+    fn transport_modes_and_directory_marks_survive_chunking() {
+        let mut t = Terminal::new(SIZE, 100).unwrap();
+        t.primary_only(true).unwrap();
+        t.feed(b"\x1b[?104").unwrap();
+        let update = t.feed(b"9;1h\x1b]7;file:///a\x07\r\nb\r\nc\r\nd").unwrap();
+        assert_eq!(update.events[0].directory_row, Some(-1));
+        let frame = t.read_rows(update.version, 0, 1).unwrap();
+        assert!(!frame.alternate && frame.modes.cursor_keys);
+        t.primary_only(false).unwrap();
+        t.feed(b"\x1b[?1049h").unwrap();
+        assert!(t.read_rows(t.version(), 0, 1).unwrap().alternate);
     }
 
     #[test]
