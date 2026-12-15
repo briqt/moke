@@ -49,7 +49,12 @@ class TransferStore internal constructor(private val dataStore: DataStore<Prefer
                     require(n is Number && n.toString().toLong() >= if (field == "done") 0L else -1L)
                 }
             }
-            if (row.has("sourceVerified")) require(row.get("sourceVerified") is Boolean)
+            for (field in listOf("localUri", "treeUri", "hostLabel", "error")) {
+                if (row.has(field)) require(row.get(field) is String)
+            }
+            for (field in listOf("appendSupported", "sourceVerified")) {
+                if (row.has(field)) require(row.get(field) is Boolean)
+            }
             if (row.has("destination")) require(UploadDestination.fromJson(row.getJSONObject("destination")) != null)
             TransferTask.fromJson(row).also { require(ids.add(it.id)) }
         }

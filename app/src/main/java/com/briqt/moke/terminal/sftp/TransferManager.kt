@@ -154,7 +154,7 @@ class TransferManager internal constructor(
         override fun downloadDestinationChanged(): String = context.localized(R.string.transfer_download_destination_changed)
         override fun downloadDestinationUnverified(): String = context.localized(R.string.transfer_download_destination_unverified)
         override fun destinationChanged(): String = context.localized(R.string.transfer_destination_changed)
-        override fun remoteChanged(): String = context.localized(R.string.viewer_conflict_title)
+        override fun remoteChanged(): String = context.localized(R.string.transfer_source_changed)
         override fun remoteMissing(): String = context.localized(R.string.transfer_remote_missing)
         override fun localUnwritable(): String = context.localized(R.string.transfer_local_unwritable)
         override fun overwriteRequired(): String = context.localized(R.string.transfer_overwrite_required)
@@ -196,7 +196,7 @@ class TransferManager internal constructor(
 
     private var pump: Job? = null
     private val pumpLock = Any()
-    // A restored task has no implicit overwrite permission. Existing task JSON stays unchanged.
+    // Upload grants and unacknowledged data live only for the lifetime of this task.
     private val uploadPermissions = ConcurrentHashMap<String, UploadPermission>()
 
     private data class ClaimedAttempt(val task: TransferTask, val attempt: TransferAttempt)
@@ -476,11 +476,7 @@ class TransferManager internal constructor(
                 val claimed = synchronized(pumpLock) {
                     claimNextQueued() ?: run { pump = null; null }
                 } ?: return
-                runCatching { runOne(claimed.task, claimed.attempt) }.onFailure { t ->
-                    // Closing one native session may cancel its call while the queue itself is still active.
-                    if (t is CancellationException) currentCoroutineContext().ensureActive()
-                    failAttempt(claimed.attempt, t, null)
-                }
+                runOne(claimed.task, claimed.attempt)
             }
         } finally {
             synchronized(pumpLock) { if (pump === self) pump = null }
@@ -614,7 +610,8 @@ class TransferManager internal constructor(
             if (customExecutor != null) {
                 val (pos, _) = customExecutor.execute(runningTask, route, replacement != null, callbacks)
                 // The test executor models an EOF with successful closes.
-                val stream = TransferStream(0, runningTask.total.knownLength(), {}, { callbacks.isAborted })
+                val stream = TransferStream(0, runningTask.total.knownLength(), {}, { false })
+                stream.facts.targetSize = pos
                 stream.facts.pos = pos
                 stream.facts.eof = true
                 finishAttempt(attempt, stream.finish())

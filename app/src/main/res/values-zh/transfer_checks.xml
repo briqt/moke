@@ -9,4 +9,5 @@
     <string name="transfer_restart_download">保留原文件并重新下载到新文件？</string>
     <string name="transfer_store_read">无法读取传输记录。</string>
     <string name="transfer_store_write">传输进度未保存，正在重试。</string>
+    <string name="transfer_source_changed">来源已变更，请重新选择文件。</string>
 </resources>

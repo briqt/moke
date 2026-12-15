@@ -15,8 +15,8 @@ import com.briqt.moke.core.uniffi.TransferSource
 import com.briqt.moke.core.uniffi.TransferStage
 import com.briqt.moke.core.uniffi.UploadCheckpoint
 import com.briqt.moke.core.uniffi.planTransfer
-import java.io.FileInputStream
 import java.io.Closeable
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
@@ -27,9 +27,21 @@ internal class UploadPermission(
 ) {
     var source: TransferSource? = null
     var restartTarget: SftpAttributes? = null
-    private val proof = lazy { UploadCheckpoint() }
-    val checkpoint get() = proof.value
-    fun release() { if (proof.isInitialized()) proof.value.close() }
+    private var proof: UploadCheckpoint? = null
+    private var released = false
+
+    fun checkpoint() = synchronized(this) {
+        if (released) throw TransferFailure(TransferResult.Cancelled)
+        proof ?: UploadCheckpoint().also { proof = it }
+    }
+
+    fun release() {
+        val old = synchronized(this) {
+            released = true
+            proof.also { proof = null }
+        }
+        old?.close()
+    }
 }
 
 internal fun ContentResolver.uploadSource(uri: Uri): TransferSource {
@@ -122,7 +134,7 @@ internal class TransferIo(
         val uri = Uri.parse(task.localUri)
         val source = resolver.uploadSource(uri)
         val saved = permission.source
-        if (saved == null) permission.source = source
+        if (saved == null && task.done == 0L) permission.source = source
         val remote = session.inspectUpload(path)
         val plan = planTransfer(TransferInput(
             true, task.done, task.total.knownLength(), source, saved, remote != null, remote?.size,
@@ -144,7 +156,7 @@ internal class TransferIo(
                 val current = resolver.uploadSource(uri)
                 if (source != current) needsConfirmation()
                 beforeWrite()
-                val batch = permission.checkpoint
+                val batch = permission.checkpoint()
                 if (plan.action != TransferAction.VERIFY) io.facts.effect = TransferEffect.UNKNOWN
                 val opened = try {
                     client.openUpload(path, expected, plan, sample, batch)
@@ -165,7 +177,9 @@ internal class TransferIo(
             }
             io.stage = TransferStage.VERIFY
             io.facts.effect = TransferEffect.POSSIBLY_PARTIAL
-            val finalSize = client.lstat(path).size
+            val finalTarget = client.lstat(path)
+            if (finalTarget.type != SftpFileType.REGULAR) throw TransferFailure(TransferResult.Unverifiable)
+            val finalSize = finalTarget.size
             if (io.facts.targetSize == null || io.facts.targetSize == io.facts.pos) {
                 io.facts.targetSize = finalSize ?: io.facts.targetSize
             }
@@ -179,15 +193,17 @@ internal class TransferIo(
 
     suspend fun download(createTarget: (TransferTask) -> Uri): Long {
         val initial = client.stat(path)
+        if (initial.type != SftpFileType.REGULAR) throw TransferFailure(TransferResult.Unverifiable)
         val file = client.open(path, setOf(SftpOpenMode.READ))
         var stream: TransferStream? = null
         var target: Uri? = null
         try {
             file.use {
                 val handle = file.fetchAttributes()
+                val owner = if (handle.uid != null && handle.gid != null) handle else initial
                 val attrs = handle.copy(
                     size = handle.size ?: initial.size, mtime = handle.mtime ?: initial.mtime,
-                    uid = handle.uid ?: initial.uid, gid = handle.gid ?: initial.gid,
+                    uid = owner.uid, gid = owner.gid,
                 )
                 client.verifyDownload(file, path, initial, 0, byteArrayOf())
                 val source = TransferSource(path, attrs.size, attrs.mtime, attrs.uid, attrs.gid)
@@ -217,9 +233,9 @@ internal class TransferIo(
                             it.channel.downloadSample(plan)
                         }
                     }
-                    client.verifyDownload(file, path, attrs, plan.offset, sample)
                     beforeWrite()
                     if (plan.action == TransferAction.VERIFY) {
+                        client.verifyDownload(file, path, attrs, plan.offset, sample)
                         if (resolver.length(local) != plan.offset) needsConfirmation()
                         callbacks.reportProgress(plan.offset)
                         io.download(java.io.ByteArrayOutputStream(), file::read)
@@ -252,7 +268,9 @@ internal class TransferIo(
                 io.stage = TransferStage.VERIFY
                 val end = file.fetchAttributes()
                 if (io.facts.sourceSize == null) io.facts.sourceSize = end.size
-                if (attrs.mtime != null && end.mtime != null && attrs.mtime != end.mtime && end.size == io.facts.pos) {
+                val changedTime = attrs.mtime != null && end.mtime != null && attrs.mtime != end.mtime
+                val changedOwner = attrs.uid != null && attrs.gid != null && (end.uid != attrs.uid || end.gid != attrs.gid)
+                if ((changedTime || changedOwner) && (end.size == null || end.size == io.facts.pos)) {
                     throw TransferFailure(TransferResult.Changed)
                 }
                 io.stage = TransferStage.CLOSE
