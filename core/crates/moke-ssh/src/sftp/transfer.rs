@@ -82,13 +82,14 @@ impl SftpFile {
     }
 }
 
-fn compatible_source(a: &SftpAttrs, b: &SftpAttrs) -> bool {
+fn compatible_source(a: &SftpAttrs, b: &SftpAttrs, resume: bool) -> bool {
     fn agree<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
         a.zip(b).is_none_or(|(x, y)| x == y)
     }
     [a, b].iter().all(|s| {
-        s.mode.is_some_and(|m| m & 0o170000 == 0o100000)
+        s.mode.is_none_or(|m| m & 0o170000 == 0o100000)
             && s.size.is_none_or(|v| v <= i64::MAX as u64)
+            && (!resume || (s.size.is_some() && s.mtime.is_some()))
     }) && agree(a.size, b.size)
         && agree(a.mtime, b.mtime)
         && agree(a.mode, b.mode)
@@ -186,29 +187,89 @@ impl SftpClient {
     ) -> Result<bool, SshError> {
         if !std::sync::Arc::ptr_eq(&self.0, &file.state)
             || offset > i64::MAX as u64
-            || (offset > 0
-                && (save::regular(expected).is_err()
-                    || expected.size.is_none_or(|size| size < offset)))
+            || (offset > 0 && expected.size.is_none_or(|size| size < offset))
         {
             return Ok(false);
         }
-        let matches = |attrs: &SftpAttrs| {
-            if offset > 0 {
-                save::same(expected, attrs)
-            } else {
-                compatible_source(expected, attrs)
-            }
-        };
-        if !matches(&file.stat().await?) || !file.matches_tail(offset, sample).await? {
+        let resume = offset > 0;
+        let before = file.stat().await?;
+        if !compatible_source(expected, &before, resume)
+            || !file.matches_tail(offset, sample).await?
+        {
             return Ok(false);
         }
-        Ok(matches(&self.stat(path).await?) && matches(&file.stat().await?))
+        let entry = self.stat(path).await?;
+        let handle = file.stat().await?;
+        // Either reply can supply ownership. A saved owner must remain verifiable.
+        let owner = entry.uid.zip(entry.gid).or(handle.uid.zip(handle.gid));
+        Ok(compatible_source(expected, &entry, resume)
+            && compatible_source(expected, &handle, resume)
+            && compatible_source(&entry, &handle, resume)
+            && compatible_source(&before, &handle, resume)
+            && (!resume || expected.uid.zip(expected.gid).is_none() || owner.is_some()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn downloads_compare_shared_metadata_but_require_resume_identity() {
+        let path = SftpAttrs {
+            size: Some(7),
+            mtime: Some(0),
+            uid: Some(0),
+            gid: Some(1),
+            mode: Some(0o100600),
+        };
+        let handle = SftpAttrs {
+            uid: None,
+            gid: None,
+            mode: None,
+            ..path.clone()
+        };
+        assert!(compatible_source(&handle, &handle, false));
+        assert!(compatible_source(&path, &handle, true));
+        for partial in [
+            SftpAttrs {
+                size: None,
+                ..handle.clone()
+            },
+            SftpAttrs {
+                mtime: None,
+                ..handle.clone()
+            },
+        ] {
+            assert!(compatible_source(&path, &partial, false));
+            assert!(!compatible_source(&path, &partial, true));
+        }
+        for changed in [
+            SftpAttrs {
+                size: Some(8),
+                ..path.clone()
+            },
+            SftpAttrs {
+                mtime: Some(1),
+                ..path.clone()
+            },
+            SftpAttrs {
+                uid: Some(1),
+                ..path.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o100644),
+                ..path.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o40700),
+                ..path.clone()
+            },
+        ] {
+            assert!(!compatible_source(&path, &changed, false));
+            assert!(!compatible_source(&path, &changed, true));
+        }
+    }
+
     #[test]
     fn only_the_adjacent_pending_prefix_can_be_repaired() {
         let p = Pending {

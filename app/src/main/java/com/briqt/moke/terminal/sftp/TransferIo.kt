@@ -193,7 +193,9 @@ internal class TransferIo(
 
     suspend fun download(createTarget: (TransferTask) -> Uri): Long {
         val initial = client.stat(path)
-        if (initial.type != SftpFileType.REGULAR) throw TransferFailure(TransferResult.Unverifiable)
+        if (initial.mode != null && initial.type != SftpFileType.REGULAR) {
+            throw TransferFailure(TransferResult.Unverifiable)
+        }
         val file = client.open(path, setOf(SftpOpenMode.READ))
         var stream: TransferStream? = null
         var target: Uri? = null
@@ -203,7 +205,7 @@ internal class TransferIo(
                 val owner = if (handle.uid != null && handle.gid != null) handle else initial
                 val attrs = handle.copy(
                     size = handle.size ?: initial.size, mtime = handle.mtime ?: initial.mtime,
-                    uid = owner.uid, gid = owner.gid,
+                    uid = owner.uid, gid = owner.gid, mode = handle.mode ?: initial.mode,
                 )
                 client.verifyDownload(file, path, initial, 0, byteArrayOf())
                 val source = TransferSource(path, attrs.size, attrs.mtime, attrs.uid, attrs.gid)
@@ -269,7 +271,10 @@ internal class TransferIo(
                 val end = file.fetchAttributes()
                 if (io.facts.sourceSize == null) io.facts.sourceSize = end.size
                 val changedTime = attrs.mtime != null && end.mtime != null && attrs.mtime != end.mtime
-                val changedOwner = attrs.uid != null && attrs.gid != null && (end.uid != attrs.uid || end.gid != attrs.gid)
+                val changedOwner = if (attrs.uid != null && attrs.gid != null) {
+                    val finalOwner = if (end.uid != null && end.gid != null) end else client.stat(path)
+                    finalOwner.uid != attrs.uid || finalOwner.gid != attrs.gid
+                } else false
                 if ((changedTime || changedOwner) && (end.size == null || end.size == io.facts.pos)) {
                     throw TransferFailure(TransferResult.Changed)
                 }
