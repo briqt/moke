@@ -19,4 +19,6 @@
     <string name="sftp_save_missing_prompt">The remote file is missing. Recreate it?</string>
     <string name="sftp_save_recreate">Recreate</string>
     <string name="sftp_save_link">Overwrite the file this link now points to?</string>
+    <string name="sftp_save_draft_changed">Draft changed. Save again to check the remote file.</string>
+    <string name="sftp_save_expired">Save result unavailable. Check the remote file.</string>
 </resources>

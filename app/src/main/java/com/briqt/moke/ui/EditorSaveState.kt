@@ -28,13 +28,15 @@ internal fun FileViewerUiState.confirmation(id: Long, operation: Long?): EditorS
             it.documentRevision == documentRevision && it.editRevision == editRevision
     }
 
-internal fun FileViewerUiState.finishSave(request: EditorSave, result: SaveResult, message: String): FileViewerUiState {
+internal fun FileViewerUiState.finishSave(request: EditorSave, result: SaveResult, message: String, draftChanged: String = ""): FileViewerUiState {
     val text = content as? RemoteFileContent.Text ?: return this
     if (!active || savingId != request.id || path != request.path || documentRevision != request.documentRevision) return this
     val sameDraft = editRevision == request.editRevision && docMode == DocViewMode.EDIT
     val finished = copy(savingId = null, pendingSave = null, saveError = message)
     return when (result) {
-        is SaveResult.Conflict -> if (!sameDraft) finished else finished.copy(
+        is SaveResult.Conflict -> if (!sameDraft) finished.copy(
+            saveError = "$draftChanged $message".trim(),
+        ) else finished.copy(
             pendingSave = EditorSave(
                 request.id, path, documentRevision, editRevision, request.body, result.observed.freeze(), request.reviewOnly,
             ),

@@ -773,7 +773,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 var refresh = false
                 work.commit(ticket) {
                     val before = _viewerState.value
-                    val after = before.finishSave(request, result, message)
+                    val after = before.finishSave(request, result, message, appContext.localized(R.string.sftp_save_draft_changed))
                     _viewerState.value = after
                     refresh = after.savedCount != before.savedCount
                     if (refresh && result is SaveResult.Committed) {
@@ -790,7 +790,9 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 if (viewerJob === self) {
                     viewerJob = null
                     _viewerState.update {
-                        if (it.savingId == request.id) it.copy(savingId = null, reviewRequired = true) else it
+                        if (it.savingId == request.id) it.copy(
+                            savingId = null, reviewRequired = true, saveError = appContext.localized(R.string.sftp_save_expired),
+                        ) else it
                     }
                 }
             }

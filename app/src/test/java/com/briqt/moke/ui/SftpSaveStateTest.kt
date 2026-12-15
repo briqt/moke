@@ -61,7 +61,9 @@ class SftpSaveStateTest {
         assertNull(shown.copy(path = "/other").confirmation(7, 7))
         assertNull(shown.copy(documentRevision = 3).confirmation(7, 7))
         assertNull(shown.editorChanged(true, true, false).confirmation(7, 7))
-        assertNull(current.editorChanged(true, true, false).finishSave(request, conflict, "").pendingSave)
+        val edited = current.editorChanged(true, true, false).finishSave(request, conflict, "", "changed")
+        assertNull(edited.pendingSave)
+        assertEquals("changed", edited.saveError)
     }
 
     @Test fun commitsPublishOnlyOnceAndOnlyClearTheMatchingDraft() {
