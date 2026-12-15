@@ -1,6 +1,5 @@
 package com.briqt.moke.ui
 
-import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -397,7 +395,6 @@ fun BackupScreen(
     run: MokeViewModel.RestoreRun?,
     busy: MokeViewModel.BackupOp?,
     onStartRestore: (RestorePlan, SyncBundle) -> Unit,
-    onLanguageHandled: () -> Unit,
     onClearRun: () -> Unit,
     /** null：另一项恢复或删除正在进行。 */
     onDelete: suspend (String) -> SyncOutcome<Unit>?,
@@ -409,17 +406,7 @@ fun BackupScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     var detail by remember { mutableStateOf<Detail>(Detail.Loading) }
-    // A restored language applies when the result is left, so the result itself stays readable.
-    fun leave(next: () -> Unit) {
-        val r = run
-        next()
-        if (r?.result?.languageChanged == true && !r.languageHandled) {
-            onLanguageHandled()
-            (context as? Activity)?.recreate()
-        }
-    }
     var attempt by remember { mutableIntStateOf(0) }
     var deleting by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<SyncError?>(null) }
@@ -435,7 +422,7 @@ fun BackupScreen(
         }
     }
 
-    Scaffold(topBar = { SyncTopBar(backup.parsed?.device ?: backup.name, { leave(onBack) }) }) { padding ->
+    Scaffold(topBar = { SyncTopBar(backup.parsed?.device ?: backup.name, onBack) }) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
             extraContainerModifier = Modifier.consumeWindowInsets(padding).imePadding(),
@@ -454,7 +441,7 @@ fun BackupScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
                     }
                 } else {
-                    RestoreResultView(result, networkLive, loginFlows, onWatchNetworks, onLogin, { leave(onDone) },
+                    RestoreResultView(result, networkLive, loginFlows, onWatchNetworks, onLogin, onDone,
                         onRepreview = { onClearRun(); attempt++ })
                 }
                 return@CenteredScrollColumn

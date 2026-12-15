@@ -131,6 +131,14 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val hostsState by vm.hostsState.collectAsState()
     val syncSettings by vm.syncSettings.collectAsState()
     val restoreRun by vm.restoreRun.collectAsState()
+    val restoredLanguagePending by vm.restoredLanguagePending.collectAsState()
+    val activityContext = LocalContext.current
+    // Apply a restored language once the backup page is left, whichever way it was left.
+    LaunchedEffect(screen is Screen.SyncBackup, restoredLanguagePending) {
+        if (restoredLanguagePending && screen !is Screen.SyncBackup && vm.consumeRestoredLanguage()) {
+            (activityContext as? android.app.Activity)?.recreate()
+        }
+    }
     val backupOp by vm.backupOp.collectAsState()
     val syncSubtitle = (syncSettings as? MokeViewModel.SyncSettingsState.Ready)?.let { ready ->
         syncSummary(ready.settings) ?: androidx.compose.ui.res.stringResource(com.briqt.moke.R.string.menu_sync_off)
@@ -601,7 +609,6 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 run = restoreRun?.takeIf { it.visit == s.visit },
                 busy = backupOp,
                 onStartRestore = { plan, bundle -> vm.startRestore(s.visit, plan, bundle) },
-                onLanguageHandled = { vm.markRestoreLanguageHandled(s.visit) },
                 onClearRun = { vm.clearRestore(s.visit) },
                 onDelete = vm::deleteBackup,
                 networkLive = networkLive,

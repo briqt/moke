@@ -7,7 +7,7 @@
 
 use crate::restore_plan::{
     RestoreAuthType, RestoreChanges, RestoreHost, RestoreKey, RestoreNetwork, RestoreNetworkKind,
-    RestoreOptions, RestoreSnapshot, restore_key_mapping, restore_network_mapping,
+    RestoreOptions, RestoreSnapshot, normalize_pem, restore_key_mapping, restore_network_mapping,
     same_synced_host, same_synced_key,
 };
 use std::collections::{HashMap, HashSet};
@@ -90,8 +90,9 @@ fn same_network_identity(a: &RestoreNetwork, b: &RestoreNetwork) -> bool {
         }
 }
 
+/// What authentication uses; the ID and name may differ when a backup key maps to a local copy.
 fn same_key_material(a: &RestoreKey, b: &RestoreKey) -> bool {
-    same_synced_key(a, b)
+    a.passphrase == b.passphrase && normalize_pem(&a.private_key_pem) == normalize_pem(&b.private_key_pem)
 }
 
 fn find<'a, T>(items: &'a [T], id: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {

@@ -89,6 +89,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -690,7 +691,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      * 一次恢复：属于 ViewModel，页面离开、旋转都不影响它跑完。[visit] 是打开详情页的那一次访问，
      * 结果只给同一次访问看（去登录网络再回来仍是同一次；从列表重新进入就是新的访问）。
      */
-    data class RestoreRun(val visit: String, val result: com.briqt.moke.sync.ApplyResult?, val languageHandled: Boolean = false)
+    data class RestoreRun(val visit: String, val result: com.briqt.moke.sync.ApplyResult?)
 
     enum class BackupOp { RESTORE, DELETE }
 
@@ -716,6 +717,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 // Never leave the page on "restoring": an interrupted run is reported as failed.
                 _restoreRun.value = RestoreRun(visit, result
                     ?: com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false))
+                if (result?.languageChanged == true) _restoredLanguagePending.value = true
                 _backupOp.value = null
             }
         }
@@ -730,8 +732,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }.await()
     }
 
-    fun markRestoreLanguageHandled(visit: String) =
-        _restoreRun.update { if (it?.visit == visit) it.copy(languageHandled = true) else it }
+    /** A restored language waits until the backup page is left, so the result stays readable. */
+    private val _restoredLanguagePending = MutableStateFlow(false)
+    val restoredLanguagePending: StateFlow<Boolean> = _restoredLanguagePending.asStateFlow()
+
+    fun consumeRestoredLanguage(): Boolean = _restoredLanguagePending.getAndUpdate { false }
 
     fun clearRestore(visit: String) = _restoreRun.update { if (it?.visit == visit && it.result != null) null else it }
 

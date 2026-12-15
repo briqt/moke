@@ -374,8 +374,8 @@ class SyncController(
                     snapshot(hosts = current, networks = networks, keys = keys)).hostIds.toSet()
                 val byId = current.associateBy { it.id }
                 val planned = hp.result.mapNotNull { h -> if (h.id in blocked) byId[h.id] else h }
-                // A host kept as it was may still use a jump the plan meant to remove.
-                val stillJumpedTo = planned.mapTo(HashSet()) { it.jumpHostId }
+                // A host held back keeps its current version, which may still use a jump the plan meant to remove.
+                val stillJumpedTo = planned.filter { it.id in blocked }.mapTo(HashSet()) { it.jumpHostId }
                 reconcileHosts(current, planned, removedIds - stillJumpedTo).takeIf { it != current }?.also { changed = true }
             }
         }
