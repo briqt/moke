@@ -15,6 +15,10 @@ async fn request(peer: &mut DuplexStream) -> Packet {
 }
 
 async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
+    fixture_with_limits(false, 4).await
+}
+
+async fn fixture_with_limits(posix: bool, limit: u64) -> (SftpClient, SftpFile, DuplexStream) {
     let (stream, mut peer) = duplex(128 * 1024);
     let (stream, transport) = SftpTransport::new(stream);
     let raw = RawSftpSession::new(stream);
@@ -31,10 +35,10 @@ async fn fixture() -> (SftpClient, SftpFile, DuplexStream) {
         Stop::new(),
         Limits {
             read_len: Some(4),
-            write_len: Some(4),
+            write_len: Some(limit),
             ..Default::default()
         },
-        false,
+        posix,
         1,
     ));
     let file = SftpFile {
@@ -299,3 +303,5 @@ fn permissions_are_sent_on_the_handle_and_verified_even_for_zero() {
         }
     });
 }
+
+mod saves;

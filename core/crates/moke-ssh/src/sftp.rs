@@ -5,6 +5,7 @@
 //! acknowledge a complete batch before advancing the caller's transfer checkpoint.
 
 mod protocol;
+pub mod save;
 
 use protocol::{SftpTransport, TransportStatus};
 use std::collections::VecDeque;

@@ -1,0 +1,495 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use save::{
+    SaveEvidence, SaveField, SaveLink, SaveReason, SaveRequest, SaveResult::*, SaveStage::*,
+};
+
+fn attrs(size: u64, mode: u32) -> SftpAttrs {
+    SftpAttrs {
+        size: Some(size),
+        mode: Some(mode),
+        uid: Some(0),
+        gid: Some(0),
+        mtime: Some(0),
+    }
+}
+
+async fn metadata(peer: &mut DuplexStream, id: u32, a: &SftpAttrs) {
+    peer.write_u32(37).await.unwrap();
+    peer.write_u8(105).await.unwrap();
+    peer.write_u32(id).await.unwrap();
+    peer.write_u32(15).await.unwrap();
+    peer.write_u64(a.size.unwrap()).await.unwrap();
+    for value in [0, 0, a.mode.unwrap(), 0, a.mtime.unwrap()] {
+        peer.write_u32(value).await.unwrap();
+    }
+}
+
+async fn name(peer: &mut DuplexStream, id: u32, value: &str) {
+    peer.write_u32(21 + value.len() as u32).await.unwrap();
+    peer.write_u8(104).await.unwrap();
+    for n in [id, 1, value.len() as u32] {
+        peer.write_u32(n).await.unwrap();
+    }
+    peer.write_all(value.as_bytes()).await.unwrap();
+    peer.write_u64(0).await.unwrap();
+}
+
+#[derive(Default, Debug)]
+struct Trace {
+    live: Vec<u8>,
+    temp: Option<Vec<u8>>,
+    opens: usize,
+    truncations: usize,
+    renames: usize,
+    removes: usize,
+    closes: usize,
+    writes: usize,
+    masks: Vec<u32>,
+}
+
+fn original() -> SaveEvidence {
+    SaveEvidence {
+        path: "/dir/file".into(),
+        link: None,
+        attrs: Some(attrs(3, 0o100640)),
+        recreate_mask: None,
+    }
+}
+
+async fn run(case: &str, mut expected: SaveEvidence, bytes: &[u8]) -> (save::SaveResult, Trace) {
+    let inplace = case.starts_with("direct");
+    let (client, _file, mut peer) = fixture_with_limits(!inplace, BLOCK as u64).await;
+    let mut trace = Trace {
+        live: b"old".to_vec(),
+        ..Default::default()
+    };
+    let mut mask = if case == "zero" { 0 } else { 0o640 };
+    if case == "zero" {
+        expected.attrs = Some(attrs(3, 0o100000));
+    }
+    let link = case.starts_with("link");
+    if link {
+        expected.link = Some(SaveLink {
+            raw: "file2".into(),
+            resolved: "/dir/file2".into(),
+        });
+    }
+    let mut missing = case.starts_with("missing");
+    let target = expected.path.clone();
+    let save = client.save_text(SaveRequest {
+        path: target.clone(),
+        expected,
+        bytes: bytes.into(),
+        review_only: case == "review",
+    });
+    tokio::pin!(save);
+    let mut temp_path = String::new();
+    let mut temp_mode = 0;
+    let mut direct = false;
+    let mut checks = 0;
+    let mut committed = false;
+    loop {
+        let packet = tokio::select! {
+            result = &mut save => return (result, trace),
+            packet = request(&mut peer) => packet,
+        };
+        let id = packet.get_request_id();
+        let live_attrs = attrs(trace.live.len() as u64, 0o100000 | mask);
+        let temp_attrs = || {
+            attrs(
+                trace.temp.as_ref().unwrap().len() as u64,
+                0o100000 | temp_mode,
+            )
+        };
+        let code = match packet {
+            Packet::Lstat(p) if p.path.as_bytes() == target.as_bytes() => {
+                checks += 1;
+                if case == "lookup" || (committed && case == "refresh") {
+                    3
+                } else if case == "cancel-before" || (committed && case == "cancel-after") {
+                    client.abort();
+                    continue;
+                } else if missing {
+                    2
+                } else {
+                    let mut a = live_attrs;
+                    if link || (case == "switch" && checks == 3) {
+                        a.mode = Some(0o120777);
+                    }
+                    if case == "changed" {
+                        a.mtime = Some(1);
+                    }
+                    if case == "changed-again" {
+                        a.mtime = Some(2);
+                    }
+                    if case == "special" {
+                        a.mode = Some(0);
+                    }
+                    if case == "refresh-mismatch" && committed {
+                        a.size = Some(100);
+                    }
+                    metadata(&mut peer, id, &a).await;
+                    continue;
+                }
+            }
+            Packet::Lstat(p) => {
+                assert_eq!(p.path.as_bytes(), temp_path.as_bytes());
+                if case == "denied" {
+                    2
+                } else {
+                    let a = if matches!(case, "collision" | "swap-temp") {
+                        attrs(3, 0o120777)
+                    } else {
+                        temp_attrs()
+                    };
+                    metadata(&mut peer, id, &a).await;
+                    continue;
+                }
+            }
+            Packet::ReadLink(_) => {
+                name(
+                    &mut peer,
+                    id,
+                    if case == "link-changed" && checks == 3 {
+                        "other"
+                    } else {
+                        "file2"
+                    },
+                )
+                .await;
+                continue;
+            }
+            Packet::RealPath(_) => {
+                name(&mut peer, id, "/dir/file2").await;
+                continue;
+            }
+            Packet::Stat(_) if case == "link-dangling" => 2,
+            Packet::Stat(_) => {
+                metadata(&mut peer, id, &live_attrs).await;
+                continue;
+            }
+            Packet::Open(p) => {
+                trace.opens += 1;
+                direct = p.filename.as_bytes() == target.as_bytes();
+                if direct {
+                    assert_eq!(p.pflags.bits(), 2);
+                    assert!(p.attrs.permissions.is_none());
+                    assert!(trace.temp.is_none());
+                } else {
+                    assert_eq!(p.pflags.bits(), 42);
+                    temp_path = p.filename.into_string().unwrap();
+                    assert!(temp_path.starts_with("/dir/.moke-tmp-"));
+                    temp_mode = p.attrs.permissions.unwrap();
+                    assert_eq!(temp_mode, if missing { 0o400 } else { mask & 0o600 });
+                    if matches!(case, "denied" | "collision" | "open-failed") {
+                        status(&mut peer, id, if case == "open-failed" { 4 } else { 3 }).await;
+                        continue;
+                    }
+                    if case == "wide" {
+                        temp_mode |= 4;
+                    }
+                    trace.temp = Some(vec![]);
+                }
+                peer.write_u32(10).await.unwrap();
+                peer.write_u8(102).await.unwrap();
+                peer.write_u32(id).await.unwrap();
+                peer.write_u32(1).await.unwrap();
+                peer.write_u8(2).await.unwrap();
+                continue;
+            }
+            Packet::Fstat(_) if case == "stat-failed" => 4,
+            Packet::Fstat(_) => {
+                let a = if case == "direct-mismatch" {
+                    attrs(9, 0o100640)
+                } else if direct {
+                    live_attrs
+                } else {
+                    temp_attrs()
+                };
+                metadata(&mut peer, id, &a).await;
+                continue;
+            }
+            Packet::FSetStat(p) if direct => {
+                assert_eq!(p.attrs.size, Some(0));
+                assert!(p.attrs.permissions.is_none());
+                trace.truncations += 1;
+                if case == "direct-rejected" {
+                    3
+                } else {
+                    trace.live.clear();
+                    if case == "direct-lost" {
+                        client.abort();
+                        continue;
+                    }
+                    0
+                }
+            }
+            Packet::FSetStat(p) => {
+                assert!(p.attrs.size.is_none());
+                trace.masks.push(p.attrs.permissions.unwrap());
+                if case == "chmod" {
+                    3
+                } else {
+                    temp_mode = p.attrs.permissions.unwrap();
+                    0
+                }
+            }
+            Packet::Write(p) => {
+                trace.writes += 1;
+                if case == "write"
+                    || case == "direct-write"
+                    || (case == "second-batch" && p.offset >= MAX_BATCH as u64)
+                {
+                    4
+                } else {
+                    let dest = if direct {
+                        &mut trace.live
+                    } else {
+                        trace.temp.as_mut().unwrap()
+                    };
+                    assert_eq!(p.offset, dest.len() as u64);
+                    dest.extend(p.data);
+                    0
+                }
+            }
+            Packet::Close(_) => {
+                trace.closes += 1;
+                committed = direct;
+                if matches!(case, "close" | "direct-close") {
+                    4
+                } else {
+                    0
+                }
+            }
+            Packet::Extended(p) => {
+                assert_eq!(p.request, extensions::POSIX_RENAME);
+                assert!(!missing);
+                assert_eq!(trace.closes, 1);
+                trace.renames += 1;
+                match case {
+                    "unsupported" => 8,
+                    "rename" | "cleanup" => 4,
+                    "rename-denied" => 3,
+                    _ => {
+                        trace.live = trace.temp.take().unwrap();
+                        committed = true;
+                        if case == "lost" {
+                            client.abort();
+                            continue;
+                        }
+                        0
+                    }
+                }
+            }
+            Packet::Rename(p) => {
+                assert!(missing);
+                assert_eq!(p.newpath.as_bytes(), target.as_bytes());
+                trace.renames += 1;
+                missing = false;
+                if case == "missing-race" {
+                    4
+                } else {
+                    trace.live = trace.temp.take().unwrap();
+                    mask = temp_mode;
+                    committed = true;
+                    0
+                }
+            }
+            Packet::Remove(p) => {
+                assert_eq!(p.filename.as_bytes(), temp_path.as_bytes());
+                trace.removes += 1;
+                if case == "cleanup" {
+                    3
+                } else {
+                    trace.temp = None;
+                    0
+                }
+            }
+            other => panic!("{case}: {other:?}"),
+        };
+        status(&mut peer, id, code).await;
+    }
+}
+
+#[test]
+fn preparation_errors_never_touch_the_target() {
+    block_on(async {
+        for case in [
+            "lookup",
+            "special",
+            "link-dangling",
+            "collision",
+            "open-failed",
+            "wide",
+            "write",
+            "chmod",
+            "close",
+            "swap-temp",
+            "stat-failed",
+            "rename",
+            "rename-denied",
+            "cleanup",
+            "direct-mismatch",
+            "cancel-before",
+            "second-batch",
+        ] {
+            let data = vec![
+                1;
+                if case == "second-batch" {
+                    MAX_BATCH + 1
+                } else {
+                    3
+                }
+            ];
+            let (result, trace) = run(case, original(), &data).await;
+            let NotWritten { temporary_left, .. } = result else {
+                panic!("{case}: {result:?}")
+            };
+            assert_eq!(trace.live, b"old", "{case}");
+            assert_eq!(trace.truncations, 0, "{case}");
+            assert_eq!(
+                temporary_left,
+                matches!(case, "swap-temp" | "stat-failed" | "cleanup")
+            );
+            assert_eq!(trace.temp.is_some(), temporary_left);
+            if matches!(case, "collision" | "swap-temp" | "stat-failed") {
+                assert_eq!(trace.removes, 0);
+            }
+            if case == "wide" {
+                assert_eq!(trace.writes, 0);
+            }
+        }
+    });
+}
+
+#[test]
+fn evidence_is_bound_to_each_confirmation() {
+    block_on(async {
+        let mut expected = original();
+        for case in ["changed", "changed-again", "missing"] {
+            let (result, t) = run(case, expected, b"new").await;
+            assert_eq!(t.opens, 0);
+            let Conflict { observed, .. } = result else {
+                panic!("{result:?}")
+            };
+            expected = observed;
+        }
+        assert_eq!(expected.recreate_mask, Some(0o600));
+        expected.recreate_mask = Some(0o400);
+        let (result, t) = run("missing-race", expected.clone(), b"new").await;
+        assert!(matches!(result, Conflict { .. }));
+        assert_eq!(t.live, b"old");
+        assert_eq!(t.removes, 1);
+        assert_eq!(t.truncations, 0);
+        let (result, t) = run("missing", expected, b"new").await;
+        assert!(matches!(result, Committed { .. }));
+        assert_eq!(t.masks, [0o400]);
+        for case in ["switch", "link-changed", "review"] {
+            let (result, t) = run(case, original(), b"new").await;
+            assert!(matches!(result, Conflict { .. }), "{case}: {result:?}");
+            assert_eq!(t.truncations + t.renames, 0);
+            assert!(t.temp.is_none());
+            if case == "review" {
+                assert_eq!(t.opens, 0);
+            }
+        }
+        let mut incomplete = original();
+        let a = incomplete.attrs.as_mut().unwrap();
+        a.mode = None;
+        a.mtime = None;
+        let (result, t) = run("missing", incomplete, b"new").await;
+        assert_eq!(t.opens, 0);
+        assert_eq!(
+            result,
+            NotWritten {
+                stage: Verify,
+                reason: SaveReason::MissingAttributes {
+                    fields: vec![SaveField::Mtime, SaveField::Mode]
+                },
+                temporary_left: false
+            }
+        );
+    });
+}
+
+#[test]
+fn only_authorized_fallbacks_truncate_and_only_once() {
+    block_on(async {
+        for case in ["direct", "denied", "unsupported", "link"] {
+            let (result, t) = run(case, original(), b"new text").await;
+            assert!(matches!(result, Committed { .. }), "{case}: {result:?}");
+            assert_eq!(t.live, b"new text");
+            assert_eq!(t.truncations, 1);
+            assert_eq!(t.removes, usize::from(case == "unsupported"));
+            assert_eq!(t.renames, t.removes);
+            assert_eq!(t.closes, t.removes + 1);
+        }
+        let (result, t) = run("zero", original(), b"").await;
+        assert!(matches!(result, Committed { .. }));
+        assert_eq!(t.masks, [0]);
+        assert_eq!(t.writes, 0);
+        assert!(t.live.is_empty());
+        let data = vec![7; MAX_BATCH + 7];
+        let (result, t) = run("normal", original(), &data).await;
+        assert!(matches!(result, Committed { .. }));
+        assert_eq!(t.masks, [0o640]);
+        assert_eq!(t.live, data);
+    });
+}
+
+#[test]
+fn lost_replies_and_post_commit_failures_keep_their_stage() {
+    block_on(async {
+        for case in [
+            "lost",
+            "direct-lost",
+            "direct-rejected",
+            "direct-write",
+            "direct-close",
+            "refresh",
+            "refresh-mismatch",
+            "cancel-after",
+        ] {
+            let (result, t) = run(case, original(), b"edit").await;
+            assert_eq!(t.truncations + t.renames, 1);
+            assert_eq!(t.removes, 0);
+            match case {
+                "lost" => assert_eq!(
+                    result,
+                    Unknown {
+                        stage: Rename,
+                        temporary_left: true
+                    }
+                ),
+                "direct-lost" => assert_eq!(
+                    result,
+                    Unknown {
+                        stage: Truncate,
+                        temporary_left: false
+                    }
+                ),
+                "direct-rejected" => assert!(matches!(
+                    result,
+                    NotWritten {
+                        stage: Truncate,
+                        ..
+                    }
+                )),
+                "direct-write" => assert_eq!(result, PossiblyPartial { stage: Write }),
+                "direct-close" => assert_eq!(result, PossiblyPartial { stage: Close }),
+                _ => assert!(matches!(result, CommittedNeedsRefresh { .. })),
+            }
+            assert_eq!(
+                t.live,
+                match case {
+                    "direct-rejected" => &b"old"[..],
+                    "direct-lost" | "direct-write" => b"",
+                    _ => b"edit",
+                }
+            );
+        }
+    });
+}
