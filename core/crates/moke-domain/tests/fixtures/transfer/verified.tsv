@@ -1,0 +1,25 @@
+# direction position expected current target-size modified confirmed action
+upload	0	0	0	absent	0	false	Create
+upload	0	100	100	unknown	0	true	Confirm
+upload	0	100	100	0	0	false	Confirm
+upload	0	100	100	0	0	true	Replace
+upload	0	100	100	absent	0	true	Confirm
+upload	1	100	100	absent	0	false	Confirm
+upload	4	100	100	3	0	false	Confirm
+upload	4	100	100	4	0	false	Resume
+upload	4	100	100	5	0	false	Resume
+upload	4	100	100	101	0	false	Confirm
+upload	4	100	-1	4	0	false	Confirm
+upload	4	100	100	4	-1	false	Confirm
+upload	4	100	90	4	0	false	Confirm
+upload	4	1000000	1000000	524292	0	false	Resume
+upload	4	1000000	1000000	524293	0	false	Confirm
+upload	9223372036854775806	9223372036854775807	9223372036854775807	9223372036854775807	0	false	Resume
+download	0	-1	-1	absent	-1	false	Create
+download	0	100	100	0	0	false	Confirm
+download	4	100	100	unknown	0	false	Confirm
+download	4	100	100	20	-1	false	Confirm
+download	4	100	100	20	0	false	Resume
+download	4	100	100	101	0	false	Confirm
+download	4	100	100	100	0	false	Verify
+upload	100	100	100	100	0	false	Verify
