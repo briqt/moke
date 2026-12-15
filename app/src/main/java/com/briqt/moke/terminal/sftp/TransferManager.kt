@@ -157,7 +157,10 @@ class TransferManager internal constructor(
         override fun localSeekFailed(): String = context.localized(R.string.transfer_local_seek_failed)
         override fun createFailed(): String = context.localized(R.string.transfer_create_failed)
         override fun transferFailure(result: TransferResult): String = when (result) {
-            is TransferResult.LengthMismatch -> context.localized(R.string.transfer_length_mismatch, result.expected, result.actual)
+            is TransferResult.LengthMismatch -> context.localized(
+                if (result.actual > result.expected) R.string.transfer_length_grew else R.string.transfer_length_mismatch,
+                result.expected, result.actual,
+            )
             TransferResult.NeedsConfirmation -> context.localized(R.string.transfer_check_failed)
             TransferResult.Changed -> remoteChanged()
             is TransferResult.Failed -> context.localized(when (result.effect) {

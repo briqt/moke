@@ -1,6 +1,7 @@
 <resources>
     <string name="transfer_unverified">无法核实文件，请重新选择。</string>
     <string name="transfer_length_mismatch">长度不符，预期 %1$d 字节，实际 %2$d 字节。</string>
+    <string name="transfer_length_grew">长度不符，预期 %1$d 字节，实际至少 %2$d 字节。</string>
     <string name="transfer_check_failed">无法安全续传，请确认是否重新传输。</string>
     <string name="transfer_partial">传输失败，目标文件可能不完整。</string>
     <string name="transfer_unknown">写入结果未知，请核对目标文件。</string>
