@@ -150,8 +150,8 @@ fun FilesScreen(
     onShowHidden: (Boolean) -> Unit,
     onUpload: (List<Uri>) -> Unit,
     overwrite: UploadConflict?,
-    onOverwriteConfirm: () -> Unit,
-    onOverwriteCancel: () -> Unit,
+    onOverwriteConfirm: (UploadConflict) -> Unit,
+    onOverwriteCancel: (UploadConflict) -> Unit,
     onDownload: (RemoteEntry) -> Unit,
     onPickDownloadDir: () -> Unit,
     onSendToTerminal: ((String) -> Unit)?,
@@ -588,7 +588,7 @@ fun FilesScreen(
     // 覆盖远端文件必须问一次：被覆盖的是服务器上的东西，误操作代价比本地大。
     overwrite?.let { conflict ->
         AlertDialog(
-            onDismissRequest = onOverwriteCancel,
+            onDismissRequest = { onOverwriteCancel(conflict) },
             title = { Text(stringResource(R.string.files_overwrite_title)) },
             text = {
                 Text(
@@ -598,11 +598,11 @@ fun FilesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onOverwriteConfirm) {
+                TextButton(onClick = { onOverwriteConfirm(conflict) }) {
                     Text(stringResource(R.string.files_overwrite_confirm), color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = onOverwriteCancel) { Text(stringResource(R.string.action_cancel)) } },
+            dismissButton = { TextButton(onClick = { onOverwriteCancel(conflict) }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
 

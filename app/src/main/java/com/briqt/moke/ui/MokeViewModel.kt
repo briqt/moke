@@ -1357,14 +1357,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun confirmUploadOverwrite() {
-        val pending = _uploadConflict.value ?: return
-        _uploadConflict.value = null
+    fun confirmUploadOverwrite(pending: UploadConflict) {
+        if (!_uploadConflict.compareAndSet(pending, null)) return
         val inspection = pending.inspection ?: return
         viewModelScope.launch { startUpload(pending.uris, inspection, confirmed = true) }
     }
 
-    fun dismissUploadConflict() { _uploadConflict.value = null }
+    fun dismissUploadConflict(pending: UploadConflict) { _uploadConflict.compareAndSet(pending, null) }
 
     private suspend fun startUpload(uris: List<android.net.Uri>, inspection: UploadInspection, confirmed: Boolean) {
         val target = inspection.target
@@ -1379,7 +1378,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
         val added = transfers.enqueueUpload(
             route.host, uris, target.directory, names = inspection.names, destination = target.destination,
-            overwriteNames = if (confirmed) inspection.clashes.toSet() else emptySet(),
+            confirmed = if (confirmed) inspection.confirmedTargets else emptyMap(),
+            current = { filesController.isUploadTargetCurrent(target) },
         )
         handleEnqueue(target.hostId, added)
     }

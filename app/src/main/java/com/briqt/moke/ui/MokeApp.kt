@@ -977,8 +977,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                 onUpload = { vm.uploadHere(it) },
                 onBeforePickUpload = vm::prepareUpload,
                 overwrite = uploadConflict,
-                onOverwriteConfirm = { vm.confirmUploadOverwrite() },
-                onOverwriteCancel = { vm.dismissUploadConflict() },
+                onOverwriteConfirm = { vm.confirmUploadOverwrite(it) },
+                onOverwriteCancel = { vm.dismissUploadConflict(it) },
                 onDownload = { entry ->
                     val saved = treeUri.takeIf { it.isNotBlank() }
                     // 用户自己指定过目录 → 用它；否则默认落「下载/Moke」，不打断
