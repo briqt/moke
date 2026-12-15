@@ -145,6 +145,22 @@ pub struct Terminal {
     hidden_escape: bool,
 }
 
+// A line limit is enforced by removing a whole page. Bound the number
+// of rows in a standard page by its grid plus alignment slack. The pinned
+// layout has 215 x 215 cells, one 8-byte header per row and three alignment
+// points of at most 16 KiB. Extra metadata only reduces the rows that fit.
+// Very wide grids fall back to the original page height.
+fn native_limit(size: Size, total: usize) -> usize {
+    let history = total - usize::from(size.rows);
+    if history == 0 {
+        return 0;
+    }
+    const SIDE: usize = 215;
+    const GRID_BYTES: usize = SIDE * (SIDE + 1) * 8 + 3 * 16_384;
+    let page = GRID_BYTES / (8 * (usize::from(size.cols) + 1));
+    history + page.max(SIDE)
+}
+
 impl Terminal {
     /// The total row budget includes the visible primary screen.
     pub fn new(size: Size, total: usize) -> Result<Self> {
@@ -152,7 +168,7 @@ impl Terminal {
         if total > 50_000 || total < usize::from(size.rows) {
             return Err(Error::Bounds);
         }
-        let engine = Native::new(size, total - usize::from(size.rows))?;
+        let engine = Native::new(size, native_limit(size, total))?;
         Ok(Self {
             native: Some(engine),
             size,
@@ -261,7 +277,7 @@ impl Terminal {
         let moved = top.and_then(|mark| mark.resolve(after));
         if alt != now_alt
             || effects.contains(&Effect::Reset)
-            || (!alt && (moved.is_none() || after < before))
+            || (!alt && (moved.is_none() || self.depth(after, false) < self.depth(before, false)))
         {
             self.epoch += 1;
             self.shift = 0;
@@ -297,8 +313,17 @@ impl Terminal {
             .transpose()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         let mut effects = Vec::new();
+        // Increase before reflow and decrease after it, so neither grid
+        // prunes using the other grid's smaller reserve.
+        let old = native_limit(self.size, self.total);
+        let new = native_limit(size, self.total);
+        if new > old {
+            native.limit(new)?;
+        }
         native.resize(size, &mut effects)?;
-        native.limit(self.total - size.rows as usize)?;
+        if new < old {
+            native.limit(new)?;
+        }
         let (after, alt) = native.screen()?;
         self.size = size;
         self.epoch += 1;
