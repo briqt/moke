@@ -6,6 +6,7 @@
 
 mod protocol;
 pub mod save;
+pub mod transfer;
 
 use protocol::{SftpTransport, TransportStatus};
 use std::collections::VecDeque;
@@ -432,58 +433,6 @@ impl SftpFile {
                 let file = self.handle.lock().await;
                 let file = file.as_ref().ok_or(SshError::Cancelled)?;
                 Ok(self.state.raw.fstat(file).await?.attrs.into())
-            })
-            .await
-    }
-
-    /// Verify the last confirmed bytes and truncate on the same read/write
-    /// handle. Reopening the path between these operations could trim another file.
-    pub async fn rewind_upload(
-        &self,
-        offset: u64,
-        expected: u64,
-        sample: &[u8],
-    ) -> Result<bool, SshError> {
-        let len = offset.min(4096) as usize;
-        if len == 0 || sample.len() != len || expected <= offset {
-            return Ok(false);
-        }
-        self.state
-            .run(async {
-                let file = self.handle.lock().await;
-                let file = file.as_ref().ok_or(SshError::Cancelled)?;
-                let raw = &self.state.raw;
-                let limits = self.state.limits;
-                let block = block_size(limits.read_len, limits.packet_len, 9)?;
-                let mut matched = 0;
-                while matched < len {
-                    let data = read_block(
-                        raw,
-                        file,
-                        offset - (len - matched) as u64,
-                        block.min(len - matched),
-                    )
-                    .await?;
-                    if data.is_empty() || !sample[matched..].starts_with(&data) {
-                        return Ok(false);
-                    }
-                    matched += data.len();
-                }
-                let attrs = raw.fstat(file).await?.attrs;
-                if attrs.size != Some(expected)
-                    || !attrs.permissions.is_some_and(|m| m & 0o170000 == 0o100000)
-                {
-                    return Ok(false);
-                }
-                raw.fsetstat(
-                    file,
-                    FileAttributes {
-                        size: Some(offset),
-                        ..FileAttributes::empty()
-                    },
-                )
-                .await?;
-                Ok(true)
             })
             .await
     }

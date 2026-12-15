@@ -119,7 +119,7 @@ fn residue(mut result: SaveResult) -> SaveResult {
     result
 }
 
-fn regular(attrs: &SftpAttrs) -> Result<u32, SaveReason> {
+pub(super) fn regular(attrs: &SftpAttrs) -> Result<u32, SaveReason> {
     let mut fields = vec![];
     if attrs.size.is_none() {
         fields.push(SaveField::Size);
@@ -144,7 +144,7 @@ fn owner(attrs: &SftpAttrs) -> Option<(u32, u32)> {
     attrs.uid.zip(attrs.gid)
 }
 
-fn same(a: &SftpAttrs, b: &SftpAttrs) -> bool {
+pub(super) fn same(a: &SftpAttrs, b: &SftpAttrs) -> bool {
     a.size == b.size && a.mtime == b.mtime && a.mode == b.mode && owner(a) == owner(b)
 }
 
