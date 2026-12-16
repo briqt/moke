@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Random;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class Freeze extends TerminalOutput {
@@ -72,10 +71,11 @@ public final class Freeze extends TerminalOutput {
         init(16, 4);
         term.setMokeIgnoreAltScreen(primary);
         long start = term.getInputModeGeneration();
-        Random random = new Random(seed);
+        int random = seed;
         byte[] bytes = data.getBytes(UTF_8);
         for (int i = 0; i < bytes.length;) {
-            int step = seed == 0 ? bytes.length : seed == 1 ? 1 : random.nextInt(8) + 1;
+            random = random * 1664525 + 1013904223;
+            int step = seed == 0 ? bytes.length : seed == 1 ? 1 : (random >>> 24) % 9 + 1;
             int end = Math.min(i + step, bytes.length);
             term.append(Arrays.copyOfRange(bytes, i, end), end - i);
             i = end;
@@ -98,6 +98,9 @@ public final class Freeze extends TerminalOutput {
         stream(out, "mouse", CSI+"1000;1002h"+CSI+"1003h"+CSI+"1003l"+CSI+"1000h"+CSI+"1000l");
         stream(out, "saved", CSI+"1;66h"+CSI+"1;66s"+CSI+"1;66l"+CSI+"1;66r");
         stream(out, "keypad", "\033=\033>\0337ab\0338\033[6n");
+        stream(out, "ansiCursor", "x\033[sabc\033[u\033[6n");
+        stream(out, "decCursor", "x"+CSI+"1048habc"+CSI+"1048l\033[6n");
+        stream(out, "altDirectory", CSI+"1049hxy"+OSC+"7;file:///a"+ST+CSI+"1049l"+OSC+"7;file:///b"+ST);
         stream(out, "screens", CSI+"47h"+CSI+"47l"+CSI+"1047h"+CSI+"1047l"+CSI+"1049h"+CSI+"1049l");
         stream(out, "mosh", CSI+"1049;1h"+CSI+"47;1003h"+CSI+"1047l"+CSI+"1049;1;1003l");
         stream(out, "display", CSI+"5;25l"+CSI+"5;25h"+CSI+"5l");

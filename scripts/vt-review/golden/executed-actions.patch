@@ -8,7 +8,7 @@
 +
      /// The terminal state to modify.
      terminal: *Terminal,
-@@ -638,5 +641,27 @@
+@@ -638,5 +641,30 @@
          value: Action.Value(action),
      ) void {
 -        self.vtFallible(action, value) catch |err| self.vtFailed(action, err);
@@ -27,6 +27,9 @@
 +                    else => 0,
 +                }, id, @intFromBool(enabled));
 +            },
++            .left_and_right_margin_ambiguous => if (self.observer) |observe| {
++                if (!self.terminal.modes.get(.enable_left_and_right_margin)) observe(self.observer_data, 4, 0, 0);
++            },
 +            .soft_reset, .save_cursor, .restore_cursor => if (self.observer) |observe|
 +                observe(self.observer_data, switch (action) {
 +                    .soft_reset => 3,
@@ -37,7 +40,7 @@
 +        }
      }
 
-@@ -2282,4 +2307,28 @@
+@@ -2282,4 +2310,28 @@
                  .reset_special => {},
              }
 +            if (self.observer) |observe| {

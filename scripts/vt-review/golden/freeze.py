@@ -67,6 +67,10 @@ class TerminalSession {
          'Freeze.note("soft");'),
         ("case 'c': // RIS - Reset to Initial State (http://vt100.net/docs/vt510-rm/RIS).",
          'Freeze.note("hard");'),
+        ("// Save cursor (ANSI.SYS), available only when DECLRMM is disabled.", 'Freeze.note("saveCursor");'),
+        ("case 'u': // Restore cursor (ANSI.SYS).", 'Freeze.note("restoreCursor");'),
+        ("case 1048: // Set: Save cursor as in DECSC. Reset: Restore cursor as in DECRC.",
+         'Freeze.note(setting ? "saveCursor" : "restoreCursor");'),
         ("case '7': // DECSC save cursor - http://www.vt100.net/docs/vt510-rm/DECSC", 'Freeze.note("saveCursor");'),
         ("case '8': // DECRC restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC", 'Freeze.note("restoreCursor");'),
     ]:

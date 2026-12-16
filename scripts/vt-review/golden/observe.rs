@@ -50,6 +50,17 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> (usize, String) {
                     if op == 2 {
                         stream.push(format!("restore:{id}"));
                     }
+                    if id == 1048 {
+                        stream.push(
+                            if value == 1 {
+                                "saveCursor"
+                            } else {
+                                "restoreCursor"
+                            }
+                            .into(),
+                        );
+                        continue;
+                    }
                     if matches!(id, 47 | 1047 | 1049) {
                         if alternate != (value != 0) {
                             alternate = value != 0;
