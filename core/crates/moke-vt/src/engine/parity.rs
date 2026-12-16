@@ -96,15 +96,14 @@ impl JavaCell {
     }
 }
 
-// Read the existing renderer's arm table rather than copying its expected
-// values from the Rust implementation.
+// Use the pre-interface renderer's table from the same revision as the input fixtures.
 fn arms() -> Vec<u8> {
-    let source =
-        fs::read_to_string("../../../terminal-view/src/main/java/com/termux/view/CellGlyph.java")
-            .unwrap();
+    let path =
+        env::var_os("GOLDEN_CELL_GLYPH").expect("run golden/compare.sh to export CellGlyph.java");
+    let source = fs::read_to_string(path).expect("read frozen CellGlyph.java");
     let table = source
         .split_once("int[] CONNECTIONS = {")
-        .unwrap()
+        .expect("missing connection table in frozen CellGlyph.java")
         .1
         .split_once("};")
         .unwrap()
@@ -206,7 +205,7 @@ fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>, arms:
 }
 
 #[test]
-#[ignore = "requires an external replay directory and JDK character categories"]
+#[ignore = "requires external replay, frozen CellGlyph.java and JDK character categories"]
 fn java_semantics() {
     let dir = PathBuf::from(env::var_os("MOKE_VT_REPLAY").unwrap());
     let symbols: HashSet<u32> = fs::read_to_string(env::var_os("GOLDEN_SYMBOLS").unwrap())
