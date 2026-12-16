@@ -39,11 +39,17 @@ def compile_java(tmp):
                      "    public void writeCodePoint(", "    public TerminalEmulator getEmulator(")
     keys = re.findall(r"case (KEYCODE_\w+):", (EMU / "KeyHandler.java").read_text())
     assert len(keys) == len(set(keys)) and len(keys) > 40
+    local = extract(view, "public boolean handleKeyCodeAction(", "       return false;")
+    pages = re.findall(r"case KeyEvent.KEYCODE_(\w+):", local)
+    if pages != ["PAGE_UP", "PAGE_DOWN"] or "if (shiftDown)" not in local:
+        raise ValueError("Recheck local key routing")
+    key_names = ",".join('"' + k.removeprefix("KEYCODE_") + '"' for k in keys)
     (tmp / "TerminalSession.java").write_text("""
 package com.termux.terminal;
 import static android.view.KeyEvent.*;
 class TerminalSession {
     static final int[] KEYS = {""" + ",".join(keys) + """};
+    static final String[] NAMES = {""" + key_names + """};
     static final int KEY_EVENT_SOURCE_SOFT_KEYBOARD = 0;
     final byte[] mUtf8InputBuffer = new byte[5];
     byte[] result;
@@ -58,11 +64,16 @@ class TerminalSession {
     # Read-only taps in a throwaway copy. Observe execution, including transient changes
     # between parameters of one CSI. Keep the real bit updates, callbacks and reset order.
     src = (EMU / "TerminalEmulator.java").read_text()
+    marker = "                        if (b == 's') {"
+    src = replace(src, marker, """                        Freeze.note((b == 's' ? "save:" : "restore:") + externalBit);
+""" + marker)
+    src = replace(src, "public final class TerminalEmulator {",
+                  "public final class TerminalEmulator { boolean observed(int id) { return isDecsetInternalBitSet(mapDecSetBitToInternalBit(id)); }")
     for key, extra in [
         ("if (((previousFlags ^ mCurrentDecSetFlags) & INPUT_MODE_FLAGS) != 0) mInputModeGeneration++;",
          "Freeze.mode(this, previousFlags, mCurrentDecSetFlags, internalBit);"),
         ("mScreen = newScreen;", 'Freeze.note("screen:" + (setting ? 1 : 0));'),
-        ("int externalBit = mArgs[i];", 'Freeze.note((b == \'s\' ? "save:" : "restore:") + externalBit);'),
+
         ("if (b == 'p') { // Soft terminal reset (DECSTR, http://vt100.net/docs/vt510-rm/DECSTR).",
          'Freeze.note("soft");'),
         ("case 'c': // RIS - Reset to Initial State (http://vt100.net/docs/vt510-rm/RIS).",

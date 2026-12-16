@@ -80,7 +80,14 @@ public final class Freeze extends TerminalOutput {
             term.append(Arrays.copyOfRange(bytes, i, end), end - i);
             i = end;
         }
-        return (term.getInputModeGeneration() - start) + "\t" + String.join(",", events);
+        var state = new java.util.StringJoiner(",");
+        for (int id : new int[]{1,66,1004,1007,2004,5,25,1049,6,7,69}) {
+            boolean enabled = id == 1049 ? term.isAlternateBufferActive() : term.observed(id);
+            state.add(enabled ? "1" : "0");
+        }
+        state.add(term.observed(1002) ? "1002" : term.observed(1000) ? "1000" : "0");
+        state.add(term.observed(1006) ? "1006" : "0");
+        return (term.getInputModeGeneration() - start) + "\t" + String.join(",", events) + "\t" + state;
     }
 
     static void stream(PrintWriter out, String name, String data) {
@@ -92,7 +99,7 @@ public final class Freeze extends TerminalOutput {
     }
 
     static void streams(PrintWriter out) {
-        out.println("#name\tprimaryOnly\tutf8Hex\tinputGenerationDelta\tevents");
+        out.println("#name\tprimaryOnly\tutf8Hex\tinputGenerationDelta\tevents\tfinalState");
         stream(out, "roundtrip", CSI+"1h"+CSI+"1h\007"+CSI+"1l"+CSI+"1l");
         stream(out, "multiple", CSI+"1;66;1004;1006;1007;2004h"+CSI+"2004;1007;1006;1004;66;1l");
         stream(out, "mouse", CSI+"1000;1002h"+CSI+"1003h"+CSI+"1003l"+CSI+"1000h"+CSI+"1000l");
@@ -110,6 +117,17 @@ public final class Freeze extends TerminalOutput {
         stream(out, "dynamic", OSC+"10;#112233\007"+OSC+"11;#445566"+ST+OSC+"12;#abcdef\007"
             +OSC+"110\007"+OSC+"111\007"+OSC+"112\007");
         stream(out, "directory", "a\r\nb\r\nc\r\nxy"+OSC+"7;file:///demo\007\r\nz"+OSC+"7;file:///文"+ST);
+        stream(out, "crossDisable", CSI+"1002h"+CSI+"1000l");
+        stream(out, "altRis", CSI+"1049h\033c");
+        stream(out, "softBits", CSI+"1;66;1004;1007;2004;5;6;69;1002;1006h"+CSI+"7;25l\033[!p");
+        stream(out, "hardBits", CSI+"1;66;1004;1007;2004;5;6;69;1002;1006h"+CSI+"7;25l\033c");
+        stream(out, "displayOnly", CSI+"12l"+CSI+"12h"+CSI+"2026h"+CSI+"2026l");
+        stream(out, "utfMouse", CSI+"1002;1005h");
+        stream(out, "urxvtMouse", CSI+"1003;1015h");
+        stream(out, "sgrMouse", CSI+"1000;1006;1004;1007h");
+        stream(out, "unrecognizedSave", CSI+"9999s"+CSI+"9999r");
+        stream(out, "repeatColor", OSC+"4;1;#112233;1;#112233\007"+OSC+"104\007");
+        stream(out, "resetColors", OSC+"4;1;#112233;2;#abcdef\007"+OSC+"104\007"+OSC+"104\007");
         stream(out, "mixed", CSI+"1h"+OSC+"2;demo\007"+OSC+"7;file:///a"+ST+"\007"+CSI+"1l\033[6n");
     }
 
@@ -139,10 +157,16 @@ public final class Freeze extends TerminalOutput {
 
     static void inputs(PrintWriter out) {
         out.println("#kind\tparameters...\toutputHex...");
-        for (int key : TerminalSession.KEYS) for (int mode = 0; mode < 4; mode++) {
-            out.print("key\t" + key + "\t" + mode);
-            for (int mod = 0; mod < 16; mod++)
-                out.print("\t" + hex(KeyHandler.getCode(key, mod << 28, (mode & 1) != 0, (mode & 2) != 0)));
+        for (int i = 0; i < TerminalSession.KEYS.length; i++) for (int mode = 0; mode < 4; mode++) {
+            int key = TerminalSession.KEYS[i];
+            String name = TerminalSession.NAMES[i];
+            out.print("key\t" + key + "\t" + name + "\t" + mode);
+            for (int mod = 0; mod < 16; mod++) {
+                boolean local = (mod & 2) != 0 && (name.equals("PAGE_UP") || name.equals("PAGE_DOWN"));
+                String result = name.equals("BACK") ? "platform" : local ? "local" :
+                    hex(KeyHandler.getCode(key, mod << 28, (mode & 1) != 0, (mode & 2) != 0));
+                out.print("\t" + result);
+            }
             out.println();
         }
         for (int cp : java.util.stream.IntStream.concat(java.util.stream.IntStream.range(32,127),

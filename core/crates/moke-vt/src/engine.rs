@@ -38,6 +38,37 @@ pub struct VtFrameRequest {
     pub part: u32,
 }
 
+impl VtFrameStamp {
+    fn compatible(&self, old: &Self) -> bool {
+        self.session_id == old.session_id
+            && self.binding == old.binding
+            && self.window_id == old.window_id
+            && self.alternate == old.alternate
+            && self.screen_epoch == old.screen_epoch
+            && self.layout_epoch == old.layout_epoch
+            && self.history_generation == old.history_generation
+            && self.shift >= old.shift
+            && self.row_count == old.row_count
+            && self.columns == old.columns
+            && self.terminal_rows == old.terminal_rows
+            && self.fraction_q16 == old.fraction_q16
+    }
+
+    /// Resolve a translated row against the last published window. The caller
+    /// must also verify row identity, contents, palette and overlays.
+    pub fn source_row(&self, old: &Self, index: i32) -> Option<i32> {
+        if !self.compatible(old) || !(0..self.row_count).contains(&index) {
+            return None;
+        }
+        let source = i128::from(index) + i128::from(self.first_row) - i128::from(old.first_row)
+            + i128::from(self.shift)
+            - i128::from(old.shift);
+        (0..i128::from(old.row_count))
+            .contains(&source)
+            .then_some(source as i32)
+    }
+}
+
 impl Terminal {
     pub fn frame_part(&mut self, _request: VtFrameRequest) -> Result<Vec<u8>> {
         self.engine()?;

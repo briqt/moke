@@ -273,6 +273,14 @@ typedef struct {
     uint8_t modes[10];
 } View;
 
+// The old review archive has no observer. A production frame needs the
+// effective mouse modes, which differ from the independent DEC bits.
+#if defined(__APPLE__)
+extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) __attribute__((weak_import));
+#else
+extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) __attribute__((weak));
+#endif
+
 bool vt_view(Vt *v, View *out) {
     GhosttyCursorStyle shape;
     bool visible, pending;
@@ -294,6 +302,14 @@ bool vt_view(Vt *v, View *out) {
         GhosttyTerminalModeConfig mode = {ghostty_mode_new(modes[i], false), false};
         if (GET(MODE, &mode)) return false;
         out->modes[i] = mode.value;
+    }
+    if (moke_vt_input_snapshot) {
+        uint32_t state = moke_vt_input_snapshot(v->term);
+        unsigned mouse = (state >> 12) & 7;
+        out->modes[2] = mouse != 0;
+        out->modes[3] = mouse == 3;
+        out->modes[4] = mouse == 4;
+        out->modes[5] = ((state >> 16) & 7) == 2;
     }
     return true;
 }

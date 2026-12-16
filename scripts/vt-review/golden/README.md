@@ -6,9 +6,12 @@ no result and `_` means zero bytes. Every case starts with a fresh terminal.
 The fixtures contain synthetic data only. No Android or JVM code is needed to read them.
 
 * `inputs.tsv` contains four matrices. Columns after the parameters are indexed from zero.
-  * `key` takes Android KeyEvent ID and mode mask (1 cursor application, 2 keypad
+  * `key` takes Android KeyEvent ID, symbolic name and mode mask (1 cursor application, 2 keypad
     application). The 16 results use bits 1 NumLock, 2 Shift, 4 Ctrl, 8 Alt.
-    A missing result lets the host continue character processing.
+    Shift+PageUp/PageDown are local (including combinations with other modifiers).
+    The system Back key is marked platform. Neither submits bytes. System keys,
+    Fn, language switch, dead-key composition and ACTION_MULTIPLE are dispatched
+    before this matrix. A missing result lets the host continue character processing.
   * `char` takes a Unicode scalar after dead-key composition. Its eight results
     use 1 Ctrl, 2 Alt, 4 physical source. This includes UTF-8 submission.
   * `mouse` takes tracking mode (0, 1000, 1002, 1003), SGR (0/1), x and y on a
@@ -20,8 +23,10 @@ The fixtures contain synthetic data only. No Android or JVM code is needed to re
   Chars and macros carry UTF-8 hex. Combo steps are comma separated, with
   optional C- or S- prefixes. An unmodified single step inherits modifiers.
 * `events.tsv` uses 16×4 cells, 8×16 pixels, 2000 total rows. Fields are case,
-  primary-only flag, input hex, scroll-input generation delta and ordered events.
-  Mode IDs are DEC numbers (1003 aliases 1002). Saves and restores record the
+  primary-only flag, input hex, scroll-input generation delta, ordered events and final state.
+  Final state lists 1, 66, 1004, 1007, 2004, 5, 25, alternate screen, 6, 7,
+  69, effective mouse mode and effective mouse format (0 for default).
+  Mode IDs are DEC numbers (Java aliases 1003 to 1002). Saves and restores record the
   action even when the bit remains unchanged. Screen 0 is primary. A reset is
   atomic and produces a palette invalidation. Color callbacks list changed
   index=ARGB hex pairs, possibly none. Directory fields are screen, zero-based
@@ -43,5 +48,18 @@ Once those sources retire, regenerate only at a revision containing them.
 hashes to a temporary copy of the native input lock, then checks every event
 and generation delta with whole, bytewise and 32 deterministic chunkings.
 The observer records executed operations, including operations within one CSI
-or OSC. Only the comparison adapter applies the Java mouse aliases and reset
-notification convention. The normal library has no observer dependency.
+or OSC. The observer samples the executed state, including the mouse encoder's
+event and format enums. Reset emits one invalidation. Colors are diffs of
+actual snapshots, including empty invalidations. The comparison fails on any
+difference outside the exact cases in observe.rs, or if any case did not run.
+
+Accepted xterm differences, per XTerm Control Sequences (DECSET, DECRST,
+Mouse Tracking, OSC 104) and xterm charproc.c ReallyReset and mouse dispatch:
+
+- 1002 and 1003 select distinct motion modes. Resetting 1000 stops tracking
+  even after enabling 1002. Mouse encodings 1005 and 1015 affect the format.
+- RIS returns to primary. DECSTR resets application keys, margins, origin,
+  wrap and visibility while preserving tracking, format, focus, alternate
+  scroll, bracketed paste and reverse video. Reset invalidates gestures once.
+- 12 and 2026 are display-only and omitted from the input event stream.
+  Repeated color writes and argument-free OSC 104 retain their callbacks.

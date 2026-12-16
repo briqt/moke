@@ -71,9 +71,28 @@
 
 --- a/src/terminal/c/terminal.zig
 +++ b/src/terminal/c/terminal.zig
-@@ -1063,3 +1063,14 @@
+@@ -1063,3 +1063,33 @@
          default_continuation_max_bytes,
      );
++}
++
++// Snapshot the same effective mouse enums as the mouse encoder. DEC mode
++// bits are independent and can remain set after another mode was reset.
++export fn moke_vt_input_snapshot(terminal_: Terminal) u32 {
++    const t = (terminal_ orelse return 0).terminal;
++    var bits: u32 = @as(u32, @intFromBool(t.screens.active_key == .alternate)) << 7;
++    inline for (.{ .cursor_keys, .keypad_keys, .focus_event, .mouse_alternate_scroll,
++        .bracketed_paste, .reverse_colors, .cursor_visible, .origin, .wraparound,
++        .enable_left_and_right_margin }, .{ 0, 1, 2, 3, 4, 5, 6, 8, 9, 10 }) |mode, bit| {
++        bits |= @as(u32, @intFromBool(t.modes.get(mode))) << bit;
++    }
++    const event: u32 = switch (t.flags.mouse_event) {
++        .none => 0, .x10 => 1, .normal => 2, .button => 3, .any => 4,
++    };
++    const format: u32 = switch (t.flags.mouse_format) {
++        .x10 => 0, .utf8 => 1, .sgr => 2, .urxvt => 3, .sgr_pixels => 4,
++    };
++    return bits | (event << 12) | (format << 16);
 +}
 +
 +// Private to the embedded static library. No public option or enum changes.

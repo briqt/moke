@@ -1,8 +1,8 @@
 {
   "file": "executed-actions.patch",
-  "sha256": "0f5bb21881ace25d107f16cd4fe4daee5605b3c55eebb66a11349163b9b87ad2",
+  "sha256": "6b26a836f2b79d98bd0b20448fb0d72b8046d031ee682c9c5bc6b878ee896428",
   "outputs": {
     "src/terminal/stream_terminal.zig": "8c9f904d4b4071595106ce2dd0da3cd4c64fe7baf27674b512dc6e09adb91bc2",
-    "src/terminal/c/terminal.zig": "0caf17dc0d35f0a7c1f8eb8437376e78d676ce3f13c620f561e0776b79aa929f"
+    "src/terminal/c/terminal.zig": "91575c4cf0509555214c13b141376064a44e4941b831e6a8d3599f18a3547df3"
   }
 }

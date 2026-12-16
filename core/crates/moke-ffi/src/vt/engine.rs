@@ -261,6 +261,7 @@ impl VtSession {
         session_id: String,
         mutation: VtMutation,
     ) -> Result<VtEngineUpdate, VtError> {
+        self.lock()?.history()?; // Closed takes precedence over an unavailable operation.
         let _ = (session_id, mutation);
         Err(VtError::Unavailable)
     }

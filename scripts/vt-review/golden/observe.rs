@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use std::collections::BTreeSet;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn collect(input: &[u8], primary: bool, seed: usize) -> (usize, String) {
+fn collect(input: &[u8], primary: bool, seed: usize) -> String {
     let mut vt = Terminal::new(
         Size {
             cols: 16,
@@ -28,8 +27,8 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> (usize, String) {
     let mut sequence = 0;
     let mut generation = 0;
     let mut stream = Vec::new();
-    let mut modes = BTreeSet::from([7, 25]);
-    let mut alternate = false;
+    let mut previous = vt.engine().unwrap().probe_state();
+    let mut colors = vt.read_rows(vt.version(), 0, 0).unwrap().colors;
     let mut rest = input;
     let mut rng = seed as u32;
     while !rest.is_empty() {
@@ -45,65 +44,76 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> (usize, String) {
             sequence += 1;
             assert_eq!(e.sequence, sequence);
             match e.effect {
-                Effect::Observed(1, id, _) => stream.push(format!("save:{id}")),
-                Effect::Observed(op @ (0 | 2), id, value) => {
-                    if op == 2 {
-                        stream.push(format!("restore:{id}"));
-                    }
-                    if id == 1048 {
-                        stream.push(
-                            if value == 1 {
-                                "saveCursor"
-                            } else {
-                                "restoreCursor"
+                Effect::Observed(op, id, value, state) => {
+                    // Both samples are actual execution snapshots. Never infer active
+                    // mouse routing from the independent DEC request bits.
+                    let old = previous;
+                    previous = state;
+                    match op {
+                        0 | 2 => {
+                            if op == 2 {
+                                stream.push(format!("restore:{id}"));
                             }
-                            .into(),
-                        );
-                        continue;
-                    }
-                    if matches!(id, 47 | 1047 | 1049) {
-                        if alternate != (value != 0) {
-                            alternate = value != 0;
-                            generation += 1;
-                            stream.push(format!("screen:{value}"));
+                            if id == 1048 {
+                                stream.push(
+                                    if value == 1 {
+                                        "saveCursor"
+                                    } else {
+                                        "restoreCursor"
+                                    }
+                                    .into(),
+                                );
+                            }
+                            if (old ^ state) & 128 != 0 {
+                                stream.push(format!("screen:{}", (state >> 7) & 1));
+                            }
+                            for (bit, mode) in BITS.iter().enumerate() {
+                                if bit != 7 && (old ^ state) & (1 << bit) != 0 {
+                                    stream.push(format!("mode:{mode}:{}", (state >> bit) & 1));
+                                }
+                            }
+                            for (before, after) in [
+                                (mouse(old), mouse(state)),
+                                (format_id(old), format_id(state)),
+                            ] {
+                                if before != after {
+                                    if after == 0 {
+                                        stream.push(format!("mode:{before}:0"));
+                                    } else {
+                                        stream.push(format!("mode:{after}:1"));
+                                    }
+                                }
+                            }
+                            if (old ^ state) & 0x77_08f != 0 {
+                                generation += 1;
+                            }
                         }
-                        continue;
-                    }
-                    // The Java input surface aliases 1003 to 1002 and makes
-                    // press and motion mutually exclusive in a single update.
-                    let id = if id == 1003 { 1002 } else { id };
-                    if value == 1 && matches!(id, 1000 | 1002) {
-                        modes.remove(&(if id == 1000 { 1002 } else { 1000 }));
-                    }
-                    let changed = if value == 1 {
-                        modes.insert(id)
-                    } else {
-                        modes.remove(&id)
-                    };
-                    if changed {
-                        if matches!(id, 1 | 66 | 1000 | 1002 | 1004 | 1006 | 1007) {
+                        1 => stream.push(format!("save:{id}")),
+                        3 | 7 => {
                             generation += 1;
+                            stream.push(if op == 7 { "hard" } else { "soft" }.into());
+                            if (old ^ state) & 128 != 0 {
+                                stream.push(format!("screen:{}", (state >> 7) & 1));
+                            }
                         }
-                        stream.push(format!("mode:{id}:{value}"));
+                        4 => stream.push("saveCursor".into()),
+                        5 => stream.push("restoreCursor".into()),
+                        6 => (), // The following snapshot covers repeated writes and reset-all.
+                        _ => panic!("unexpected action {op}"),
                     }
                 }
-                Effect::Observed(3, ..) | Effect::Reset => {
-                    generation += 1;
-                    modes = BTreeSet::from([7, 25]);
-                    stream.push(
-                        if e.effect == Effect::Reset {
-                            "hard"
-                        } else {
-                            "soft"
+                Effect::Reset => (), // observed synchronously in the upstream RIS callback
+                Effect::Colors(current) => {
+                    assert_eq!(current.len(), 259 * 3);
+                    let mut event = "color".to_owned();
+                    for (id, pair) in current.chunks_exact(3).enumerate() {
+                        if pair != colors[id] {
+                            event.push_str(&format!(":{id}=ff{}", hex(pair)));
+                            colors[id].copy_from_slice(pair);
                         }
-                        .into(),
-                    );
-                    // The Java client receives one palette invalidation on reset.
-                    stream.push("color".into());
+                    }
+                    stream.push(event);
                 }
-                Effect::Observed(4, ..) => stream.push("saveCursor".into()),
-                Effect::Observed(5, ..) => stream.push("restoreCursor".into()),
-                Effect::Observed(6, id, rgb) => stream.push(format!("color:{id}=ff{rgb:06x}")),
                 Effect::Reply(b) => stream.push(format!("reply:{}", hex(&b))),
                 Effect::Bell => stream.push("bell".into()),
                 Effect::Title(t) => stream.push(format!("title:{}", hex(t.as_bytes()))),
@@ -119,19 +129,80 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> (usize, String) {
             }
         }
     }
-    let final_state = vt.read_rows(vt.version(), 0, 0).unwrap();
-    assert_eq!(alternate, final_state.alternate);
-    assert_eq!(modes.contains(&1), final_state.modes.cursor_keys);
-    assert_eq!(modes.contains(&66), final_state.modes.keypad);
-    assert_eq!(modes.contains(&2004), final_state.modes.paste);
-    assert_eq!(modes.contains(&5), final_state.modes.reverse);
-    assert_eq!(modes.contains(&25), final_state.visible);
-    for id in [1, 2, 256, 257, 258] {
-        assert_eq!(palette[id], final_state.colors[id], "palette index {id}");
-    }
-    (generation, stream.join(","))
+    let final_state = vt.engine().unwrap().probe_state();
+    assert_eq!(final_state, previous, "lost state transition");
+    let frame = vt.read_rows(vt.version(), 0, 0).unwrap();
+    assert_eq!(frame.alternate, final_state & 128 != 0);
+    assert_eq!(frame.modes.cursor_keys, final_state & 1 != 0);
+    assert_eq!(frame.modes.keypad, final_state & 2 != 0);
+    assert_eq!(frame.modes.alternate_scroll, final_state & 8 != 0);
+    assert_eq!(frame.modes.paste, final_state & 16 != 0);
+    assert_eq!(frame.modes.reverse, final_state & 32 != 0);
+    assert_eq!(frame.visible, final_state & 64 != 0);
+    assert_eq!(frame.modes.mouse, mouse(final_state) != 0);
+    assert_eq!(frame.modes.button_motion, mouse(final_state) == 1002);
+    assert_eq!(frame.modes.any_motion, mouse(final_state) == 1003);
+    assert_eq!(frame.modes.sgr, format_id(final_state) == 1006);
+    assert_eq!(frame.colors, colors);
+    let mut fields = (0..BITS.len())
+        .map(|i| ((final_state >> i) & 1).to_string())
+        .collect::<Vec<_>>();
+    fields.extend([
+        mouse(final_state).to_string(),
+        format_id(final_state).to_string(),
+    ]);
+    format!("{generation}\t{}\t{}", stream.join(","), fields.join(","))
 }
 
+const BITS: [u16; 11] = [1, 66, 1004, 1007, 2004, 5, 25, 1049, 6, 7, 69];
+fn mouse(s: u32) -> u16 {
+    [0, 9, 1000, 1002, 1003][(s >> 12 & 7) as usize]
+}
+fn format_id(s: u32) -> u16 {
+    [0, 1005, 1006, 1015, 1016][(s >> 16 & 7) as usize]
+}
+
+// Exact substitutions only. The old observation must still match before
+// an adjudicated xterm difference can be applied.
+fn expected(name: &str, java: &str) -> String {
+    let (before, after) = match name {
+        "mouse" => (
+            "5\tmode:1000:1,mode:1002:1,mode:1002:0,",
+            "6\tmode:1000:1,mode:1002:1,mode:1003:1,mode:1003:0,",
+        ),
+        "mosh" => (
+            "mode:1002:1,mode:1:0,mode:1002:0",
+            "mode:1003:1,mode:1:0,mode:1003:0",
+        ),
+        "crossDisable" => (
+            "1\tmode:1002:1\t0,0,0,0,0,0,1,0,0,1,0,1002,0",
+            "2\tmode:1002:1,mode:1002:0\t0,0,0,0,0,0,1,0,0,1,0,0,0",
+        ),
+        "altRis" => (
+            "hard,color\t0,0,0,0,0,0,1,1,0,1,0,0,0",
+            "hard,screen:0,color\t0,0,0,0,0,0,1,0,0,1,0,0,0",
+        ),
+        "softBits" => (
+            "soft,color\t0,0,0,0,0,0,1,0,0,1,0,0,0",
+            "soft,color\t0,0,1,1,1,1,1,0,0,1,0,1002,1006",
+        ),
+        "utfMouse" => (
+            "1\tmode:1002:1\t0,0,0,0,0,0,1,0,0,1,0,1002,0",
+            "2\tmode:1002:1,mode:1005:1\t0,0,0,0,0,0,1,0,0,1,0,1002,1005",
+        ),
+        "urxvtMouse" => (
+            "1\tmode:1002:1\t0,0,0,0,0,0,1,0,0,1,0,1002,0",
+            "2\tmode:1003:1,mode:1015:1\t0,0,0,0,0,0,1,0,0,1,0,1003,1015",
+        ),
+        _ => return java.into(),
+    };
+    assert_eq!(
+        java.matches(before).count(),
+        1,
+        "unexpected Java baseline {name}"
+    );
+    java.replacen(before, after, 1)
+}
 #[test]
 fn observers() {
     for line in include_str!("events.tsv").lines().skip(1) {
@@ -141,12 +212,12 @@ fn observers() {
             .chunks_exact(2)
             .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
             .collect();
+        assert_eq!(parts.len(), 6);
+        let expected = expected(parts[0], &parts[3..].join("\t"));
         for seed in 0..34 {
-            let (g, events) = collect(&bytes, parts[1] == "1", seed);
-            assert_eq!(events, parts[4], "{} seed {seed}", parts[0]);
             assert_eq!(
-                g,
-                parts[3].parse::<usize>().unwrap(),
+                collect(&bytes, parts[1] == "1", seed),
+                expected,
                 "{} seed {seed}",
                 parts[0]
             );
