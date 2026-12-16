@@ -58,6 +58,12 @@ difference outside the exact cases in observe.rs, or if any case did not run.
 Accepted xterm differences, per XTerm Control Sequences (DECSET, DECRST,
 Mouse Tracking, OSC 104) and xterm charproc.c ReallyReset and mouse dispatch:
 
+- Java ignores DECSET 9. X10 reports only ordinary button presses without
+  modifier bits. It suppresses motion, release and wheel reports, including
+  under extended coordinate formats. Smart and wheel gestures do nothing.
+  See xterm button.c rev 1.686 (SendMousePosition, EditorButton, EmitButtonCode),
+  charproc.c rev 1.2157 (Btn4Down/Btn5Down) and scrollbar.c rev 1.225
+  (AmountToScroll). The X10 cases are covered separately by Rust tests.
 - 1002 and 1003 select distinct motion modes. Resetting 1000 stops tracking
   even after enabling 1002. Mouse encodings 1005 and 1015 affect the format.
 - RIS returns to primary. DECSTR resets application keys, margins, origin,

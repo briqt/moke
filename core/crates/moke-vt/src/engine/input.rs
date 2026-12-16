@@ -297,9 +297,19 @@ fn mouse_bytes(
     pressed: bool,
 ) -> Option<Vec<u8>> {
     let tracking = mouse(state);
-    if button & 32 != 0 && !matches!(tracking, 1002 | 1003) || tracking == 9 && !pressed {
-        return None;
-    }
+    // xterm X10 reports only presses of buttons 1..3, with no
+    // modifier bits. Wheel and motion codes do not represent buttons.
+    let button = if tracking == 9 {
+        if !pressed || button >= 32 || button & 3 == 3 {
+            return None;
+        }
+        button & 3
+    } else {
+        if button & 32 != 0 && !matches!(tracking, 1002 | 1003) {
+            return None;
+        }
+        button
+    };
     let x = x.clamp(1, size.cols.into()) as u32;
     let y = y.clamp(1, size.rows.into()) as u32;
     let code = if pressed { button } else { 3 };
@@ -397,6 +407,7 @@ fn route(state: u32, mode: VtScrollMode, selecting: bool, running: bool) -> VtSc
         return Local;
     }
     let route = match mode {
+        VtScrollMode::Smart | VtScrollMode::Wheel if mouse(state) == 9 => Ignore,
         VtScrollMode::Wheel => Wheel,
         VtScrollMode::Arrows => Arrows,
         VtScrollMode::Smart if mouse(state) != 0 => Wheel,
@@ -429,8 +440,16 @@ impl Terminal {
         running: bool,
     ) -> Result<VtScrollRoute> {
         let engine = self.engine()?;
-        self.frames.assert_current(stamp)?;
-        if engine.frame_revisions()[0] as i64 != generation {
+        // A gesture belongs to the view and screen. Output and repaint
+        // between publication and pointer-down do not change that identity.
+        let published = &self.frames.published.as_ref().ok_or(Error::Stale)?.stamp;
+        if stamp.session_id != published.session_id
+            || stamp.binding != published.binding
+            || stamp.alternate != self.screen.1
+            || stamp.screen_epoch != self.life.screen_epoch
+            || stamp.history_generation != self.life.generation[usize::from(self.screen.1)]
+            || engine.frame_revisions()[0] as i64 != generation
+        {
             return Err(Error::Stale);
         }
         Ok(route(

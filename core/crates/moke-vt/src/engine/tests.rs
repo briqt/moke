@@ -995,3 +995,151 @@ fn mutation_routes_revisions_and_lossless_order() {
             .is_empty()
     );
 }
+
+#[test]
+fn search_refresh_preserves_ordinal_after_epoch_changes() {
+    for op in ["resize", "alternate", "local", "soft", "hard"] {
+        let mut t = terminal(16, 4);
+        feed_event(&mut t, b"a a a a", false, 0);
+        let first = draw(&mut t, None);
+        let r = t
+            .find_text(&first.stamp, 1, Find::Start("a".into()))
+            .unwrap();
+        assert_eq!(r.focused, Some(3));
+        let focused = draw(&mut t, None);
+        assert_eq!(
+            t.find_text(&focused.stamp, 1, Find::Step(false))
+                .unwrap()
+                .focused,
+            Some(2)
+        );
+        let u = match op {
+            "resize" => t
+                .apply_mutation(
+                    "test".into(),
+                    Mutation::Resize {
+                        size: Size { cols: 18, ..t.size },
+                        anchor: None,
+                    },
+                )
+                .unwrap(),
+            "alternate" => {
+                let u = feed_event(&mut t, b"\x1b[?1049h", false, 0);
+                assert!(u.search_refresh_needed);
+                feed_event(&mut t, b"\x1b[?1049l", false, 0)
+            }
+            "local" => t.apply_mutation("test".into(), Mutation::Reset).unwrap(),
+            "soft" => feed_event(&mut t, b"\x1b[!p", false, 0),
+            _ => feed_event(&mut t, b"\x1bc", false, 0),
+        };
+        assert!(u.search_refresh_needed, "{op}");
+        let changed = draw(&mut t, None);
+        assert!(
+            changed
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|c| c.marks == 0)
+        );
+        assert!(matches!(
+            t.find_text(&changed.stamp, 1, Find::Continue),
+            Err(Error::Stale)
+        ));
+        let short = op == "hard";
+        let data = if short {
+            b"\x1b[Ha a".as_slice()
+        } else {
+            b"\x1b[Ha a a a a"
+        };
+        assert!(feed_event(&mut t, data, false, 0).search_refresh_needed);
+        let next = draw(&mut t, None);
+        let result = t
+            .find_text(&next.stamp, 2, Find::Start("a".into()))
+            .unwrap();
+        assert_eq!(result.focused, Some(if short { 1 } else { 2 }), "{op}");
+        assert!(!t.frames.overlays.refresh_needed);
+    }
+}
+
+#[test]
+fn scroll_route_checks_gesture_identity_across_repaints() {
+    let mut t = terminal(12, 4);
+    let old = draw(&mut t, None);
+    let update = feed_event(&mut t, b"hello\r\none\r\ntwo\r\nthree\r\nfour", false, 0);
+    let route = |t: &Terminal, stamp: &VtFrameStamp, g| {
+        t.scroll_route(stamp, g, VtScrollMode::Smart, false, true)
+    };
+    assert_eq!(route(&t, &old.stamp, 0), Ok(VtScrollRoute::Local));
+    let next = draw(&mut t, Some(&old));
+    t.find_text(&next.stamp, 1, Find::Start("one".into()))
+        .unwrap();
+    assert_eq!(route(&t, &next.stamp, 0), Ok(VtScrollRoute::Local));
+    assert_eq!(route(&t, &old.stamp, 0), Ok(VtScrollRoute::Local));
+    for field in 0..5 {
+        let mut bad = next.stamp.clone();
+        match field {
+            0 => bad.session_id.push('x'),
+            1 => bad.binding += 1,
+            2 => bad.alternate = !bad.alternate,
+            3 => bad.screen_epoch += 1,
+            _ => bad.history_generation += 1,
+        }
+        assert_eq!(route(&t, &bad, 0), Err(Error::Stale));
+    }
+    let mode = feed_event(&mut t, b"\x1b[?1000h", false, 0);
+    assert_eq!(
+        route(&t, &next.stamp, update.input_generation),
+        Err(Error::Stale)
+    );
+    assert_eq!(
+        route(&t, &next.stamp, mode.input_generation),
+        Ok(VtScrollRoute::Wheel)
+    );
+    let switched = feed_event(&mut t, b"\x1b[?1049h\x1b[?1049l", false, 0);
+    assert_eq!(
+        route(&t, &next.stamp, switched.input_generation),
+        Err(Error::Stale)
+    );
+    let last = draw(&mut t, None);
+    t.detach_view(1).unwrap();
+    assert_eq!(
+        route(&t, &last.stamp, switched.input_generation),
+        Err(Error::Stale)
+    );
+}
+
+#[test]
+fn osc8_closes_with_parameters_and_obeys_byte_limit() {
+    let mut t = terminal(20, 4);
+    for params in ["", "foo=bar", "id=", "id=x"] {
+        t.feed(format!("\x1b]8;;https://old.test\x07\x1b]8;{params};\x1b\\x").as_bytes())
+            .unwrap();
+    }
+    let image = draw(&mut t, None);
+    for c in &image.rows[0].cells[..4] {
+        assert_eq!(c.text.as_ref(), "x");
+        assert_eq!(c.link, None);
+    }
+    for n in [2047, 2048] {
+        let prefix = "id=y;https://example.org/文";
+        let body = format!("{prefix}{}", "a".repeat(n - prefix.len()));
+        let uri = body.split_once(';').unwrap().1;
+        let mut t = terminal(20, 4);
+        for part in format!("\x1b]8;;old\x07\x1b]8;{body}\x07x")
+            .as_bytes()
+            .chunks(7)
+        {
+            t.feed(part).unwrap();
+        }
+        let image = draw(&mut t, None);
+        let view = t.recognition_window(&image.stamp, point(0, 0)).unwrap();
+        let target = &view.links[view.rows[0].cells[0].link_index.unwrap()];
+        if n == 2047 {
+            assert_eq!(target, uri.as_bytes());
+            assert_eq!(image.rows[0].cells[0].link.as_deref(), Some(uri));
+        } else {
+            assert!(std::str::from_utf8(target).is_err());
+            assert_eq!(image.rows[0].cells[0].link.as_deref(), Some(""));
+        }
+    }
+}

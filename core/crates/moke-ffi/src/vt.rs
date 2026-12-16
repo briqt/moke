@@ -258,7 +258,46 @@ impl VtSession {
             .collect())
     }
     pub fn shutdown(&self) -> Result<(), VtError> {
-        self.lock()?.close()?;
+        // Poisoned state cannot serve another request, but the guard
+        // still owns the native terminal and must release it.
+        let mut terminal = self
+            .terminal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        terminal.close()?;
+        self.terminal.clear_poison();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_releases_a_poisoned_terminal() {
+        let session = VtSession::new(
+            VtSize {
+                columns: 8,
+                rows: 4,
+                width: 1,
+                height: 1,
+            },
+            100,
+        )
+        .unwrap();
+        let owner = Arc::clone(&session);
+        let failed = std::thread::spawn(move || {
+            let _guard = owner.lock().unwrap();
+            panic!("simulate an interrupted session call");
+        });
+        assert!(failed.join().is_err());
+        assert!(matches!(session.lock(), Err(VtError::NativeFailure)));
+        session.shutdown().unwrap();
+        assert!(matches!(
+            session.lock().unwrap().history(),
+            Err(Error::Closed)
+        ));
+        session.shutdown().unwrap();
     }
 }

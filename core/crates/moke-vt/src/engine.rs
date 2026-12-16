@@ -111,7 +111,7 @@ impl Frames {
             self.full_required = true;
         }
         if self.epoch != epoch {
-            self.overlays = Overlays::default();
+            self.overlays.invalidate_coordinates();
             self.layout_epoch += 1;
         } else {
             self.overlays.shift(shift.saturating_sub(self.shift), depth);

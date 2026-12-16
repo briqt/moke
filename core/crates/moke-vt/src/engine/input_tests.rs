@@ -160,7 +160,7 @@ fn routes_and_effective_mouse() {
     for (state, smart) in [
         (0, Local),
         (128, Arrows),
-        (1 << 12, Wheel),
+        (2 << 12, Wheel),
         (128 | 2 << 12, Wheel),
     ] {
         for (mode, want) in [
@@ -203,4 +203,64 @@ fn routes_and_effective_mouse() {
         );
     }
     assert_eq!(t.encode_input(0, input), Err(Error::Stale));
+}
+
+#[test]
+fn x10_only_reports_button_presses_and_consumes_wheel_gestures() {
+    use VtScrollRoute::*;
+    let mut t = super::super::tests::terminal(20, 5);
+    t.feed(b"\x1b[?9h").unwrap();
+    let state = t.engine().unwrap().input_state();
+    assert_eq!(mouse(state), 9);
+    for button in 0..=2 {
+        assert_eq!(
+            mouse_bytes(state, t.size, button, 1, 2, true),
+            Some(vec![27, 91, 77, 32 + button, 33, 34])
+        );
+        assert_eq!(
+            mouse_bytes(state, t.size, button | 16, 1, 2, true),
+            mouse_bytes(state, t.size, button, 1, 2, true)
+        );
+        assert_eq!(mouse_bytes(state, t.size, button, 1, 2, false), None);
+    }
+    for flags in [0, 128, 128 | 8] {
+        for mode in [VtScrollMode::Smart, VtScrollMode::Wheel] {
+            assert_eq!(route(state | flags, mode.clone(), false, true), Ignore);
+            assert_eq!(route(state | flags, mode, true, true), Local);
+        }
+        assert_eq!(
+            route(state | flags, VtScrollMode::Arrows, false, true),
+            Arrows
+        );
+    }
+    for format in [0, 1005, 1006, 1015, 1016] {
+        if format != 0 {
+            t.feed(format!("\x1b[?{format}h").as_bytes()).unwrap();
+        }
+        let e = t.engine().unwrap();
+        for button in [3, 32, 35, 64, 65, 128] {
+            for pressed in [true, false] {
+                let input = VtInput::Mouse {
+                    button,
+                    x: 1,
+                    y: 1,
+                    pressed,
+                };
+                assert_eq!(
+                    t.encode_input(e.frame_revisions()[1] as i64, input),
+                    Ok(None)
+                );
+            }
+        }
+    }
+    t.feed(b"\x1b[?1000h").unwrap();
+    assert_eq!(
+        route(
+            t.engine().unwrap().input_state(),
+            VtScrollMode::Smart,
+            false,
+            true
+        ),
+        Wheel
+    );
 }

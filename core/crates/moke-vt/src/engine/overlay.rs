@@ -47,6 +47,9 @@ pub(super) struct Overlays {
     pending: Option<Scan>,
     hits: Vec<Vec<Span>>,
     focused: Option<usize>,
+    // Only an ordinal survives reflow or a screen change. It is never
+    // used as an index into the old (now empty) hit list.
+    previous_focus: Option<usize>,
 }
 impl Overlays {
     fn ends(&self) -> Option<(Point, Point)> {
@@ -62,6 +65,15 @@ impl Overlays {
                 col: b.end - 1,
             },
         ))
+    }
+    pub(super) fn invalidate_coordinates(&mut self) {
+        self.selected.clear();
+        self.tap = false;
+        self.entity = false;
+        self.hits.clear();
+        self.pending = None;
+        self.previous_focus = self.focused.take().or(self.previous_focus);
+        self.refresh_needed = !self.query.is_empty();
     }
     pub(super) fn shift(&mut self, delta: u64, depth: usize) {
         if let Some(scan) = &mut self.pending
@@ -333,6 +345,7 @@ impl Terminal {
                 if overlay.query != query || query.is_empty() {
                     overlay.hits.clear();
                     overlay.focused = None;
+                    overlay.previous_focus = None;
                 }
                 overlay.query = query;
                 overlay.pending = job;
@@ -347,6 +360,7 @@ impl Terminal {
                 overlay.refresh_needed = false;
                 overlay.hits.clear();
                 overlay.focused = None;
+                overlay.previous_focus = None;
             }
             Find::Continue | Find::Step(_) if id != self.frames.overlays.query_id => {
                 return Err(Error::Stale);
@@ -378,9 +392,10 @@ impl Terminal {
             }
             if done {
                 let overlay = &mut self.frames.overlays;
+                let previous = overlay.previous_focus.take();
                 overlay.focused = scan.matches.len().checked_sub(1).map(|last| {
                     let Some(i) = overlay.focused else {
-                        return last;
+                        return previous.map_or(last, |i| i.min(last));
                     };
                     let pos = overlay.hits[i][0];
                     scan.matches

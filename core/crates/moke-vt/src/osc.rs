@@ -120,8 +120,8 @@ impl Osc {
             native.complete(CLOSE, events);
             let body = frame.and_then(|f| f.get(sep + 1..));
             match body.and_then(|s| s.split_once(';').map(|pair| (s, pair))) {
-                Some((_, ("", ""))) => (),
-                Some((s, (_, uri))) if !uri.is_empty() && s.len() < 2048 => {
+                Some((_, (_, ""))) => (),
+                Some((s, _)) if s.len() < 2048 => {
                     native.complete(&[b"\x1b]8;".as_slice(), s.as_bytes(), end].concat(), events);
                 }
                 _ => native.complete(UNAVAILABLE, events),
