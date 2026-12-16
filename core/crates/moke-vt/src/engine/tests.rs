@@ -1,0 +1,588 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{reference::*, *};
+use crate::{Point, Size, Span};
+
+pub(super) fn terminal(cols: u16, rows: u16) -> Terminal {
+    Terminal::new(
+        Size {
+            cols,
+            rows,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        2000,
+    )
+    .unwrap()
+}
+
+#[test]
+fn translated_sources_match_full_after_random_scroll() {
+    let mut a = terminal(20, 8);
+    let mut b = terminal(20, 8);
+    let mut previous = None;
+    let mut rng = 7u32;
+    let mut translated = 0;
+    for i in 0..512 {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        let data = format!("{}{:08x}界\r\n", "\r\n".repeat((rng % 3) as usize), rng);
+        a.feed(data.as_bytes()).unwrap();
+        b.feed(data.as_bytes()).unwrap();
+        let mut q = request(previous.as_ref().map_or(0, |p: &Image| p.stamp.frame_id));
+        if i % 7 == 0 && a.history().unwrap() > 2 {
+            q.first_row = -2;
+        }
+        let inc = receive(&mut a, q.clone(), previous.as_ref(), |_| {}).unwrap();
+        q.base_id = 0;
+        let full = receive(&mut b, q, None, |_| {}).unwrap();
+        assert_eq!(inc.stamp, full.stamp);
+        assert_eq!(inc.meta, full.meta);
+        assert_eq!(inc.rows, full.rows, "step {i}");
+        if let Some(old) = previous
+            && inc.stamp.shift > old.stamp.shift
+            && inc.reused > 0
+        {
+            translated += 1;
+        }
+        previous = Some(inc);
+    }
+    assert!(translated > 400, "{translated}");
+}
+
+fn point(row: i32, col: u16) -> Point {
+    Point { row, col }
+}
+fn compare_full(t: &mut Terminal, previous: &Image) -> Image {
+    let delta = draw(t, Some(previous));
+    let full = draw(t, None);
+    assert_eq!(delta.meta, full.meta);
+    assert_eq!(delta.rows, full.rows);
+    full
+}
+
+#[test]
+fn corruption_does_not_publish_or_chain_old_tables() {
+    let mut t = terminal(8, 4);
+    t.feed(b"\x1b]8;;https://a.example\x07a\x1b]8;;\x07\r\nb")
+        .unwrap();
+    let first = draw(&mut t, None);
+    let id = first.stamp.frame_id;
+    t.feed(b"\r\x1b]8;;https://b.example\x07b\x1b]8;;\x07")
+        .unwrap();
+    let mut attempts = 0;
+    let second = receive(&mut t, request(id), Some(&first), |parts| {
+        attempts += 1;
+        if attempts == 1 {
+            parts[0][0] = 0;
+        } else {
+            assert_eq!(&parts[0][24..32], &[0; 8]);
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        second.rows[0].cells[0].link.as_deref(),
+        Some("https://a.example")
+    );
+    assert_eq!(
+        second.rows[1].cells[0].link.as_deref(),
+        Some("https://b.example")
+    );
+    let mut attempts = 0;
+    assert!(
+        receive(
+            &mut t,
+            request(second.stamp.frame_id),
+            Some(&second),
+            |parts| {
+                attempts += 1;
+                parts[0].pop();
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(attempts, 2);
+    assert_eq!(t.frames.published.as_ref().unwrap().stamp, second.stamp);
+    let recovered = draw(&mut t, Some(&second));
+    assert_eq!(recovered.reused, 0);
+    let mut parts = collect(&mut t, request(recovered.stamp.frame_id)).unwrap();
+    let end = parts[0].len();
+    parts[0][end - 4..].copy_from_slice(&0i32.to_le_bytes());
+    assert!(decode(&parts, Some(&recovered)).is_err());
+    let full = receive(&mut t, request(id), Some(&first), |_| {}).unwrap();
+    assert_eq!(full.reused, 0);
+    let mut all = collect(&mut t, request(0)).unwrap();
+    for i in 0..all[0].len() {
+        assert!(decode(&[all[0][..i].to_vec()], None).is_err());
+    }
+    all[0][4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode(&all, None).is_err());
+}
+
+#[test]
+fn atomic_parts_identity_and_limits() {
+    let mut t = terminal(8, 260);
+    let old = draw(&mut t, None);
+    let q = request(old.stamp.frame_id);
+    let first = t.frame_part(q.clone()).unwrap();
+    assert_eq!(u32::from_le_bytes(first[12..16].try_into().unwrap()), 2);
+    let partial = t.frames.candidate.as_ref().unwrap().snapshot.stamp.clone();
+    assert_eq!(t.publish_frame(partial), Err(Error::Stale));
+    assert_eq!(t.frames.published.as_ref().unwrap().stamp, old.stamp);
+    let mut parts = collect(&mut t, q.clone()).unwrap();
+    assert_eq!(decode(&parts, None).unwrap().reused, 0);
+    parts[1][40] ^= 1;
+    assert!(decode(&parts, None).is_err());
+    let mut bad = t.frames.candidate.as_ref().unwrap().snapshot.stamp.clone();
+    bad.text_version += 1;
+    assert_eq!(t.publish_frame(bad), Err(Error::Stale));
+    let done = draw(&mut t, Some(&old));
+    assert_eq!(done.reused, 0);
+    let mut bad = q.clone();
+    bad.session_id = "other".into();
+    assert_eq!(t.frame_part(bad), Err(Error::Stale));
+    let mut bad = q.clone();
+    bad.session_id = "x".repeat(4097);
+    assert_eq!(t.frame_part(bad), Err(Error::Limit));
+    t.frame_part(q.clone()).unwrap();
+    let id = t.frames.candidate.as_ref().unwrap().snapshot.stamp.frame_id;
+    t.feed(b"x").unwrap();
+    assert_eq!(
+        t.frame_part(VtFrameRequest {
+            part: 1,
+            pending_id: id,
+            ..q.clone()
+        }),
+        Err(Error::Stale)
+    );
+    t.detach_view(1).unwrap();
+    assert_eq!(t.frame_part(q.clone()), Err(Error::Stale));
+    let rebound = receive(
+        &mut t,
+        VtFrameRequest { binding: 2, ..q },
+        Some(&done),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(rebound.reused, 0);
+    t.close().unwrap();
+    assert_eq!(t.frame_part(request(0)), Err(Error::Closed));
+}
+
+#[test]
+fn overlays_cursor_phases_and_wide_tail() {
+    let mut t = terminal(12, 4);
+    t.feed("\x1b[2;31;44m界ab ab\x1b[1;2H".as_bytes()).unwrap();
+    let first = draw(&mut t, None);
+    let c = &first.rows[0].cells;
+    assert_eq!((c[0].width, c[1].width), (2, 0));
+    assert_eq!(c[0].colors, c[1].colors);
+    assert_eq!(c[0].colors[3], first.meta.palette[1]);
+    assert_eq!(c[0].colors[1], first.meta.palette[4]);
+    let s = t
+        .update_overlay(&first.stamp, Overlay::Select(point(0, 1), point(0, 1)))
+        .unwrap();
+    assert_eq!((s.start, s.end), (Some(point(0, 0)), Some(point(0, 1))));
+    let selected = draw(&mut t, Some(&first));
+    assert_eq!(selected.reused, 3);
+    assert_eq!(selected.stamp.text_version, first.stamp.text_version);
+    assert!(selected.stamp.view_revision > first.stamp.view_revision);
+    assert_eq!(t.copy_selection(&selected.stamp).unwrap(), "界");
+    assert_eq!(
+        selected.rows[0].cells[0].colors[1],
+        selected.rows[0].cells[0].colors[3]
+    );
+    assert_eq!(t.copy_selection(&first.stamp), Err(Error::Stale));
+    let search = t
+        .find_text(&selected.stamp, 1, Find::Start("ab".into()))
+        .unwrap();
+    assert_eq!((search.count, search.focused), (2, Some(1)));
+    let found = draw(&mut t, Some(&selected));
+    assert_eq!(found.rows[0].cells[2].marks, 2);
+    assert_eq!(found.rows[0].cells[5].colors[0], 0xff141516);
+    t.find_text(&found.stamp, 1, Find::Step(true)).unwrap();
+    let next = draw(&mut t, Some(&found));
+    assert_eq!(next.rows[0].cells[2].marks, 4);
+    let suppressed = t
+        .update_overlay(
+            &next.stamp,
+            Overlay::Entity {
+                spans: vec![Span {
+                    row: 0,
+                    start: 2,
+                    end: 4,
+                }],
+                tap: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(suppressed.start, Some(point(0, 0)));
+    let active = draw(&mut t, Some(&next));
+    t.update_overlay(&active.stamp, Overlay::Clear).unwrap();
+    let next = draw(&mut t, Some(&active));
+    t.update_overlay(
+        &next.stamp,
+        Overlay::Entity {
+            spans: vec![Span {
+                row: 0,
+                start: 2,
+                end: 4,
+            }],
+            tap: true,
+        },
+    )
+    .unwrap();
+    let tap = draw(&mut t, Some(&next));
+    assert_eq!(tap.rows[0].cells[2].marks, 12);
+    assert_eq!(tap.rows[0].cells[2].colors[0], tap.meta.palette[4]);
+    assert!(matches!(
+        t.find_text(&tap.stamp, 2, Find::Step(true)),
+        Err(Error::Stale)
+    ));
+    assert!(matches!(
+        t.update_overlay(&tap.stamp, Overlay::Select(point(0, 0), point(0, 12))),
+        Err(Error::Bounds)
+    ));
+}
+
+#[test]
+fn primitives_styles_and_borrowing() {
+    let mut t = terminal(20, 4);
+    t.feed("\u{e100} \u{2500}╭╱█░▟\u{e0b7}\x1b[1;2H".as_bytes())
+        .unwrap();
+    let a = draw(&mut t, None);
+    let cells = &a.rows[0].cells;
+    assert_eq!(cells[0].borrow, 1);
+    for (i, p) in [
+        [1, 5, 0],
+        [2, 3, 0],
+        [3, 1, 0],
+        [4, 2, 8],
+        [6, 1, 0],
+        [5, 14, 0],
+        [7, 7, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(cells[i + 2].graphic, p);
+    }
+    t.feed(b"\x1b[?25l").unwrap();
+    let b = draw(&mut t, Some(&a));
+    assert_eq!(b.rows[0].cells[0].borrow, 3);
+    t.update_overlay(&b.stamp, Overlay::Select(point(0, 1), point(0, 1)))
+        .unwrap();
+    let s = draw(&mut t, Some(&b));
+    assert_eq!(s.rows[0].cells[0].borrow, 0);
+    t.feed(b"\x1b[2;1H\x1b[3;4;5;8;9;31mX\x1b[0;7mY").unwrap();
+    let painted = draw(&mut t, Some(&s));
+    let cell = &painted.rows[1].cells[0];
+    assert_eq!((cell.flags, cell.line), (31, 1));
+    assert_eq!(cell.colors[0], painted.meta.palette[9]);
+    t.feed(b"\x1b[?5h").unwrap();
+    let inv = draw(&mut t, Some(&painted));
+    assert_eq!(inv.reused, 0);
+    assert_eq!(inv.rows[1].cells[1].colors[0], inv.meta.palette[256]);
+    let mut palette = t.read_rows(t.version(), 0, 0).unwrap().colors;
+    palette[9] = [0xab, 0xcd, 0xef];
+    t.set_palette(palette).unwrap();
+    let colored = draw(&mut t, Some(&inv));
+    assert_eq!(colored.stamp.text_version, inv.stamp.text_version);
+    assert_eq!(colored.reused, 0);
+    assert_eq!(colored.rows[1].cells[0].colors[1], 0xffabcdef);
+}
+
+#[test]
+fn modes_are_effective_even_for_transient_changes() {
+    let mut t = terminal(10, 4);
+    let a = draw(&mut t, None);
+    t.feed(b"\x1b[?1002h\x1b[?1000l").unwrap();
+    let b = draw(&mut t, Some(&a));
+    assert_eq!(b.meta.flags & 8, 0);
+    assert_eq!(b.meta.revisions[2] - a.meta.revisions[2], 2);
+    t.feed(b"\x1b[?1049h\x1b[?1049l").unwrap();
+    let c = draw(&mut t, Some(&b));
+    assert_eq!(c.reused, 0);
+    assert!(c.stamp.layout_epoch > b.stamp.layout_epoch);
+    t.feed(b"\x1b[?2004h").unwrap();
+    let d = draw(&mut t, Some(&c));
+    assert_eq!(c.meta.revisions[2], d.meta.revisions[2]);
+    assert!(d.meta.revisions[3] > c.meta.revisions[3]);
+}
+
+#[test]
+fn random_delta_matches_independent_full_frames() {
+    let mut t = terminal(31, 7);
+    let mut image = draw(&mut t, None);
+    let mut rng = 314159u32;
+    for i in 0..2000 {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        let x = (rng % 28) as u16;
+        match rng >> 28 {
+            0 => {
+                t.feed(b"\x1b[?1049h").unwrap();
+            }
+            1 => {
+                t.feed(b"\x1b[?1049l").unwrap();
+            }
+            2 => {
+                t.feed(b"\x1b[?5h").unwrap();
+            }
+            3 => {
+                t.feed(b"\x1b[?5l").unwrap();
+            }
+            4 => {
+                t.feed(format!("\x1b]4;2;#{:06x}\x07", rng & 0xffffff).as_bytes())
+                    .unwrap();
+            }
+            5 => {
+                t.update_overlay(&image.stamp, Overlay::Select(point(0, x), point(0, x + 2)))
+                    .unwrap();
+            }
+            6 => {
+                t.update_overlay(&image.stamp, Overlay::Clear).unwrap();
+            }
+            7 => {
+                t.find_text(&image.stamp, i + 1, Find::Start("a".into()))
+                    .unwrap();
+            }
+            8 => {
+                t.feed(format!("\x1b]8;;urn:{i}\x07a\x1b]8;;\x07").as_bytes())
+                    .unwrap();
+            }
+            9 => {
+                let _dropped = collect(&mut t, request(image.stamp.frame_id)).unwrap();
+            }
+            10 => {
+                t.feed(format!("\x1b[{};{}H", 1 + rng % 7, x + 1).as_bytes())
+                    .unwrap();
+            }
+            11 => {
+                t.feed(b"\r\n").unwrap();
+            }
+            12 => {
+                t.feed("界🦀e\u{301}".as_bytes()).unwrap();
+            }
+            13 => {
+                t.feed(b"\x1b[2K\x1b[1;2;4;33m").unwrap();
+            }
+            _ => {
+                t.feed(format!("a{rng:08x}").as_bytes()).unwrap();
+            }
+        }
+        image = compare_full(&mut t, &image);
+    }
+}
+
+#[test]
+#[ignore = "host CPU and bytes, release build only"]
+fn frame_costs() {
+    use std::{hint::black_box, time::Instant};
+    for case in ["steady", "scroll", "history", "full"] {
+        let mut results = [vec![], vec![]];
+        for round in 0..5 {
+            for index in 0..2 {
+                let vtf = (round + index) % 2 == 1;
+                let mut vt = terminal(80, 24);
+                for i in 0..2048 {
+                    vt.feed(format!("row {i:04}  \x1b[31mcolored\x1b[0m 界  \r\n").as_bytes())
+                        .unwrap();
+                }
+                let mut version = None;
+                let mut q = request(0);
+                let mut ns = 0u128;
+                let mut bytes = 0usize;
+                let mut reused = 0;
+                for i in 0..550 {
+                    if case == "scroll" {
+                        vt.feed(format!("next {i:04} 界\r\n").as_bytes()).unwrap();
+                    }
+                    q.first_row = if case == "history" { -100 - i % 100 } else { 0 };
+                    let req = q.clone();
+                    let start = Instant::now();
+                    let len = if vtf {
+                        let part = black_box(vt.frame_part(req).unwrap());
+                        assert_eq!(u32::from_le_bytes(part[12..16].try_into().unwrap()), 1);
+                        let candidate = &vt.frames.candidate.as_ref().unwrap().snapshot;
+                        let stamp = candidate.stamp.clone();
+                        if i >= 50 {
+                            reused += candidate
+                                .rows
+                                .iter()
+                                .filter(|row| row.source.is_some())
+                                .count();
+                        }
+                        if case != "full" {
+                            q.base_id = stamp.frame_id;
+                        }
+                        vt.publish_frame(stamp).unwrap();
+                        part.len()
+                    } else {
+                        let data = black_box(
+                            vt.packed_rows(vt.version(), q.first_row, 24, version)
+                                .unwrap(),
+                        );
+                        if case != "full" {
+                            version = Some(vt.version())
+                        }
+                        data.len()
+                    };
+                    if i >= 50 {
+                        ns += start.elapsed().as_nanos();
+                        bytes += len;
+                    }
+                }
+                println!(
+                    "sample {case} {round} {vtf} {} {} {reused}",
+                    ns / 500,
+                    bytes / 500
+                );
+                results[vtf as usize].push((ns / 500, bytes / 500));
+            }
+        }
+        for samples in &mut results {
+            samples.sort_unstable();
+        }
+        println!(
+            "{case} VTW1 {:?} VTF1 {:?} (median ns, bytes)",
+            results[0][2], results[1][2]
+        );
+    }
+}
+
+#[test]
+fn paged_search_preserves_history_progress_and_rejects_late_queries() {
+    let mut t = terminal(12, 5);
+    for _ in 0..400 {
+        t.feed(b"abc\r\n").unwrap();
+    }
+    let mut image = draw(&mut t, None);
+    let mut status = t
+        .find_text(&image.stamp, 3, Find::Start("abc".into()))
+        .unwrap();
+    assert!(!status.complete);
+    for _ in 0..6 {
+        if status.complete {
+            break;
+        }
+        t.feed(b"abc\r\n").unwrap();
+        image = draw(&mut t, Some(&image));
+        status = t.find_text(&image.stamp, 3, Find::Continue).unwrap();
+    }
+    assert!(status.complete);
+    assert_eq!(
+        status.count as usize,
+        t.search(t.version(), "abc").unwrap().len()
+    );
+    image = draw(&mut t, Some(&image));
+    assert!(matches!(
+        t.find_text(&image.stamp, 2, Find::Start("old".into())),
+        Err(Error::Stale)
+    ));
+    let mut req = request(0);
+    req.first_row = -10;
+    req.fraction_q16 = 32768;
+    let history = receive(&mut t, req, None, |_| {}).unwrap();
+    assert_eq!(history.stamp.row_count, 6);
+    assert_eq!(history.rows[0].cells[0].marks, 2);
+}
+
+#[test]
+fn passive_link_table_and_non_contiguous_copy() {
+    let mut t = terminal(16, 4);
+    t.feed(b"\x1b]8;;urn:a\x07left\x1b]8;;\x07  xx\r\nright")
+        .unwrap();
+    let a = draw(&mut t, None);
+    t.feed(b"\r\x1b]8;;urn:b\x07right\x1b]8;;\x07").unwrap();
+    let b = draw(&mut t, Some(&a));
+    assert!(Arc::ptr_eq(&a.rows[0], &b.rows[0]));
+    assert_eq!(b.rows[0].cells[0].link.as_deref(), Some("urn:a"));
+    assert_eq!(b.rows[1].cells[0].link.as_deref(), Some("urn:b"));
+    t.update_overlay(
+        &b.stamp,
+        Overlay::Entity {
+            spans: vec![
+                Span {
+                    row: 0,
+                    start: 0,
+                    end: 4,
+                },
+                Span {
+                    row: 1,
+                    start: 0,
+                    end: 5,
+                },
+            ],
+            tap: false,
+        },
+    )
+    .unwrap();
+    let c = draw(&mut t, Some(&b));
+    assert_eq!(t.copy_selection(&c.stamp).unwrap(), "leftright");
+    assert_eq!(c.rows[0].cells[5].marks, 0);
+}
+
+#[test]
+fn detached_candidate_cannot_return_and_repaint_cannot_split_selection() {
+    let mut t = terminal(8, 4);
+    let _ = collect(&mut t, request(0)).unwrap();
+    t.detach_view(1).unwrap();
+    assert!(matches!(t.frame_part(request(0)), Err(Error::Stale)));
+    let mut q = request(0);
+    q.binding = 2;
+    t.feed(b"ab").unwrap();
+    let a = receive(&mut t, q.clone(), None, |_| {}).unwrap();
+    t.update_overlay(&a.stamp, Overlay::Select(point(0, 1), point(0, 1)))
+        .unwrap();
+    let b = receive(&mut t, q.clone(), None, |_| {}).unwrap();
+    assert_eq!(t.copy_selection(&b.stamp).unwrap(), "b");
+    t.feed("\r界".as_bytes()).unwrap();
+    let c = receive(&mut t, q, None, |_| {}).unwrap();
+    assert!(matches!(t.copy_selection(&c.stamp), Err(Error::Stale)));
+}
+
+#[test]
+fn combination_flags_keep_phase_and_overlay_order() {
+    use crate::Style;
+    let mut palette = [0xff010203; 259];
+    palette[1] = 0xff306090;
+    palette[2] = 0xffc06030;
+    for mask in 0..32 {
+        let reverse = mask & 1 != 0;
+        let inverse = mask & 2 != 0;
+        let selected = mask & 4 != 0;
+        let focus = mask & 8 != 0;
+        let block = mask & 16 != 0;
+        let brush = paint::Brush {
+            palette: &palette,
+            reverse,
+            cursor: None,
+        };
+        let style = Style {
+            fg: 1,
+            bg: 2,
+            underline: -1,
+            flags: 4 | if inverse { 16 } else { 0 },
+            protected: false,
+        };
+        let p = brush.resolve(style, selected, focus, block, -1);
+        for on in [false, true] {
+            let cursor = on && block;
+            let swap = (reverse || selected || cursor) != inverse;
+            let fg = if focus && !selected && !cursor {
+                0xff141516
+            } else if focus {
+                palette[if swap { 2 } else { 1 }]
+            } else if swap {
+                0xff804020
+            } else {
+                0xff204060
+            };
+            let off = usize::from(on) * 2;
+            assert_eq!(
+                p.colors[off..off + 2],
+                [fg, palette[if swap { 1 } else { 2 }]]
+            );
+        }
+    }
+}

@@ -1,0 +1,287 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{
+    paint::{self, Borrow, Brush, Paint},
+    *,
+};
+use crate::Width;
+use crate::native::{Links, Native};
+
+pub(super) const MAX_PART: usize = 8 << 20;
+const MAX_TOTAL: usize = 64 << 20;
+
+fn number(bytes: &mut Vec<u8>, value: usize) {
+    bytes.extend_from_slice(&(value as u32).to_le_bytes());
+}
+fn string(bytes: &mut Vec<u8>, value: &[u8]) {
+    number(bytes, value.len());
+    bytes.extend_from_slice(value);
+}
+
+impl Snapshot {
+    fn header(&self) -> Vec<u8> {
+        let stamp = &self.stamp;
+        let mut b = Vec::with_capacity(1240 + stamp.session_id.len());
+        b.extend_from_slice(b"VTF1");
+        b.resize(24, 0);
+        b.extend_from_slice(&self.base_id.to_le_bytes());
+        string(&mut b, stamp.session_id.as_bytes());
+        b.extend_from_slice(&stamp.binding.to_le_bytes());
+        b.extend_from_slice(&stamp.frame_id.to_le_bytes());
+        b.push(stamp.alternate as u8);
+        for n in [
+            stamp.screen_epoch,
+            stamp.layout_epoch,
+            stamp.history_generation,
+            stamp.shift,
+            stamp.text_version,
+            stamp.view_revision,
+            stamp.window_id,
+        ] {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [
+            stamp.first_row,
+            stamp.row_count,
+            stamp.columns,
+            stamp.terminal_rows,
+        ] {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        b.extend_from_slice(&stamp.fraction_q16.to_le_bytes());
+        for n in [
+            self.sequence,
+            self.palette_version,
+            self.input_generation,
+            self.encoding_revision,
+        ] {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [self.history, self.cursor.row, self.cursor.col] {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        b.push(self.cursor.shape);
+        b.push(self.flags);
+        for color in self.palette {
+            b.extend_from_slice(&color.to_le_bytes());
+        }
+        b
+    }
+    pub(super) fn split(&self) -> Result<Vec<std::ops::Range<usize>>> {
+        let header = self.header().len();
+        let mut parts = Vec::new();
+        let (mut start, mut size, mut total) = (0, header, header);
+        let limit = 256.min(65536 / self.stamp.columns as usize);
+        for (i, row) in self.rows.iter().enumerate() {
+            let full = row.payload.len() + 4;
+            if full + header > MAX_PART {
+                return Err(Error::Limit);
+            }
+            let len = if row.source.is_some() { 8 } else { full };
+            if i - start == limit || size + len > MAX_PART {
+                parts.push(start..i);
+                start = i;
+                size = header;
+                total += header;
+            }
+            total += full;
+            if total > MAX_TOTAL {
+                return Err(Error::Limit);
+            }
+            size += len;
+        }
+        parts.push(start..self.rows.len());
+        Ok(parts)
+    }
+    pub(super) fn part(&self, index: usize, parts: &[std::ops::Range<usize>]) -> Vec<u8> {
+        let mut b = self.header();
+        let range = &parts[index];
+        for row in &self.rows[range.clone()] {
+            if let Some(source) = row.source {
+                number(&mut b, 0);
+                b.extend_from_slice(&source.to_le_bytes());
+            } else {
+                number(&mut b, row.payload.len());
+                b.extend_from_slice(&row.payload);
+            }
+        }
+        for (i, n) in [b.len(), index, parts.len(), range.start, range.len()]
+            .into_iter()
+            .enumerate()
+        {
+            b[4 + i * 4..8 + i * 4].copy_from_slice(&(n as u32).to_le_bytes());
+        }
+        b
+    }
+}
+
+fn run(out: &mut Vec<u8>, start: u16, end: u16, p: Paint) {
+    number(out, start.into());
+    number(out, end.into());
+    for color in p.colors {
+        out.extend_from_slice(&color.to_le_bytes());
+    }
+    out.extend_from_slice(&[p.flags, p.underline]);
+    out.extend_from_slice(&p.line_color.to_le_bytes());
+    out.extend_from_slice(&p.link.to_le_bytes());
+}
+
+// Scratch belongs to one assembly. The snapshot owns only the packed rows.
+#[derive(Default)]
+pub(super) struct Writer {
+    clusters: Vec<u8>,
+    runs: Vec<u8>,
+    marks: Vec<u8>,
+}
+impl Writer {
+    pub(super) fn row(
+        &mut self,
+        native: &Native,
+        y: u32,
+        cols: u16,
+        brush: &Brush<'_>,
+        overlays: &[Mark],
+    ) -> Result<Arc<[u8]>> {
+        self.clusters.clear();
+        self.runs.clear();
+        self.marks.clear();
+        self.marks.resize(cols.into(), 0);
+        for mark in overlays {
+            for slot in &mut self.marks[mark.start as usize..mark.end as usize] {
+                *slot |= 1 << mark.kind;
+            }
+        }
+        let mut bytes = vec![0; 21];
+        let mut links = Links::default();
+        let mut budget = MAX_PART;
+        let mut tail = false;
+        let mut pad = false;
+        let mut last = None::<(u16, Paint)>;
+        let mut borrow = None::<(usize, Borrow)>;
+        let wrap = native.visit_row(
+            y,
+            cols,
+            &mut budget,
+            Some(&mut links),
+            |x, width, style, link, chars| {
+                if tail != (width == Width::Tail) {
+                    return Err(Error::Native);
+                }
+                if tail {
+                    tail = false;
+                    return Ok(());
+                }
+                pad = width == Width::Padding;
+                if pad && x != cols - 1 {
+                    return Err(Error::Native);
+                }
+                tail = width == Width::Double;
+                if tail && x == cols - 1 {
+                    return Err(Error::Native);
+                }
+                let w = if tail { 2 } else { 1 };
+                let begin = (bytes.len() - 21) / 2;
+                let cp = chars.first().copied().unwrap_or(32);
+                if !pad {
+                    if chars.is_empty() {
+                        bytes.extend_from_slice(&32u16.to_le_bytes());
+                    }
+                    for &scalar in chars {
+                        let ch = char::from_u32(scalar).ok_or(Error::Native)?;
+                        for u in ch.encode_utf16(&mut [0; 2]) {
+                            bytes.extend_from_slice(&u.to_le_bytes());
+                        }
+                    }
+                }
+                let end = (bytes.len() - 21) / 2;
+                let mark = self.marks[x as usize];
+                let cursor = brush
+                    .cursor
+                    .filter(|c| (i32::from(x)..i32::from(x + w)).contains(&c.col));
+                let p = brush.resolve(
+                    style,
+                    mark & 9 != 0,
+                    mark & 4 != 0,
+                    cursor.is_some_and(|c| c.shape == 0),
+                    link.map_or(-1, |n| n as i32),
+                );
+                if p.underline > 5 {
+                    return Err(Error::Native);
+                }
+                if let Some((start, old)) = last
+                    && p != old
+                {
+                    run(&mut self.runs, start, x, old);
+                    last = None;
+                }
+                last.get_or_insert((x, p));
+                let cell = Borrow {
+                    style,
+                    background: p.colors[1],
+                    covered: mark != 0,
+                    cursor: cursor.is_some(),
+                };
+                if let Some((at, symbol)) = borrow.take()
+                    && w == 1
+                    && (pad || (cp == 32 && chars.len() <= 1))
+                {
+                    self.clusters[at] = symbol.mask(cell);
+                }
+                number(&mut self.clusters, x.into());
+                number(&mut self.clusters, begin);
+                number(&mut self.clusters, end);
+                self.clusters.push(w as u8);
+                if !pad && w == 1 && paint::symbol(cp) {
+                    borrow = Some((self.clusters.len(), cell));
+                }
+                self.clusters.push(0);
+                self.clusters
+                    .extend_from_slice(&if !pad && chars.len() == 1 {
+                        paint::primitive(cp)
+                    } else {
+                        [0; 3]
+                    });
+                Ok(())
+            },
+        )?;
+        if tail {
+            return Err(Error::Native);
+        }
+        let (start, p) = last.ok_or(Error::Native)?;
+        run(&mut self.runs, start, cols, p);
+        let links = links.finish();
+        bytes[0] = wrap as u8 | ((pad as u8) << 1);
+        for (index, count) in [
+            (bytes.len() - 21) / 2,
+            self.clusters.len() / 17,
+            self.runs.len() / 34,
+            overlays.len(),
+            links.len(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            bytes[1 + 4 * index..5 + 4 * index].copy_from_slice(&(count as u32).to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.clusters);
+        bytes.extend_from_slice(&self.runs);
+        for m in overlays {
+            bytes.push(m.kind);
+            number(&mut bytes, m.start.into());
+            number(&mut bytes, m.end.into());
+        }
+        for link in links {
+            if link.is_empty() || std::str::from_utf8(&link).is_err() {
+                bytes.push(0);
+            } else {
+                bytes.push(1);
+                string(&mut bytes, &link);
+            }
+        }
+        if bytes.len() > MAX_PART {
+            return Err(Error::Limit);
+        }
+        Ok(Arc::from(bytes))
+    }
+}

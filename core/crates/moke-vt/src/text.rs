@@ -31,7 +31,7 @@ impl Cell {
 }
 
 impl Terminal {
-    fn text_row(&self, raw: usize, row: i32) -> Result<Row> {
+    pub(crate) fn text_row(&self, raw: usize, row: i32) -> Result<Row> {
         let mut budget = 8 << 20;
         self.engine()?.row(
             (raw as i64 + i64::from(row)) as u32,
@@ -92,15 +92,72 @@ impl Terminal {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let needle = fold(query);
-        let (raw, alt) = self.screen;
-        let mut matches = Vec::new();
-        let mut text = String::new();
-        let mut map = Vec::<Span>::new();
-        let mut utf16 = 0;
-        for y in -(self.depth(raw, alt) as i32)..self.size.rows.into() {
-            let row = self.text_row(raw, y)?;
-            let wrapped = row.wrapped && y + 1 < i32::from(self.size.rows);
+        let mut scan = Scan::new(self, query)?;
+        while !scan.advance(self)? {}
+        Ok(scan.matches)
+    }
+}
+
+pub(crate) struct Scan {
+    next: i32,
+    needle: String,
+    text: String,
+    map: Vec<Span>,
+    utf16: usize,
+    pub matches: Vec<Vec<Span>>,
+}
+
+impl Scan {
+    pub fn new(term: &Terminal, query: &str) -> Result<Self> {
+        Ok(Self {
+            next: -(term.history()? as i32),
+            needle: fold(query),
+            text: String::new(),
+            map: Vec::new(),
+            utf16: 0,
+            matches: Vec::new(),
+        })
+    }
+
+    /// Only the immutable history prefix can survive concurrent output.
+    /// Rebase the in-progress logical line and drop matches that lost a cell.
+    pub fn translate_history(&mut self, delta: u64, depth: usize) -> bool {
+        if self.next > 0 || delta > depth as u64 {
+            return false;
+        }
+        let delta = delta as i32;
+        let oldest = -(depth as i32);
+        self.next -= delta;
+        if self.next < oldest || self.map.first().is_some_and(|s| s.row - delta < oldest) {
+            return false;
+        }
+        if delta != 0 {
+            self.matches.retain(|hit| hit[0].row - delta >= oldest);
+            for span in self.matches.iter_mut().flatten().chain(self.map.iter_mut()) {
+                span.row -= delta;
+            }
+        }
+        true
+    }
+
+    pub fn advance(&mut self, term: &Terminal) -> Result<bool> {
+        let Self {
+            next,
+            needle,
+            text,
+            map,
+            utf16,
+            matches,
+        } = self;
+        let raw = term.screen.0;
+        let rows = i32::from(term.size.rows);
+        let mut stop = (*next + (65536 / i32::from(term.size.cols)).min(128)).min(rows);
+        if *next < 0 && stop < rows {
+            stop = stop.min(0);
+        }
+        for y in *next..stop {
+            let row = term.text_row(raw, y)?;
+            let wrapped = row.wrapped && y + 1 < i32::from(term.size.rows);
             let mut end = row.cells.len();
             if !wrapped {
                 while end > 0 && row.cells[end - 1].glyph() == " " {
@@ -109,7 +166,7 @@ impl Terminal {
             }
             for cell in row.cells[..end].iter().filter(|c| c.printable()) {
                 let part = fold(cell.glyph());
-                utf16 += part.encode_utf16().count();
+                *utf16 += part.encode_utf16().count();
                 text.push_str(&part);
                 map.resize(
                     text.len(),
@@ -120,10 +177,10 @@ impl Terminal {
                     },
                 );
             }
-            if wrapped && utf16 < 32768 {
+            if wrapped && *utf16 < 32768 {
                 continue;
             }
-            for (pos, _) in text.match_indices(&needle) {
+            for (pos, _) in text.match_indices(needle.as_str()) {
                 let mut spans = Vec::<Span>::new();
                 for &part in &map[pos..pos + needle.len()] {
                     if let Some(prev) = spans.last_mut()
@@ -138,9 +195,10 @@ impl Terminal {
             }
             text.clear();
             map.clear();
-            utf16 = 0;
+            *utf16 = 0;
         }
-        Ok(matches)
+        *next = stop;
+        Ok(stop == i32::from(term.size.rows))
     }
 }
 

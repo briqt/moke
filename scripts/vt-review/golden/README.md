@@ -63,3 +63,19 @@ Mouse Tracking, OSC 104) and xterm charproc.c ReallyReset and mouse dispatch:
   scroll, bracketed paste and reverse video. Reset invalidates gestures once.
 - 12 and 2026 are display-only and omitted from the input event stream.
   Repeated color writes and argument-free OSC 104 retain their callbacks.
+
+The same command runs the VTF1 reader and differential tests in an isolated
+target directory. Set `MOKE_VT_BENCH=1` for five alternating pairs of release
+measurements. For the optional renderer comparison, set `MOKE_VT_REPLAY` to
+an absolute directory containing `palette`, `java.dump` and `traces/` from the
+existing host replay. `GOLDEN_SYMBOLS` points to a newline-separated list of
+decimal scalar values ≥128 for which the host JDK's `Character.getType` is
+PRIVATE_USE, MATH_SYMBOL, CURRENCY_SYMBOL, MODIFIER_SYMBOL or OTHER_SYMBOL.
+The reference reader evaluates the Java dump independently of the producer.
+Keep all captured input and dumps outside the checkout.
+
+To verify the checked-in borrow table, run from the repository root:
+
+```sh
+python3 scripts/vt-review/golden/symbols.py | cmp - core/crates/moke-vt/src/engine/symbols.rs
+```

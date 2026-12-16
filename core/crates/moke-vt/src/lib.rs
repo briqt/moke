@@ -20,6 +20,7 @@ pub enum Error {
     Bounds,
     Limit,
     Native,
+    Unavailable,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub type Palette = [[u8; 3]; 259];
@@ -81,7 +82,7 @@ pub enum Width {
     Tail,
     Padding,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     /// -1 means default, 0..255 denotes a palette entry, bit 24 marks explicit RGB.
     pub fg: i32,
@@ -152,6 +153,7 @@ pub struct Terminal {
     osc: Option<Osc>,
     hidden_escape: bool,
     exported: Option<packed::Baseline>,
+    frames: engine::Frames,
 }
 
 // A line limit is enforced by removing a whole page. Bound the number
@@ -190,6 +192,7 @@ impl Terminal {
             osc: None,
             hidden_escape: false,
             exported: None,
+            frames: engine::Frames::default(),
         })
     }
 
@@ -202,6 +205,8 @@ impl Terminal {
     pub fn close(&mut self) -> Result<()> {
         self.native.take().ok_or(Error::Closed)?;
         self.osc = None;
+        self.frames = engine::Frames::default();
+        self.exported = None;
         Ok(())
     }
     fn check(&self, version: u64) -> Result<()> {
@@ -234,6 +239,7 @@ impl Terminal {
         let mut native = self.native.take().ok_or(Error::Closed)?;
         native.set_palette(&colors)?;
         self.native = Some(native);
+        self.frames.palette_changed();
         Ok(self.change(Vec::new(), None))
     }
     pub fn reset(&mut self) -> Result<Change> {
@@ -253,6 +259,11 @@ impl Terminal {
         self.hidden_escape = false;
         self.epoch += 1;
         self.shift = 0;
+        self.frames.changed(
+            self.epoch,
+            self.shift,
+            self.depth(self.screen.0, self.screen.1),
+        );
         Ok(self.change(effects, None))
     }
     pub fn primary_only(&mut self, enabled: bool) -> Result<()> {
@@ -271,6 +282,7 @@ impl Terminal {
     pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
         let mut native = self.native.take().ok_or(Error::Closed)?;
         let (before, alt) = self.screen;
+        let before_layout = native.frame_revisions().map(|r| r[2]);
         if !alt {
             native.mark_top()?;
         }
@@ -306,7 +318,8 @@ impl Terminal {
         } else {
             None
         };
-        if alt != now_alt
+        if before_layout != native.frame_revisions().map(|r| r[2])
+            || alt != now_alt
             || effects.contains(&Effect::Reset)
             || (!alt && (moved.is_none() || self.depth(after, false) < self.depth(before, false)))
         {
@@ -316,6 +329,8 @@ impl Terminal {
             self.shift += rows as u64;
         }
         self.native = Some(native);
+        self.frames
+            .changed(self.epoch, self.shift, self.depth(after, now_alt));
         let mut change = self.change(effects, None);
         for (index, screen, mark) in reports {
             if screen == now_alt {
@@ -380,6 +395,8 @@ impl Terminal {
                 && p.col < size.cols
         });
         self.native = Some(native);
+        self.frames
+            .changed(self.epoch, self.shift, self.depth(after, alt));
         Ok(self.change(effects, mapped))
     }
 

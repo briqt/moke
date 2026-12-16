@@ -22,3 +22,18 @@ PY
 export MOKE_VT_NATIVE="$work/out"
 python3 "$work/native.py" "$MOKE_VT_NATIVE"
 python3 observe.py
+
+# Run against the same verified, instrumented library. The older static
+# archive cannot supply effective mouse state or in-batch invalidations.
+(
+    cd ../../../core/crates/moke-vt
+    export CARGO_TARGET_DIR="$work/target"
+    cargo test --offline --locked --lib engine::
+    if [[ -n ${MOKE_VT_REPLAY:-} ]]; then
+        : "${GOLDEN_SYMBOLS:?set the JDK symbol list}"
+        cargo test --release --offline --locked java_semantics -- --ignored --nocapture
+    fi
+    if [[ ${MOKE_VT_BENCH:-0} == 1 ]]; then
+        cargo test --release --offline --locked frame_costs -- --ignored --nocapture
+    fi
+)

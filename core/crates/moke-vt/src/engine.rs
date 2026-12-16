@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Publication boundary shared by frame readers and interaction requests.
-//! These entry points fail closed until the VTF1 writer is installed.
+//! Frame assembly, publication and view-local interactions.
 
 use super::{Error, Result, Terminal};
 
@@ -38,6 +38,105 @@ pub struct VtFrameRequest {
     pub part: u32,
 }
 
+mod overlay;
+mod paint;
+mod symbols;
+mod wire;
+use crate::native::RowStamp;
+pub use overlay::{Find, FindResult, Overlay, Selection};
+use overlay::{Mark, Overlays};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Cursor {
+    row: i32,
+    col: i32,
+    shape: u8,
+}
+
+struct FrameRow {
+    stamp: RowStamp,
+    marks: Vec<Mark>,
+    payload: Arc<[u8]>,
+    source: Option<i32>,
+}
+struct Snapshot {
+    stamp: VtFrameStamp,
+    base_id: i64,
+    sequence: i64,
+    palette_version: i64,
+    input_generation: i64,
+    encoding_revision: i64,
+    history: i32,
+    cursor: Cursor,
+    flags: u8,
+    palette: [u32; 259],
+    rows: Vec<FrameRow>,
+}
+struct Candidate {
+    snapshot: Snapshot,
+    request: VtFrameRequest,
+    parts: Vec<std::ops::Range<usize>>,
+    next: usize,
+    version: u64,
+}
+#[derive(Default)]
+pub(super) struct Frames {
+    published: Option<Snapshot>,
+    candidate: Option<Candidate>,
+    session: Option<String>,
+    binding: i64,
+    detached_through: i64,
+    next_id: i64,
+    text_version: i64,
+    view_revision: i64,
+    layout_epoch: i64,
+    shift: u64,
+    epoch: u64,
+    palette_version: i64,
+    dirty_valid: bool,
+    full_required: bool,
+    overlays: Overlays,
+}
+impl Frames {
+    pub(super) fn invalidate_dirty_baseline(&mut self) {
+        self.dirty_valid = false;
+    }
+    pub(super) fn palette_changed(&mut self) {
+        self.palette_version += 1;
+        self.redraw();
+    }
+    pub(super) fn changed(&mut self, epoch: u64, shift: u64, depth: usize) {
+        if self.candidate.take().is_some() {
+            self.full_required = true;
+        }
+        if self.epoch != epoch {
+            self.overlays = Overlays::default();
+            self.layout_epoch += 1;
+        } else {
+            self.overlays.shift(shift.saturating_sub(self.shift), depth);
+        }
+        self.text_version += 1;
+        self.epoch = epoch;
+        self.shift = shift;
+    }
+    fn assert_current(&self, stamp: &VtFrameStamp) -> Result<()> {
+        if self.published.as_ref().is_none_or(|p| p.stamp != *stamp)
+            || stamp.text_version != self.text_version
+            || stamp.view_revision != self.view_revision
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+    fn redraw(&mut self) {
+        self.view_revision += 1;
+        if self.candidate.take().is_some() {
+            self.full_required = true;
+        }
+    }
+}
+
 impl VtFrameStamp {
     fn compatible(&self, old: &Self) -> bool {
         self.session_id == old.session_id
@@ -68,20 +167,265 @@ impl VtFrameStamp {
             .then_some(source as i32)
     }
 }
-
-impl Terminal {
-    pub fn frame_part(&mut self, _request: VtFrameRequest) -> Result<Vec<u8>> {
-        self.engine()?;
-        Err(Error::Native)
-    }
-
-    pub fn publish_frame(&mut self, _stamp: VtFrameStamp) -> Result<()> {
-        self.engine()?;
-        Err(Error::Native)
-    }
-
-    pub fn detach_view(&mut self, _binding: i64) -> Result<()> {
-        self.engine()?;
-        Err(Error::Native)
+impl Snapshot {
+    fn row_cursor(&self, y: i32) -> Option<Cursor> {
+        (self.cursor.row == y && self.flags & 1 != 0).then_some(self.cursor)
     }
 }
+
+impl Terminal {
+    fn assemble(&mut self, request: &VtFrameRequest) -> Result<Candidate> {
+        let (raw, alternate) = self.screen;
+        let history = self.depth(raw, alternate) as i32;
+        let rows = i32::from(self.size.rows);
+        let first = request.first_row;
+        let cols = self.size.cols;
+        if request.session_id.is_empty()
+            || request.binding <= 0
+            || request.window_id < 0
+            || request.base_id < 0
+            || first > 0
+            || first < -history
+            || (first == 0 && request.fraction_q16 != 0)
+        {
+            return Err(Error::Bounds);
+        }
+        if request.session_id.len() > 4096 {
+            return Err(Error::Limit);
+        }
+        let count = rows + i32::from(request.fraction_q16 != 0);
+        if count as usize * usize::from(cols) > 1_048_576 {
+            return Err(Error::Limit);
+        }
+        self.recheck_boundaries()?;
+        let f = &mut self.frames;
+        if f.session
+            .as_ref()
+            .is_some_and(|id| id != &request.session_id)
+            || request.binding < f.binding
+            || request.binding <= f.detached_through
+        {
+            return Err(Error::Stale);
+        }
+        let native = self.native.as_mut().ok_or(Error::Closed)?;
+        let view = native.view()?;
+        let palette = view
+            .colors
+            .map(|[r, g, b]| u32::from_be_bytes([255, r, g, b]));
+        let cursor = Cursor {
+            row: i32::from(view.y),
+            col: i32::from(view.x),
+            shape: match view.shape {
+                0 => 2,
+                2 => 1,
+                1 | 3 => 0,
+                _ => return Err(Error::Native),
+            },
+        };
+        if cursor.row >= rows || cursor.col >= i32::from(cols) {
+            return Err(Error::Native);
+        }
+        let flags = view.visible
+            | (view.blinking << 1)
+            | (view.modes[9] << 2)
+            | ((view.modes[2] | view.modes[3] | view.modes[4]) << 3);
+        let new_binding = request.binding != f.binding;
+        let id = f.next_id.checked_add(1).ok_or(Error::Limit)?;
+        let stamp = VtFrameStamp {
+            session_id: request.session_id.clone(),
+            binding: request.binding,
+            window_id: request.window_id,
+            frame_id: id,
+            alternate,
+            screen_epoch: self.epoch as i64,
+            layout_epoch: f.layout_epoch,
+            history_generation: self.epoch as i64,
+            shift: self.shift as i64,
+            text_version: f.text_version,
+            view_revision: f.view_revision + i64::from(new_binding),
+            first_row: first,
+            row_count: count,
+            columns: cols.into(),
+            terminal_rows: rows,
+            fraction_q16: request.fraction_q16,
+        };
+        let old = f.published.as_ref();
+        let [input, encoding, _, palette_changes] =
+            native.frame_revisions().ok_or(Error::Unavailable)?;
+        let palette_version = f.palette_version + palette_changes as i64;
+        let base = old.filter(|p| {
+            !f.full_required
+                && p.stamp.frame_id == request.base_id
+                && stamp.compatible(&p.stamp)
+                && p.palette_version == palette_version
+                && p.palette == palette
+                && (p.flags ^ flags) & 4 == 0
+        });
+        let mut snapshot = Snapshot {
+            stamp,
+            base_id: base.map_or(0, |p| p.stamp.frame_id),
+            sequence: self.sequence as i64,
+            palette_version,
+            history,
+            cursor,
+            flags,
+            palette,
+            rows: Vec::with_capacity(count as usize),
+            input_generation: input as i64,
+            encoding_revision: encoding as i64,
+        };
+        let mut stamps = vec![RowStamp::default(); count as usize];
+        let past = (-first) as usize;
+        if past < stamps.len() {
+            native.stamps(0, &mut stamps[past..])?;
+        }
+        let mut writer = wire::Writer::default();
+        let mut retained = 0usize;
+        for (i, stamp) in stamps.into_iter().enumerate() {
+            let y = first + i as i32;
+            let marks = if new_binding {
+                vec![]
+            } else {
+                f.overlays.marks(y)
+            };
+            let active = snapshot.row_cursor(y);
+            let previous = base.and_then(|p| {
+                let source = snapshot.stamp.source_row(&p.stamp, i as i32)?;
+                let old_y = p.stamp.first_row + source;
+                let row = &p.rows[source as usize];
+                if p.row_cursor(old_y) != active || row.marks != marks {
+                    return None;
+                }
+                let verified = p.stamp.text_version == f.text_version
+                    || (f.dirty_valid
+                        && old_y >= 0
+                        && y >= 0
+                        && stamp.dirty == 0
+                        && stamp.id == row.stamp.id
+                        && stamp.wrapped == row.stamp.wrapped
+                        && stamp.padded == row.stamp.padded);
+                Some((source, row, verified))
+            });
+            let (payload, source) = if let Some((source, row, true)) = previous {
+                (Arc::clone(&row.payload), Some(source))
+            } else {
+                let brush = paint::Brush {
+                    palette: &snapshot.palette,
+                    reverse: flags & 4 != 0,
+                    cursor: active,
+                };
+                let bytes = writer.row(
+                    native,
+                    (raw as i64 + i64::from(y)) as u32,
+                    cols,
+                    &brush,
+                    &marks,
+                )?;
+                // History has no reliable RenderState ID. Compare the complete
+                // row including its own link table before reusing any bytes.
+                if let Some((source, row, _)) = previous
+                    && row.payload == bytes
+                {
+                    (Arc::clone(&row.payload), Some(source))
+                } else {
+                    (bytes, None)
+                }
+            };
+            retained += payload.len() + 4;
+            if retained > 64 << 20 {
+                return Err(Error::Limit);
+            }
+            snapshot.rows.push(FrameRow {
+                stamp,
+                marks,
+                payload,
+                source,
+            });
+        }
+        let parts = snapshot.split()?;
+        f.session.get_or_insert_with(|| request.session_id.clone());
+        f.next_id = id;
+        Ok(Candidate {
+            snapshot,
+            parts,
+            next: 0,
+            request: request.clone(),
+            version: self.version,
+        })
+    }
+
+    pub fn frame_part(&mut self, request: VtFrameRequest) -> Result<Vec<u8>> {
+        self.engine()?;
+        let mut candidate = if request.part == 0 && request.pending_id == 0 {
+            if self.frames.candidate.take().is_some() {
+                self.frames.full_required = true;
+            }
+            self.assemble(&request)?
+        } else {
+            let c = self.frames.candidate.take().ok_or(Error::Stale)?;
+            let mut expected = c.request.clone();
+            expected.part = c.next as u32;
+            expected.pending_id = c.snapshot.stamp.frame_id;
+            if expected != request || c.next >= c.parts.len() || c.version != self.version {
+                self.frames.full_required = true;
+                return Err(Error::Stale);
+            }
+            c
+        };
+        let bytes = candidate.snapshot.part(candidate.next, &candidate.parts);
+        candidate.next += 1;
+        self.frames.candidate = Some(candidate);
+        Ok(bytes)
+    }
+
+    pub fn publish_frame(&mut self, stamp: VtFrameStamp) -> Result<()> {
+        self.engine()?;
+        let f = &mut self.frames;
+        let c = f.candidate.take().ok_or(Error::Stale)?;
+        f.full_required = true;
+        if c.snapshot.stamp != stamp || c.next != c.parts.len() || c.version != self.version {
+            return Err(Error::Stale);
+        }
+        self.native.as_mut().ok_or(Error::Closed)?.clean()?;
+        self.exported = None;
+        if f.binding != stamp.binding {
+            f.overlays = Overlays::default();
+        }
+        f.session = Some(stamp.session_id);
+        f.binding = stamp.binding;
+        f.view_revision = stamp.view_revision;
+        f.published = Some(c.snapshot);
+        f.dirty_valid = true;
+        f.full_required = false;
+        Ok(())
+    }
+
+    pub fn detach_view(&mut self, binding: i64) -> Result<()> {
+        self.engine()?;
+        let f = &mut self.frames;
+        let pending = f
+            .candidate
+            .as_ref()
+            .is_some_and(|c| c.request.binding == binding);
+        if binding <= 0 || (!pending && binding != f.binding) {
+            return Err(Error::Stale);
+        }
+        f.detached_through = f.detached_through.max(binding);
+        if pending {
+            f.candidate = None;
+            f.full_required = true;
+        }
+        f.published = None;
+        f.overlays = Overlays::default();
+        f.redraw();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod parity;

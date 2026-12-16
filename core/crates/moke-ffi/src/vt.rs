@@ -13,6 +13,7 @@ pub enum VtError {
     Limit,
     Closed,
     Unavailable,
+    NativeFailure,
 }
 impl std::fmt::Display for VtError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -27,7 +28,8 @@ impl From<Error> for VtError {
             Error::Bounds => Self::Bounds,
             Error::Limit => Self::Limit,
             Error::Closed => Self::Closed,
-            Error::Native => Self::Unavailable,
+            Error::Native => Self::NativeFailure,
+            Error::Unavailable => Self::Unavailable,
         }
     }
 }
@@ -164,7 +166,7 @@ pub struct VtSession {
 
 impl VtSession {
     fn lock(&self) -> Result<MutexGuard<'_, Terminal>, VtError> {
-        self.terminal.lock().map_err(|_| VtError::Unavailable)
+        self.terminal.lock().map_err(|_| VtError::NativeFailure)
     }
 }
 #[uniffi::export]

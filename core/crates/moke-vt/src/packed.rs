@@ -191,6 +191,7 @@ impl Terminal {
         // A rejected read must not consume dirtiness. A different window or a
         // missed delivery requires a new baseline, even for the same version.
         engine.clean()?;
+        self.frames.invalidate_dirty_baseline();
         self.exported = Some(Baseline {
             version,
             epoch: self.epoch,

@@ -17,8 +17,45 @@ typedef struct {
     Emit emit;
     bool primary_query;
     bool primary_only;
+    uint32_t observed;
+    uint64_t input_revision, encoding_revision, layout_revision, palette_revision;
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
+
+// Optional for the original VTW1 ABI. VTF1 requires the execution observer.
+#if defined(__APPLE__)
+#define VT_OPTIONAL __attribute__((weak_import))
+#else
+#define VT_OPTIONAL __attribute__((weak))
+#endif
+extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) VT_OPTIONAL;
+extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t)) VT_OPTIONAL;
+
+// Only counters for frame invalidation. No allocation or delivery to the host.
+static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t value) {
+    (void)id;
+    (void)value;
+    Vt *v = data;
+    uint32_t now = moke_vt_input_snapshot(v->term);
+    uint32_t changed = now ^ v->observed;
+    v->observed = now;
+    bool reset = operation == 3 || operation == 7;
+    // Application cursor/keypad, focus, alternate scroll, screen and mouse enums.
+    const uint32_t routing = 0x7708f;
+    if (reset || (changed & routing)) v->input_revision++;
+    if (reset || (changed & (routing | (1u << 4)))) v->encoding_revision++;
+    if (reset || (changed & (1u << 7))) v->layout_revision++;
+    if (reset || operation == 6 || (changed & (1u << 5))) v->palette_revision++;
+}
+
+bool vt_frame_revisions(Vt *v, uint64_t *out) {
+    if (!moke_vt_input_snapshot || !moke_vt_set_observer) return false;
+    out[0] = v->input_revision;
+    out[1] = v->encoding_revision;
+    out[2] = v->layout_revision;
+    out[3] = v->palette_revision;
+    return true;
+}
 
 static void reply(GhosttyTerminal t, void *data, const uint8_t *p, size_t n) {
     (void)t;
@@ -42,6 +79,7 @@ static void title(GhosttyTerminal t, void *data) {
 static void reset(GhosttyTerminal t, void *data) {
     (void)t;
     Vt *v = data;
+    if (moke_vt_input_snapshot) frame_change(v, 7, 0, 0);
     if (v->sink) v->emit(v->sink, 3, NULL, 0);
 }
 
@@ -83,6 +121,10 @@ Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
         SET(COLOR_CURSOR, &light) || SET(MODE_DEFAULT, &scroll) || SET(MODE_DEFAULT, &cluster)) {
         vt_free(v);
         return NULL;
+    }
+    if (moke_vt_input_snapshot && moke_vt_set_observer) {
+        v->observed = moke_vt_input_snapshot(v->term);
+        moke_vt_set_observer(v->term, v, frame_change);
     }
     return v;
 }
@@ -268,29 +310,23 @@ bool vt_resolve(GhosttyTrackedGridRef ref, uint16_t *x, uint32_t *y) {
 
 typedef struct {
     uint16_t x, y;
-    uint8_t shape, visible, pending, keyboard;
+    uint8_t shape, visible, pending, keyboard, blinking;
     uint8_t colors[259][3];
     uint8_t modes[10];
 } View;
 
-// The old review archive has no observer. A production frame needs the
-// effective mouse modes, which differ from the independent DEC bits.
-#if defined(__APPLE__)
-extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) __attribute__((weak_import));
-#else
-extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) __attribute__((weak));
-#endif
-
 bool vt_view(Vt *v, View *out) {
     GhosttyCursorStyle shape;
-    bool visible, pending;
+    bool visible, pending, blinking;
     if (ghostty_render_state_update(v->render, v->term) ||
         ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &shape) ||
+        ghostty_render_state_get(v->render, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &blinking) ||
         GET(CURSOR_X, &out->x) || GET(CURSOR_Y, &out->y) ||
         GET(CURSOR_VISIBLE, &visible) || GET(CURSOR_PENDING_WRAP, &pending) ||
         GET(KITTY_KEYBOARD_FLAGS, &out->keyboard) || GET(COLOR_PALETTE, out->colors))
         return false;
     out->visible = visible;
+    out->blinking = blinking;
     out->pending = pending;
     out->shape = shape;
     if (GET(COLOR_FOREGROUND, out->colors[256])) return false;
