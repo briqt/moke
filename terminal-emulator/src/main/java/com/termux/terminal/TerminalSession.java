@@ -9,14 +9,12 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 传输无关的终端会话：把 {@link TerminalEmulator}（解析/渲染状态）与一个 {@link TerminalTransport}
+ * 传输无关的终端会话：把 {@link TerminalEngine}（解析/渲染状态）与一个 {@link TerminalTransport}
  * （SSH / mosh / 本地 demo）粘合起来。
  *
  * <p><b>来源与修改</b>：改写自 termux/termux-app 的 {@code TerminalSession}（Apache-2.0）。
  * 原类通过 JNI {@code forkpty} 绑定本地 PTY；moke 移除了本地 PTY / JNI 逻辑，改为面向
- * {@link TerminalTransport} 的网络会话，同时<b>保留对 {@link com.termux.view.TerminalView} 暴露的
- * 公有 API 不变</b>（{@code getEmulator/updateSize/write/writeCodePoint/reset/onCopy|PasteTextFromClipboard}），
- * 因此 {@code terminal-view} 模块无需改动即可复用。
+ * {@link TerminalTransport} 的网络会话。引擎由会话创建者注入，首次确定尺寸后构造，在传输启动前就绪。</p>
  *
  * <p>远端输出经 {@link ByteQueue} + 主线程 {@link Handler} 交给 emulator（沿用 termux 的线程模型：
  * 所有 emulator 操作都在主线程进行）。
@@ -69,9 +67,10 @@ public class TerminalSession extends TerminalOutput {
 
     public final String mHandle = UUID.randomUUID().toString();
 
-    TerminalEmulator mEmulator;
+    private final TerminalEngine.Factory engineFactory;
+    TerminalEngine mEmulator;
 
-    /** 远端输出队列：传输读线程写入，主线程读出后喂给 {@link TerminalEmulator#append}. */
+    /** 远端输出队列：传输读线程写入，主线程读出后喂给 {@link TerminalEngine#append}. */
     // One wakeup drains the entire byte queue. Extra queued messages can otherwise
     // monopolize the main thread well after a burst of terminal output.
     private final AtomicBoolean mInputPending = new AtomicBoolean();
@@ -93,13 +92,14 @@ public class TerminalSession extends TerminalOutput {
 
     /** 传输是否已结束。 */
     private volatile boolean mFinished = false;
+    private boolean mDisposed;
 
     /** 结束退出码（>0 退出码，<0 信号或建连失败，0 正常退出）。 */
     private volatile int mExitStatus = 0;
 
     private static final String LOG_TAG = "TerminalSession";
 
-    /** [moke] 见 {@link TerminalEmulator#setMokeIgnoreAltScreen(boolean)}；emulator 惰性创建，先存在会话上。 */
+    /** [moke] 见 {@link TerminalEngine#setMokeIgnoreAltScreen(boolean)}；emulator 惰性创建，先存在会话上。 */
     private boolean mMokeIgnoreAltScreen = false;
 
     /**
@@ -108,7 +108,9 @@ public class TerminalSession extends TerminalOutput {
      */
     public static final double DEFAULT_WHEEL_LINE_HEIGHTS = 1.0;
 
-    public TerminalSession(TerminalTransport transport, Integer transcriptRows, TerminalSessionClient client) {
+    public TerminalSession(TerminalTransport transport, Integer transcriptRows, TerminalSessionClient client,
+                           TerminalEngine.Factory engineFactory) {
+        this.engineFactory = engineFactory;
         this.mTransport = transport;
         this.mTranscriptRows = transcriptRows;
         this.mClient = client;
@@ -129,6 +131,7 @@ public class TerminalSession extends TerminalOutput {
 
     /** 首次调用时初始化 emulator 并启动传输；之后调用则 resize 并通知远端。 */
     public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+        if (mDisposed) return;
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
@@ -150,7 +153,8 @@ public class TerminalSession extends TerminalOutput {
 
     /** 创建 emulator 并启动底层传输。 */
     public void initializeEmulator(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
-        mEmulator = new TerminalEmulator(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
+        if (mDisposed || mEmulator != null) return;
+        mEmulator = engineFactory.create(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
         mEmulator.setMokeIgnoreAltScreen(mMokeIgnoreAltScreen);
         try {
             mTransport.start(this, columns, rows, cellWidthPixels, cellHeightPixels);
@@ -231,44 +235,16 @@ public class TerminalSession extends TerminalOutput {
         writeScroll(bytes, 0, bytes.length, token);
     }
 
-    /** 将 Unicode code point 以 UTF-8 编码写入终端（沿用 termux 实现）。 */
-    public void writeCodePoint(boolean prependEscape, int codePoint) {
-        if (codePoint > 1114111 || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
-            // 1114111 (= 2**16 + 1024**2 - 1) 是最大 code point，[0xD800,0xDFFF] 是代理区。
-            throw new IllegalArgumentException("Invalid code point: " + codePoint);
-        }
-
-        int bufferPosition = 0;
-        if (prependEscape) mUtf8InputBuffer[bufferPosition++] = 27;
-
-        if (codePoint <= /* 7 bits */0b1111111) {
-            mUtf8InputBuffer[bufferPosition++] = (byte) codePoint;
-        } else if (codePoint <= /* 11 bits */0b11111111111) {
-            /* 110xxxxx leading byte with leading 5 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11000000 | (codePoint >> 6));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-        } else if (codePoint <= /* 16 bits */0b1111111111111111) {
-            /* 1110xxxx leading byte with leading 4 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11100000 | (codePoint >> 12));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-        } else { /* 已确保 codePoint <= 1114111，最多 21 bits */
-            /* 11110xxx leading byte with leading 3 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b11110000 | (codePoint >> 18));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 12) & 0b111111));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | ((codePoint >> 6) & 0b111111));
-            /* 10xxxxxx continuation byte with following 6 bits */
-            mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
-        }
-        write(mUtf8InputBuffer, 0, bufferPosition);
+    /** Input events may arrive between attaching a session and its first size. */
+    public void writeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown) {
+        if (mDisposed) return;
+        int count = mEmulator == null
+            ? engineFactory.encodeBeforeSize(codePoint, physical, controlDown, altDown, mUtf8InputBuffer)
+            : mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
+        if (count > 0) write(mUtf8InputBuffer, 0, count);
     }
 
-    public TerminalEmulator getEmulator() {
+    public TerminalEngine getEmulator() {
         return mEmulator;
     }
 
@@ -293,6 +269,17 @@ public class TerminalSession extends TerminalOutput {
             } catch (Exception e) {
                 Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport close error", e);
             }
+        }
+    }
+
+    /** Explicit owner disposal, including previews whose transport never signals EOF. */
+    public void dispose() {
+        if (mDisposed) return;
+        mDisposed = true;
+        finishIfRunning();
+        if (mEmulator != null) {
+            mEmulator.close();
+            mEmulator = null;
         }
     }
 
@@ -376,6 +363,7 @@ public class TerminalSession extends TerminalOutput {
                 byte[] b = desc.getBytes(StandardCharsets.UTF_8);
                 if (mEmulator != null) {
                     if (b.length > 0) mEmulator.append(b, b.length);
+                    mEmulator.endOfInput();
                     notifyScreenUpdate();
                 }
 

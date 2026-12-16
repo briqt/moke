@@ -32,6 +32,7 @@ import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.ui.theme.MokeTheme
+import com.briqt.moke.terminal.terminalEngineFactory
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import com.termux.view.TerminalView
@@ -117,7 +118,7 @@ class TerminalOverflowPasteMenuTest {
                         override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                         override fun close() {}
                     }
-                    session = TerminalSession(transport, 200, controller)
+                    session = TerminalSession(transport, 200, controller, terminalEngineFactory)
                     terminalView.attachSession(session)
                     session.initializeEmulator(80, 24, 10, 20)
 
@@ -296,7 +297,7 @@ class TerminalOverflowPasteMenuTest {
                     override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                     override fun close() {}
                 }
-                session = TerminalSession(transport, 200, controller)
+                session = TerminalSession(transport, 200, controller, terminalEngineFactory)
                 terminalView.attachSession(session)
                 session.initializeEmulator(80, 24, 10, 20)
 
@@ -438,7 +439,7 @@ class TerminalOverflowPasteMenuTest {
                         override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
                         override fun close() {}
                     }
-                    session = TerminalSession(transport, 200, controller)
+                    session = TerminalSession(transport, 200, controller, terminalEngineFactory)
                     terminalView.attachSession(session)
                     val host = Host()
                     termSession = TermSession(

@@ -85,7 +85,7 @@ class SelectionGestureTest {
             override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
             override fun close() {}
         }
-        view.attachSession(TerminalSession(transport, 2000, controller))
+        view.attachSession(TerminalSession(transport, 2000, controller, terminalEngineFactory))
         main.idle()
     }
 
@@ -386,7 +386,7 @@ class SelectionGestureTest {
     }
 
     @Test fun rowsJoinedByInferenceOpenFullJoinedAddressDirectlyOnSingleTap() {
-        val columns = view.mEmulator.mColumns
+        val columns = view.mEmulator.columns
         val url = "https://example.org/sign-in?state=" + "a".repeat(columns * 2)
         val rows = url.chunked(columns)
         var tapped: ContentSelection? = null
@@ -608,7 +608,7 @@ class SelectionGestureTest {
         // A resize rebuilds the history: the anchor is gone, and re-publishing generation 4 (refreshing=true
         // or a route refresh) is not enough to rebuild an anchor.
         val emulator = view.mEmulator
-        emulator.resize(emulator.mColumns - 2, emulator.mRows, 10, 20)
+        emulator.resize(emulator.columns - 2, emulator.rows, 10, 20)
         view.onScreenUpdated()
         assertNull(previewItem(1))
         controller.notePanePublished(key, 4L)
@@ -688,7 +688,7 @@ class SelectionGestureTest {
 
         // Resize clears the anchor.
         val emulator = view.mEmulator
-        emulator.resize(emulator.mColumns - 2, emulator.mRows, 10, 20)
+        emulator.resize(emulator.columns - 2, emulator.rows, 10, 20)
         view.onScreenUpdated()
         assertNull(previewed(1))
 

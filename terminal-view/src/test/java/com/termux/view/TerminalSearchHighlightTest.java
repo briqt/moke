@@ -2,8 +2,8 @@ package com.termux.view;
 
 import static org.junit.Assert.assertEquals;
 
-import com.termux.terminal.TerminalBufferSearch;
-import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalEngine;
+import com.termux.terminal.LegacyEngine;
 import com.termux.terminal.TerminalOutput;
 
 import org.junit.Test;
@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 
 public class TerminalSearchHighlightTest {
 
-    private static TerminalEmulator newEmulator(int cols, int rows, int transcriptRows) {
+    private static LegacyEngine newEmulator(int cols, int rows, int transcriptRows) {
         TerminalOutput sink = new TerminalOutput() {
             @Override public void write(byte[] data, int offset, int count) {}
             @Override public void titleChanged(String oldTitle, String newTitle) {}
@@ -23,17 +23,17 @@ public class TerminalSearchHighlightTest {
             @Override public void onDirectoryChanged(String uri) {}
             @Override public void onNotification(String title, String body) {}
         };
-        return new TerminalEmulator(sink, cols, rows, 0, 0, transcriptRows, null);
+        return new LegacyEngine(sink, cols, rows, 0, 0, transcriptRows, null);
     }
 
     @Test
     public void cellStateTracksFocusedVsNormalAndLiveHistoryShift() {
-        TerminalEmulator em = newEmulator(30, 4, 50);
+        LegacyEngine em = newEmulator(30, 4, 50);
         byte[] data = ("alpha hit\r\nbeta HIT\r\n").getBytes(StandardCharsets.UTF_8);
         em.append(data, data.length);
 
-        TerminalBufferSearch.Result res = TerminalBufferSearch.search(em.getScreen(), "hit");
-        assertEquals(2, res.matches.length);
+        TerminalEngine.Search res = em.search("hit");
+        assertEquals(2, res.count());
         TerminalSearchHighlight hl = new TerminalSearchHighlight(res, 1);
 
         long shift0 = em.getScreen().getHistoryShift();

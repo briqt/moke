@@ -213,7 +213,7 @@ class TerminalScrollGestureTest {
 
     @Test
     fun localTapImmediatelyAfterBrakingStillRequestsTheKeyboard() {
-        val rows = onMain { fixture.view.mEmulator.mRows }
+        val rows = onMain { fixture.view.mEmulator.rows }
         output("\u001b[?2004h" + (0 until rows + 60).joinToString("") { "line-$it\r\n" })
 
         touchAfterFling(*(tap() + tap(startMs = 110)).toTypedArray())
@@ -291,7 +291,7 @@ class TerminalScrollGestureTest {
 
     @Test
     fun readingHistoryKeepsVisibleContentWhenNormalSessionOutputArrives() {
-        val rows = onMain { fixture.view.mEmulator.mRows }
+        val rows = onMain { fixture.view.mEmulator.rows }
         output((0 until rows + 60).joinToString(separator = "", transform = { "line-${it.toString().padStart(3, '0')}\r\n" }))
         touches(*dragAndCancel().toTypedArray())
         val before = onMain {
@@ -336,7 +336,7 @@ class TerminalScrollGestureTest {
 
     @Test
     fun remoteOwnedMouseInputRevealsTheCurrentScreenInsteadOfActingBehindHistory() {
-        val rows = onMain { fixture.view.mEmulator.mRows }
+        val rows = onMain { fixture.view.mEmulator.rows }
         output((0 until rows + 30).joinToString("") { "history-$it\r\n" })
         onMain { fixture.view.setTopRow(-8) }
         output("\u001b[?1000;1006h")
@@ -392,7 +392,7 @@ class TerminalScrollGestureTest {
     private fun visibleText(): String {
         val view = fixture.view
         val emulator = view.mEmulator
-        return emulator.screen.getSelectedText(0, view.topRow, emulator.mColumns - 1, view.topRow + emulator.mRows - 1)
+        return emulator.getSelectedText(0, view.topRow, emulator.columns - 1, view.topRow + emulator.rows - 1)
     }
 
     private fun tap(startMs: Long = 0): List<TouchStep> = onMain {
@@ -592,7 +592,7 @@ class TerminalScrollGestureTest {
         val finished = CountDownLatch(1)
         val transport = MemoryTransport()
         val controller = TerminalController(context, onFinished = { finished.countDown() })
-        val session = TerminalSession(transport, 2_000, controller)
+        val session = TerminalSession(transport, 2_000, controller, terminalEngineFactory)
         val view = TerminalView(context, null)
         var keyboardRequests = 0
 

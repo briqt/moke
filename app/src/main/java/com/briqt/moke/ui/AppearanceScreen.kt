@@ -72,6 +72,7 @@ import com.briqt.moke.R
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.PreviewTransport
+import com.briqt.moke.terminal.terminalEngineFactory
 import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
@@ -458,7 +459,7 @@ private fun SchemeSwatches(s: TermColorScheme) {
 
 /**
  * 实时预览：真 TerminalView 渲染紧凑样张（Latin+中文+符号+0-15 色带），随外观设置即时变化。
- * 配色即时换：重新 applyToTerminal + 对预览 emulator `mColors.reset()` + 重绘（不清屏）。
+ * 配色即时换：重新 applyToTerminal + 对预览 emulator `resetPalette()` + 重绘（不清屏）。
  */
 @Composable
 private fun AppearancePreview(
@@ -476,7 +477,7 @@ private fun AppearancePreview(
     val context = LocalContext.current
     val controller = remember { TerminalController(context) }
     val view = remember { TerminalView(context, null) }
-    val session = remember { TerminalSession(PreviewTransport(), 200, controller) }
+    val session = remember { TerminalSession(PreviewTransport(), 200, controller, terminalEngineFactory) }
     val density = LocalDensity.current.density
 
     DisposableEffect(Unit) {
@@ -493,7 +494,7 @@ private fun AppearancePreview(
         view.attachSession(session)
         onDispose {
             if (controller.view === view) controller.view = null
-            session.finishIfRunning()
+            session.dispose()
         }
     }
 
@@ -525,7 +526,7 @@ private fun AppearancePreview(
     LaunchedEffect(schemeId) {
         // 确保全局调色板=当前所选，再刷新预览 emulator 的调色板（顺序无关）。
         TerminalThemes.byId(schemeId).applyToTerminal()
-        session.emulator?.mColors?.reset()
+        session.emulator?.resetPalette()
         // 与终端页同因：默认背景那片 renderer 不画，得由 View 自己铺，否则预览会露出应用底色。
         view.setBackgroundColor(
             runCatching { android.graphics.Color.parseColor(TerminalThemes.byId(schemeId).bg) }

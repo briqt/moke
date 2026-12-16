@@ -8,18 +8,6 @@ final class GlyphLayout {
         return Math.max(0, lineHeight - naturalLineHeight) / 2f;
     }
 
-    static boolean isSymbol(int codePoint) {
-        int type = Character.getType(codePoint);
-        return type == Character.PRIVATE_USE || type == Character.MATH_SYMBOL
-            || type == Character.CURRENCY_SYMBOL || type == Character.MODIFIER_SYMBOL
-            || type == Character.OTHER_SYMBOL;
-    }
-
-    static boolean canBorrow(boolean symbol, int columns, boolean nextBlank,
-                             boolean compatibleStyle, boolean cursorConflict, boolean selectionConflict) {
-        return symbol && columns == 1 && nextBlank && compatibleStyle && !cursorConflict && !selectionConflict;
-    }
-
     static float scale(float advance, float inkLeft, float inkRight, float availableWidth) {
         float width = Math.max(advance, inkRight) - Math.min(0, inkLeft);
         if (!(availableWidth > 0) || !Float.isFinite(availableWidth) || !(width > 0) || !Float.isFinite(width)) return 1f;

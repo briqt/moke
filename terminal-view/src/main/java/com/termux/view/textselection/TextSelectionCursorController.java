@@ -4,7 +4,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.Build;
-import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -13,8 +12,7 @@ import android.view.View;
 
 import androidx.annotation.Nullable;
 
-import com.termux.terminal.TerminalBuffer;
-import com.termux.terminal.WcWidth;
+import com.termux.terminal.TerminalEngine;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
@@ -137,18 +135,11 @@ public class TextSelectionCursorController implements CursorController {
             mSelY2 = content.lastRow;
             return;
         }
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        if (!" ".equals(screen.getSelectedText(mSelX1, mSelY1, mSelX1, mSelY1))) {
-            // Selecting something other than whitespace. Expand to word.
-            while (mSelX1 > 0 && !"".equals(screen.getSelectedText(mSelX1 - 1, mSelY1, mSelX1 - 1, mSelY1))) {
-                mSelX1--;
-            }
-            while (mSelX2 < terminalView.mEmulator.mColumns - 1 && !"".equals(screen.getSelectedText(mSelX2 + 1, mSelY1, mSelX2 + 1, mSelY1))) {
-                mSelX2++;
-            }
-        }
+        int[] word = terminalView.mEmulator.wordAt(mSelY1, mSelX1);
+        mSelX1 = word[0];
+        mSelX2 = word[1];
     }
-    
+
     private boolean canClipboardPaste() {
         ClipboardManager clipboard = (ClipboardManager) terminalView.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         return clipboard != null && clipboard.hasPrimaryClip();
@@ -328,9 +319,9 @@ public class TextSelectionCursorController implements CursorController {
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
         final int prevX1 = mSelX1, prevY1 = mSelY1, prevX2 = mSelX2, prevY2 = mSelY2;
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        final int scrollRows = screen.getActiveRows() - terminalView.mEmulator.mRows;
-        final int maxCol = Math.max(0, terminalView.mEmulator.mColumns - 1);
+        TerminalEngine engine = terminalView.mEmulator;
+        final int scrollRows = engine.getScreen().getActiveTranscriptRows();
+        final int maxCol = Math.max(0, engine.getColumns() - 1);
         if (handle == mStartHandle) {
             mSelX1 = terminalView.getCursorX(x);
             mSelY1 = terminalView.getCursorY(y);
@@ -343,8 +334,8 @@ public class TextSelectionCursorController implements CursorController {
             if (mSelY1 < -scrollRows) {
                 mSelY1 = -scrollRows;
 
-            } else if (mSelY1 > terminalView.mEmulator.mRows - 1) {
-                mSelY1 = terminalView.mEmulator.mRows - 1;
+            } else if (mSelY1 > engine.getRows() - 1) {
+                mSelY1 = engine.getRows() - 1;
 
             }
 
@@ -363,7 +354,7 @@ public class TextSelectionCursorController implements CursorController {
                     if (topRow < -scrollRows) {
                         topRow = -scrollRows;
                     }
-                } else if (mSelY1 >= topRow + terminalView.mEmulator.mRows) {
+                } else if (mSelY1 >= topRow + engine.getRows()) {
                     topRow++;
                     if (topRow > 0) {
                         topRow = 0;
@@ -374,10 +365,10 @@ public class TextSelectionCursorController implements CursorController {
             }
 
             int rawSelX1 = mSelX1;
-            mSelX1 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY1, rawSelX1, true, maxCol)));
+            mSelX1 = Math.max(0, Math.min(maxCol, engine.selectionColumn(mSelY1, rawSelX1, true)));
             if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                int endCol = getValidCurX(screen, mSelY1, rawSelX1, false, maxCol);
-                int prevStart = rawSelX1 > 0 ? getValidCurX(screen, mSelY1, rawSelX1 - 1, true, maxCol) : 0;
+                int endCol = engine.selectionColumn(mSelY1, rawSelX1, false);
+                int prevStart = rawSelX1 > 0 ? engine.selectionColumn(mSelY1, rawSelX1 - 1, true) : 0;
                 mSelX1 = (endCol == mSelX2 && prevStart < mSelX2) ? prevStart : mSelX2;
             }
 
@@ -392,8 +383,8 @@ public class TextSelectionCursorController implements CursorController {
 
             if (mSelY2 < -scrollRows) {
                 mSelY2 = -scrollRows;
-            } else if (mSelY2 > terminalView.mEmulator.mRows - 1) {
-                mSelY2 = terminalView.mEmulator.mRows - 1;
+            } else if (mSelY2 > engine.getRows() - 1) {
+                mSelY2 = engine.getRows() - 1;
             }
 
             if (mSelY1 > mSelY2) {
@@ -411,7 +402,7 @@ public class TextSelectionCursorController implements CursorController {
                     if (topRow < -scrollRows) {
                         topRow = -scrollRows;
                     }
-                } else if (mSelY2 >= topRow + terminalView.mEmulator.mRows) {
+                } else if (mSelY2 >= topRow + engine.getRows()) {
                     topRow++;
                     if (topRow > 0) {
                         topRow = 0;
@@ -421,7 +412,7 @@ public class TextSelectionCursorController implements CursorController {
                 terminalView.setTopRow(topRow);
             }
 
-            mSelX2 = Math.max(0, Math.min(maxCol, getValidCurX(screen, mSelY2, mSelX2, false, maxCol)));
+            mSelX2 = Math.max(0, Math.min(maxCol, engine.selectionColumn(mSelY2, mSelX2, false)));
             if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
                 mSelX2 = mSelX1;
             }
@@ -444,45 +435,6 @@ public class TextSelectionCursorController implements CursorController {
             }
         }
         terminalView.invalidate();
-    }
-
-    private int getValidCurX(TerminalBuffer screen, int cy, int cx, boolean isStart, int maxCol) {
-        String line = screen.getSelectedText(0, cy, cx, cy);
-        if (!TextUtils.isEmpty(line)) {
-            int col = 0;
-            for (int i = 0, len = line.length(); i < len; i++) {
-                char ch1 = line.charAt(i);
-                if (ch1 == 0) {
-                    break;
-                }
-
-                int wc;
-                if (Character.isHighSurrogate(ch1) && i + 1 < len) {
-                    char ch2 = line.charAt(++i);
-                    wc = WcWidth.width(Character.toCodePoint(ch1, ch2));
-                } else {
-                    wc = WcWidth.width(ch1);
-                }
-
-                if (wc <= 0) {
-                    continue;
-                }
-
-                final int cend = col + wc;
-                if (isStart) {
-                    if (cx == col) {
-                        return col;
-                    }
-                    if (cx > col && cx < cend) {
-                        return cend <= maxCol ? cend : col;
-                    }
-                } else if (cx >= col && cx < cend) {
-                    return Math.min(maxCol, cend - 1);
-                }
-                col = cend;
-            }
-        }
-        return cx;
     }
 
     public void decrementYTextSelectionCursors(int decrement) {

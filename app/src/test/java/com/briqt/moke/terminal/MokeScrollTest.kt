@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.termux.terminal.LegacyEngine
 import com.termux.view.MokeScroll
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -15,7 +16,7 @@ class MokeScrollTest {
                     alternate -> MokeScroll.ACTION_ARROWS
                     else -> MokeScroll.ACTION_LOCAL
                 }
-                assertEquals(expected, MokeScroll.decide(0, alternate, mouse))
+                assertEquals(expected, LegacyEngine.decideScroll(0, alternate, mouse))
             }
         }
     }
@@ -27,8 +28,8 @@ class MokeScrollTest {
         assertEquals(2, MokeScroll.MODE_ARROWS)
         for (alternate in listOf(false, true)) {
             for (mouse in listOf(false, true)) {
-                assertEquals(MokeScroll.ACTION_WHEEL, MokeScroll.decide(1, alternate, mouse))
-                assertEquals(MokeScroll.ACTION_ARROWS, MokeScroll.decide(2, alternate, mouse))
+                assertEquals(MokeScroll.ACTION_WHEEL, LegacyEngine.decideScroll(1, alternate, mouse))
+                assertEquals(MokeScroll.ACTION_ARROWS, LegacyEngine.decideScroll(2, alternate, mouse))
             }
         }
     }

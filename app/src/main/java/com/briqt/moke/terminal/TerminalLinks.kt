@@ -8,7 +8,7 @@ import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.recognizeSelection
-import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalEngine
 
 /**
  * A working directory the session can vouch for. [pane] marks a multiplexer pane's directory; [key] changes
@@ -71,14 +71,14 @@ internal data class SelectionEvidence(
  */
 internal class DirectoryAnchor(
     val key: String?,
-    private val emulator: TerminalEmulator,
+    private val emulator: TerminalEngine,
     private val row: Int,
     private val shift: Long,
     private val generation: Long,
     private val alternate: Boolean,
 ) {
     /** The anchor's current row, or null once the screen it was taken on is gone or rebuilt. */
-    fun row(current: TerminalEmulator): Int? {
+    fun row(current: TerminalEngine): Int? {
         if (current !== emulator || current.isAlternateBufferActive != alternate ||
             current.screen.historyGeneration != generation) return null
         val moved = current.screen.historyShift - shift
@@ -86,7 +86,7 @@ internal class DirectoryAnchor(
     }
 
     companion object {
-        fun at(key: String?, emulator: TerminalEmulator) = DirectoryAnchor(
+        fun at(key: String?, emulator: TerminalEngine) = DirectoryAnchor(
             key, emulator, emulator.cursorRow, emulator.screen.historyShift, emulator.screen.historyGeneration,
             emulator.isAlternateBufferActive,
         )
@@ -127,17 +127,18 @@ internal val TextHit.linkChoices: List<LinkChoice>
 object TerminalLinks {
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
     internal fun hit(
-        emulator: TerminalEmulator, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,
+        emulator: TerminalEngine, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,
         evidence: SelectionEvidence = SelectionEvidence(),
     ): TextHit? {
-        val snapshot = emulator.textSnapshot(col, row) ?: return null
-        return recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
+        return emulator.recognizeAt(col, row) { snapshot ->
+            recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
+        }
     }
 }
 
 /** 执行动作前按滚屏位移复核选区位置、目标和当前会话能力。 */
 internal class ContentSelection(
-    private val emulator: TerminalEmulator,
+    private val emulator: TerminalEngine,
     private val col: Int,
     private var row: Int,
     initial: TextHit,
@@ -156,7 +157,7 @@ internal class ContentSelection(
     fun consume() { consumed = true }
 
     fun refresh(
-        current: TerminalEmulator?, session: String?, binding: Long, capabilities: SelectionCaps,
+        current: TerminalEngine?, session: String?, binding: Long, capabilities: SelectionCaps,
         currentEvidence: SelectionEvidence = SelectionEvidence(),
     ): Boolean {
         val stamp = hit.stamp
@@ -167,7 +168,7 @@ internal class ContentSelection(
         if (delta < 0 || delta > Int.MAX_VALUE) return false
         if (delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities && evidence == currentEvidence) return true
         val shifted = row.toLong() - delta
-        if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.mRows) return false
+        if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.rows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence) ?: return false
         fun spansShifted(oldSpans: List<GridSpan>, newSpans: List<GridSpan>): Boolean =
             oldSpans.size == newSpans.size && oldSpans.zip(newSpans).all { (old, new) ->

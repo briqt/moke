@@ -1,5 +1,7 @@
 package com.termux.view;
 
+import com.termux.terminal.LegacyGlyph;
+
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -37,21 +39,21 @@ public class GlyphLayoutTest {
     }
 
     @Test public void everyBorrowPreconditionIsRequired() {
-        assertTrue(GlyphLayout.canBorrow(true, 1, true, true, false, false));
-        assertFalse(GlyphLayout.canBorrow(false, 1, true, true, false, false));
-        assertFalse(GlyphLayout.canBorrow(true, 2, true, true, false, false));
-        assertFalse(GlyphLayout.canBorrow(true, 1, false, true, false, false));
-        assertFalse(GlyphLayout.canBorrow(true, 1, true, false, false, false));
-        assertFalse(GlyphLayout.canBorrow(true, 1, true, true, true, false));
-        assertFalse(GlyphLayout.canBorrow(true, 1, true, true, false, true));
+        assertTrue(LegacyGlyph.canBorrow(true, 1, true, true, false, false));
+        assertFalse(LegacyGlyph.canBorrow(false, 1, true, true, false, false));
+        assertFalse(LegacyGlyph.canBorrow(true, 2, true, true, false, false));
+        assertFalse(LegacyGlyph.canBorrow(true, 1, false, true, false, false));
+        assertFalse(LegacyGlyph.canBorrow(true, 1, true, false, false, false));
+        assertFalse(LegacyGlyph.canBorrow(true, 1, true, true, true, false));
+        assertFalse(LegacyGlyph.canBorrow(true, 1, true, true, false, true));
     }
 
     @Test public void symbolsDoNotIncludeOrdinaryLettersOrCombiningMarks() {
-        assertTrue(GlyphLayout.isSymbol(0xf015));
-        assertTrue(GlyphLayout.isSymbol(0x2192));
-        assertFalse(GlyphLayout.isSymbol('W'));
-        assertFalse(GlyphLayout.isSymbol(0x4e2d));
-        assertFalse(GlyphLayout.isSymbol(0x0301));
+        assertTrue(LegacyGlyph.isSymbol(0xf015));
+        assertTrue(LegacyGlyph.isSymbol(0x2192));
+        assertFalse(LegacyGlyph.isSymbol('W'));
+        assertFalse(LegacyGlyph.isSymbol(0x4e2d));
+        assertFalse(LegacyGlyph.isSymbol(0x0301));
     }
 
     @Test public void containmentHoldsAcrossSpacingBoundsAndInkBearings() {

@@ -563,7 +563,7 @@ fun TerminalScreen(
     }
     // 配色热切换：全局调色板已由 VM 应用，这里刷新本会话 emulator 的调色板并重绘（不清屏）。
     LaunchedEffect(ts.id, schemeId) {
-        ts.session.emulator?.mColors?.reset()
+        ts.session.emulator?.resetPalette()
         view.setBackgroundColor(schemeBgColor(schemeId))
         view.onScreenUpdated()
     }
@@ -758,7 +758,7 @@ fun TerminalScreen(
                     entityMenuAnchorsTop(
                         spans = menu.session.activeSpans,
                         topRow = topRow,
-                        visibleRows = view.mEmulator?.mRows ?: 0,
+                        visibleRows = view.mEmulator?.rows ?: 0,
                     )
                 }
                 val attachmentIsAtTop = attachment?.let { status ->
@@ -766,7 +766,7 @@ fun TerminalScreen(
                         status = status,
                         bottomOccupied = panelOpen,
                         topRow = topRow,
-                        cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.mRows - 1 } == true,
+                        cursorAtBottom = view.mEmulator?.let { it.cursorRow == it.rows - 1 } == true,
                         entityAnchorsTop = entityAnchorsTop,
                     )
                 } == true
@@ -1181,7 +1181,9 @@ private fun KeyboardPanelOverlay(
  * 字节一律经 `KeySeq` 生成——这样 Ctrl+← / Shift+Tab 这类组合才成立。
  */
 private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
-    val bytes = mods.encode(key, cursorKeysApplication = ts.session.emulator?.isCursorKeysApplicationMode == true)
+    val bytes = ts.session.emulator?.encodeExtraKey { applicationCursor ->
+        mods.encode(key, cursorKeysApplication = applicationCursor)
+    } ?: mods.encode(key)
     if (bytes.isNotEmpty()) {
         controller.view?.mokePrepareForUserInput()
         ts.session.write(bytes)

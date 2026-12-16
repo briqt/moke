@@ -26,7 +26,7 @@ class TerminalBurstTest {
             override fun write(data: ByteArray, offset: Int, count: Int) {}
             override fun close() {}
         }
-        val session = TerminalSession(transport, 2000, controller)
+        val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
         session.initializeEmulator(80, 24, 10, 20)
         val main = Looper.getMainLooper()
         val events = mutableListOf<String>()

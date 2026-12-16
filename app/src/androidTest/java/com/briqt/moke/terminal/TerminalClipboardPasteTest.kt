@@ -163,7 +163,7 @@ class TerminalClipboardPasteTest {
         val finished = CountDownLatch(1)
         val transport = CaptureTransport()
         val controller = TerminalController(context, onFinished = { finished.countDown() })
-        val session = TerminalSession(transport, 200, controller)
+        val session = TerminalSession(transport, 200, controller, terminalEngineFactory)
 
         init {
             if (initializeEmulator) session.updateSize(80, 24, 8, 16)

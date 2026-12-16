@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.terminalEngineFactory
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import org.junit.Assert.*
@@ -168,7 +169,7 @@ private class MemoryView {
         override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
         override fun close() { session.onTransportFinished(0) }
     }
-    private val session: TerminalSession = TerminalSession(transport, 200, controller).apply { updateSize(80, 24, 8, 16) }
+    private val session: TerminalSession = TerminalSession(transport, 200, controller, terminalEngineFactory).apply { updateSize(80, 24, 8, 16) }
     val view = TerminalView(InstrumentationRegistry.getInstrumentation().targetContext, null).apply {
         setTerminalViewClient(controller); setTextSize(24); setTypeface(Typeface.MONOSPACE); layout(0, 0, 800, 500); attachSession(session)
     }

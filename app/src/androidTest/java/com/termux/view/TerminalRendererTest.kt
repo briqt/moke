@@ -10,6 +10,8 @@ import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.terminal.FontRepository
+import com.termux.terminal.LegacyEngine
+import com.termux.terminal.LegacyGlyph
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
@@ -92,7 +94,7 @@ class TerminalRendererTest {
             val graphics = TerminalGraphics(width, height)
             canvas.clipRect(origin, 0.375f, origin + columns * width, 0.375f + 2 * height)
             repeat(2) { row -> repeat(columns) { column ->
-                assertTrue(graphics.draw(canvas, 0x2588, origin + column * width, 0.375f + row * height, FG))
+                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0x2588), origin + column * width, 0.375f + row * height, FG))
             } }
             assertSolid("fractional width=$width origin=$origin", image,
                 Rect(ceil(origin).toInt(), 1, floor(origin + columns * width).toInt(), 2 * height), FG)
@@ -164,7 +166,7 @@ class TerminalRendererTest {
             canvas.drawColor(BG)
             val graphics = TerminalGraphics(width.toFloat(), height)
             repeat(2) { row -> repeat(2) { column ->
-                assertTrue(graphics.draw(canvas, codePoint, (column * width).toFloat(),
+                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(codePoint), (column * width).toFloat(),
                     (row * height).toFloat(), FG))
             } }
             val cell = Rect(0, 0, width, height)
@@ -196,7 +198,7 @@ class TerminalRendererTest {
             val graphics = TerminalGraphics(width, height)
             canvas.clipRect(origin, 0.375f, origin + 4 * width, 0.375f + 2 * height)
             for (column in 0..3) repeat(2) { row ->
-                assertTrue(graphics.draw(canvas, 0x2591, origin + column * width, 0.375f + row * height, FG))
+                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0x2591), origin + column * width, 0.375f + row * height, FG))
             }
             // A ceil/floor interior crop can remove a narrow half-dot at a fractional
             // horizontal edge. Compare the complete raster envelope to a full-block
@@ -206,7 +208,7 @@ class TerminalRendererTest {
             referenceCanvas.drawColor(BG)
             referenceCanvas.clipRect(origin, 0.375f, origin + 4 * width, 0.375f + 2 * height)
             for (column in 0..3) repeat(2) { row ->
-                assertTrue(graphics.draw(referenceCanvas, 0x2588, origin + column * width,
+                assertTrue(graphics.draw(referenceCanvas, LegacyGlyph.primitive(0x2588), origin + column * width,
                     0.375f + row * height, FG))
             }
             val entireImage = Rect(0, 0, image.width, image.height)
@@ -334,8 +336,8 @@ class TerminalRendererTest {
             val graphics = TerminalGraphics(width, height)
             val paint = Paint(0).apply { color = FG }
             canvas.drawRect(2 * width, height.toFloat(), 4 * width, (2 * height).toFloat(), paint)
-            assertTrue(graphics.draw(canvas, 0xe0b6, width, height.toFloat(), FG))
-            assertTrue(graphics.draw(canvas, 0xe0b4, 4 * width, height.toFloat(), FG))
+            assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0xe0b6), width, height.toFloat(), FG))
+            assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0xe0b4), 4 * width, height.toFloat(), FG))
             // Independent native rounded-rectangle intersections, not the product's cubic path.
             val reference = bitmap(image.width, image.height)
             val referenceCanvas = Canvas(reference)
@@ -622,7 +624,7 @@ class TerminalRendererTest {
         val canvas = Canvas(image)
         canvas.drawColor(BG)
         val fraction = 0.375f
-        f.renderer.render(f.emulator, canvas, 0, fraction, -1, -1, -1, -1)
+        f.render(canvas, fraction, null)
         val boundary = (f.renderer.mFontLineSpacingAndAscent + (1 - fraction) * f.renderer.mFontLineSpacing).toInt()
         assertSolid("fractional background row boundary", image, Rect(1, boundary - 2, image.width - 1, boundary + 3), color)
     }
@@ -701,6 +703,8 @@ class TerminalRendererTest {
         val emulator = TerminalEmulator(NoOutput, columns, rows,
             ceil(renderer.mFontWidth).toInt(), renderer.mFontLineSpacing, 100, NoClient)
 
+        private val engine = LegacyEngine(emulator)
+
         init {
             emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = FG
             emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = BG
@@ -722,9 +726,15 @@ class TerminalRendererTest {
             // TerminalView owns clearing the default background on EVERY frame. In particular,
             // rendering twice on a dirty bitmap without this clear is not a valid ghosting test.
             canvas.drawColor(emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND])
-            renderer.render(emulator, canvas, 0, selection?.y1 ?: -1, selection?.y2 ?: -1,
-                selection?.x1 ?: -1, selection?.x2 ?: -1)
+            render(canvas, 0f, selection)
             return image
+        }
+
+        fun render(canvas: Canvas, fraction: Float, selection: Selection?) {
+            val frame = engine.frame(1, 0, fraction, selection?.y1 ?: -1, selection?.y2 ?: -1,
+                selection?.x1 ?: -1, selection?.x2 ?: -1, null, null, null)
+            engine.publishFrame(frame)
+            renderer.render(frame, canvas)
         }
 
         fun area(row: Int, column: Int, span: Int = 1) = Rect(

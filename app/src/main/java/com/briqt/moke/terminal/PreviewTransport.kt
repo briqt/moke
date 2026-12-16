@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets
 /**
  * 外观预览用的样张传输：start 时喂一段紧凑样张（提示符 + ls 彩色输出 + 代码行 + 0-15 色带），之后不再有 I/O，
  * 也不 finish（预览不显示"会话结束"）。样张用**基础 0-15 号色**与默认前/背景，故切换配色后
- * 对预览 emulator 调 `mColors.reset()` 即可即时换色。非可连接入口。
+ * 对预览 emulator 调 `resetPalette()` 即可即时换色。非可连接入口。
  */
 class PreviewTransport : TerminalTransport {
 

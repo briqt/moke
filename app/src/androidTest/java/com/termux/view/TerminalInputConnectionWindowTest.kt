@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.ui.MokeActivityFixture
+import com.briqt.moke.terminal.terminalEngineFactory
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import org.junit.Assert.*
@@ -36,7 +37,7 @@ class TerminalInputConnectionWindowTest {
                     override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
                     override fun close() { session.onTransportFinished(0) }
                 }
-                session = TerminalSession(transport, 200, controller).apply { updateSize(80, 24, 8, 16) }
+                session = TerminalSession(transport, 200, controller, terminalEngineFactory).apply { updateSize(80, 24, 8, 16) }
                 view = TerminalView(activity, null).apply {
                     isFocusable = true
                     isFocusableInTouchMode = true

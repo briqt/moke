@@ -1,0 +1,16 @@
+# Renderer comparison
+
+Run from the repository root with JDK 25, Bash, GNU coreutils and the Android 37.2 SDK. Set `TRACES` to an absolute path containing synthetic replay files. Output includes rendered text, so use only synthetic inputs and keep output outside version control.
+
+```bash
+export TRACES=/path/to/synthetic/traces
+export RENDER_WORK="$(mktemp -d)"
+SOURCE_ROOT=/path/to/pre-interface/checkout bash terminal-view/renderer-check/run.sh freeze
+bash terminal-view/renderer-check/run.sh compare
+```
+
+The default baseline adapter calls the old renderer. To freeze the current Java engine instead, omit `SOURCE_ROOT` and set `BASE_ADAPTER=current`. Select a candidate by setting `ADAPTER` to a directory containing an `Adapter.java` with the shape of [current/Adapter.java](current/Adapter.java). The comparison uses a separate class loader and output directory for each implementation. Each freeze needs a fresh output directory.
+
+The harness reconstructs the grid for each `show` and `find`, adds targeted style, history, cursor, overlay and graphic frames, then compares the ordered Canvas transcripts byte for byte. Text is recorded as UTF-16 units. The host Paint, path and clip implementations supply deterministic metrics and geometry. They do not rasterize pixels.
+
+After the comparison, both implementations warm up for 200 batches each. Five pairs alternate which runs first. Each measurement draws 200 batches of the same preloaded frames into a counting Canvas, excluding playback, recording I/O and setup. Timings use the monotonic clock and allocation counts come from the drawing thread's ThreadMXBean. Device frame times and hardware rendering require separate measurement.

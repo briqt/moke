@@ -1,5 +1,7 @@
 package com.termux.view;
 
+import com.termux.terminal.DrawSource;
+
 /** Cell-local geometry for the explicitly supported terminal graphics, independent of Android. */
 final class CellGlyph {
     interface Sink {
@@ -15,30 +17,6 @@ final class CellGlyph {
 
     private static final int NONE = 0, LIGHT = 1, HEAVY = 2, DOUBLE = 3;
     private static final int LEFT = 0, RIGHT = 1, UP = 2, DOWN = 3;
-
-    // Two bits per arm, ordered LEFT, RIGHT, UP, DOWN: absent/light/heavy/double.
-    // The connection data follows the Unicode Box Drawings character names. Dashes and
-    // arcs keep their arm weights here; diagonals have no axis-aligned arms.
-    private static final int[] CONNECTIONS = {
-        0x05, 0x0A, 0x50, 0xA0, 0x05, 0x0A, 0x50, 0xA0, // U+2500–U+2507
-        0x05, 0x0A, 0x50, 0xA0, 0x44, 0x48, 0x84, 0x88, // U+2508–U+250F
-        0x41, 0x42, 0x81, 0x82, 0x14, 0x18, 0x24, 0x28, // U+2510–U+2517
-        0x11, 0x12, 0x21, 0x22, 0x54, 0x58, 0x64, 0x94, // U+2518–U+251F
-        0xA4, 0x68, 0x98, 0xA8, 0x51, 0x52, 0x61, 0x91, // U+2520–U+2527
-        0xA1, 0x62, 0x92, 0xA2, 0x45, 0x46, 0x49, 0x4A, // U+2528–U+252F
-        0x85, 0x86, 0x89, 0x8A, 0x15, 0x16, 0x19, 0x1A, // U+2530–U+2537
-        0x25, 0x26, 0x29, 0x2A, 0x55, 0x56, 0x59, 0x5A, // U+2538–U+253F
-        0x65, 0x95, 0xA5, 0x66, 0x69, 0x96, 0x99, 0x6A, // U+2540–U+2547
-        0x9A, 0xA6, 0xA9, 0xAA, 0x05, 0x0A, 0x50, 0xA0, // U+2548–U+254F
-        0x0F, 0xF0, 0x4C, 0xC4, 0xCC, 0x43, 0xC1, 0xC3, // U+2550–U+2557
-        0x1C, 0x34, 0x3C, 0x13, 0x31, 0x33, 0x5C, 0xF4, // U+2558–U+255F
-        0xFC, 0x53, 0xF1, 0xF3, 0x4F, 0xC5, 0xCF, 0x1F, // U+2560–U+2567
-        0x35, 0x3F, 0x5F, 0xF5, 0xFF, 0x44, 0x41, 0x11, // U+2568–U+256F
-        0x14, 0x00, 0x00, 0x00, 0x01, 0x10, 0x04, 0x40, // U+2570–U+2577
-        0x02, 0x20, 0x08, 0x80, 0x09, 0x90, 0x06, 0x60  // U+2578–U+257F
-    };
-    // Upper left, upper right, lower left, lower right occupy bits 0 through 3.
-    private static final int[] QUADRANTS = {4, 8, 1, 13, 9, 7, 11, 2, 6, 14};
 
     final float width;
     final float height;
@@ -56,38 +34,28 @@ final class CellGlyph {
         lightStroke = Math.min(Math.max(1f, Math.round(smallerSide / 8f)), smallerSide / 5f);
     }
 
-    static boolean supports(int codePoint) {
-        return (codePoint >= 0x2500 && codePoint <= 0x259F)
-            || (codePoint >= 0xE0B0 && codePoint <= 0xE0B7);
-    }
-
-    /** Emits bounded geometry, without allocating per glyph. Unsupported code points emit nothing. */
-    boolean draw(int codePoint, Sink sink) {
-        if (!supports(codePoint)) return false;
-        if (codePoint >= 0xE0B0) {
-            powerline(codePoint, sink);
-        } else if (codePoint >= 0x2580) {
-            block(codePoint, sink);
-        } else {
-            box(codePoint, sink);
+    boolean draw(int primitive, Sink sink) {
+        int a = (primitive >>> 8) & 255, b = primitive >>> 16;
+        switch (primitive & 255) {
+            case DrawSource.BOX: box(a, b, sink); break;
+            case DrawSource.ARC: rounded(sink, (a & 1) != 0 ? 1 : -1, (a & 2) != 0 ? 1 : -1); break;
+            case DrawSource.DIAGONAL:
+                if ((a & 1) != 0) diagonal(sink, true);
+                if ((a & 2) != 0) diagonal(sink, false);
+                break;
+            case DrawSource.BLOCK_ELEMENT: block(a, b, sink); break;
+            case DrawSource.QUADRANTS: quadrants(a, sink); break;
+            case DrawSource.SHADE: shade(a, sink); break;
+            case DrawSource.POWERLINE: powerline(a, sink); break;
+            default: return false;
         }
         return true;
     }
 
-    private void box(int codePoint, Sink sink) {
-        int connection = CONNECTIONS[codePoint - 0x2500];
-        int dashCount = codePoint >= 0x2504 && codePoint <= 0x2507 ? 3
-            : codePoint >= 0x2508 && codePoint <= 0x250B ? 4
-            : codePoint >= 0x254C && codePoint <= 0x254F ? 2 : 0;
+    private void box(int connection, int dashCount, Sink sink) {
         if (dashCount != 0) {
             boolean horizontal = arm(connection, LEFT) != NONE;
             dashed(sink, horizontal, stroke(arm(connection, horizontal ? LEFT : UP)), dashCount);
-        } else if (codePoint >= 0x256D && codePoint <= 0x2570) {
-            rounded(sink, arm(connection, RIGHT) != NONE ? 1 : -1,
-                arm(connection, DOWN) != NONE ? 1 : -1);
-        } else if (codePoint >= 0x2571 && codePoint <= 0x2573) {
-            if (codePoint != 0x2572) diagonal(sink, true);
-            if (codePoint != 0x2571) diagonal(sink, false);
         } else {
             int left = arm(connection, LEFT), right = arm(connection, RIGHT);
             int up = arm(connection, UP), down = arm(connection, DOWN);
@@ -211,29 +179,22 @@ final class CellGlyph {
         sink.closePath();
     }
 
-    private void block(int codePoint, Sink sink) {
-        if (codePoint == 0x2580) {
-            rect(sink, 0, 0, width, height / 2);
-        } else if (codePoint <= 0x2588) {
-            rect(sink, 0, height * ((0x2588 - codePoint) / 8f), width, height);
-        } else if (codePoint <= 0x258F) {
-            rect(sink, 0, 0, width * ((0x2590 - codePoint) / 8f), height);
-        } else if (codePoint == 0x2590) {
-            rect(sink, width / 2, 0, width, height);
-        } else if (codePoint <= 0x2593) {
-            shade(codePoint - 0x2590, sink);
-        } else if (codePoint == 0x2594) {
-            rect(sink, 0, 0, width, height / 8);
-        } else if (codePoint == 0x2595) {
-            rect(sink, width * .875f, 0, width, height);
-        } else {
-            int mask = QUADRANTS[codePoint - 0x2596];
-            for (int quadrant = 0; quadrant < 4; quadrant++) {
-                if ((mask & (1 << quadrant)) == 0) continue;
-                boolean right = (quadrant & 1) != 0, bottom = (quadrant & 2) != 0;
-                rect(sink, right ? width / 2 : 0, bottom ? height / 2 : 0,
-                    right ? width : width / 2, bottom ? height : height / 2);
-            }
+    private void block(int side, int eighths, Sink sink) {
+        float f = eighths / 8f;
+        switch (side) {
+            case 0: rect(sink, 0, 0, width, height * f); break;
+            case 1: rect(sink, width * (1 - f), 0, width, height); break;
+            case 2: rect(sink, 0, height * (1 - f), width, height); break;
+            case 3: rect(sink, 0, 0, width * f, height); break;
+        }
+    }
+
+    private void quadrants(int mask, Sink sink) {
+        for (int quadrant = 0; quadrant < 4; quadrant++) {
+            if ((mask & (1 << quadrant)) == 0) continue;
+            boolean right = (quadrant & 1) != 0, bottom = (quadrant & 2) != 0;
+            rect(sink, right ? width / 2 : 0, bottom ? height / 2 : 0,
+                right ? width : width / 2, bottom ? height : height / 2);
         }
     }
 
@@ -252,8 +213,8 @@ final class CellGlyph {
         }
     }
 
-    private void roundedPowerline(int codePoint, Sink sink) {
-        boolean left = codePoint >= 0xE0B6;
+    private void roundedPowerline(int flags, Sink sink) {
+        boolean left = (flags & 1) != 0;
         float edge = left ? width : 0, direction = left ? -1 : 1;
         float radius = Math.min(width, height / 2);
         // Standard circular-arc approximation. Extra row height belongs to the
@@ -264,7 +225,7 @@ final class CellGlyph {
         sink.cubicTo(edge + direction * control, 0, side, radius - control, side, radius);
         sink.lineTo(side, height - radius);
         sink.cubicTo(side, height - radius + control, edge + direction * control, height, edge, height);
-        if ((codePoint & 1) != 0) {
+        if ((flags & 2) != 0) {
             // A filled ribbon gives an inward, constant-width outline with flat
             // endpoints; it needs no stroke state and keeps its centre open.
             float innerRadius = radius - lightStroke;
@@ -280,14 +241,14 @@ final class CellGlyph {
         sink.closePath();
     }
 
-    private void powerline(int codePoint, Sink sink) {
-        if (codePoint >= 0xE0B4) {
-            roundedPowerline(codePoint, sink);
+    private void powerline(int flags, Sink sink) {
+        if ((flags & 4) != 0) {
+            roundedPowerline(flags, sink);
             return;
         }
-        boolean left = codePoint >= 0xE0B2;
+        boolean left = (flags & 1) != 0;
         float edge = left ? width : 0, tip = left ? 0 : width;
-        if ((codePoint & 1) == 0) {
+        if ((flags & 2) == 0) {
             sink.moveTo(edge, 0);
             sink.lineTo(tip, height / 2);
             sink.lineTo(edge, height);

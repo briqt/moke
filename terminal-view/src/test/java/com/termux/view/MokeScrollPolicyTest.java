@@ -1,5 +1,7 @@
 package com.termux.view;
 
+import com.termux.terminal.LegacyEngine;
+
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
@@ -9,26 +11,26 @@ public class MokeScrollPolicyTest {
         for (boolean alt : new boolean[]{false, true}) {
             for (boolean mouse : new boolean[]{false, true}) {
                 int expected = mouse ? MokeScroll.ACTION_WHEEL : alt ? MokeScroll.ACTION_ARROWS : MokeScroll.ACTION_LOCAL;
-                assertEquals("alt=" + alt + " mouse=" + mouse, expected, MokeScroll.decide(MokeScroll.MODE_SMART, alt, mouse));
+                assertEquals("alt=" + alt + " mouse=" + mouse, expected, LegacyEngine.decideScroll(MokeScroll.MODE_SMART, alt, mouse));
             }
         }
     }
 
     @Test public void aFullScreenProgramWithoutMouseAlwaysGetsArrowsSoSwipesAreNeverSilent() {
-        assertEquals(MokeScroll.ACTION_ARROWS, MokeScroll.decide(MokeScroll.MODE_SMART, true, false));
+        assertEquals(MokeScroll.ACTION_ARROWS, LegacyEngine.decideScroll(MokeScroll.MODE_SMART, true, false));
     }
 
     @Test public void explicitTemporaryModesAreProgramInputInEitherBuffer() {
         for (boolean alt : new boolean[]{false, true}) {
             for (boolean mouse : new boolean[]{false, true}) {
-                assertEquals(MokeScroll.ACTION_WHEEL, MokeScroll.decide(MokeScroll.MODE_WHEEL, alt, mouse));
-                assertEquals(MokeScroll.ACTION_ARROWS, MokeScroll.decide(MokeScroll.MODE_ARROWS, alt, mouse));
+                assertEquals(MokeScroll.ACTION_WHEEL, LegacyEngine.decideScroll(MokeScroll.MODE_WHEEL, alt, mouse));
+                assertEquals(MokeScroll.ACTION_ARROWS, LegacyEngine.decideScroll(MokeScroll.MODE_ARROWS, alt, mouse));
             }
         }
     }
 
     @Test public void unknownModeFallsBackToAutomatic() {
-        assertEquals(MokeScroll.ACTION_ARROWS, MokeScroll.decide(99, true, false));
-        assertEquals(MokeScroll.ACTION_LOCAL, MokeScroll.decide(99, false, false));
+        assertEquals(MokeScroll.ACTION_ARROWS, LegacyEngine.decideScroll(99, true, false));
+        assertEquals(MokeScroll.ACTION_LOCAL, LegacyEngine.decideScroll(99, false, false));
     }
 }

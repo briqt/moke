@@ -1,5 +1,7 @@
 package com.termux.view;
 
+import com.termux.terminal.LegacyGlyph;
+
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -20,10 +22,10 @@ public class CellGlyphTest {
         for (int codePoint = -1; codePoint <= 0x110000; codePoint++) {
             boolean expected = (codePoint >= 0x2500 && codePoint <= 0x259F)
                 || (codePoint >= 0xE0B0 && codePoint <= 0xE0B7);
-            assertEquals(expected, CellGlyph.supports(codePoint));
+            assertEquals(expected, (LegacyGlyph.primitive(codePoint) != 0));
         }
         for (int codePoint : new int[]{-1, 0, 'A', 0x24FF, 0x25A0, 0xE0AF, 0xE0B8, 0x10FFFF}) {
-            assertFalse(glyph.draw(codePoint, sink));
+            assertFalse(glyph.draw(LegacyGlyph.primitive(codePoint), sink));
         }
         assertEquals(0, sink.commands);
     }
@@ -35,7 +37,7 @@ public class CellGlyphTest {
             CellGlyph glyph = new CellGlyph(size[0], size[1]);
             for (int codePoint : supportedCodePoints()) {
                 Recording sink = new Recording(size[0], size[1]);
-                assertTrue(label(codePoint), glyph.draw(codePoint, sink));
+                assertTrue(label(codePoint), glyph.draw(LegacyGlyph.primitive(codePoint), sink));
                 assertFalse(label(codePoint), sink.open);
                 assertTrue(label(codePoint), sink.commands > 0);
                 assertTrue("bounded work " + label(codePoint), sink.commands <= 32);
@@ -486,7 +488,7 @@ public class CellGlyphTest {
 
     private static Recording render(CellGlyph glyph, int codePoint) {
         Recording sink = new Recording(glyph.width, glyph.height);
-        assertTrue(label(codePoint), glyph.draw(codePoint, sink));
+        assertTrue(label(codePoint), glyph.draw(LegacyGlyph.primitive(codePoint), sink));
         return sink;
     }
 

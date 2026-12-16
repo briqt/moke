@@ -2,7 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.termux.terminal.WcWidth
-import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.LegacyEngine
 import com.termux.terminal.TerminalOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,7 +14,7 @@ class TerminalLinksTest {
 
     private fun isLocal(url: String) = PortForwards.targetOf(url) != null
 
-    private fun urlAt(emu: TerminalEmulator, col: Int, row: Int): String? =
+    private fun urlAt(emu: LegacyEngine, col: Int, row: Int): String? =
         TerminalLinks.hit(emu, col, row, "test", 0, SelectionCaps(true, true, false))?.url
 
     private fun urlAt(text: String, index: Int): String? {
@@ -62,9 +62,9 @@ class TerminalLinksTest {
         assertFalse(isLocal("https://localhost.example.com/"))
     }
 
-    // ---------- 终端层：真的 TerminalEmulator ----------
+    // ---------- 终端层：真的 LegacyEngine ----------
 
-    private fun emulator(cols: Int, rows: Int, text: String): TerminalEmulator {
+    private fun emulator(cols: Int, rows: Int, text: String): LegacyEngine {
         val out = object : TerminalOutput() {
             override fun write(data: ByteArray, offset: Int, count: Int) {}
             override fun titleChanged(oldTitle: String?, newTitle: String?) {}
@@ -73,7 +73,7 @@ class TerminalLinksTest {
             override fun onBell() {}
             override fun onColorsChanged() {}
         }
-        return TerminalEmulator(out, cols, rows, 10, 20, rows * 2, null).also {
+        return LegacyEngine(out, cols, rows, 10, 20, rows * 2, null).also {
             val b = text.toByteArray(Charsets.UTF_8)
             it.append(b, b.size)
         }

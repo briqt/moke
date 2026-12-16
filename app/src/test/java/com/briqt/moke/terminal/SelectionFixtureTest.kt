@@ -3,7 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextAction
-import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.LegacyEngine
 import com.termux.terminal.TerminalOutput
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -32,9 +32,9 @@ class SelectionFixtureTest {
         override fun onColorsChanged() {}
     }
 
-    private fun replay(data: JSONObject): TerminalEmulator {
+    private fun replay(data: JSONObject): LegacyEngine {
         val height = data.getJSONArray("rows").length() + 2
-        return TerminalEmulator(sink, data.getInt("columns"), height, 10, 20, 1000, null).also {
+        return LegacyEngine(sink, data.getInt("columns"), height, 10, 20, 1000, null).also {
             val bytes = data.getString("stream").toByteArray()
             it.append(bytes, bytes.size)
         }
@@ -107,7 +107,7 @@ class SelectionFixtureTest {
         fun ticket(row: Int) = ContentSelection(emu, 1, row,
             checkNotNull(TerminalLinks.hit(emu, 1, row, "session", 1, caps)), caps)
         val link = ticket(0)
-        feed("\r\n".repeat(emu.mRows))
+        feed("\r\n".repeat(emu.rows))
         assertEquals(true, link.refresh(emu, "session", 1, caps))
         assertEquals(-1, link.hit.spans.first().row)
         assertEquals(false, link.refresh(emu, "other", 1, caps))
@@ -134,7 +134,7 @@ class SelectionFixtureTest {
             val data = JSONObject(file.readText())
             val cols = data.getInt("columns")
             val height = data.getInt("height")
-            val emulator = TerminalEmulator(sink, cols, height, 10, 20, 1000, null)
+            val emulator = LegacyEngine(sink, cols, height, 10, 20, 1000, null)
             data.getString("stream").toByteArray().let { emulator.append(it, it.size) }
             val rows = data.getJSONArray("rows")
             val grid = checkNotNull(emulator.textSnapshot(0, 0)).grid.filter { it.row >= 0 }

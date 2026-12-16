@@ -50,6 +50,7 @@ import com.briqt.moke.ui.TerminalContentLayout
 import com.briqt.moke.ui.TerminalViewport
 import com.briqt.moke.ui.attachmentAtTop
 import com.briqt.moke.ui.blocker
+import com.briqt.moke.terminal.terminalEngineFactory
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
 import com.termux.view.TerminalView
@@ -95,7 +96,7 @@ class AttachmentInsertionTest {
             return accept
         }
     }
-    private val session = TerminalSession(transport, 2000, controller)
+    private val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
     private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,

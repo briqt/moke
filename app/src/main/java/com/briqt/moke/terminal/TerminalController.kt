@@ -20,7 +20,7 @@ import com.briqt.moke.core.uniffi.freeSelectionActions
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.terminal.attach.ClipPaste
-import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -127,7 +127,7 @@ class TerminalController(
         onDirectory(uri)
     }
 
-    private fun noteDirectoryReport(path: String?, emulator: TerminalEmulator) {
+    private fun noteDirectoryReport(path: String?, emulator: TerminalEngine) {
         val anchor = DirectoryAnchor.at(path, emulator)
         val row = anchor.row(emulator) ?: return
         var barrier = false
@@ -164,7 +164,7 @@ class TerminalController(
      * earlier pair vouches for. Changes no report shows, such as a login elsewhere that reports nothing or a
      * subshell changing directory, are not detected.
      */
-    private fun reportedDirectories(emulator: TerminalEmulator): List<DirectoryEvidence> =
+    private fun reportedDirectories(emulator: TerminalEngine): List<DirectoryEvidence> =
         reports.zipWithNext().mapNotNull { (from, until) ->
             val path = from.key ?: return@mapNotNull null
             if (until.key != path) return@mapNotNull null
@@ -357,11 +357,11 @@ class TerminalController(
     }
 
     /** The pane anchor while it holds; an invalidated anchor, or one from a rebuilt screen, is dropped for good. */
-    private fun currentPaneAnchor(emulator: TerminalEmulator?): PaneAnchor? = synchronized(paneLock) {
+    private fun currentPaneAnchor(emulator: TerminalEngine?): PaneAnchor? = synchronized(paneLock) {
         currentPaneAnchorLocked(emulator)
     }
 
-    private fun currentPaneAnchorLocked(emulator: TerminalEmulator?): PaneAnchor? {
+    private fun currentPaneAnchorLocked(emulator: TerminalEngine?): PaneAnchor? {
         val held = paneAnchor ?: return null
         if (held.invalidation == paneInvalidations && emulator != null && held.anchor.row(emulator) != null) return held
         paneAnchor = null
@@ -397,7 +397,7 @@ class TerminalController(
     private var evidenceCache: Pair<List<Any?>, SelectionEvidence>? = null
 
     /** Recomputed when the screen content, the history position or generation, or a directory anchor changes. */
-    private fun evidence(emulator: TerminalEmulator?): SelectionEvidence {
+    private fun evidence(emulator: TerminalEngine?): SelectionEvidence {
         val source = directoryEvidence()
         val anchor = currentPaneAnchor(emulator)
         val key = listOf(emulator, emulator?.contentVersion, emulator?.screen?.historyShift,
@@ -819,7 +819,7 @@ class TerminalController(
         onCopyModeChanged?.invoke(copyMode)
     }
     override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
-        // 退格、回车、方向这类键由 TerminalView 直接编码，不经过 onCodePoint，一次性修饰就不会被用掉：
+        // 退格、回车、方向这类键由引擎直接编码，不经过 onCodePoint，一次性修饰就不会被用掉：
         // 按了 Ctrl 再退格，Ctrl 会一直亮着、作用到下一个字上。TerminalView 在本方法返回后同步读取修饰，
         // 所以复位要排到这次按键处理完之后。
         if (e != null && !e.isSystem && !KeyEvent.isModifierKey(keyCode) &&

@@ -418,12 +418,12 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		List<TerminalSession> sessions = new ArrayList<>();
 		List<String> uris = new ArrayList<>();
 		TerminalSessionClient client = directoryClient(sessions, uris);
-		TerminalSession first = new TerminalSession(null, 6, client);
-		TerminalSession second = new TerminalSession(null, 6, client);
+		TerminalSession first = new TerminalSession(null, 6, client, LegacyEngine.FACTORY);
+		TerminalSession second = new TerminalSession(null, 6, client, LegacyEngine.FACTORY);
 		TerminalEmulator firstEmulator = new TerminalEmulator(first, 10, 3, 13, 15, 6, client);
 		TerminalEmulator secondEmulator = new TerminalEmulator(second, 10, 3, 13, 15, 6, client);
-		first.mEmulator = firstEmulator;
-		second.mEmulator = secondEmulator;
+		first.mEmulator = new LegacyEngine(firstEmulator);
+		second.mEmulator = new LegacyEngine(secondEmulator);
 		byte[] frame = "\033]7;file://host/work\007".getBytes(StandardCharsets.UTF_8);
 		firstEmulator.append(frame, frame.length);
 		secondEmulator.append(frame, frame.length);

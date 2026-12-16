@@ -309,7 +309,7 @@ class SessionManager(
                 observerNonce = observer, tmuxScripts = scripts, observeDefaultShell = observeTmux,
             )
         }
-        val session = TerminalSession(transport, 2000, controller)
+        val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
         // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
         if (mosh) session.setMokeIgnoreAltScreen(true)
         val ts = TermSession(
@@ -533,7 +533,7 @@ class SessionManager(
         session.controller.onAttachments = null
         attachmentUploads.forget(id)
         TerminalAlerts.cancel(appContext, id)
-        runCatching { session.session.finishIfRunning() }
+        runCatching { session.session.dispose() }
         _sessions.update { list -> list.filterNot { it.id == id } }
         refreshDisplayTitles()
     }
