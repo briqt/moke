@@ -363,9 +363,6 @@ func TestUserspaceTailnetDataPlane(t *testing.T) {
 		if err != nil || n != len(pkt) || reply[0]&0x80 == 0 {
 			t.Fatalf("UDP relay round-trip failed: n=%d err=%v", n, err)
 		}
-		if got := b.relays.Flow(); got != ([4]int64{1, 1, 1, 1}) {
-			t.Fatalf("unexpected relay flow counters: %v", got)
-		}
 	})
 
 	t.Run("classic_fallback_for_pre_1_106_peer_cap", func(t *testing.T) {

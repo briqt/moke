@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -795,7 +796,11 @@ func TestReopensAssignedSourceBackendSocket(t *testing.T) {
 }
 
 func TestCloseCancelsReopenBackoffAndClosesLateReopenedSocket(t *testing.T) {
-	// 1. Close while reopenRemote is sleeping in its backoff timer (< reopenMin).
+	synctest.Test(t, checkCloseDuringReopen)
+}
+
+func checkCloseDuringReopen(t *testing.T) {
+	// Stop after the reader enters backoff, before virtual time advances.
 	m := NewManager()
 	t.Cleanup(func() { m.CloseAll() })
 	local := fakeConn("127.0.0.1:32007")
@@ -814,22 +819,22 @@ func TestCloseCancelsReopenBackoffAndClosesLateReopenedSocket(t *testing.T) {
 	if _, err := m.Open(Config{ID: "backoff", NetworkID: "tailnet", TargetHost: "100.64.0.2"}, node); err != nil {
 		t.Fatal(err)
 	}
-	first.Close() // Triggers fromRemote -> reopenRemote backoff sleep (reopenMin = 1s).
-	time.Sleep(40 * time.Millisecond)
+	first.Close()
+	synctest.Wait()
 
 	start := time.Now()
 	if err := m.Close("backoff"); err != nil {
 		t.Fatalf("Close during reopen backoff: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed >= reopenMin/2 {
-		t.Fatalf("Close waited for reopen backoff timer: %v >= %v", elapsed, reopenMin/2)
+	if elapsed := time.Since(start); elapsed != 0 {
+		t.Fatalf("Close waited for the backoff timer: %v", elapsed)
 	}
 	if opens.Load() != 1 || first.closeCount.Load() != 1 || local.closeCount.Load() != 1 {
 		t.Fatalf("unexpected socket counts: opens=%d firstCloses=%d localCloses=%d",
 			opens.Load(), first.closeCount.Load(), local.closeCount.Load())
 	}
 
-	// 2. Close while ListenPacket itself is in flight inside reopenRemote: zero leaked PacketConn.
+	// A socket returned after shutdown must also be closed.
 	local2 := fakeConn("127.0.0.1:32008")
 	m.listenLocal = func(string, string) (net.PacketConn, error) { return local2, nil }
 	initial := fakeConn("100.64.0.1:33021")
@@ -861,7 +866,12 @@ func TestCloseCancelsReopenBackoffAndClosesLateReopenedSocket(t *testing.T) {
 	}
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- m.Close("inflight") }()
-	time.Sleep(20 * time.Millisecond) // Let s.shutdown() cancel s.ctx before ListenPacket returns.
+	synctest.Wait()
+	select {
+	case <-local2.closed:
+	default:
+		t.Fatal("shutdown did not close the local socket during reopen")
+	}
 	close(releaseReopen)
 	if err := <-closeDone; err != nil {
 		t.Fatalf("Close during in-flight reopen: %v", err)
