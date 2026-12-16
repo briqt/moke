@@ -43,10 +43,10 @@ encoders with the project JDK, Android SDK and local Gradle compiler cache.
 Only `--write` replaces fixtures. The generator instruments temporary sources.
 Once those sources retire, regenerate only at a revision containing them.
 
-`bash scripts/vt-review/golden/compare.sh` uses the offline inputs in
-`MOKE_VT_ROOT` on macOS arm64. It adds the test observer digest and final source
-hashes to a temporary copy of the native input lock, then checks every event
-and generation delta with whole, bytewise and 32 deterministic chunkings.
+`bash scripts/vt-review/golden/compare.sh` uses the verified production archive
+or builds a temporary one offline from `scripts/vt/inputs.lock.json`. The execution
+observer is part of the native build. An isolated workspace copy records every
+event and generation delta with whole, bytewise and 32 deterministic chunkings.
 The observer records executed operations, including operations within one CSI
 or OSC. The observer samples the executed state, including the mouse encoder's
 event and format enums. Reset emits one invalidation. Colors are diffs of
@@ -68,8 +68,9 @@ The same command runs the VTF1 reader and differential tests in an isolated
 target directory. Set `MOKE_VT_BENCH=1` for five alternating pairs of release
 measurements. For the optional renderer comparison, set `MOKE_VT_REPLAY` to
 an absolute directory containing `palette`, `java.dump` and `traces/` from the
-existing host replay. `GOLDEN_SYMBOLS` points to a newline-separated list of
-decimal scalar values ≥128 for which the host JDK's `Character.getType` is
+existing host replay. The comparison generates a symbol list with the project
+JDK. To reuse an existing list, set `GOLDEN_SYMBOLS` to its path. Use one decimal
+scalar value per line, including values ≥128 for which `Character.getType` is
 PRIVATE_USE, MATH_SYMBOL, CURRENCY_SYMBOL, MODIFIER_SYMBOL or OTHER_SYMBOL.
 The reference reader evaluates the Java dump independently of the producer.
 Keep all captured input and dumps outside the checkout.

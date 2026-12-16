@@ -21,6 +21,8 @@ if not HOST:
     sys.exit("Expected macOS arm64 or Linux x86_64")
 MINI, ZIG = (LOCK[k] | LOCK[k][HOST] for k in ("minisign", "zig"))
 VT = LOCK["vt"]
+SIMD = next(p for p in LOCK["packages"] if p["name"] == "simdutf")
+OVERRIDE = SIMD["override"]
 
 
 def isolation():
@@ -48,17 +50,19 @@ def verify(path, expected):
 
 def inputs():
     for tool in (MINI, ZIG):
-        yield tool["version"], tool["url"], tool["sha256"]
+        yield tool["version"], tool["url"], tool["sha256"], True
     for name, digest in VT["files"].items():
-        yield VT["version"], VT["base_url"] + name, digest
+        yield VT["version"], VT["base_url"] + name, digest, True
     for url, digest in LOCK["notices"].items():
-        yield VT["version"], url, digest
+        yield VT["version"], url, digest, False
+    # GitHub publishes SHA-256 digests for the zip and both individual files.
+    yield OVERRIDE["version"], OVERRIDE["url"], OVERRIDE["sha256"], False
 
 
 def snapshot(work, download):
     # Authenticate and extract the same private copies, even on a shared cache hit.
-    for version, url, digest in inputs():
-        suffixes = ("",) if url in LOCK["notices"] else ("", ".minisig")
+    for version, url, digest, signed in inputs():
+        suffixes = ("", ".minisig") if signed else ("",)
         for suffix in suffixes:
             name = Path(url).name + suffix
             cached = CACHE / version / name
@@ -100,6 +104,19 @@ def authenticate(work):
         require(archive.pax_headers.get("comment") == VT["commit"], "source commit")
 
 
+def install_simdutf(work, vendor):
+    # Keep the upstream build recipe. Both license files match the fixed release.
+    for name, digest in OVERRIDE["licenses"].items():
+        verify(vendor / name, digest)
+    with zipfile.ZipFile(work / Path(OVERRIDE["url"]).name) as archive:
+        for name in ("simdutf.cpp", "simdutf.h"):
+            (vendor / name).write_bytes(archive.read(name))
+            verify(vendor / name, OVERRIDE["files"][name])
+    require(f'#define SIMDUTF_VERSION "{OVERRIDE["version"]}"' in
+            (vendor / "simdutf.h").read_text().splitlines(), "simdutf version")
+    print("simdutf", OVERRIDE["version"], OVERRIDE["commit"], flush=True)
+
+
 def prepare(work, offline):
     # Always extract verified archives. Never reuse writable source or compiler trees.
     for entry in (ZIG, VT):
@@ -111,7 +128,7 @@ def prepare(work, offline):
     src = work / f"libghostty-vt-{VT['version']}"
     deps = src.with_name(src.name + "-deps")
     packages = json.loads((src / "deps/libghostty-vt-third-party.json").read_text())["third_party"]
-    require(packages == [{k: v for k, v in p.items() if k != "archive_sha256"}
+    require(packages == [{k: v for k, v in p.items() if k not in ("archive_sha256", "override")}
                          for p in LOCK["packages"]], "dependency and license manifest")
     archives = json.loads((src / "deps/packages.json").read_text())
     for package in LOCK["packages"]:
@@ -128,11 +145,14 @@ def prepare(work, offline):
         print(path.name, flush=True)
     # Keep the optional prerelease codec out of the system package directory.
     dirs["wuffs"].rename(work / "unused")
+    verify(dirs["uucode"] / "ucd/extracted/DerivedGeneralCategory.txt",
+           LOCK["unicode_categories"]["sha256"])
+    install_simdutf(work, src / SIMD["path"])
     return zig, src, deps, dirs
 
 
 def notices(work, src, dirs):
-    simd = src / "pkg/simdutf/vendor"
+    simd = src / SIMD["path"]
     zig = work / Path(ZIG["url"]).name.removesuffix(".tar.xz")
     header = (simd / "simdutf.h").read_text()
     start = header.index("/* From\nhttps://github.com/endorno/")
@@ -143,11 +163,12 @@ def notices(work, src, dirs):
             zig / "LICENSE", zig / "lib/libc/musl/COPYRIGHT"],
         "Highway": [dirs["highway"] / "LICENSE-BSD3"],
         "translate_c": [dirs["translate_c"] / "LICENSE"],
-        "uucode, Unicode and Björn Höhrmann": [
-            dirs["uucode"] / "LICENSE.md", *(work / Path(url).name for url in LOCK["notices"])],
+        "uucode and Björn Höhrmann": [dirs["uucode"] / "LICENSE.md", work / "LICENSE_Bjoern_Hoehrmann"],
+        "Unicode-3.0: uucode and the VTF1 symbol table derived from Unicode "
+        + LOCK["unicode_categories"]["version"] + " DerivedGeneralCategory.txt (© 2026 Unicode®, Inc.)": [work / "LICENSE_unicode"],
         "base64ct": [verify(HERE / "base64ct-MIT.txt", LOCK["base64ct_mit_sha256"])],
         "aro (build tool)": [dirs["aro"] / "LICENSE", dirs["aro"] / "LICENSE-UNICODE"],
-        "simdutf and included code": [simd / "LICENSE-MIT", simd / "LICENSE-APACHE"],
+        "simdutf " + OVERRIDE["version"] + " and included code": [simd / "LICENSE-MIT", simd / "LICENSE-APACHE"],
     }
     parts = [part for name, paths in sections.items()
              for part in ["== " + name + " ==", *(p.read_text() for p in paths)]]

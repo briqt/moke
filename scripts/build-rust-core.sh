@@ -231,10 +231,12 @@ ANDROID_SO="$STAGE/jniLibs/arm64-v8a/libmoke_core.so"
 cp -f "$ANDROID_RAW_SO" "$ANDROID_SO"
 
 # Verify the engine was pulled into the actual shared object before stripping.
-"$TC/bin/llvm-nm" --defined-only "$ANDROID_RAW_SO" | grep -E ' [Tt] ghostty_terminal_new$' >/dev/null || {
-  echo "Missing statically linked terminal engine" >&2
-  exit 1
-}
+for symbol in ghostty_terminal_new moke_vt_set_observer moke_vt_input_snapshot; do
+  "$TC/bin/llvm-nm" --defined-only "$ANDROID_RAW_SO" | grep -E " [Tt] ${symbol}$" >/dev/null || {
+    echo "Missing statically linked terminal symbol: $symbol" >&2
+    exit 1
+  }
+done
 if "$READELF" -d "$ANDROID_RAW_SO" | grep -E 'NEEDED.*ghostty' >/dev/null; then
   echo "Unexpected dynamic terminal dependency" >&2
   exit 1

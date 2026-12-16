@@ -40,7 +40,9 @@ python3 scripts/vt/native.py fetch
 (cd core && cargo fetch --locked)
 ```
 
-The fetch step downloads missing files to `build/vt-inputs`. Set `MOKE_VT_ROOT` to an absolute path to share that cache across checkouts. [The input lock](scripts/vt/inputs.lock.json) pins Minisign 2.0.1, Zig 0.17.1, libghostty-vt 1.1.0, the dependency bundle, notice sources and patches. Both fetch and build check SHA-256 before running the pinned verifier and verify the release archives and checksum list with Minisign. The builder extracts fresh copies, checks Zig package hashes and license metadata, applies the patches and checks the resulting files and notices. For a failed check, remove the affected cached file and its signature and repeat fetch. Review upstream provenance before updating any pin.
+The fetch step downloads missing files to `build/vt-inputs`. Set `MOKE_VT_ROOT` to an absolute path to share that cache across checkouts. [The input lock](scripts/vt/inputs.lock.json) pins Minisign 2.0.1, Zig 0.17.1, libghostty-vt 1.1.0, the dependency bundle, notice sources and patches. Both fetch and build check SHA-256 before running the pinned verifier and verify the Zig and libghostty-vt archives and the upstream checksum list with Minisign. The builder extracts fresh copies, checks Zig package hashes and license metadata, applies the patches and checks the resulting files and notices. For a failed check, remove the affected cached file and its signature and repeat fetch. Review upstream provenance before updating any pin.
+
+The build replaces the bundled simdutf sources with the [official 9.2.1 release](https://github.com/simdutf/simdutf/releases/tag/v9.2.1) for GHSA-pw55-7mm7-cvhh and GHSA-2hcf-vh97-g9vq. The tag and commit are unsigned. The lock pins the SHA-256 digests published by GitHub for `singleheader.zip`, `simdutf.cpp` and `simdutf.h`. Remove the override once libghostty-vt includes both fixes.
 
 For an offline rebuild, keep the downloads and Cargo cache, then run the following. The second command uses a fresh project and compiler output directory and compares the Android library, Kotlin binding and notices byte for byte.
 
@@ -104,7 +106,7 @@ CI runs Rust tests and Clippy, Go race tests, JVM tests and Android Lint. It als
 
 The Security Audit workflow checks Rust, Go and web viewer dependencies weekly and whenever a push to `main` changes the monitored dependency files or the workflow itself.
 
-Run `python3 scripts/audit-vt.py` online to check upstream advisories for the native lock, including Zig packages and vendored C/C++. The security workflow runs the same check. Review new or changed advisories against the locked revisions and targets before updating `scripts/vt-advisories.json`. The feeds can be incomplete. Keep x86_64 host tests on trusted fixtures because simdutf 9.0.0 falls within the range of [GHSA-pw55-7mm7-cvhh](https://github.com/simdutf/simdutf/security/advisories/GHSA-pw55-7mm7-cvhh).
+Run `python3 scripts/audit-vt.py` online to check upstream advisories for the native lock, including Zig packages and vendored C/C++. The security workflow runs the same check. Review new or changed advisories against the locked revisions and targets before updating `scripts/vt-advisories.json`. The feeds can be incomplete.
 
 The release workflow also builds mosh native artifacts, signs the APK and verifies packaged native libraries and fonts.
 

@@ -10,15 +10,16 @@
 
 ## 原生终端引擎
 
-`libmoke_core.so` 静态链接 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0（MIT，Mitchell Hashimoto 与 Ghostty 贡献者）。对应上游提交为 `58deb5fb92503433c9da25047f9e7932b0ef1a2c`。本项目修改了区域指示符宽度、超限链接与八位控制序列处理，补丁和校验值见 [scripts/vt](scripts/vt/inputs.lock.json)。随包许可文本位于 APK 的 `assets/build/NOTICES.txt`。
+`libmoke_core.so` 静态链接 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0（MIT，Mitchell Hashimoto 与 Ghostty 贡献者）。对应上游提交为 `58deb5fb92503433c9da25047f9e7932b0ef1a2c`。本项目修改了区域指示符宽度、超限链接与八位控制序列处理，并增加了终端动作观察和输入状态读取接口。补丁和校验值见 [scripts/vt](scripts/vt/inputs.lock.json)。随包许可文本位于 APK 的 `assets/build/NOTICES.txt`。
 
 | 组件 | 许可与用途 |
 |---|---|
 | Zig 0.17.1 | 编译器为构建工具，运行时采用 MIT，随附 musl 版权及许可文本 |
 | Highway 1.2.0 | SIMD 支持，按 BSD-3-Clause 使用 |
-| simdutf 9.0.0 | 内嵌 C++，MIT / Apache-2.0，保留所含第三方声明 |
+| [simdutf 9.2.1](https://github.com/simdutf/simdutf/releases/tag/v9.2.1) | 以官方发布的 C++ 源码覆盖上游内嵌版本，MIT / Apache-2.0，保留所含第三方声明 |
 | translate_c 2.0.0 | C 接口转换支持，MIT |
 | uucode 0.2.0 | Unicode 数据与文本处理，MIT、Unicode-3.0，含 Björn Höhrmann 许可声明 |
+| [Unicode 18.0.0](https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt) | VTF1 符号类别表取自 uucode 包内的 `DerivedGeneralCategory.txt`，合并 Co、Sm、Sc、Sk、So 区间后编入二进制。© 2026 Unicode®, Inc.，按 [Unicode-3.0](https://www.unicode.org/license.txt) 使用，许可全文随包提供 |
 | RustCrypto base64ct 1.8.3 | Base64 编解码，按 MIT 使用 |
 
 构建与校验工具包括 aro（MIT、Unicode-3.0）、Minisign 2.0.1（ISC）及 Rust cc 1.13.0（MIT / Apache-2.0）。上游依赖归档还包含 wuffs，构建时关闭 Kitty 图形并在校验后移除此包，不链接该编解码器。获取、验签和复建步骤见[贡献指南](CONTRIBUTING.zh-CN.md)。

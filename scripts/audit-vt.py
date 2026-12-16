@@ -13,7 +13,10 @@ if hashlib.sha256(lock).hexdigest() != review["lock_sha256"]:
     sys.exit("Review native input changes and refresh vt-advisories.json")
 
 inputs = json.loads(lock)
-packages = {p["name"]: p for p in inputs["packages"]}
+# Check the source version compiled on every target, including local overrides.
+packages = {p["name"]: p.get("override", p) for p in inputs["packages"]}
+if tuple(map(int, packages["simdutf"]["version"].split("."))) < (9, 2, 1):
+    sys.exit("simdutf must include the fixes for GHSA-pw55-7mm7-cvhh and GHSA-2hcf-vh97-g9vq")
 packages.update({name: inputs[name] for name in ("vt", "minisign", "zig")})
 if packages.keys() != review["repositories"].keys():
     sys.exit("Native advisory coverage differs from inputs.lock.json")

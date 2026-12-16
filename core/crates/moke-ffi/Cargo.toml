@@ -11,9 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["vt"]
-# Keep the existing FFI cfg enabled until its exports switch to vt.
-vt = ["vt-review"]
-vt-review = ["dep:moke-vt"]
+vt = ["dep:moke-vt"]
 
 [dependencies]
 moke-vt = { path = "../moke-vt", optional = true }

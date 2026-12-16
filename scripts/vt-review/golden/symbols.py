@@ -7,9 +7,9 @@ import os
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-LOCK = json.loads((HERE.parent / "inputs.lock.json").read_text())
+LOCK = json.loads((HERE.parents[1] / "vt/inputs.lock.json").read_text())
 VT = LOCK["vt"]
-ROOT = Path(os.environ["MOKE_VT_ROOT"]) / VT["version"]
+ROOT = Path(os.environ.get("MOKE_VT_ROOT", HERE.parents[2] / "build/vt-inputs")) / VT["version"]
 PACKAGE = next(p for p in LOCK["packages"] if p["name"] == "uucode")
 NAME = f"libghostty-vt-{VT['version']}-deps"
 archive = ROOT / (NAME + ".tar.gz")

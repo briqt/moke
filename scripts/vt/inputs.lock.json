@@ -71,7 +71,22 @@
       "url": "https://github.com/simdutf/simdutf",
       "path": "pkg/simdutf/vendor",
       "license": "Apache-2.0 OR MIT",
-      "use": "linked"
+      "use": "linked",
+      "override": {
+        "version": "9.2.1",
+        "commit": "dc3f7a8fa291f2ce793c7b0ddd458f4e67542f14",
+        "url": "https://github.com/simdutf/simdutf/releases/download/v9.2.1/singleheader.zip",
+        "sha256": "a1b1fc3a3a8358820438f663237e9f252ce5ad356ae283ac066dcc9212eaa4dc",
+        "files": {
+          "simdutf.cpp": "9d99344ce132040987d11841b1d69900a90ab902efcda61b6552fc6c4515589d",
+          "simdutf.h": "27cbcc731b268c36932fabeccd8b7a940804cc51b1325e2221a76b26c5bfab23"
+        },
+        "licenses": {
+          "LICENSE-MIT": "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f",
+          "LICENSE-APACHE": "3d34610fc6b5e1b0bfe4e2f36171c2d62c28ef05cb8d704f5a0073be41a43b3d"
+        },
+        "reason": "Fix GHSA-pw55-7mm7-cvhh and GHSA-2hcf-vh97-g9vq. Remove the override when libghostty-vt bundles the fixes."
+      }
     },
     {
       "name": "translate_c",
@@ -123,11 +138,22 @@
       "file": "stream-guards.patch",
       "sha256": "804c018b8a8ae4e8e2b9b0919d81a9ced9587ebbc252bd6092427c17c5fd84d2",
       "outputs": {
-        "src/terminal/stream_terminal.zig": "57a4abad501a6b40eb303247fd3a399c5513d9c6aba78f48d6acfaba38236d30",
         "src/terminal/parse_table.zig": "54f8641d409287c2d8dc87dd79b7e9a05f8ff5cc078828d2a7f26d454af5cc3f"
+      }
+    },
+    {
+      "file": "executed-actions.patch",
+      "sha256": "6b26a836f2b79d98bd0b20448fb0d72b8046d031ee682c9c5bc6b878ee896428",
+      "outputs": {
+        "src/terminal/stream_terminal.zig": "8c9f904d4b4071595106ce2dd0da3cd4c64fe7baf27674b512dc6e09adb91bc2",
+        "src/terminal/c/terminal.zig": "91575c4cf0509555214c13b141376064a44e4941b831e6a8d3599f18a3547df3"
       }
     }
   ],
   "base64ct_mit_sha256": "2d1c57bff28344b9e698f51063bc8509799cc4c99a4e0cf2aa3f7e7c3e1f9a9d",
-  "notices_sha256": "be40488f485a11992eb079a7fa16066ea54cdbf9504608f976186d4b96c0c820"
+  "notices_sha256": "1864f37361bfe6de50bea550906d44937c07d3ec90140fbe929b5dd1f1f79cc0",
+  "unicode_categories": {
+    "version": "18.0.0",
+    "sha256": "d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94"
+  }
 }

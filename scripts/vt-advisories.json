@@ -1,5 +1,5 @@
 {
-  "lock_sha256": "25d1d7b2f08785afa096824102667a10ad997b8cdfccd357348c0d1de273164e",
+  "lock_sha256": "e850f447fa6ff7ae61dbe12c61a80dd92402d247e9aad6de2447b7d3df623d4c",
   "repositories": {
     "vt": "ghostty-org/ghostty",
     "zig": "ziglang/zig",
@@ -35,8 +35,8 @@
     "GHSA-2hcf-vh97-g9vq": "2026-09-24T15:09:25Z"
   },
   "notes": {
-    "GHSA-pw55-7mm7-cvhh": "simdutf 9.0.0 is in range. Android arm64 is outside the listed kernels. Treat the x86_64 test host as potentially affected. Fixed in 9.2.1.",
-    "GHSA-2hcf-vh97-g9vq": "simdutf 9.0.0 is in range. LASX is outside all build targets. Fixed in 9.2.1.",
+    "GHSA-pw55-7mm7-cvhh": "Fixed in simdutf 9.2.1. The build replaces the bundled 9.0.0 sources on every target.",
+    "GHSA-2hcf-vh97-g9vq": "Fixed in simdutf 9.2.1. The build replaces the bundled 9.0.0 sources on every target.",
     "GHSA-jqr7-69mm-v35h": "Pinned libghostty-vt includes upstream fix 0af5c9e55c5b790de15aa7c7fcd90472b41c53cd.",
     "GHSA-w9q4-5jvv-mcv4": "Pinned libghostty-vt includes upstream fix e257bb45e6d4d61c14eacdc717be89c6110f99ff.",
     "GHSA-qjfx-r533-6vx3": "Pinned libghostty-vt includes upstream fix 65ff54c67df3d55e3ebf4dd31c7afa93c4cfb922.",

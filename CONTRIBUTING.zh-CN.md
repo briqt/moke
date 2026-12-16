@@ -40,7 +40,9 @@ python3 scripts/vt/native.py fetch
 (cd core && cargo fetch --locked)
 ```
 
-获取脚本只下载缺失文件，默认缓存到 `build/vt-inputs`。将 `MOKE_VT_ROOT` 设置为绝对路径可在多个工作区共享缓存。[输入锁](scripts/vt/inputs.lock.json) 固定 Minisign 2.0.1、Zig 0.17.1、libghostty-vt 1.1.0、依赖包、许可来源与补丁。获取和构建时均先核对 SHA-256，再用锁定的 Minisign 验证发布归档与校验清单的签名。构建时重新解压，核对 Zig 包哈希和许可元数据，应用补丁后核对修改文件与声明摘要。校验失败时删除受影响的缓存文件和对应签名，再重新获取。更新锁之前须核对上游来源。
+获取脚本只下载缺失文件，默认缓存到 `build/vt-inputs`。将 `MOKE_VT_ROOT` 设置为绝对路径可在多个工作区共享缓存。[输入锁](scripts/vt/inputs.lock.json) 固定 Minisign 2.0.1、Zig 0.17.1、libghostty-vt 1.1.0、依赖包、许可来源与补丁。获取和构建时均先核对 SHA-256，再用锁定的 Minisign 验证 Zig、libghostty-vt 归档与上游校验清单的签名。构建时重新解压，核对 Zig 包哈希和许可元数据，应用补丁后核对修改文件与声明摘要。校验失败时删除受影响的缓存文件和对应签名，再重新获取。更新锁之前须核对上游来源。
+
+构建使用 [simdutf 官方 9.2.1 发布包](https://github.com/simdutf/simdutf/releases/tag/v9.2.1) 覆盖内嵌源码，修复 GHSA-pw55-7mm7-cvhh 和 GHSA-2hcf-vh97-g9vq。该标签和提交未签名，输入锁固定 GitHub 发布页提供的 `singleheader.zip`、`simdutf.cpp`、`simdutf.h` 三项 SHA-256。待 libghostty-vt 内置这两项修复后移除覆盖。
 
 离线复建时保留上述下载文件和 Cargo 缓存。第二条命令使用新项目目录和独立编译目录，逐字节比较 Android 核心库、Kotlin 绑定与声明。
 
@@ -104,7 +106,7 @@ CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接�
 
 安全巡检工作流每周检查 Rust、Go 和文件预览模块的依赖漏洞。推送到 `main` 的改动涉及受监测的依赖文件或巡检工作流本身时，也会触发检查。
 
-联网执行 `python3 scripts/audit-vt.py` 可核对原生依赖的上游通告，覆盖 Zig 包和内嵌 C/C++。安全巡检也会执行该命令。遇到新增或修订的通告，请按锁定版本和目标架构评估后再更新 `scripts/vt-advisories.json`。公开通告源可能不完整。simdutf 9.0.0 在 [GHSA-pw55-7mm7-cvhh](https://github.com/simdutf/simdutf/security/advisories/GHSA-pw55-7mm7-cvhh) 所列版本范围内，x86_64 宿主测试请使用可信夹具。
+联网执行 `python3 scripts/audit-vt.py` 可核对原生依赖的上游通告，覆盖 Zig 包和内嵌 C/C++。安全巡检也会执行该命令。遇到新增或修订的通告，请按锁定版本和目标架构评估后再更新 `scripts/vt-advisories.json`。公开通告源可能不完整。
 
 发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
 

@@ -18,13 +18,14 @@ def insert(src, marker, new):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    crate = Path(tmp) / "moke-vt"
-    shutil.copytree(ROOT / "core/crates/moke-vt", crate, ignore=shutil.ignore_patterns("target", "native"))
-    shutil.copyfile(ROOT / "core/rust-toolchain.toml", crate / "rust-toolchain.toml")
+    # Keep Cargo's workspace and lock intact. Only instrument a temporary copy.
+    core = Path(tmp) / "core"
+    shutil.copytree(ROOT / "core/crates", core / "crates")
+    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+        shutil.copyfile(ROOT / "core" / name, core / name)
+    crate = core / "crates/moke-vt"
     src = crate / "src"
-    insert(src / "bridge.c", "static void reset(", """
-extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t));
-extern uint32_t moke_vt_input_snapshot(GhosttyTerminal);
+    insert(src / "bridge.c", "static void frame_change(", """
 uint32_t vt_probe_input_state(Vt *v) { return moke_vt_input_snapshot(v->term); }
 static void observed(void *data, uint8_t op, uint16_t id, uint32_t value) {
     Vt *v = data;
@@ -43,17 +44,15 @@ static void observed(void *data, uint8_t op, uint16_t id, uint32_t value) {
     }
 }
 
-static void reset(""")
-    insert(src / "bridge.c", "if (v->sink) v->emit(v->sink, 3, NULL, 0);",
-           "observed(v, 7, 0, 0); if (v->sink) v->emit(v->sink, 3, NULL, 0);")
+static void frame_change(""")
+    # Observe through the registered callback, without replacing frame invalidation.
+    marker = "uint32_t now = moke_vt_input_snapshot(v->term);"
+    insert(src / "bridge.c", marker, "observed(data, operation, id, value);\n    " + marker)
     insert(src / "native.rs", "impl Native {", """impl Native {
     pub fn probe_state(&self) -> u32 {
         unsafe extern "C" { fn vt_probe_input_state(v: Handle) -> u32; }
         unsafe { vt_probe_input_state(self.handle.as_ptr()) }
     }""")
-    insert(src / "bridge.c", "    return v;\n}", """    moke_vt_set_observer(v->term, v, observed);
-    return v;
-}""")
     insert(src / "lib.rs", "pub enum Effect {", "pub enum Effect {\n    Observed(u8, u16, u32, u32),\n    Colors(Vec<u8>),")
     insert(src / "native.rs", "        3 => Effect::Reset,", """        3 => Effect::Reset,
         6 => Effect::Colors(bytes.to_vec()),\n        5 if bytes.len() == 11 => Effect::Observed(bytes[0], u16::from_le_bytes([bytes[1],bytes[2]]),
