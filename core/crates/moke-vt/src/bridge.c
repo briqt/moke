@@ -18,10 +18,12 @@ typedef struct {
     bool primary_query;
     bool primary_only, local_reset;
     uint32_t observed;
+    uint8_t preferred_cursor;
     uint64_t input_revision, encoding_revision, layout_revision;
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
 
+extern void moke_vt_set_cursor_shape(GhosttyTerminal, uint8_t);
 extern uint32_t moke_vt_input_snapshot(GhosttyTerminal);
 extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t));
 
@@ -40,6 +42,11 @@ static void emit_colors(Vt *v) {
     v->emit(v->sink, 6, (const uint8_t *)colors, sizeof(colors));
 }
 
+void vt_set_cursor_shape(Vt *v, uint8_t shape) {
+    v->preferred_cursor = shape;
+    moke_vt_set_cursor_shape(v->term, shape);
+}
+
 static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t value) {
     Vt *v = data;
     if (v->local_reset) return;
@@ -47,6 +54,9 @@ static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t va
     uint32_t changed = now ^ v->observed;
     v->observed = now;
     bool reset = operation == 3 || operation == 7 || operation == 8;
+    // Restore at the execution point. A later DECSCUSR in this same
+    // write must still win, including an explicit reset to block.
+    if (reset) moke_vt_set_cursor_shape(v->term, v->preferred_cursor);
     // Application cursor/keypad, focus, alternate scroll, screen and mouse enums.
     const uint32_t routing = 0x7708f;
     if (reset || (changed & routing)) v->input_revision++;

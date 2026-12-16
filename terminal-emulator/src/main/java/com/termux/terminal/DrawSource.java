@@ -14,6 +14,8 @@ public interface DrawSource extends AutoCloseable {
     /** VTF1 primitive and two unsigned byte arguments in low-to-high order. */
     static int primitive(int kind, int a, int b) { return kind | (a << 8) | (b << 16); }
 
+    /** A stale selection or tap was discarded while preparing this draw. */
+    default boolean overlayDiscarded() { return false; }
     long binding();
     long textVersion();
     long screenEpoch();
@@ -55,7 +57,6 @@ public interface DrawSource extends AutoCloseable {
 
     interface Sink {
         boolean gridAligned(char[] text, int start, int count, int width, int flags);
-        boolean overhang(char[] text, int start, int count, int flags);
         void drawRun(Row row, Run run);
     }
 

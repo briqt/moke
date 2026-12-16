@@ -25,7 +25,8 @@ public class Paint {
         for (int i = start; i < start + count; i++) {
             char c = text[i];
             if (c == '\u0301' || Character.isLowSurrogate(c)) continue;
-            advance += c < 128 ? 8 : c == '界' ? 16 : c == '\ue123' ? 8 : 11.5f;
+            // Grid advances with overhanging italic ink exercise symbol isolation.
+            advance += c < 128 || (skew != 0 && "éжλ".indexOf(c) >= 0) ? 8 : c == '界' ? 16 : c == '\ue123' ? 8 : 11.5f;
         }
         return advance;
     }

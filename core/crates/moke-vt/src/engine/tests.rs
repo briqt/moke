@@ -1143,3 +1143,206 @@ fn osc8_closes_with_parameters_and_obeys_byte_limit() {
         }
     }
 }
+
+#[test]
+fn cursor_shape_follows_the_last_writer() {
+    let mut t = terminal(16, 4);
+    let prefer = |t: &mut Terminal, shape| {
+        t.apply_mutation("test".into(), Mutation::CursorStyle(shape))
+            .unwrap()
+    };
+    let shape = |t: &mut Terminal| draw(t, None).meta.cursor.2;
+    for pref in [1, 2] {
+        for code in 0..=6 {
+            prefer(&mut t, pref);
+            let old = draw(&mut t, None);
+            assert_eq!(old.meta.cursor.2, pref);
+            let u = feed_event(&mut t, format!("\x1b[{code} q").as_bytes(), false, 0);
+            assert!(u.events.is_empty());
+            let frame = draw(&mut t, Some(&old));
+            assert_eq!(
+                frame.meta.cursor.2,
+                match code {
+                    0..=2 => 0,
+                    3 | 4 => 1,
+                    _ => 2,
+                }
+            );
+        }
+    }
+    let before = draw(&mut t, None);
+    let update = prefer(&mut t, 1);
+    let changed = draw(&mut t, Some(&before));
+    assert_eq!(changed.meta.cursor.2, 1);
+    assert_eq!(update.text_version, before.stamp.text_version);
+    assert!(update.view_revision > before.stamp.view_revision);
+    assert_eq!(changed.reused, 3);
+    for reset in [b"\x1bc".as_slice(), b"\x1b[!p"] {
+        feed_event(&mut t, b"\x1b[6 q", false, 0);
+        feed_event(&mut t, reset, false, 0);
+        assert_eq!(shape(&mut t), 1);
+        feed_event(&mut t, &[reset, b"\x1b[2 q"].concat(), false, 0);
+        assert_eq!(shape(&mut t), 0);
+    }
+    t.apply_mutation("test".into(), Mutation::Reset).unwrap();
+    assert_eq!(shape(&mut t), 1);
+    feed_event(&mut t, b"\x1b[", false, 0);
+    prefer(&mut t, 2);
+    assert_eq!(shape(&mut t), 2);
+    feed_event(&mut t, b"0 q", false, 0);
+    assert_eq!(shape(&mut t), 0);
+    assert!(matches!(
+        t.apply_mutation("test".into(), Mutation::CursorStyle(3)),
+        Err(Error::Bounds)
+    ));
+}
+
+#[test]
+fn symbol_flag_is_independent_of_borrow_permission() {
+    let mut t = terminal(12, 4);
+    t.feed("\x1b[3méжλ\u{e123}X\u{e123} ".as_bytes()).unwrap();
+    let image = draw(&mut t, None);
+    let cells = &image.rows[0].cells;
+    for cell in &cells[0..3] {
+        assert!(!cell.symbol && cell.borrow == 0);
+    }
+    assert!(cells[3].symbol && cells[3].borrow == 0);
+    assert!(cells[5].symbol && cells[5].borrow == 3);
+}
+
+#[test]
+fn inactive_primary_anchor_tracks_reflow_and_is_consumed_per_screen() {
+    let mut t = terminal(12, 4);
+    feed_event(
+        &mut t,
+        b"0123456789\r\nbookmark\r\nabcdefghij\r\n1234567890\r\nrow4\r\nrow5",
+        false,
+        0,
+    );
+    let original = point(-1, 0);
+    t.set_resize_anchor(Some(original)).unwrap();
+    feed_event(&mut t, b"\x1b[?1049h", false, 0);
+    assert_eq!(t.take_resize_anchor(), Ok(None));
+    t.set_resize_anchor(Some(point(1, 1))).unwrap();
+    t.apply_mutation(
+        "test".into(),
+        Mutation::Resize {
+            size: Size { cols: 6, ..t.size },
+            anchor: None,
+        },
+    )
+    .unwrap();
+    assert!(t.take_resize_anchor().unwrap().is_some());
+    assert_eq!(t.take_resize_anchor(), Ok(None));
+    feed_event(&mut t, b"\x1b[?1049l", false, 0);
+    let p = t.take_resize_anchor().unwrap().unwrap();
+    assert!(p.row < original.row);
+    assert_eq!(
+        t.select(t.version(), p, point(p.row + 1, 1)).unwrap(),
+        "bookmark"
+    );
+    assert_eq!(t.take_resize_anchor(), Ok(None));
+    t.set_resize_anchor(Some(p)).unwrap();
+    feed_event(&mut t, b"\x1b[!p", false, 0);
+    assert_eq!(t.take_resize_anchor(), Ok(None));
+}
+
+#[test]
+fn search_catches_up_with_faster_than_page_output() {
+    let mut t = Terminal::new(terminal(16, 5).size, 700).unwrap();
+    t.feed(&b"old\r\n".repeat(750)).unwrap();
+    let mut image = draw(&mut t, None);
+    let mut result = t
+        .find_text(&image.stamp, 7, Find::Start("hit".into()))
+        .unwrap();
+    assert!(!result.complete);
+    for n in 0..6 {
+        let line = if n % 2 == 0 {
+            b"hit\r\n".as_slice()
+        } else {
+            b"xyz\r\n"
+        };
+        for _ in 0..3 {
+            t.feed(&line.repeat(70)).unwrap();
+        }
+        assert_eq!(t.history(), Ok(695));
+        image = draw(&mut t, Some(&image));
+        result = t.find_text(&image.stamp, 7, Find::Continue).unwrap();
+        if result.complete {
+            break;
+        }
+    }
+    assert!(result.complete);
+    let fresh = t.search(t.version(), "hit").unwrap();
+    assert!(result.count > 0);
+    assert_eq!(result.count as usize, fresh.len());
+    let last = fresh.last().unwrap()[0];
+    assert_eq!(result.target, Some(point(last.row, last.start)));
+    let mut req = request(0);
+    req.first_row = -695;
+    let history = receive(&mut t, req, None, |_| {}).unwrap();
+    for (n, row) in history.rows.iter().enumerate() {
+        assert_eq!(
+            row.cells[0].marks != 0,
+            fresh.iter().any(|hit| hit[0].row == n as i32 - 695)
+        );
+    }
+}
+
+#[test]
+fn eviction_trims_wrapped_search_prefix_without_splitting_utf8() {
+    let mut t = Terminal::new(terminal(5, 4).size, 310).unwrap();
+    t.feed("éabcd".repeat(340).as_bytes()).unwrap();
+    let mut image = draw(&mut t, None);
+    let mut result = t
+        .find_text(&image.stamp, 1, Find::Start("dé".into()))
+        .unwrap();
+    for n in [70, 160, 331] {
+        if result.complete {
+            break;
+        }
+        t.feed("éabcd".repeat(n).as_bytes()).unwrap();
+        image = draw(&mut t, Some(&image));
+        result = t.find_text(&image.stamp, 1, Find::Continue).unwrap();
+    }
+    assert!(result.complete);
+    assert_eq!(result.count, 309);
+}
+
+#[test]
+fn discard_invalid_draw_selection_keeps_search() {
+    let mut t = terminal(12, 4);
+    t.feed(b"hit").unwrap();
+    let first = draw(&mut t, None);
+    t.find_text(&first.stamp, 1, Find::Start("hit".into()))
+        .unwrap();
+    let next = draw(&mut t, None);
+    t.update_overlay(&next.stamp, Overlay::Select(point(0, 0), point(0, 2)))
+        .unwrap();
+    let selected = draw(&mut t, None);
+    assert!(matches!(
+        t.update_overlay(&selected.stamp, Overlay::Select(point(-99, 0), point(0, 0))),
+        Err(Error::Bounds)
+    ));
+    assert_eq!(t.discard_selection(2), Err(Error::Stale));
+    t.discard_selection(1).unwrap();
+    let clean = draw(&mut t, Some(&selected));
+    assert_eq!(clean.rows[0].cells[0].marks, 4);
+    assert_eq!(t.copy_selection(&clean.stamp), Err(Error::Stale));
+}
+
+#[test]
+fn cursor_shape_is_session_wide_across_1049() {
+    let mut t = terminal(12, 4);
+    t.apply_mutation("test".into(), Mutation::CursorStyle(1))
+        .unwrap();
+    feed_event(&mut t, b"\x1b[?1049h\x1b[6 q\x1b[?1049l", false, 0);
+    assert_eq!(draw(&mut t, None).meta.cursor.2, 2);
+    feed_event(&mut t, b"\x1b[?1049h", false, 0);
+    t.apply_mutation("test".into(), Mutation::CursorStyle(0))
+        .unwrap();
+    feed_event(&mut t, b"\x1b[?1049l", false, 0);
+    assert_eq!(draw(&mut t, None).meta.cursor.2, 0);
+    feed_event(&mut t, b"\x1b[?1049h\x1b[4 q\x1b[?1049l\x1b[6 q", false, 0);
+    assert_eq!(draw(&mut t, None).meta.cursor.2, 2);
+}

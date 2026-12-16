@@ -68,6 +68,7 @@ public final class Frames extends TerminalOutput implements Runnable {
         f.top = -2; f.fraction = .375f;
         add("styles", esc+"1;4;5;9mabc"+esc+"8mdef"+esc+"0mA\u0301界😀");
         if (Boolean.getBoolean("extended")) {
+            add("x-italic-letters-symbol", esc+"3méжλ\ue123X"+esc+"0m");
             add("x-underline-cursor", esc+"4 qabc"+esc+"1;2H");
             add("x-bar-cursor", esc+"6 q\ue123 x"+esc+"1;1H");
             add("x-bar-cursor-adj", esc+"6 q\ue123 x"+esc+"1;2H");

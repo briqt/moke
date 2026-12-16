@@ -29,8 +29,6 @@ internal class VtEngine private constructor(
     private var title: String? = null
     private var dead = false
     private var failure = false
-    private var anchor: VtPoint? = null
-    private var mappedAnchor: VtPoint? = null
     private var visible = false
     private var visibilityEpoch = 0L
     private var binding = 0L
@@ -42,7 +40,6 @@ internal class VtEngine private constructor(
     private var blink = false
     private var blinkOn = true
     private var cursorOn = true
-    private var preferredCursor = client?.terminalCursorStyle ?: DrawSource.BLOCK
     private var bracketed = false
     private var delivering = false
     private var visibilityPending = false
@@ -61,6 +58,7 @@ internal class VtEngine private constructor(
             try {
                 val engine = VtEngine(events, client, vt, size)
                 engine.commit(VtMutation.Palette(TerminalColors().mCurrentColors.toList()))
+                engine.commit(engine.cursorPreference())
                 check(vt.fallbackAllowed())
                 return engine
             } catch (error: Throwable) {
@@ -139,10 +137,7 @@ internal class VtEngine private constructor(
             selection = null
             activeSearch = null
         }
-        if (mutation is VtMutation.Resize) {
-            size = mutation.size
-            mappedAnchor = next.anchor
-        }
+        if (mutation is VtMutation.Resize) size = mutation.size
         refresh = next.searchRefreshNeeded
         state = next
         revision = next.viewRevision
@@ -243,17 +238,20 @@ internal class VtEngine private constructor(
     }
     override fun reset() { if (!state.eof) mutate(VtMutation.Reset) }
     override fun resetPalette() = mutate(VtMutation.Palette(TerminalColors().mCurrentColors.toList()))
-    override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row, column) }
-    override fun takeResizeAnchor(): IntArray? {
-        anchor = null
-        val point = mappedAnchor ?: return null
-        mappedAnchor = null
-        return intArrayOf(point.col, point.row)
+    override fun setResizeAnchor(row: Int, column: Int) = guarded(Unit) {
+        val point = if (row in -state.history until size.rows && column in 0 until size.columns)
+            VtPoint(row, column) else null
+        vt.setResizeAnchor(point)
+        history().hasAnchor = point != null
+    }
+    override fun takeResizeAnchor(): IntArray? = guarded(null) {
+        val screen = history()
+        if (!screen.hasAnchor) return@guarded null
+        screen.hasAnchor = false
+        vt.takeResizeAnchor()?.let { intArrayOf(it.col, it.row) }
     }
     override fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
-        val point = anchor?.takeIf { it.row in -state.history until size.rows && it.col in 0 until size.columns }
-        anchor = null
-        mutate(VtMutation.Resize(geometry(columns, rows, cellWidth, cellHeight), point))
+        mutate(VtMutation.Resize(geometry(columns, rows, cellWidth, cellHeight), null))
         top = top.coerceIn(-state.history, 0)
         if (top == 0) fraction = 0u
     }
@@ -271,15 +269,18 @@ internal class VtEngine private constructor(
     override fun isCursorEnabled() = cursorOn
     override fun setCursorBlinkState(visible: Boolean) { blinkOn = visible }
     override fun setCursorBlinkingEnabled(enabled: Boolean) { blink = enabled }
-    override fun setCursorStyle() {
-        preferredCursor = client?.terminalCursorStyle ?: DrawSource.BLOCK
+    private fun cursorPreference(): VtMutation {
+        val shape = client?.terminalCursorStyle?.takeIf { it in DrawSource.BLOCK..DrawSource.BAR } ?: DrawSource.BLOCK
+        return VtMutation.CursorStyle(shape.toUByte())
     }
+    override fun setCursorStyle() = mutate(cursorPreference())
     override fun getCursorRow() = guarded(0) { window().cursorRow() }
     override fun getCursorCol() = guarded(0) { window().cursorColumn() }
     private fun history() = screens[if (state.alternate) 1 else 0]
     override fun getScreen(): Screen = history()
 
     private inner class History : Screen {
+        var hasAnchor = false
         var depth = 0
         var shift = 0L
         var generation = 0L
@@ -365,10 +366,23 @@ internal class VtEngine private constructor(
         guarded(null) {
             viewport(binding, top, fraction)
             if (binding != this.binding) return@guarded null
-            syncSelection(y1, y2, x1, x2, selection, tap)
+            val discarded = try {
+                syncSelection(y1, y2, x1, x2, selection, tap)
+                false
+            } catch (error: VtException) {
+                if (error !is VtException.Stale && error !is VtException.Bounds && error !is VtException.Limit) throw error
+                // The grid is still drawable. Clear any previously committed
+                // region and let the view dismiss the corresponding handles.
+                if (this.selection != null) {
+                    revision = vt.discardSelection(binding)
+                    dirty = true
+                }
+                this.selection = null
+                true
+            }
             window().also {
                 it.phase = !blink || blinkOn
-                it.preferredCursor = preferredCursor
+                it.discarded = discarded
             }
         }
 
@@ -401,7 +415,8 @@ internal class VtEngine private constructor(
         if (old != null && old.y1 == y1 && old.y2 == y2 && old.x1 == x1 && old.x2 == x2 &&
             old.tap == isTap && old.spans.contentEquals(ranges)) return
         if (ranges != null) {
-            require(ranges.isNotEmpty() && ranges.size % 3 == 0)
+            if (ranges.isEmpty() || ranges.size % 3 != 0) throw VtException.Bounds()
+            if (ranges.size / 3 > 65536) throw VtException.Limit()
             if (isTap && old != null && !old.tap) overlay(VtOverlay.Clear)
             val list = List(ranges.size / 3) { i ->
                 GridSpan(ranges[i * 3], ranges[i * 3 + 1], ranges[i * 3 + 2] + 1)

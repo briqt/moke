@@ -95,13 +95,10 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
             val primitive = if (backgrounds) 0 else DrawSource.primitive(
                 bytes.u8(at + 14), bytes.u8(at + 15), bytes.u8(at + 16),
             )
-            val mask = bytes.u8(at + 13)
+            val attributes = bytes.u8(at + 13)
             val ink = !backgrounds && primitive == 0
             val flags = bytes.u8(run + 24)
-            // Even a glyph with grid-aligned advance may need clipping when the
-            // native borrow mask forbids using its neighbor.
-            val isolate = ink && (mask != 0 || (width == 1 && buffer[start].code >= 128 &&
-                sink.overhang(buffer, start, end - start, flags)))
+            val isolate = ink && (attributes and SYMBOL_FLAG) != 0
             val own = isolate || (ink && !sink.gridAligned(buffer, start, end - start, width, flags))
             if (x == 0 || (run != style && (showCursor || !sameHiddenStyle(bytes, run, style))) ||
                 cursor != atCursor || overlays != mark ||
@@ -114,7 +111,7 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
                 mark = overlays
                 graphic = primitive
                 symbol = isolate
-                borrow = mask
+                borrow = attributes and BORROW_MASK
             }
             span = x + width - left
             until = end

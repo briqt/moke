@@ -1,5 +1,5 @@
 {
-  "lock_sha256": "e850f447fa6ff7ae61dbe12c61a80dd92402d247e9aad6de2447b7d3df623d4c",
+  "lock_sha256": "8b2edc80152dbdf5393f393e1a1160702969cd7c021c921c749fceffadf78c0a",
   "repositories": {
     "vt": "ghostty-org/ghostty",
     "zig": "ziglang/zig",

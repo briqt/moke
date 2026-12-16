@@ -25,4 +25,4 @@ BASE_ADAPTER=current bash terminal-view/renderer-check/run.sh freeze
 ADAPTER=vt bash terminal-view/renderer-check/run.sh compare
 ```
 
-Omit `EXTENDED` to run the original corpus. The native adapter loads the generated bindings and host library, and compares drawing calls without timing. The two known differences are erased-cell attributes and grapheme clustering with mode 2027. The exception list requires the frame name and exact hashes of both transcripts. Any other difference fails.
+Omit `EXTENDED` to run the original 65 frames. The extended set includes the previous 78 frames plus a grid-aligned italic letter and overhanging symbol case. The native adapter loads the generated bindings and host library, and compares drawing calls without timing. The two known differences are erased-cell attributes and grapheme clustering with mode 2027. The exception list requires the frame name and exact hashes of both transcripts. Any other difference fails.

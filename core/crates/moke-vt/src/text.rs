@@ -99,7 +99,11 @@ impl Terminal {
 }
 
 pub(crate) struct Scan {
+    // next follows the content. frontier is the distance to the live
+    // screen already reached by the last completed page, independent of
+    // output. Each continuation advances the latter by at least a page.
     next: i32,
+    frontier: i32,
     needle: String,
     text: String,
     map: Vec<Span>,
@@ -109,8 +113,10 @@ pub(crate) struct Scan {
 
 impl Scan {
     pub fn new(term: &Terminal, query: &str) -> Result<Self> {
+        let oldest = -(term.history()? as i32);
         Ok(Self {
-            next: -(term.history()? as i32),
+            next: oldest,
+            frontier: oldest,
             needle: fold(query),
             text: String::new(),
             map: Vec::new(),
@@ -119,30 +125,36 @@ impl Scan {
         })
     }
 
-    /// Only the immutable history prefix can survive concurrent output.
-    /// Rebase the in-progress logical line and drop matches that lost a cell.
-    pub fn translate_history(&mut self, delta: u64, depth: usize) -> bool {
-        if self.next > 0 || delta > depth as u64 {
-            return false;
+    /// Only immutable history is retained between pages. A shift can
+    /// evict a prefix of a wrapped line, even the entire previous page.
+    pub fn translate_history(&mut self, delta: u64, depth: usize) {
+        if delta == 0 {
+            return;
         }
-        let delta = delta as i32;
+        let delta = delta.min(depth as u64) as i32;
         let oldest = -(depth as i32);
-        self.next -= delta;
-        if self.next < oldest || self.map.first().is_some_and(|s| s.row - delta < oldest) {
-            return false;
+        self.next = (self.next - delta).max(oldest);
+        let lost = self
+            .matches
+            .partition_point(|hit| hit[0].row - delta < oldest);
+        self.matches.drain(..lost);
+        // The byte map contains one entry per folded byte. Row boundaries
+        // are always scalar boundaries, including for expanding case folds.
+        let bytes = self.map.partition_point(|s| s.row - delta < oldest);
+        if bytes != 0 {
+            self.utf16 -= self.text[..bytes].encode_utf16().count();
+            self.text.drain(..bytes);
+            self.map.drain(..bytes);
         }
-        if delta != 0 {
-            self.matches.retain(|hit| hit[0].row - delta >= oldest);
-            for span in self.matches.iter_mut().flatten().chain(self.map.iter_mut()) {
-                span.row -= delta;
-            }
+        for span in self.matches.iter_mut().flatten().chain(self.map.iter_mut()) {
+            span.row -= delta;
         }
-        true
     }
 
     pub fn advance(&mut self, term: &Terminal) -> Result<bool> {
         let Self {
             next,
+            frontier,
             needle,
             text,
             map,
@@ -151,10 +163,19 @@ impl Scan {
         } = self;
         let raw = term.screen.0;
         let rows = i32::from(term.size.rows);
-        let mut stop = (*next + (65536 / i32::from(term.size.cols)).min(128)).min(rows);
-        if *next < 0 && stop < rows {
-            stop = stop.min(0);
+        let cols = i32::from(term.size.cols);
+        let page = (65536 / cols).min(128);
+        // Cover any intervening scroll as well as a fresh page. Do not
+        // split mutable rows over two versions. Bound catch-up to one
+        // maximum frame of cells, surfacing excessive work explicitly.
+        if *frontier - *next > 1_048_576 / cols {
+            return Err(Error::Limit);
         }
+        let stop = if *frontier == 0 || *frontier + page >= rows {
+            rows
+        } else {
+            (*frontier + page).min(0)
+        };
         for y in *next..stop {
             let row = term.text_row(raw, y)?;
             let wrapped = row.wrapped && y + 1 < i32::from(term.size.rows);
@@ -198,6 +219,7 @@ impl Scan {
             *utf16 = 0;
         }
         *next = stop;
+        *frontier = stop;
         Ok(stop == i32::from(term.size.rows))
     }
 }

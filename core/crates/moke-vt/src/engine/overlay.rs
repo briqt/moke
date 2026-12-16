@@ -76,10 +76,8 @@ impl Overlays {
         self.refresh_needed = !self.query.is_empty();
     }
     pub(super) fn shift(&mut self, delta: u64, depth: usize) {
-        if let Some(scan) = &mut self.pending
-            && !scan.translate_history(delta, depth)
-        {
-            self.pending = None;
+        if let Some(scan) = &mut self.pending {
+            scan.translate_history(delta, depth);
         }
         self.refresh_needed = !self.query.is_empty();
         if delta != 0 {
@@ -216,6 +214,26 @@ impl Terminal {
                 },
             })
             .collect())
+    }
+
+    /// Recovery only: discard invalid view-local coordinates without
+    /// attempting to apply them to a different frame. Keep search intact.
+    pub fn discard_selection(&mut self, binding: i64) -> Result<i64> {
+        self.engine()?;
+        let f = &mut self.frames;
+        if f.published
+            .as_ref()
+            .is_none_or(|p| p.stamp.binding != binding)
+        {
+            return Err(Error::Stale);
+        }
+        if !f.overlays.selected.is_empty() {
+            f.overlays.selected.clear();
+            f.overlays.entity = false;
+            f.overlays.tap = false;
+            f.redraw();
+        }
+        Ok(f.view_revision)
     }
 
     pub fn update_overlay(&mut self, stamp: &VtFrameStamp, action: Overlay) -> Result<Selection> {

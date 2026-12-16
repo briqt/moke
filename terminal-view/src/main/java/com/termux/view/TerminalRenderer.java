@@ -120,12 +120,6 @@ public final class TerminalRenderer implements DrawSource.Sink {
         return gridAligned(measure(text, start, count), columns * mFontWidth);
     }
 
-    @Override public boolean overhang(char[] text, int start, int count, int flags) {
-        applyFontStyle(flags);
-        bounds(text, start, count);
-        return Math.max(measure(text, start, count), mTextBounds.right) - Math.min(0, mTextBounds.left) > mFontWidth;
-    }
-
     @Override public void drawRun(DrawSource.Row row, DrawSource.Run run) {
         int startColumn = run.column(), columns = run.columns();
         float left = startColumn * mFontWidth;

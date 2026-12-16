@@ -8,14 +8,18 @@
 +
      /// The terminal state to modify.
      terminal: *Terminal,
-@@ -638,5 +641,30 @@
+@@ -638,5 +641,34 @@
          value: Action.Value(action),
      ) void {
 -        self.vtFallible(action, value) catch |err| self.vtFailed(action, err);
++        const cursor_style = self.terminal.screens.active.cursor.cursor_style;
 +        self.vtFallible(action, value) catch |err| return self.vtFailed(action, err);
 +        switch (action) {
 +            .set_mode, .reset_mode, .save_mode, .restore_mode => if (self.observer) |observe| {
 +                const id = @backingInt(value.mode);
++                // Shape belongs to the session. Restoring the main cursor
++                // position on 1049 exit must not undo a later style write.
++                if (id == 1049) self.terminal.screens.active.cursor.cursor_style = cursor_style;
 +                const enabled = switch (value.mode) {
 +                    .alt_screen_legacy, .alt_screen, .alt_screen_save_cursor_clear_enter =>
 +                        self.terminal.screens.active_key == .alternate,
@@ -40,7 +44,7 @@
 +        }
      }
 
-@@ -2282,4 +2310,28 @@
+@@ -2282,4 +2314,28 @@
                  .reset_special => {},
              }
 +            if (self.observer) |observe| {
@@ -71,9 +75,20 @@
 
 --- a/src/terminal/c/terminal.zig
 +++ b/src/terminal/c/terminal.zig
-@@ -1063,3 +1063,33 @@
+@@ -1063,3 +1063,44 @@
          default_continuation_max_bytes,
      );
++}
++
++// Set only the live shape. Preserve the parser, blink mode and DECSCUSR 0 default.
++export fn moke_vt_set_cursor_shape(terminal_: Terminal, shape: u8) void {
++    const t = (terminal_ orelse return).terminal;
++    t.screens.active.cursor.cursor_style = switch (shape) {
++        0 => .block,
++        1 => .underline,
++        2 => .bar,
++        else => return,
++    };
 +}
 +
 +// Snapshot the same effective mouse enums as the mouse encoder. DEC mode

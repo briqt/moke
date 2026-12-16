@@ -7,6 +7,8 @@ import com.termux.terminal.DrawSource
 private const val MAX_PART = 8 shl 20
 private const val MAX_WINDOW = 64 shl 20
 internal const val CLUSTER_BYTES = 17
+internal const val BORROW_MASK = 3
+internal const val SYMBOL_FLAG = 4
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
 
@@ -32,7 +34,8 @@ internal class VtFrame(
 ) : DrawSource {
     val lines = ArrayList<VtLine>(stamp.rowCount)
     var phase = true
-    var preferredCursor = DrawSource.BLOCK
+    var discarded = false
+    override fun overlayDiscarded() = discarded
     override fun binding() = stamp.binding
     override fun textVersion() = stamp.textVersion
     override fun screenEpoch() = stamp.screenEpoch
@@ -49,9 +52,7 @@ internal class VtFrame(
     override fun reverse() = flags and 4 != 0
     override fun palette(index: Int) = colors[index]
     override fun cursorEnabled() = flags and 1 != 0
-    override fun cursorShape() =
-        if (shape == DrawSource.BLOCK && preferredCursor in DrawSource.UNDERLINE..DrawSource.BAR) preferredCursor
-        else shape
+    override fun cursorShape() = shape
     override fun cursorRow() = cy
     override fun cursorColumn() = cx
     override fun cursorVisible() = cursorEnabled() && phase
@@ -130,7 +131,7 @@ internal class VtFrameReader {
             (stamp.firstRow < 0 || stamp.fractionQ16.toInt() == 0) &&
             stamp.rowCount == stamp.terminalRows + (if (stamp.fractionQ16.toInt() != 0) 1 else 0) &&
             stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
-            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags < 16)
+            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..31)
         return VtFrame(stamp, sequence, palette, input, encoding, history, y, x, shape, flags, IntArray(259) { int() }, scratch)
     }
 
@@ -218,14 +219,17 @@ internal class VtFrameReader {
             val start = int()
             val end = int()
             val width = byte()
-            val borrow = byte()
+            val attributes = byte()
+            val borrow = attributes and BORROW_MASK
+            val symbol = attributes and SYMBOL_FLAG != 0
             val kind = byte()
             val a = byte()
             val b = byte()
             val pad = flags and 2 != 0 && x == cols - 1
             require(start == pos && end in start..units && (start == end) == pad &&
-                width in 1..2 && x + width <= cols && borrow < 4 &&
-                (borrow == 0 || (width == 1 && x + 1 < cols && kind == 0 && !pad)))
+                width in 1..2 && x + width <= cols && attributes < 8 &&
+                (!symbol || (width == 1 && kind == 0 && !pad && data.u16(text + 2 * start) >= 128)) &&
+                (borrow == 0 || (symbol && x + 1 < cols)))
             if (adjacentBlank) require(width == 1 && (pad || (end == start + 1 && data.u16(text + start * 2) == 32)))
             adjacentBlank = borrow != 0
             var scalars = 0
@@ -288,7 +292,7 @@ internal class VtFrameReader {
             }
             for (i in 0 until clusters) {
                 val at = clusterStart + i * CLUSTER_BYTES
-                if (data.u8(at + 13) != 0) {
+                if ((data.u8(at + 13) and BORROW_MASK) != 0) {
                     val col = data.i32(at)
                     require(mask[col].toInt() == 0 && mask[col + 1].toInt() == 0)
                 }

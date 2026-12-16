@@ -9,6 +9,7 @@ pub(super) struct Cell {
     pub text: Arc<str>,
     pub width: u8,
     pub borrow: u8,
+    pub symbol: bool,
     pub graphic: [u8; 3],
     pub colors: [u32; 4],
     pub flags: u8,
@@ -116,7 +117,7 @@ impl<'a> Reader<'a> {
                 && (0..stamp.terminal_rows).contains(&meta.cursor.0)
                 && (0..stamp.columns).contains(&meta.cursor.1)
                 && meta.cursor.2 <= 2
-                && meta.flags < 16,
+                && (16..32).contains(&meta.flags),
         )?;
         Ok((stamp, meta))
     }
@@ -143,9 +144,11 @@ impl<'a> Reader<'a> {
         let mut cells = Vec::with_capacity(cols);
         let mut offset = 0;
         for _ in 0..clusters {
-            let (x, start, end, width, borrow) =
+            let (x, start, end, width, attributes) =
                 (self.n()?, self.n()?, self.n()?, self.byte()?, self.byte()?);
             let graphic: [u8; 3] = self.array()?;
+            let borrow = attributes & 3;
+            let symbol = attributes & 4 != 0;
             check(
                 x == cells.len()
                     && (1..=2).contains(&width)
@@ -153,8 +156,9 @@ impl<'a> Reader<'a> {
                     && start == offset
                     && end >= start
                     && end <= units
-                    && borrow < 4
-                    && (borrow == 0 || (x + 1 < cols && width == 1 && graphic[0] == 0)),
+                    && attributes < 8
+                    && (!symbol || (width == 1 && graphic[0] == 0 && start < end))
+                    && (borrow == 0 || (symbol && x + 1 < cols)),
             )?;
             let pad = flags & 2 != 0 && x + 1 == cols;
             check((start == end) == pad)?;
@@ -178,6 +182,7 @@ impl<'a> Reader<'a> {
                 text: glyph.into(),
                 width,
                 borrow,
+                symbol,
                 graphic,
                 colors: [0; 4],
                 flags: 0,

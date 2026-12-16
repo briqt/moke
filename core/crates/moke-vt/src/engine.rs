@@ -224,10 +224,11 @@ impl Terminal {
         if cursor.row >= rows || cursor.col >= i32::from(cols) {
             return Err(Error::Native);
         }
+        // Bit 4 requires explicit cluster symbol flags. Blink stays off.
         let flags = view.visible
-            // Blink permission stays off until the platform clock is enabled.
             | (view.modes[9] << 2)
-            | (u8::from(input::mouse(native.input_state())!=0) << 3);
+            | (u8::from(input::mouse(native.input_state()) != 0) << 3)
+            | (1 << 4);
         let new_binding = request.binding != f.binding;
         let id = f.next_id.checked_add(1).ok_or(Error::Limit)?;
         let stamp = VtFrameStamp {

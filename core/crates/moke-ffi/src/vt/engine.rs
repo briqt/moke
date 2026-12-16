@@ -53,6 +53,9 @@ pub enum VtMutation {
         size: VtSize,
         anchor: Option<VtPoint>,
     },
+    CursorStyle {
+        shape: u8,
+    },
     Palette {
         colors: Vec<i32>,
     },
@@ -350,6 +353,7 @@ impl TryFrom<VtMutation> for Mutation {
                 size: size.size().map_err(|_| VtError::Bounds)?,
                 anchor: anchor.map(VtPoint::point).transpose()?,
             },
+            VtMutation::CursorStyle { shape } => Self::CursorStyle(shape),
             VtMutation::Palette { colors } => {
                 let values: [i32; 259] = colors.try_into().map_err(|_| VtError::Bounds)?;
                 Self::Palette(Box::new(values.map(|c| {
@@ -434,8 +438,22 @@ impl VtSession {
         Ok(self.lock()?.publish_frame(stamp)?)
     }
 
+    pub fn set_resize_anchor(&self, anchor: Option<VtPoint>) -> Result<(), VtError> {
+        self.lock()?
+            .set_resize_anchor(anchor.map(VtPoint::point).transpose()?)?;
+        Ok(())
+    }
+
+    pub fn take_resize_anchor(&self) -> Result<Option<VtPoint>, VtError> {
+        Ok(self.lock()?.take_resize_anchor()?.map(point))
+    }
+
     pub fn detach_view(&self, binding: i64) -> Result<(), VtError> {
         Ok(self.lock()?.detach_view(binding)?)
+    }
+
+    pub fn discard_selection(&self, binding: i64) -> Result<i64, VtError> {
+        Ok(self.lock()?.discard_selection(binding)?)
     }
 
     pub fn update_overlay(

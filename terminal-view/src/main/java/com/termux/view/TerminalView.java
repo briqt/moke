@@ -1461,7 +1461,9 @@ public final class TerminalView extends View {
                     sel[0], sel[1], sel[2], sel[3], selSpans, tap, mMokeSearchHighlight);
                 if (frame == null) return;
                 mEmulator.publishFrame(frame);
+                boolean discarded = frame.overlayDiscarded();
                 mRenderer.render(frame, canvas);
+                if (discarded) forceStopTextSelection();
             } finally {
                 if (trace) android.os.Trace.endSection();
             }
@@ -1950,9 +1952,10 @@ public final class TerminalView extends View {
         mDetached = false;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();
-        if (mEmulator != null) {
-            refreshViewportAnchor();
-            if (mEmulator.nativeFrames() && !mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
+        if (mEmulator != null && mEmulator.nativeFrames()) {
+            // Register the binding now. Leave the reading anchor alone until the viewport is synchronized.
+            mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
+            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
         }
         mokeCancelScroll();
         mokeNotifiedTopRow = Integer.MIN_VALUE;

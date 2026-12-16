@@ -245,6 +245,7 @@ impl Terminal {
         // The local reset preserves the active grid and cursor. Cancel the
         // partial sequence, issue DECSTR, then clear modes it leaves intact.
         let mut effects = Vec::new();
+        native.anchors = [None, None];
         native.local_reset(
             b"\x18\x1b[!p\x1b[?5;9;1000;1002;1003;1004;1005;1006;1007;1015;1016;2004;2026;2027l\
               \x1b]8;;\x1b\\\x1b]110\x07\x1b]111\x07\x1b]112\x07",
@@ -341,18 +342,22 @@ impl Terminal {
                         ..
                     } = e
                     {
+                        if matches!(*op, 3 | 7) {
+                            native.anchors = [None, None];
+                        }
                         if *op == 7 {
                             self.life.generation.iter_mut().for_each(|g| *g += 1);
                             hard = true;
                         } else if *op == 3 {
                             self.life.generation[((state >> 7) & 1) as usize] += 1;
                         } else if changed & 128 != 0 && matches!(id, 1047 | 1049) {
+                            native.anchors[1] = None;
                             self.life.generation[1] += 1;
                             self.life.shifts[1] = 0;
                         }
                     }
                 }
-                self.observe_scroll(&native, hard, marker)?;
+                self.observe_scroll(&mut native, hard, marker)?;
             }
         }
         native.screen()?; // Also check failures from a trailing OSC.
@@ -378,7 +383,7 @@ impl Terminal {
         }
         self.change(effects, None)
     }
-    fn observe_scroll(&mut self, native: &Native, hard: bool, marker: u16) -> Result<()> {
+    fn observe_scroll(&mut self, native: &mut Native, hard: bool, marker: u16) -> Result<()> {
         let (after, alt) = native.screen()?;
         let index = usize::from(alt);
         if hard {
@@ -390,6 +395,7 @@ impl Terminal {
             {
                 self.life.shifts[index] += delta as u64;
             } else {
+                native.anchors[index] = None;
                 self.life.generation[index] += 1;
                 self.epoch += 1;
                 self.life.shifts[index] = 0;
@@ -411,18 +417,39 @@ impl Terminal {
         let (raw, alt) = self.screen;
         Ok(self.depth(raw, alt))
     }
+    fn valid_anchor(&self, p: Point) -> bool {
+        p.col < self.size.cols
+            && (-(self.depth(self.screen.0, self.screen.1) as i32)..i32::from(self.size.rows))
+                .contains(&p.row)
+    }
+
+    /// Register before a possible screen switch. Upstream reflows the
+    /// primary screen even when the alternate screen receives the resize.
+    pub fn set_resize_anchor(&mut self, point: Option<Point>) -> Result<()> {
+        let (raw, alt) = self.screen;
+        let mark = point
+            .filter(|p| self.valid_anchor(*p))
+            .map(|p| self.engine()?.track(p.col, (raw as i32 + p.row) as u32))
+            .transpose()?;
+        self.native.as_mut().ok_or(Error::Closed)?.anchors[usize::from(alt)] = mark;
+        Ok(())
+    }
+    pub fn take_resize_anchor(&mut self) -> Result<Option<Point>> {
+        let (raw, alt) = self.screen;
+        let mark = self.native.as_mut().ok_or(Error::Closed)?.anchors[usize::from(alt)].take();
+        Ok(mark
+            .and_then(|m| m.resolve(raw))
+            .filter(|p| self.valid_anchor(*p)))
+    }
     pub fn resize(&mut self, size: Size, anchor: Option<Point>) -> Result<Change> {
         self.check_writer()?;
-        let (history, alt) = self.screen;
+        let (history, _) = self.screen;
         let size = size.normalized();
         size.validate()?;
         if size.rows as usize > self.total {
             return Err(Error::Bounds);
         }
-        let point = anchor.filter(|p| {
-            p.col < self.size.cols
-                && (-(self.depth(history, alt) as i32)..self.size.rows as i32).contains(&p.row)
-        });
+        let point = anchor.filter(|p| self.valid_anchor(*p));
         let mark = point
             .map(|p| self.engine()?.track(p.col, (history as i32 + p.row) as u32))
             .transpose()?;

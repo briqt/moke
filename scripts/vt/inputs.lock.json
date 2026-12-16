@@ -143,10 +143,10 @@
     },
     {
       "file": "executed-actions.patch",
-      "sha256": "6b26a836f2b79d98bd0b20448fb0d72b8046d031ee682c9c5bc6b878ee896428",
+      "sha256": "8b13cbb95a26b1e4d129d73622a46b8365f287bcead7cc983858663965c7feb4",
       "outputs": {
-        "src/terminal/stream_terminal.zig": "8c9f904d4b4071595106ce2dd0da3cd4c64fe7baf27674b512dc6e09adb91bc2",
-        "src/terminal/c/terminal.zig": "91575c4cf0509555214c13b141376064a44e4941b831e6a8d3599f18a3547df3"
+        "src/terminal/stream_terminal.zig": "fe9f83a137ddb8ba93c76086efb6429847912630cb1e653dbf38b0d082f7a542",
+        "src/terminal/c/terminal.zig": "952ee71dad6633f30416415df81db5952f366be627c88fe315cda2fc1f27b6bc"
       }
     }
   ],

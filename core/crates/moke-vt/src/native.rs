@@ -45,6 +45,7 @@ pub(super) struct RowStamp {
 
 unsafe extern "C" {
     fn vt_stamps(v: Handle, first: u16, out: *mut RowStamp, count: usize) -> bool;
+    fn vt_set_cursor_shape(v: Handle, shape: u8);
     fn vt_input_state(v: Handle) -> u32;
     fn vt_frame_revisions(v: Handle, out: *mut u64);
     fn vt_clean(v: Handle) -> bool;
@@ -146,6 +147,8 @@ fn check(ok: bool) -> Result<()> {
 pub(super) struct Native {
     handle: NonNull<c_void>,
     dcs: reply::Dcs,
+    // Pins belong to their original screen, including while it is inactive.
+    pub(super) anchors: [Option<Mark>; 2],
 }
 // SAFETY: The handle owns the terminal, renderer and tracked top. Both
 // supported targets use the C allocator. All callbacks are synchronous,
@@ -156,6 +159,7 @@ unsafe impl Send for Native {}
 pub(super) struct Mark(NonNull<c_void>);
 impl Drop for Native {
     fn drop(&mut self) {
+        self.anchors = [None, None];
         unsafe { vt_free(self.handle.as_ptr()) }
     }
 }
@@ -209,6 +213,7 @@ impl Native {
         let mut engine = Self {
             handle: NonNull::new(ptr).ok_or(Error::Native)?,
             dcs: reply::Dcs::default(),
+            anchors: [None, None],
         };
         engine.resize(size, &mut Vec::new())?;
         Ok(engine)
@@ -267,6 +272,9 @@ impl Native {
     pub fn stamps(&mut self, first: u16, rows: &mut [RowStamp]) -> Result<()> {
         // The iterator writes at most rows.len() values into this owned slice.
         check(unsafe { vt_stamps(self.handle.as_ptr(), first, rows.as_mut_ptr(), rows.len()) })
+    }
+    pub fn set_cursor_shape(&mut self, shape: u8) {
+        unsafe { vt_set_cursor_shape(self.handle.as_ptr(), shape) }
     }
     pub fn input_state(&self) -> u32 {
         unsafe { vt_input_state(self.handle.as_ptr()) }

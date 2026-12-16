@@ -239,16 +239,18 @@ impl Writer {
                     && w == 1
                     && (pad || (cp == 32 && chars.len() <= 1))
                 {
-                    self.clusters[at] = symbol.mask(cell);
+                    self.clusters[at] |= symbol.mask(cell);
                 }
                 number(&mut self.clusters, x.into());
                 number(&mut self.clusters, begin);
                 number(&mut self.clusters, end);
                 self.clusters.push(w as u8);
-                if !pad && w == 1 && paint::symbol(cp) {
+                let symbol = !pad && w == 1 && paint::symbol(cp);
+                if symbol {
                     borrow = Some((self.clusters.len(), cell));
                 }
-                self.clusters.push(0);
+                // Symbol isolation does not depend on a usable neighbor.
+                self.clusters.push(u8::from(symbol) << 2);
                 self.clusters
                     .extend_from_slice(&if !pad && chars.len() == 1 {
                         paint::primitive(cp)

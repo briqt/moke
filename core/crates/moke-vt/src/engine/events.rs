@@ -19,6 +19,7 @@ pub enum Mutation {
         anchor: Option<Point>,
     },
     Palette(Box<Palette>),
+    CursorStyle(u8),
     PrimaryOnly(bool),
     Reset,
     Eof,
@@ -270,6 +271,16 @@ impl Terminal {
                     return Err(Error::Bounds);
                 }
                 return self.resize(size, anchor);
+            }
+            Mutation::CursorStyle(shape) => {
+                if shape > 2 {
+                    return Err(Error::Bounds);
+                }
+                self.native
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .set_cursor_shape(shape);
+                self.frames.redraw();
             }
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,

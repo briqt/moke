@@ -188,6 +188,15 @@ fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>, arms:
             "style at {y}/{x}"
         );
         assert_eq!(cell.graphic, graphic(glyph, arms), "graphic at {y}/{x}");
+        let cp = glyph.text.chars().next().unwrap() as u32;
+        assert_eq!(
+            cell.symbol,
+            glyph.width == 1
+                && cp >= 128
+                && !matches!(cp,0x2500..=0x259f|0xe0b0..=0xe0b7)
+                && symbols.contains(&cp),
+            "symbol at {y}/{x}"
+        );
         let can = glyph.can_borrow(java.get(lead + 1), symbols, palette, reverse);
         let blocked = cursor && (cx == lead as i32 || cx == lead as i32 + 1);
         assert_eq!(
