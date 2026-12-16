@@ -30,6 +30,17 @@ object TerminalAlerts {
     /** 设置「响铃与通知提醒」的镜像（`MokeApplication` 维护）。默认关闭。 */
     @Volatile var enabled: Boolean = false
 
+    // Same main-thread turn as the lifecycle or active-session transition, even without output.
+    private val visibilityListeners = mutableSetOf<Runnable>()
+
+    internal fun observeVisibility(callback: Runnable, active: Boolean) {
+        if (active) visibilityListeners.add(callback) else visibilityListeners.remove(callback)
+    }
+
+    private fun visibilityChanged() {
+        visibilityListeners.toList().forEach { it.run() }
+    }
+
     private var startedCount: Int = 0
     private val _appVisibleFlow = MutableStateFlow(false)
 
@@ -56,6 +67,7 @@ object TerminalAlerts {
             }
             appVisible = true
         }
+        if (!_appVisibleFlow.value) visibilityChanged()
         _appVisibleFlow.value = true
     }
 
@@ -69,6 +81,7 @@ object TerminalAlerts {
                 lastBackgroundedAtElapsedMs = nowElapsedMs
             }
         }
+        if (_appVisibleFlow.value != nowVisible) visibilityChanged()
         _appVisibleFlow.value = nowVisible
     }
 
@@ -84,6 +97,11 @@ object TerminalAlerts {
 
     /** 当前正在看的会话（终端页显示时设置，离开时清空）。 */
     @Volatile var visibleSessionId: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            visibilityChanged()
+        }
 
     internal const val CHANNEL_ID = "moke_alerts"
 

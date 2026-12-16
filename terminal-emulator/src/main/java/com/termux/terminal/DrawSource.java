@@ -55,6 +55,7 @@ public interface DrawSource extends AutoCloseable {
 
     interface Sink {
         boolean gridAligned(char[] text, int start, int count, int width, int flags);
+        boolean overhang(char[] text, int start, int count, int flags);
         void drawRun(Row row, Run run);
     }
 

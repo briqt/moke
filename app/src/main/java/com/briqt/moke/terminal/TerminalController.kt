@@ -94,6 +94,11 @@ class TerminalController(
     }
 
     var view: TerminalView? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            visibilityListener?.run()
+        }
 
     @Volatile var ctrlActive = false
     @Volatile var altActive = false
@@ -116,6 +121,26 @@ class TerminalController(
     @Volatile var keyboardMode: KeyboardMode = KeyboardMode.SECURE
 
     // ---------- TerminalSessionClient ----------
+    internal var engineId: String? = null
+    private var visibilityListener: Runnable? = null
+    override fun engineSessionId() = engineId ?: selectionSessionId
+    override fun activeTerminalId() = TerminalAlerts.visibleSessionId
+    override fun terminalVisible() = view?.isAttachedToWindow == true && isForegroundVisible()
+    override fun observeTerminalVisibility(callback: Runnable?) {
+        visibilityListener?.let { TerminalAlerts.observeVisibility(it, false) }
+        visibilityListener = callback
+        callback?.let { TerminalAlerts.observeVisibility(it, true) }
+    }
+
+    override fun onEngineFailure(session: TerminalSession) {
+        view?.mokeCancelScroll()
+        toast(R.string.terminal_engine_error)
+    }
+
+    override fun onControl(session: TerminalSession, control: TerminalEngine.Control, id: Int, enabled: Boolean) {
+        view?.onEngineControl(control)
+    }
+
     override fun onTextChanged(changedSession: TerminalSession) { onActivity?.invoke(); view?.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) { onTitle(changedSession.title) }
     override fun onDirectoryChanged(session: TerminalSession, uri: String) {
@@ -127,15 +152,29 @@ class TerminalController(
         onDirectory(uri)
     }
 
-    private fun noteDirectoryReport(path: String?, emulator: TerminalEngine) {
-        val anchor = DirectoryAnchor.at(path, emulator)
-        val row = anchor.row(emulator) ?: return
+    override fun onDirectoryAt(session: TerminalSession, uri: String, row: Int, column: Int, alternate: Boolean,
+                               epoch: Long, generation: Long, shift: Long) {
+        val engine = session.emulator ?: return
+        if (column < 0) {
+            reports.removeAll { it.alternate == alternate }
+            reportsVersion++
+        } else {
+            val path = OscDirectoryReport.parse(uri)?.takeIf(directoryReportFromTarget)?.path
+            noteDirectoryReport(path, engine, DirectoryAnchor(path, engine, row, shift, generation, alternate))
+        }
+        onDirectory(uri)
+    }
+
+    private fun noteDirectoryReport(path: String?, emulator: TerminalEngine,
+                                    anchor: DirectoryAnchor = DirectoryAnchor.at(path, emulator)) {
+        val row = anchor.atReport(anchor) ?: return
         var barrier = false
         // An earlier report below this row is from a screen that was cleared or redrawn since; another report on
         // this same row that disagrees with [path] is an observed conflict. Either seals everything above [row] so
         // an older report never pairs across a conflict or redraw.
         reports.retainAll { existing ->
-            val r = existing.row(emulator)
+            if (emulator.nativeFrames() && existing.alternate != anchor.alternate) return@retainAll true
+            val r = existing.atReport(anchor)
             if (r == null) {
                 false
             } else if (r < row) {
@@ -145,10 +184,10 @@ class TerminalController(
                 false
             }
         }
-        if (barrier && path != null && reports.lastOrNull()?.key != null) {
-            reports.add(DirectoryAnchor.at(null, emulator))
+        if (barrier && path != null && reports.lastOrNull { it.alternate == anchor.alternate }?.key != null) {
+            reports.add(anchor.barrier())
         }
-        if (path != null || reports.lastOrNull()?.key != null) {
+        if (path != null || reports.lastOrNull { it.alternate == anchor.alternate }?.key != null) {
             reports.add(anchor)
         }
         while (reports.size > MAX_REPORTS) reports.removeAt(0)
@@ -165,7 +204,7 @@ class TerminalController(
      * subshell changing directory, are not detected.
      */
     private fun reportedDirectories(emulator: TerminalEngine): List<DirectoryEvidence> =
-        reports.zipWithNext().mapNotNull { (from, until) ->
+        reports.filter { it.alternate == emulator.isAlternateBufferActive }.zipWithNext().mapNotNull { (from, until) ->
             val path = from.key ?: return@mapNotNull null
             if (until.key != path) return@mapNotNull null
             val start = from.row(emulator) ?: return@mapNotNull null
@@ -260,7 +299,9 @@ class TerminalController(
     override fun onBell(session: TerminalSession) { onAlert?.invoke(null, null) }
 
     override fun onNotification(session: TerminalSession, title: String?, body: String?) { onAlert?.invoke(title, body) }
-    override fun onColorsChanged(session: TerminalSession) { view?.onScreenUpdated() }
+    override fun onColorsChanged(session: TerminalSession) {
+        if (session.emulator?.nativeFrames() == true) view?.invalidate() else view?.onScreenUpdated()
+    }
     override fun onTerminalCursorStateChange(state: Boolean) {}
     override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
     override fun getTerminalCursorStyle(): Int = cursorStyle
@@ -413,20 +454,26 @@ class TerminalController(
             anchor.takeIf { source?.pane == true && directories.isNotEmpty() })
             .also { evidenceCache = key to it }
     }
-    private fun sessionId(v: TerminalView) = selectionSessionId ?: v.currentSession?.mHandle
+    private fun sessionId(v: TerminalView) = selectionSessionId ?: engineId ?: v.currentSession?.mHandle
+
+    private fun recheck(v: TerminalView, engine: TerminalEngine?, binding: Long): () -> SelectionEvidence? = {
+        if (view !== v || v.bindingGeneration != binding || v.mEmulator !== engine) null else evidence(engine)
+    }
 
     private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {
         val emulator = v.mEmulator ?: return null
         val id = sessionId(v) ?: return null
         val capabilities = caps()
         val known = evidence(emulator)
-        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities, known) ?: return null
+        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities, known,
+            recheck(v, emulator, v.bindingGeneration)) ?: return null
         return ContentSelection(emulator, col, row, hit, capabilities, known)
     }
 
     internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
-        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator))
+        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator),
+            recheck(v, v.mEmulator, v.bindingGeneration))
     }
 
     /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
@@ -633,7 +680,7 @@ class TerminalController(
             last.row,
             (last.endCol - 1).coerceAtLeast(last.startCol),
             spans.toRowSpans(),
-            target?.url ?: link.hit.copyText,
+            if (v.mEmulator?.nativeFrames() == true) link.hit.copyText else target?.url ?: link.hit.copyText,
         )
     }
 
@@ -740,7 +787,7 @@ class TerminalController(
                 !current(selected) -> emptyList()
                 entityMenu -> emptyList()
                 selected.hit.url != null && selected.hit.mayBeCut ->
-                    selected.hit.actions.filter { it == TextAction.COPY_LINK }
+                    selected.hit.actions.filter { it == TextAction.COPY_LINK || it == TextAction.COPY }
                 else -> selected.hit.actions
             }
 

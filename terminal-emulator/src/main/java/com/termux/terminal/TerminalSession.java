@@ -92,7 +92,10 @@ public class TerminalSession extends TerminalOutput {
 
     /** 传输是否已结束。 */
     private volatile boolean mFinished = false;
+    // Only accessed on the main thread, including explicit disposal before EOF.
     private boolean mDisposed;
+    private boolean mEngineFailed;
+    private boolean mEndNotified;
 
     /** 结束退出码（>0 退出码，<0 信号或建连失败，0 正常退出）。 */
     private volatile int mExitStatus = 0;
@@ -156,6 +159,9 @@ public class TerminalSession extends TerminalOutput {
         if (mDisposed || mEmulator != null) return;
         mEmulator = engineFactory.create(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
         mEmulator.setMokeIgnoreAltScreen(mMokeIgnoreAltScreen);
+        if (mEngineFailed) return;
+        mEmulator.transportStarted();
+        if (mEngineFailed) return;
         try {
             mTransport.start(this, columns, rows, cellWidthPixels, cellHeightPixels);
         } catch (Exception e) {
@@ -212,7 +218,8 @@ public class TerminalSession extends TerminalOutput {
     public boolean tryPaste(String text) {
         if (mFinished || mEmulator == null) return false;
         try {
-            return mTransport.tryWrite(mEmulator.formatPaste(text).getBytes(StandardCharsets.UTF_8));
+            String paste = mEmulator.formatPaste(text);
+            return paste != null && !mFinished && mTransport.tryWrite(paste.getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             return false;
         }
@@ -322,6 +329,41 @@ public class TerminalSession extends TerminalOutput {
     }
 
     @Override
+    public void onControl(TerminalEngine.Control control, int id, boolean enabled) {
+        if (mClient != null) mClient.onControl(this, control, id, enabled);
+    }
+
+    @Override
+    public void onDirectoryAt(String uri, int row, int column, boolean alternate,
+                              long epoch, long generation, long shift) {
+        if (mClient != null) mClient.onDirectoryAt(this, uri, row, column, alternate, epoch, generation, shift);
+    }
+
+    @Override
+    public void onEngineFailure() {
+        if (mDisposed || mEngineFailed) return;
+        mEngineFailed = true;
+        mFinished = true;
+        mExitStatus = -1;
+        mProcessToTerminalIOQueue.close();
+        try {
+            mTransport.close();
+        } catch (Exception e) {
+            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport close error", e);
+        }
+        if (mClient != null) {
+            mClient.onEngineFailure(this);
+            notifyFinished();
+        }
+    }
+
+    private void notifyFinished() {
+        if (mEndNotified) return;
+        mEndNotified = true;
+        if (mClient != null) mClient.onSessionFinished(this);
+    }
+
+    @Override
     public void onDirectoryChanged(String uri) {
         if (mClient != null) mClient.onDirectoryChanged(this, uri);
     }
@@ -338,11 +380,13 @@ public class TerminalSession extends TerminalOutput {
 
         @Override
         public void handleMessage(Message msg) {
+            if (mEngineFailed) return;
             // Clear before reading so concurrent input can always schedule another drain.
             if (msg.what == MSG_NEW_INPUT) mInputPending.set(false);
             int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
             if (bytesRead > 0 && mEmulator != null) {
                 mEmulator.append(mReceiveBuffer, bytesRead);
+                if (mEngineFailed) return;
                 notifyScreenUpdate();
             }
 
@@ -354,6 +398,7 @@ public class TerminalSession extends TerminalOutput {
                 int extra;
                 while ((extra = mProcessToTerminalIOQueue.read(mReceiveBuffer, false)) > 0 && mEmulator != null) {
                     mEmulator.append(mReceiveBuffer, extra);
+                    if (mEngineFailed) return;
                 }
 
                 int exitCode = (msg.obj instanceof Integer) ? (Integer) msg.obj : 0;
@@ -363,12 +408,14 @@ public class TerminalSession extends TerminalOutput {
                 byte[] b = desc.getBytes(StandardCharsets.UTF_8);
                 if (mEmulator != null) {
                     if (b.length > 0) mEmulator.append(b, b.length);
+                    if (mEngineFailed) return;
                     mEmulator.endOfInput();
+                    if (mEngineFailed) return;
                     notifyScreenUpdate();
                 }
 
                 mProcessToTerminalIOQueue.close();
-                if (mClient != null) mClient.onSessionFinished(TerminalSession.this);
+                notifyFinished();
             }
         }
     }

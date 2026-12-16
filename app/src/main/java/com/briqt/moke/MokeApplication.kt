@@ -67,6 +67,7 @@ class MokeApplication : Application() {
         CrashHandler.install(this)
         CrashBreadcrumbs.record(Breadcrumb.APP_CREATE, this)
         if (BuildConfig.DEBUG) {
+            com.briqt.moke.terminal.validationVt = File(noBackupFilesDir, "terminal-vt").isFile
             installDebugStrictMode()
         }
         installTerminalStatusText()

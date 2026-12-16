@@ -70,7 +70,7 @@ internal fun entityMenuActions(hit: TextHit, choice: Int = 0, alive: Boolean): L
     TextEntity.URL -> {
         val offered = hit.linkChoices.getOrNull(choice)?.actions ?: hit.actions
         offered.filter {
-            it == TextAction.OPEN || it == TextAction.COPY_LINK ||
+            it == TextAction.OPEN || it == TextAction.COPY_LINK || it == TextAction.COPY ||
                 (it == TextAction.FORWARD_OPEN && alive)
         }
     }
@@ -310,6 +310,8 @@ internal fun EntityActionMenu(
                                 TextAction.OPEN -> R.string.link_open
                                 TextAction.FORWARD_OPEN -> R.string.link_forward_open
                                 TextAction.PREVIEW -> R.string.viewer_mode_preview
+                                TextAction.COPY_LINK -> if (TextAction.COPY in state.visibleActions) R.string.link_copy else R.string.copy_text
+                                TextAction.COPY -> if (hit.entity == TextEntity.URL) R.string.terminal_copy_label else R.string.copy_text
                                 else -> R.string.copy_text
                             }
                             val isPrimary = action == TextAction.OPEN ||

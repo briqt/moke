@@ -67,6 +67,22 @@ public final class Frames extends TerminalOutput implements Runnable {
         f = add("fraction", "0\r\n1\r\n2\r\n3\r\n4\r\n5");
         f.top = -2; f.fraction = .375f;
         add("styles", esc+"1;4;5;9mabc"+esc+"8mdef"+esc+"0mA\u0301界😀");
+        if (Boolean.getBoolean("extended")) {
+            add("x-underline-cursor", esc+"4 qabc"+esc+"1;2H");
+            add("x-bar-cursor", esc+"6 q\ue123 x"+esc+"1;1H");
+            add("x-bar-cursor-adj", esc+"6 q\ue123 x"+esc+"1;2H");
+            add("x-reverse-block-inverse", esc+"?5h"+esc+"7mab"+esc+"0mcd"+esc+"1;1H");
+            f = add("x-focus-selection", esc+"2mhit hit"+esc+"1;5H");
+            f.adapter.search("hit"); f.first = f.last = 0; f.start = 0; f.end = 5;
+            add("x-clusters", "e\u0301x\ud83d\udc68\u200d\ud83d\udc69 \u2764\ufe0f \u2603\ufe0f a\u200db");
+            add("x-wide-eol", "0123456789012345678\u754c" + "z");
+            add("x-symbol-combining", "\u2605\u0301 \u2605 \u2500\u0301\u2500\u2500");
+            add("x-bright-blink", esc+"5;32mab"+esc+"1;33mcd"+esc+"2;1;34mef");
+            add("x-cursor-off", esc+"?25l\ue123 "+esc+"1;1H");
+            add("x-erase-simple", "\u754c\u0301"+esc+"2K"+esc+"1;1Hab\u2605 ");
+            add("x-neighbor-styles", "\ue123"+esc+"44m "+esc+"0m\ue123"+esc+"7m "+esc+"0m\ue123"+esc+"4m "+esc+"0m\ue123"+esc+"39;49m ");
+            add("x-zw-only", "a\u200b \u2605\u200d ");
+        }
         StringBuilder graphics = new StringBuilder();
         for (int cp = 0x2500; cp <= 0x259f; cp++) graphics.appendCodePoint(cp);
         for (int cp = 0xe0b0; cp <= 0xe0b7; cp++) graphics.appendCodePoint(cp);

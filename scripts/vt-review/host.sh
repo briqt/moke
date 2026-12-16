@@ -25,7 +25,7 @@ public class Log {
 }
 JAVA
 javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-37.2/android.jar" -d "$work/classes" \
-    "$work"/stubs/*.java "$src"/{KeyHandler,Logger,TerminalBuffer,TerminalBufferSearch,TerminalColorScheme,TerminalColors,TerminalEmulator,TerminalOutput,TerminalRow,TerminalSessionClient,TerminalTextSnapshot,TextStyle,WcWidth}.java \
+    "$work"/stubs/*.java "$src"/{DrawSource,TerminalEngine,KeyHandler,Logger,TerminalBuffer,TerminalBufferSearch,TerminalColorScheme,TerminalColors,TerminalEmulator,TerminalOutput,TerminalRow,TerminalSessionClient,TerminalTextSnapshot,TextStyle,WcWidth}.java \
     scripts/vt-review/Replay.java
 (cd core/crates/moke-vt && cargo build --release --example replay --features replay --locked)
 java -cp "$work/classes" com.termux.terminal.Replay palette "$out/palette"

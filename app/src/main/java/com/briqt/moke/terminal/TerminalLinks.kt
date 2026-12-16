@@ -8,6 +8,12 @@ import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.recognizeSelection
+import com.briqt.moke.core.uniffi.VtEvidence
+import com.briqt.moke.core.uniffi.VtFrameStamp
+import com.briqt.moke.core.uniffi.VtLink
+import com.briqt.moke.core.uniffi.VtPoint
+import com.briqt.moke.core.uniffi.VtSessionInterface
+import com.termux.terminal.TerminalTextSnapshot
 import com.termux.terminal.TerminalEngine
 
 /**
@@ -75,15 +81,26 @@ internal class DirectoryAnchor(
     private val row: Int,
     private val shift: Long,
     private val generation: Long,
-    private val alternate: Boolean,
+    val alternate: Boolean,
 ) {
     /** The anchor's current row, or null once the screen it was taken on is gone or rebuilt. */
     fun row(current: TerminalEngine): Int? {
         if (current !== emulator || current.isAlternateBufferActive != alternate ||
             current.screen.historyGeneration != generation) return null
         val moved = current.screen.historyShift - shift
-        return if (moved < 0 || moved > Int.MAX_VALUE) null else (row - moved).toInt()
+        if (moved < 0 || moved > Int.MAX_VALUE) return null
+        val translated = row - moved
+        if (current.nativeFrames() && translated < -current.screen.activeTranscriptRows) return null
+        return translated.toInt()
     }
+
+    fun atReport(other: DirectoryAnchor): Int? {
+        if (emulator !== other.emulator || alternate != other.alternate || generation != other.generation) return null
+        val delta = other.shift - shift
+        return if (delta in 0..Int.MAX_VALUE.toLong()) (row - delta).toInt() else null
+    }
+
+    fun barrier() = DirectoryAnchor(null, emulator, row, shift, generation, alternate)
 
     companion object {
         fun at(key: String?, emulator: TerminalEngine) = DirectoryAnchor(
@@ -124,15 +141,34 @@ internal val TextHit.linkChoices: List<LinkChoice>
             candidates.map { LinkChoice(it.url, it.forward, it.actions, it.spans) }
     }
 
+internal interface NativeRecognition<T> : TerminalEngine.Recognizer<T> {
+    fun read(native: VtSessionInterface, stamp: VtFrameStamp, point: VtPoint): T?
+}
+
 object TerminalLinks {
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
     internal fun hit(
         emulator: TerminalEngine, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,
         evidence: SelectionEvidence = SelectionEvidence(),
+        recheck: (() -> SelectionEvidence?)? = null,
     ): TextHit? {
-        return emulator.recognizeAt(col, row) { snapshot ->
-            recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
-        }
+        return emulator.recognizeAt(col, row, object : NativeRecognition<TextHit> {
+            override fun recognize(snapshot: TerminalTextSnapshot): TextHit? =
+                recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
+
+            override fun read(native: VtSessionInterface, stamp: VtFrameStamp, point: VtPoint): TextHit? {
+                if (session != stamp.sessionId || binding != stamp.binding) return null
+                val current = if (recheck == null) evidence else recheck() ?: return null
+                if (current != evidence) return null
+                val result = native.recognizeAt(stamp, point, caps, VtEvidence(current.directories, current.paneLines))
+                val hit = result.hit ?: return null
+                return when (val link = result.link) {
+                    VtLink.None -> hit
+                    VtLink.Unavailable -> hit.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
+                    is VtLink.Complete -> hit.takeIf { it.url == link.target }
+                }
+            }
+        })
     }
 }
 
@@ -159,6 +195,7 @@ internal class ContentSelection(
     fun refresh(
         current: TerminalEngine?, session: String?, binding: Long, capabilities: SelectionCaps,
         currentEvidence: SelectionEvidence = SelectionEvidence(),
+        recheck: (() -> SelectionEvidence?)? = null,
     ): Boolean {
         val stamp = hit.stamp
         if (consumed || current !== emulator || session != stamp.sessionId || binding != stamp.binding ||
@@ -166,10 +203,10 @@ internal class ContentSelection(
             emulator.screen.historyGeneration != stamp.generation) return false
         val delta = emulator.screen.historyShift - stamp.shift
         if (delta < 0 || delta > Int.MAX_VALUE) return false
-        if (delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities && evidence == currentEvidence) return true
+        if (!emulator.nativeFrames() && delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities && evidence == currentEvidence) return true
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.rows) return false
-        val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence) ?: return false
+        val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence, recheck) ?: return false
         fun spansShifted(oldSpans: List<GridSpan>, newSpans: List<GridSpan>): Boolean =
             oldSpans.size == newSpans.size && oldSpans.zip(newSpans).all { (old, new) ->
                 old.row.toLong() - delta == new.row.toLong() && old.startCol == new.startCol && old.endCol == new.endCol

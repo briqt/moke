@@ -29,6 +29,9 @@ public interface TerminalEngine {
         long shift();
         long generation();
         int count();
+        default boolean complete() { return true; }
+        default int focus(int suggested) { return suggested; }
+        default int step(boolean forward, int suggested) { return suggested; }
         int firstRow(int match);
         int lastRow(int match);
         int firstCol(int match);
@@ -50,6 +53,20 @@ public interface TerminalEngine {
     int MODE_SMART = 0, MODE_WHEEL = 1, MODE_ARROWS = 2;
     int ACTION_ARROWS = 0, ACTION_WHEEL = 1, ACTION_LOCAL = 2, ACTION_NONE = 3;
 
+    enum Control { MODE, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
+    default void transportStarted() {}
+    default void visibilityChanged() {}
+    default void viewport(long binding, int top, float fraction) {}
+    default boolean failed() { return false; }
+    default boolean nativeFrames() { return false; }
+    default boolean needsSearchRefresh() { return true; }
+    default void clearSearch() {}
+    default int route(int mode, boolean selecting, boolean running) {
+        int action = selecting ? ACTION_LOCAL : scrollRoute(mode);
+        return running || action == ACTION_LOCAL ? action : ACTION_NONE;
+    }
+    /** When supported, return both inclusive endpoints as row, column pairs. */
+    default int[] dragSelection(boolean startHandle, int row, int column) { return null; }
     void append(byte[] bytes, int length);
     void resize(int columns, int rows, int cellWidth, int cellHeight);
     void reset();

@@ -793,4 +793,6 @@
     <string name="attach_missing_user">缺少远端用户名</string>
     <string name="attach_changed">会话已变化，请重新选择</string>
     <string name="share_no_files">只能把文件或图片分享到墨客。</string>
+    <string name="terminal_engine_error">终端引擎出错，会话已停止。</string>
+    <string name="terminal_copy_label">复制文本</string>
 </resources>

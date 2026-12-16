@@ -418,6 +418,17 @@ public class TextSelectionCursorController implements CursorController {
             }
         }
 
+        if (engine.nativeFrames()) {
+            boolean start = handle == mStartHandle;
+            int[] ends = engine.dragSelection(start, start ? mSelY1 : mSelY2, start ? mSelX1 : mSelX2);
+            if (ends == null) {
+                mSelY1 = prevY1; mSelX1 = prevX1;
+                mSelY2 = prevY2; mSelX2 = prevX2;
+                return;
+            }
+            mSelY1 = ends[0]; mSelX1 = ends[1];
+            mSelY2 = ends[2]; mSelX2 = ends[3];
+        }
         final boolean changed = mSelX1 != prevX1 || mSelY1 != prevY1 || mSelX2 != prevX2 || mSelY2 != prevY2;
         if (changed) {
             boolean wasInitialSelection = !freeSelection || !mHandleMoved;

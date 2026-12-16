@@ -10,6 +10,17 @@ import androidx.annotation.Nullable;
  */
 public interface TerminalSessionClient {
 
+    default String engineSessionId() { return null; }
+    default void observeTerminalVisibility(Runnable callback) {}
+    default String activeTerminalId() { return null; }
+    default boolean terminalVisible() { return false; }
+    default void onEngineFailure(TerminalSession session) {}
+    default void onControl(TerminalSession session, TerminalEngine.Control control, int id, boolean enabled) {}
+    default void onDirectoryAt(TerminalSession session, String uri, int row, int column, boolean alternate,
+                               long epoch, long generation, long shift) {
+        onDirectoryChanged(session, uri);
+    }
+
     void onTextChanged(@NonNull TerminalSession changedSession);
 
     void onTitleChanged(@NonNull TerminalSession changedSession);

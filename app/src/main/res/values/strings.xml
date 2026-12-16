@@ -810,4 +810,6 @@
     <string name="attach_missing_user">Missing remote username</string>
     <string name="attach_changed">The session has changed. Select again.</string>
     <string name="share_no_files">Only files and images can be shared to Moke.</string>
+    <string name="terminal_engine_error">Terminal engine failed. The session has stopped.</string>
+    <string name="terminal_copy_label">Copy text</string>
 </resources>

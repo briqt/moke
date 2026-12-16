@@ -309,6 +309,7 @@ class SessionManager(
                 observerNonce = observer, tmuxScripts = scripts, observeDefaultShell = observeTmux,
             )
         }
+        controller.engineId = id
         val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
         // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
         if (mosh) session.setMokeIgnoreAltScreen(true)

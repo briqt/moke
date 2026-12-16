@@ -1,0 +1,328 @@
+package com.briqt.moke.terminal
+
+import com.briqt.moke.core.uniffi.VtFrameRequest
+import com.briqt.moke.core.uniffi.VtFrameStamp
+import com.termux.terminal.DrawSource
+
+private const val MAX_PART = 8 shl 20
+private const val MAX_WINDOW = 64 shl 20
+internal const val CLUSTER_BYTES = 17
+internal const val RUN_BYTES = 38
+internal const val ROW_HEADER = 21
+
+internal fun ByteArray.u8(i: Int) = this[i].toInt() and 255
+internal fun ByteArray.u16(i: Int) = u8(i) or (u8(i + 1) shl 8)
+internal fun ByteArray.i32(i: Int) = u16(i) or (u16(i + 2) shl 16)
+
+/** Every retained row owns exactly its payload, including the row-local link table.
+ * A single surviving row must never keep an old frame or a whole part alive. */
+internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?) {
+    val units = bytes.i32(1)
+    val clusters = ROW_HEADER + 2 * units
+    val runs = clusters + CLUSTER_BYTES * bytes.i32(5)
+    val padded = bytes.u8(0) and 2 != 0
+    fun end(cluster: Int): Int = if (padded && cluster + CLUSTER_BYTES == runs) units + 1 else bytes.i32(cluster + 8)
+}
+
+internal class VtFrame(
+    val stamp: VtFrameStamp, val sequence: Long, val paletteVersion: Long,
+    private val input: Long, val encoding: Long, private val history: Int,
+    private val cy: Int, private val cx: Int, val shape: Int, val flags: Int, val colors: IntArray,
+    private val scratch: VtRowCursor,
+) : DrawSource {
+    val lines = ArrayList<VtLine>(stamp.rowCount)
+    var phase = true
+    var preferredCursor = DrawSource.BLOCK
+    override fun binding() = stamp.binding
+    override fun textVersion() = stamp.textVersion
+    override fun screenEpoch() = stamp.screenEpoch
+    override fun inputGeneration() = input
+    override fun alternate() = stamp.alternate
+    override fun historyDepth() = history
+    override fun historyShift() = stamp.shift
+    override fun historyGeneration() = stamp.historyGeneration
+    override fun columns() = stamp.columns
+    override fun terminalRows() = stamp.terminalRows
+    override fun firstRow() = stamp.firstRow
+    override fun rowCount() = stamp.rowCount
+    override fun fraction() = stamp.fractionQ16.toInt() / 65536f
+    override fun reverse() = flags and 4 != 0
+    override fun palette(index: Int) = colors[index]
+    override fun cursorEnabled() = flags and 1 != 0
+    override fun cursorShape() =
+        if (shape == DrawSource.BLOCK && preferredCursor in DrawSource.UNDERLINE..DrawSource.BAR) preferredCursor
+        else shape
+    override fun cursorRow() = cy
+    override fun cursorColumn() = cx
+    override fun cursorVisible() = cursorEnabled() && phase
+    fun cursorAt(row: Int) = if (cursorEnabled() && row == cy) cx else -1
+    override fun row(externalRow: Int): DrawSource.Row =
+        scratch.bind(lines[externalRow - firstRow()], cursorAt(externalRow), cursorShape() == DrawSource.BLOCK)
+    override fun close() = scratch.release()
+
+    fun accepts(old: VtFrame): Boolean =
+        stamp.frameId > old.stamp.frameId && stamp.sessionId == old.stamp.sessionId &&
+            binding() == old.binding() && stamp.windowId == old.stamp.windowId &&
+            alternate() == old.alternate() && screenEpoch() == old.screenEpoch() &&
+            stamp.layoutEpoch == old.stamp.layoutEpoch && historyGeneration() == old.historyGeneration() &&
+            historyShift() >= old.historyShift() && rowCount() == old.rowCount() &&
+            columns() == old.columns() && terminalRows() == old.terminalRows() &&
+            paletteVersion == old.paletteVersion && reverse() == old.reverse() && colors.contentEquals(old.colors)
+
+    fun reuse(old: VtFrame, source: Int): VtLine {
+        require(source in old.lines.indices)
+        // Subtract nonnegative shifts first. Only small viewport coordinates are added.
+        val y = firstRow() + lines.size
+        val oldY = old.firstRow() + source
+        require(historyShift() - old.historyShift() == (oldY - y).toLong())
+        val cursor = cursorAt(y)
+        require(cursor == old.cursorAt(oldY) && (cursor < 0 || shape == old.shape))
+        return old.lines[source]
+    }
+}
+
+/** Bounds checks precede all length arithmetic and allocations driven by wire data. */
+internal class VtFrameReader {
+    private val scratch = VtRowCursor()
+    private var boundaries = BooleanArray(0)
+    private var ends = IntArray(0)
+    private lateinit var data: ByteArray
+    private var offset = 0
+    private var limit = 0
+
+    private fun take(n: Int): Int {
+        require(n >= 0 && n <= limit - offset)
+        offset += n
+        return offset - n
+    }
+    private fun byte() = data.u8(take(1))
+    private fun int() = data.i32(take(4))
+    private fun id(): Long {
+        val low = int().toUInt().toLong()
+        val high = int()
+        require(high >= 0)
+        return (high.toLong() shl 32) or low
+    }
+    private fun header(request: VtFrameRequest): VtFrame {
+        val length = int()
+        require(length in 1..4096)
+        val start = take(length)
+        val session = data.decodeToString(start, offset, throwOnInvalidSequence = true)
+        val binding = id()
+        val frame = id()
+        val alt = byte()
+        require(session == request.sessionId && binding == request.binding && binding > 0 && frame > 0 && alt <= 1)
+        val stamp = VtFrameStamp(session, binding, frame, alt != 0, id(), id(), id(), id(), id(), id(), id(),
+            int(), int(), int(), int(), data.u16(take(2)).toUShort())
+        val sequence = id()
+        val palette = id()
+        val input = id()
+        val encoding = id()
+        val history = int()
+        val y = int()
+        val x = int()
+        val shape = byte()
+        val flags = byte()
+        require(stamp.windowId == request.windowId && stamp.firstRow == request.firstRow &&
+            stamp.fractionQ16 == request.fractionQ16 && stamp.columns in 2..65535 &&
+            stamp.terminalRows in 2..50000 && history in 0..(50000 - stamp.terminalRows) &&
+            (!stamp.alternate || history == 0) && stamp.firstRow in -history..0 &&
+            (stamp.firstRow < 0 || stamp.fractionQ16.toInt() == 0) &&
+            stamp.rowCount == stamp.terminalRows + (if (stamp.fractionQ16.toInt() != 0) 1 else 0) &&
+            stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
+            y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags < 16)
+        return VtFrame(stamp, sequence, palette, input, encoding, history, y, x, shape, flags, IntArray(259) { int() }, scratch)
+    }
+
+    fun read(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
+        try {
+            return assemble(request, base, fetch)
+        } finally {
+            data = EMPTY
+        }
+    }
+
+    private fun assemble(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
+        require(request.part == 0u && request.pendingId == 0L)
+        var image: VtFrame? = null
+        var parts = 1
+        var part = 0
+        var total = 0L
+        var headerEnd = 0
+        var firstPart = EMPTY
+        var delta = false
+        while (part < parts) {
+            data = fetch(if (part == 0) request else request.copy(part = part.toUInt(), pendingId = checkNotNull(image).stamp.frameId))
+            offset = 0
+            limit = data.size
+            require(limit <= MAX_PART && int() == 0x31465456 && int() == limit && int() == part)
+            val count = int()
+            val first = int()
+            val n = int()
+            if (part == 0) {
+                firstPart = data
+                val baseId = id()
+                image = header(request)
+                require(count in 1..image.rowCount() && (base == null || image.stamp.frameId > base.stamp.frameId))
+                parts = count
+                headerEnd = offset
+                delta = baseId != 0L
+                if (delta) require(base != null && request.baseId == baseId && base.stamp.frameId == baseId && image.accepts(base))
+            } else {
+                require(count == parts && limit >= headerEnd)
+                // Compare the base ID, stamp, all revisions, cursor and palette byte-for-byte.
+                for (i in offset until headerEnd) require(data[i] == firstPart[i])
+                offset = headerEnd
+            }
+            val f = checkNotNull(image)
+            require(first == f.lines.size && n in 1..256 && n * f.columns() <= 65536 && first + n <= f.rowCount())
+            total += headerEnd
+            repeat(n) {
+                val size = int()
+                val line = if (size == 0) {
+                    require(delta && base != null)
+                    f.reuse(base, int())
+                } else {
+                    require(size in ROW_HEADER..(limit - offset) && total + size + 4 <= MAX_WINDOW)
+                    row(size, f.columns())
+                }
+                total += line.bytes.size + 4
+                require(total <= MAX_WINDOW)
+                f.lines.add(line)
+            }
+            require(offset == limit)
+            part++
+        }
+        return checkNotNull(image).also { require(it.lines.size == it.rowCount()) }
+    }
+
+    private fun row(size: Int, cols: Int): VtLine {
+        val begin = offset
+        limit = begin + size
+        val flags = byte()
+        val units = int()
+        val clusters = int()
+        val runs = int()
+        val overlays = int()
+        val links = int()
+        require(flags < 4 && units in 0..(size / 2) && clusters in 1..cols && runs in 1..clusters &&
+            overlays in 0..cols * 4 && links in 0..cols)
+        val text = take(units * 2)
+        if (boundaries.size <= cols) boundaries = BooleanArray(cols + 1)
+        var x = 0
+        var pos = 0
+        val clusterStart = offset
+        var adjacentBlank = false
+        repeat(clusters) {
+            require(int() == x)
+            val start = int()
+            val end = int()
+            val width = byte()
+            val borrow = byte()
+            val kind = byte()
+            val a = byte()
+            val b = byte()
+            val pad = flags and 2 != 0 && x == cols - 1
+            require(start == pos && end in start..units && (start == end) == pad &&
+                width in 1..2 && x + width <= cols && borrow < 4 &&
+                (borrow == 0 || (width == 1 && x + 1 < cols && kind == 0 && !pad)))
+            if (adjacentBlank) require(width == 1 && (pad || (end == start + 1 && data.u16(text + start * 2) == 32)))
+            adjacentBlank = borrow != 0
+            var scalars = 0
+            while (pos < end) {
+                val c = data.u16(text + 2 * pos++)
+                if (c in 0xd800..0xdfff) {
+                    require(c < 0xdc00 && pos < end && data.u16(text + 2 * pos++) in 0xdc00..0xdfff)
+                }
+                scalars++
+            }
+            require(kind == 0 || scalars == 1)
+            require(when (kind) {
+                0 -> a == 0 && b == 0
+                1 -> a > 0 && (b == 0 || b in 2..4)
+                2 -> a < 4 && b == 0
+                3 -> a in 1..3 && b == 0
+                4 -> a < 4 && b in 1..8
+                5 -> a in 1..14 && b == 0
+                6 -> a in 1..3 && b == 0
+                7 -> a < 8 && b == 0
+                else -> false
+            })
+            boundaries[x] = true
+            if (width == 2) boundaries[x + 1] = false
+            x += width
+        }
+        require(x == cols && pos == units && (flags and 2 == 0 || data.i32(offset - CLUSTER_BYTES + 4) == units))
+        boundaries[cols] = true
+        x = 0
+        repeat(runs) {
+            require(int() == x)
+            val end = int()
+            require(end in (x + 1)..cols && boundaries[end])
+            take(16)
+            require(byte() < 32 && byte() <= 5)
+            take(8)
+            require(int() in -1 until links)
+            x = end
+        }
+        require(x == cols)
+        val marks = if (overlays == 0) null else {
+            // Maximum end by start and kind keeps overlapping spans linear in input size.
+            if (ends.size < cols * 4) ends = IntArray(cols * 4)
+            ends.fill(0, 0, cols * 4)
+            repeat(overlays) {
+                val kind = byte()
+                val left = int()
+                val right = int()
+                require(kind <= 3 && left in 0 until right && right <= cols && boundaries[left] && boundaries[right])
+                val index = kind * cols + left
+                ends[index] = maxOf(ends[index], right)
+            }
+            val mask = ByteArray(cols)
+            for (kind in 0..3) {
+                var right = 0
+                for (col in 0 until cols) {
+                    right = maxOf(right, ends[kind * cols + col])
+                    if (right > col) mask[col] = (mask[col].toInt() or (1 shl kind)).toByte()
+                }
+            }
+            for (i in 0 until clusters) {
+                val at = clusterStart + i * CLUSTER_BYTES
+                if (data.u8(at + 13) != 0) {
+                    val col = data.i32(at)
+                    require(mask[col].toInt() == 0 && mask[col + 1].toInt() == 0)
+                }
+            }
+            mask
+        }
+        repeat(links) {
+            when (byte()) {
+                0 -> Unit
+                1 -> checkUtf8(int())
+                else -> throw IllegalArgumentException("Invalid link tag")
+            }
+        }
+        require(offset == limit)
+        limit = data.size
+        return VtLine(data.copyOfRange(begin, offset), marks)
+    }
+
+    // Check link bytes without allocating per-link strings. Recognition uses the native table.
+    private fun checkUtf8(size: Int) {
+        require(size > 0)
+        var p = take(size)
+        while (p < offset) {
+            val c = data.u8(p++)
+            if (c < 0x80) continue
+            require(c in 0xc2..0xf4)
+            val n = if (c < 0xe0) 1 else if (c < 0xf0) 2 else 3
+            require(offset - p >= n)
+            val second = data.u8(p)
+            require((c != 0xe0 || second >= 0xa0) && (c != 0xed || second < 0xa0) &&
+                (c != 0xf0 || second >= 0x90) && (c != 0xf4 || second < 0x90))
+            repeat(n) { require(data.u8(p++) in 0x80..0xbf) }
+        }
+    }
+
+    private companion object { val EMPTY = ByteArray(0) }
+}

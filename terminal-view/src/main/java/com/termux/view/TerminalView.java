@@ -83,6 +83,9 @@ public final class TerminalView extends View {
     private Screen mViewportBuffer;
     private final ScrollMotion mMotion = new ScrollMotion();
     private ScrollGesture mScrollGesture;
+    // A replacement View for the same session must never recycle the old binding.
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_BINDING = new java.util.concurrent.atomic.AtomicLong();
+    private boolean mDetached;
     private long mBindingGeneration, mGeometryGeneration;
     private long mObservedInputGeneration = -1;
     private int mObservedScrollMode;
@@ -291,7 +294,7 @@ public final class TerminalView extends View {
         mokeCancelScroll();
         forceStopTextSelection();
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
-        mBindingGeneration++;
+        mBindingGeneration = NEXT_BINDING.incrementAndGet();
         mViewports.clear();
         mViewport = new ScrollViewport();
         mViewportBuffer = null;
@@ -609,10 +612,11 @@ public final class TerminalView extends View {
     private String mMokeSearchQuery = "";
     private TerminalSearchHighlight mMokeSearchHighlight;
     private boolean mMokeSearchRefreshPosted;
+    private boolean mSearchScrollPending;
     private final Runnable mMokeSearchRefreshRunnable = () -> {
         mMokeSearchRefreshPosted = false;
         if (!mMokeSearchQuery.isEmpty()) {
-            recomputeMokeSearch(false);
+            recomputeMokeSearch(mSearchScrollPending);
             invalidate();
         }
     };
@@ -623,7 +627,9 @@ public final class TerminalView extends View {
         mMokeSearchQuery = normalized;
         removeCallbacks(mMokeSearchRefreshRunnable);
         mMokeSearchRefreshPosted = false;
+        mSearchScrollPending = false;
         if (normalized.isEmpty()) {
+            if (mEmulator != null) mEmulator.clearSearch();
             mMokeSearchHighlight = null;
             notifyMokeSearch(0, 0);
             invalidate();
@@ -657,6 +663,8 @@ public final class TerminalView extends View {
         int total = mMokeSearchHighlight.result.count();
         int cur = mMokeSearchHighlight.focusedIndex;
         int next = ((cur < 0 ? 0 : cur) + delta % total + total) % total;
+        next = mMokeSearchHighlight.result.step(delta > 0, next);
+        if (next < 0) return;
         mMokeSearchHighlight = new TerminalSearchHighlight(mMokeSearchHighlight.result, next);
         scrollMokeMatchIntoView(mMokeSearchHighlight.result, next);
         notifyMokeSearch(next + 1, total);
@@ -664,7 +672,7 @@ public final class TerminalView extends View {
     }
 
     private void scheduleMokeSearchRefresh() {
-        if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted) return;
+        if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted || !mEmulator.needsSearchRefresh()) return;
         mMokeSearchRefreshPosted = true;
         postDelayed(mMokeSearchRefreshRunnable, 60L);
     }
@@ -676,7 +684,18 @@ public final class TerminalView extends View {
             return;
         }
         TerminalSearchHighlight previous = mMokeSearchHighlight;
+        if (mDetached && mEmulator.nativeFrames()) return;
+        mEmulator.viewport(mBindingGeneration, mTopRow, (float) mViewport.fraction());
         TerminalEngine.Search res = mEmulator.search(mMokeSearchQuery);
+        if (!res.complete()) {
+            mSearchScrollPending |= selectLatestAndScroll;
+            mMokeSearchHighlight = null;
+            removeCallbacks(mMokeSearchRefreshRunnable);
+            mMokeSearchRefreshPosted = true;
+            postOnAnimation(mMokeSearchRefreshRunnable);
+            return;
+        }
+        mSearchScrollPending = false;
         int total = res.count();
         if (total == 0) {
             mMokeSearchHighlight = new TerminalSearchHighlight(res, -1);
@@ -685,6 +704,7 @@ public final class TerminalView extends View {
         }
         int focused = previous == null || selectLatestAndScroll ? total - 1
             : res.retainFocus(previous.result, previous.focusedIndex);
+        focused = res.focus(focused);
         mMokeSearchHighlight = new TerminalSearchHighlight(res, focused);
         if (selectLatestAndScroll) {
             scrollMokeMatchIntoView(res, focused);
@@ -783,6 +803,15 @@ public final class TerminalView extends View {
         });
     }
 
+    public void onEngineControl(TerminalEngine.Control control) {
+        if (mEmulator == null) return;
+        checkInputContext();
+        if (control == TerminalEngine.Control.SCREEN || control == TerminalEngine.Control.RESET) {
+            mTapHighlightSpans = null;
+            forceStopTextSelection();
+        }
+    }
+
     private boolean checkInputContext() {
         if (mEmulator == null) return false;
         long generation = mEmulator.getInputModeGeneration();
@@ -844,7 +873,8 @@ public final class TerminalView extends View {
     }
 
     private void refreshViewportAnchor() {
-        if (mEmulator == null) return;
+        if (mEmulator == null || (mDetached && mEmulator.nativeFrames())) return;
+        mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
         if (mViewport.isFollowing()) mEmulator.takeResizeAnchor();
         else mEmulator.setResizeAnchor(mViewport.topRow(), 0);
     }
@@ -873,8 +903,7 @@ public final class TerminalView extends View {
 
         ScrollGesture(float px, float py, boolean selection, boolean physicalWheel) {
             physical = physicalWheel;
-            int route = selection ? MokeScroll.ACTION_LOCAL : emulator.scrollRoute(mode);
-            action = running || route == MokeScroll.ACTION_LOCAL ? route : MokeScroll.ACTION_NONE;
+            action = emulator.route(mode, selection, running);
             if (action == MokeScroll.ACTION_WHEEL || action == MokeScroll.ACTION_ARROWS) followCurrentScreen();
             x = Math.max(1, Math.min(emulator.getColumns(), (int) Math.floor(px / mRenderer.mFontWidth) + 1));
             y = Math.max(1, Math.min(emulator.getRows(), currentScreenRow(py) + 1));
@@ -1409,7 +1438,7 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (mEmulator == null) {
+        if (mEmulator == null || mEmulator.failed() || (mDetached && mEmulator.nativeFrames())) {
             canvas.drawColor(0XFF000000);
         } else {
             checkInputContext();
@@ -1424,10 +1453,18 @@ public final class TerminalView extends View {
                 selSpans = mTextSelectionCursorController.getSelectionSpans();
             }
             int[] tap = selSpans == null && !isSelectingText() ? mTapHighlightSpans : null;
-            DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),
-                sel[0], sel[1], sel[2], sel[3], selSpans, tap, mMokeSearchHighlight);
-            mEmulator.publishFrame(frame);
-            mRenderer.render(frame, canvas);
+            boolean trace = android.os.Trace.isEnabled() &&
+                (getContext().getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            if (trace) android.os.Trace.beginSection(mEmulator.nativeFrames() ? "Terminal.render.vtf1" : "Terminal.render.java");
+            try {
+                DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),
+                    sel[0], sel[1], sel[2], sel[3], selSpans, tap, mMokeSearchHighlight);
+                if (frame == null) return;
+                mEmulator.publishFrame(frame);
+                mRenderer.render(frame, canvas);
+            } finally {
+                if (trace) android.os.Trace.endSection();
+            }
 
             // render the text selection handles
             renderTextSelection();
@@ -1910,8 +1947,13 @@ public final class TerminalView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        mDetached = false;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
-        mBindingGeneration++;
+        mBindingGeneration = NEXT_BINDING.incrementAndGet();
+        if (mEmulator != null) {
+            refreshViewportAnchor();
+            if (mEmulator.nativeFrames() && !mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
+        }
         mokeCancelScroll();
         mokeNotifiedTopRow = Integer.MIN_VALUE;
 
@@ -1922,8 +1964,9 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        mDetached = true;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
-        mBindingGeneration++;
+        mBindingGeneration = NEXT_BINDING.incrementAndGet();
         mokeCancelScroll();
         removeCallbacks(mMokeSearchRefreshRunnable);
         mMokeSearchRefreshPosted = false;
