@@ -1332,17 +1332,48 @@ fn discard_invalid_draw_selection_keeps_search() {
 }
 
 #[test]
-fn cursor_shape_is_session_wide_across_1049() {
-    let mut t = terminal(12, 4);
-    t.apply_mutation("test".into(), Mutation::CursorStyle(1))
-        .unwrap();
-    feed_event(&mut t, b"\x1b[?1049h\x1b[6 q\x1b[?1049l", false, 0);
-    assert_eq!(draw(&mut t, None).meta.cursor.2, 2);
-    feed_event(&mut t, b"\x1b[?1049h", false, 0);
-    t.apply_mutation("test".into(), Mutation::CursorStyle(0))
-        .unwrap();
-    feed_event(&mut t, b"\x1b[?1049l", false, 0);
-    assert_eq!(draw(&mut t, None).meta.cursor.2, 0);
-    feed_event(&mut t, b"\x1b[?1049h\x1b[4 q\x1b[?1049l\x1b[6 q", false, 0);
-    assert_eq!(draw(&mut t, None).meta.cursor.2, 2);
+fn cursor_shape_is_session_wide_across_screen_modes() {
+    for mode in [47, 1047, 1049] {
+        let mut t = terminal(12, 4);
+        let enter = format!("\x1b[?{mode}h");
+        let leave = format!("\x1b[?{mode}l");
+        let save = format!("\x1b[?{mode}s");
+        let restore = format!("\x1b[?{mode}r");
+        let check = |t: &mut Terminal, bytes: String, alternate, shape| {
+            feed_event(t, bytes.as_bytes(), false, 0);
+            let frame = draw(t, None);
+            assert_eq!(
+                (frame.stamp.alternate, frame.meta.cursor.2),
+                (alternate, shape),
+                "mode {mode}, input {bytes:?}"
+            );
+        };
+
+        // Explicit block overrides the preferred bar on both screens.
+        t.apply_mutation("test".into(), Mutation::CursorStyle(2))
+            .unwrap();
+        check(&mut t, format!("\x1b[2 q{enter}"), true, 0);
+        check(&mut t, leave.clone(), false, 0);
+
+        // Restore a saved alternate state, then a saved primary state.
+        check(
+            &mut t,
+            format!("{enter}{save}{leave}\x1b[4 q{restore}"),
+            true,
+            1,
+        );
+        check(
+            &mut t,
+            format!("{leave}{save}{enter}\x1b[6 q{restore}"),
+            false,
+            2,
+        );
+
+        check(&mut t, format!("{enter}\x1b[6 q{leave}"), false, 2);
+        feed_event(&mut t, enter.as_bytes(), false, 0);
+        t.apply_mutation("test".into(), Mutation::CursorStyle(0))
+            .unwrap();
+        check(&mut t, leave.clone(), false, 0);
+        check(&mut t, format!("{enter}\x1b[4 q{leave}\x1b[6 q"), false, 2);
+    }
 }

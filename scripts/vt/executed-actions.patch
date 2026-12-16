@@ -17,12 +17,12 @@
 +        switch (action) {
 +            .set_mode, .reset_mode, .save_mode, .restore_mode => if (self.observer) |observe| {
 +                const id = @backingInt(value.mode);
-+                // Shape belongs to the session. Restoring the main cursor
-+                // position on 1049 exit must not undo a later style write.
-+                if (id == 1049) self.terminal.screens.active.cursor.cursor_style = cursor_style;
 +                const enabled = switch (value.mode) {
-+                    .alt_screen_legacy, .alt_screen, .alt_screen_save_cursor_clear_enter =>
-+                        self.terminal.screens.active_key == .alternate,
++                    .alt_screen_legacy, .alt_screen, .alt_screen_save_cursor_clear_enter => blk: {
++                        // DECSET, DECRST and XTRESTORE share one session-wide shape.
++                        if (action != .save_mode) self.terminal.screens.active.cursor.cursor_style = cursor_style;
++                        break :blk self.terminal.screens.active_key == .alternate;
++                    },
 +                    else => self.terminal.modes.get(value.mode),
 +                };
 +                observe(self.observer_data, switch (action) {
