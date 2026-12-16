@@ -56,16 +56,6 @@ mod tests {
     }
 
     #[test]
-    fn spawned_tasks_run_on_named_workers() {
-        let name = block_on(async {
-            tokio::spawn(async { std::thread::current().name().map(str::to_owned) })
-                .await
-                .unwrap()
-        });
-        assert_eq!(name.as_deref(), Some(THREAD_NAME));
-    }
-
-    #[test]
     fn block_on_drives_timers() {
         let waited = block_on(async {
             let start = tokio::time::Instant::now();

@@ -143,9 +143,13 @@ fn inspect_matches_golden() {
 #[test]
 fn authentication_loader_matches_inspection_for_the_entire_corpus() {
     let golden: Value = serde_json::from_str(&read("golden.json")).unwrap();
+    let mut seen = std::collections::HashSet::new();
     for case in golden["cases"].as_array().unwrap() {
         let file = case["file"].as_str().unwrap();
         let passphrase = case["passphrase"].as_str().unwrap();
+        if !seen.insert((file, passphrase)) {
+            continue;
+        }
         let pem = read(&format!("corpus/{file}"));
         let info = match keys::inspect(&pem, passphrase, None) {
             Ok(info) => info,
@@ -240,7 +244,10 @@ fn base64_decode(s: &str) -> Vec<u8> {
 
 #[test]
 fn generated_keys_use_the_expected_format() {
-    for algorithm in [KeyAlgorithm::Ed25519, KeyAlgorithm::Rsa4096] {
+    for (algorithm, label, prefix) in [
+        (KeyAlgorithm::Ed25519, "Ed25519", "ssh-ed25519 "),
+        (KeyAlgorithm::Rsa4096, "RSA 4096", "ssh-rsa "),
+    ] {
         let plain = keys::generate(algorithm, "", "work\nlaptop").unwrap();
         assert!(
             plain
@@ -253,6 +260,8 @@ fn generated_keys_use_the_expected_format() {
                 .ends_with("\n-----END OPENSSH PRIVATE KEY-----")
         );
         assert!(plain.private_key_pem.lines().all(|l| l.len() <= 70));
+        assert_eq!(plain.algorithm_label, label);
+        assert!(plain.public_key.starts_with(prefix));
         assert_eq!(plain.comment, "work laptop");
         assert!(plain.public_key.ends_with(" work laptop"));
         assert!(plain.fingerprint.starts_with("SHA256:"));
@@ -292,12 +301,6 @@ fn generated_keys_use_the_expected_format() {
             public.verify("moke", message, &signature).unwrap();
         }
     }
-    let rsa = keys::generate(KeyAlgorithm::Rsa4096, "", "").unwrap();
-    assert_eq!(rsa.algorithm_label, "RSA 4096");
-    assert!(rsa.public_key.starts_with("ssh-rsa "));
-    let ed = keys::generate(KeyAlgorithm::Ed25519, "", "").unwrap();
-    assert_eq!(ed.algorithm_label, "Ed25519");
-    assert!(ed.public_key.starts_with("ssh-ed25519 "));
 }
 
 #[test]

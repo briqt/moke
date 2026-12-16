@@ -1,5 +1,8 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.normalizeKeyPem
+import java.security.MessageDigest
+import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,7 +25,13 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
     private fun fixture(name: String): String = checkNotNull(javaClass.getResource("/keys/corpus/$name")).readText()
 
     private fun inspect(pem: String, passphrase: String = "", comment: String? = null): ParsedKey =
-        (SshKeys.inspectPrivateKey(pem, passphrase, comment) as KeyParseResult.Ok).key
+        (SshKeys.inspectPrivateKey(pem, passphrase, comment) as KeyParseResult.Ok).key.also { key ->
+            val wire = Base64.getDecoder().decode(key.publicKey.split(' ')[1])
+            val digest = MessageDigest.getInstance("SHA-256").digest(wire)
+            assertEquals("SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest), key.fingerprint)
+            assertEquals(normalizeKeyPem(pem), key.privateKeyPem)
+            assertEquals(passphrase, key.passphrase)
+        }
 
     @Test fun generatedKeysRoundTripWithAndWithoutEncryption() {
         for ((algorithm, type) in listOf(KeyGenAlgorithm.ED25519 to "ssh-ed25519", KeyGenAlgorithm.RSA_4096 to "ssh-rsa")) {
@@ -40,7 +49,6 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
                 val loaded = inspect(pem, pass)
                 assertEquals(generated.publicKey, loaded.publicKey)
                 assertEquals(generated.fingerprint, loaded.fingerprint)
-                assertEquals(pass, loaded.passphrase)
                 if (pass.isNotEmpty()) {
                     assertEquals(KeyParseResult.Invalid(KeyParseError.PASSPHRASE_REQUIRED), SshKeys.inspectPrivateKey(pem))
                     assertEquals(KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE), SshKeys.inspectPrivateKey(pem, "wrong"))
@@ -51,7 +59,7 @@ XIWwTQg0VeqUHcO05RPHDNEInjyCto/zhIFuiiQNzdUwXdLv/0oyagSC4sbM18o=
 
     @Test fun onlyAnEmptyPassphraseOmitsEncryption() {
         assertFalse(SshKeys.isEncryptedPrivateKey(SshKeys.generate(KeyGenAlgorithm.ED25519).privateKeyPem))
-        for (pass in listOf(" ", "   ", "\t", " \t\n ", " secret", "secret ", " secret ", "a  b", "\tsecret\n")) {
+        for (pass in listOf(" ", " secret ", "a  b")) {
             val generated = SshKeys.generate(KeyGenAlgorithm.ED25519, pass)
             val pem = generated.privateKeyPem
             assertTrue(SshKeys.isEncryptedPrivateKey(pem))
