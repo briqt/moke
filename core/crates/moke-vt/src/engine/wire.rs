@@ -123,7 +123,9 @@ fn run(out: &mut Vec<u8>, start: u16, end: u16, p: Paint) {
         out.extend_from_slice(&color.to_le_bytes());
     }
     out.extend_from_slice(&[p.flags, p.underline]);
-    out.extend_from_slice(&p.line_color.to_le_bytes());
+    for color in p.line_color {
+        out.extend_from_slice(&color.to_le_bytes());
+    }
     out.extend_from_slice(&p.link.to_le_bytes());
 }
 
@@ -133,6 +135,7 @@ pub(super) struct Writer {
     clusters: Vec<u8>,
     runs: Vec<u8>,
     marks: Vec<u8>,
+    tails: Vec<bool>,
 }
 impl Writer {
     pub(super) fn row(
@@ -146,6 +149,7 @@ impl Writer {
         self.clusters.clear();
         self.runs.clear();
         self.marks.clear();
+        self.tails.clear();
         self.marks.resize(cols.into(), 0);
         for mark in overlays {
             for slot in &mut self.marks[mark.start as usize..mark.end as usize] {
@@ -165,6 +169,7 @@ impl Writer {
             &mut budget,
             Some(&mut links),
             |x, width, style, link, chars| {
+                self.tails.push(tail);
                 if tail != (width == Width::Tail) {
                     return Err(Error::Native);
                 }
@@ -195,7 +200,15 @@ impl Writer {
                     }
                 }
                 let end = (bytes.len() - 21) / 2;
-                let mark = self.marks[x as usize];
+                // A retained search hit can cross a newly painted wide cell
+                // before the debounced refresh. Paint both halves together.
+                let mark = if tail {
+                    let m = self.marks[x as usize] | self.marks[x as usize + 1];
+                    self.marks[x as usize..x as usize + 2].fill(m);
+                    m
+                } else {
+                    self.marks[x as usize]
+                };
                 let cursor = brush
                     .cursor
                     .filter(|c| (i32::from(x)..i32::from(x + w)).contains(&c.col));
@@ -255,7 +268,7 @@ impl Writer {
         for (index, count) in [
             (bytes.len() - 21) / 2,
             self.clusters.len() / 17,
-            self.runs.len() / 34,
+            self.runs.len() / 38,
             overlays.len(),
             links.len(),
         ]
@@ -268,8 +281,17 @@ impl Writer {
         bytes.extend_from_slice(&self.runs);
         for m in overlays {
             bytes.push(m.kind);
-            number(&mut bytes, m.start.into());
-            number(&mut bytes, m.end.into());
+            let mut start = usize::from(m.start);
+            let mut end = usize::from(m.end);
+            // Include an adjacent half only if its cluster crossed this edge.
+            if start > 0 && self.tails[start] {
+                start -= 1;
+            }
+            if end < self.tails.len() && self.tails[end] {
+                end += 1;
+            }
+            number(&mut bytes, start);
+            number(&mut bytes, end);
         }
         for link in links {
             if link.is_empty() || std::str::from_utf8(&link).is_err() {

@@ -586,3 +586,66 @@ fn combination_flags_keep_phase_and_overlay_order() {
         }
     }
 }
+
+#[test]
+fn search_survives_output_and_refresh_until_evicted() {
+    let mut t = Terminal::new(terminal(8, 3).size, 4).unwrap();
+    t.feed(b"a\r\na").unwrap();
+    let first = draw(&mut t, None);
+    t.find_text(&first.stamp, 1, Find::Start("a".into()))
+        .unwrap();
+    t.feed(b"b").unwrap();
+    let next = draw(&mut t, Some(&first));
+    assert!(t.frames.overlays.refresh_needed);
+    assert_eq!(next.rows[0].cells[0].marks, 2);
+    assert_eq!(next.rows[1].cells[0].marks, 4);
+    t.feed(b"\r\na\r\n").unwrap();
+    let moved = draw(&mut t, Some(&next));
+    assert_eq!(moved.rows[0].cells[0].marks, 4);
+    let status = t
+        .find_text(&moved.stamp, 2, Find::Start("a".into()))
+        .unwrap();
+    assert_eq!(
+        (status.focused, status.count, status.target),
+        (Some(1), 3, Some(point(0, 0)))
+    );
+    t.feed(b"\r\n").unwrap();
+    let older = draw(&mut t, None);
+    let status = t
+        .find_text(&older.stamp, 3, Find::Start("a".into()))
+        .unwrap();
+    assert_eq!(
+        (status.focused, status.count, status.target),
+        (Some(0), 2, Some(point(-1, 0)))
+    );
+    t.feed(b"\r\n\r\n").unwrap();
+    let last = draw(&mut t, None);
+    assert!(
+        last.rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .all(|c| c.marks == 0)
+    );
+    assert!(t.frames.overlays.marks(-1).is_empty());
+}
+
+#[test]
+fn fractional_reuse_and_phase_underline() {
+    let mut t = terminal(8, 3);
+    t.feed(b"\r\n\r\n\r\n\x1b[4mA\r\x1b[?12h").unwrap();
+    let mut q = request(0);
+    q.first_row = -1;
+    q.fraction_q16 = 1;
+    let first = receive(&mut t, q.clone(), None, |_| {}).unwrap();
+    q.base_id = first.stamp.frame_id;
+    q.fraction_q16 = 62000;
+    let inc = receive(&mut t, q.clone(), Some(&first), |_| {}).unwrap();
+    q.base_id = 0;
+    let full = receive(&mut t, q, None, |_| {}).unwrap();
+    assert_eq!(inc.rows, full.rows);
+    assert_eq!(inc.reused, 4);
+    assert_eq!(inc.meta.flags & 2, 0);
+    let cell = &inc.rows[3].cells[0];
+    assert_eq!(cell.line_color, [cell.colors[0], cell.colors[2]]);
+    assert_ne!(cell.colors[0], cell.colors[2]);
+}

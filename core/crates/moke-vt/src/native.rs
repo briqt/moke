@@ -45,7 +45,7 @@ pub(super) struct RowStamp {
 
 unsafe extern "C" {
     fn vt_stamps(v: Handle, first: u16, out: *mut RowStamp, count: usize) -> bool;
-    fn vt_frame_revisions(v: Handle, out: *mut u64) -> bool;
+    fn vt_frame_revisions(v: Handle, out: *mut u64);
     fn vt_clean(v: Handle) -> bool;
     fn vt_new(cols: u16, rows: u16, history: usize, emit: Emit) -> Handle;
     fn vt_limit(v: Handle, history: usize) -> bool;
@@ -234,10 +234,11 @@ impl Native {
         // The iterator writes at most rows.len() values into this owned slice.
         check(unsafe { vt_stamps(self.handle.as_ptr(), first, rows.as_mut_ptr(), rows.len()) })
     }
-    pub fn frame_revisions(&self) -> Option<[u64; 4]> {
+    pub fn frame_revisions(&self) -> [u64; 4] {
         let mut out = [0; 4];
         // The bridge writes exactly four counters into caller storage.
-        unsafe { vt_frame_revisions(self.handle.as_ptr(), out.as_mut_ptr()) }.then_some(out)
+        unsafe { vt_frame_revisions(self.handle.as_ptr(), out.as_mut_ptr()) }
+        out
     }
     pub fn clean(&mut self) -> Result<()> {
         check(unsafe { vt_clean(self.handle.as_ptr()) })

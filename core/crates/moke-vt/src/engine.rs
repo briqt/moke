@@ -150,7 +150,6 @@ impl VtFrameStamp {
             && self.row_count == old.row_count
             && self.columns == old.columns
             && self.terminal_rows == old.terminal_rows
-            && self.fraction_q16 == old.fraction_q16
     }
 
     /// Resolve a translated row against the last published window. The caller
@@ -226,7 +225,7 @@ impl Terminal {
             return Err(Error::Native);
         }
         let flags = view.visible
-            | (view.blinking << 1)
+            // Blink permission stays off until the platform clock is enabled.
             | (view.modes[9] << 2)
             | ((view.modes[2] | view.modes[3] | view.modes[4]) << 3);
         let new_binding = request.binding != f.binding;
@@ -250,8 +249,7 @@ impl Terminal {
             fraction_q16: request.fraction_q16,
         };
         let old = f.published.as_ref();
-        let [input, encoding, _, palette_changes] =
-            native.frame_revisions().ok_or(Error::Unavailable)?;
+        let [input, encoding, _, palette_changes] = native.frame_revisions();
         let palette_version = f.palette_version + palette_changes as i64;
         let base = old.filter(|p| {
             !f.full_required

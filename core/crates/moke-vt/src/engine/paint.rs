@@ -67,7 +67,7 @@ pub(super) struct Paint {
     pub colors: [u32; 4],
     pub flags: u8,
     pub underline: u8,
-    pub line_color: u32,
+    pub line_color: [u32; 2],
     pub link: i32,
 }
 
@@ -122,7 +122,7 @@ impl Brush<'_> {
                 | ((f & HIDDEN) >> 2) as u8
                 | ((f & BLINK) << 1) as u8,
             underline: ((f & LINE) >> 8) as u8,
-            line_color: self.color(style.underline, ink, false),
+            line_color: [ink, on].map(|c| self.color(style.underline, c, false)),
             link,
         }
     }

@@ -282,7 +282,7 @@ impl Terminal {
     pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
         let mut native = self.native.take().ok_or(Error::Closed)?;
         let (before, alt) = self.screen;
-        let before_layout = native.frame_revisions().map(|r| r[2]);
+        let before_layout = native.frame_revisions()[2];
         if !alt {
             native.mark_top()?;
         }
@@ -318,7 +318,7 @@ impl Terminal {
         } else {
             None
         };
-        if before_layout != native.frame_revisions().map(|r| r[2])
+        if before_layout != native.frame_revisions()[2]
             || alt != now_alt
             || effects.contains(&Effect::Reset)
             || (!alt && (moved.is_none() || self.depth(after, false) < self.depth(before, false)))

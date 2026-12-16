@@ -22,14 +22,8 @@ typedef struct {
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
 
-// Optional for the original VTW1 ABI. VTF1 requires the execution observer.
-#if defined(__APPLE__)
-#define VT_OPTIONAL __attribute__((weak_import))
-#else
-#define VT_OPTIONAL __attribute__((weak))
-#endif
-extern uint32_t moke_vt_input_snapshot(GhosttyTerminal) VT_OPTIONAL;
-extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t)) VT_OPTIONAL;
+extern uint32_t moke_vt_input_snapshot(GhosttyTerminal);
+extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t));
 
 // Only counters for frame invalidation. No allocation or delivery to the host.
 static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t value) {
@@ -48,13 +42,11 @@ static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t va
     if (reset || operation == 6 || (changed & (1u << 5))) v->palette_revision++;
 }
 
-bool vt_frame_revisions(Vt *v, uint64_t *out) {
-    if (!moke_vt_input_snapshot || !moke_vt_set_observer) return false;
+void vt_frame_revisions(Vt *v, uint64_t *out) {
     out[0] = v->input_revision;
     out[1] = v->encoding_revision;
     out[2] = v->layout_revision;
     out[3] = v->palette_revision;
-    return true;
 }
 
 static void reply(GhosttyTerminal t, void *data, const uint8_t *p, size_t n) {
@@ -79,7 +71,7 @@ static void title(GhosttyTerminal t, void *data) {
 static void reset(GhosttyTerminal t, void *data) {
     (void)t;
     Vt *v = data;
-    if (moke_vt_input_snapshot) frame_change(v, 7, 0, 0);
+    frame_change(v, 7, 0, 0);
     if (v->sink) v->emit(v->sink, 3, NULL, 0);
 }
 
@@ -122,10 +114,8 @@ Vt *vt_new(uint16_t cols, uint16_t rows, size_t history, Emit emit) {
         vt_free(v);
         return NULL;
     }
-    if (moke_vt_input_snapshot && moke_vt_set_observer) {
-        v->observed = moke_vt_input_snapshot(v->term);
-        moke_vt_set_observer(v->term, v, frame_change);
-    }
+    v->observed = moke_vt_input_snapshot(v->term);
+    moke_vt_set_observer(v->term, v, frame_change);
     return v;
 }
 
@@ -339,14 +329,12 @@ bool vt_view(Vt *v, View *out) {
         if (GET(MODE, &mode)) return false;
         out->modes[i] = mode.value;
     }
-    if (moke_vt_input_snapshot) {
-        uint32_t state = moke_vt_input_snapshot(v->term);
-        unsigned mouse = (state >> 12) & 7;
-        out->modes[2] = mouse != 0;
-        out->modes[3] = mouse == 3;
-        out->modes[4] = mouse == 4;
-        out->modes[5] = ((state >> 16) & 7) == 2;
-    }
+    uint32_t state = moke_vt_input_snapshot(v->term);
+    unsigned mouse = (state >> 12) & 7;
+    out->modes[2] = mouse != 0;
+    out->modes[3] = mouse == 3;
+    out->modes[4] = mouse == 4;
+    out->modes[5] = ((state >> 16) & 7) == 2;
     return true;
 }
 

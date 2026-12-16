@@ -13,7 +13,7 @@ pub(super) struct Cell {
     pub colors: [u32; 4],
     pub flags: u8,
     pub line: u8,
-    pub line_color: u32,
+    pub line_color: [u32; 2],
     pub marks: u8,
     pub link: Option<Arc<str>>,
 }
@@ -182,7 +182,7 @@ impl<'a> Reader<'a> {
                 colors: [0; 4],
                 flags: 0,
                 line: 0,
-                line_color: 0,
+                line_color: [0; 2],
                 marks: 0,
                 link: None,
             };
@@ -214,8 +214,12 @@ impl<'a> Reader<'a> {
                 self.n()? as u32,
                 self.n()? as u32,
             ];
-            let (attributes, line, line_color, id) =
-                (self.byte()?, self.byte()?, self.n()? as u32, self.int()?);
+            let (attributes, line, line_color, id) = (
+                self.byte()?,
+                self.byte()?,
+                [self.n()? as u32, self.n()? as u32],
+                self.int()?,
+            );
             check(attributes < 32 && line <= 5 && (-1..links as i32).contains(&id))?;
             for cell in &mut cells[start..end] {
                 cell.colors = colors;

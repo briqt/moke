@@ -42,6 +42,8 @@ pub(super) struct Overlays {
     tap: bool,
     entity: bool,
     query_id: i64,
+    query: String,
+    pub(super) refresh_needed: bool,
     pending: Option<Scan>,
     hits: Vec<Vec<Span>>,
     focused: Option<usize>,
@@ -67,8 +69,18 @@ impl Overlays {
         {
             self.pending = None;
         }
-        self.hits.clear();
-        self.focused = None;
+        self.refresh_needed = !self.query.is_empty();
+        if delta != 0 {
+            // Search results are ordered by their first grid position.
+            let lost = self.hits.partition_point(|hit| {
+                delta > (i64::from(hit[0].row) + depth as i64).max(0) as u64
+            });
+            self.hits.drain(..lost);
+            self.focused = self.focused.and_then(|i| i.checked_sub(lost));
+            for span in self.hits.iter_mut().flatten() {
+                span.row -= delta as i32;
+            }
+        }
         if self
             .selected
             .first()
@@ -318,15 +330,21 @@ impl Terminal {
                     Some(Scan::new(self, &query)?)
                 };
                 let overlay = &mut self.frames.overlays;
+                if overlay.query != query || query.is_empty() {
+                    overlay.hits.clear();
+                    overlay.focused = None;
+                }
+                overlay.query = query;
                 overlay.pending = job;
+                overlay.refresh_needed = false;
                 overlay.query_id = id;
-                overlay.hits.clear();
-                overlay.focused = None;
             }
             Find::Clear => {
                 let overlay = &mut self.frames.overlays;
                 overlay.query_id = id;
                 overlay.pending = None;
+                overlay.query.clear();
+                overlay.refresh_needed = false;
                 overlay.hits.clear();
                 overlay.focused = None;
             }
@@ -360,8 +378,18 @@ impl Terminal {
             }
             if done {
                 let overlay = &mut self.frames.overlays;
+                overlay.focused = scan.matches.len().checked_sub(1).map(|last| {
+                    let Some(i) = overlay.focused else {
+                        return last;
+                    };
+                    let pos = overlay.hits[i][0];
+                    scan.matches
+                        .iter()
+                        .position(|hit| (hit[0].row, hit[0].start) == (pos.row, pos.start))
+                        .unwrap_or(i.min(last))
+                });
                 overlay.hits = scan.matches;
-                overlay.focused = overlay.hits.len().checked_sub(1);
+                overlay.refresh_needed = false;
             } else {
                 self.frames.overlays.pending = Some(scan);
             }
