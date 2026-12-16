@@ -35,6 +35,7 @@ def isolation():
     # Some container runtimes and Ubuntu AppArmor profiles disable user namespaces.
     command = ["unshare", "--user", "--map-root-user", "--net"]
     if shutil.which("unshare") and subprocess.run([*command, "true"], stderr=subprocess.DEVNULL).returncode == 0:
+        print("Native build network: isolated", flush=True)
         return command
     print("No user namespaces. Zig --system enforces local packages only. "
           "For network isolation use a network-disabled container.", file=sys.stderr)
