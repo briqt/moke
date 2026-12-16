@@ -7,10 +7,10 @@ import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSessionClient
 
-/** Set once during debug startup. Each new session keeps its chosen engine. */
+/** Read once on startup in debug and validation builds. Each new session keeps its chosen engine. */
 internal var validationVt = false
 internal val terminalEngineFactory: TerminalEngine.Factory
-    get() = if (BuildConfig.DEBUG && validationVt) VtFactory else LegacyEngine.FACTORY
+    get() = if (BuildConfig.ENGINE_SELECTABLE && validationVt) VtFactory else LegacyEngine.FACTORY
 
 internal object VtFactory : TerminalEngine.Factory by LegacyEngine.FACTORY {
     override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,

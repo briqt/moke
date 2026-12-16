@@ -1453,8 +1453,7 @@ public final class TerminalView extends View {
                 selSpans = mTextSelectionCursorController.getSelectionSpans();
             }
             int[] tap = selSpans == null && !isSelectingText() ? mTapHighlightSpans : null;
-            boolean trace = android.os.Trace.isEnabled() &&
-                (getContext().getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            boolean trace = android.os.Trace.isEnabled() && getContext().getApplicationInfo().isProfileableByShell();
             if (trace) android.os.Trace.beginSection(mEmulator.nativeFrames() ? "Terminal.render.vtf1" : "Terminal.render.java");
             try {
                 DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),

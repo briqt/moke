@@ -8,6 +8,10 @@ val netbridgeAar = file("libs/netbridge.aar")
 // 通用核心引擎（Rust + UniFFI）：scripts/build-rust-core.sh 生成，不入库。
 val rustCoreDir = file("libs/rust-core")
 
+// Opt-in profiling builds always use the local debug signature.
+val validation = providers.gradleProperty("moke.validation").orNull.toBoolean()
+val releaseKeyPath = if (validation) null else System.getenv("MOKE_KEYSTORE")
+
 android {
     namespace = "com.briqt.moke"
     compileSdk {
@@ -43,9 +47,8 @@ android {
         // 稳定发布签名：CI 通过 MOKE_* 环境变量（来自 GitHub secrets）注入 keystore。
         // 本地无环境变量时不配置，release 构建回退到 debug 签名，方便本地出包。
         create("release") {
-            val ksPath = System.getenv("MOKE_KEYSTORE")
-            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
-                storeFile = file(ksPath)
+            if (!releaseKeyPath.isNullOrBlank() && file(releaseKeyPath).exists()) {
+                storeFile = file(releaseKeyPath)
                 storePassword = System.getenv("MOKE_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("MOKE_KEY_ALIAS")
                 keyPassword = System.getenv("MOKE_KEY_PASSWORD")
@@ -57,8 +60,14 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            buildConfigField("boolean", "ENGINE_SELECTABLE", "true")
         }
         release {
+            buildConfigField("boolean", "ENGINE_SELECTABLE", validation.toString())
+            if (validation) {
+                applicationIdSuffix = ".review"
+                versionNameSuffix = "-review"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -66,7 +75,7 @@ android {
                 "proguard-rules.pro"
             )
             // 有稳定 keystore 用它（各版本签名一致，可升级安装）；否则回退 debug（本地）。
-            signingConfig = if (!System.getenv("MOKE_KEYSTORE").isNullOrBlank())
+            signingConfig = if (!releaseKeyPath.isNullOrBlank())
                 signingConfigs.getByName("release")
             else
                 signingConfigs.getByName("debug")
@@ -84,6 +93,10 @@ android {
     }
 
     sourceSets {
+        val profilingManifest = "src/validation/AndroidManifest.xml"
+        getByName("debug").manifest.srcFile(profilingManifest)
+        if (validation) getByName("release").manifest.srcFile(profilingManifest)
+
         getByName("test").resources.directories.add("../core/crates/moke-domain/tests/fixtures")
         getByName("test").resources.directories.add("../core/crates/moke-text/tests/fixtures")
         getByName("test").resources.directories.add("../core/crates/moke-ssh/tests/fixtures")
