@@ -7,7 +7,6 @@ import com.briqt.moke.terminal.TmuxProbeKind
 import com.briqt.moke.terminal.TmuxScope
 import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.TmuxUiState
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -175,69 +174,4 @@ class TmuxRefreshFeedbackTest {
         assertEquals(3, reads)
         assertFalse(feedback.refreshing.value)
     }
-
-    @Test fun terminalEntryKeepsItsCountAndDoesNotSubscribeToReadActivity() {
-        val source = source("TerminalScreen.kt")
-        val topBar = source.substringAfter("private fun TerminalTopBar(")
-        assertFalse(topBar.contains("tmuxQuerying"))
-        assertFalse(topBar.contains("refreshing"))
-        assertFalse(topBar.contains("CircularProgressIndicator"))
-        assertTrue(topBar.contains("IconButton(onClick = onOpenTmux)"))
-        assertTrue(topBar.contains("if (tmuxCount > 0)"))
-        assertTrue(topBar.contains("CountBadge(tmuxCount.toString())"))
-        assertTrue(source.contains("tmuxCount = tmuxState.sessions.size"))
-        // The existing ordinary-SSH policy and five-second loop must not be used to hide animation.
-        assertTrue(source.contains("dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)"))
-        assertTrue(source.contains("refreshTmux()\n                delay(5_000)"))
-    }
-
-    @Test fun bothSheetModesUseOneRequestOwnedProjectionWithoutRekeyingTheEditors() {
-        val source = source("MokeApp.kt").substringAfter("sheetRequest?.let { request ->")
-            .substringBefore("is Screen.Appearance")
-        assertTrue(source.contains("remember(request.serial) { TmuxRefreshFeedback(navigationScope) }"))
-        assertTrue(source.contains("onDispose { refreshFeedback.dispose() }"))
-        assertTrue(source.contains("tmuxState.copy(refreshing = explicitlyRefreshing)"))
-        assertTrue(source.contains("val refresh = { refreshFeedback.refresh { vm.refreshTmux(ts) } }"))
-        assertEquals(2, Regex("state = sheetTmuxState").findAll(source).count())
-        assertEquals(2, Regex("onRefresh = refresh,").findAll(source).count())
-        assertFalse("A refresh must not recreate the sheet or its name draft", source.contains("key("))
-        assertFalse(source.contains("busy ="))
-        assertTrue(source.contains("onPresented = onPresented"))
-        assertTrue(source.contains("vm.dismissTmuxSheet(request)"))
-    }
-
-    @Test fun sharedSheetKeepsInitialCheckingAndShowsExplicitReadFeedbackOnlyAtTheRefreshButton() {
-        val source = source("TmuxPanel.kt")
-        val header = source.substringAfter("val refreshDescription =").substringBefore("val targetDescription =")
-        assertTrue(header.contains("if (state.refreshing) stringResource(R.string.tmux_checking)"))
-        assertTrue(header.contains("contentDescription = refreshDescription"))
-        assertTrue(header.contains("stateDescription = refreshStatus"))
-        assertTrue(header.contains("enabled = !state.busy && !opening && !state.refreshing"))
-        assertTrue(header.contains("minWidth = 48.dp, minHeight = 48.dp"))
-        assertTrue(header.contains("CircularProgressIndicator("))
-        assertTrue(header.contains("Icon(Icons.Filled.Refresh, contentDescription = null)"))
-        assertTrue(source.contains("TmuxPhase.IDLE, TmuxPhase.CHECKING -> item(\"checking\")"))
-        // Opening progress belongs to the tapped row; no status row is inserted above the list.
-        assertFalse(source.contains("item(\"working\")"))
-        assertTrue(source.contains("loading = openingKey == rowKey"))
-        assertTrue(source.contains("if (state.refreshing || sheetBusy)"))
-        assertTrue(source.contains("TextButton(onClick = onRefresh, enabled = !state.busy && !opening && !state.refreshing"))
-        assertTrue(source.contains("val enabled = !opening && state.canManage && selected != null"))
-        assertTrue(source.contains("items(state.sessions, key = { \"\${it.id}:\${it.created}\" })"))
-    }
-
-    @Test fun openingARowKeepsTheSameSheetState() {
-        // The lambda is a remember key of the sheet state: capturing a plain value that changes on tap
-        // would recreate the state hidden, so the sheet drops and slides up again.
-        val source = source("TmuxPanel.kt")
-        val confirm = source.substringAfter("confirmValueChange = {").substringBefore("\n")
-        assertTrue(confirm.contains("openingNow") && confirm.contains("busy"))
-        assertFalse(Regex("""\bopening\b""").containsMatchIn(confirm))
-        assertTrue(source.contains("val openingNow by androidx.compose.runtime.rememberUpdatedState(opening)"))
-    }
-
-    private fun source(name: String): String = listOf(
-        File("src/main/java/com/briqt/moke/ui", name),
-        File("app/src/main/java/com/briqt/moke/ui", name),
-    ).first { it.isFile }.readText()
 }

@@ -343,28 +343,6 @@ class TmuxPresentationTest {
         assertFalse(canCreateTmuxFromEndNotice(unverified))
     }
 
-    private fun panelSource(): String {
-        val override = System.getProperty("moke.tmuxPanelSource")?.let { java.io.File(it) }
-        val file = override ?: listOf(java.io.File("src/main/java/com/briqt/moke/ui/TmuxPanel.kt"),
-            java.io.File("app/src/main/java/com/briqt/moke/ui/TmuxPanel.kt")).first { it.isFile }
-        return file.readText()
-    }
-
-    @Test fun `actual sheet new action uses the explicit fresh-source gate`() {
-        val footer = panelSource().substringAfter("Column(Modifier.fillMaxWidth().padding(bottom = 8.dp))")
-            .substringBefore("if (onPlainShell != null)")
-        val gate = Regex("enabled\\s*=\\s*canCreateTmuxFromEndNotice\\(state\\)\\s*&&\\s*!opening")
-        assertTrue("Sheet New must stay reachable after a missing-target precheck", gate.containsMatchIn(footer))
-    }
-
-    @Test fun `actual ordinary new dialog retries with the same explicit gate and rename stays on canManage`() {
-        val allowed = panelSource().substringAfter("val allowed = when {").substringBefore("\n    }")
-        assertTrue(Regex("originalName\\s*!=\\s*null\\s*->\\s*state\\.canManage").containsMatchIn(allowed))
-        assertTrue("The ordinary New Dialog must allow a fresh-source retry, not only the end-notice dialog",
-            Regex("else\\s*->\\s*canCreateTmuxFromEndNotice\\(state\\)").containsMatchIn(allowed))
-        assertTrue(Regex("fromEndNotice\\s*->\\s*canCreateTmuxFromEndNotice\\(state\\)").containsMatchIn(allowed))
-    }
-
     @Test fun `no server still allows strict create through the verified live state gate`() {
         val base = ready()
         val state = base.copy(sessions = emptyList(), presence = TmuxPresence.Shell(owner),

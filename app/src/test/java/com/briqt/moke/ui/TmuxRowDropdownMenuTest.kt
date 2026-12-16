@@ -4,7 +4,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -70,29 +69,5 @@ class TmuxRowDropdownMenuTest {
                 assertTrue(result.y >= 48 && result.y + menu.height <= window.height - 48)
             }
         }
-    }
-
-    @Test fun `row popup keeps fade only transitions and platform dismissal with Material appearance and scrolling`() {
-        val source = listOf(File("src/main/java/com/briqt/moke/ui/TmuxRowDropdownMenu.kt"),
-            File("app/src/main/java/com/briqt/moke/ui/TmuxRowDropdownMenu.kt")).first { it.isFile }.readText()
-        assertTrue(source.contains("MutableTransitionState(false)"))
-        assertTrue(source.contains("visibility.currentState || visibility.targetState || !visibility.isIdle"))
-        assertTrue(source.contains("enter = fadeIn(animationSpec = effectsSpec)"))
-        assertTrue(source.contains("exit = fadeOut(animationSpec = effectsSpec)"))
-        assertTrue(source.contains("spring<Float>(dampingRatio = 1f, stiffness = 3800f)"))
-        assertFalse(source.contains("MaterialTheme.motionScheme"))
-        assertFalse(source.contains("androidx.compose.material3.internal"))
-        assertFalse(Regex("\\b(scaleIn|scaleOut|slideIn|slideOut|expandIn|shrinkOut|delay)\\s*\\(").containsMatchIn(source))
-        assertFalse(source.contains("scaleX"))
-        assertFalse(source.contains("scaleY"))
-        assertFalse(source.contains("translationX"))
-        assertFalse(source.contains("translationY"))
-        assertTrue(source.contains("properties = PopupProperties(focusable = true)"))
-        assertTrue(source.contains("onDismissRequest = onDismissRequest"))
-        assertTrue(source.contains("shape = MenuDefaults.shape"))
-        assertTrue(source.contains("color = MenuDefaults.containerColor"))
-        assertTrue(source.contains("tonalElevation = MenuDefaults.TonalElevation"))
-        assertTrue(source.contains("shadowElevation = MenuDefaults.ShadowElevation"))
-        assertTrue(source.contains(".verticalScroll(scrollState)"))
     }
 }

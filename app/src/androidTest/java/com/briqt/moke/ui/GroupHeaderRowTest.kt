@@ -67,20 +67,13 @@ class GroupHeaderRowTest {
     )
 
     @Test
-    fun narrowHeadersKeepWholeRowDragZonesAndFullAccessibilityNames() {
-        withFixture(names, fontScale = 1f) { fixture ->
-            assertHeaderAndDragZoneBounds(fixture)
-            assertFullNamesAccessible(names)
-            captureEvidence("normal.png")
-        }
-    }
-
-    @Test
-    fun largeFontKeepsWholeRowDragZonesAndFullAccessibilityNames() {
-        withFixture(names, fontScale = 2f) { fixture ->
-            assertHeaderAndDragZoneBounds(fixture)
-            assertFullNamesAccessible(names)
-            captureEvidence("large-font.png")
+    fun narrowHeadersKeepWholeRowDragZonesAndFullAccessibilityNamesAtBothFontSizes() {
+        for ((scale, evidence) in listOf(1f to "normal.png", 2f to "large-font.png")) {
+            withFixture(names, fontScale = scale) { fixture ->
+                assertHeaderAndDragZoneBounds(fixture)
+                assertFullNamesAccessible(names)
+                captureEvidence(evidence)
+            }
         }
     }
 

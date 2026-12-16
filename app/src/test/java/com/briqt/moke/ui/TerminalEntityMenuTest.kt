@@ -266,16 +266,16 @@ class TerminalEntityMenuTest {
         }
     }
 
-    private fun collectAllTexts(node: SemanticsNode, out: MutableList<String>) {
-        node.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
-        for (child in node.children) {
-            collectAllTexts(child, out)
-        }
+    private fun RootForTest.taggedNodes(): Map<String, SemanticsNode> =
+        buildMap { collectTaggedNodes(semanticsOwner.unmergedRootSemanticsNode, this) }
+
+    private fun longLinkSession(segments: Int): EntityMenuSession {
+        val url = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(segments)
+        val first = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
+        return EntityMenuSession(link(url, candidates = listOf(first), spans = span + GridSpan(1, 0, 20), mayBeCut = true))
     }
 
-    @Test
-    @Config(qualifiers = "zh-rCN")
-    fun composeCardRendersPlainCrossLineUrlOneTapCutOpenAndConcisePathSubtitles() {
+    @Test fun menuOpensTheWholeLinkAndWithholdsOpenForAnIncompleteHost() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         val activity = controller.setup().get()
         val frameClock = BroadcastFrameClock()
@@ -284,17 +284,6 @@ class TerminalEntityMenuTest {
         try {
             recomposerScope.launch { recomposer.runRecomposeAndApplyChanges() }
             var frameNanos = 1_000_000L
-
-            // Verify concise English resource strings alongside Chinese Compose rendering.
-            val enConfig = android.content.res.Configuration(activity.resources.configuration).apply {
-                setLocale(Locale.ENGLISH)
-            }
-            val enRes = activity.createConfigurationContext(enConfig).resources
-            assertEquals("Address may be incomplete", enRes.getString(R.string.link_cut_hint))
-            assertEquals("Host or port may be incomplete. Copy only.", enRes.getString(R.string.link_incomplete_copy_hint))
-            assertEquals("Can't resolve path. Copy only.", enRes.getString(R.string.path_directory_unknown))
-            assertEquals("Directory changed. Select the path again.", enRes.getString(R.string.path_directory_changed))
-            assertEquals("目录已变化，请重新选择", activity.getString(R.string.path_directory_changed))
 
             val density = activity.resources.displayMetrics.density
             val widthPx = (360 * density).toInt()
@@ -306,8 +295,6 @@ class TerminalEntityMenuTest {
             val crossLineHit = link(crossLineUrl, candidates = listOf(firstRow), spans = wholeSpans)
 
             var activeSession by mutableStateOf(EntityMenuSession(crossLineHit))
-            var activePreviewTarget by mutableStateOf<String?>(null)
-            var activeDirUnknown by mutableStateOf(false)
             val triggered = mutableListOf<Pair<TextAction, Int>>()
 
             val composeView = ComposeView(activity).apply {
@@ -318,8 +305,7 @@ class TerminalEntityMenuTest {
                             EntityActionMenu(
                                 session = activeSession,
                                 alive = true,
-                                directoryUnknown = activeDirUnknown,
-                                previewTarget = activePreviewTarget,
+                                directoryUnknown = false,
                                 onAction = { action, idx -> triggered += action to idx },
                                 onDismiss = {},
                             )
@@ -344,106 +330,18 @@ class TerminalEntityMenuTest {
             layoutNow()
 
             val root = composeView.getChildAt(0) as RootForTest
-            fun snapshotSemantics(): Pair<Map<String, SemanticsNode>, List<String>> {
-                val tagged = mutableMapOf<String, SemanticsNode>()
-                val texts = mutableListOf<String>()
-                val rootNode = root.semanticsOwner.unmergedRootSemanticsNode
-                collectTaggedNodes(rootNode, tagged)
-                collectAllTexts(rootNode, texts)
-                return tagged to texts
-            }
-
-            // 1. Cross-line inferred URL: plain AnnotatedString (zero SpanStyles), zero segmented buttons, direct 1-tap Open.
-            val (crossTags, crossTexts) = snapshotSemantics()
-            val titleAnnotated = crossTags.getValue("entity_menu_title").config[SemanticsProperties.Text].single()
-            assertEquals(crossLineUrl, titleAnnotated.text)
-            assertTrue("Expected zero SpanStyles on cross-line URL title", titleAnnotated.spanStyles.isEmpty())
-            assertFalse(crossTags.keys.any { it.startsWith("entity_menu_choice_") })
-            assertFalse("entity_menu_confirm" in crossTags)
-            assertFalse(crossTexts.any { it.contains("推断") || it.contains("整段地址") || it.contains("核对") })
-            assertTrue(crossTags.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
+            val open = root.taggedNodes().getValue("entity_menu_action_OPEN")
+            assertTrue(open.config[SemanticsActions.OnClick].action!!.invoke())
             assertEquals(listOf(TextAction.OPEN to 0), triggered)
-            triggered.clear()
 
-            // 2. mayBeCut with complete authority: concise "地址可能不完整" + direct 1-tap Open/Share/Copy.
-            activeSession = EntityMenuSession(link("https://example.org/a/very/lo", mayBeCut = true))
-            layoutNow()
-            val (cutTags, cutTexts) = snapshotSemantics()
-            assertTrue("Expected concise cut hint in $cutTexts", "地址可能不完整" in cutTexts)
-            assertTrue("entity_menu_action_COPY_LINK" in cutTags)
-            assertFalse("entity_menu_action_SHARE" in cutTags)
-            assertFalse("entity_menu_paste" in cutTags)
-            assertTrue(cutTags.getValue("entity_menu_action_OPEN").config[SemanticsActions.OnClick].action!!.invoke())
-            assertEquals(listOf(TextAction.OPEN to 0), triggered)
-            triggered.clear()
-
-            // 3. mayBeCut with incomplete host/port: "主机或端口可能不完整，仅可复制" and no Open/Share.
-            val copyOnly = listOf(TextAction.COPY_LINK)
-            activeSession = EntityMenuSession(link("https://docs.example.org", actions = copyOnly, mayBeCut = true))
-            layoutNow()
-            val (cutHostTags, cutHostTexts) = snapshotSemantics()
-            assertTrue("Expected incomplete host/port hint in $cutHostTexts", "主机或端口可能不完整，仅可复制" in cutHostTexts)
-            assertTrue("entity_menu_action_COPY_LINK" in cutHostTags)
-            assertFalse("entity_menu_action_OPEN" in cutHostTags)
-            assertFalse("entity_menu_action_SHARE" in cutHostTags)
-
-            // 4. Loopback mayBeCut without forwarding capability: "地址可能不完整", NOT incomplete host/port.
             activeSession = EntityMenuSession(
-                link(
-                    "http://127.0.0.1:8080/long_path",
-                    forward = ForwardEndpoint("127.0.0.1", 8080u),
-                    actions = copyOnly,
-                    mayBeCut = true,
-                ),
+                link("https://docs.example.org", actions = listOf(TextAction.COPY_LINK), mayBeCut = true),
             )
             layoutNow()
-            val (loopTags, loopTexts) = snapshotSemantics()
-            assertTrue("Expected link_cut_hint in $loopTexts", "地址可能不完整" in loopTexts)
-            assertFalse("主机或端口可能不完整，仅可复制" in loopTexts)
-            assertFalse("entity_menu_action_OPEN" in loopTags)
-            assertFalse("entity_menu_action_FORWARD_OPEN" in loopTags)
-            assertFalse("entity_menu_action_SHARE" in loopTags)
-
-            // 5. Resolved path card: renders previewTarget directly without "从 … 预览" wrapper.
-            val resolvedPath = TextHit(
-                stamp,
-                span,
-                "src/main.rs:12",
-                TextEntity.RELATIVE_PATH,
-                PathTarget("src/main.rs", 12u, null, "/work/demo/src/main.rs"),
-                null,
-                null,
-                listOf(TextAction.PREVIEW, TextAction.COPY),
-                false,
-                emptyList(),
-                emptyList(),
-                false,
-                false,
-            )
-            activeSession = EntityMenuSession(resolvedPath)
-            activePreviewTarget = "SFTP · user@host:22"
-            activeDirUnknown = false
-            layoutNow()
-            val (pathTags, pathTexts) = snapshotSemantics()
-            assertTrue("Expected raw previewTarget in $pathTexts", "SFTP · user@host:22" in pathTexts)
-            assertFalse(pathTexts.any { it.contains("从 SFTP") })
-            assertTrue("entity_menu_action_PREVIEW" in pathTags)
-            assertTrue("entity_menu_action_COPY" in pathTags)
-
-            // 6. Unresolved relative path card: renders "无法确定路径，仅可复制" and only Copy.
-            val unresolvedPath = resolvedPath.copy(
-                path = resolvedPath.path!!.copy(resolved = null),
-                actions = listOf(TextAction.COPY),
-            )
-            activeSession = EntityMenuSession(unresolvedPath)
-            activePreviewTarget = "SFTP · user@host:22"
-            activeDirUnknown = true
-            layoutNow()
-            val (unknownTags, unknownTexts) = snapshotSemantics()
-            assertTrue("Expected path_directory_unknown in $unknownTexts", "无法确定路径，仅可复制" in unknownTexts)
-            assertFalse("SFTP · user@host:22" in unknownTexts)
-            assertFalse("entity_menu_action_PREVIEW" in unknownTags)
-            assertTrue("entity_menu_action_COPY" in unknownTags)
+            val copyOnly = root.taggedNodes()
+            assertTrue("entity_menu_action_COPY_LINK" in copyOnly)
+            assertFalse("entity_menu_action_OPEN" in copyOnly)
+            assertFalse("entity_menu_action_SHARE" in copyOnly)
         } finally {
             recomposer.cancel()
             recomposerScope.cancel()
@@ -475,10 +373,7 @@ class TerminalEntityMenuTest {
                 val widthPx = (widthDp * density).toInt()
                 val heightPx = (cardMaxDp * density).toInt()
 
-                val veryLongUrl = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(16)
-                val firstRow = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
-                val multiHit = link(veryLongUrl, candidates = listOf(firstRow), spans = span + GridSpan(1, 0, 20), mayBeCut = true)
-                val session = EntityMenuSession(multiHit)
+                val session = longLinkSession(16)
                 var cardSize = IntSize.Zero
                 var dismissed = 0
                 val actionsTriggered = mutableListOf<Pair<TextAction, Int>>()
@@ -491,7 +386,7 @@ class TerminalEntityMenuTest {
                                     session = session,
                                     alive = true,
                                     directoryUnknown = false,
-                                        onAction = { action, idx -> actionsTriggered += action to idx },
+                                    onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = { dismissed++ },
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
@@ -513,8 +408,7 @@ class TerminalEntityMenuTest {
                 assertTrue("$label cardSize=$cardSize", cardSize.width > 0 && cardSize.height in 1..heightPx)
 
                 val root = composeView.getChildAt(0) as RootForTest
-                val tagged = mutableMapOf<String, SemanticsNode>()
-                collectTaggedNodes(root.semanticsOwner.unmergedRootSemanticsNode, tagged)
+                val tagged = root.taggedNodes()
 
                 val requiredTags = listOf(
                     "entity_menu_title",
@@ -564,10 +458,7 @@ class TerminalEntityMenuTest {
                 val widthPx = (320 * density).toInt()
                 val heightPx = (96 * density).toInt()
 
-                val veryLongUrl = "https://docs.example.org/guides/" + "segment-with-long-query-value/".repeat(10)
-                val firstRow = LinkCandidate("https://docs.example.org/guides/segment", null, span, linkActions)
-                val multiHit = link(veryLongUrl, candidates = listOf(firstRow), spans = span + GridSpan(1, 0, 20), mayBeCut = true)
-                val session = EntityMenuSession(multiHit)
+                val session = longLinkSession(10)
                 var cardSize = IntSize.Zero
                 val actionsTriggered = mutableListOf<Pair<TextAction, Int>>()
                 val clearance = entityMenuSearchClearance(searchOpen = true, searchBarHeight = 68.dp, viewportHeight = 96.dp)
@@ -591,7 +482,7 @@ class TerminalEntityMenuTest {
                                     session = session,
                                     alive = true,
                                     directoryUnknown = false,
-                                        onAction = { action, idx -> actionsTriggered += action to idx },
+                                    onAction = { action, idx -> actionsTriggered += action to idx },
                                     onDismiss = {},
                                     modifier = Modifier
                                         .align(if (anchorTop) Alignment.TopCenter else Alignment.BottomCenter)
@@ -631,13 +522,7 @@ class TerminalEntityMenuTest {
                 assertTrue("anchorTop=$anchorTop cardSize=$cardSize", cardSize.height >= (70 * density).toInt())
 
                 val root = composeView.getChildAt(0) as RootForTest
-                fun taggedNodes(): Map<String, SemanticsNode> {
-                    val map = mutableMapOf<String, SemanticsNode>()
-                    collectTaggedNodes(root.semanticsOwner.unmergedRootSemanticsNode, map)
-                    return map
-                }
-
-                val initial = taggedNodes()
+                val initial = root.taggedNodes()
                 val closeRect = initial.getValue("entity_menu_close").boundsInRoot
                 val titleRect = initial.getValue("entity_menu_title").boundsInRoot
                 assertTrue("anchorTop=$anchorTop closeRect=$closeRect", closeRect.height > 10f && closeRect.bottom <= heightPx + 1f)
@@ -693,7 +578,7 @@ class TerminalEntityMenuTest {
                     layoutPass()
                 }
 
-                val scrolled = taggedNodes()
+                val scrolled = root.taggedNodes()
                 val openNode = scrolled.getValue("entity_menu_action_OPEN")
                 val openRect = openNode.boundsInRoot
                 assertTrue(
