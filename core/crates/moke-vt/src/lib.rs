@@ -3,6 +3,7 @@
 
 //! Single-owner terminal. No borrowed native view crosses the public boundary.
 
+pub mod engine;
 mod native;
 mod osc;
 mod packed;
