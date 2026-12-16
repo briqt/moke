@@ -42,13 +42,6 @@ for name in files.split(b"\0"):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
 
-# Only the private manifest enables this feature. Cargo metadata, both
-# builds and the binding generator must agree on the dependency graph.
-manifest = project / "core/crates/moke-ffi/Cargo.toml"
-text = manifest.read_text()
-if text.count("[features]\n") != 1:
-    raise SystemExit("missing feature table")
-manifest.write_text(text.replace("[features]\n", '[features]\ndefault = ["vt-review"]\n'))
 PYTHON
 mkdir -p "$project/app/libs" "$project/app/src/main/jniLibs/arm64-v8a"
 aar="$(readlink -f app/libs/netbridge.aar)"
@@ -93,16 +86,11 @@ androidComponents.beforeVariants { variant ->
 }
 KTS
 
-# The Rust source fingerprint covers the private manifest, tool and package
-# pins, target options, build scripts, notices and both static archives.
-export MOKE_VT_NATIVE="$project/core/crates/moke-vt/native"
-mkdir -p "$MOKE_VT_NATIVE"
-cp scripts/vt-review/{build.sh,native.py,inputs.lock.json,regional-indicators.patch,stream-guards.patch} "$MOKE_VT_NATIVE/"
-python3 "$MOKE_VT_NATIVE/native.py" "$MOKE_VT_NATIVE"
 if [[ -n "$captures" ]]; then
+    export MOKE_VT_NATIVE="$project/build/vt-native"
+    python3 scripts/vt/native.py build "$MOKE_VT_NATIVE"
     exec bash scripts/vt-review/host.sh "$captures"
 fi
-cp "$MOKE_VT_NATIVE/NOTICES.txt" app/src/main/assets/vt-notices.txt
 bash scripts/build-rust-core.sh
 if [[ $variant == release ]]; then
     # Compose stack-trace mapping needs a separate offline tool. Keep R8 and

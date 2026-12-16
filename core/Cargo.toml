@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-exclude = ["crates/moke-vt"]
 members = [
+    "crates/moke-vt",
     "crates/moke-domain",
     "crates/moke-pty",
     "crates/moke-ssh",

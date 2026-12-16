@@ -58,28 +58,35 @@ jobs:
           rustup target add aarch64-linux-android
           rustup component add clippy
 
-      - name: Rust cache
+      # Cache only source archives. Reauthenticate before compiling anything.
+      - name: Rust and terminal input cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            build/rust-target/
-          key: rust-${{ runner.os }}-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock') }}
-          restore-keys: |
-            rust-${{ runner.os }}-
+            build/vt-inputs/
+          key: core-${{ runner.os }}-${{ runner.arch }}-aarch64-linux-android30-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock', 'scripts/vt/**', 'scripts/build-rust-core.sh', 'core/crates/moke-vt/build.rs') }}
 
-      - name: Rust tests & clippy
+      - name: Fetch and verify pinned inputs
+        run: |
+          python3 scripts/vt/native.py fetch
+          (cd core && cargo fetch --locked)
+
+      - name: Build host and Android libraries, headers and bindings
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" CARGO_NET_OFFLINE=true bash scripts/build-rust-core.sh
+
+      - name: Rust tests and Clippy
         working-directory: core
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/build/rust-target
+          CARGO_NET_OFFLINE: 'true'
         run: |
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Build Rust core
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-rust-core.sh
+      - name: Compare independently rebuilt core library, Kotlin bindings and notices
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/verify-core-distribution.sh rebuild
 
       - name: Download pinned Go modules
         working-directory: netbridge
@@ -96,6 +103,11 @@ jobs:
 
       - name: Verify 16 KB ELF alignment
         run: bash scripts/verify-elf-alignment.sh apk app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify packaged core and notices
+        run: |
+          bash scripts/test-verify-rust-core.sh
+          bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/debug/app-debug.apk > build/debug-checksums.txt
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace

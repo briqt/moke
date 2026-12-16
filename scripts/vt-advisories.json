@@ -1,0 +1,45 @@
+{
+  "lock_sha256": "25d1d7b2f08785afa096824102667a10ad997b8cdfccd357348c0d1de273164e",
+  "repositories": {
+    "vt": "ghostty-org/ghostty",
+    "zig": "ziglang/zig",
+    "minisign": "jedisct1/minisign",
+    "aro": "Vexu/arocc",
+    "translate_c": "ziglang/translate-c",
+    "uucode": "jacobsandlund/uucode",
+    "highway": "google/highway",
+    "simdutf": "simdutf/simdutf",
+    "wuffs": "google/wuffs"
+  },
+  "zig_news": "https://ziglang.org/news/0.17.1-released/",
+  "updated": {
+    "GHSA-jqr7-69mm-v35h": "2026-10-27T16:42:18Z",
+    "GHSA-2r63-vmw6-3m3c": "2026-10-27T16:41:31Z",
+    "GHSA-w9q4-5jvv-mcv4": "2026-10-28T02:36:04Z",
+    "GHSA-hp9c-qp4q-cpw3": "2026-10-28T02:35:46Z",
+    "GHSA-qjfx-r533-6vx3": "2026-10-27T16:42:20Z",
+    "GHSA-3r5j-c6rj-xq2v": "2026-10-27T16:42:21Z",
+    "GHSA-v8cw-fg4j-jcc4": "2026-10-27T16:41:38Z",
+    "GHSA-mfw9-xcr3-7gfp": "2026-10-27T16:41:36Z",
+    "GHSA-hcr9-7hcr-mjm8": "2026-10-27T16:41:33Z",
+    "GHSA-4hwh-wx3w-3fqg": "2026-10-27T16:41:32Z",
+    "GHSA-mxqx-236q-wrv7": "2026-10-27T16:41:37Z",
+    "GHSA-mhff-mv4q-fp63": "2026-10-27T16:41:40Z",
+    "GHSA-cw69-wm67-5pv8": "2026-10-27T16:41:41Z",
+    "GHSA-4jxv-xgrp-5m3r": "2026-03-09T16:09:00Z",
+    "GHSA-q9fg-cpmh-c78x": "2025-09-15T16:55:51Z",
+    "GHSA-98wc-794w-gjx3": "2025-01-30T22:01:36Z",
+    "GHSA-hfg5-8q2c-crhc": "2024-12-31T21:01:01Z",
+    "GHSA-5hcq-3j4q-4v6p": "2024-12-31T22:35:59Z",
+    "GHSA-pw55-7mm7-cvhh": "2026-09-24T15:09:43Z",
+    "GHSA-2hcf-vh97-g9vq": "2026-09-24T15:09:25Z"
+  },
+  "notes": {
+    "GHSA-pw55-7mm7-cvhh": "simdutf 9.0.0 is in range. Android arm64 is outside the listed kernels. Treat the x86_64 test host as potentially affected. Fixed in 9.2.1.",
+    "GHSA-2hcf-vh97-g9vq": "simdutf 9.0.0 is in range. LASX is outside all build targets. Fixed in 9.2.1.",
+    "GHSA-jqr7-69mm-v35h": "Pinned libghostty-vt includes upstream fix 0af5c9e55c5b790de15aa7c7fcd90472b41c53cd.",
+    "GHSA-w9q4-5jvv-mcv4": "Pinned libghostty-vt includes upstream fix e257bb45e6d4d61c14eacdc717be89c6110f99ff.",
+    "GHSA-qjfx-r533-6vx3": "Pinned libghostty-vt includes upstream fix 65ff54c67df3d55e3ebf4dd31c7afa93c4cfb922.",
+    "GHSA-3r5j-c6rj-xq2v": "Pinned libghostty-vt includes upstream fix 44c4c8f55d49e124f19492402a993978949f1326."
+  }
+}

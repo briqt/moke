@@ -8,6 +8,21 @@
 
 本项目移除了本地 PTY JNI，并修改了会话传输、鼠标与粘贴模式查询、终端通知、排版、滑动处理与滚屏文本查找。具体修改见 [terminal-emulator/README.md](terminal-emulator/README.md) 与 [terminal-view/README.md](terminal-view/README.md)。
 
+## 原生终端引擎
+
+`libmoke_core.so` 静态链接 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0（MIT，Mitchell Hashimoto 与 Ghostty 贡献者）。对应上游提交为 `58deb5fb92503433c9da25047f9e7932b0ef1a2c`。本项目修改了区域指示符宽度、超限链接与八位控制序列处理，补丁和校验值见 [scripts/vt](scripts/vt/inputs.lock.json)。随包许可文本位于 APK 的 `assets/build/NOTICES.txt`。
+
+| 组件 | 许可与用途 |
+|---|---|
+| Zig 0.17.1 | 编译器为构建工具，运行时采用 MIT，随附 musl 版权及许可文本 |
+| Highway 1.2.0 | SIMD 支持，按 BSD-3-Clause 使用 |
+| simdutf 9.0.0 | 内嵌 C++，MIT / Apache-2.0，保留所含第三方声明 |
+| translate_c 2.0.0 | C 接口转换支持，MIT |
+| uucode 0.2.0 | Unicode 数据与文本处理，MIT、Unicode-3.0，含 Björn Höhrmann 许可声明 |
+| RustCrypto base64ct 1.8.3 | Base64 编解码，按 MIT 使用 |
+
+构建与校验工具包括 aro（MIT、Unicode-3.0）、Minisign 2.0.1（ISC）及 Rust cc 1.13.0（MIT / Apache-2.0）。上游依赖归档还包含 wuffs，构建时关闭 Kitty 图形并在校验后移除此包，不链接该编解码器。获取、验签和复建步骤见[贡献指南](CONTRIBUTING.zh-CN.md)。
+
 ## 随 APK 分发的字体
 
 字体位于 `app/src/main/res/font/`。

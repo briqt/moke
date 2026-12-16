@@ -12,6 +12,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_DIR="$REPO_ROOT/core"
 OUT="$REPO_ROOT/app/libs/rust-core"
 WORK="$REPO_ROOT/build/rust-target"
+ASSET="$REPO_ROOT/app/src/main/assets/build/NOTICES.txt"
 VERIFY="$REPO_ROOT/scripts/verify-rust-core.sh"
 NDK_VERSION="30.0.16248370"
 
@@ -60,7 +61,9 @@ case "$(uname -s)" in
     ;;
 esac
 
-TC="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+# Upstream's Zig build also consults ANDROID_NDK_HOME.
+export ANDROID_NDK_HOME="$(cd "$NDK" && pwd -P)"
+TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
 CLANG="$TC/bin/aarch64-linux-android30-clang"
 READELF="$TC/bin/llvm-readelf"
 STRIP="$TC/bin/llvm-strip"
@@ -186,15 +189,25 @@ if bad:
     sys.exit(1)
 PY
 
+echo "==> 验签并离线构建 libghostty-vt"
 mkdir -p "$WORK" "$(dirname "$OUT")/rust-core-artifacts"
 STAGE="$(mktemp -d "$(dirname "$OUT")/rust-core-artifacts/gen.XXXXXXXX")"
 mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/host" "$STAGE/kotlin"
+
+export MOKE_VT_NATIVE="$STAGE/native"
+python3 "$REPO_ROOT/scripts/vt/native.py" build "$MOKE_VT_NATIVE"
 
 export CARGO_TARGET_DIR="$WORK"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
 SEP=$'\x1f'
 COMMON_REMAP="--remap-path-prefix=${REPO_ROOT}=.${SEP}--remap-path-prefix=${CARGO_HOME_DIR}=/cargo${SEP}--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup"
+
+# Normalize registry and mirror names in file!() and panic locations.
+for registry in "$CARGO_HOME_DIR"/registry/src/*; do
+  [ -d "$registry" ] || continue
+  COMMON_REMAP+="$SEP--remap-path-prefix=$registry=/cargo/src"
+done
 
 echo "==> 构建本机测试动态库（rustc $want，$HOST_LIB_NAME）"
 (
@@ -216,6 +229,16 @@ echo "==> 构建 Android arm64-v8a 动态库（NDK $NDK_VERSION，API 30，16 KB
 ANDROID_RAW_SO="$WORK/aarch64-linux-android/release/libmoke_core.so"
 ANDROID_SO="$STAGE/jniLibs/arm64-v8a/libmoke_core.so"
 cp -f "$ANDROID_RAW_SO" "$ANDROID_SO"
+
+# Verify the engine was pulled into the actual shared object before stripping.
+"$TC/bin/llvm-nm" --defined-only "$ANDROID_RAW_SO" | grep -E ' [Tt] ghostty_terminal_new$' >/dev/null || {
+  echo "Missing statically linked terminal engine" >&2
+  exit 1
+}
+if "$READELF" -d "$ANDROID_RAW_SO" | grep -E 'NEEDED.*ghostty' >/dev/null; then
+  echo "Unexpected dynamic terminal dependency" >&2
+  exit 1
+fi
 
 echo "==> 生成 UniFFI Kotlin 强类型绑定"
 (
@@ -243,13 +266,22 @@ for line in sys.stdin:
 if not loads:
     print("ERROR: no PT_LOAD segments found in libmoke_core.so", file=sys.stderr)
     sys.exit(1)
-bad = [raw for raw, align in loads if align < 16384]
+bad = [raw for raw, align in loads if align < 16384 or align % 16384 or
+       (int(raw.split()[2], 0) - int(raw.split()[1], 0)) % 16384]
 if bad:
-    print("ERROR: libmoke_core.so PT_LOAD alignment < 16 KB:", file=sys.stderr)
+    print("ERROR: libmoke_core.so invalid PT_LOAD alignment or page offset:", file=sys.stderr)
     for raw in bad:
         print(raw, file=sys.stderr)
     sys.exit(1)
 '
+
+# The APK asset follows the same atomic generation switch as the libraries.
+mkdir -p "$(dirname "$ASSET")"
+asset_target="../../../../libs/rust-core/native/NOTICES.txt"
+if [ ! -L "$ASSET" ]; then
+  ln -s "$asset_target" "$ASSET"
+fi
+[ "$(readlink "$ASSET")" = "$asset_target" ] || { echo "Unexpected asset: $ASSET"; exit 1; }
 
 bash "$VERIFY" record "$STAGE" "$inputs"
 

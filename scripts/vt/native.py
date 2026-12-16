@@ -1,0 +1,208 @@
+"""Build the two static archives offline from pinned release files."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+LOCK = json.loads((HERE / "inputs.lock.json").read_text())
+CACHE = Path(os.environ.get("MOKE_VT_ROOT", HERE.parents[1] / "build/vt-inputs")).resolve()
+HOST = {("Darwin", "arm64"): "aarch64-macos",
+        ("Linux", "x86_64"): "x86_64-linux-gnu"}.get((platform.system(), platform.machine()))
+if not HOST:
+    sys.exit("Expected macOS arm64 or Linux x86_64")
+MINI, ZIG = (LOCK[k] | LOCK[k][HOST] for k in ("minisign", "zig"))
+VT = LOCK["vt"]
+
+
+def isolation():
+    if HOST == "aarch64-macos":
+        return ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"
+                "(allow network* (local unix-socket)(remote unix-socket))"]
+    # Some container runtimes and Ubuntu AppArmor profiles disable user namespaces.
+    command = ["unshare", "--user", "--map-root-user", "--net"]
+    if shutil.which("unshare") and subprocess.run([*command, "true"], stderr=subprocess.DEVNULL).returncode == 0:
+        return command
+    print("No user namespaces. Zig --system enforces local packages only. "
+          "For network isolation use a network-disabled container.", file=sys.stderr)
+    return []
+
+
+def require(ok, what):
+    if not ok:
+        raise SystemExit(f"Verification failed: {what}")
+
+
+def verify(path, expected):
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == expected, path)
+    return path
+
+
+def inputs():
+    for tool in (MINI, ZIG):
+        yield tool["version"], tool["url"], tool["sha256"]
+    for name, digest in VT["files"].items():
+        yield VT["version"], VT["base_url"] + name, digest
+    for url, digest in LOCK["notices"].items():
+        yield VT["version"], url, digest
+
+
+def snapshot(work, download):
+    # Authenticate and extract the same private copies, even on a shared cache hit.
+    for version, url, digest in inputs():
+        suffixes = ("",) if url in LOCK["notices"] else ("", ".minisig")
+        for suffix in suffixes:
+            name = Path(url).name + suffix
+            cached = CACHE / version / name
+            if download and not cached.exists():
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=cached.parent) as tmp:
+                    path = Path(tmp) / name
+                    subprocess.run(["curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3",
+                                    "-o", path, url + suffix], check=True)
+                    if not suffix:
+                        verify(path, digest)
+                    path.replace(cached)
+            require(cached.is_file(), f"{cached} (run python3 scripts/vt/native.py fetch)")
+            shutil.copyfile(cached, work / name)
+            if not suffix:
+                verify(work / name, digest)
+
+
+def authenticate(work):
+    archive = work / Path(MINI["url"]).name
+    verifier = work / "minisign"
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as z:
+            verifier.write_bytes(z.read("minisign"))
+    else:
+        with tarfile.open(archive) as t:
+            verifier.write_bytes(t.extractfile("minisign-linux/x86_64/minisign").read())
+    verify(verifier, MINI["binary_sha256"]).chmod(0o700)
+    for entry in (MINI, ZIG, VT):
+        files = entry["files"] if entry is VT else [Path(entry["url"]).name]
+        for name in files:
+            subprocess.run([verifier, "-Vm", work / name, "-P", entry["key"]], check=True)
+
+    sums = dict(line.split()[::-1] for line in (work / "SHA256SUMS").read_text().splitlines())
+    for name, digest in VT["files"].items():
+        if name != "SHA256SUMS":
+            require(sums.get(name) == digest, name)
+    with tarfile.open(work / f"libghostty-vt-{VT['version']}.tar.gz") as archive:
+        require(archive.pax_headers.get("comment") == VT["commit"], "source commit")
+
+
+def prepare(work, offline):
+    # Always extract verified archives. Never reuse writable source or compiler trees.
+    for entry in (ZIG, VT):
+        names = VT["files"] if entry is VT else [Path(ZIG["url"]).name]
+        for name in names:
+            if name != "SHA256SUMS":
+                subprocess.run(["tar", "-xf", work / name, "-C", work], check=True)
+    zig = verify(work / Path(ZIG["url"]).name.removesuffix(".tar.xz") / "zig", ZIG["binary_sha256"])
+    src = work / f"libghostty-vt-{VT['version']}"
+    deps = src.with_name(src.name + "-deps")
+    packages = json.loads((src / "deps/libghostty-vt-third-party.json").read_text())["third_party"]
+    require(packages == [{k: v for k, v in p.items() if k != "archive_sha256"}
+                         for p in LOCK["packages"]], "dependency and license manifest")
+    archives = json.loads((src / "deps/packages.json").read_text())
+    for package in LOCK["packages"]:
+        if "archive_sha256" in package:
+            entry = archives[package["hash"]]
+            digest = base64.b64encode(bytes.fromhex(package["archive_sha256"])).decode("ascii")
+            require(entry["url"] == package["url"] and entry["hash"] == "sha256-" + digest,
+                    package["name"] + " archive metadata")
+    dirs = {p["name"]: deps / p["hash"] for p in packages if "hash" in p}
+    require(set(dirs.values()) == set(deps.iterdir()), "offline package set")
+    for path in dirs.values():
+        actual = subprocess.check_output([*offline, zig, "fetch", path], cwd=work, text=True)
+        require(actual.strip() == path.name, path.name)
+        print(path.name, flush=True)
+    # Keep the optional prerelease codec out of the system package directory.
+    dirs["wuffs"].rename(work / "unused")
+    return zig, src, deps, dirs
+
+
+def notices(work, src, dirs):
+    simd = src / "pkg/simdutf/vendor"
+    zig = work / Path(ZIG["url"]).name.removesuffix(".tar.xz")
+    header = (simd / "simdutf.h").read_text()
+    start = header.index("/* From\nhttps://github.com/endorno/")
+    extra = header[start:header.index("*/", start) + 2]
+    sections = {
+        "libghostty-vt " + VT["version"] + " (modified, see scripts/vt)": [src / "LICENSE"],
+        "Zig " + ZIG["version"] + " runtime and musl": [
+            zig / "LICENSE", zig / "lib/libc/musl/COPYRIGHT"],
+        "Highway": [dirs["highway"] / "LICENSE-BSD3"],
+        "translate_c": [dirs["translate_c"] / "LICENSE"],
+        "uucode, Unicode and Björn Höhrmann": [
+            dirs["uucode"] / "LICENSE.md", *(work / Path(url).name for url in LOCK["notices"])],
+        "base64ct": [verify(HERE / "base64ct-MIT.txt", LOCK["base64ct_mit_sha256"])],
+        "aro (build tool)": [dirs["aro"] / "LICENSE", dirs["aro"] / "LICENSE-UNICODE"],
+        "simdutf and included code": [simd / "LICENSE-MIT", simd / "LICENSE-APACHE"],
+    }
+    parts = [part for name, paths in sections.items()
+             for part in ["== " + name + " ==", *(p.read_text() for p in paths)]]
+    return "\n\n".join(parts + [extra]) + "\n"
+
+
+def build(work, output):
+    # Do not let ambient Zig overrides select a different standard library or runner.
+    for key in list(os.environ):
+        if key.startswith("ZIG_"):
+            del os.environ[key]
+    offline = isolation()
+    patches = [verify(HERE / p["file"], p["sha256"]).read_bytes() for p in LOCK["patches"]]
+    os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(work / "fetch")
+    os.environ["ZIG_LOCAL_CACHE_DIR"] = str(work / "cache")
+    os.environ["GIT_CEILING_DIRECTORIES"] = str(work)
+    zig, src, deps, dirs = prepare(work, offline)
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=error", "-"], cwd=src,
+                   input=b"".join(patches), check=True)
+    for patch in LOCK["patches"]:
+        for name, digest in patch["outputs"].items():
+            verify(src / name, digest)
+    os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(work / "global")
+    output.mkdir(parents=True)
+    (output / "NOTICES.txt").write_text(notices(work, src, dirs))
+    verify(output / "NOTICES.txt", LOCK["notices_sha256"])
+    shutil.copytree(src / "include/ghostty", output / "include/ghostty")
+    for name, target in (("host", HOST), ("android", "aarch64-linux-android.30")):
+        prefix = work / name
+        subprocess.run([*offline, zig, "build", "--system", deps, "--prefix", prefix,
+                        "-Demit-lib-vt", "-Dvt-features=-kitty-graphics", "-Dsimd=true",
+                        "-Dtarget=" + target, "-Dcpu=baseline", "-Doptimize=ReleaseFast",
+                        "-Dstrip=true", "-j1", "--summary", "all"], cwd=src, check=True)
+        dest = output / name
+        dest.mkdir()
+        shutil.copyfile(prefix / "lib/libghostty-vt.a", dest / "libghostty-vt.a")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["fetch"]:
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot(Path(tmp), True)
+            authenticate(Path(tmp))
+    elif len(sys.argv) == 3 and sys.argv[1] == "build":
+        # Stable cache and object paths. Never consume a previous compiler tree.
+        work = HERE.parents[1] / "build/vt-work"
+        try:
+            work.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            sys.exit(f"Busy or interrupted build at {work}. Remove it only if no build is running.")
+        try:
+            snapshot(work, False)
+            authenticate(work)
+            build(work, Path(sys.argv[2]).resolve())
+        finally:
+            shutil.rmtree(work)
+    else:
+        sys.exit("Usage: native.py fetch | build OUTPUT")

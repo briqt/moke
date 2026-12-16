@@ -14,7 +14,7 @@
 
 ## 构建条件
 
-以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Python 3、Git、curl、tar 与 unzip。
+以下命令在仓库根目录执行，需要 Bash、GNU coreutils、Python 3.9 及以上、Git、curl、支持 xz 的 tar 与 unzip。
 
 - **JDK 25**，与 CI 一致；使用仓库自带的 Gradle wrapper。Gradle、Android Gradle Plugin 与 Kotlin 版本锁定在 `gradle/wrapper/gradle-wrapper.properties` 和 `gradle/libs.versions.toml`。
 - **Android SDK 平台 37.2**、锁定的 Android Gradle Plugin 所需的 Build-Tools，以及 **NDK r30（`30.0.16248370`）**。应用支持 Android 11 及以上，仅打包 `arm64-v8a`。
@@ -30,6 +30,26 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 ```
 
 三个 native 构建脚本均接受 `ANDROID_NDK_HOME` 或 `ANDROID_NDK`，前者优先。
+
+## 终端引擎构建输入
+
+宿主支持安装 Xcode 命令行工具的 Apple 芯片 Mac，以及安装 C 编译器的 x86_64 GNU/Linux。Android 目标为 arm64、API 30。Rust 默认启用 `vt`，将 libghostty-vt 静态链入核心库。宿主测试也需要相应的头文件与宿主静态库。
+
+```bash
+python3 scripts/vt/native.py fetch
+(cd core && cargo fetch --locked)
+```
+
+获取脚本只下载缺失文件，默认缓存到 `build/vt-inputs`。将 `MOKE_VT_ROOT` 设置为绝对路径可在多个工作区共享缓存。[输入锁](scripts/vt/inputs.lock.json) 固定 Minisign 2.0.1、Zig 0.17.1、libghostty-vt 1.1.0、依赖包、许可来源与补丁。获取和构建时均先核对 SHA-256，再用锁定的 Minisign 验证发布归档与校验清单的签名。构建时重新解压，核对 Zig 包哈希和许可元数据，应用补丁后核对修改文件与声明摘要。校验失败时删除受影响的缓存文件和对应签名，再重新获取。更新锁之前须核对上游来源。
+
+离线复建时保留上述下载文件和 Cargo 缓存。第二条命令使用新项目目录和独立编译目录，逐字节比较 Android 核心库、Kotlin 绑定与声明。
+
+```bash
+CARGO_NET_OFFLINE=true bash scripts/build-rust-core.sh
+bash scripts/verify-core-distribution.sh rebuild
+```
+
+Zig 通过 `--system` 从本地目录解析依赖。macOS 使用 `sandbox-exec` 禁止联网。Linux 允许非特权用户命名空间时使用独立网络命名空间。若系统禁用此功能，脚本会告警，此时只保证离线解析依赖。如需强制断网，请在禁用网络的容器中构建。
 
 ## 核心模块、网络桥接与 Debug 构建
 
@@ -54,6 +74,7 @@ Debug APK 位于 `app/build/outputs/apk/debug/`。Debug 可以不准备 mosh nat
 bash scripts/build-mosh-native.sh arm64-v8a
 ./gradlew assembleRelease
 bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/release/app-release.apk
+bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/release/app-release.apk
 ```
 
 mosh 脚本从 mosh 1.4.0 源码及锁定的 rjyo/mosh-android 预编译库构建 16 KB 页对齐的 `libmosh-client.so`，输出到 `app/src/main/jniLibs/arm64-v8a/`。修改 mosh native 构建输入后须重建；二进制不入库。
@@ -67,6 +88,7 @@ APK 字体校验按内容核对随包资源，拒绝缺失、额外或内容不�
 ```bash
 ./gradlew testDebugUnitTest lintDebug
 (cd core && cargo test --workspace --locked)
+(cd core && cargo clippy --workspace --all-targets --locked -- -D warnings)
 (cd netbridge && go test -race -count=1 ./...)
 bash scripts/test-verify-rust-core.sh
 bash scripts/test-verify-netbridge.sh
@@ -81,6 +103,8 @@ bash scripts/test-verify-netbridge.sh
 CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接及 Debug 构建、随包字体校验、JVM 测试和 Android Lint。
 
 安全巡检工作流每周检查 Rust、Go 和文件预览模块的依赖漏洞。推送到 `main` 的改动涉及受监测的依赖文件或巡检工作流本身时，也会触发检查。
+
+联网执行 `python3 scripts/audit-vt.py` 可核对原生依赖的上游通告，覆盖 Zig 包和内嵌 C/C++。安全巡检也会执行该命令。遇到新增或修订的通告，请按锁定版本和目标架构评估后再更新 `scripts/vt-advisories.json`。公开通告源可能不完整。simdutf 9.0.0 在 [GHSA-pw55-7mm7-cvhh](https://github.com/simdutf/simdutf/security/advisories/GHSA-pw55-7mm7-cvhh) 所列版本范围内，x86_64 宿主测试请使用可信夹具。
 
 发布工作流另行构建 mosh native、签名，并检查 APK 中的 native 库与字体。
 

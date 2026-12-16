@@ -5,14 +5,23 @@ use std::{env, path::PathBuf};
 
 fn main() {
     let platform = match env::var("TARGET").unwrap().as_str() {
-        "aarch64-apple-darwin" => "host",
+        "aarch64-apple-darwin" | "x86_64-unknown-linux-gnu" => "host",
         "aarch64-linux-android" => "android",
         target => panic!("unsupported target: {target}"),
     };
     println!("cargo:rerun-if-env-changed=MOKE_VT_NATIVE");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .to_owned();
     let root = env::var_os("MOKE_VT_NATIVE")
-        .expect("missing MOKE_VT_NATIVE: use this feature only through scripts/vt-review/build.sh");
-    let root = PathBuf::from(root);
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join("app/libs/rust-core/native"));
+    assert!(
+        root.join("include/ghostty/vt.h").is_file(),
+        "missing native inputs: run bash scripts/build-rust-core.sh first"
+    );
     let dir = root.join(platform);
     let headers = root.join("include");
     println!("cargo:rerun-if-changed={}", headers.display());
@@ -23,6 +32,8 @@ fn main() {
         build.file("src/input_probe.c").define("VT_REPLAY", None);
     }
     build
+        .flag(format!("-ffile-prefix-map={}=/vt", root.display()))
+        .flag(format!("-ffile-prefix-map={}=/moke", repo.display()))
         .include(headers)
         .file("src/bridge.c")
         .std("c11")

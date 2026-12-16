@@ -3,17 +3,31 @@
     "version": "2.0.1",
     "commit": "b9f8a1081cf14b19db99268af3a03288a9bd3f63",
     "key": "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3",
-    "url": "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-macos.zip",
-    "sha256": "ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6",
-    "binary_sha256": "f0bf67c934607dbd08b3933cfeebcd65998a2b67f745fe3fb74b58da002da4d8"
+    "aarch64-macos": {
+      "url": "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-macos.zip",
+      "sha256": "ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6",
+      "binary_sha256": "f0bf67c934607dbd08b3933cfeebcd65998a2b67f745fe3fb74b58da002da4d8"
+    },
+    "x86_64-linux-gnu": {
+      "url": "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz",
+      "sha256": "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d",
+      "binary_sha256": "6f3e974ca588f930b0619063f8d81b99541755c53589b6d81869e126f58e5b0b"
+    }
   },
   "zig": {
     "version": "0.17.1",
     "commit": "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe",
     "key": "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U",
-    "url": "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
-    "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
-    "binary_sha256": "bb6397b497438ce9e9d0d668fbfb42e777082f2b0af87ab06dec5ec928e19df5"
+    "aarch64-macos": {
+      "url": "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
+      "sha256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
+      "binary_sha256": "bb6397b497438ce9e9d0d668fbfb42e777082f2b0af87ab06dec5ec928e19df5"
+    },
+    "x86_64-linux-gnu": {
+      "url": "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+      "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+      "binary_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b"
+    }
   },
   "vt": {
     "version": "1.1.0",
@@ -113,5 +127,7 @@
         "src/terminal/parse_table.zig": "54f8641d409287c2d8dc87dd79b7e9a05f8ff5cc078828d2a7f26d454af5cc3f"
       }
     }
-  ]
+  ],
+  "base64ct_mit_sha256": "2d1c57bff28344b9e698f51063bc8509799cc4c99a4e0cf2aa3f7e7c3e1f9a9d",
+  "notices_sha256": "be40488f485a11992eb079a7fa16066ea54cdbf9504608f976186d4b96c0c820"
 }

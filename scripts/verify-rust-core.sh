@@ -4,7 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$REPO_ROOT/app/libs/rust-core"
-FORMAT="moke-rust-core-v1"
+FORMAT="moke-rust-core-v2"
 
 fail() {
   printf 'rust-core: %s\nRebuild with: bash scripts/build-rust-core.sh\n' "$*" >&2
@@ -26,25 +26,30 @@ fingerprint() {
       core/rust-toolchain.toml \
       scripts/build-rust-core.sh \
       scripts/verify-rust-core.sh
-    find core/crates -type f -print0
+    find core/crates scripts/vt \( -type f -o -type l \) ! -name '*.pyc' -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
     [ -f "$REPO_ROOT/$path" ] || exit 1
     hash="$(file_hash "$REPO_ROOT/$path")" || exit 1
     printf '%s\0%s\0' "$path" "$hash"
-  done | sha256sum | cut -d ' ' -f 1
+  done | { printf '%s\0' "$(uname -s)-$(uname -m)-aarch64-linux-android.30"; cat; } | sha256sum | cut -d ' ' -f 1
 }
 
 output_tree_hash() {
   local dir="$1"
   [ -s "$dir/jniLibs/arm64-v8a/libmoke_core.so" ] || return 1
-  if [ ! -s "$dir/host/libmoke_core.so" ] && [ ! -s "$dir/host/libmoke_core.dylib" ]; then
-    return 1
-  fi
+  local host=so
+  if [ "$(uname -s)" = Darwin ]; then host=dylib; fi
+  [ -s "$dir/host/libmoke_core.$host" ] || return 1
+  [ -s "$dir/native/include/ghostty/vt.h" ] || return 1
+  [ -s "$dir/native/host/libghostty-vt.a" ] || return 1
+  [ -s "$dir/native/android/libghostty-vt.a" ] || return 1
+  [ -s "$dir/native/NOTICES.txt" ] || return 1
   [ -s "$dir/kotlin/com/briqt/moke/core/uniffi/moke_core.kt" ] || return 1
   (
     cd "$dir"
-    find jniLibs host kotlin -type f -print0
+    find jniLibs host kotlin native \( -type f -o -type l \) -print0
   ) | LC_ALL=C sort -z | while IFS= read -r -d '' rel; do
+    [ ! -L "$dir/$rel" ] || exit 1
     hash="$(file_hash "$dir/$rel")" || exit 1
     printf '%s\0%s\0' "$rel" "$hash"
   done | sha256sum | cut -d ' ' -f 1
@@ -54,6 +59,8 @@ check() {
   [ -L "$OUT" ] && [ -d "$OUT" ] || fail 'artifact directory is missing.'
   local resolved stamp inputs actual
   resolved="$(readlink -f -- "$OUT")" || fail 'Cannot resolve rust-core directory.'
+  [ "$(readlink -f -- "$REPO_ROOT/app/src/main/assets/build/NOTICES.txt")" = "$resolved/native/NOTICES.txt" ] ||
+    fail 'packaged notices are missing or stale.'
   stamp="$resolved/rust-core.fingerprint"
   [ -f "$stamp" ] || fail 'fingerprint is missing.'
   [ "$(wc -c < "$stamp")" -le 256 ] || fail 'fingerprint is invalid.'

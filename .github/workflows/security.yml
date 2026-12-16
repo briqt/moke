@@ -10,6 +10,10 @@ on:
     paths:
       - 'core/Cargo.toml'
       - 'core/Cargo.lock'
+      - 'core/crates/moke-vt/**'
+      - 'scripts/vt/**'
+      - 'scripts/vt-advisories.json'
+      - 'scripts/audit-vt.py'
       - 'netbridge/go.mod'
       - 'netbridge/go.sum'
       - 'webviewer/package.json'
@@ -24,6 +28,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Zig packages and bundled C and C++ advisories
+        run: python3 scripts/audit-vt.py
+
   rust-audit:
     runs-on: ubuntu-latest
     steps:
