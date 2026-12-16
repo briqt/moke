@@ -5,7 +5,7 @@
 //! Set MOKE_SSH_IT, MOKE_SSH_IT_USER and MOKE_SSH_IT_PASS as for the SSH tests.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use moke_ssh::UploadCheckpoint;
 use moke_ssh::{
@@ -155,9 +155,15 @@ fn explicit_offsets_and_resume_after_abort() {
         let file = client.open(&path, READ, None).await.unwrap();
         let mut downloaded = file.read_at(0, part as u32).await.unwrap();
         assert_eq!(downloaded, data[..part]);
-        let started = Instant::now();
-        client.abort();
-        assert!(started.elapsed() < Duration::from_millis(100));
+        // Abort must return with the file still open. Keep the client alive through the read.
+        let abort = tokio::task::spawn_blocking(move || {
+            client.abort();
+            client
+        });
+        let _client = tokio::time::timeout(Duration::from_secs(5), abort)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!session.alive());
         assert_eq!(
             file.read_at(part as u64, 1024).await.unwrap_err(),

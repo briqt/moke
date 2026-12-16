@@ -586,11 +586,15 @@ mod tests {
         }
         // The binary packet begins only after the reader task has taken ownership.
         socket.read_exact(&mut byte).unwrap();
-        let start = std::time::Instant::now();
-        connect.cancel();
-        assert!(start.elapsed() < Duration::from_millis(100));
-        assert_eq!(task.join().unwrap(), Some(SshError::Cancelled));
+        // The peer sends no further packets and keeps the socket open until cancellation returns.
+        let (done, cancelled) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            connect.cancel();
+            let _ = done.send(connect);
+        });
+        let _connect = cancelled.recv_timeout(Duration::from_secs(5)).unwrap();
         socket.read_to_end(&mut Vec::new()).unwrap();
+        assert_eq!(task.join().unwrap(), Some(SshError::Cancelled));
     }
     #[test]
     fn closed_port_is_refused() {

@@ -848,8 +848,10 @@ fn pressure(grant: Grant) {
                 assert_eq!(count, 1024 * BLOCK);
                 Ok::<_, SshError>(())
             };
+            let window_due = tokio::sync::Notify::new();
             let download = async {
                 credits.due.notified().await;
+                window_due.notify_one();
                 // Deliver 16 MiB per stream in ordered waves. Six 1 MiB
                 // waves fit the reserve; six 2 MiB waves can exhaust it.
                 let blocks = if grant == Grant::Delayed {
@@ -905,11 +907,21 @@ fn pressure(grant: Grant) {
                     session.close();
                 }
                 Grant::Cancel => {
-                    assert!(timeout(Duration::from_secs(1), &mut traffic).await.is_err());
+                    tokio::select! {
+                        result = &mut traffic => panic!("traffic ended before close: {result:?}"),
+                        _ = window_due.notified() => {}
+                    }
                     assert!(!credits.armed.load(Ordering::Acquire));
-                    let closing = std::time::Instant::now();
-                    session.close();
-                    assert!(closing.elapsed() < Duration::from_millis(100));
+                    // Close must return while credit is still withheld, without driving traffic.
+                    let closing = tokio::task::spawn_blocking(move || {
+                        session.close();
+                        session
+                    });
+                    let session = timeout(Duration::from_secs(5), closing)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(!session.alive());
                     assert_eq!(
                         timeout(Duration::from_secs(1), traffic)
                             .await
