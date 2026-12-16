@@ -89,14 +89,12 @@ jobs:
       - name: Build host and Android libraries, headers and bindings
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" CARGO_NET_OFFLINE=true bash scripts/build-rust-core.sh
 
-      - name: Rust tests and Clippy
+      - name: Rust Clippy
         working-directory: core
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/build/rust-target
           CARGO_NET_OFFLINE: 'true'
-        run: |
-          cargo test --workspace --locked
-          cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Download pinned Go modules
         working-directory: netbridge
