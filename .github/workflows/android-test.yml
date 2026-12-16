@@ -60,7 +60,7 @@ jobs:
           rustup target add aarch64-linux-android
           rustup component add clippy
 
-      # Cache only source archives. Reauthenticate before compiling anything.
+      # Reuse the registry index and check cached archives against their locks before building.
       - name: Rust and terminal input cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -69,6 +69,9 @@ jobs:
             ~/.cargo/registry/cache/
             build/vt-inputs/
           key: core-${{ runner.os }}-${{ runner.arch }}-aarch64-linux-android30-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock', 'scripts/vt/**', 'scripts/build-rust-core.sh', 'core/crates/moke-vt/build.rs') }}
+
+      - name: Verify cached crate archives
+        run: python3 -I scripts/verify-cargo-cache.py
 
       - name: Fetch and verify pinned inputs
         run: |

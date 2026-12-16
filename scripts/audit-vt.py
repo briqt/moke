@@ -1,11 +1,14 @@
 """Check published advisories against the reviewed native input set."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+# Pass the API credential on stdin only for the advisory endpoint.
+TOKEN = os.environ.pop("GITHUB_TOKEN", "")
 HERE = Path(__file__).resolve().parent
 lock = (HERE / "vt/inputs.lock.json").read_bytes()
 review = json.loads((HERE / "vt-advisories.json").read_text())
@@ -23,8 +26,11 @@ if packages.keys() != review["repositories"].keys():
 
 
 def get(url):
-    return subprocess.check_output(["curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3",
-                                    "--max-time", "60", url])
+    args = ["curl", "-q", "--proto", "=https", "-fsS", "--retry", "3", "--max-time", "60"]
+    if TOKEN and url.startswith("https://api.github.com/"):
+        return subprocess.check_output([*args, "--header", "@-", url],
+                                       input=f"Authorization: Bearer {TOKEN}\n".encode())
+    return subprocess.check_output([*args, "-L", url])
 
 
 pending = []

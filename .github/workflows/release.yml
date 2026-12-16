@@ -26,9 +26,6 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
-      - name: Gradle cache
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -56,16 +53,7 @@ jobs:
           rustup target add aarch64-linux-android
           rustup component add clippy
 
-      # Cache only source archives. Reauthenticate before compiling anything.
-      - name: Rust and terminal input cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            build/vt-inputs/
-          key: core-${{ runner.os }}-${{ runner.arch }}-aarch64-linux-android30-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock', 'scripts/vt/**', 'scripts/build-rust-core.sh', 'core/crates/moke-vt/build.rs') }}
-
+      # Download and verify fresh inputs without restoring workflow caches.
       - name: Fetch and verify pinned inputs
         run: |
           python3 scripts/vt/native.py fetch
@@ -90,7 +78,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: netbridge/go.mod
-          cache-dependency-path: netbridge/go.sum
+          cache: false
 
       - name: Download pinned Go modules
         working-directory: netbridge
@@ -122,7 +110,7 @@ jobs:
           MOKE_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
           MOKE_CRASH_REPORT_URL: ${{ secrets.MOKE_CRASH_REPORT_URL }}
           MOKE_CRASH_REPORT_TOKEN: ${{ secrets.MOKE_CRASH_REPORT_TOKEN }}
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew --no-build-cache assembleRelease --stacktrace
 
       # 仅作为 Workflow Artifact 留存供离线 Native Tombstone 符号化，绝不附到公开 Release 资产。
       - name: Archive unstripped Rust symbols (workflow artifact only)

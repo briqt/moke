@@ -1,11 +1,14 @@
 """Build the two static archives offline from pinned release files."""
 import base64
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -207,6 +210,44 @@ def build(work, output):
         shutil.copyfile(prefix / "lib/libghostty-vt.a", dest / "libghostty-vt.a")
 
 
+@contextmanager
+def build_directory(work):
+    # Keep the same lock inode across builds, including during stale-tree cleanup.
+    work.parent.mkdir(parents=True, exist_ok=True)
+    lock = work.with_suffix(".pid")
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+", encoding="ascii") as owner:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"Another build owns {work}")
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, lock)
+        if work.exists():
+            pid = owner.read().strip() if info.st_size < 32 else ""
+            if not pid.isdecimal() or not 0 < int(pid) <= 0x7fffffff:
+                sys.exit(f"Cannot identify the owner of {work}. Check it manually.")
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                shutil.rmtree(work)
+            except PermissionError:
+                sys.exit(f"Cannot check process {pid} for {work}")
+            else:
+                sys.exit(f"Process {pid} still owns {work}")
+
+        owner.seek(0)
+        owner.truncate()
+        owner.write(f"{os.getpid()}\n")
+        owner.flush()
+        work.mkdir(mode=0o700)
+        try:
+            yield
+        finally:
+            shutil.rmtree(work)
+            owner.truncate(0)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["fetch"]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,15 +256,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "build":
         # Stable cache and object paths. Never consume a previous compiler tree.
         work = HERE.parents[1] / "build/vt-work"
-        try:
-            work.mkdir(mode=0o700, parents=True)
-        except FileExistsError:
-            sys.exit(f"Busy or interrupted build at {work}. Remove it only if no build is running.")
-        try:
+        with build_directory(work):
             snapshot(work, False)
             authenticate(work)
             build(work, Path(sys.argv[2]).resolve())
-        finally:
-            shutil.rmtree(work)
     else:
         sys.exit("Usage: native.py fetch | build OUTPUT")
