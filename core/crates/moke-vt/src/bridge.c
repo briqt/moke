@@ -12,41 +12,59 @@ typedef struct {
     GhosttyTerminal term;
     GhosttyRenderState render;
     GhosttyRenderStateRowIterator iterator;
-    GhosttyTrackedGridRef top;
+    GhosttyTrackedGridRef mark;
     GhosttySizeReportSize size;
     Emit emit;
     bool primary_query;
-    bool primary_only;
+    bool primary_only, local_reset;
     uint32_t observed;
-    uint64_t input_revision, encoding_revision, layout_revision, palette_revision;
+    uint64_t input_revision, encoding_revision, layout_revision;
     void *sink; // Borrowed only for the duration of a mutating call.
 } Vt;
 
 extern uint32_t moke_vt_input_snapshot(GhosttyTerminal);
 extern void moke_vt_set_observer(GhosttyTerminal, void *, void (*)(void *, uint8_t, uint16_t, uint32_t));
 
-// Only counters for frame invalidation. No allocation or delivery to the host.
+// One observer drives both frame revisions and the ordered mutation stream.
+// Local reset uses several private control sequences but is one atomic action.
+static void emit_colors(Vt *v) {
+    GhosttyColorRgb colors[259] = {0};
+    GhosttyResult cursor = ghostty_terminal_get(v->term, GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, colors+258);
+    if ((cursor != GHOSTTY_SUCCESS && cursor != GHOSTTY_NO_VALUE) ||
+        ghostty_terminal_get(v->term, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, colors) ||
+        ghostty_terminal_get(v->term, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, colors+256) ||
+        ghostty_terminal_get(v->term, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, colors+257)) {
+        v->emit(v->sink, 7, NULL, 0);
+        return;
+    }
+    v->emit(v->sink, 6, (const uint8_t *)colors, sizeof(colors));
+}
+
 static void frame_change(void *data, uint8_t operation, uint16_t id, uint32_t value) {
-    (void)id;
-    (void)value;
     Vt *v = data;
+    if (v->local_reset) return;
     uint32_t now = moke_vt_input_snapshot(v->term);
     uint32_t changed = now ^ v->observed;
     v->observed = now;
-    bool reset = operation == 3 || operation == 7;
+    bool reset = operation == 3 || operation == 7 || operation == 8;
     // Application cursor/keypad, focus, alternate scroll, screen and mouse enums.
     const uint32_t routing = 0x7708f;
     if (reset || (changed & routing)) v->input_revision++;
     if (reset || (changed & (routing | (1u << 4)))) v->encoding_revision++;
     if (reset || (changed & (1u << 7))) v->layout_revision++;
-    if (reset || operation == 6 || (changed & (1u << 5))) v->palette_revision++;
+    if (!v->sink) return;
+    uint8_t event[] = {operation, id, id >> 8, value != 0, changed, changed >> 8,
+                       changed >> 16, now, now >> 8, now >> 16};
+    v->emit(v->sink, 5, event, sizeof(event));
+    if (reset || operation == 6) emit_colors(v);
 }
+
+uint32_t vt_input_state(Vt *v) { return moke_vt_input_snapshot(v->term); }
 
 void vt_frame_revisions(Vt *v, uint64_t *out) {
     out[0] = v->input_revision;
     out[1] = v->encoding_revision;
     out[2] = v->layout_revision;
-    out[3] = v->palette_revision;
 }
 
 static void reply(GhosttyTerminal t, void *data, const uint8_t *p, size_t n) {
@@ -72,7 +90,6 @@ static void reset(GhosttyTerminal t, void *data) {
     (void)t;
     Vt *v = data;
     frame_change(v, 7, 0, 0);
-    if (v->sink) v->emit(v->sink, 3, NULL, 0);
 }
 
 static bool size_report(GhosttyTerminal t, void *data, GhosttySizeReportSize *out) {
@@ -83,7 +100,7 @@ static bool size_report(GhosttyTerminal t, void *data, GhosttySizeReportSize *ou
 
 void vt_free(Vt *v) {
     if (!v) return;
-    if (v->top) ghostty_tracked_grid_ref_free(v->top);
+    if (v->mark) ghostty_tracked_grid_ref_free(v->mark);
     ghostty_render_state_row_iterator_free(v->iterator);
     ghostty_render_state_free(v->render);
     ghostty_terminal_free(v->term);
@@ -151,6 +168,15 @@ void vt_complete(Vt *v, void *sink, const uint8_t *p, size_t n) {
     v->sink = NULL;
 }
 
+void vt_local_reset(Vt *v, void *sink, const uint8_t *p, size_t n) {
+    v->local_reset = true;
+    ghostty_terminal_vt_write(v->term, p, n);
+    v->local_reset = false;
+    v->sink = sink;
+    frame_change(v, 8, 0, 0);
+    v->sink = NULL;
+}
+
 void vt_primary_only(Vt *v, bool enabled) {
     v->primary_only = enabled;
 }
@@ -200,14 +226,16 @@ int vt_write(Vt *v, void *sink, const uint8_t *p, size_t n, size_t *used) {
         // neither string can start, use the ordinary streaming decoder.
         if (p[i] == ']' || p[i] == 0x9d) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_OSC_START;
         if (p[i] == 'P' || p[i] == 0x90) boundaries |= GHOSTTY_TERMINAL_BOUNDARY_DCS_START;
-        const bool screen_mode = v->primary_only && (p[i] == 'h' || p[i] == 'l');
+        // Stop at a possible switch final so a tracked row never measures
+        // movement on a different grid. The observer decides if it switched.
+        const bool screen_mode = p[i] == 'h' || p[i] == 'l' || p[i] == 'r';
         if (p[i] != 'c' && !screen_mode) continue;
         if (i == 0) {
             bool ground;
             if (GET(VT_GROUND, &ground)) return -1;
             if (!ground) {
                 n = 1;
-                if (screen_mode && filter_screen_switch(v, sink, p[i])) {
+                if (v->primary_only && screen_mode && filter_screen_switch(v, sink, p[i])) {
                     *used = 1;
                     return 0;
                 }
@@ -256,15 +284,16 @@ bool vt_screen(Vt *v, size_t *history, bool *alternate) {
 
 // Keep one tracked handle for scrolling. Reposition it relative to the
 // active grid instead of walking the history and allocating it per write.
-bool vt_mark_top(Vt *v) {
+bool vt_mark_row(Vt *v, uint16_t row) {
     GhosttyPoint top = {.tag = GHOSTTY_POINT_TAG_ACTIVE};
-    if (v->top) return !ghostty_tracked_grid_ref_set(v->top, v->term, top);
-    return !ghostty_terminal_grid_ref_track(v->term, top, &v->top);
+    top.value.coordinate.y = row;
+    if (v->mark) return !ghostty_tracked_grid_ref_set(v->mark, v->term, top);
+    return !ghostty_terminal_grid_ref_track(v->term, top, &v->mark);
 }
 
-bool vt_top_y(Vt *v, uint32_t *y) {
+bool vt_mark_y(Vt *v, uint32_t *y) {
     GhosttyPointCoordinate pos;
-    if (!v->top || ghostty_tracked_grid_ref_point(v->top, GHOSTTY_POINT_TAG_SCREEN, &pos)) return false;
+    if (!v->mark || ghostty_tracked_grid_ref_point(v->mark, GHOSTTY_POINT_TAG_SCREEN, &pos)) return false;
     *y = pos.y;
     return true;
 }
@@ -439,7 +468,18 @@ int vt_cell(Vt *v, uint16_t x, uint32_t y, Cell *out,
     out->protected_cell = protected_cell;
     GhosttyResult a = ghostty_grid_ref_graphemes(&ref, chars, cap, &out->chars);
     GhosttyResult b = GHOSTTY_SUCCESS;
-    if (uri) b = ghostty_grid_ref_hyperlink_uri(&ref, uri, bytes, &out->uri);
+    if (uri) {
+        b = ghostty_grid_ref_hyperlink_uri(&ref, uri, bytes, &out->uri);
+        if (!b && !out->uri) {
+            bool linked;
+            if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &linked)) return -1;
+            if (linked) {
+                out->uri = 1;
+                if (bytes) uri[0] = 0xff;
+                else b = GHOSTTY_OUT_OF_SPACE;
+            }
+        }
+    }
     if ((a && a != GHOSTTY_OUT_OF_SPACE) || (b && b != GHOSTTY_OUT_OF_SPACE)) return -1;
     return a || b;
 }

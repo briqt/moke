@@ -649,3 +649,349 @@ fn fractional_reuse_and_phase_underline() {
     assert_eq!(cell.line_color, [cell.colors[0], cell.colors[2]]);
     assert_ne!(cell.colors[0], cell.colors[2]);
 }
+
+#[test]
+fn explicit_link_fixtures() {
+    fn unhex(s: &str) -> Vec<u8> {
+        s.as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+            .collect()
+    }
+    let mut count = 0;
+    for line in include_str!("../../../../../scripts/vt-review/golden/links.tsv")
+        .lines()
+        .skip(1)
+    {
+        let p: Vec<_> = line.split('\t').collect();
+        for size in [1, 9, usize::MAX] {
+            let mut t = terminal(32, 4);
+            for chunk in unhex(p[1]).chunks(size) {
+                t.feed(chunk).unwrap();
+            }
+            let image = draw(&mut t, None);
+            let view = t.recognition_window(&image.stamp, point(0, 0)).unwrap();
+            let target = view.rows[0].cells[0]
+                .link_index
+                .map(|i| std::str::from_utf8(&view.links[i]).unwrap_or_default());
+            let expected = match p[3] {
+                "none" => None,
+                "unavailable" => Some(String::new()),
+                "complete" => Some(String::from_utf8(unhex(p[4])).unwrap()),
+                _ => panic!(),
+            };
+            assert_eq!(target, expected.as_deref(), "{}", p[0]);
+            assert_eq!(image.rows[0].cells[0].link.as_deref(), target);
+            assert_eq!(
+                t.visible_text(&image.stamp).unwrap().trim_end().as_bytes(),
+                unhex(p[2])
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 7);
+}
+
+fn feed_event(t: &mut Terminal, data: &[u8], visible: bool, visibility_epoch: i64) -> EngineUpdate {
+    t.apply_mutation(
+        "test".into(),
+        Mutation::Feed {
+            bytes: data.to_vec(),
+            visible,
+            visibility_epoch,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn clipboard_requires_continuous_ownership() {
+    let bytes = b"\x1b]52;c;YQ==\x1b\\";
+    for split in 1..bytes.len() {
+        for changed in [false, true] {
+            let mut t = terminal(12, 3);
+            let epoch = 5 + i64::from(changed);
+            assert!(
+                feed_event(&mut t, &bytes[..split], true, 5)
+                    .events
+                    .is_empty()
+            );
+            let u = feed_event(&mut t, &bytes[split..], true, epoch);
+            if changed {
+                assert!(u.events.is_empty(), "{split}");
+                continue;
+            }
+            assert_eq!(
+                u.events[0].effect,
+                EngineEffect::Clipboard {
+                    text: "a".into(),
+                    session_id: "test".into(),
+                    visibility_epoch: 5
+                }
+            );
+            assert!(t.clipboard_current("test", 5, true).unwrap());
+            assert!(!t.clipboard_current("test", 6, true).unwrap());
+            assert!(!t.clipboard_current("other", 5, true).unwrap());
+            assert!(!t.clipboard_current("test", 5, false).unwrap());
+            feed_event(&mut t, b"", false, 6);
+            assert!(!t.clipboard_current("test", 5, true).unwrap());
+        }
+    }
+    let mut t = terminal(16, 4);
+    let s = draw(&mut t, None);
+    feed_event(&mut t, &bytes[..4], true, 1);
+    t.detach_view(s.stamp.binding).unwrap();
+    assert!(feed_event(&mut t, &bytes[4..], true, 2).events.is_empty());
+    assert!(matches!(
+        t.apply_mutation("other".into(), Mutation::Eof),
+        Err(Error::Stale)
+    ));
+}
+
+#[test]
+fn local_reset_once_and_read_after_eof() {
+    let size = Size {
+        cols: 12,
+        rows: 3,
+        cell_width: 0,
+        cell_height: 0,
+    };
+    let mut t = Terminal::new(size, 6).unwrap();
+    assert!(t.fallback_allowed());
+    assert_eq!((t.size.cell_width, t.size.cell_height), (1, 1));
+    t.apply_mutation("test".into(), Mutation::TransportStarted)
+        .unwrap();
+    assert!(!t.fallback_allowed());
+    let u = feed_event(
+        &mut t,
+        b"first\r\nsecond\r\nthird\r\nlast\x1b[?1002;1006;2004;5h",
+        false,
+        0,
+    );
+    let reset = t.apply_mutation("test".into(), Mutation::Reset).unwrap();
+    assert_eq!(reset.input_generation, u.input_generation + 1);
+    assert_eq!(reset.encoding_revision, u.encoding_revision + 1);
+    assert_eq!(reset.events.len(), 2);
+    assert_eq!(
+        reset.events[0].effect,
+        EngineEffect::Reset(VtResetKind::Local)
+    );
+    assert!(matches!(reset.events[1].effect, EngineEffect::Color { .. }));
+    let end = feed_event(
+        &mut t,
+        b"\x1b]777;notify;t;b\x07\x07\x1b[6n\x1b]52;c;YQ==",
+        true,
+        1,
+    );
+    assert!(matches!(
+        end.events.as_slice(),
+        [
+            EngineEvent {
+                effect: EngineEffect::Notification(..),
+                ..
+            },
+            EngineEvent {
+                effect: EngineEffect::Bell,
+                ..
+            },
+            EngineEvent {
+                effect: EngineEffect::Reply(_),
+                ..
+            }
+        ]
+    ));
+    for _ in 0..2 {
+        let eof = t.apply_mutation("test".into(), Mutation::Eof).unwrap();
+        assert!(eof.eof && eof.events.is_empty());
+    }
+    assert!(matches!(t.feed(b"x"), Err(Error::Closed)));
+    assert_eq!(
+        t.encode_input(
+            0,
+            VtInput::Paste {
+                text: String::new()
+            }
+        ),
+        Err(Error::Closed)
+    );
+    let mut q = request(0);
+    q.first_row = -1;
+    let image = receive(&mut t, q, None, |_| {}).unwrap();
+    assert_eq!(image.meta.revisions[0], end.events[2].sequence);
+    assert_eq!(
+        t.visible_text(&image.stamp).unwrap(),
+        "first\nsecond\nthird"
+    );
+    assert_eq!(
+        t.scroll_route(
+            &image.stamp,
+            end.input_generation,
+            VtScrollMode::Wheel,
+            false,
+            true
+        )
+        .unwrap(),
+        VtScrollRoute::Ignore
+    );
+    assert_eq!(
+        t.scroll_route(
+            &image.stamp,
+            end.input_generation,
+            VtScrollMode::Smart,
+            false,
+            false
+        )
+        .unwrap(),
+        VtScrollRoute::Local
+    );
+    assert!(matches!(
+        t.recognition_window(&image.stamp, point(2, 0)),
+        Err(Error::Bounds)
+    ));
+    t.close().unwrap();
+    t.close().unwrap();
+    assert!(matches!(t.visible_text(&image.stamp), Err(Error::Closed)));
+    let mut t = terminal(12, 3);
+    feed_event(&mut t, b"x", true, 1);
+    assert!(!t.fallback_allowed());
+    t.close().unwrap();
+    t.close().unwrap();
+}
+
+#[test]
+fn directory_keeps_primary_shift_across_roundtrip_and_history_cap() {
+    for split in [1, 4, 4096] {
+        let mut t = Terminal::new(terminal(12, 3).size, 5).unwrap();
+        let mut bytes = b"\r\n".repeat(20);
+        bytes.extend(b"\x1b]7;one\x07\x1b[?1049h\x1b]7;two\x07\x1b[?1049l\r\n\x1b]7;three\x07\x1b]7;\xff\x07");
+        let mut dirs = Vec::new();
+        for data in bytes.chunks(split) {
+            for event in feed_event(&mut t, data, false, 0).events {
+                if let EngineEffect::Directory {
+                    point,
+                    alternate,
+                    screen_epoch,
+                    history_generation,
+                    shift,
+                    ..
+                } = event.effect
+                {
+                    dirs.push((
+                        point.is_some(),
+                        alternate,
+                        screen_epoch,
+                        history_generation,
+                        shift,
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            dirs,
+            [
+                (true, false, 0, 0, 18),
+                (true, true, 1, 1, 0),
+                (true, false, 2, 0, 19),
+                (false, false, 2, 0, 19)
+            ]
+        );
+        let im = draw(&mut t, None);
+        assert_eq!((im.stamp.shift, im.meta.history), (19, 2));
+    }
+}
+
+#[test]
+fn scroll_on_screens_without_history() {
+    for split in [1, 7, 4096] {
+        for alt in [false, true] {
+            let mut t = Terminal::new(terminal(12, 4).size, if alt { 100 } else { 4 }).unwrap();
+            let mut data = Vec::new();
+            if alt {
+                data.extend(b"\x1b[?1049h")
+            }
+            data.extend(b"\r\n".repeat(24));
+            data.extend(b"\x1b]7;test\x07");
+            for part in data.chunks(split) {
+                for e in feed_event(&mut t, part, true, 1).events {
+                    if let EngineEffect::Directory {
+                        shift, alternate, ..
+                    } = e.effect
+                    {
+                        assert_eq!((shift, alternate), (21, alt));
+                    }
+                }
+            }
+            assert_eq!(t.shift, 21);
+            assert_eq!(t.history(), Ok(0));
+        }
+    }
+}
+
+#[test]
+fn mutation_routes_revisions_and_lossless_order() {
+    let mut t = terminal(20, 4);
+    assert!(matches!(
+        t.apply_mutation(
+            "bad".into(),
+            Mutation::Resize {
+                size: Size { cols: 1, ..t.size },
+                anchor: None
+            }
+        ),
+        Err(Error::Bounds)
+    ));
+    let u = feed_event(&mut t, b"\x1b[?1002h\x1b[?1000l\x1b[?2004h", true, 3);
+    assert_eq!(
+        (u.mouse_mode, u.input_generation, u.encoding_revision),
+        (0, 2, 3)
+    );
+    let f = draw(&mut t, None);
+    assert_eq!(
+        t.scroll_route(&f.stamp, 2, VtScrollMode::Smart, false, true),
+        Ok(VtScrollRoute::Local)
+    );
+    assert_eq!(
+        t.scroll_route(&f.stamp, 1, VtScrollMode::Smart, false, true),
+        Err(Error::Stale)
+    );
+    assert_eq!(
+        t.encode_input(3, VtInput::Paste { text: "x\n".into() }),
+        Ok(Some(b"\x1b[200~x\r\x1b[201~".to_vec()))
+    );
+    assert!(matches!(t.feed(b"\x07"), Err(Error::Unavailable)));
+    let resize = t
+        .apply_mutation(
+            "test".into(),
+            Mutation::Resize {
+                size: Size {
+                    cols: 21,
+                    cell_width: 0,
+                    cell_height: 0,
+                    ..t.size
+                },
+                anchor: Some(point(0, 0)),
+            },
+        )
+        .unwrap();
+    assert!(resize.history_generation > u.history_generation);
+    assert_eq!(resize.input_generation, u.input_generation);
+    assert!(resize.anchor.is_some());
+    let u = feed_event(&mut t, b"\x07\x1b[?1h\x1b]52;c;YQ==\x07\x1b[6n", true, 3);
+    assert_eq!(
+        u.events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+        [4, 5, 6, 7]
+    );
+    assert!(matches!(u.events[2].effect, EngineEffect::Clipboard { .. }));
+    let im = draw(&mut t, Some(&f));
+    assert_eq!(im.meta.revisions[0], 7);
+    assert_eq!(im.meta.revisions[3], u.encoding_revision);
+    assert_eq!(t.visible_text(&f.stamp), Err(Error::Stale));
+    t.detach_view(1).unwrap();
+    assert!(
+        feed_event(&mut t, b"\x1b]52;c;YQ==\x07", true, 3)
+            .events
+            .is_empty()
+    );
+}

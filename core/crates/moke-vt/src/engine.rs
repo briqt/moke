@@ -38,6 +38,10 @@ pub struct VtFrameRequest {
     pub part: u32,
 }
 
+mod events;
+pub use events::*;
+mod input;
+pub use input::*;
 mod overlay;
 mod paint;
 mod symbols;
@@ -102,10 +106,6 @@ impl Frames {
     pub(super) fn invalidate_dirty_baseline(&mut self) {
         self.dirty_valid = false;
     }
-    pub(super) fn palette_changed(&mut self) {
-        self.palette_version += 1;
-        self.redraw();
-    }
     pub(super) fn changed(&mut self, epoch: u64, shift: u64, depth: usize) {
         if self.candidate.take().is_some() {
             self.full_required = true;
@@ -129,7 +129,7 @@ impl Frames {
         }
         Ok(())
     }
-    fn redraw(&mut self) {
+    pub(crate) fn redraw(&mut self) {
         self.view_revision += 1;
         if self.candidate.take().is_some() {
             self.full_required = true;
@@ -227,7 +227,7 @@ impl Terminal {
         let flags = view.visible
             // Blink permission stays off until the platform clock is enabled.
             | (view.modes[9] << 2)
-            | ((view.modes[2] | view.modes[3] | view.modes[4]) << 3);
+            | (u8::from(input::mouse(native.input_state())!=0) << 3);
         let new_binding = request.binding != f.binding;
         let id = f.next_id.checked_add(1).ok_or(Error::Limit)?;
         let stamp = VtFrameStamp {
@@ -236,9 +236,9 @@ impl Terminal {
             window_id: request.window_id,
             frame_id: id,
             alternate,
-            screen_epoch: self.epoch as i64,
+            screen_epoch: self.life.screen_epoch,
             layout_epoch: f.layout_epoch,
-            history_generation: self.epoch as i64,
+            history_generation: self.life.generation[alternate as usize],
             shift: self.shift as i64,
             text_version: f.text_version,
             view_revision: f.view_revision + i64::from(new_binding),
@@ -249,8 +249,8 @@ impl Terminal {
             fraction_q16: request.fraction_q16,
         };
         let old = f.published.as_ref();
-        let [input, encoding, _, palette_changes] = native.frame_revisions();
-        let palette_version = f.palette_version + palette_changes as i64;
+        let [input, encoding, _] = native.frame_revisions();
+        let palette_version = f.palette_version;
         let base = old.filter(|p| {
             !f.full_required
                 && p.stamp.frame_id == request.base_id
@@ -386,6 +386,7 @@ impl Terminal {
         }
         self.native.as_mut().ok_or(Error::Closed)?.clean()?;
         self.exported = None;
+        let replaced = f.binding > 0 && f.binding != stamp.binding;
         if f.binding != stamp.binding {
             f.overlays = Overlays::default();
         }
@@ -395,6 +396,9 @@ impl Terminal {
         f.published = Some(c.snapshot);
         f.dirty_valid = true;
         f.full_required = false;
+        if replaced {
+            self.revoke_visibility()
+        }
         Ok(())
     }
 
@@ -416,6 +420,7 @@ impl Terminal {
         f.published = None;
         f.overlays = Overlays::default();
         f.redraw();
+        self.revoke_visibility();
         Ok(())
     }
 }
@@ -427,3 +432,68 @@ mod tests;
 
 #[cfg(test)]
 mod parity;
+
+#[cfg(test)]
+#[path = "../../../../scripts/vt-review/golden/observe.rs"]
+mod observe;
+
+pub struct RecognitionWindow {
+    pub first: i32,
+    pub history: i32,
+    pub rows: Vec<crate::Row>,
+    pub links: Vec<Vec<u8>>,
+}
+impl Terminal {
+    pub fn visible_text(&self, stamp: &VtFrameStamp) -> Result<String> {
+        self.engine()?;
+        self.frames.assert_current(stamp)?;
+        let top = stamp.first_row.max(-(self.history()? as i32));
+        let bottom = (stamp.first_row + stamp.row_count).min(i32::from(self.size.rows));
+        self.select(
+            self.version,
+            crate::Point { row: top, col: 0 },
+            crate::Point {
+                row: bottom - 1,
+                col: self.size.cols - 1,
+            },
+        )
+    }
+
+    /// Copy only the recognition neighborhood. The caller holds the session
+    /// lock through text classification, including the explicit link hit.
+    pub fn recognition_window(
+        &self,
+        stamp: &VtFrameStamp,
+        p: crate::Point,
+    ) -> Result<RecognitionWindow> {
+        let native = self.engine()?;
+        self.frames.assert_current(stamp)?;
+        if !(stamp.first_row..stamp.first_row + stamp.row_count).contains(&p.row)
+            || p.col >= self.size.cols
+        {
+            return Err(Error::Bounds);
+        }
+        let history = self.history()? as i32;
+        let count = (65536 / stamp.columns).min(255);
+        let end = (p.row + 1 + count / 2).min(stamp.terminal_rows);
+        let first = (end - count).max(-history).max(p.row - 127);
+        let end = (first + count).min(stamp.terminal_rows).min(p.row + 128);
+        let mut links = crate::native::Links::default();
+        let mut budget = 8 << 20;
+        let mut rows = Vec::new();
+        for y in first..end {
+            rows.push(native.row(
+                (self.screen.0 as i64 + i64::from(y)) as u32,
+                self.size.cols,
+                &mut budget,
+                Some(&mut links),
+            )?);
+        }
+        Ok(RecognitionWindow {
+            first,
+            history,
+            rows,
+            links: links.finish(),
+        })
+    }
+}

@@ -1,10 +1,12 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Additive VTF1 API. No synthetic frames, successful writes or empty hits
-//! are returned while this interface is under construction.
+//! Main-thread VTF1 adapter. Each call holds one session lock.
+#[path = "recognize.rs"]
+mod recognize;
 use super::{VtError, VtPoint, VtSession, VtSize};
 use moke_text::{DirectoryEvidence, GridSpan, PaneLines, SelectionCaps, TextHit};
+use moke_vt::engine::{EngineEffect, Mutation, VtColorChange, VtResetKind};
 use moke_vt::engine::{Find, Overlay, VtFrameRequest, VtFrameStamp};
 
 #[uniffi::remote(Record)]
@@ -41,6 +43,7 @@ pub struct VtFrameRequest {
 
 #[derive(uniffi::Enum)]
 pub enum VtMutation {
+    TransportStarted,
     Feed {
         bytes: Vec<u8>,
         visible: bool,
@@ -60,7 +63,13 @@ pub enum VtMutation {
     Eof,
 }
 
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Record)]
+pub struct VtColorChange {
+    pub index: u16,
+    pub argb: i32,
+}
+
+#[uniffi::remote(Enum)]
 pub enum VtResetKind {
     Local,
     Soft,
@@ -77,6 +86,7 @@ pub enum VtEngineEffect {
         text: String,
     },
     Clipboard {
+        session_id: String,
         text: String,
         visibility_epoch: i64,
     },
@@ -94,8 +104,7 @@ pub enum VtEngineEffect {
     },
     Color {
         palette_version: i64,
-        index: Option<u16>,
-        argb: Option<i32>,
+        changes: Vec<VtColorChange>,
     },
     Mode {
         id: u16,
@@ -139,6 +148,11 @@ pub struct VtEngineUpdate {
     pub history: i32,
     pub anchor: Option<VtPoint>,
     pub events: Vec<VtEngineEvent>,
+    pub search_refresh_needed: bool,
+    pub eof: bool,
+    pub mouse_mode: u16,
+    pub mouse_format: u16,
+    pub focus_reporting: bool,
 }
 
 #[derive(uniffi::Enum)]
@@ -196,20 +210,21 @@ pub struct VtFindResult {
     pub target: Option<VtPoint>,
 }
 
-#[derive(uniffi::Enum)]
+use moke_vt::engine::{VtExtraKey, VtInput, VtKeyStep, VtScrollMode, VtScrollRoute};
+#[uniffi::remote(Enum)]
 pub enum VtExtraKey {
     Named { name: String },
     Chars { text: String },
     Macro { bytes: Vec<u8> },
 }
 
-#[derive(uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct VtKeyStep {
     pub key: VtExtraKey,
     pub modifiers: u8,
 }
 
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum VtInput {
     Physical {
         key: String,
@@ -239,14 +254,14 @@ pub enum VtInput {
     },
 }
 
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum VtScrollMode {
     Smart,
     Wheel,
     Arrows,
 }
 
-#[derive(uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum VtScrollRoute {
     Local,
     Wheel,
@@ -261,6 +276,98 @@ fn point(p: moke_vt::Point) -> VtPoint {
     }
 }
 
+impl From<EngineEffect> for VtEngineEffect {
+    fn from(value: EngineEffect) -> Self {
+        use EngineEffect as E;
+        match value {
+            E::Bell => Self::Bell,
+            E::Reply(data) => Self::Reply { data },
+            E::Title(text) => Self::Title { text },
+            E::Notification(title, body) => Self::Notification { title, body },
+            E::Clipboard {
+                text,
+                session_id,
+                visibility_epoch,
+            } => Self::Clipboard {
+                text,
+                session_id,
+                visibility_epoch,
+            },
+            E::Directory {
+                uri,
+                point: p,
+                alternate,
+                screen_epoch,
+                history_generation,
+                shift,
+            } => Self::Directory {
+                uri,
+                point: p.map(point),
+                alternate,
+                screen_epoch,
+                history_generation,
+                shift,
+            },
+            E::Color {
+                palette_version,
+                changes,
+            } => Self::Color {
+                palette_version,
+                changes,
+            },
+            E::Mode { id, enabled } => Self::Mode { id, enabled },
+            E::SaveMode(id) => Self::SaveMode { id },
+            E::RestoreMode(id) => Self::RestoreMode { id },
+            E::SaveCursor => Self::SaveCursor,
+            E::RestoreCursor => Self::RestoreCursor,
+            E::Screen {
+                alternate,
+                screen_epoch,
+            } => Self::Screen {
+                alternate,
+                screen_epoch,
+            },
+            E::Reset(kind) => Self::Reset { kind },
+        }
+    }
+}
+impl TryFrom<VtMutation> for Mutation {
+    type Error = VtError;
+    fn try_from(value: VtMutation) -> Result<Self, VtError> {
+        Ok(match value {
+            VtMutation::TransportStarted => Self::TransportStarted,
+            VtMutation::Feed {
+                bytes,
+                visible,
+                visibility_epoch,
+            } => Self::Feed {
+                bytes,
+                visible,
+                visibility_epoch,
+            },
+            VtMutation::PrimaryOnly { enabled } => Self::PrimaryOnly(enabled),
+            VtMutation::Resize { size, anchor } => Self::Resize {
+                size: size.size().map_err(|_| VtError::Bounds)?,
+                anchor: anchor.map(VtPoint::point).transpose()?,
+            },
+            VtMutation::Palette { colors } => {
+                let values: [i32; 259] = colors.try_into().map_err(|_| VtError::Bounds)?;
+                Self::Palette(Box::new(values.map(|c| {
+                    let [_, r, g, b] = c.to_be_bytes();
+                    [r, g, b]
+                })))
+            }
+            VtMutation::Reset => Self::Reset,
+            VtMutation::Eof => Self::Eof,
+        })
+    }
+}
+
+#[uniffi::export]
+pub fn vt_consume_modifiers(modifiers: u8) -> u8 {
+    moke_vt::engine::consume_modifiers(modifiers)
+}
+
 #[uniffi::export]
 impl VtSession {
     pub fn apply_mutation(
@@ -268,9 +375,55 @@ impl VtSession {
         session_id: String,
         mutation: VtMutation,
     ) -> Result<VtEngineUpdate, VtError> {
-        self.lock()?.history()?; // Closed takes precedence over an unavailable operation.
-        let _ = (session_id, mutation);
-        Err(VtError::Unavailable)
+        let mut term = self.lock()?;
+        term.history()?;
+        let u = term.apply_mutation(session_id, mutation.try_into()?)?;
+        Ok(VtEngineUpdate {
+            session_id: u.session_id,
+            text_version: u.text_version,
+            view_revision: u.view_revision,
+            input_generation: u.input_generation,
+            encoding_revision: u.encoding_revision,
+            screen_epoch: u.screen_epoch,
+            layout_epoch: u.layout_epoch,
+            alternate: u.alternate,
+            history_generation: u.history_generation,
+            shift: u.shift,
+            history: u.history,
+            anchor: u.anchor.map(point),
+            search_refresh_needed: u.search_refresh_needed,
+            eof: u.eof,
+            mouse_mode: u.mouse_mode,
+            mouse_format: u.mouse_format,
+            focus_reporting: u.focus_reporting,
+            events: u
+                .events
+                .into_iter()
+                .map(|e| VtEngineEvent {
+                    sequence: e.sequence,
+                    effect: e.effect.into(),
+                })
+                .collect(),
+        })
+    }
+    pub fn fallback_allowed(&self) -> Result<bool, VtError> {
+        Ok(self.lock()?.fallback_allowed())
+    }
+    pub fn clipboard_current(
+        &self,
+        session_id: String,
+        visibility_epoch: i64,
+        active_session_id: String,
+        active_visibility_epoch: i64,
+        visible: bool,
+    ) -> Result<bool, VtError> {
+        Ok(self.lock()?.clipboard_current(
+            &session_id,
+            visibility_epoch,
+            visible
+                && session_id == active_session_id
+                && visibility_epoch == active_visibility_epoch,
+        )?)
     }
 
     pub fn frame_part(&self, request: VtFrameRequest) -> Result<Vec<u8>, VtError> {
@@ -339,8 +492,7 @@ impl VtSession {
     }
 
     pub fn visible_text(&self, stamp: VtFrameStamp) -> Result<String, VtError> {
-        let _ = stamp;
-        Err(VtError::Unavailable)
+        Ok(self.lock()?.visible_text(&stamp)?)
     }
 
     pub fn recognize_at(
@@ -350,8 +502,10 @@ impl VtSession {
         caps: SelectionCaps,
         evidence: VtEvidence,
     ) -> Result<VtRecognition, VtError> {
-        let _ = (stamp, point, caps, evidence);
-        Err(VtError::Unavailable)
+        let term = self.lock()?;
+        let p = point.point()?;
+        let window = term.recognition_window(&stamp, p)?;
+        recognize::hit(window, stamp, p, caps, evidence)
     }
 
     pub fn find_text(
@@ -384,8 +538,7 @@ impl VtSession {
         encoding_revision: i64,
         input: VtInput,
     ) -> Result<Option<Vec<u8>>, VtError> {
-        let _ = (encoding_revision, input);
-        Err(VtError::Unavailable)
+        Ok(self.lock()?.encode_input(encoding_revision, input)?)
     }
 
     pub fn scroll_route(
@@ -396,7 +549,8 @@ impl VtSession {
         selecting: bool,
         running: bool,
     ) -> Result<VtScrollRoute, VtError> {
-        let _ = (stamp, generation, mode, selecting, running);
-        Err(VtError::Unavailable)
+        Ok(self
+            .lock()?
+            .scroll_route(&stamp, generation, mode, selecting, running)?)
     }
 }

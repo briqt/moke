@@ -9,6 +9,7 @@ mod osc;
 mod packed;
 mod reply;
 mod text;
+use engine::{Lifecycle, Signal};
 use native::Native;
 use osc::Osc;
 pub use text::Span;
@@ -33,6 +34,13 @@ pub struct Size {
     pub cell_height: u16,
 }
 impl Size {
+    fn normalized(mut self) -> Self {
+        if self.cell_width == 0 && self.cell_height == 0 {
+            self.cell_width = 1;
+            self.cell_height = 1
+        }
+        self
+    }
     fn validate(self) -> Result<()> {
         if self.cols < 2
             || self.rows < 2
@@ -72,6 +80,7 @@ pub struct Event {
 pub struct Change {
     pub version: u64,
     pub events: Vec<Event>,
+    stream: Vec<engine::EngineEvent>,
     pub anchor: Option<Point>,
 }
 
@@ -148,6 +157,8 @@ pub struct Terminal {
     total: usize,
     version: u64,
     sequence: u64,
+    life: Lifecycle,
+    colors: Palette,
     epoch: u64,
     shift: u64,
     osc: Option<Osc>,
@@ -175,13 +186,16 @@ fn native_limit(size: Size, total: usize) -> usize {
 impl Terminal {
     /// The total row budget includes the visible primary screen.
     pub fn new(size: Size, total: usize) -> Result<Self> {
+        let size = size.normalized();
         size.validate()?;
         if total > 50_000 || total < usize::from(size.rows) {
             return Err(Error::Bounds);
         }
-        let engine = Native::new(size, native_limit(size, total))?;
+        let mut engine = Native::new(size, native_limit(size, total))?;
         Ok(Self {
             screen: engine.screen()?,
+            colors: engine.view()?.colors,
+            life: Lifecycle::default(),
             native: Some(engine),
             size,
             total,
@@ -203,7 +217,7 @@ impl Terminal {
         self.version
     }
     pub fn close(&mut self) -> Result<()> {
-        self.native.take().ok_or(Error::Closed)?;
+        self.native.take();
         self.osc = None;
         self.frames = engine::Frames::default();
         self.exported = None;
@@ -216,57 +230,41 @@ impl Terminal {
         }
         Ok(())
     }
-    fn change(&mut self, effects: Vec<Effect>, anchor: Option<Point>) -> Change {
-        self.version += 1;
-        let events = effects
-            .into_iter()
-            .map(|effect| {
-                self.sequence += 1;
-                Event {
-                    sequence: self.sequence,
-                    directory_row: None,
-                    effect,
-                }
-            })
-            .collect();
-        Change {
-            version: self.version,
-            events,
-            anchor,
-        }
-    }
     pub fn set_palette(&mut self, colors: Palette) -> Result<Change> {
+        self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         native.set_palette(&colors)?;
+        let current = native.view()?.colors;
         self.native = Some(native);
-        self.frames.palette_changed();
-        Ok(self.change(Vec::new(), None))
+        self.frames.redraw();
+        self.change(vec![Signal::Colors(Box::new(current))], None)
     }
     pub fn reset(&mut self) -> Result<Change> {
+        self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         // The local reset preserves the active grid and cursor. Cancel the
         // partial sequence, issue DECSTR, then clear modes it leaves intact.
         let mut effects = Vec::new();
-        native.complete(
+        native.local_reset(
             b"\x18\x1b[!p\x1b[?5;9;1000;1002;1003;1004;1005;1006;1007;1015;1016;2004;2026;2027l\
               \x1b]8;;\x1b\\\x1b]110\x07\x1b]111\x07\x1b]112\x07",
             &mut effects,
         );
         self.screen = native.screen()?;
-        effects.push(Effect::Reset);
+        self.life.generation[self.screen.1 as usize] += 1;
         self.native = Some(native);
         self.osc = None;
         self.hidden_escape = false;
         self.epoch += 1;
-        self.shift = 0;
         self.frames.changed(
             self.epoch,
             self.shift,
             self.depth(self.screen.0, self.screen.1),
         );
-        Ok(self.change(effects, None))
+        self.change(effects, None)
     }
     pub fn primary_only(&mut self, enabled: bool) -> Result<()> {
+        self.check_writer()?;
         self.native
             .as_mut()
             .ok_or(Error::Closed)?
@@ -280,61 +278,96 @@ impl Terminal {
     /// Clipboard requests require visibility throughout the frame. The host
     /// must check foreground ownership again when applying the event.
     pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
+        self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
-        let (before, alt) = self.screen;
-        let before_layout = native.frame_revisions()[2];
-        if !alt {
-            native.mark_top()?;
-        }
+        self.life.started |= !bytes.is_empty();
+        let layout = native.frame_revisions()[2];
         let mut effects = Vec::new();
-        // Resolve directory reports at their original cursor rows even
-        // when later bytes in this same read have already scrolled them.
         let mut reports = Vec::new();
         while !bytes.is_empty() {
+            let start = effects.len();
             if let Some(osc) = self.osc.as_mut() {
-                let start = effects.len();
                 if osc.consume(&mut bytes, visible, &mut native, &mut effects) {
-                    if matches!(effects.get(start), Some(Effect::Directory(_))) {
-                        let (_, screen) = native.screen()?;
-                        reports.push((start, screen, native.directory_mark()));
-                    }
                     self.osc = None;
+                    if matches!(effects.get(start), Some(Signal::Host(Effect::Directory(_)))) {
+                        let view = native.view()?;
+                        let alternate = self.screen.1;
+                        let Some(Signal::Host(Effect::Directory(uri))) = effects.pop() else {
+                            return Err(Error::Native);
+                        };
+                        if !self.life.formal {
+                            reports.push((start, alternate, native.directory_mark()));
+                        }
+                        effects.push(Signal::Directory {
+                            uri,
+                            point: Point {
+                                row: view.y.into(),
+                                col: view.x,
+                            },
+                            alternate,
+                            screen_epoch: native.frame_revisions()[2] as i64,
+                            history_generation: self.life.generation[alternate as usize],
+                            shift: self.shift as i64,
+                            row: None,
+                        });
+                    }
                 }
             } else {
-                let (used, start) = native.write(bytes, &mut effects)?;
+                // Without scrollback the first row is erased on scroll.
+                // Follow the last row instead, sampling before it can be lost.
+                let no_history = self.screen.1 || self.total == usize::from(self.size.rows);
+                let marker = if no_history { self.size.rows - 1 } else { 0 };
+                native.mark_row(marker)?;
+                let limit = if no_history {
+                    usize::from(marker)
+                } else {
+                    4096
+                };
+                let (used, osc) = native.write(&bytes[..bytes.len().min(limit)], &mut effects)?;
                 let allowed = visible && !(used == 1 && self.hidden_escape);
                 self.hidden_escape = !visible && bytes[used - 1] == 0x1b;
                 bytes = &bytes[used..];
-                if let Some(mut osc) = start {
+                if let Some(mut osc) = osc {
                     osc.restrict(allowed);
-                    self.osc = Some(osc);
+                    self.osc = Some(osc)
                 }
+                let mut hard = false;
+                for e in &effects[start..] {
+                    if let Signal::Action {
+                        op,
+                        changed,
+                        state,
+                        id,
+                        ..
+                    } = e
+                    {
+                        if *op == 7 {
+                            self.life.generation.iter_mut().for_each(|g| *g += 1);
+                            hard = true;
+                        } else if *op == 3 {
+                            self.life.generation[((state >> 7) & 1) as usize] += 1;
+                        } else if changed & 128 != 0 && matches!(id, 1047 | 1049) {
+                            self.life.generation[1] += 1;
+                            self.life.shifts[1] = 0;
+                        }
+                    }
+                }
+                self.observe_scroll(&native, hard, marker)?;
             }
         }
-        self.screen = native.screen()?;
-        let (after, now_alt) = self.screen;
-        let moved = if !alt && !now_alt {
-            native.top_shift(after)
-        } else {
-            None
-        };
-        if before_layout != native.frame_revisions()[2]
-            || alt != now_alt
-            || effects.contains(&Effect::Reset)
-            || (!alt && (moved.is_none() || self.depth(after, false) < self.depth(before, false)))
-        {
-            self.epoch += 1;
-            self.shift = 0;
-        } else if let Some(rows) = moved {
-            self.shift += rows as u64;
+        native.screen()?; // Also check failures from a trailing OSC.
+        if native.frame_revisions()[2] != layout {
+            self.epoch += 1
         }
+        let (after, now_alt) = self.screen;
         self.native = Some(native);
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, now_alt));
-        let mut change = self.change(effects, None);
         for (index, screen, mark) in reports {
-            if screen == now_alt {
-                change.events[index].directory_row = mark
+            if screen == now_alt
+                && let Signal::Directory { row, .. } = &mut effects[index]
+            {
+                *row = mark
                     .and_then(|m| m.resolve(after))
                     .filter(|p| {
                         p.row >= -(self.depth(after, now_alt) as i32)
@@ -343,7 +376,28 @@ impl Terminal {
                     .map(|p| p.row);
             }
         }
-        Ok(change)
+        self.change(effects, None)
+    }
+    fn observe_scroll(&mut self, native: &Native, hard: bool, marker: u16) -> Result<()> {
+        let (after, alt) = native.screen()?;
+        let index = usize::from(alt);
+        if hard {
+            self.life.shifts = [0; 2];
+        } else if self.screen.1 == alt {
+            let movement = native.row_shift(after + usize::from(marker));
+            if let Some(delta) = movement
+                && self.depth(after, alt) >= self.depth(self.screen.0, alt)
+            {
+                self.life.shifts[index] += delta as u64;
+            } else {
+                self.life.generation[index] += 1;
+                self.epoch += 1;
+                self.life.shifts[index] = 0;
+            }
+        }
+        self.shift = self.life.shifts[index];
+        self.screen = (after, alt);
+        Ok(())
     }
     fn depth(&self, raw: usize, alternate: bool) -> usize {
         if alternate {
@@ -358,8 +412,9 @@ impl Terminal {
         Ok(self.depth(raw, alt))
     }
     pub fn resize(&mut self, size: Size, anchor: Option<Point>) -> Result<Change> {
-        self.engine()?;
+        self.check_writer()?;
         let (history, alt) = self.screen;
+        let size = size.normalized();
         size.validate()?;
         if size.rows as usize > self.total {
             return Err(Error::Bounds);
@@ -387,6 +442,8 @@ impl Terminal {
         self.screen = native.screen()?;
         let (after, alt) = self.screen;
         self.size = size;
+        self.life.generation.iter_mut().for_each(|g| *g += 1);
+        self.life.shifts = [0; 2];
         self.epoch += 1;
         self.shift = 0;
         let mapped = mark.and_then(|m| m.resolve(after)).filter(|p| {
@@ -397,7 +454,7 @@ impl Terminal {
         self.native = Some(native);
         self.frames
             .changed(self.epoch, self.shift, self.depth(after, alt));
-        Ok(self.change(effects, mapped))
+        self.change(effects, mapped)
     }
 
     fn check_window(&self, version: u64, first: i32, count: usize) -> Result<()> {

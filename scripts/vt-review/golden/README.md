@@ -43,11 +43,13 @@ encoders with the project JDK, Android SDK and local Gradle compiler cache.
 Only `--write` replaces fixtures. The generator instruments temporary sources.
 Once those sources retire, regenerate only at a revision containing them.
 
-`bash scripts/vt-review/golden/compare.sh` uses the verified production archive
-or builds a temporary one offline from `scripts/vt/inputs.lock.json`. The execution
-observer is part of the native build. An isolated workspace copy records every
-event and generation delta with whole, bytewise and 32 deterministic chunkings.
-The observer records executed operations, including operations within one CSI
+`bash scripts/vt-review/golden/compare.sh` runs the production build, reusing
+verified artifacts when current. Prepare the locked inputs as described in
+[CONTRIBUTING](../../../CONTRIBUTING.md). The Rust test reads the production
+`apply_mutation` stream with whole, bytewise and 32 deterministic chunkings.
+It checks contiguous sequence numbers, each event and generation delta, and
+the final frame sequence and input generation. The production observer records
+executed operations, including operations within one CSI
 or OSC. The observer samples the executed state, including the mouse encoder's
 event and format enums. Reset emits one invalidation. Colors are diffs of
 actual snapshots, including empty invalidations. The comparison fails on any
@@ -64,8 +66,9 @@ Mouse Tracking, OSC 104) and xterm charproc.c ReallyReset and mouse dispatch:
 - 12 and 2026 are display-only and omitted from the input event stream.
   Repeated color writes and argument-free OSC 104 retain their callbacks.
 
-The same command runs the VTF1 reader and differential tests in an isolated
-target directory. Set `MOKE_VT_BENCH=1` for five alternating pairs of release
+The same command runs the input and extra-key matrices, OSC 8 targets,
+lifecycle, VTF1 reader and differential tests in an isolated target directory.
+Set `MOKE_VT_BENCH=1` for five alternating pairs of release
 measurements. For the optional renderer comparison, set `MOKE_VT_REPLAY` to
 an absolute directory containing `palette`, `java.dump` and `traces/` from the
 existing host replay. The comparison generates a symbol list with the project

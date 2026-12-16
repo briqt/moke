@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::*;
+use crate::{
+    Size, Terminal,
+    engine::{EngineEffect as E, Mutation, VtResetKind},
+};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -22,12 +25,16 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> String {
     palette[2] = [0, 205, 0];
     palette[256] = [255; 3];
     palette[258] = [255; 3];
-    vt.set_palette(palette).unwrap();
-    vt.primary_only(primary).unwrap();
-    let mut sequence = 0;
+    let initial = vt
+        .apply_mutation("test".into(), Mutation::Palette(Box::new(palette)))
+        .unwrap();
+    assert_eq!(initial.events.len(), 1);
+    assert_eq!(initial.events[0].sequence, 1);
+    vt.apply_mutation("test".into(), Mutation::PrimaryOnly(primary))
+        .unwrap();
+    let mut sequence = 1;
     let mut generation = 0;
     let mut stream = Vec::new();
-    let mut previous = vt.engine().unwrap().probe_state();
     let mut colors = vt.read_rows(vt.version(), 0, 0).unwrap().colors;
     let mut rest = input;
     let mut rng = seed as u32;
@@ -38,99 +45,63 @@ fn collect(input: &[u8], primary: bool, seed: usize) -> String {
             1 => 1,
             _ => (1 + (rng >> 24) as usize % 9).min(rest.len()),
         };
-        let update = vt.feed(&rest[..count]).unwrap();
+        let update = vt
+            .apply_mutation(
+                "test".into(),
+                Mutation::Feed {
+                    bytes: rest[..count].to_vec(),
+                    visible: false,
+                    visibility_epoch: 0,
+                },
+            )
+            .unwrap();
+        generation = update.input_generation;
         rest = &rest[count..];
         for e in update.events {
             sequence += 1;
             assert_eq!(e.sequence, sequence);
             match e.effect {
-                Effect::Observed(op, id, value, state) => {
-                    // Both samples are actual execution snapshots. Never infer active
-                    // mouse routing from the independent DEC request bits.
-                    let old = previous;
-                    previous = state;
-                    match op {
-                        0 | 2 => {
-                            if op == 2 {
-                                stream.push(format!("restore:{id}"));
-                            }
-                            if id == 1048 {
-                                stream.push(
-                                    if value == 1 {
-                                        "saveCursor"
-                                    } else {
-                                        "restoreCursor"
-                                    }
-                                    .into(),
-                                );
-                            }
-                            if (old ^ state) & 128 != 0 {
-                                stream.push(format!("screen:{}", (state >> 7) & 1));
-                            }
-                            for (bit, mode) in BITS.iter().enumerate() {
-                                if bit != 7 && (old ^ state) & (1 << bit) != 0 {
-                                    stream.push(format!("mode:{mode}:{}", (state >> bit) & 1));
-                                }
-                            }
-                            for (before, after) in [
-                                (mouse(old), mouse(state)),
-                                (format_id(old), format_id(state)),
-                            ] {
-                                if before != after {
-                                    if after == 0 {
-                                        stream.push(format!("mode:{before}:0"));
-                                    } else {
-                                        stream.push(format!("mode:{after}:1"));
-                                    }
-                                }
-                            }
-                            if (old ^ state) & 0x77_08f != 0 {
-                                generation += 1;
-                            }
-                        }
-                        1 => stream.push(format!("save:{id}")),
-                        3 | 7 => {
-                            generation += 1;
-                            stream.push(if op == 7 { "hard" } else { "soft" }.into());
-                            if (old ^ state) & 128 != 0 {
-                                stream.push(format!("screen:{}", (state >> 7) & 1));
-                            }
-                        }
-                        4 => stream.push("saveCursor".into()),
-                        5 => stream.push("restoreCursor".into()),
-                        6 => (), // The following snapshot covers repeated writes and reset-all.
-                        _ => panic!("unexpected action {op}"),
-                    }
-                }
-                Effect::Reset => (), // observed synchronously in the upstream RIS callback
-                Effect::Colors(current) => {
-                    assert_eq!(current.len(), 259 * 3);
+                E::Mode { id, enabled } => stream.push(format!("mode:{id}:{}", enabled as u8)),
+                E::Screen { alternate, .. } => stream.push(format!("screen:{}", alternate as u8)),
+                E::SaveMode(id) => stream.push(format!("save:{id}")),
+                E::RestoreMode(id) => stream.push(format!("restore:{id}")),
+                E::SaveCursor => stream.push("saveCursor".into()),
+                E::RestoreCursor => stream.push("restoreCursor".into()),
+                E::Reset(VtResetKind::Hard) => stream.push("hard".into()),
+                E::Reset(VtResetKind::Soft) => stream.push("soft".into()),
+                E::Color { changes, .. } => {
                     let mut event = "color".to_owned();
-                    for (id, pair) in current.chunks_exact(3).enumerate() {
-                        if pair != colors[id] {
-                            event.push_str(&format!(":{id}=ff{}", hex(pair)));
-                            colors[id].copy_from_slice(pair);
-                        }
+                    for item in changes {
+                        event.push_str(&format!(":{}={:08x}", item.index, item.argb));
+                        let [_, r, g, b] = item.argb.to_be_bytes();
+                        colors[item.index as usize] = [r, g, b];
                     }
                     stream.push(event);
                 }
-                Effect::Reply(b) => stream.push(format!("reply:{}", hex(&b))),
-                Effect::Bell => stream.push("bell".into()),
-                Effect::Title(t) => stream.push(format!("title:{}", hex(t.as_bytes()))),
-                Effect::Directory(d) => {
-                    let mut fields = d.splitn(5, ':');
-                    let pos = fields.by_ref().take(4).collect::<Vec<_>>().join(":");
-                    stream.push(format!(
-                        "dir:{pos}:{}",
-                        hex(fields.next().unwrap().as_bytes())
-                    ));
-                }
+                E::Reply(b) => stream.push(format!("reply:{}", hex(&b))),
+                E::Bell => stream.push("bell".into()),
+                E::Title(t) => stream.push(format!("title:{}", hex(t.as_bytes()))),
+                E::Directory {
+                    uri,
+                    point: Some(p),
+                    alternate,
+                    shift,
+                    ..
+                } => stream.push(format!(
+                    "dir:{}:{}:{}:{shift}:{}",
+                    alternate as u8,
+                    p.row,
+                    p.col,
+                    hex(uri.as_bytes())
+                )),
                 other => panic!("unexpected event {other:?}"),
             }
         }
     }
-    let final_state = vt.engine().unwrap().probe_state();
-    assert_eq!(final_state, previous, "lost state transition");
+    let final_state = vt.engine().unwrap().input_state();
+    let image = super::reference::draw(&mut vt, None);
+    assert_eq!(image.meta.revisions[0], sequence);
+    assert_eq!(image.meta.revisions[2], generation);
     let frame = vt.read_rows(vt.version(), 0, 0).unwrap();
     assert_eq!(frame.alternate, final_state & 128 != 0);
     assert_eq!(frame.modes.cursor_keys, final_state & 1 != 0);
@@ -205,14 +176,18 @@ fn expected(name: &str, java: &str) -> String {
 }
 #[test]
 fn observers() {
+    let mut cases = std::collections::HashSet::new();
     for line in include_str!("events.tsv").lines().skip(1) {
         let parts: Vec<_> = line.split('\t').collect();
         let bytes: Vec<_> = parts[2]
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(parts.len(), 6);
+        assert!(cases.insert(parts[0]));
         let expected = expected(parts[0], &parts[3..].join("\t"));
         for seed in 0..34 {
             assert_eq!(
@@ -224,4 +199,5 @@ fn observers() {
         }
         println!("{}: whole + bytewise + 32 partitions passed", parts[0]);
     }
+    assert_eq!(cases.len(), 28);
 }
