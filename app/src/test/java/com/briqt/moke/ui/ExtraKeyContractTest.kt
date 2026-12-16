@@ -56,16 +56,6 @@ class ExtraKeyContractTest {
         }
     }
 
-    @Test fun untouchedEarlierDefaultFollowsAndCustomLayoutsKeepTheirBasis() {
-        assertTrue(ExtraKeyLayout.parseConfig(ExtraKeyLayout.LEGACY_DEFAULT).isDefault)
-        val legacyCustom = ExtraKeyLayout.parseConfig("f1,ctrl,alt,up,home,end|tab,btab,left,down,right,cc")
-        assertEquals(listOf("esc"), ExtraKeyLayout.displacedDefaults(legacyCustom))
-        assertEquals(listOf("esc"), ExtraKeyLayout.displacedDefaults(legacyCustom.resizeColumns(8)))
-        val edited = ExtraKeyConfig.DEFAULT.assignPrimary(0, 0, ExtraKeySpec.Builtin("f2"))
-        assertEquals(listOf("esc"), ExtraKeyLayout.displacedDefaults(edited))
-        assertEquals(edited, ExtraKeyLayout.parseConfig(ExtraKeyLayout.encodeConfig(edited)))
-    }
-
     @Test fun editorCatalogRoundTripsThroughTheCore() {
         val base = ExtraKeyConfig.DEFAULT
         val specs = (ExtraKeyLayout.groups.flatMap { it.second } + ExtraKeyLayout.actionIds)

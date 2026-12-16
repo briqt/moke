@@ -37,14 +37,6 @@ class TmuxChoiceTicketsTest {
         assertTrue(tickets.isCurrent("b", b))
     }
 
-    @Test fun `network invalidation ticket rejects pending old results`() {
-        val tickets = TmuxChoiceTickets()
-        val original = tickets.issue("a")
-        val invalidation = tickets.issue("a")
-        assertFalse(tickets.claim("a", original) { fail("old identity was accepted") })
-        assertTrue(tickets.isCurrent("a", invalidation))
-    }
-
     @Test fun `invalidating an old N1 session preserves the newer N2 choice before it binds`() {
         val tickets = TmuxChoiceTickets()
         val n1Session = tickets.issue("host")

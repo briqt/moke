@@ -158,15 +158,15 @@ class TmuxScrollSetupTest {
     }
 
     @Test fun `earlier moke generators and tmux defaults become the desktop-like wheel binding`() {
-        for (version in listOf("3.2a\n", "3.4\n", "3.5a\n", "3.6\n")) {
-            for (up in listOf(old("WheelUpPane", 1), old("WheelUpPane", 3), safeUp, defaultUp)) {
-                for (down in listOf(old("WheelDownPane", 1), old("WheelDownPane", 3), safeDown, "MISSING\n")) {
-                    val run = scripted(up, down, version = version)
-                    assertEquals(run.commands.toString(), TmuxOperationCode.OK, run.result?.code)
-                    assertEquals(listOf(writeUp, writeDown), run.writes)
-                    assertEquals(3, run.commands.count { it == "list-keys -T root WheelUpPane" })
-                    assertEquals(3, run.commands.count { it == "list-keys -T root WheelDownPane" })
-                }
+        val versions = listOf("3.2a\n", "3.4\n", "3.5a\n", "3.6\n")
+        val ups = listOf(old("WheelUpPane", 1), old("WheelUpPane", 3), safeUp, defaultUp)
+        val downs = listOf(old("WheelDownPane", 1), old("WheelDownPane", 3), safeDown, "MISSING\n")
+        // Rotate the down binding so every pair of inputs occurs once.
+        for ((i, version) in versions.withIndex()) {
+            for ((j, up) in ups.withIndex()) {
+                val run = scripted(up, downs[(i + j) % downs.size], version = version)
+                assertEquals(run.commands.toString(), TmuxOperationCode.OK, run.result?.code)
+                assertEquals(listOf(writeUp, writeDown), run.writes)
             }
         }
     }

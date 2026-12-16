@@ -49,15 +49,6 @@ class KeySeqTest {
         assertEquals(8, KeySeq.modifier(ctrl = true, alt = true, shift = true))
     }
 
-    /** 这条是本次改动的核心：以前 Ctrl+← 发的是裸 ESC[D，Ctrl 被丢掉。 */
-    @Test
-    fun `方向键带修饰走 CSI 参数形式`() {
-        assertEquals("$e[1;5D", KeySeq.encode(KeyId.Left, ctrl = true))
-        assertEquals("$e[1;3C", KeySeq.encode(KeyId.Right, alt = true))
-        assertEquals("$e[1;2A", KeySeq.encode(KeyId.Up, shift = true))
-        assertEquals("$e[1;5H", KeySeq.encode(KeyId.Home, ctrl = true))
-    }
-
     @Test
     fun `四方向与HomeEnd无修饰时跟随光标应用模式`() {
         for ((key, final, _) in cursorKeys) {

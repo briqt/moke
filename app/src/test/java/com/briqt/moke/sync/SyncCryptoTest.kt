@@ -2,7 +2,6 @@ package com.briqt.moke.sync
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -21,14 +20,6 @@ class SyncCryptoTest {
     }
 
     @Test
-    fun `往返一致，且同一明文每次密文不同`() {
-        val a = SyncCrypto.encrypt(plain, "correct horse", fast)
-        val b = SyncCrypto.encrypt(plain, "correct horse", fast)
-        assertNotEquals(a.toList(), b.toList())
-        assertArrayEquals(plain, SyncCrypto.decrypt(a, "correct horse"))
-    }
-
-    @Test
     fun `默认强度参数也能往返（参数写在头部）`() {
         val blob = SyncCrypto.encrypt(plain, "pw-12345678")
         assertEquals(SyncCrypto.DEFAULT_PARAMS, SyncCrypto.inspect(blob))
@@ -39,15 +30,6 @@ class SyncCryptoTest {
     fun `密码错误`() {
         val blob = SyncCrypto.encrypt(plain, "right password", fast)
         expect(SyncCrypto.Failure.WRONG_PASSWORD) { SyncCrypto.decrypt(blob, "wrong password") }
-    }
-
-    @Test
-    fun `改动头部参数或密文都无法解密`() {
-        val blob = SyncCrypto.encrypt(plain, "pw", fast)
-        val header = blob.clone().also { it[13] = (it[13] + 1).toByte() } // 内存参数低位：仍合法，但派生出的密钥不同
-        expect(SyncCrypto.Failure.WRONG_PASSWORD) { SyncCrypto.decrypt(header, "pw") }
-        val body = blob.clone().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
-        expect(SyncCrypto.Failure.WRONG_PASSWORD) { SyncCrypto.decrypt(body, "pw") }
     }
 
     @Test

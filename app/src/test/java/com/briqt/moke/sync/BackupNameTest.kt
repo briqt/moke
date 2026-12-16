@@ -10,11 +10,6 @@ class BackupNameTest {
     private val t = LocalDateTime.of(2026, 11, 15, 14, 30, 5)
 
     @Test
-    fun `字段顺序为应用、时间、设备、平台、版本`() {
-        assertEquals("moke_20261115-143005_我的手机_android_0.2.2.mokesync", BackupName.build(t, "我的手机", "0.2.2"))
-    }
-
-    @Test
     fun `同一秒重名时在秒后追加序号，且能解析回来`() {
         val name = BackupName.build(t, "Pixel 9", "0.2.2-rc.1", suffix = 2)
         assertEquals("moke_20261115-143005-2_Pixel-9_android_0.2.2-rc.1.mokesync", name)

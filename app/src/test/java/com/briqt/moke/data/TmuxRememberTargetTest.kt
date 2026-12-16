@@ -22,12 +22,6 @@ class TmuxRememberTargetTest(
         val expectedStamp = if (expectedSessionName.isEmpty()) "" else current.tmuxTargetStamp
         assertEquals("$caseName remembered stamp", expectedStamp, prepared.saved.tmuxTargetStamp)
         assertEquals("$caseName persisted stamp", expectedStamp, prepared.items.single().tmuxTargetStamp)
-    }
-
-    @Test
-    fun `edits retain the transaction connection time rather than the stale draft`() {
-        val prepared = (prepareHostEdit(listOf(current), draft, editing = true) as StoreResult.Saved).value
-
         assertEquals("$caseName saved connection time", current.lastConnectedAt, prepared.saved.lastConnectedAt)
         assertEquals("$caseName persisted connection time", current.lastConnectedAt, prepared.items.single().lastConnectedAt)
     }

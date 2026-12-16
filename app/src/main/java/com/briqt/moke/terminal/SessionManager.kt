@@ -184,14 +184,6 @@ class TermSession(
         automaticTitleState.value = SessionTitlePolicy.automaticTitle(usesMosh, pane?.pane?.title, title.value, fallback)
     }
     internal fun updateDisplayTitle(title: String) { displayTitleState.value = title }
-
-    companion object {
-        fun composeTitle(useMosh: Boolean, raw: String, custom: String?, base: String): String =
-            SessionTitlePolicy.userValue(custom) ?: SessionTitlePolicy.oscTitle(useMosh, raw).ifEmpty { base }
-
-        fun disambiguateTitle(base: String, custom: String?, mark: String?, hasCollision: Boolean): String =
-            SessionTitlePolicy.mainTitle(base, custom, mark, hasCollision)
-    }
 }
 
 /** Application-owned terminal connections, with no name/ID based guesses about their tmux client. */
