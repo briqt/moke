@@ -5,8 +5,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -99,11 +97,11 @@ class NetworkRuntimeTest {
         override fun sweepTickets() = Unit
     }
 
-    private class Fixture {
+    private class Fixture(onGenerationCaptured: (() -> Unit)? = null) {
         val bridge = Bridge()
         val files = Files()
         @Volatile var now = 0L
-        val runtime = NetworkRuntime(bridge, files, { now }, { now += 200 })
+        val runtime = NetworkRuntime(bridge, files, { now }, { now += 200 }, onGenerationCaptured)
         init { files.onDelete = { check(it !in bridge.engines) { "deleted a live engine's identity" } } }
     }
 
@@ -290,7 +288,8 @@ class NetworkRuntimeTest {
     }
 
     @Test fun `queued dial cannot borrow the generation created by a control switch`() {
-        val f = Fixture()
+        val captured = CountDownLatch(1)
+        val f = Fixture(captured::countDown)
         val old = a.copy(controlUrl = "https://old-control.example")
         val replacement = old.copy(controlUrl = "https://new-control.example")
         f.bridge.states[a.id] = running().copy(state = "NeedsLogin", everLoggedIn = false)
@@ -304,18 +303,11 @@ class NetworkRuntimeTest {
         try {
             val switch = pool.submit<String> { f.runtime.beginLogin(replacement, false, 2) }
             gate.await()
-            val thread = AtomicReference<Thread>()
             val actions = AtomicInteger()
             val queued = pool.submit {
-                thread.set(Thread.currentThread())
                 failure("CANCELLED") { f.runtime.withStarted(replacement) { actions.incrementAndGet() } }
             }
-            @Suppress("UNCHECKED_CAST")
-            val locks = NetworkRuntime::class.java.getDeclaredField("gates").apply { isAccessible = true }.get(f.runtime) as Map<String, ReentrantLock>
-            val lock = locks.getValue(a.id)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while ((thread.get() == null || !lock.hasQueuedThread(thread.get())) && System.nanoTime() < deadline) Thread.yield()
-            assertTrue("old generation request was not queued at IO gate", thread.get() != null && lock.hasQueuedThread(thread.get()))
+            assertTrue("dial did not capture the old generation", captured.await(2, TimeUnit.SECONDS))
             gate.release.countDown()
             assertEquals("https://new-control.example/a", switch.get(2, TimeUnit.SECONDS))
             queued.get(2, TimeUnit.SECONDS)

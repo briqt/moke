@@ -48,27 +48,10 @@ class MokeHostKeyVerifierTest {
         v: MokeHostKeyVerifier,
         info: SshHostKeyInfo,
         owner: TailscaleSshAuth.Owner? = null,
-    ): ArrayBlockingQueue<SshHostKeyVerdict> = verifyThread(v, info, owner).second
-
-    private fun verifyThread(
-        v: MokeHostKeyVerifier,
-        info: SshHostKeyInfo,
-        owner: TailscaleSshAuth.Owner? = null,
-    ): Pair<Thread, ArrayBlockingQueue<SshHostKeyVerdict>> {
+    ): ArrayBlockingQueue<SshHostKeyVerdict> {
         val result = ArrayBlockingQueue<SshHostKeyVerdict>(1)
-        val thread = Thread { result.put(v.verifyFingerprint("host.example", 22, info, owner)) }.apply { start() }
-        return thread to result
-    }
-
-    /** Waits until [thread] parks in a timed wait (the prompt queue). Reads the state once per check. */
-    private fun awaitQueued(thread: Thread) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-        var state = thread.state
-        while (state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
-            Thread.sleep(5)
-            state = thread.state
-        }
-        assertEquals(Thread.State.TIMED_WAITING, state)
+        Thread { result.put(v.verifyFingerprint("host.example", 22, info, owner)) }.start()
+        return result
     }
 
     /** A commit hook that reports when it is reached and holds the commit until released. */
@@ -83,17 +66,9 @@ class MokeHostKeyVerifierTest {
         fun awaitEntered() = assertTrue(entered.await(2, TimeUnit.SECONDS))
     }
 
-    private fun awaitPending(): HostKeyPrompt.Request {
-        repeat(200) {
-            HostKeyPrompt.pending.value?.let { return it }
-            Thread.sleep(10)
-        }
-        throw AssertionError("no pending request")
-    }
-
     @Test fun firstUseApprovedStoresTheKeyAndAnnouncesIt() {
         val verdict = verifyAsync(verifier(), key)
-        val request = awaitPending()
+        val request = awaitHostKeyPrompt()
         assertEquals(direct, request.target)
         assertEquals(key.sha256, request.fingerprint)
         HostKeyPrompt.resolve(request.id, true)
@@ -123,10 +98,9 @@ class MokeHostKeyVerifierTest {
 
     @Test fun concurrentFirstUseWithAnotherKeyBecomesAChangeWithoutASecondPrompt() {
         val first = verifyAsync(verifier(), key)
-        val request = awaitPending()
+        val request = awaitHostKeyPrompt()
         val other = key.copy(sha256 = "SHA256:second", legacySpkiSha256 = null)
-        val (waiting, second) = verifyThread(verifier(), other)
-        awaitQueued(waiting)
+        val second = awaitHostKeyWait(joined = false) { verifyAsync(verifier(), other) }
         assertEquals(request.id, HostKeyPrompt.pending.value?.id)
 
         HostKeyPrompt.resolve(request.id, true)

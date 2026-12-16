@@ -1,13 +1,32 @@
 package com.briqt.moke.terminal
 
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+
+internal fun awaitHostKeyPrompt(): HostKeyPrompt.Request = runBlocking {
+    withTimeout(5_000) { HostKeyPrompt.pending.filterNotNull().first() }
+}
+
+internal fun <T> awaitHostKeyWait(joined: Boolean, start: () -> T): T {
+    val events = ArrayBlockingQueue<Boolean>(1)
+    HostKeyPrompt.onWaitForTest = { events.offer(it) }
+    try {
+        val result = start()
+        assertEquals(joined, events.poll(5, TimeUnit.SECONDS))
+        return result
+    } finally {
+        HostKeyPrompt.onWaitForTest = null
+    }
+}
 
 /**
  * 首连指纹确认的等待/回答契约。
@@ -35,18 +54,10 @@ class HostKeyPromptTest {
         else -> false
     }
 
-    private fun awaitPending(): HostKeyPrompt.Request {
-        for (i in 0 until 200) {
-            HostKeyPrompt.pending.value?.let { return it }
-            Thread.sleep(10)
-        }
-        throw AssertionError("no pending request")
-    }
-
     @Test
     fun `信任的回答让校验放行，并清掉待确认状态`() {
         val result = askAsync()
-        val req = awaitPending()
+        val req = awaitHostKeyPrompt()
         assertEquals("example.com:22", req.target)
         assertEquals("SHA256:abc", req.fingerprint)
 
@@ -59,7 +70,7 @@ class HostKeyPromptTest {
     @Test
     fun `取消等于拒绝`() {
         val result = askAsync()
-        val req = awaitPending()
+        val req = awaitHostKeyPrompt()
         HostKeyPrompt.dismiss(req.id)
         assertEquals(false, result.poll(2, TimeUnit.SECONDS))
     }
@@ -67,23 +78,21 @@ class HostKeyPromptTest {
     @Test
     fun `过期弹窗的回答不会落到当前请求上`() {
         val result = askAsync()
-        val req = awaitPending()
+        val req = awaitHostKeyPrompt()
 
         // 上一次请求（或任何伪造）的 id：必须被忽略，否则一次陈旧的"信任"就能替新主机放行。
         HostKeyPrompt.resolve(req.id + "-stale", true)
-        assertNull(result.poll(300, TimeUnit.MILLISECONDS))
-        assertNotNull(HostKeyPrompt.pending.value)
+        assertEquals(req, HostKeyPrompt.pending.value)
 
-        HostKeyPrompt.resolve(req.id, true)
-        assertEquals(true, result.poll(2, TimeUnit.SECONDS))
+        HostKeyPrompt.resolve(req.id, false)
+        assertEquals(false, result.poll(2, TimeUnit.SECONDS))
     }
 
     @Test
     fun `同一台主机的并发首连共用一次弹窗和同一个答案`() {
         val first = askAsync("same.example:22")
-        val req = awaitPending()
-        val second = askAsync("same.example:22")
-        Thread.sleep(200)
+        val req = awaitHostKeyPrompt()
+        val second = awaitHostKeyWait(joined = true) { askAsync("same.example:22") }
         // 还是那一个请求，没有第二个弹窗。
         assertEquals(req.id, HostKeyPrompt.pending.value?.id)
 
@@ -97,16 +106,15 @@ class HostKeyPromptTest {
     @Test
     fun cancellingOneWaiterDoesNotDismissAnotherHandshakesPrompt() {
         val first = askAsync()
-        val request = awaitPending()
+        val request = awaitHostKeyPrompt()
         val owner = TailscaleSshAuth.Owner()
         val answer = ArrayBlockingQueue<Boolean>(1)
-        val second = Thread {
-            answer.put(HostKeyPrompt.ask(request.target, request.fingerprint, request.keyType, owner).approvedAndReleased())
-        }.apply { start() }
         try {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (second.state != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.sleep(5)
-            assertEquals(Thread.State.TIMED_WAITING, second.state)
+            awaitHostKeyWait(joined = true) {
+                Thread {
+                    answer.put(HostKeyPrompt.ask(request.target, request.fingerprint, request.keyType, owner).approvedAndReleased())
+                }.start()
+            }
             owner.cancel()
             assertEquals(false, answer.poll(2, TimeUnit.SECONDS))
             assertEquals(request, HostKeyPrompt.pending.value)
@@ -120,16 +128,15 @@ class HostKeyPromptTest {
     @Test
     fun `不同主机的首连排队，各自拿到自己的答案`() {
         val first = askAsync("a.example:22")
-        val firstReq = awaitPending()
+        val firstReq = awaitHostKeyPrompt()
         // 第二条连接在锁上等着，此时不该抢占弹窗。
-        val second = askAsync("b.example:22")
-        Thread.sleep(200)
+        val second = awaitHostKeyWait(joined = false) { askAsync("b.example:22") }
         assertEquals(firstReq.id, HostKeyPrompt.pending.value?.id)
 
         HostKeyPrompt.resolve(firstReq.id, false)
         assertEquals(false, first.poll(2, TimeUnit.SECONDS))
 
-        val secondReq = awaitPending()
+        val secondReq = awaitHostKeyPrompt()
         assertTrue(secondReq.id != firstReq.id)
         assertEquals("b.example:22", secondReq.target)
         HostKeyPrompt.resolve(secondReq.id, true)
@@ -140,20 +147,27 @@ class HostKeyPromptTest {
     fun approvedTargetStaysReservedUntilTheApprovalIsClosed() {
         val approvals = ArrayBlockingQueue<HostKeyPrompt.Answer>(1)
         Thread { approvals.put(HostKeyPrompt.ask("same.example:22", "SHA256:a", "ssh-ed25519")) }.start()
-        val request = awaitPending()
+        val request = awaitHostKeyPrompt()
         HostKeyPrompt.resolve(request.id, true)
         val approval = approvals.poll(2, TimeUnit.SECONDS) as HostKeyPrompt.Answer.Approved
         assertNull(HostKeyPrompt.pending.value)
 
         val committed = java.util.concurrent.atomic.AtomicBoolean(false)
         val later = ArrayBlockingQueue<HostKeyPrompt.Answer>(1)
-        Thread { later.put(HostKeyPrompt.ask("same.example:22", "SHA256:b", "ssh-ed25519") { !committed.get() }) }.start()
-        // The second key waits behind the approved one and is never shown as a first use.
-        assertNull(later.poll(300, TimeUnit.MILLISECONDS))
-        assertNull(HostKeyPrompt.pending.value)
-
-        committed.set(true)
-        approval.close()
+        try {
+            awaitHostKeyWait(joined = false) {
+                Thread {
+                    val answer = HostKeyPrompt.ask("same.example:22", "SHA256:b", "ssh-ed25519") { !committed.get() }
+                    if (answer is HostKeyPrompt.Answer.Approved) answer.close()
+                    later.put(answer)
+                }.start()
+            }
+            assertNull(later.poll())
+            assertNull(HostKeyPrompt.pending.value)
+            committed.set(true)
+        } finally {
+            approval.close()
+        }
         assertEquals(HostKeyPrompt.Answer.Superseded, later.poll(2, TimeUnit.SECONDS))
         assertNull(HostKeyPrompt.pending.value)
     }

@@ -27,6 +27,7 @@ internal class NetworkRuntime(
     private val files: IdentityFiles,
     private val now: () -> Long,
     private val pause: () -> Unit,
+    private val onGenerationCaptured: (() -> Unit)? = null,
 ) {
     data class Network(
         val id: String,
@@ -239,6 +240,7 @@ internal class NetworkRuntime(
     fun <T> withStarted(network: Network, discard: (T) -> Unit = {}, action: () -> T): T {
         // An operation queued before retirement must not borrow the replacement's generation.
         val generation = synchronized(lock) { identity(network.id).generation }
+        onGenerationCaptured?.invoke()
         return gate(network.id).withLock {
             checkGeneration(network, generation)
             ensureInitialized()

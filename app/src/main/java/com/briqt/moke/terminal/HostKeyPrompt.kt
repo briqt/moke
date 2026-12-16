@@ -58,6 +58,9 @@ object HostKeyPrompt {
     private val changed = lock.newCondition()
     private var current: Pending? = null
 
+    /** Nonblocking test observer, called under the lock when another caller joins or queues. */
+    @Volatile internal var onWaitForTest: ((joined: Boolean) -> Unit)? = null
+
     /** Outcome of [ask]. Close an approval once the caller has committed the key (or given up). */
     sealed interface Answer {
         data object Rejected : Answer
@@ -99,6 +102,7 @@ object HostKeyPrompt {
                 while (!cancelled && left > 0) {
                     val active = current
                     if (active != null && (active.request.target != target || active.request.fingerprint != fingerprint)) {
+                        onWaitForTest?.invoke(false)
                         left = changed.awaitNanos(left)
                         continue
                     }
@@ -112,6 +116,7 @@ object HostKeyPrompt {
                     pending.waiters++
                     var approved = false
                     try {
+                        if (active != null) onWaitForTest?.invoke(true)
                         while (!cancelled && pending.trusted == null && left > 0) left = changed.awaitNanos(left)
                         if (cancelled || pending.trusted != true) return Answer.Rejected
                         approved = true
