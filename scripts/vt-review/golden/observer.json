@@ -1,0 +1,8 @@
+{
+  "file": "executed-actions.patch",
+  "sha256": "1ada5c4dfe29136825ee6cb9390ada0207b29404fc23eb3989e3073aaa001311",
+  "outputs": {
+    "src/terminal/stream_terminal.zig": "b23083887551e35ec28eae3de326ce6a319c4db5702e4f00ff9dd09b0b4cefcc",
+    "src/terminal/c/terminal.zig": "0caf17dc0d35f0a7c1f8eb8437376e78d676ce3f13c620f561e0776b79aa929f"
+  }
+}

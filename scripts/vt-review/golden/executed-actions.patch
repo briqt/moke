@@ -1,0 +1,85 @@
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -42,4 +42,7 @@
+ /// to implement certain effects such as bells, titles, clipboard, etc.
+ pub const Handler = struct {
++    observer: ?*const fn (?*anyopaque, u8, u16, u32) callconv(.c) void = null,
++    observer_data: ?*anyopaque = null,
++
+     /// The terminal state to modify.
+     terminal: *Terminal,
+@@ -638,5 +641,27 @@
+         value: Action.Value(action),
+     ) void {
+-        self.vtFallible(action, value) catch |err| self.vtFailed(action, err);
++        self.vtFallible(action, value) catch |err| return self.vtFailed(action, err);
++        switch (action) {
++            .set_mode, .reset_mode, .save_mode, .restore_mode => if (self.observer) |observe| {
++                const id = @backingInt(value.mode);
++                const enabled = switch (value.mode) {
++                    .alt_screen_legacy, .alt_screen, .alt_screen_save_cursor_clear_enter =>
++                        self.terminal.screens.active_key == .alternate,
++                    else => self.terminal.modes.get(value.mode),
++                };
++                observe(self.observer_data, switch (action) {
++                    .save_mode => 1,
++                    .restore_mode => 2,
++                    else => 0,
++                }, id, @intFromBool(enabled));
++            },
++            .soft_reset, .save_cursor, .restore_cursor => if (self.observer) |observe|
++                observe(self.observer_data, switch (action) {
++                    .soft_reset => 3,
++                    .save_cursor => 4,
++                    else => 5,
++                }, 0, 0),
++            else => {},
++        }
+     }
+
+@@ -2282,4 +2307,28 @@
+                 .reset_special => {},
+             }
++            if (self.observer) |observe| {
++                const target = switch (req.*) {
++                    .set => |item| item.target,
++                    .reset => |t| t,
++                    .reset_palette => {
++                        observe(self.observer_data, 6, 259, 0);
++                        continue;
++                    },
++                    else => continue,
++                };
++                const index: u16 = switch (target) {
++                    .palette => |i| i,
++                    .dynamic => |d| switch (d) {
++                        .foreground => 256,
++                        .background => 257,
++                        .cursor => 258,
++                        else => continue,
++                    },
++                    else => continue,
++                };
++                const rgb = self.terminal.colorForXterm(target) orelse continue;
++                observe(self.observer_data, 6, index, (@as(u32, rgb.r) << 16) |
++                    (@as(u32, rgb.g) << 8) | rgb.b);
++            }
+         }
+
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1063,3 +1063,14 @@
+         default_continuation_max_bytes,
+     );
++}
++
++// Private to the embedded static library. No public option or enum changes.
++export fn moke_vt_set_observer(
++    terminal_: Terminal,
++    data: ?*anyopaque,
++    observer: ?*const fn (?*anyopaque, u8, u16, u32) callconv(.c) void,
++) void {
++    const wrapper = terminal_ orelse return;
++    wrapper.stream.handler.observer_data = data;
++    wrapper.stream.handler.observer = observer;
+ }
