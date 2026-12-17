@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.ui.canCreateTmuxFromEndNotice
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.core.uniffi.TmuxAction
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -118,6 +120,46 @@ class SessionTmuxTrackerTest {
                 shadowOf(app.mainLooper).idle()
             }
         } finally {
+            io.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `refused terminal can create only after its original route returns`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dir = Files.createTempDirectory("session-store").toFile()
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        fun preferences(name: String) = PreferenceDataStoreFactory.create(scope = io) { dir.resolve("$name.preferences_pb") }
+        val hosts = HostStore(preferences("hosts"), { it }, { it })
+        val manager = SessionManager(app, hosts, NetworkStore(preferences("networks"), { it }, { it }),
+            KeyStore(preferences("keys"), { it }, { it }), SettingsStore(dir, preferences("settings")), Mutex())
+        val host = Host(id = "host", host = "host.example", persistence = SessionPersistence.TMUX)
+        val source = manager.open(host.summary(), refusal = "unavailable", ephemeral = true)
+        suspend fun drainUntil(done: () -> Boolean) = withTimeout(5_000) {
+            while (!done()) {
+                shadowOf(app.mainLooper).idle()
+                yield()
+            }
+        }
+        try {
+            source.session.updateSize(80, 24, 0, 0)
+            shadowOf(app.mainLooper).idle()
+            assertTrue(source.connectFailed.value)
+            assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
+            assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))
+            assertTrue(hosts.updateAll { listOf(host) })
+            drainUntil { canCreateTmuxFromEndNotice(source.tmuxState.value) }
+            assertTrue(hosts.updateAll { listOf(host.copy(port = 2222)) })
+            drainUntil { !canCreateTmuxFromEndNotice(source.tmuxState.value) }
+            assertFalse(source.tmuxState.value.targetChanged)
+            val rejected = async { manager.tmux.create(source, "work") }
+            drainUntil { rejected.isCompleted }
+            assertEquals(null, rejected.await())
+            assertEquals(listOf(source), manager.sessions.value)
+        } finally {
+            manager.close(source.id)
+            shadowOf(app.mainLooper).idle()
             io.cancel()
             dir.deleteRecursively()
         }

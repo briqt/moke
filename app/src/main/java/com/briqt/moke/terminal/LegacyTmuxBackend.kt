@@ -158,7 +158,6 @@ internal class LegacyTmuxBackend(
     }
 
     override fun registered(ts: TermSession) {
-        if (ts.transport is RefusedTransport) return
         tmuxJobs[ts.id] = trackerScope.launch {
             val tracker = SessionTmuxTracker(ts.scopeKey) { state, binding -> setupScroll(ts, state, binding) }
             val routeFlow = configurations.map { (hosts, networks, keys) -> resolveRouteSummaries(ts.host.id, hosts, networks, keys) }

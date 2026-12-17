@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -66,8 +67,8 @@ internal class RustTmuxBackend(
     }
 
     override fun registered(ts: TermSession) {
-        val link = links[ts.scopeKey.core()] ?: return
-        if (!link.supported) return
+        if (ts.host.isTelnet) return
+        val link = ts.tmux as RustTmuxSession
         link.tracker = scope.launch {
             launch {
                 // A cached catalog may predate registration. Confirm a changed
@@ -78,6 +79,7 @@ internal class RustTmuxBackend(
                     storeMutex.withLock { updateRoute(link) }
                 }
             }
+            if (!link.supported) return@launch
             val observed = link.state.map { state ->
                 (state.snapshot != null) to state.currentBinding?.takeIf { state.snapshot?.verified == true }
             }.distinctUntilChanged()
@@ -100,6 +102,12 @@ internal class RustTmuxBackend(
     private suspend fun updateRoute(link: RustTmuxSession): Route.Ok? {
         val route = sessions.storedRouteOf(link.session.host.id)
         val ok = route as? Route.Ok
+        if (link.session.transport is RefusedTransport) {
+            val ts = link.session
+            val matches = sessions.get(ts.id) === ts && !ts.isClosedByUser && sessions.routeMatches(ts, route)
+            link.recoveryRoute(matches)
+            return ok.takeIf { matches }
+        }
         val current = ok?.checkedRoute()
         link.refusal = route.refusalText(context)
         serial.send(TmuxInput.RouteChanged(link.key, current?.stamp, current?.epoch ?: 0L))
@@ -115,9 +123,13 @@ internal class RustTmuxBackend(
     }
 
     override fun close(session: TermSession) {
-        val key = session.scopeKey.core()
-        val link = links[key] ?: return
+        val link = session.tmux as RustTmuxSession
         link.tracker?.cancel()
+        if (session.transport is RefusedTransport) {
+            link.recoveryObserver?.let { sessions.dispose(it, notifyBackend = true) }
+            return
+        }
+        val key = link.key
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             serial.send(TmuxInput.Close(key))
             links.remove(key, link)
@@ -168,8 +180,43 @@ internal class RustTmuxBackend(
     override suspend fun select(source: TermSession, target: TmuxSelection, detachOthers: Boolean) =
         (submit(source, TmuxAction.Select(target.core(), detachOthers)) as? TmuxOutcome.Session)?.connectionId
 
-    override suspend fun create(source: TermSession, name: String) =
-        (submit(source, TmuxAction.Create(name)) as? TmuxOutcome.Session)?.connectionId
+    override suspend fun create(source: TermSession, name: String): String? {
+        val action = TmuxAction.Create(name)
+        val outcome = if (source.transport is RefusedTransport) {
+            createAfterRefusal(source, action)
+        } else submit(source, action)
+        return (outcome as? TmuxOutcome.Session)?.connectionId
+    }
+
+    // A refused terminal has no peer to register. Only an explicit create can
+    // start a new observer, which owns the normal hub request until settlement.
+    private suspend fun createAfterRefusal(source: TermSession, action: TmuxAction.Create) =
+        withContext(Dispatchers.Main.immediate) {
+            val link = source.tmux as RustTmuxSession
+            val observer = storeMutex.withLock {
+                if (source.host.isTelnet || link.state.value.presence !is TmuxPresence.Ended ||
+                    link.recoveryObserver != null) return@withContext TmuxOutcome.Rejected
+                val route = updateRoute(link) ?: return@withContext TmuxOutcome.Rejected
+                newObserver(route, source.sshInsteadOfMosh)
+            }
+            link.recovery(observer)
+            var failure: String? = null
+            try {
+                beforePublish(observer)
+                val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                    serial.request(observer.scopeKey.core(), action)
+                }
+                observer.session.updateSize(80, 24, 0, 0)
+                val outcome = pending.await()
+                if ((outcome as? TmuxOutcome.Session)?.connectionId == null) {
+                    failure = observer.tmuxState.value.message ?: context.tmuxProblemText(TmuxProblem.PROBE_UNAVAILABLE)
+                }
+                outcome
+            } finally {
+                sessions.dispose(observer, notifyBackend = true)
+                link.recovery(null, failure)
+            }
+        }
 
     private fun publish(effect: TmuxEffect) {
         when (effect) {
@@ -267,17 +314,19 @@ internal class RustTmuxBackend(
         }
     }
 
+    private fun newObserver(route: Route.Ok, sshFallback: Boolean) = sessions.open(
+        host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
+        jumpHost = route.jump, network = route.network, observeTmux = true,
+        sshInsteadOfMosh = sshFallback, ephemeral = true, suppressLogin = true,
+        startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
+        temporaryObserver = true,
+    )
+
     private suspend fun openTemporary(effect: TmuxEffect.OpenTemp, route: Route.Ok) {
         var temporary: TermSession? = null
         var transferred = false
         try {
-            temporary = sessions.open(
-                host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
-                jumpHost = route.jump, network = route.network, observeTmux = true,
-                sshInsteadOfMosh = effect.sshFallback, ephemeral = true, suppressLogin = true,
-                startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
-                temporaryObserver = true,
-            )
+            temporary = newObserver(route, effect.sshFallback)
         } finally {
             val link = temporary?.tmux as? RustTmuxSession
             if (link != null) links[link.key] = link

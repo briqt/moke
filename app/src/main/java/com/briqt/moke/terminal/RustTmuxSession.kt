@@ -12,8 +12,9 @@ import com.briqt.moke.data.SessionPersistence
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
-/** A read-only projection of one registered connection. */
+/** A read-only projection for one terminal. */
 internal class RustTmuxSession(
     val session: TermSession,
     private val ticket: Long,
@@ -29,6 +30,19 @@ internal class RustTmuxSession(
     override val managesPolling = true
     @Volatile var tracker: Job? = null
     @Volatile var refusal: String? = null
+
+    // Only the main thread creates or disposes a recovery observer.
+    var recoveryObserver: TermSession? = null
+        private set
+
+    fun recoveryRoute(matches: Boolean) {
+        view.update { it.copy(canStartNewConnection = matches) }
+    }
+
+    fun recovery(observer: TermSession?, message: String? = null) {
+        recoveryObserver = observer
+        view.update { it.copy(busy = observer != null, message = message) }
+    }
 
     fun registration() = TmuxRegistration(
         key, session.host.id, session.network?.id, session.tmuxIntent.core(), null, ticket.toULong(),
@@ -53,7 +67,12 @@ internal class RustTmuxSession(
     }
 
     override fun dataEnded() {
-        if (!session.isClosedByUser && session.transport !is RefusedTransport) serial.post(TmuxInput.Eof(key))
+        if (session.isClosedByUser) return
+        if (session.transport is RefusedTransport) {
+            view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
+        } else {
+            serial.post(TmuxInput.Eof(key))
+        }
     }
 
     override fun reconnectIntent(): TmuxIntent =
