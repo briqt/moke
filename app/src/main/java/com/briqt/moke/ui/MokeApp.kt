@@ -141,7 +141,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     }
     val backupOp by vm.backupOp.collectAsState()
     val syncSubtitle = (syncSettings as? MokeViewModel.SyncSettingsState.Ready)?.let { ready ->
-        syncSummary(ready.settings) ?: androidx.compose.ui.res.stringResource(com.briqt.moke.R.string.menu_sync_off)
+        syncSummary(ready.settings)
     }.orEmpty()
     val networksState by vm.networksState.collectAsState()
     val keys by vm.keys.collectAsState()

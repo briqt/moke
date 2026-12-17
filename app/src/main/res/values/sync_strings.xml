@@ -1,9 +1,10 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="menu_sync">Sync</string>
-    <string name="menu_sync_off">Not set up</string>
-    <string name="sync_empty_title">Back up your setup to your own WebDAV</string>
-    <string name="sync_empty_hint">Backups are end-to-end encrypted with your sync password, so the storage provider cannot read them. On a new or another device, pick a backup to restore hosts, keys, networks, fingerprints and preferences.</string>
-    <string name="sync_setup_webdav">Set up WebDAV</string>
+    <string name="menu_sync">Config backup</string>
+    <string name="menu_sync_off">Back up and restore hosts, keys, and more</string>
+    <string name="menu_sync_last_backup">%1$s · Last backup %2$s</string>
+    <string name="sync_empty_title">Back up and restore your configuration</string>
+    <string name="sync_empty_hint">Save an encrypted backup of your hosts, keys, networks, fingerprints, and preferences to your WebDAV server. Choose a backup and select what to restore.</string>
+    <string name="sync_setup_webdav">Connect to WebDAV</string>
     <string name="sync_upload">Upload this device\'s setup</string>
     <string name="sync_uploading">Encrypting and uploading…</string>
     <string name="sync_uploaded">Uploaded: %1$s</string>
@@ -21,16 +22,16 @@
     <string name="webdav_directory_hint">Backups are stored in this folder. It is created if missing.</string>
     <string name="webdav_required">Required</string>
     <string name="sync_encryption">Backup encryption</string>
-    <string name="sync_password">Sync password</string>
-    <string name="sync_password_confirm">Confirm sync password</string>
+    <string name="sync_password">Backup password</string>
+    <string name="sync_password_confirm">Confirm backup password</string>
     <string name="sync_password_keep_hint">Leave blank to keep the current one</string>
     <string name="sync_password_short">At least 8 characters</string>
     <string name="sync_password_mismatch">The passwords do not match</string>
-    <string name="sync_password_note">The sync password encrypts your backups, and restoring on another device needs the same password. If you forget it, backups encrypted with it cannot be restored. Changing it only affects later uploads.</string>
+    <string name="sync_password_note">You need this password to restore your backups. If you forget it, you cannot recover them. Changing the password only affects new backups.</string>
     <string name="sync_connecting">Connecting…</string>
     <string name="webdav_remove">Remove WebDAV setup</string>
     <string name="webdav_remove_title">Remove WebDAV setup?</string>
-    <string name="webdav_remove_message">Only the server details and sync password saved on this device are removed. Backups on WebDAV are not affected.</string>
+    <string name="webdav_remove_message">Only the server details and backup password saved on this device are removed. Backups on WebDAV are not affected.</string>
     <string name="webdav_remove_action">Remove</string>
 
     <string name="sync_err_invalid_url">Invalid address: it must start with https://</string>
@@ -48,8 +49,8 @@
     <string name="sync_err_storage">Could not save the settings</string>
 
     <string name="sync_backup_loading">Downloading and decrypting…</string>
-    <string name="sync_backup_password_title">This backup uses a different sync password</string>
-    <string name="sync_backup_password_hint">Enter the sync password used when this backup was made</string>
+    <string name="sync_backup_password_title">This backup uses a different password</string>
+    <string name="sync_backup_password_hint">Enter the password used to create this backup</string>
     <string name="sync_backup_password_wrong">Wrong password, or the file is damaged</string>
     <string name="sync_backup_unlock">Unlock</string>
     <string name="sync_backup_newer">This backup was made by a newer version. Update the app first.</string>

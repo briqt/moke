@@ -1,9 +1,10 @@
 <resources>
-    <string name="menu_sync">同步</string>
-    <string name="menu_sync_off">未设置</string>
-    <string name="sync_empty_title">把配置备份到你自己的 WebDAV</string>
-    <string name="sync_empty_hint">备份经同步密码端到端加密，存储服务商看不到内容。在新设备或另一台设备上选一个备份，即可恢复主机、密钥、网络、指纹和偏好设置。</string>
-    <string name="sync_setup_webdav">设置 WebDAV</string>
+    <string name="menu_sync">配置备份</string>
+    <string name="menu_sync_off">备份和恢复主机、密钥等</string>
+    <string name="menu_sync_last_backup">%1$s · 上次备份 %2$s</string>
+    <string name="sync_empty_title">备份与恢复配置</string>
+    <string name="sync_empty_hint">将主机、密钥、网络、指纹和偏好设置加密备份到自己的 WebDAV。恢复时，可选择一份备份和要恢复的内容。</string>
+    <string name="sync_setup_webdav">连接 WebDAV</string>
     <string name="sync_upload">上传本机配置</string>
     <string name="sync_uploading">正在加密并上传…</string>
     <string name="sync_uploaded">已上传：%1$s</string>
@@ -21,16 +22,16 @@
     <string name="webdav_directory_hint">备份存放在这个目录，不存在会自动创建</string>
     <string name="webdav_required">必填</string>
     <string name="sync_encryption">备份加密</string>
-    <string name="sync_password">同步密码</string>
-    <string name="sync_password_confirm">再次输入同步密码</string>
+    <string name="sync_password">备份密码</string>
+    <string name="sync_password_confirm">再次输入备份密码</string>
     <string name="sync_password_keep_hint">留空则不修改</string>
     <string name="sync_password_short">至少 8 个字符</string>
     <string name="sync_password_mismatch">两次输入不一致</string>
-    <string name="sync_password_note">同步密码用来加密备份，在其他设备上恢复时需要输入同一个密码。忘记它，用它加密的备份将无法恢复。修改后只影响之后的上传。</string>
+    <string name="sync_password_note">恢复时需要创建备份时使用的密码。忘记密码将无法恢复。修改密码只影响之后的备份。</string>
     <string name="sync_connecting">正在连接…</string>
     <string name="webdav_remove">移除 WebDAV 配置</string>
     <string name="webdav_remove_title">移除 WebDAV 配置？</string>
-    <string name="webdav_remove_message">只删除本机保存的服务器信息和同步密码，WebDAV 上的备份不受影响。</string>
+    <string name="webdav_remove_message">只删除本机保存的服务器信息和备份密码，WebDAV 上的备份不受影响。</string>
     <string name="webdav_remove_action">移除</string>
 
     <string name="sync_err_invalid_url">地址无效：需要以 https:// 开头</string>
@@ -48,8 +49,8 @@
     <string name="sync_err_storage">无法保存设置</string>
 
     <string name="sync_backup_loading">正在下载并解密…</string>
-    <string name="sync_backup_password_title">这个备份用的是另一个同步密码</string>
-    <string name="sync_backup_password_hint">输入创建这个备份时使用的同步密码</string>
+    <string name="sync_backup_password_title">这份备份使用了不同的密码</string>
+    <string name="sync_backup_password_hint">输入创建这份备份时使用的密码</string>
     <string name="sync_backup_password_wrong">密码不对，或者文件已损坏</string>
     <string name="sync_backup_unlock">解锁</string>
     <string name="sync_backup_newer">这个备份来自更新的版本，请先更新应用</string>

@@ -82,10 +82,12 @@ import com.briqt.moke.sync.WebDavFailure
 import com.briqt.moke.ui.theme.MokeDimens
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-/** 同步失败 → 文案。 */
+/** 备份与恢复失败 → 文案。 */
 @Composable
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.LocalUnreadable -> stringResource(R.string.sync_err_local_unreadable)
@@ -105,8 +107,28 @@ fun syncErrorText(error: SyncError): String = when (error) {
     }
 }
 
-/** 设置行副标题：未设置 / 服务器主机名。 */
-fun syncSummary(settings: SyncSettings?): String? = settings?.webDav?.url?.toHttpUrlOrNull()?.host
+/** Only show the server and configured folder. The base URL may contain account details. */
+internal fun backupLocation(config: WebDavConfig): String? {
+    val server = config.url.toHttpUrlOrNull() ?: return null
+    val host = if (':' in server.host) "[${server.host}]" else server.host
+    val port = if (server.port == 443) "" else ":${server.port}"
+    val folder = config.directory.split('/').filter { it.isNotBlank() }.joinToString("/", prefix = "/")
+    return "$host$port · $folder"
+}
+
+@Composable
+internal fun syncSummary(settings: SyncSettings?): String {
+    val location = remember(settings) { settings?.let { backupLocation(it.webDav) } }
+        ?: return stringResource(R.string.menu_sync_off)
+    val millis = settings?.lastBackupMillis ?: return location
+    val locale = LocalConfiguration.current.locales[0]
+    val zone = ZoneId.systemDefault()
+    val time = remember(millis, locale, zone) {
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+            .withLocale(locale).withZone(zone).format(Instant.ofEpochMilli(millis))
+    }
+    return stringResource(R.string.menu_sync_last_backup, location, time)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,7 +160,7 @@ private sealed interface Listing {
     data class Failed(val error: SyncError) : Listing
 }
 
-/** 设置 → 同步：WebDAV 服务一行、上传按钮、远端备份列表（单击进详情）。 */
+/** 设置 → 配置备份：WebDAV 服务一行、上传按钮、远端备份列表（单击进详情）。 */
 @Composable
 fun SyncScreen(
     state: MokeViewModel.SyncSettingsState,
@@ -180,7 +202,7 @@ fun SyncScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 NavRow(Icons.Filled.Cloud, "WebDAV",
-                    listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, syncSummary(settings)).joinToString(" · "),
+                    listOfNotNull(settings.webDav.username.takeIf { it.isNotBlank() }, settings.webDav.url.toHttpUrlOrNull()?.host).joinToString(" · "),
                     onClick = onSetup)
                 Button(
                     onClick = {
@@ -255,7 +277,7 @@ private fun SyncEmpty(padding: PaddingValues, onSetup: () -> Unit) {
     }
 }
 
-/** WebDAV 服务与同步密码（草稿页：保存时先连上、建好目录才落盘）。 */
+/** WebDAV 服务与备份密码（草稿页：保存时先连上、建好目录才落盘）。 */
 @Composable
 fun WebDavEditScreen(
     initial: SyncSettings?,
