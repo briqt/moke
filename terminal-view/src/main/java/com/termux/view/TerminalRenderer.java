@@ -170,15 +170,17 @@ public final class TerminalRenderer implements DrawSource.Sink {
         float baseline = bottom - mFontLineSpacingAndAscent + mBaselineShift;
         char[] text = row.text();
         int startIndex = run.start(), end = run.end(), count = end - startIndex;
-        if (run.primitive() == DrawSource.GLYPH) {
+        if (run.glyphCodePoint() != 0) {
             // Bare renderers (including the transcript tool) have no application adapter.
             boolean painted = glyphPainter != null
                 ? glyphPainter.draw(canvas, run, top, color)
                 : mGraphics.drawRepeated(canvas, LegacyGlyph.primitive(run.glyphCodePoint()), left, top, color, columns);
             if (!painted) {
+                // Optional separators keep their original symbol permissions when drawn as text.
+                boolean borrow = (run.borrowMask() & (cursorVisible ? 2 : 1)) != 0;
                 int units = Character.charCount(run.glyphCodePoint());
                 for (int offset = 0; offset < columns; offset += run.glyphColumns()) {
-                    drawGlyph(text, startIndex, units, startColumn + offset, run.glyphColumns(), baseline, false);
+                    drawGlyph(text, startIndex, units, startColumn + offset, run.glyphColumns(), baseline, borrow);
                 }
             }
         } else if (run.flagPair()) {

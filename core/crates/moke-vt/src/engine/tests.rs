@@ -1434,3 +1434,24 @@ fn indicator_conflicts_never_shift_pairing_or_cross_a_row() {
     let b = draw(&mut t, Some(&a));
     assert!(!b.rows[2].cells[2].flag_start);
 }
+
+#[test]
+fn text_clusters_and_optional_separators_keep_distinct_borrow_rules() {
+    let mut t = terminal(16, 4);
+    t.feed("─\u{301} \u{e0d2} \u{e0d4} \u{e0d2}X\u{e0d4}\u{301} \u{e0b0} ".as_bytes())
+        .unwrap();
+    let a = draw(&mut t, None);
+    let cells = &a.rows[0].cells;
+    for x in [0, 8] {
+        assert_eq!(cells[x].text.chars().count(), 2);
+        assert_eq!(cells[x].graphic, [0; 3]);
+        assert!(!cells[x].symbol && cells[x].borrow == 0);
+    }
+    for x in [2, 4, 6] {
+        assert_eq!(cells[x].graphic, [0; 3]);
+        assert!(cells[x].symbol);
+        assert_eq!(cells[x].borrow, if x == 6 { 0 } else { 3 });
+    }
+    assert_eq!(cells[10].graphic, [8, 0, 0]);
+    assert!(!cells[10].symbol && cells[10].borrow == 0);
+}

@@ -250,7 +250,7 @@ impl Writer {
                 self.clusters.push(w as u8);
                 let single = !pad && chars.len() == 1;
                 let graphic = if single { paint::primitive(cp) } else { [0; 3] };
-                let symbol = !pad && w == 1 && graphic[0] == 0 && paint::symbol(cp);
+                let symbol = single && w == 1 && graphic[0] == 0 && paint::symbol(cp);
                 let ri = single && w == 1 && (0x1f1e6..=0x1f1ff).contains(&cp);
                 if ri {
                     let eligible = cursor.is_none() && mark & 6 == 0;

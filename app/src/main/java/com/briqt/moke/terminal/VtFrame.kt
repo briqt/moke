@@ -14,6 +14,8 @@ internal const val FLAG_START = 8
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
 
+internal fun isNotch(cp: Int) = cp == 0xe0d2 || cp == 0xe0d4
+
 internal fun ByteArray.u8(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.u16(i: Int) = u8(i) or (u8(i + 1) shl 8)
 internal fun ByteArray.i32(i: Int) = u16(i) or (u16(i + 2) shl 16)
@@ -25,6 +27,16 @@ internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGra
     val clusters = ROW_HEADER + 2 * units
     val runs = clusters + CLUSTER_BYTES * bytes.i32(5)
     val padded = bytes.u8(0) and 2 != 0
+
+    // Notches are ordinary isolated text on the wire. Only a single BMP scalar
+    // may opt into the alternative drawing, never a cluster with combining marks.
+    fun notchAt(at: Int): Int {
+        val start = bytes.i32(at + 4)
+        if (bytes.i32(at + 8) != start + 1) return 0
+        val cp = bytes.u16(ROW_HEADER + 2 * start)
+        return if (isNotch(cp)) cp else 0
+    }
+
     fun end(cluster: Int): Int = if (padded && cluster + CLUSTER_BYTES == runs) units + 1 else bytes.i32(cluster + 8)
 }
 
@@ -262,9 +274,11 @@ internal class VtFrameReader {
                 } else cp = c
                 scalars++
             }
-            val custom = scalars == 1 && isGraphic(cp)
+            require(!symbol || scalars == 1)
+            val candidate = scalars == 1 && isGraphic(cp)
+            val custom = candidate && !isNotch(cp)
             require(a == 0 && b == 0 && kind == (if (custom) DrawSource.GLYPH else DrawSource.TEXT))
-            graphics = graphics || custom
+            graphics = graphics || candidate
             val indicator = scalars == 1 && width == 1 && cp in 0x1f1e6..0x1f1ff
             require(!indicator || (symbol && borrow == 0))
             require(!pendingFlag || indicator)

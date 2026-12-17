@@ -74,7 +74,7 @@ public interface DrawSource extends AutoCloseable {
         int searchColor();
         boolean cursor();
         int primitive();
-        /** A repeated GLYPH run contains one scalar and cell width per repetition. */
+        /** Scalar for a GLYPH run or an optional isolated text symbol, zero otherwise. */
         default int glyphCodePoint() { return 0; }
         default int glyphColumns() { return 1; }
         /** Two independent single-column text clusters sharing only their ink. */

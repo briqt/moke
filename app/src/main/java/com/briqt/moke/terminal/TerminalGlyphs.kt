@@ -55,7 +55,8 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
             val bytes = line.bytes
             var at = line.clusters
             while (at < line.runs) {
-                if (bytes.u8(at + 14) == DrawSource.GLYPH) {
+                val graphic = bytes.u8(at + 14) == DrawSource.GLYPH
+                if (graphic || (options and 32 != 0 && line.notchAt(at) != 0)) {
                     val i = ROW_HEADER + 2 * bytes.i32(at + 4)
                     val first = bytes.u16(i).toChar()
                     val cp = if (first.isHighSurrogate()) Character.toCodePoint(first, bytes.u16(i + 2).toChar()) else first.code
@@ -85,6 +86,7 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
 
     override fun draw(canvas: Canvas, run: DrawSource.Run, top: Float, color: Int): Boolean {
         val cp = run.glyphCodePoint()
+        if (isNotch(cp) && options and 32 == 0) return false
         var x = run.column()
         val end = x + run.columns()
         axis.color = color

@@ -69,6 +69,11 @@ pub const RANGES: &[(u32, u32)] = &[
     (0x1fb70, 0x1fb8b),
 ];
 
+/// Optional separators retain their text semantics until the view opts in.
+pub fn optional(cp: u32) -> bool {
+    matches!(cp, 0xe0d2 | 0xe0d4)
+}
+
 pub fn classify(cp: u32) -> bool {
     cp >= 0x2500 && RANGES.iter().any(|&(lo, hi)| cp >= lo && cp <= hi)
 }
@@ -122,7 +127,7 @@ pub fn geometry(cp: u32, cell: Cell, style: Style) -> Glyph {
         0x2500..=0x257f => t.lines(cp),
         0x2800..=0x28ff => t.braille(cp as u8),
         0xe0b0..=0xe0bf => t.separator(cp),
-        0xe0d2 | 0xe0d4 if style.notches => t.separator(cp),
+        _ if style.notches && optional(cp) => t.separator(cp),
         _ => t.blocks(cp),
     }
     t.glyph
