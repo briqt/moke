@@ -70,6 +70,7 @@ enum Stage {
         current: bool,
     },
     TempOpen,
+    Reuse,
     Waiting(u64),
     Open,
     Remember {

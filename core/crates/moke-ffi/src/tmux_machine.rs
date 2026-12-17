@@ -175,7 +175,7 @@ pub enum TmuxInput {
     NetworkInvalidated {
         network_id: String,
     },
-    /// Supply the just-resolved saved route for new sessions and creation.
+    /// Supply the just-resolved saved route for opening, reuse and creation.
     /// Observation and management use the original transport instead.
     Claim {
         step: TmuxStep,
@@ -311,6 +311,11 @@ pub enum TmuxEffect {
         columns: u32,
         rows: u32,
         ssh_fallback: bool,
+    },
+    /// Check the saved source route locally before transferring the ticket.
+    Reuse {
+        step: TmuxStep,
+        source: TmuxScope,
     },
     OpenSession {
         step: TmuxStep,

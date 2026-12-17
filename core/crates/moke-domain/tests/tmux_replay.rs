@@ -662,7 +662,17 @@ impl Replay {
             "claimTicket" => {
                 let key = key.unwrap();
                 let t = e["ticket"].as_u64().unwrap();
-                let ok = self.hub.assigned(&key) == Some(t) || self.hub.claim_ticket(&key, t);
+                let ok = if let Some(E::Reuse { .. }) = self.effects.front() {
+                    let E::Reuse { step, source } = self.pop() else {
+                        unreachable!()
+                    };
+                    assert_eq!(step.scope, key);
+                    assert_eq!(source.connection_id, self.requests[&step.op_id].0);
+                    self.claim(&step, true);
+                    self.hub.assigned(&key) == Some(t)
+                } else {
+                    self.hub.claim_ticket(&key, t)
+                };
                 assert_eq!(e["accepted"], ok);
                 assert_eq!(e["assigned"], self.hub.assigned(&key).unwrap());
             }
@@ -1159,5 +1169,50 @@ fn stale_prepared_frame_cannot_settle_a_later_step() {
         let rejected = r.hub.apply(&mut old);
         assert!(!rejected.accepted && rejected.effects.is_empty());
         assert_eq!(r.hub.snapshot(&scope).unwrap().1, before);
+    }
+}
+
+#[test]
+fn reuse_requires_a_fresh_route_before_ticket_transfer() {
+    for route in [
+        None,
+        Some(TmuxRoute {
+            stamp: "other".into(),
+            epoch: 4,
+        }),
+        Some(TmuxRoute {
+            stamp: "route".into(),
+            epoch: 5,
+        }),
+    ] {
+        let mut r = prefix(CHOICE, 30);
+        let E::Reuse { step, .. } = r.pop() else {
+            panic!()
+        };
+        let candidate = step.scope.clone();
+        assert_eq!(r.hub.assigned(&candidate), Some(0));
+        let batch = r.hub.claim(step.clone(), route);
+        assert!(!batch.accepted);
+        assert_eq!(r.hub.assigned(&candidate), Some(0));
+        assert!(matches!(
+            batch.effects.as_slice(),
+            [E::Done {
+                outcome: O::Session {
+                    connection_id: None
+                },
+                ..
+            }]
+        ));
+        assert!(
+            !r.hub
+                .claim(
+                    step,
+                    Some(TmuxRoute {
+                        stamp: "route".into(),
+                        epoch: 4
+                    })
+                )
+                .accepted
+        );
     }
 }

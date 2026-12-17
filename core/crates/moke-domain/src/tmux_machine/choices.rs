@@ -75,18 +75,30 @@ impl TmuxHub {
             if !self.reuse_live(&j) {
                 return self.fail(j);
             }
-            let key = j.step.scope.clone();
-            let binding = self.get(&key).unwrap().view.current().unwrap().clone();
-            self.claim_ticket(&key, j.ticket);
-            let outcome = Outcome::Session {
-                connection_id: Some(key.connection_id),
-            };
-            return self.remember(j, binding.session.clone(), Some(binding), None, outcome);
+            j.next(Stage::Reuse);
+            self.out.effects.push(Effect::Reuse {
+                step: j.step.clone(),
+                source: j.source.clone(),
+            });
+            return self.save(j);
         }
         self.open(j, target, take);
     }
 
-    fn reuse_live(&self, j: &Job) -> bool {
+    pub(super) fn reuse(&mut self, j: Job) {
+        let key = &j.step.scope;
+        let Some(binding) = self.get(key).and_then(|c| c.view.current()).cloned() else {
+            return self.fail(j);
+        };
+        // A newer ticket supersedes the preference, not the validated session.
+        self.claim_ticket(key, j.ticket);
+        let outcome = Outcome::Session {
+            connection_id: Some(key.connection_id.clone()),
+        };
+        self.remember(j, binding.session.clone(), Some(binding), None, outcome);
+    }
+
+    pub(super) fn reuse_live(&self, j: &Job) -> bool {
         let Phase::Candidate(s) = &j.phase else {
             return false;
         };

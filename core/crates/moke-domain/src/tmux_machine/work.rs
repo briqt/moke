@@ -102,7 +102,7 @@ impl TmuxHub {
             || j.step != *step
             || !matches!(
                 j.stage,
-                Stage::Read(_) | Stage::Write { .. } | Stage::Open | Stage::TempOpen
+                Stage::Read(_) | Stage::Write { .. } | Stage::Open | Stage::TempOpen | Stage::Reuse
             )
         {
             return false;
@@ -140,13 +140,19 @@ impl TmuxHub {
             // The source may have reached EOF after validation. Open still
             // targets the frozen session on the checked route.
             Stage::Open | Stage::TempOpen => saved_route,
+            Stage::Reuse => saved_route && self.reuse_live(j),
             _ => false,
         });
         if !valid {
             self.cancel(step.op_id);
             return false;
         }
-        self.jobs.get_mut(&step.op_id).unwrap().claimed = true;
+        if matches!(j.stage, Stage::Reuse) {
+            let job = self.jobs.remove(&step.op_id).unwrap();
+            self.reuse(job);
+        } else {
+            self.jobs.get_mut(&step.op_id).unwrap().claimed = true;
+        }
         true
     }
 
