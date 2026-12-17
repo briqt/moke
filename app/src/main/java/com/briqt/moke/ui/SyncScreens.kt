@@ -156,7 +156,7 @@ fun SyncScreen(
     var uploadNote by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var uploadError by remember { mutableStateOf<SyncError?>(null) }
 
-    LaunchedEffect(settings, reload) {
+    LaunchedEffect(settings?.webDav, reload) {
         if (settings == null) return@LaunchedEffect
         listing = Listing.Loading
         listing = when (val r = onList()) {

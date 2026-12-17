@@ -20,7 +20,11 @@ private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStor
 )
 
 /** 本机保存的同步设置：WebDAV 服务与同步密码。只在本机，不进备份文件。 */
-data class SyncSettings(val webDav: WebDavConfig, val syncPassword: String)
+data class SyncSettings(
+    val webDav: WebDavConfig,
+    val syncPassword: String,
+    val lastBackupMillis: Long? = null,
+)
 
 /**
  * 同步设置的持久化：整条 JSON 经 Keystore 加密后存 DataStore（规则同主机库；系统备份已排除）。
@@ -35,15 +39,34 @@ class SyncConfigStore internal constructor(
 
     private val key = stringPreferencesKey("config")
 
-    val settings: Flow<SyncSettings?> = dataStore.data
-        .map { prefs -> prefs[key]?.let { raw -> runCatching { parse(decrypt(raw)) }.getOrNull() } }
-        .catch { emit(null) }
+    private fun read(prefs: Preferences): SyncSettings? =
+        prefs[key]?.let { raw -> runCatching { parse(decrypt(raw)) }.getOrNull() }
 
-    /** @return 是否落盘；加密失败时不写（绝不退回明文）。 */
-    suspend fun save(value: SyncSettings): Boolean {
-        val encrypted = runCatching { encrypt(toJson(value)) }.getOrNull() ?: return false
-        dataStore.edit { it[key] = encrypted }
-        return true
+    val settings: Flow<SyncSettings?> = dataStore.data.map { read(it) }.catch { emit(null) }
+
+    private fun WebDavConfig.sameDestination(other: WebDavConfig): Boolean =
+        url == other.url && username == other.username && directory == other.directory
+
+    suspend fun save(value: SyncSettings): Boolean = update { current ->
+        val previous = current?.takeIf { it.webDav.sameDestination(value.webDav) }
+        value.copy(lastBackupMillis = previous?.lastBackupMillis)
+    }
+
+    // An upload may finish after the user changed or removed the destination.
+    internal suspend fun recordBackup(destination: WebDavConfig, completedAt: Long) {
+        update { current ->
+            current?.takeIf { it.webDav.sameDestination(destination) }?.copy(lastBackupMillis = completedAt)
+        }
+    }
+
+    private suspend fun update(transform: (SyncSettings?) -> SyncSettings?): Boolean {
+        var saved = false
+        dataStore.edit { prefs ->
+            val next = transform(read(prefs)) ?: return@edit
+            prefs[key] = runCatching { encrypt(toJson(next)) }.getOrNull() ?: return@edit
+            saved = true
+        }
+        return saved
     }
 
     suspend fun clear() {
@@ -56,6 +79,7 @@ class SyncConfigStore internal constructor(
         put("password", s.webDav.password)
         put("directory", s.webDav.directory)
         put("syncPassword", s.syncPassword)
+        s.lastBackupMillis?.let { put("lastBackupMillis", it) }
     }.toString()
 
     private fun parse(json: String): SyncSettings? {
@@ -65,6 +89,7 @@ class SyncConfigStore internal constructor(
         return SyncSettings(
             WebDavConfig(url, o.optString("username"), o.optString("password"), o.optString("directory", WebDavConfig.DEFAULT_DIRECTORY)),
             o.optString("syncPassword"),
+            o.optLong("lastBackupMillis", 0L).takeIf { it > 0L },
         )
     }
 }

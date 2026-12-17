@@ -170,7 +170,16 @@ class SyncController(
         val now = LocalDateTime.now()
         for (suffix in 1..9) {
             val name = BackupName.build(now, deviceName(), appVersion, suffix = suffix)
-            if (client.create(name, blob)) return@guard SyncOutcome.Ok(name)
+            if (client.create(name, blob)) {
+                try {
+                    configStore.recordBackup(cfg.webDav, System.currentTimeMillis())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A local history write failure cannot undo a successful upload.
+                }
+                return@guard SyncOutcome.Ok(name)
+            }
         }
         SyncOutcome.Failed(SyncError.WebDav(WebDavFailure.PROTOCOL, 412))
     }
