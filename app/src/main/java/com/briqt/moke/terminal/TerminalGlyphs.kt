@@ -15,9 +15,13 @@ import kotlin.math.roundToInt
 
 /** Owned by one view. A metric generation has a finite repertoire and at most
  * two pixel widths for each logical span. Color and cursor phase are never cached. */
-internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.GlyphPainter {
+internal class TerminalGlyphs(
+    private val options: Int = 0,
+    private val fetch: (List<GlyphRequest>) -> ByteArray = ::glyphBatch,
+) : TerminalRenderer.GlyphPainter {
     private val cache = LongSparseArray<Ink>()
-    private val missing = ArrayList<GlyphRequest>()
+    private val missing = LinkedHashMap<Long, GlyphRequest>()
+    private var ready = false
     private val axis = Paint(0)
     private val smooth = Paint(Paint.ANTI_ALIAS_FLAG)
     private val matrix = Matrix()
@@ -41,6 +45,7 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
     private fun key(cp: Int, width: Int) = (width.toLong() shl 21) or cp.toLong()
 
     override fun prepare(source: DrawSource, canvas: Canvas, width: Float, height: Int, light: Int) {
+        ready = false
         if (source !is VtFrame) return
         if (advance != width || cellHeight != height || this.light != light) {
             cache.clear()
@@ -64,27 +69,40 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
                         val x = bytes.i32(at)
                         val w = edge(x + bytes.u8(at + 12)) - edge(x)
                         val key = key(cp, w)
-                        if (cache.indexOfKey(key) < 0) {
-                            cache.put(key, null)
-                            missing.add(GlyphRequest(cp, w, height, light, options))
+                        if (cache.indexOfKey(key) < 0 && !missing.containsKey(key)) {
+                            missing[key] = GlyphRequest(cp, w, height, light, options)
                         }
                     }
                 }
                 at += CLUSTER_BYTES
             }
         }
-        if (missing.isEmpty()) return
-        // Resolve all misses for this frame before the first draw call.
+        ready = missing.isEmpty() || loadBatch()
+    }
+
+    // Publish a complete batch only. A failed batch leaves no reservations and
+    // falls back for the entire frame, including runs spanning two pixel widths.
+    private fun loadBatch(): Boolean {
         try {
-            val bytes = ByteBuffer.wrap(glyphBatch(missing)).order(ByteOrder.LITTLE_ENDIAN)
-            for (request in missing) cache.put(key(request.codepoint, request.width), Ink(bytes))
+            val requests = missing.values.toList()
+            val bytes = ByteBuffer.wrap(fetch(requests)).order(ByteOrder.LITTLE_ENDIAN)
+            val decoded = requests.map { request ->
+                Ink(bytes).also { check(!it.empty || request.codepoint == 0x2800) }
+            }
             check(!bytes.hasRemaining())
+            for ((index, key) in missing.keys.withIndex()) cache.put(key, decoded[index])
+            return true
+        } catch (_: Exception) {
+            return false
+        } catch (_: LinkageError) {
+            return false
         } finally {
             missing.clear()
         }
     }
 
     override fun draw(canvas: Canvas, run: DrawSource.Run, top: Float, color: Int): Boolean {
+        if (!ready) return false
         val cp = run.glyphCodePoint()
         if (isNotch(cp) && options and 32 == 0) return false
         var x = run.column()
@@ -120,8 +138,13 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
             }
             ink.paths?.let { paths ->
                 val save = canvas.save()
-                canvas.translate(start, top)
-                canvas.scale((stop - start) / w, 1f)
+                // Only diagonals and separators reach the floating side edges.
+                if (cp in 0x2571..0x2573 || cp in 0xe0b0..0xe0bf || isNotch(cp)) {
+                    canvas.translate(start, top)
+                    canvas.scale((stop - start) / w, 1f)
+                } else {
+                    canvas.translate(left - origin, top)
+                }
                 val paint = if (ink.smooth) smooth else axis
                 for (i in paths.indices) canvas.drawPath(paths[i], paint)
                 canvas.restoreToCount(save)
@@ -166,6 +189,7 @@ internal class TerminalGlyphs(private val options: Int = 0) : TerminalRenderer.G
                     else -> error("Invalid glyph command")
                 }
             }
+            check(contour == null)
             alpha = coverage
             if (used > 64 && fills == null) {
                 smooth = false
