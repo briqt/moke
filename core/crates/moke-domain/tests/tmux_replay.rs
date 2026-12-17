@@ -1495,3 +1495,81 @@ fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
         }
     }
 }
+
+#[test]
+fn creation_waits_for_connection_then_retries_only_observations() {
+    const SECOND: u64 = 1_000_000_000;
+    for timeout in [false, true] {
+        let mut hub = TmuxHub::new();
+        let scope = TmuxScope {
+            target_stamp: "route".into(),
+            connection_id: "a".into(),
+            network_epoch: 4,
+        };
+        let connection = TmuxRegistration {
+            scope: scope.clone(),
+            host_id: "shared".into(),
+            network_id: None,
+            intent: TmuxIntent::None,
+            ready: None,
+            ticket: 0,
+            persistent: false,
+            uses_mosh: false,
+            ssh_fallback: false,
+        };
+        hub.dispatch(I::Register { connection });
+        let start = hub.dispatch(I::Request {
+            scope: scope.clone(),
+            action: A::Create { name: "new".into() },
+        });
+        assert!(matches!(start.effects.as_slice(),[E::Schedule{at_ns}] if *at_ns == 180*SECOND));
+        let mut now = 179 * SECOND;
+        assert!(hub.dispatch(I::Tick { now_ns: now }).effects.is_empty());
+        if timeout {
+            let expired = hub.dispatch(I::Tick {
+                now_ns: 180 * SECOND,
+            });
+            assert!(matches!(
+                expired.effects.last(),
+                Some(E::Done {
+                    outcome: O::Session {
+                        connection_id: None
+                    },
+                    ..
+                })
+            ));
+            assert_eq!(
+                hub.snapshot(&scope).unwrap().1.problem,
+                Some(TmuxProblem::ProbeUnavailable)
+            );
+            continue;
+        }
+        let ready = TmuxReady {
+            nonce: None,
+            require_owner: false,
+            capability: None,
+        };
+        let mut batch = hub.dispatch(I::Ready { scope, ready });
+        for delay in [1, 2, 4, 8, 0] {
+            let step = read_step(batch);
+            assert!(hub.claim(step.clone(), None).accepted);
+            let reply = complete(&mut hub, step, None);
+            if delay == 0 {
+                assert!(matches!(
+                    reply.effects.last(),
+                    Some(E::Done {
+                        outcome: O::Session {
+                            connection_id: None
+                        },
+                        ..
+                    })
+                ));
+                break;
+            }
+            now += delay * SECOND;
+            assert!(matches!(reply.effects.last(),Some(E::Schedule{at_ns}) if *at_ns==now));
+            assert!(hub.dispatch(I::Tick { now_ns: now - 1 }).effects.is_empty());
+            batch = hub.dispatch(I::Tick { now_ns: now });
+        }
+    }
+}

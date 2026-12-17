@@ -417,6 +417,12 @@ impl TmuxHub {
                 j.stage = Stage::Queued;
                 self.save(j);
             } else {
+                if j.temp.is_none()
+                    && let Some(c) = self.get_mut(&j.source)
+                {
+                    c.view.problem = Some(Problem::ProbeUnavailable);
+                    self.publish(&j.source);
+                }
                 self.fail(j);
             }
         }
