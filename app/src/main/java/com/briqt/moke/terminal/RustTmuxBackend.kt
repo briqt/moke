@@ -202,10 +202,15 @@ internal class RustTmuxBackend(
         }
     }
 
-    /** Called under the store mutex. A rejected claim also delivers its settlement batch. */
+    /** Every Reuse and Open must receive a Claim, even with a missing route.
+     * A rejected claim releases the pending step under the same store mutex. */
     private suspend fun claimRoute(step: TmuxStep, source: CoreScope): Route.Ok? {
         val link = links[source]?.takeUnless { it.session.isClosedByUser }
-        val route = link?.let { sessions.storedRouteOf(it.session.host.id) }
+        val route = try {
+            link?.let { sessions.storedRouteOf(it.session.host.id) }
+        } catch (_: Exception) {
+            null
+        }
         val current = (route as? Route.Ok)?.checkedRoute()
         if (link != null && (current?.stamp != source.targetStamp || current.epoch != source.networkEpoch)) {
             link.refusal = route?.refusalText(context)
@@ -230,7 +235,7 @@ internal class RustTmuxBackend(
                 // A partial reply or a lost connection cannot prove success.
             } finally {
                 withContext(NonCancellable) {
-                    serial.apply(serial.prepare(step, output))
+                    serial.prepare(step, output)?.let { serial.apply(it) }
                 }
             }
         }

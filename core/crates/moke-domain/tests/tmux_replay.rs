@@ -172,7 +172,7 @@ struct Replay {
     requests: HashMap<u64, (String, String)>,
     actual: Returns,
     expected: Returns,
-    io: HashMap<(String, bool), TmuxStep>,
+    io: HashMap<(String, bool), (TmuxStep, TmuxDecoder)>,
     temp: Option<TmuxStep>,
     creator: Option<String>,
     creating_name: Option<String>,
@@ -575,16 +575,19 @@ impl Replay {
                     other => panic!("expected work, got {other:?}"),
                 };
                 assert_eq!(step.scope, key.unwrap());
+                assert!(self.hub.decoder(step.clone()).is_none());
                 self.claim(&step, true);
+                let decoder = self.hub.decoder(step.clone()).unwrap();
                 assert!(
                     self.io
-                        .insert((id.into(), k == "scrollWrite"), step)
+                        .insert((id.into(), k == "scrollWrite"), (step, decoder))
                         .is_none()
                 );
             }
             "observed" | "operated" | "scrollReply" => {
-                let step = self.io.remove(&(id.into(), k == "scrollReply")).unwrap();
-                let b = complete(&mut self.hub, step, e["frame"].as_str().map(str::to_owned));
+                let (step, decoder) = self.io.remove(&(id.into(), k == "scrollReply")).unwrap();
+                let b = self.hub.apply(&mut decoder.prepare(e["frame"].as_str()));
+                assert!(self.hub.decoder(step).is_none());
                 assert!(b.accepted || self.hub.snapshot(&key.unwrap()).is_none());
                 self.accept(b);
             }
@@ -807,7 +810,7 @@ fn frame(raw: &str, n: usize) -> String {
     text(&event(&row)["frame"]).into()
 }
 fn complete(hub: &mut TmuxHub, step: TmuxStep, frame: Option<String>) -> TmuxBatch {
-    let mut prepared = hub.decoder(step).prepare(frame.as_deref());
+    let mut prepared = hub.decoder(step).unwrap().prepare(frame.as_deref());
     hub.apply(&mut prepared)
 }
 
@@ -855,12 +858,12 @@ fn logical_end_allows_a_new_binding_but_not_after_eof() {
 fn harmless_refresh_keeps_confirmation_but_replaced_client_blocks_it() {
     for switched in [false, true] {
         let mut r = prefix(END, 13);
-        let step = r.io.remove(&("a".into(), false)).unwrap();
+        let (_, decoder) = r.io.remove(&("a".into(), false)).unwrap();
         let mut raw = frame(END, 14).replace("first", "renamed");
         if switched {
             raw = raw.replace("CLIENT_PANE|80|", "CLIENT_PANE|81|");
         }
-        let mut reply = r.hub.decoder(step).prepare(Some(&raw));
+        let mut reply = decoder.prepare(Some(&raw));
         let b = r.hub.apply(&mut reply);
         assert_eq!(
             b.effects.iter().any(|e| matches!(e, E::Operate { .. })),
@@ -877,7 +880,7 @@ fn cancel_waiter_read_or_write_separately() {
         (17, TmuxProblem::ResultUnknown),
     ] {
         let mut r = prefix(END, line);
-        let step = r.io.remove(&("a".into(), false)).unwrap();
+        let (step, decoder) = r.io.remove(&("a".into(), false)).unwrap();
         let cancel = |waiter_only| I::Cancelled {
             scope: step.scope.clone(),
             op_id: step.op_id,
@@ -890,7 +893,8 @@ fn cancel_waiter_read_or_write_separately() {
         assert_eq!(view.problem, Some(problem));
         assert!(!view.busy && !view.refreshing);
         assert!(!r.hub.dispatch(cancel(false)).accepted);
-        assert!(!complete(&mut r.hub, step, None).accepted);
+        assert!(r.hub.decoder(step).is_none());
+        assert!(!r.hub.apply(&mut decoder.prepare(None)).accepted);
     }
 }
 
@@ -1055,8 +1059,8 @@ fn partial_order_keeps_live_sessions_once_in_their_remaining_order() {
         r.send(I::SessionOrder {
             ids: ids.into_iter().map(String::from).collect(),
         });
-        let step = r.io.remove(&("a".into(), false)).unwrap();
-        let reply = complete(&mut r.hub, step, Some(frame(raw, 16)));
+        let (_, decoder) = r.io.remove(&("a".into(), false)).unwrap();
+        let reply = r.hub.apply(&mut decoder.prepare(Some(&frame(raw, 16))));
         let order: Vec<_> = reply
             .effects
             .iter()
@@ -1088,8 +1092,8 @@ fn invalidation_revokes_only_the_current_host_ticket() {
 fn validated_open_survives_eof_only_on_the_original_route() {
     for matching in [true, false] {
         let mut r = prefix(CHOICE, 13);
-        let read = r.io.remove(&("a".into(), false)).unwrap();
-        let reply = complete(&mut r.hub, read, Some(frame(CHOICE, 39)));
+        let (_, decoder) = r.io.remove(&("a".into(), false)).unwrap();
+        let reply = r.hub.apply(&mut decoder.prepare(Some(&frame(CHOICE, 39))));
         let Some(E::OpenSession { step, .. }) = reply.effects.last() else {
             panic!()
         };
@@ -1141,9 +1145,8 @@ fn cancelled_creation_preserves_the_source_problem() {
 fn stale_prepared_frame_cannot_settle_a_later_step() {
     for cancelled in [false, true] {
         let mut r = prefix(END, 13);
-        let step = r.io.remove(&("a".into(), false)).unwrap();
+        let (step, decoder) = r.io.remove(&("a".into(), false)).unwrap();
         let scope = step.scope.clone();
-        let decoder = r.hub.decoder(step.clone());
         let mut old = decoder.prepare(Some(&frame(END, 14)));
         let next = if cancelled {
             r.hub.dispatch(I::Cancelled {

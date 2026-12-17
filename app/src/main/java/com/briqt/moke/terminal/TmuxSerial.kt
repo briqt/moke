@@ -97,9 +97,9 @@ internal class TmuxSerial(
         return snapshot.view
     }
 
-    /** Verification stays on the worker. Only the prepared result enters the gate. */
-    fun prepare(step: TmuxStep, frame: String?): TmuxCompletion = tmuxNative {
-        hub.decoder(step).use { it.prepare(frame) }
+    /** A missing decoder after I/O means the claimed step already settled. */
+    fun prepare(step: TmuxStep, frame: String?): TmuxCompletion? = tmuxNative {
+        hub.decoder(step)?.use { it.prepare(frame) }
     }
 
     suspend fun apply(completion: TmuxCompletion): TmuxBatch = completion.use {

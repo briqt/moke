@@ -196,7 +196,7 @@ class SessionTmuxTrackerTest {
                         when (effect) {
                             is TmuxEffect.Observe -> {
                                 check(serial.send(TmuxInput.Claim(effect.step, null)).accepted)
-                                serial.apply(serial.prepare(effect.step, samples.reply(effect.plan.requestId)))
+                                serial.apply(requireNotNull(serial.prepare(effect.step, samples.reply(effect.plan.requestId))))
                             }
                             is TmuxEffect.RememberPrepare -> memory.remember(effect.evidence, host.summary())
                             else -> error("Unexpected operation")

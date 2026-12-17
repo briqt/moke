@@ -13,7 +13,6 @@ pub struct TmuxDecoder {
 }
 
 enum Decode {
-    Unclaimed,
     Read(TmuxReadPlan),
     Write,
 }
@@ -37,20 +36,22 @@ pub(super) enum Reply {
 }
 
 impl TmuxHub {
-    pub fn decoder(&self, step: TmuxStep) -> TmuxDecoder {
-        let kind = match self.jobs.get(&step.op_id) {
-            Some(j) if j.claimed && j.step == step => match &j.stage {
-                Stage::Read(plan) => Decode::Read(plan.clone()),
-                Stage::Write { .. } => Decode::Write,
-                _ => Decode::Unclaimed,
-            },
-            _ => Decode::Unclaimed,
+    /// Only a claimed and still pending bridge step can supply proof context.
+    pub fn decoder(&self, step: TmuxStep) -> Option<TmuxDecoder> {
+        let job = self.jobs.get(&step.op_id)?;
+        if !job.claimed || job.step != step {
+            return None;
+        }
+        let kind = match &job.stage {
+            Stage::Read(plan) => Decode::Read(plan.clone()),
+            Stage::Write { .. } => Decode::Write,
+            _ => return None,
         };
-        TmuxDecoder {
+        Some(TmuxDecoder {
             hub: self.identity.clone(),
             step,
             kind,
-        }
+        })
     }
 
     pub fn apply(&mut self, prepared: &mut TmuxPrepared) -> TmuxBatch {
@@ -67,17 +68,16 @@ impl TmuxDecoder {
     /// Pure worker-side decoding. Does not hold or access the hub.
     pub fn prepare(&self, frame: Option<&str>) -> TmuxPrepared {
         let reply = match (&self.kind, frame) {
-            (Decode::Unclaimed, _) => None,
-            (_, None) => Some(Reply::None),
+            (_, None) => Reply::None,
             (Decode::Write, Some(raw)) => {
-                Some(tmux_parse_operation(raw).map_or(Reply::Invalid, Reply::Operation))
+                tmux_parse_operation(raw).map_or(Reply::Invalid, Reply::Operation)
             }
-            (Decode::Read(plan), Some(raw)) => Some(self.observe(plan, raw)),
+            (Decode::Read(plan), Some(raw)) => self.observe(plan, raw),
         };
         TmuxPrepared {
             hub: self.hub.clone(),
             step: self.step.clone(),
-            reply,
+            reply: Some(reply),
         }
     }
 

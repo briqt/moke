@@ -175,7 +175,9 @@ pub enum TmuxInput {
     NetworkInvalidated {
         network_id: String,
     },
-    /// Supply the just-resolved saved route for opening, reuse and creation.
+    /// Always claim each Reuse, OpenTemp and OpenSession step, even when
+    /// route lookup fails. Supply None in that case so the step can settle.
+    /// Creation also requires the just-resolved saved route.
     /// Observation and management use the original transport instead.
     Claim {
         step: TmuxStep,
@@ -401,8 +403,10 @@ impl TmuxHub {
         self.0.lock().unwrap().dispatch(input)
     }
 
-    pub fn decoder(&self, step: TmuxStep) -> Arc<TmuxReplyDecoder> {
-        Arc::new(TmuxReplyDecoder(self.0.lock().unwrap().decoder(step)))
+    /// Available only after a successful claim, until the bridge step settles.
+    pub fn decoder(&self, step: TmuxStep) -> Option<Arc<TmuxReplyDecoder>> {
+        let decoder = self.0.lock().unwrap().decoder(step)?;
+        Some(Arc::new(TmuxReplyDecoder(decoder)))
     }
 
     /// Deliver through the same serial entry point as dispatch.

@@ -1623,7 +1623,7 @@ class TmuxCoordinatorTest : TmuxCoordinatorFixture() {
                 val command = requireNotNull(tmuxReadCommand(read.plan))
                 check(serial.send(TmuxInput.Claim(read.step, null)).accepted)
                 val data = FakeBridge().observe(command)
-                val reply = serial.prepare(read.step, data)
+                val reply = requireNotNull(serial.prepare(read.step, data))
                 prepared.complete(Unit)
                 release.await()
                 applied.complete(serial.apply(reply).accepted)

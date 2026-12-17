@@ -168,7 +168,9 @@ pub enum TmuxInput {
     NetworkInvalidated {
         network_id: String,
     },
-    /// Supply the just-resolved saved route for opening, reuse and creation.
+    /// Always claim each Reuse, OpenTemp and OpenSession step, even when
+    /// route lookup fails. Supply None in that case so the step can settle.
+    /// Creation also requires the just-resolved saved route.
     /// Observation and management use the original transport instead.
     Claim {
         step: TmuxStep,
