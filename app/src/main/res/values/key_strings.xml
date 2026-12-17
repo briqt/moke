@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="menu_keys">Keys</string>
+    <string name="menu_keys">SSH keys</string>
     <string name="menu_keys_empty">Generate or import keys</string>
     <plurals name="menu_keys_summary">
         <item quantity="one">%1$d key</item>
