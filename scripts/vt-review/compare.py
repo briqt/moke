@@ -87,18 +87,17 @@ def compare(root):
 
 
 def throughput(root):
-    pairs = defaultdict(dict)
+    rates = {}
     expected = sum(len(bytes.fromhex(line[5:])) for path in (root / "traces").glob("*.trace")
                    for line in path.read_text().splitlines() if line.startswith("data "))
-    for line in (root / "timing.tsv").read_text().splitlines():
+    for line in (root / "rust-timing.tsv").read_text().splitlines():
         n, engine, size, ns, wall, read, resize, lifecycle = line.split()
         assert int(size) == expected * 250 and 0 < int(ns) <= int(wall)
-        pairs[int(n)][engine] = int(size) * 1e9 / int(ns) / (1 << 20)
-    assert sorted(pairs) == list(range(1, 6))
-    results = [(p["java"], p["rust"], p["rust"] / p["java"]) for p in pairs.values()]
+        assert engine == "rust"
+        rates[int(n)] = int(size) * 1e9 / int(ns) / (1 << 20)
+    assert sorted(rates) == list(range(1, 6))
     print("bytes per pass", expected)
-    for data in [*results, list(map(median, zip(*results)))]:
-        print("%.4f %.4f %.4f" % tuple(data))
+    print("median MiB/s", round(median(rates.values()), 4))
 
 
 if __name__ == "__main__":

@@ -42,8 +42,7 @@ Run `python3 scripts/vt-review/golden/freeze.py` to compare against the original
 encoders with the project JDK, Android SDK and local Gradle compiler cache.
 The generator reads the original Java and Kotlin sources from freeze point
 `ee4f3f8` (required locally) and checks all four TSVs and the symbol table.
-Only `--write` replaces fixtures. The comparison below also replays `inputs.tsv`
-through the current LegacyEngine, including all 824 `encodeUnbound` results.
+Only `--write` replaces fixtures.
 
 `bash scripts/vt-review/golden/compare.sh` runs the production build, reusing
 verified artifacts when current. Prepare the locked inputs as described in
@@ -79,8 +78,7 @@ lifecycle, VTF1 reader and differential tests in an isolated target directory.
 Set `MOKE_VT_BENCH=1` for five alternating pairs of release
 measurements. For the optional renderer comparison, set `MOKE_VT_REPLAY` to
 an absolute directory containing `palette`, `java.dump` and `traces/` from the
-existing host replay. The comparison reads the box-drawing table from the same
-freeze point via `freeze.py --cell-glyph` and generates a symbol list with the project
+existing host replay. The comparison generates a symbol list with the project
 JDK. To reuse an existing list, set `GOLDEN_SYMBOLS` to its path. Use one decimal
 scalar value per line, including values ≥128 for which `Character.getType` is
 PRIVATE_USE, MATH_SYMBOL, CURRENCY_SYMBOL, MODIFIER_SYMBOL or OTHER_SYMBOL.

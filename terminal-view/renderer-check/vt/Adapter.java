@@ -1,10 +1,12 @@
 import android.graphics.Canvas;
 import com.briqt.moke.terminal.VtEngine;
+import com.briqt.moke.terminal.TerminalGlyphs;
 import com.termux.terminal.*;
 import com.termux.view.*;
 
 final class Adapter {
     final TerminalEngine engine;
+    private final TerminalGlyphs painter = new TerminalGlyphs();
 
     Adapter(TerminalOutput output, int cols, int rows) {
         engine = VtEngine.open(output, cols, rows, 8, 16, 2000, null);
@@ -22,9 +24,9 @@ final class Adapter {
     }
 
     void draw(TerminalRenderer renderer, Canvas canvas, Frames.Frame f) {
-        DrawSource source = engine.frame(1, f.top, f.fraction, f.first, f.last, f.start, f.end, null, f.spans, null);
+        DrawSource source = engine.frame(1, f.top, f.fraction, f.first, f.last, f.start, f.end, null, f.spans);
         if (source == null) throw new AssertionError("No frame for " + f.name);
         engine.publishFrame(source);
-        renderer.render(source, canvas);
+        renderer.render(source, canvas, painter);
     }
 }

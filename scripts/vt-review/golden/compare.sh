@@ -6,17 +6,6 @@ cd "$(dirname "$0")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 root="$(cd ../../.. && pwd)"
-# Compile the live adapter separately from the frozen pre-interface sources.
-for annotation in NonNull Nullable; do
-    echo "package androidx.annotation; public @interface $annotation {}" > "$work/$annotation.java"
-done
-javac -encoding UTF-8 -cp "${ANDROID_HOME:?}/platforms/android-37.2/android.jar" -d "$work" \
-    "$work"/{NonNull,Nullable}.java "$root"/terminal-emulator/src/main/java/com/termux/terminal/*.java \
-    "$root"/terminal-view/renderer-check/android/util/Log.java LegacyInputs.java
-java -cp "$work" com.termux.terminal.LegacyInputs inputs.tsv > "$work/inputs.tsv"
-cmp inputs.tsv "$work/inputs.tsv"
-echo "LegacyEngine inputs.tsv matched (824 encodeUnbound outputs)"
-
 bash "$root/scripts/build-rust-core.sh"
 export MOKE_VT_NATIVE="$(readlink -f "$root/app/libs/rust-core/native")"
 
@@ -25,8 +14,6 @@ export MOKE_VT_NATIVE="$(readlink -f "$root/app/libs/rust-core/native")"
     export CARGO_TARGET_DIR="$work/target"
     cargo test -p moke-vt --offline --locked --lib -- --nocapture
     if [[ -n ${MOKE_VT_REPLAY:-} ]]; then
-        export GOLDEN_CELL_GLYPH="$work/CellGlyph.java"
-        python3 "$root/scripts/vt-review/golden/freeze.py" --cell-glyph > "$GOLDEN_CELL_GLYPH"
         if [[ -z ${GOLDEN_SYMBOLS:-} ]]; then
             cat > "$work/Categories.java" <<'JAVA'
 class Categories {

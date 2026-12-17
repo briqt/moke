@@ -16,6 +16,7 @@ public class Paint {
     public void setLetterSpacing(float value) { spacing = value; }
     public void setFakeBoldText(boolean value) { bold = value; }
     public void setTextSkewX(float value) { skew = value; }
+    public void setAlpha(int alpha) { color = (alpha << 24) | (color & 0xffffff); }
     public void setColor(int value) { color = value; }
     public float getFontSpacing() { return size; }
     public float ascent() { return -size * .75f; }

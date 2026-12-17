@@ -9,6 +9,8 @@ public class Canvas {
     private int depth = 1;
     public long checksum;
     public Canvas(PrintWriter stream) { out = stream; recording = stream != null; }
+    public boolean isHardwareAccelerated() { return false; }
+    public void getMatrix(Matrix matrix) {}
     public int getWidth() { return 1280; }
     public int getHeight() { return 800; }
     public int save() { if (recording) out.println("save "+depth); return depth++; }

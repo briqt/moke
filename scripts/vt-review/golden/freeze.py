@@ -10,7 +10,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-# Freeze point before input encoding moved from TerminalView/TerminalSession to LegacyEngine.
+# Freeze point before input encoding moved out of the view and session.
 BASELINE = "ee4f3f8126c935a26101856df5beff930306cf42"
 EMU = Path("terminal-emulator/src/main/java/com/termux/terminal")
 VIEW = Path("terminal-view/src/main/java/com/termux/view/TerminalView.java")
@@ -146,12 +146,7 @@ def run(tmp):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--cell-glyph"]:
-        # The replay's independent box-drawing table moved during the same refactor.
-        glyph = VIEW.with_name("CellGlyph.java")
-        subprocess.run(["git", "show", f"{BASELINE}:{glyph.as_posix()}"], cwd=ROOT, check=True)
-        sys.exit(0)
     if sys.argv[1:] not in ([], ["--write"]):
-        raise SystemExit("Usage: freeze.py [--write | --cell-glyph]")
+        raise SystemExit("Usage: freeze.py [--write]")
     with tempfile.TemporaryDirectory() as work:
         run(Path(work))

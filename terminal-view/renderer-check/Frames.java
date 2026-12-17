@@ -6,8 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
-/** Identical input for the two isolated renderers. Only drawing is timed. */
-public final class Frames extends TerminalOutput implements Runnable {
+/** Replay the same synthetic inputs across renderer revisions. */
+public final class Frames extends TerminalOutput {
     public void write(byte[] b, int from, int count) {}
     public void onBell() {}
     public void onColorsChanged() {}
@@ -84,9 +84,10 @@ public final class Frames extends TerminalOutput implements Runnable {
             add("x-neighbor-styles", "\ue123"+esc+"44m "+esc+"0m\ue123"+esc+"7m "+esc+"0m\ue123"+esc+"4m "+esc+"0m\ue123"+esc+"39;49m ");
             add("x-zw-only", "a\u200b \u2605\u200d ");
         }
+        add("patterns", "⣿⠀🬀𜴀░▒▓");
         StringBuilder graphics = new StringBuilder();
         for (int cp = 0x2500; cp <= 0x259f; cp++) graphics.appendCodePoint(cp);
-        for (int cp = 0xe0b0; cp <= 0xe0b7; cp++) graphics.appendCodePoint(cp);
+        for (int cp = 0xe0b0; cp <= 0xe0bf; cp++) graphics.appendCodePoint(cp);
         for (int i=0; i<graphics.length(); i+=64)
             add("graphics-"+i, graphics.substring(i,Math.min(i+64,graphics.length()))+"███╬╬─");
     }
@@ -115,21 +116,15 @@ public final class Frames extends TerminalOutput implements Runnable {
         if (last.startsWith("find ")) a.search(new String(HexFormat.of().parseHex(last.substring(5)), StandardCharsets.UTF_8));
         frames.add(new Frame(name,a));
     }
-    public static Runnable load(String dir) throws IOException { return new Frames(dir,null); }
-    public int size() { return frames.size(); }
-    public long checksum() { return canvas.checksum; }
-    @Override public void run() {
-        for (int i = 0; i < frames.size(); i++) frames.get(i).draw();
-    }
     public static void main(String[] args) throws IOException {
         try (PrintWriter out = new PrintWriter(args[1],StandardCharsets.UTF_8)) {
             Frames suite = new Frames(args[0],out);
             for (Frame f : suite.frames) {
                 out.println("# "+f.name);
-                f.draw();
+                try { f.draw(); } finally { f.adapter.engine.close(); }
             }
             if (out.checkError()) throw new IOException(args[1]);
-            System.out.println("Frames: "+suite.size());
+            System.out.println("Frames: "+suite.frames.size());
         }
     }
 }
