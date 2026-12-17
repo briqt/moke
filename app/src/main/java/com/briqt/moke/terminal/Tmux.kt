@@ -13,13 +13,6 @@ data class TmuxSession(
     val created: Long,   // epoch 秒
 )
 
-/** Values already verified by the session backend. */
-data class TmuxProjection(
-    val pane: TmuxPaneSnapshot?,
-    val canManage: Boolean,
-    val canCreate: Boolean,
-)
-
 enum class TmuxPhase {
     IDLE,
     CHECKING,
@@ -45,30 +38,11 @@ data class TmuxUiState(
     val canStartNewConnection: Boolean = false,
     /** True only while an observation is in flight; separate from mutation/action busy. */
     val refreshing: Boolean = false,
-    private val projection: TmuxProjection? = null,
+    val currentPane: TmuxPaneSnapshot? = null,
+    val canManage: Boolean = false,
+    val canCreate: Boolean = false,
 ) {
     val currentBinding: TmuxBinding? get() = (presence as? TmuxPresence.Attached)?.binding
-    /** No cached/unverified pane is current, even if a last binding is retained for reconnect. */
-    val currentPane: TmuxPaneSnapshot? get() {
-        if (targetChanged) return null
-        projection?.let { return it.pane }
-        val binding = currentBinding ?: return null
-        val snapshot = snapshot?.takeIf { it.verified && it.scope == binding.scope && it.observation.server == binding.server }
-            ?: return null
-        if (snapshot.observation.owner != binding.owner ||
-            !TmuxCoordinatorRules.confirmed(snapshot.observation, binding)) return null
-        val client = snapshot.observation.clients.singleOrNull {
-            it.identity == binding.client && it.sessionId == binding.session.id && it.sessionCreated == binding.session.created
-        } ?: return null
-        return client.pane?.let { TmuxPaneSnapshot(binding, snapshot.generation, it) }
-    }
-    /** Losing the original target does not discard a witnessed list on a still-live source. */
-    val canManage: Boolean get() = projection?.canManage ?: (!busy && phase == TmuxPhase.READY &&
-        snapshot?.verified == true && snapshot.observation.server?.witnessed == true &&
-        (presence !is TmuxPresence.Ended || presence.remoteEnded))
-    val canCreate: Boolean get() = projection?.canCreate ?: (!busy && !targetChanged && !restoreMissing && phase == TmuxPhase.READY &&
-        snapshot?.verified == true && snapshot.observation.kind in setOf(TmuxProbeKind.READY, TmuxProbeKind.NO_SERVER) &&
-        presence !is TmuxPresence.Ended)
 }
 
 object Tmux {

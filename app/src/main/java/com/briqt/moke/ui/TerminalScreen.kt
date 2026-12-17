@@ -114,7 +114,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.briqt.moke.R
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ScrollMode
@@ -140,7 +139,6 @@ import com.termux.view.TerminalView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -256,21 +254,7 @@ fun TerminalScreen(
             paneDirectory?.observed?.generation ?: 0L,
         )
     }
-    if (ts.tmux.managesPolling) {
-        TmuxVisibility(ts, panel = showTmux, unknown = closeTarget?.unknown == true)
-    } else {
-        val refreshTmux by rememberUpdatedState(onTmuxRefresh)
-        val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
-        LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
-            if (!pollTmux) return@LaunchedEffect
-            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    refreshTmux()
-                    delay(5_000)
-                }
-            }
-        }
-    }
+    TmuxVisibility(ts, panel = showTmux, unknown = closeTarget?.unknown == true)
     // 修饰键三态（一次性/锁定/关）：附加键与面板共用一份状态，并同步给 controller 供 IME 输入使用。
     var mods by remember(ts.id) { mutableStateOf(Modifiers()) }
     val extraKeyConfig = remember(extraKeysLayout) { ExtraKeyLayout.parseConfig(extraKeysLayout) }

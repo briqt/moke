@@ -5,7 +5,7 @@ import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.core.uniffi.TmuxPaneSample
 import com.briqt.moke.core.uniffi.TmuxView
-import com.briqt.moke.core.uniffi.TmuxProblem as CoreProblem
+import com.briqt.moke.core.uniffi.TmuxProblem
 import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.SessionTmuxState
 import com.briqt.moke.core.uniffi.TmuxWireClient
@@ -96,20 +96,20 @@ internal fun TmuxView.ui(context: Context, refusal: String? = null): TmuxUiState
     }
     val message = when (val code = problem) {
         null -> null
-        CoreProblem.REMEMBER_FAILED -> context.localized(R.string.store_failure_io)
-        CoreProblem.TARGET_CHANGED -> refusal ?: context.tmuxProblemText(TmuxProblem.TARGET_CHANGED)
-        else -> context.tmuxProblemText(TmuxProblem.valueOf(code.name))
+        TmuxProblem.TARGET_CHANGED -> refusal ?: context.tmuxProblemText(code)
+        else -> context.tmuxProblemText(code)
     }
     return TmuxUiState(
         phase = TmuxPhase.valueOf(phase.name), sessions = frame?.observation?.sessions.orEmpty(),
         busy = busy, refreshing = refreshing, message = message, snapshot = frame, presence = presence,
         lastBinding = lastBinding?.binding(), restoreMissing = restoreMissing,
         targetChanged = targetChanged, canStartNewConnection = canOpen,
-        projection = TmuxProjection(pane?.sample(), canManage, canCreate),
+        currentPane = pane?.sample(), canManage = canManage, canCreate = canCreate,
     )
 }
 
-internal fun Context.tmuxProblemText(problem: TmuxProblem): String = localized(when (problem) {
+private fun Context.tmuxProblemText(problem: TmuxProblem): String = localized(when (problem) {
+    TmuxProblem.REMEMBER_FAILED -> R.string.store_failure_io
     TmuxProblem.CONNECTION_ENDED -> R.string.tmux_disconnected
     TmuxProblem.PROBE_UNAVAILABLE -> R.string.tmux_control_unavailable
     TmuxProblem.PLATFORM_UNSUPPORTED -> R.string.tmux_detection_unsupported

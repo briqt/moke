@@ -19,7 +19,8 @@ class SessionMetadataTest {
         val observation = TmuxObservation(TmuxProbeKind.READY, owner, server, listOf(session),
             listOf(TmuxClient(client, session.id, session.created, pane)), peerBootId = server.bootId)
         return TmuxUiState(phase = TmuxPhase.READY, snapshot = TmuxSnapshot(scope, generation, observation, true),
-            presence = TmuxPresence.Attached(binding), lastBinding = binding)
+            presence = TmuxPresence.Attached(binding), lastBinding = binding,
+            currentPane = TmuxPaneSnapshot(binding, generation, pane))
     }
 
     @Test fun `strict file URI decodes Unicode space percent pipe and plus exactly once`() {
@@ -130,16 +131,16 @@ class SessionMetadataTest {
         val path = metadata.directory.value
         metadata.update(attached(generation = 2), true)
         assertEquals(path, metadata.directory.value)
-        val unknown = first.copy(snapshot = first.snapshot!!.copy(verified = false), presence = TmuxPresence.Unknown())
+        val unknown = first.copy(currentPane = null, snapshot = first.snapshot!!.copy(verified = false), presence = TmuxPresence.Unknown())
         metadata.update(unknown, true)
         assertNull(metadata.directory.value)
         metadata.update(first, true)
         assertNotNull(metadata.directory.value)
-        metadata.update(first.copy(presence = TmuxPresence.Shell(owner)), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Shell(owner)), true)
         assertNull(metadata.directory.value)
         metadata.onDirectory("file://$host/shell")
         assertEquals("/shell", metadata.directory.value!!.path)
-        metadata.update(first.copy(presence = TmuxPresence.Shell(owner.copy(startedTicks = 999))), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Shell(owner.copy(startedTicks = 999))), true)
         assertNull(metadata.directory.value)
     }
 
@@ -147,12 +148,12 @@ class SessionMetadataTest {
         val first = attached()
         val metadata = SessionMetadata(scope, target)
         metadata.update(first, true)
-        val merged = first.copy(snapshot = first.snapshot!!.copy(generation = 2,
+        val merged = first.copy(currentPane = null, snapshot = first.snapshot!!.copy(generation = 2,
             observation = first.snapshot.observation.copy(clients = first.snapshot.observation.clients.map { it.copy(pane = null) })))
         metadata.update(merged, true)
         assertNull(metadata.directory.value)
         val foreign = first.currentBinding!!.copy(scope = scope.copy(networkEpoch = 9))
-        metadata.update(first.copy(presence = TmuxPresence.Attached(foreign)), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Attached(foreign)), true)
         assertNull(metadata.directory.value)
     }
 
@@ -227,19 +228,19 @@ class SessionMetadataTest {
         assertNull(metadata.oscFileHint.value)
 
         // Detaching back to witnessed shell changes DirectoryContext; old OSC hint stays null until new report.
-        metadata.update(first.copy(presence = TmuxPresence.Shell(owner)), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Shell(owner)), true)
         assertNull(metadata.oscFileHint.value)
         metadata.onDirectory("file://localhost/tmp/after-detach")
         assertEquals("/tmp/after-detach", metadata.oscFileHint.value)
 
         // Changing shell owner birth invalidates context and clears oscFileHint.
-        metadata.update(first.copy(presence = TmuxPresence.Shell(owner.copy(startedTicks = 777))), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Shell(owner.copy(startedTicks = 777))), true)
         assertNull(metadata.oscFileHint.value)
 
         // targetChanged clears oscFileHint permanently.
         metadata.onDirectory("file:///tmp/before-target-change")
         assertEquals("/tmp/before-target-change", metadata.oscFileHint.value)
-        metadata.update(first.copy(presence = TmuxPresence.Pending, targetChanged = true), true)
+        metadata.update(first.copy(currentPane = null, presence = TmuxPresence.Pending, targetChanged = true), true)
         assertNull(metadata.oscFileHint.value)
         metadata.onDirectory("file:///tmp/late")
         assertNull(metadata.oscFileHint.value)

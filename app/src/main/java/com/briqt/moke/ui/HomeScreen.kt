@@ -89,12 +89,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -238,26 +232,10 @@ fun HomeScreen(
         if (!showAddHostFab) addHostFabTop = null
     }
 
-    if (tab == HomeTab.Sessions && sessions.any { it.tmux.managesPolling }) {
+    if (tab == HomeTab.Sessions) {
         sessions.forEach { session ->
             key(session.id) {
                 TmuxVisibility(session, unknown = pendingClose?.let { it.first == session.id && it.second.unknown } == true)
-            }
-        }
-    } else {
-        val lifecycleOwner = LocalLifecycleOwner.current
-        val visibleSessions by rememberUpdatedState(sessions)
-        val refreshSession by rememberUpdatedState(onTmuxRefresh)
-        LaunchedEffect(tab, lifecycleOwner) {
-            if (tab != HomeTab.Sessions) return@LaunchedEffect
-            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    visibleSessions.filter {
-                        it.alive.value && observesCurrentTmux(it.usesMosh,
-                            it.host.persistence == SessionPersistence.TMUX, it.tmuxIntent)
-                    }.forEach { refreshSession(it.id) }
-                    delay(5_000)
-                }
             }
         }
     }

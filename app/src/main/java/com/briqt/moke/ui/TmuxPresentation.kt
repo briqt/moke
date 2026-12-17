@@ -12,7 +12,6 @@ import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.core.uniffi.sessionCloseHidesMessage
 import com.briqt.moke.core.uniffi.sessionCloseRequiresChoice
 import com.briqt.moke.core.uniffi.sessionCloseTarget
-import com.briqt.moke.core.uniffi.sessionShouldPollTmux
 import com.briqt.moke.core.uniffi.tmuxCurrentSelection
 import com.briqt.moke.core.uniffi.tmuxIsCurrentRow
 import com.briqt.moke.terminal.TmuxPresence
@@ -145,9 +144,6 @@ internal fun sessionClosePresentationState(
 ): TmuxUiState = if (sessionCloseHidesMessage(state.core(), target.selection != null, target.unknown, observeCurrent)) {
     state.copy(message = null)
 } else state
-
-internal fun shouldPollTmux(observeCurrent: Boolean, panelOpen: Boolean, closeTarget: SessionCloseTarget?): Boolean =
-    sessionShouldPollTmux(observeCurrent, panelOpen, closeTarget?.unknown == true)
 
 internal enum class TerminalEndNotice { REMOTE_ENDED, TARGET_CHANGED, LEFT_TMUX, CONNECTION_FAILED, CONNECTION_ENDED }
 

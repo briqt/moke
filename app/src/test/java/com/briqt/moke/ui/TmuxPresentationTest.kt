@@ -22,7 +22,7 @@ class TmuxPresentationTest {
     private fun ready(row: TmuxSession = a, generation: Long = 1): TmuxUiState {
         val snapshot = TmuxSnapshot(scope, generation,
             TmuxObservation(TmuxProbeKind.READY, owner, server, listOf(a, b)), verified = true)
-        return TmuxUiState(TmuxPhase.READY, listOf(a, b), snapshot = snapshot,
+        return TmuxUiState(TmuxPhase.READY, listOf(a, b), snapshot = snapshot, canManage = true, canCreate = true,
             presence = TmuxPresence.Attached(binding(row)))
     }
 
@@ -56,7 +56,6 @@ class TmuxPresentationTest {
 
     @Test fun `unknown current leaves witnessed other selections manageable`() {
         val state = ready().copy(presence = TmuxPresence.Unknown())
-        assertTrue(state.canManage)
         assertNotNull(state.selectionFor(a))
         assertNull(state.selectionFor(a)?.expectedClient)
         assertNull(currentTmuxSelection(state))
@@ -78,10 +77,9 @@ class TmuxPresentationTest {
         invalid.forEach { assertNull(currentTmuxSelection(it)) }
     }
 
-    @Test fun `operation busy and a refresh failure disable management without erasing a proved identity`() {
+    @Test fun `operation busy and a refresh failure preserve a proved close target`() {
         val state = ready()
         for (paused in listOf(state.copy(busy = true), state.copy(phase = TmuxPhase.ERROR))) {
-            assertFalse(paused.canManage)
             assertEquals(a.ref(server), currentTmuxSelection(paused)?.session)
             assertEquals(client, currentTmuxSelection(paused)?.expectedClient)
             assertFalse(freezeSessionCloseTarget(paused, "custom", "host").unknown)
@@ -157,7 +155,6 @@ class TmuxPresentationTest {
     @Test fun `ordinary SSH owner absent unknown respects disabled close confirmation without claiming tmux uncertainty`() {
         val state = unobservedSshState()
         assertNull(state.snapshot!!.observation.owner)
-        assertTrue(state.canManage) // Explicitly selected, witnessed remote rows remain usable.
         assertFalse(requiresSessionCloseChoice(state, confirmClose = false, observeCurrent = false))
         val target = freezeSessionCloseTarget(state, "ordinary SSH", "host", observeCurrent = false)
         assertFalse(target.unknown)
@@ -195,18 +192,6 @@ class TmuxPresentationTest {
         assertEquals(state.message, sessionClosePresentationState(state, requested, observeCurrent = true).message)
         val historic = freezeSessionCloseTarget(state.copy(lastBinding = binding(a)), "past tmux", "host", observeCurrent = false)
         assertEquals(state.message, sessionClosePresentationState(state, historic, observeCurrent = false).message)
-    }
-
-    @Test fun `ordinary SSH only polls tmux while its panel or an actually unknown close choice is open`() {
-        val plainState = unobservedSshState()
-        val plainClose = freezeSessionCloseTarget(plainState, "ordinary SSH", "host", observeCurrent = false)
-        assertFalse(shouldPollTmux(observeCurrent = false, panelOpen = false, closeTarget = null))
-        assertFalse(shouldPollTmux(observeCurrent = false, panelOpen = false, closeTarget = plainClose))
-        assertTrue(shouldPollTmux(observeCurrent = false, panelOpen = true, closeTarget = null))
-        val historicalClose = freezeSessionCloseTarget(plainState.copy(lastBinding = binding(a)), "past tmux", "host", observeCurrent = false)
-        assertTrue(shouldPollTmux(observeCurrent = false, panelOpen = false, closeTarget = historicalClose))
-        assertTrue(shouldPollTmux(observeCurrent = true, panelOpen = false, closeTarget = null))
-        assertFalse(shouldPollTmux(observeCurrent = false, panelOpen = false, closeTarget = null))
     }
 
     @Test fun `requested but unresolved observation keeps only disconnect and refresh regardless of the setting`() {
@@ -259,7 +244,6 @@ class TmuxPresentationTest {
         assertNull(terminalEndNotice(listed, alive = true, connectFailed = false))
         assertNull(currentTmuxSelection(listed))
         assertNotNull(listed.selectionFor(a))
-        assertTrue(listed.canManage)
     }
 
     @Test fun `restore missing surfaces ended even while fallback shell remains alive and never offers reconnect`() {
@@ -312,13 +296,10 @@ class TmuxPresentationTest {
     }
 
     @Test fun `fresh connection permit only enables explicit new creation from an ended source`() {
-        val ended = ready().copy(presence = TmuxPresence.Ended(binding(a), remoteEnded = true))
-        assertFalse(ended.canCreate)
+        val ended = ready().copy(presence = TmuxPresence.Ended(binding(a), remoteEnded = true), canCreate = false)
         assertFalse(canCreateTmuxFromEndNotice(ended))
         val permitted = ended.copy(canStartNewConnection = true)
         assertTrue(canCreateTmuxFromEndNotice(permitted))
-        assertFalse(permitted.canCreate)
-        assertTrue(permitted.canManage) // A live fallback can still manage other witnessed rows.
         assertNull(currentTmuxSelection(permitted))
         assertFalse(canCreateTmuxFromEndNotice(permitted.copy(targetChanged = true)))
         assertFalse(canCreateTmuxFromEndNotice(permitted.copy(busy = true)))
@@ -329,9 +310,7 @@ class TmuxPresentationTest {
 
     @Test fun `explicit new retry after missing target keeps the fresh-source permit distinct from old transport creation`() {
         val missing = ready().copy(presence = TmuxPresence.Ended(binding(a), remoteEnded = true),
-            restoreMissing = true, canStartNewConnection = true, message = "Remote session ended")
-        assertFalse(missing.canCreate)
-        assertTrue(missing.canManage)
+            restoreMissing = true, canCreate = false, canStartNewConnection = true, message = "Remote session ended")
         assertTrue(canCreateTmuxFromEndNotice(missing))
         assertNull(currentTmuxSelection(missing))
         for (denied in listOf(missing.copy(canStartNewConnection = false), missing.copy(busy = true),
@@ -345,11 +324,9 @@ class TmuxPresentationTest {
 
     @Test fun `no server still allows strict create through the verified live state gate`() {
         val base = ready()
-        val state = base.copy(sessions = emptyList(), presence = TmuxPresence.Shell(owner),
+        val state = base.copy(sessions = emptyList(), canManage = false, presence = TmuxPresence.Shell(owner),
             snapshot = base.snapshot!!.copy(observation = TmuxObservation(TmuxProbeKind.NO_SERVER)))
-        assertTrue(state.canCreate)
         assertTrue(canCreateTmuxFromEndNotice(state))
-        assertFalse(state.canManage)
         assertNull(currentTmuxSelection(state))
     }
 

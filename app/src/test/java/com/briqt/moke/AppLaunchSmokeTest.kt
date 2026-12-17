@@ -9,7 +9,12 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.terminal.SessionManager
+import com.briqt.moke.terminal.TmuxPresence
+import com.briqt.moke.ui.canCreateTmuxFromEndNotice
 import com.briqt.moke.data.summary
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashActivity
@@ -195,28 +200,30 @@ class AppLaunchSmokeTest {
     }
 
     @Test
-    fun `closed sessions release their tmux opening locks`(): Unit = runBlocking {
+    fun `a refused terminal cannot create a session after route recovery or close`(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
-        val vm = ViewModelProvider(activity.get())[MokeViewModel::class.java]
-        val backend = vm.sessions.tmux
-        assertEquals(BuildConfig.TMUX_HUB, backend is com.briqt.moke.terminal.RustTmuxBackend)
-        val locks = if (BuildConfig.TMUX_HUB) null else backend.javaClass.getDeclaredField("tmuxOpening").run {
-            isAccessible = true
-            get(backend) as Map<*, *>
-        }
-        val source = vm.sessions.open(com.briqt.moke.data.Host(id = "retired").summary(), ephemeral = true)
+        val host = Host(id = "retired", host = "host.example")
+        val file = File(app.cacheDir, "refused.preferences_pb")
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = HostStore(PreferenceDataStoreFactory.create(scope = io) { file }, { it }, { it })
+        val sessions = SessionManager(app, store, app.networkStore, app.keyStore, app.settingsStore, app.storeMutex)
+        val source = sessions.open(host.summary(), refusal = "unavailable", ephemeral = true)
         try {
-            assertNull(vm.tmuxNew(source, "work"))
-            if (locks != null) assertTrue(source.id in locks)
-            vm.sessions.close(source.id)
+            source.session.updateSize(80, 24, 0, 0)
             Shadows.shadowOf(app.mainLooper).idle()
-            if (locks != null) assertFalse(source.id in locks)
-            assertNull(vm.tmuxNew(source, "work"))
-            if (locks != null) assertFalse(source.id in locks)
+            assertTrue(source.connectFailed.value)
+            assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
+            assertTrue(store.save(listOf(host)))
+            assertTrue(sessions.routeMatches(source, sessions.storedRouteOf(host.id)))
+            assertNull(source.tmux.tracker)
+            assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))
+            assertNull(sessions.tmux.create(source, "work"))
+            sessions.close(source.id)
+            assertNull(sessions.tmux.create(source, "work"))
         } finally {
-            vm.sessions.close(source.id)
-            activity.pause().stop().destroy()
+            sessions.close(source.id)
+            io.cancel()
+            file.delete()
         }
     }
 

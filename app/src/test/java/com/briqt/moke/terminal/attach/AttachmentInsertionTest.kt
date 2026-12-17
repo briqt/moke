@@ -30,9 +30,10 @@ import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.summary
-import com.briqt.moke.terminal.LegacySessionTmux
+import com.briqt.moke.terminal.RustTmuxSession
+import com.briqt.moke.terminal.TmuxSerial
+import com.briqt.moke.terminal.TmuxUiFixture
 import com.briqt.moke.terminal.TermSession
-import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TmuxBinding
 import com.briqt.moke.terminal.TmuxClientId
@@ -98,12 +99,12 @@ class AttachmentInsertionTest {
         }
     }
     private val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
-    private fun target(host: Host = Host(), persistent: Boolean = true, initial: TmuxUiState = TmuxUiState()) = TermSession(
+    private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
         displayTitleState = MutableStateFlow(""), alive = MutableStateFlow(true), startedAt = 0,
-        bindTmux = { LegacySessionTmux(it, initial = initial) { "" } },
+        bindTmux = { RustTmuxSession(it, 0, TmuxSerial(scope, {}, { _, _ -> error("Unexpected I/O") }), app) },
     )
     private val ts = target()
     private val uploads = AttachmentUploads(app, scope) { it === ts }
@@ -233,7 +234,7 @@ class AttachmentInsertionTest {
         assertEquals(PickerDecision.INSERT_IF_UNCHANGED, AttachmentPick(ts, page).decision(ts, page, true, true))
     }
 
-    @Test fun paneRefreshIsSafeButSwitchingAwayOrLosingEvidenceIsSticky() {
+    @Test fun paneRefreshIsSafeButSwitchingAwayOrLosingEvidenceIsSticky() = runBlocking {
         val owner = TmuxOwnerProof("nonce", 55, 1000, 44, "/dev/pts/4")
         val server = TmuxServerId(101, 1234, "/socket")
         val binding = TmuxBinding(ts.scopeKey, owner, TmuxClientId(201, 1200, owner.tty), TmuxSessionRef(server, "a", 1, "a"))
@@ -246,8 +247,13 @@ class AttachmentInsertionTest {
         assertTrue(returned > first)
         tracker.observe(null)
         assertTrue(tracker.observe(pane) > returned)
-        val ended = target(initial = TmuxUiState(lastBinding = binding))
-        assertNull(ended.attachmentInput())
+        TmuxUiFixture(ts.scopeKey).use { terminal ->
+            terminal.refresh()
+            terminal.end()
+            ts.tmux.publish(terminal.state)
+            assertTrue(ts.tmuxState.value.lastBinding != null)
+            assertNull(ts.attachmentInput())
+        }
     }
 
     @Test fun unreadablePastePreservesManualReceiptAndReportsFailure() {

@@ -15,7 +15,7 @@ class TerminalPathProbeTest {
     private val binding = TmuxBinding(source, owner, client, session.ref(server))
     private val observation = TmuxObservation(TmuxProbeKind.READY, owner, server, listOf(session),
         listOf(TmuxClient(client, session.id)), peerBootId = boot, defaultSocketPath = server.socketPath)
-    private val state = TmuxUiState(phase = TmuxPhase.READY, sessions = listOf(session),
+    private val state = TmuxUiState(canManage = true, phase = TmuxPhase.READY, sessions = listOf(session),
         snapshot = TmuxSnapshot(source, 3, observation, true), presence = TmuxPresence.Attached(binding), lastBinding = binding)
 
     @Test fun sameTargetCanUseVerifiedExactBinding() {
@@ -69,7 +69,8 @@ class TerminalPathProbeTest {
     }
 
     private fun paneState(id: String = "%1", path: String = "/first", title: String = "task", generation: Long = 3): TmuxUiState =
-        state.copy(snapshot = state.snapshot!!.copy(generation = generation, observation = observation.copy(
+        state.copy(currentPane = TmuxPaneSnapshot(binding, generation, TmuxPane(id, title, path)),
+            snapshot = state.snapshot!!.copy(generation = generation, observation = observation.copy(
             clients = listOf(TmuxClient(client, session.id, session.created, TmuxPane(id, title, path))))))
 
     @Test fun jointPaneObservationIsTheOnlyFileDirectoryHint() {

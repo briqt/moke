@@ -9,6 +9,8 @@ import com.briqt.moke.core.uniffi.SaveResult
 import com.briqt.moke.core.uniffi.SaveStage
 import com.briqt.moke.core.uniffi.newFilePreviewFormat
 import com.briqt.moke.core.uniffi.previewMode
+import com.briqt.moke.core.uniffi.tmuxBinding
+import com.briqt.moke.core.uniffi.tmuxVerified
 import com.briqt.moke.localized
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.HostSummary
@@ -20,12 +22,13 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkRecovery
 import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.terminal.binding
+import com.briqt.moke.terminal.core
 import com.briqt.moke.terminal.TerminalDirectory
 import com.briqt.moke.terminal.TmuxBinding
 import com.briqt.moke.terminal.TmuxConnection
 import com.briqt.moke.terminal.TmuxObserverCapability
 import com.briqt.moke.terminal.TmuxPaneSnapshot
-import com.briqt.moke.terminal.TmuxCoordinatorRules
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.TmuxProbeKind
 import com.briqt.moke.terminal.TmuxScope
@@ -1206,9 +1209,9 @@ internal object TerminalPathProbe {
         val snapshot = state.snapshot ?: return null
         val binding = state.currentBinding ?: return null
         if (snapshot.scope != source || binding.scope != source || snapshot.observation.kind != TmuxProbeKind.READY) return null
-        // Reuse the coordinator's witness validation rather than add a weaker file-browser variant.
-        if (!TmuxCoordinatorRules.verified(snapshot.observation, binding.owner.nonce, true, binding.server.socketPath)) return null
-        val observed = TmuxCoordinatorRules.binding(source, snapshot.observation)
+        val observation = snapshot.observation.core()
+        if (!snapshot.verified || !tmuxVerified(observation, binding.owner.nonce, true, binding.server.socketPath)) return null
+        val observed = tmuxBinding(source.core(), observation)?.binding()
         return binding.takeIf { stillCurrent(it, observed) }
     }
 

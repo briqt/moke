@@ -20,14 +20,11 @@ internal class RustTmuxSession(
     private val ticket: Long,
     private val serial: TmuxSerial,
     private val context: Context,
-) : SessionTmux {
+) {
     val key = session.scopeKey.core()
     val supported = !session.host.isTelnet && session.transport !is RefusedTransport
     private val view = MutableStateFlow(TmuxUiState())
-    override val state = view.asStateFlow()
-    private val term = MutableStateFlow<String?>(null)
-    override val negotiatedTerm = term.asStateFlow()
-    override val managesPolling = true
+    val state = view.asStateFlow()
     @Volatile var tracker: Job? = null
     @Volatile var refusal: String? = null
 
@@ -50,10 +47,9 @@ internal class RustTmuxSession(
 
     fun publish(value: TmuxView) {
         view.value = value.ui(context, refusal)
-        term.value = value.snapshot?.observation?.term
     }
 
-    override fun dataEnded() {
+    fun dataEnded() {
         if (session.isClosedByUser) return
         if (session.transport is RefusedTransport) {
             view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
@@ -62,16 +58,16 @@ internal class RustTmuxSession(
         }
     }
 
-    override fun reconnectIntent(): TmuxIntent =
-        serial.reconnectIntent(key)?.intent() ?: session.tmuxIntent.forReconnect(state.value.lastBinding)
+    fun reconnectIntent(): TmuxIntent =
+        serial.reconnectIntent(key)?.intent() ?: TmuxIntent.None
 
-    override suspend fun refresh(): TmuxUiState {
+    suspend fun refresh(): TmuxUiState {
         if (!supported) return state.value
         val result = serial.request(key, TmuxAction.Refresh) as? TmuxOutcome.Refreshed
         return (result?.state ?: serial.snapshot(key))?.ui(context, refusal) ?: state.value
     }
 
-    override suspend fun freshPane(): TmuxPaneSnapshot? {
+    suspend fun freshPane(): TmuxPaneSnapshot? {
         if (!supported) return null
         return (serial.request(key, TmuxAction.FreshPane) as? TmuxOutcome.Pane)?.sample?.sample()
     }
@@ -81,7 +77,7 @@ internal class RustTmuxSession(
     private data class Interest(val panel: Boolean, val unknown: Boolean)
     private val visible = mutableMapOf<Any, Interest>()
 
-    override fun visibility(owner: Any, visible: Boolean, panel: Boolean, unknown: Boolean) {
+    fun visibility(owner: Any, visible: Boolean, panel: Boolean = false, unknown: Boolean = false) {
         if (!supported || session.isClosedByUser) return
         if (visible) this.visible[owner] = Interest(panel, unknown) else this.visible.remove(owner)
         val all = this.visible.values

@@ -80,14 +80,6 @@ data class TmuxOwnerProof(
     val tty: String,
 )
 
-internal val tmuxTtyPattern = Regex("(?:/dev/pts/[0-9]+|/dev/ttys[0-9]+)")
-internal fun tmuxBirthMatchesTty(birth: Long, tty: String): Boolean =
-    tmuxTtyPattern.matches(tty) && when {
-        birth > 0 -> tty.startsWith("/dev/pts/")
-        birth in -9_007_199_254_740_991L..-1L -> tty.startsWith("/dev/ttys")
-        else -> false
-    }
-
 /** Unsupported is a known platform limitation; Failure is not evidence of absence. */
 sealed interface TmuxObserverCapability {
     data object Supported : TmuxObserverCapability
@@ -162,22 +154,6 @@ sealed interface TmuxIntent {
     data object None : TmuxIntent
     data class Restore(val name: String, val socketPath: String? = null) : TmuxIntent
     data class Open(val target: TmuxSessionRef, val takeOver: Boolean = false) : TmuxIntent
-}
-
-fun TmuxIntent.forReconnect(binding: TmuxBinding?): TmuxIntent = when {
-    binding != null -> TmuxIntent.Open(binding.session)
-    this is TmuxIntent.Open -> copy(takeOver = false)
-    else -> this
-}
-
-enum class TmuxOperationCode { OK, STALE, EXISTS, FAILED, UNKNOWN }
-
-data class TmuxOperationResult(
-    val code: TmuxOperationCode,
-    val output: String = "",
-    val created: TmuxSessionRef? = null,
-) {
-    val ok: Boolean get() = code == TmuxOperationCode.OK
 }
 
 /** All commands remain pinned to this transport's authenticated destination. */

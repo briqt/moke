@@ -2,7 +2,6 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import android.os.SystemClock
-import com.briqt.moke.BuildConfig
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
 import com.briqt.moke.core.uniffi.commitListOrder
@@ -63,7 +62,7 @@ class TermSession internal constructor(
     private val displayTitleState: MutableStateFlow<String>,
     val alive: StateFlow<Boolean>,
     val startedAt: Long,
-    bindTmux: (TermSession) -> SessionTmux,
+    bindTmux: (TermSession) -> RustTmuxSession,
     val copyMark: String? = null,
     val customPrefix: MutableStateFlow<String?> = MutableStateFlow(null),
     val keepAliveEligible: Boolean = true,
@@ -117,13 +116,8 @@ class TermSession internal constructor(
     val forwards: PortForwards? = (transport as? ForwardCapable)?.let { PortForwards(it) }
     internal val tmux = bindTmux(this)
     val tmuxState: StateFlow<TmuxUiState> = tmux.state
-    val negotiatedTerm: StateFlow<String?> = tmux.negotiatedTerm
 
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
-    internal fun notePaneState(state: TmuxUiState) {
-        notePaneSample(state.currentPane)
-    }
-
     internal fun notePaneSample(sample: TmuxPaneSnapshot?) {
         val observed = sample?.takeIf { it.binding.scope == scopeKey }
         attachmentInputTracker.observe(observed)
@@ -172,7 +166,6 @@ class SessionManager internal constructor(
     private val keyStore: KeyStore,
     settingsStore: SettingsStore,
     private val storeMutex: Mutex,
-    backend: ((SessionManager) -> TmuxBackend)? = null,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -183,12 +176,7 @@ class SessionManager internal constructor(
     val tmuxMemoryMutex: Mutex get() = storeMutex
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
-    // Choose exactly one owner for all current and future sessions in this process.
-    internal val tmux: TmuxBackend = backend?.invoke(this) ?: if (BuildConfig.TMUX_HUB) {
-        RustTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
-    } else {
-        LegacyTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
-    }
+    internal val tmux = RustTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
 
     fun open(
         host: HostSummary,
@@ -307,7 +295,7 @@ class SessionManager internal constructor(
         val onUp: () -> Unit = {
             ts.dataReadyAtElapsedMs = SystemClock.elapsedRealtime()
             ts.dataReady.value = true
-            tmux.ready(ts, observer != null)
+            tmux.ready(ts)
             if (autoPorts.isNotEmpty()) scope.launch(Dispatchers.IO) {
                 autoPorts.forEach { ts.forwards?.start(it) }
             }
@@ -354,21 +342,6 @@ class SessionManager internal constructor(
     internal suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
         resolveRouteSummaries(hostId, hostStore.summaries.first(), networkStore.summaries.first(), keyStore.summaries.first())
     }
-
-    fun openTmux(
-        source: TermSession,
-        target: TmuxSessionRef,
-        jumpHost: HostSummary? = null,
-        network: NetworkSummary? = null,
-        refusal: String? = null,
-        detachOthers: Boolean = false,
-        host: HostSummary = source.host,
-        rememberEpoch: Long = 0L,
-    ): TermSession = open(
-        host = host, jumpHost = jumpHost, network = network, refusal = refusal,
-        tmuxIntent = TmuxIntent.Open(target, detachOthers), rememberEpoch = rememberEpoch,
-        sshInsteadOfMosh = source.sshInsteadOfMosh,
-    )
 
     suspend fun nextTmuxChoice(hostId: String): Long = tmux.issue(hostId)
 

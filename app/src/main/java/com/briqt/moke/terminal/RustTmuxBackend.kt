@@ -46,7 +46,7 @@ internal class RustTmuxBackend(
     keys: KeyStore,
     settings: SettingsStore,
     private val storeMutex: Mutex,
-) : TmuxBackend {
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val links = ConcurrentHashMap<CoreScope, RustTmuxSession>()
     private val serial = TmuxSerial(scope, ::publish, ::execute)
@@ -56,16 +56,16 @@ internal class RustTmuxBackend(
         .shareIn(scope, sharing, replay = 1)
     private val scroll = settings.tmuxScrollSetup.shareIn(scope, sharing, replay = 1)
 
-    override fun bind(session: TermSession, ticket: Long) = RustTmuxSession(session, ticket, serial, context)
+    fun bind(session: TermSession, ticket: Long) = RustTmuxSession(session, ticket, serial, context)
 
-    override fun beforePublish(ts: TermSession) {
+    fun beforePublish(ts: TermSession) {
         if (ts.transport is RefusedTransport) return
-        val link = ts.tmux as RustTmuxSession
+        val link = ts.tmux
         links[link.key] = link
         serial.post(TmuxInput.Register(link.registration()))
     }
 
-    override fun registered(ts: TermSession) {
+    fun registered(ts: TermSession) {
         val link = links[ts.scopeKey.core()] ?: return
         if (!link.supported) return
         link.tracker = scope.launch {
@@ -106,15 +106,15 @@ internal class RustTmuxBackend(
         return ok
     }
 
-    override fun orderChanged(ids: List<String>) {
+    fun orderChanged(ids: List<String>) {
         serial.post(TmuxInput.SessionOrder(ids))
     }
 
-    override fun ready(session: TermSession, observe: Boolean) {
+    fun ready(session: TermSession) {
         links[session.scopeKey.core()]?.ready()
     }
 
-    override fun close(session: TermSession) {
+    fun close(session: TermSession) {
         val key = session.scopeKey.core()
         val link = links[key] ?: return
         link.tracker?.cancel()
@@ -124,13 +124,13 @@ internal class RustTmuxBackend(
         }
     }
 
-    override fun invalidateNetwork(id: String) {
+    fun invalidateNetwork(id: String) {
         serial.post(TmuxInput.NetworkInvalidated(id))
     }
 
-    override suspend fun issue(hostId: String) = requireNotNull(serial.send(TmuxInput.Issue(hostId)).ticket).toLong()
+    suspend fun issue(hostId: String) = requireNotNull(serial.send(TmuxInput.Issue(hostId)).ticket).toLong()
 
-    override suspend fun refresh(ts: TermSession) {
+    suspend fun refresh(ts: TermSession) {
         if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return
         val link = links[ts.scopeKey.core()] ?: return
         if (!link.supported) return
@@ -153,22 +153,22 @@ internal class RustTmuxBackend(
     private suspend fun manage(ts: TermSession, action: TmuxAction) =
         (submit(ts, action) as? TmuxOutcome.Success)?.value == true
 
-    override suspend fun rename(ts: TermSession, selection: TmuxSelection, name: String) =
+    suspend fun rename(ts: TermSession, selection: TmuxSelection, name: String) =
         manage(ts, TmuxAction.Rename(selection.core(), name))
 
-    override suspend fun detach(ts: TermSession, selection: TmuxSelection) =
+    suspend fun detach(ts: TermSession, selection: TmuxSelection) =
         manage(ts, TmuxAction.Detach(selection.core()))
 
-    override suspend fun kill(ts: TermSession, selection: TmuxSelection) =
+    suspend fun kill(ts: TermSession, selection: TmuxSelection) =
         manage(ts, TmuxAction.Kill(selection.core()))
 
-    override suspend fun endCurrent(ts: TermSession, selection: TmuxSelection) =
+    suspend fun endCurrent(ts: TermSession, selection: TmuxSelection) =
         manage(ts, TmuxAction.EndCurrent(selection.core()))
 
-    override suspend fun select(source: TermSession, target: TmuxSelection, detachOthers: Boolean) =
+    suspend fun select(source: TermSession, target: TmuxSelection, detachOthers: Boolean) =
         (submit(source, TmuxAction.Select(target.core(), detachOthers)) as? TmuxOutcome.Session)?.connectionId
 
-    override suspend fun create(source: TermSession, name: String) =
+    suspend fun create(source: TermSession, name: String) =
         (submit(source, TmuxAction.Create(name)) as? TmuxOutcome.Session)?.connectionId
 
     private fun publish(effect: TmuxEffect) {
@@ -279,7 +279,7 @@ internal class RustTmuxBackend(
                 temporaryObserver = true,
             )
         } finally {
-            val link = temporary?.tmux as? RustTmuxSession
+            val link = temporary?.tmux
             if (link != null) links[link.key] = link
             try {
                 transferred = serial.send(TmuxInput.TempOpened(effect.step, link?.registration())).accepted
