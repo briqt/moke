@@ -155,7 +155,7 @@ pub(crate) fn nonce(s: &str) -> bool {
     charset(s, 32, 32, |b| matches!(b, b'a'..=b'f' | b'0'..=b'9'))
 }
 
-fn request(s: &str) -> bool {
+pub(crate) fn request(s: &str) -> bool {
     charset(s, 1, 96, |b| {
         b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
     })
@@ -185,7 +185,7 @@ pub(crate) fn pane_id(s: &str) -> bool {
         .is_some_and(|d| digits(d) && d.len() <= 10)
 }
 
-fn term(s: &str) -> bool {
+pub(crate) fn term(s: &str) -> bool {
     charset(s, 1, 32, |b| {
         b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
     })

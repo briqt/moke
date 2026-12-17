@@ -1,0 +1,34 @@
+unset TMUX TMUX_PANE
+{ @@socket@@; } && moke_server || moke_attach_failure
+moke_expected_row=$moke_server_row
+moke_expected_pid=$moke_pid; moke_expected_ticks=$moke_start_ticks; moke_expected_boot=$moke_boot_id
+moke_expected_dev=$moke_dev; moke_expected_ino=$moke_ino
+# Even =name treats a leading dollar as a session ID in upstream tmux.
+# Match the raw name ourselves, without target syntax or format expansion.
+moke_rows=$(tmux -N -u -S "$moke_socket" list-sessions -F '#{?#{m/r:[[:cntrl:]],#{session_name}},INVALID,#{session_id}|#{session_created}|#{session_name}}' 2>/dev/null) || moke_attach_failure
+moke_id=; moke_created=; moke_seen='|'; moke_invalid_rows=0
+while IFS= read -r moke_row; do
+    moke_sid=${moke_row%%|*}; moke_rest=${moke_row#*|}
+    moke_time=${moke_rest%%|*}; moke_name=${moke_rest#*|}
+    case "$moke_sid" in '$'*) moke_digits=${moke_sid#?};; *) moke_invalid_rows=1; break;; esac
+    moke_uint "$moke_digits" && moke_uint "$moke_time" && [ "$moke_time" -gt 0 ] || { moke_invalid_rows=1; break; }
+    case "$moke_seen" in *"|$moke_sid|"*) moke_invalid_rows=1; break;; esac
+    moke_seen="$moke_seen$moke_sid|"
+    if [ "$moke_name" = "$1" ]; then
+        [ -z "$moke_id" ] || { moke_invalid_rows=1; break; }
+        moke_id=$moke_sid; moke_created=$moke_time
+    fi
+done <<MOKE_RESTORE_ROWS
+$moke_rows
+MOKE_RESTORE_ROWS
+# Never start a login shell inside the redirected read loop: its stdin must
+# be the original terminal, not the session-list here document.
+[ "$moke_invalid_rows" -eq 0 ] && [ -n "$moke_id" ] || moke_attach_failure
+moke_verify || moke_attach_failure
+moke_guard="#{&&:#{==:#{pid},$moke_expected_pid},#{&&:#{==:#{start_time},$moke_started},#{&&:#{==:#{session_id},$moke_id},#{==:#{session_created},$moke_created}}}}"
+@@term@@
+@@clipboard@@unset TMUX TMUX_PANE
+moke_rc=0
+moke_user_locale tmux -N -u -S "$moke_socket" if-shell -F -t "$moke_id" "$moke_guard" "attach-session -t '$moke_id'" @@reject@@ || moke_rc=$?
+[ "$moke_rc" -eq 0 ] && exit 0
+moke_attach_failure

@@ -1,0 +1,88 @@
+            unset TMUX TMUX_PANE
+            command -v head >/dev/null 2>&1 || { @@uncertain@@; }
+            moke_scroll_suffix='__MOKE_TMUX_V1__|SCROLL_ACK
+
+__MOKE_TMUX_V1__|SCROLL_EXIT|0!'
+            moke_scroll_call() {
+                moke_verify
+                case "$?" in 0) :;; 2) moke_result STALE; exit 0;; *) @@uncertain@@;; esac
+                # Bound the capture, preserving trailing newlines with a final status sentinel.
+                # Only generated commands and tmux's own config-free defaults enter tmux's parser;
+                # read-back bytes from the user's server are data throughout.
+                moke_scroll_out=$(
+                    {
+                        # 3.2a can crash when format context has a missing session. has-session
+                        # aborts this synchronous queue before that guard, not a separate preflight.
+                        tmux -N -u -S "$moke_socket" has-session -t @@id@@ \; \
+                            if-shell -F -t @@id@@ @@guard@@ \
+                            "$1 ; display-message -p '__MOKE_TMUX_V1__|SCROLL_ACK'" @@stale@@ 2>&1
+                        printf '\n__MOKE_TMUX_V1__|SCROLL_EXIT|%s!' "$?"
+                    } | head -c 4097
+                )
+                [ "${#moke_scroll_out}" -le 4096 ] || { @@uncertain@@; }
+                case "$moke_scroll_out" in
+                    '__MOKE_TMUX_V1__|STALE
+
+__MOKE_TMUX_V1__|SCROLL_EXIT|0!'|@@missing@@)
+                        moke_result STALE; exit 0;;
+                    *"$moke_scroll_suffix")
+                        moke_scroll_out=${moke_scroll_out%"$moke_scroll_suffix"};;
+                    *)
+                        # A missing key reads as empty (tmux's own default for some keys). All other errors stop.
+                        if [ -n "${2-}" ] && [ "$moke_scroll_out" = "unknown key: $2"'
+
+__MOKE_TMUX_V1__|SCROLL_EXIT|1!' ]; then
+                            moke_scroll_out=; return 0
+                        else @@uncertain@@; fi;;
+                esac
+                if [ -n "${2-}" ]; then
+                    # Check the one-key response envelope, without interpreting its command body.
+                    case "$moke_scroll_out" in *@@nl@@) :;; *) @@uncertain@@;; esac
+                    moke_scroll_line=${moke_scroll_out%@@nl@@}
+                    case "$moke_scroll_line" in *@@nl@@*) @@uncertain@@;; esac
+                    case "$moke_scroll_line" in
+                        "bind-key -T $3 $2 "?*|"bind-key -r -T $3 $2 "?*) :;;
+                        *) @@uncertain@@;;
+                    esac
+                fi
+            }
+            moke_scroll_confirm_mouse() {
+                moke_scroll_call @@show_mouse@@
+                [ "$moke_scroll_out" = 'on
+' ] || { @@uncertain@@; }
+                moke_verify || { @@uncertain@@; }
+            }
+            # A private server without any config: never the user's server, socket or files.
+            moke_probe() {
+                moke_probe_table=$1; moke_probe_key=$2; shift 2
+                if [ "$#" -gt 0 ]; then set -- "$@" \; list-keys -T "$moke_probe_table" "$moke_probe_key"
+                else set -- list-keys -T "$moke_probe_table" "$moke_probe_key"; fi
+                moke_probe_out=$(
+                    { tmux -u -f /dev/null -L "moke-probe-$$" start-server \; "$@" 2>&1
+                      printf '\n__MOKE_TMUX_V1__|PROBE_EXIT|%s!' "$?"; } | head -c 4097
+                )
+                tmux -N -L "moke-probe-$$" kill-server >/dev/null 2>&1
+                case "$moke_probe_out" in
+                    "unknown key: $moke_probe_key"'
+
+__MOKE_TMUX_V1__|PROBE_EXIT|1!') moke_probe_out=; return 0;;
+                    *'
+
+__MOKE_TMUX_V1__|PROBE_EXIT|0!') moke_probe_out=${moke_probe_out%'
+__MOKE_TMUX_V1__|PROBE_EXIT|0!'};;
+                    *) return 1;;
+                esac
+                case "$moke_probe_out" in
+                    "bind-key -T $moke_probe_table $moke_probe_key "?*@@nl@@) :;;
+                    *) return 1;;
+                esac
+                case "${moke_probe_out%@@nl@@}" in *@@nl@@*) return 1;; esac
+            }
+            moke_scroll_call 'display-message -p '\''#{version}'\'''
+            case "$moke_scroll_out" in
+                *@@nl@@) moke_scroll_version=${moke_scroll_out%@@nl@@};;
+                *) @@uncertain@@;;
+            esac
+            case "$moke_scroll_version" in ''|*[!A-Za-z0-9._+-]*) @@uncertain@@;; esac
+            moke_scroll_call @@set_mouse@@
+            [ -z "$moke_scroll_out" ] || { @@uncertain@@; }

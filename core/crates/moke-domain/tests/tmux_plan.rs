@@ -1,0 +1,126 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use moke_domain::{TmuxSessionRef, TmuxWireClientId, TmuxWireServer, tmux_plan::*};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const NONCE: &str = "0123456789abcdef0123456789abcdef";
+const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const SOCKET: &str = "/tmp/old '套接字' $1";
+const NAME: &str = "工作 区 'a' $1 #{}";
+
+fn target(birth: i64) -> TmuxSessionRef {
+    TmuxSessionRef {
+        server: TmuxWireServer {
+            pid: 123,
+            started: 456,
+            socket_path: SOCKET.into(),
+            boot_id: BOOT.into(),
+            started_ticks: birth,
+            socket_device: 7,
+            socket_inode: 8,
+        },
+        id: "$4".into(),
+        created: 789,
+        name: "old".into(),
+    }
+}
+
+// Compare the complete UTF-8 output, including the nested shell quoting,
+// without duplicating the embedded scripts for every sample.
+#[test]
+fn command_bytes_match_reference() {
+    let mut rows = BTreeMap::new();
+    let mut record = |key: &str, command: Option<String>| {
+        let bytes = command.unwrap_or_else(|| panic!("missing plan: {key}"));
+        let size = bytes.len();
+        let digest = Sha256::digest(bytes.as_bytes());
+        assert!(
+            rows.insert(key.to_string(), format!("{key}\t{size}\t{digest:x}"))
+                .is_none()
+        );
+    };
+    record("capability", Some(capability()));
+    record("shell", launch(NONCE, None));
+    record("empty", launch(NONCE, Some("")));
+    record("command", launch(NONCE, Some("printf '你好'\necho $1")));
+    record("observe", observe("r1", None, false, None, None));
+    record("pending", observe("r1", None, true, None, None));
+    record(
+        "optional",
+        observe("r1", Some(NONCE), false, Some(SOCKET), None),
+    );
+    record("create", create(NAME, None));
+    record("pinned", create(NAME, Some(SOCKET)));
+    record("cwd", shell_cwd(NONCE));
+    record("restore", restore(NAME, None, None, false));
+    record("ms", restore(NAME, Some("vt100"), Some(SOCKET), true));
+    record("missing", guard_peer(None, true, Some(BOOT), "true"));
+    record("unknown", guard_peer(Some(NONCE), true, None, "true"));
+    for (os, birth, tty) in [
+        ("linux", 810, "/dev/pts/2"),
+        ("darwin", -8123456, "/dev/ttys002"),
+    ] {
+        let t = target(birth);
+        let client = TmuxWireClientId {
+            pid: 24,
+            created: 66,
+            tty: tty.into(),
+        };
+        let mut case = |id: &str, value| record(&format!("{os}-{id}"), value);
+        case(
+            "prior",
+            observe("r2", Some(NONCE), true, None, Some(&t.server)),
+        );
+        case("rename", rename(&t, NAME));
+        case("detach", detach(&t));
+        case("kill", kill(&t));
+        case("scroll", scroll_setup(&t));
+        case("pane", pane_cwd(&t, &client));
+        case("open", open(&t, false, Some("bad term"), false));
+        case("take", open(&t, true, Some("custom"), true));
+        case(
+            "guard",
+            guard_peer(Some(NONCE), true, Some(BOOT), &kill(&t).unwrap()),
+        );
+    }
+    for line in include_str!("fixtures/tmux-plan/commands.tsv")
+        .lines()
+        .skip(1)
+    {
+        let (name, _) = line.split_once('\t').unwrap();
+        assert_eq!(rows.remove(name).as_deref(), Some(line), "{name}");
+    }
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn reject_invalid_inputs_before_execution() {
+    let mut t = target(810);
+    for name in ["", "line\nbreak", "bad:name", "bad.name", "bad\0name"] {
+        assert!(create(name, None).is_none());
+        assert!(rename(&t, name).is_none());
+        assert!(restore(name, None, None, false).is_none());
+    }
+    assert!(observe("r\n1", None, false, None, None).is_none());
+    assert!(observe("r1", Some("bad"), false, None, None).is_none());
+    assert!(observe("r1", None, false, Some("/other"), Some(&t.server)).is_none());
+    assert!(launch("bad", None).is_none());
+    assert!(shell_cwd("bad").is_none());
+    assert!(
+        guard_peer(None, false, Some("bad"), "UNREACHABLE")
+            .is_some_and(|s| !s.contains("UNREACHABLE"))
+    );
+    for path in ["relative", "/bad\npath"] {
+        assert!(create(NAME, Some(path)).is_none());
+        assert!(restore(NAME, None, Some(path), false).is_none());
+    }
+    t.server.socket_inode = 0;
+    assert!(observe("r1", None, false, None, Some(&t.server)).is_none());
+    assert!(open(&t, false, None, false).is_none());
+    assert!(scroll_setup(&t).is_none());
+    t = target(810);
+    t.id = "$4;other".into();
+    assert!(kill(&t).is_none());
+}

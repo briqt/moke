@@ -1,0 +1,23 @@
+moke_finish() { printf '__MOKE_TMUX_V1__|KIND|%s\n__MOKE_TMUX_V1__|END|@@request@@|0\n' "$1"; exit 0; }
+printf '__MOKE_TMUX_V1__|BEGIN|@@request@@\n'
+case "$moke_platform" in
+    Darwin) moke_cap=$(moke_darwin_capability)
+        case "$moke_cap" in SUPPORTED) :;; UNSUPPORTED) moke_finish UNSUPPORTED;; *) moke_finish ERROR;; esac;;
+    Linux) :;;
+    *) moke_finish UNSUPPORTED;;
+esac
+moke_boot || moke_finish UNKNOWN
+printf '__MOKE_TMUX_V1__|PEER|%s\n' "$moke_boot_id"
+@@owner@@@@prior@@command -v tmux >/dev/null 2>&1 || moke_finish NOT_INSTALLED
+unset TMUX TMUX_PANE
+@@socket@@ || moke_finish UNKNOWN
+printf '__MOKE_TMUX_V1__|DEFAULT_SOCKET|%s\n' "$moke_socket"
+moke_server
+@@outcome@@
+moke_before=$moke_server_row
+moke_sessions=$(tmux -N -u -S "$moke_socket" list-sessions -F '#{?#{m/r:[[:cntrl:]],#{session_name}},__MOKE_TMUX_V1__|INVALID,__MOKE_TMUX_V1__|SESSION|#{session_id}|#{session_created}|#{session_windows}|#{session_attached}|#{session_name}}' 2>/dev/null) || moke_finish ERROR
+moke_clients=$(tmux -N -u -S "$moke_socket" list-clients -F @@clients@@ 2>/dev/null) || moke_finish ERROR
+moke_server && [ "$moke_before" = "$moke_server_row" ] || moke_finish ERROR
+printf '__MOKE_TMUX_V1__|SERVER|%s\n' "$moke_before"
+[ -z "$moke_sessions" ] || printf '%s\n' "$moke_sessions"
+[ -z "$moke_clients" ] || printf '%s\n' "$moke_clients"

@@ -1,0 +1,12 @@
+moke_scroll_call @@read@@
+moke_scroll_before=$moke_scroll_out
+case "$moke_scroll_before" in
+    @@originals@@)
+        moke_scroll_call @@read@@
+        [ "$moke_scroll_out" = "$moke_scroll_before" ] || { @@uncertain@@; }
+        moke_scroll_call @@write@@
+        [ -z "$moke_scroll_out" ] || { @@uncertain@@; }
+        moke_scroll_call @@read@@
+        [ "$moke_scroll_out" = "$@@expected@@" ] || { @@uncertain@@; }
+        ;;
+esac

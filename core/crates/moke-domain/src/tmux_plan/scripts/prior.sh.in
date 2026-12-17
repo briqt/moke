@@ -1,0 +1,43 @@
+moke_prior_row=@@row@@
+# Absence is proof only on a readable, unhidden Linux procfs. A hidden PID or
+# an unsupported stat/proc layout is UNKNOWN, not evidence of remote exit.
+moke_prior_proc_visible() (
+    [ "$(stat -f -c %T -- /proc 2>/dev/null)" = proc ] || return 1
+    moke_prior_mount=0
+    set -f
+    while IFS=' ' read -r moke_source moke_mount moke_fs moke_options moke_rest; do
+        [ "$moke_mount" = /proc ] || continue
+        [ "$moke_fs" = proc ] || return 1
+        moke_prior_mount=1
+        IFS=,
+        for moke_option in $moke_options; do
+            case "$moke_option" in hidepid=0) :;; hidepid=*) return 1;; esac
+        done
+    done < /proc/mounts
+    [ "$moke_prior_mount" -eq 1 ]
+)
+# 0: the old birth is known gone; 1: it is alive; 2: cannot prove either.
+moke_prior_gone() {
+    # Never interpret a Darwin birth tag as a changed Linux tick count.
+    [ '@@ticks@@' -gt 0 ] || return 2
+    moke_boot && [ "$moke_boot_id" = '@@boot@@' ] || return 2
+    [ "$(stat -f -c %T -- /proc 2>/dev/null)" = proc ] || return 2
+    moke_prior_uid=$(stat -c %u -- /proc/@@pid@@ 2>&1)
+    moke_prior_rc=$?
+    if [ "$moke_prior_rc" -ne 0 ]; then
+        case "$moke_prior_uid" in
+            "stat: cannot stat '/proc/@@pid@@': No such file or directory"|"stat: cannot statx '/proc/@@pid@@': No such file or directory") :;;
+            *) return 2;;
+        esac
+        moke_prior_proc_visible 2>/dev/null || return 2
+        return 0
+    fi
+    moke_uint "$moke_prior_uid" || return 2
+    { IFS= read -r moke_prior_stat < /proc/@@pid@@/stat; } 2>/dev/null || return 2
+    moke_prior_tail=${moke_prior_stat##*) }
+    set -- $moke_prior_tail
+    [ "$#" -ge 20 ] && moke_uint "${20}" && [ "${20}" -gt 0 ] || return 2
+    [ "${20}" = '@@ticks@@' ] || return 0
+    [ "$moke_prior_uid" = "$(id -u)" ] || return 2
+    case "$1" in Z|X|x) return 0;; R|S|D|T|t|W|I|P) return 1;; *) return 2;; esac
+}
