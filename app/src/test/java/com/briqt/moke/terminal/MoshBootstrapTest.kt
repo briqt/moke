@@ -28,11 +28,9 @@ class MoshBootstrapTest {
 
     @Test
     fun `hands the tmux wrapper to mosh-server as its child command`() {
-        val cmd = MoshBootstrap.serverCommand(startupCommand = Tmux.attachOrCreateCommand("work"))
-        assertTrue(cmd.startsWith("$prefix -- "))
-        // mosh-server 直接 execvp 这段 argv（不经 shell），所以必须自带 `sh -c`。
-        assertTrue(cmd.contains("-- sh -c '"))
-        assertTrue(cmd.endsWith("sh 'work'"))
+        val command = TmuxRemote.restore("work", clipboardOverride = true)
+        assertTrue(command.startsWith("sh -c "))
+        assertEquals("$prefix -- $command", MoshBootstrap.serverCommand(startupCommand = command))
     }
 
     @Test
