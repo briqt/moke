@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_domain::{TmuxSessionRef, TmuxWireClientId, TmuxWireServer, tmux_plan as plan};
+use moke_domain::{TmuxSessionRef, TmuxWireServer, tmux_plan as plan};
 
 #[uniffi::export]
 pub fn tmux_plan_capability() -> String {
@@ -68,11 +68,6 @@ pub fn tmux_plan_kill(target: TmuxSessionRef) -> Option<String> {
 #[uniffi::export]
 pub fn tmux_plan_scroll_setup(target: TmuxSessionRef) -> Option<String> {
     plan::scroll_setup(&target)
-}
-
-#[uniffi::export]
-pub fn tmux_plan_pane_cwd(target: TmuxSessionRef, client: TmuxWireClientId) -> Option<String> {
-    plan::pane_cwd(&target, &client)
 }
 
 #[uniffi::export]

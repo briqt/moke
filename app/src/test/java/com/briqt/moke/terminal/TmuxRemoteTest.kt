@@ -132,21 +132,6 @@ class TmuxRemoteTest {
         assertEquals("a|b\n中文", TmuxRemote.parseOperation(operation("DETAIL|a|b", "DETAIL|中文", "RESULT|FAILED"))!!.output)
     }
 
-    @Test fun `pane cwd parser requires one complete unambiguous absolute path frame`() {
-        fun cwd(vararg rows: String) = p + "CWD_BEGIN\n" + rows.joinToString("") { "$p$it\n" } + p + "CWD_END|0\n"
-        val path = "/home/中文 | it's #work/ folder"
-        val good = cwd("SKIP", "PATH|$path", "SKIP")
-        assertEquals(path, TmuxRemote.parsePaneCwd(good))
-        assertEquals(path, TmuxRemote.parsePaneCwd("banner\n" + good))
-        for (bad in listOf(
-            "", "just a path\n", cwd("SKIP"), cwd("UNAVAILABLE"), cwd("INVALID"),
-            cwd("PATH|"), cwd("PATH|relative/path"), cwd("PATH|$path", "PATH|$path"),
-            cwd("PATH|/bad\tpath"), cwd("PATH|/bad\u001bpath"), cwd("PATH|/bad\npath"),
-            cwd("PATH|$path", "STRANGER|x"), good + good, good.trimEnd('\n'),
-            good.substringBefore(p + "CWD_END"), good.replace("CWD_END|0", "CWD_END|1"),
-        )) assertNull(bad, TmuxRemote.parsePaneCwd(bad))
-    }
-
     @Test fun `joint pane protocol preserves pipes percent Unicode shell and format literals`() {
         fun encode(value: String) = value.replace("%", "%25").replace("|", "%7C")
         val title = "default-host | 中文 %7C #{session_name} #(touch bad) ' ; $(bad)"

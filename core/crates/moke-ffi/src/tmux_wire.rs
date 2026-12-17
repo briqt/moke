@@ -110,11 +110,6 @@ pub fn tmux_parse_operation(output: String) -> Option<TmuxWireOperation> {
 }
 
 #[uniffi::export]
-pub fn tmux_parse_pane_cwd(output: String) -> Option<String> {
-    domain::tmux_parse_pane_cwd(&output)
-}
-
-#[uniffi::export]
 pub fn tmux_parse_shell_cwd(
     output: String,
     expected_nonce: String,

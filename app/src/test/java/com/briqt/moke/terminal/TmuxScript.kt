@@ -2,13 +2,11 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.tmuxParseObservation
 import com.briqt.moke.core.uniffi.tmuxParseOperation
-import com.briqt.moke.core.uniffi.tmuxParsePaneCwd
 import com.briqt.moke.core.uniffi.tmuxPlanCreate
 import com.briqt.moke.core.uniffi.tmuxPlanDetach
 import com.briqt.moke.core.uniffi.tmuxPlanGuardPeer
 import com.briqt.moke.core.uniffi.tmuxPlanKill
 import com.briqt.moke.core.uniffi.tmuxPlanObserve
-import com.briqt.moke.core.uniffi.tmuxPlanPaneCwd
 import com.briqt.moke.core.uniffi.tmuxPlanRename
 import com.briqt.moke.core.uniffi.tmuxPlanScrollSetup
 
@@ -43,11 +41,6 @@ internal fun TmuxRemote.rename(target: TmuxSessionRef, name: String): String = r
 internal fun TmuxRemote.detach(target: TmuxSessionRef): String = requireNotNull(tmuxPlanDetach(target.core()))
 internal fun TmuxRemote.kill(target: TmuxSessionRef): String = requireNotNull(tmuxPlanKill(target.core()))
 internal fun TmuxRemote.scrollSetup(target: TmuxSessionRef): String = requireNotNull(tmuxPlanScrollSetup(target.core()))
-
-internal fun TmuxRemote.paneCwd(target: TmuxSessionRef, expectedClient: TmuxClientId): String =
-    requireNotNull(tmuxPlanPaneCwd(target.core(), expectedClient.core()))
-
-internal fun TmuxRemote.parsePaneCwd(output: String): String? = tmuxParsePaneCwd(output)
 
 /** Frames are parsed whole in the core; `null` means the reply proves nothing. */
 internal fun TmuxRemote.parseObservation(output: String, requestId: String): TmuxObservation? =

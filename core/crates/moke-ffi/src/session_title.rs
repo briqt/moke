@@ -197,12 +197,3 @@ pub fn session_close_hides_message(
 ) -> bool {
     domain::session_close_hides_message(&state, has_selection, unknown, observe_current)
 }
-
-#[uniffi::export]
-pub fn session_should_poll_tmux(
-    observe_current: bool,
-    panel_open: bool,
-    close_unknown: bool,
-) -> bool {
-    domain::session_should_poll_tmux(observe_current, panel_open, close_unknown)
-}

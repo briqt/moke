@@ -61,21 +61,6 @@ pub fn tmux_server_witnessed(server: TmuxWireServer) -> bool {
 }
 
 #[uniffi::export]
-pub fn tmux_strong_server(server: TmuxWireServer) -> bool {
-    domain::tmux_strong_server(&server)
-}
-
-#[uniffi::export]
-pub fn tmux_valid_ref(session: TmuxSessionRef) -> bool {
-    domain::tmux_valid_ref(&session)
-}
-
-#[uniffi::export]
-pub fn tmux_valid_nonce(value: String) -> bool {
-    domain::tmux_valid_nonce(&value)
-}
-
-#[uniffi::export]
 pub fn tmux_verified(
     observation: TmuxWireObservation,
     expected_nonce: Option<String>,
@@ -93,35 +78,4 @@ pub fn tmux_verified(
 #[uniffi::export]
 pub fn tmux_binding(scope: TmuxScope, observation: TmuxWireObservation) -> Option<TmuxBinding> {
     domain::tmux_binding(&scope, &observation)
-}
-
-#[uniffi::export]
-pub fn tmux_binding_confirmed(observation: TmuxWireObservation, binding: TmuxBinding) -> bool {
-    domain::tmux_binding_confirmed(&observation, &binding)
-}
-
-#[uniffi::export]
-pub fn tmux_selection_matches(
-    selection: TmuxSelection,
-    scope: TmuxScope,
-    snapshot: TmuxSnapshot,
-    binding: Option<TmuxBinding>,
-    require_current: bool,
-) -> bool {
-    domain::tmux_selection_matches(
-        &selection,
-        &scope,
-        &snapshot,
-        binding.as_ref(),
-        require_current,
-    )
-}
-
-#[uniffi::export]
-pub fn tmux_target_missing(
-    intent: TmuxIntent,
-    last: Option<TmuxBinding>,
-    observation: TmuxWireObservation,
-) -> bool {
-    domain::tmux_target_missing(&intent, last.as_ref(), &observation)
 }
