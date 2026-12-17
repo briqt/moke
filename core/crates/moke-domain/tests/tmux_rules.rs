@@ -392,3 +392,110 @@ fn rename_broadcast_updates_only_witnessed_objects_without_reviving_them() {
         }
     }
 }
+
+#[test]
+fn selection_falls_through_distinct_candidates_before_opening() {
+    let rows = observation("READY", CLIENT);
+    let source_rows = observation("READY", "");
+    let changed = rows.replace("|80|900|", "|81|901|");
+    for event in [
+        "failed",
+        "switched",
+        "all failed",
+        "eof",
+        "closed",
+        "source closed",
+    ] {
+        let mut h = TmuxHub::new();
+        let source = register(&mut h, "source", TmuxIntent::None, true);
+        let first = register(&mut h, "first", TmuxIntent::None, true);
+        let next = register(&mut h, "next", TmuxIntent::None, true);
+        let source_view = refresh(&mut h, &source, &source_rows);
+        let mut selected = selection(&refresh(&mut h, &first, &rows));
+        selected.scope = source.clone();
+        selected.generation = source_view.verified().unwrap().generation;
+        if matches!(event, "failed" | "switched" | "all failed") {
+            refresh(&mut h, &next, &rows);
+        }
+        let b = request(
+            &mut h,
+            &source,
+            A::Select {
+                selection: selected,
+                take_over: false,
+            },
+        );
+        let ticket = b.ticket;
+        let b = read(&mut h, b, &source, &source_rows);
+        let b = match event {
+            "failed" | "switched" | "all failed" => {
+                let b = read(
+                    &mut h,
+                    b,
+                    &first,
+                    if event == "switched" { &changed } else { "" },
+                );
+                read(
+                    &mut h,
+                    b,
+                    &next,
+                    if event == "all failed" { "" } else { &rows },
+                )
+            }
+            _ => {
+                let Some(E::Observe { step, .. }) = b.effects.last() else {
+                    panic!()
+                };
+                assert_eq!(step.scope, first);
+                assert!(h.claim(step.clone(), None).accepted);
+                let decoder = h.decoder(step.clone()).unwrap();
+                let b = h.dispatch(match event {
+                    "closed" => I::Close {
+                        scope: first.clone(),
+                    },
+                    "source closed" => I::Close {
+                        scope: source.clone(),
+                    },
+                    _ => I::Eof {
+                        scope: first.clone(),
+                    },
+                });
+                assert!(!h.apply(&mut decoder.prepare(None)).accepted);
+                b
+            }
+        };
+        match event {
+            "failed" | "switched" => {
+                let Some(E::Reuse { step, .. }) = b.effects.last() else {
+                    panic!()
+                };
+                assert_eq!(step.scope, next);
+                assert!(h.claim(step.clone(), Some(route())).accepted);
+                assert_eq!(h.assigned(&next), ticket);
+                assert_eq!(h.assigned(&first), Some(0));
+            }
+            "source closed" => assert!(matches!(
+                b.effects.last(),
+                Some(E::Done {
+                    outcome: TmuxOutcome::Session {
+                        connection_id: None
+                    },
+                    ..
+                })
+            )),
+            _ => {
+                let Some(E::OpenSession {
+                    step,
+                    ticket: opened,
+                    ..
+                }) = b.effects.last()
+                else {
+                    panic!("{event}")
+                };
+                assert_eq!(step.scope, source);
+                assert_eq!(Some(*opened), ticket);
+                assert!(h.claim(step.clone(), Some(route())).accepted);
+            }
+        }
+    }
+}

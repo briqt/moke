@@ -28,25 +28,61 @@ impl TmuxHub {
     pub(super) fn route_live(&self, scope: &TmuxScope) -> bool {
         self.get(scope).is_some_and(|c| !c.view.target_changed)
     }
-    // All bindings originate from verified frames. A selection additionally
-    // requires the exact row to remain present in the current snapshot.
-    fn candidate(&self, source: &TmuxScope, target: &TmuxSessionRef) -> Option<TmuxSelection> {
-        let origin = self.get(source)?;
-        self.order.iter().find_map(|id| {
-            let c = self.connections.get(id)?;
+    // Freeze each candidate once. A stale list after creation is a hint only,
+    // so try verified lists first, preserving session order within each group.
+    fn candidates(&self, source: &TmuxScope, target: &TmuxSessionRef) -> VecDeque<TmuxSelection> {
+        let origin = self.get(source).unwrap();
+        let mut verified = VecDeque::new();
+        let mut stale = VecDeque::new();
+        for id in &self.order {
+            let c = &self.connections[id];
             if c.terminated
                 || c.view.target_changed
                 || c.reg.host_id != origin.reg.host_id
                 || c.reg.scope.target_stamp != source.target_stamp
                 || c.reg.scope.network_epoch != source.network_epoch
             {
-                return None;
+                continue;
             }
-            c.view
+            if let Some(s) = c
+                .view
                 .selection_for_read()
                 .filter(|s| tmux_same_object(&s.session, target))
-        })
+            {
+                if c.view.verified().is_some() {
+                    verified.push_back(s);
+                } else {
+                    stale.push_back(s);
+                }
+            }
+        }
+        verified.append(&mut stale);
+        verified
     }
+
+    // Losing a candidate during its read does not withdraw the source's choice.
+    // Once validated, the normal strict reuse and memory checks still apply.
+    pub(super) fn skip_candidate_read(&mut self, id: u64, scope: &TmuxScope) -> bool {
+        if !self.jobs.get(&id).is_some_and(|j| {
+            j.step.scope == *scope
+                && matches!(j.phase, Phase::Candidate(_))
+                && matches!(j.stage, Stage::Queued | Stage::Read(_))
+        }) {
+            return false;
+        }
+        let mut j = self.jobs.remove(&id).unwrap();
+        if matches!(j.stage, Stage::Read(_))
+            && let Some(c) = self.get_mut(scope)
+            && c.view.refreshing
+        {
+            c.view.refreshing = false;
+            self.publish(scope);
+        }
+        self.release(&mut j);
+        self.selected(j, false);
+        true
+    }
+
     pub(super) fn selected(&mut self, mut j: Job, valid: bool) {
         let Action::Select {
             selection,
@@ -64,25 +100,35 @@ impl TmuxHub {
             if !valid {
                 return self.fail(j);
             }
-            if !take && let Some(candidate) = self.candidate(&j.source, &target) {
-                j.step.scope = candidate.scope.clone();
-                j.phase = Phase::Candidate(candidate);
-                j.stage = Stage::Queued;
-                self.save(j);
-                return;
+            if take {
+                return self.open(j, target, true);
             }
-        } else if valid {
-            if !self.reuse_live(&j) {
-                return self.fail(j);
-            }
+            j.phase = Phase::Candidate(self.candidates(&j.source, &target));
+        } else if valid && self.reuse_live(&j) {
             j.next(Stage::Reuse);
             self.out.effects.push(Effect::Reuse {
                 step: j.step.clone(),
                 source: j.source.clone(),
             });
             return self.save(j);
+        } else if let Phase::Candidate(queue) = &mut j.phase {
+            queue.pop_front();
         }
-        self.open(j, target, take);
+        let Phase::Candidate(queue) = &mut j.phase else {
+            unreachable!()
+        };
+        while let Some(candidate) = queue.front() {
+            if self
+                .get(&candidate.scope)
+                .is_some_and(|c| !c.terminated && !c.view.target_changed)
+            {
+                j.step.scope = candidate.scope.clone();
+                j.stage = Stage::Queued;
+                return self.save(j);
+            }
+            queue.pop_front();
+        }
+        self.open(j, target, false);
     }
 
     pub(super) fn reuse(&mut self, j: Job) {
@@ -99,7 +145,10 @@ impl TmuxHub {
     }
 
     pub(super) fn reuse_live(&self, j: &Job) -> bool {
-        let Phase::Candidate(s) = &j.phase else {
+        let Phase::Candidate(queue) = &j.phase else {
+            return false;
+        };
+        let Some(s) = queue.front() else {
             return false;
         };
         self.route_live(&j.source)

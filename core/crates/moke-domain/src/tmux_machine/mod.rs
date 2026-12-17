@@ -18,7 +18,7 @@ use TmuxProblem as Problem;
 use connection::Connection;
 use reply::Reply;
 pub use reply::{TmuxDecoder, TmuxPrepared};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 pub use types::*;
 
 const SECOND: u64 = 1_000_000_000;
@@ -56,7 +56,7 @@ enum Phase {
     Single,
     CheckEnd,
     Source,
-    Candidate(TmuxSelection),
+    Candidate(VecDeque<TmuxSelection>),
     Ready(usize),
     Creating,
     Track(TmuxBinding),
@@ -104,7 +104,7 @@ impl Job {
     }
     fn selection(&self) -> (Option<&TmuxSelection>, bool) {
         if let Phase::Candidate(s) = &self.phase {
-            return (Some(s), true);
+            return (s.front(), true);
         }
         match &self.action {
             Action::Validate {
@@ -406,7 +406,9 @@ impl TmuxHub {
             })
             .collect();
         for id in ids {
-            self.cancel(id);
+            if !self.skip_candidate_read(id, scope) {
+                self.cancel(id);
+            }
         }
         true
     }

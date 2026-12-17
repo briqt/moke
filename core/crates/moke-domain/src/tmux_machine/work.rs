@@ -144,7 +144,9 @@ impl TmuxHub {
             _ => false,
         });
         if !valid {
-            self.cancel(step.op_id);
+            if !self.skip_candidate_read(step.op_id, &step.scope) {
+                self.cancel(step.op_id);
+            }
             return false;
         }
         if matches!(j.stage, Stage::Reuse) {

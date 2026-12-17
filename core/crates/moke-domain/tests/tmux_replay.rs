@@ -1349,7 +1349,7 @@ fn first_observation_rechecks_an_earlier_route_edit() {
 
 #[test]
 fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
-    for replaced in [false, true] {
+    for (replaced, verified_first) in [(false, false), (true, false), (false, true)] {
         let r = prefix(SCROLL, 9);
         let mut hub = r.hub;
         let creator = r.scopes["a"].clone();
@@ -1442,6 +1442,27 @@ fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
                 .id,
             "$2"
         );
+        if verified_first {
+            let reg = TmuxRegistration {
+                scope: TmuxScope {
+                    connection_id: "verified".into(),
+                    ..creator.clone()
+                },
+                host_id: "shared".into(),
+                network_id: Some("route".into()),
+                intent: TmuxIntent::None,
+                ready: Some(TmuxReady {
+                    nonce: Some("a".repeat(32)),
+                    require_owner: true,
+                    capability: None,
+                }),
+                ticket: 0,
+                persistent: true,
+                uses_mosh: false,
+                ssh_fallback: false,
+            };
+            assert!(hub.register_seeded(reg, &both, "r_1_a").accepted);
+        }
         let select = hub.dispatch(I::Request {
             scope: source.clone(),
             action: A::Select {
@@ -1466,6 +1487,10 @@ fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
             "opened a duplicate without validating the existing client"
         );
         let step = read_step(batch);
+        if verified_first {
+            assert_eq!(step.scope.connection_id, "verified");
+            continue;
+        }
         assert_eq!(step.scope, creator);
         assert!(hub.claim(step.clone(), None).accepted);
         let mut proof = both.replace("r_1_a", "r_4_a");
