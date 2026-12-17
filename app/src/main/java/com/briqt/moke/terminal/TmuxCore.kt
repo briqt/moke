@@ -1,5 +1,11 @@
 package com.briqt.moke.terminal
 
+import android.content.Context
+import com.briqt.moke.R
+import com.briqt.moke.localized
+import com.briqt.moke.core.uniffi.TmuxPaneSample
+import com.briqt.moke.core.uniffi.TmuxView
+import com.briqt.moke.core.uniffi.TmuxProblem as CoreProblem
 import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.SessionTmuxState
 import com.briqt.moke.core.uniffi.TmuxWireClient
@@ -68,3 +74,53 @@ internal fun TmuxPresence.core(): SessionTmuxPresence = when (this) {
 internal fun TmuxUiState.core() = SessionTmuxState(
     snapshot?.core(), presence.core(), lastBinding?.core(), sessions.map { it.core() }, restoreMissing, targetChanged,
 )
+
+internal fun CoreBinding.binding() = TmuxBinding(scope.scope(), owner.proof(), client.clientId(), session.ref())
+internal fun TmuxPaneSample.sample() = TmuxPaneSnapshot(binding.binding(), generation, pane.pane())
+internal fun CoreIntent.intent(): TmuxIntent = when (this) {
+    CoreIntent.None -> TmuxIntent.None
+    is CoreIntent.Open -> TmuxIntent.Open(target.ref(), takeOver)
+    is CoreIntent.Restore -> TmuxIntent.Restore(name, socketPath)
+}
+
+internal fun TmuxView.ui(context: Context, refusal: String? = null): TmuxUiState {
+    val frame = snapshot?.let { TmuxSnapshot(it.scope.scope(), it.generation, it.observation.observation(), it.verified) }
+    val presence = when (val status = presence) {
+        SessionTmuxPresence.Pending -> TmuxPresence.Pending
+        SessionTmuxPresence.Shell -> TmuxPresence.Shell(requireNotNull(frame?.observation?.owner))
+        SessionTmuxPresence.Unknown -> TmuxPresence.Unknown(
+            reason?.let { TmuxUnknownReason.valueOf(it.name) } ?: TmuxUnknownReason.UNAVAILABLE,
+        )
+        is SessionTmuxPresence.Attached -> TmuxPresence.Attached(status.binding.binding())
+        is SessionTmuxPresence.Ended -> TmuxPresence.Ended(status.lastBinding?.binding(), status.remoteEnded)
+    }
+    val message = when (val code = problem) {
+        null -> null
+        CoreProblem.REMEMBER_FAILED -> context.localized(R.string.store_failure_io)
+        CoreProblem.TARGET_CHANGED -> refusal ?: context.tmuxProblemText(TmuxProblem.TARGET_CHANGED)
+        else -> context.tmuxProblemText(TmuxProblem.valueOf(code.name))
+    }
+    return TmuxUiState(
+        phase = TmuxPhase.valueOf(phase.name), sessions = frame?.observation?.sessions.orEmpty(),
+        busy = busy, refreshing = refreshing, message = message, snapshot = frame, presence = presence,
+        lastBinding = lastBinding?.binding(), restoreMissing = restoreMissing,
+        targetChanged = targetChanged, canStartNewConnection = canOpen,
+        projection = TmuxProjection(pane?.sample(), canManage, canCreate),
+    )
+}
+
+internal fun Context.tmuxProblemText(problem: TmuxProblem): String = localized(when (problem) {
+    TmuxProblem.CONNECTION_ENDED -> R.string.tmux_disconnected
+    TmuxProblem.PROBE_UNAVAILABLE -> R.string.tmux_control_unavailable
+    TmuxProblem.PLATFORM_UNSUPPORTED -> R.string.tmux_detection_unsupported
+    TmuxProblem.OWNER_UNAVAILABLE -> R.string.tmux_owner_unavailable
+    TmuxProblem.INVALID_RESPONSE -> R.string.tmux_invalid_response
+    TmuxProblem.IDENTITY_UNKNOWN -> R.string.tmux_current_unknown
+    TmuxProblem.TARGET_CHANGED -> R.string.tmux_target_changed
+    TmuxProblem.OBJECT_CHANGED -> R.string.tmux_session_changed
+    TmuxProblem.ACTION_FAILED -> R.string.tmux_action_failed
+    TmuxProblem.RESULT_UNKNOWN -> R.string.tmux_result_unknown
+    TmuxProblem.NAME_EXISTS -> R.string.tmux_name_exists
+    TmuxProblem.NOT_INSTALLED -> R.string.tmux_not_installed
+    TmuxProblem.REMOTE_ENDED -> R.string.tmux_remote_ended
+})

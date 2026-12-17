@@ -385,19 +385,3 @@ internal class SessionTmuxTracker(
         return binding
     }
 }
-
-private fun Context.tmuxProblemText(problem: TmuxProblem): String = localized(when (problem) {
-    TmuxProblem.CONNECTION_ENDED -> R.string.tmux_disconnected
-    TmuxProblem.PROBE_UNAVAILABLE -> R.string.tmux_control_unavailable
-    TmuxProblem.PLATFORM_UNSUPPORTED -> R.string.tmux_detection_unsupported
-    TmuxProblem.OWNER_UNAVAILABLE -> R.string.tmux_owner_unavailable
-    TmuxProblem.INVALID_RESPONSE -> R.string.tmux_invalid_response
-    TmuxProblem.IDENTITY_UNKNOWN -> R.string.tmux_current_unknown
-    TmuxProblem.TARGET_CHANGED -> R.string.tmux_target_changed
-    TmuxProblem.OBJECT_CHANGED -> R.string.tmux_session_changed
-    TmuxProblem.ACTION_FAILED -> R.string.tmux_action_failed
-    TmuxProblem.RESULT_UNKNOWN -> R.string.tmux_result_unknown
-    TmuxProblem.NAME_EXISTS -> R.string.tmux_name_exists
-    TmuxProblem.NOT_INSTALLED -> R.string.tmux_not_installed
-    TmuxProblem.REMOTE_ENDED -> R.string.tmux_remote_ended
-})

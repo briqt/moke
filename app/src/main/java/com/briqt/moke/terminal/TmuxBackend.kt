@@ -5,7 +5,9 @@ import kotlinx.coroutines.flow.StateFlow
 /** One owner for the lifetime of the session manager. */
 internal interface TmuxBackend {
     fun bind(session: TermSession, ticket: Long): SessionTmux
+    fun beforePublish(ts: TermSession) {}
     fun registered(ts: TermSession)
+    fun orderChanged(ids: List<String>) {}
     fun ready(session: TermSession, observe: Boolean)
     fun close(session: TermSession)
     fun invalidateNetwork(id: String)
@@ -24,6 +26,8 @@ internal interface TmuxBackend {
 internal interface SessionTmux {
     val state: StateFlow<TmuxUiState>
     val negotiatedTerm: StateFlow<String?>
+    val managesPolling: Boolean get() = false
+    fun visibility(owner: Any, visible: Boolean, panel: Boolean = false, unknown: Boolean = false) {}
     fun dataEnded()
     fun reconnectIntent(): TmuxIntent
     suspend fun refresh(): TmuxUiState

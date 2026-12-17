@@ -101,7 +101,12 @@ class TermSession internal constructor(
     val endedInBackground = MutableStateFlow(false)
     @Volatile private var closedByUser = false
     internal val isClosedByUser: Boolean get() = closedByUser
-    internal fun markUserClosed() { closedByUser = true }
+    @Synchronized
+    internal fun markUserClosed(): Boolean {
+        if (closedByUser) return false
+        closedByUser = true
+        return true
+    }
     val recovery = MutableStateFlow<NetworkRecovery?>(null)
     val loginNetwork = MutableStateFlow<NetworkSummary?>(null)
     private val telnetCharsetState = MutableStateFlow(host.telnetCharset)
@@ -115,7 +120,11 @@ class TermSession internal constructor(
 
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
     internal fun notePaneState(state: TmuxUiState) {
-        val observed = state.currentPane?.takeIf { it.binding.scope == scopeKey }
+        notePaneSample(state.currentPane)
+    }
+
+    internal fun notePaneSample(sample: TmuxPaneSnapshot?) {
+        val observed = sample?.takeIf { it.binding.scope == scopeKey }
         attachmentInputTracker.observe(observed)
         controller.notePanePublished(TerminalDirectory.usablePaneKey(observed), observed?.generation ?: 0L)
     }
@@ -189,7 +198,9 @@ class SessionManager internal constructor(
         ephemeral: Boolean = false,
         suppressLogin: Boolean = false,
         sshInsteadOfMosh: Boolean = false,
+        temporaryObserver: Boolean = false,
     ): TermSession {
+        if (temporaryObserver) require(ephemeral && observeTmux && host.forwardPorts.isBlank() && suppressLogin)
         val fallbackToSsh = sshInsteadOfMosh && host.useMosh && !host.isTelnet
         val mosh = host.useMosh && !fallbackToSsh
         val id = UUID.randomUUID().toString()
@@ -306,8 +317,12 @@ class SessionManager internal constructor(
         controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }
         controller.onAttachments = { uris, announced -> attachmentUploads.offer(ts, uris, announced) }
         controller.onActivity = { ts.lastActivityAt = System.currentTimeMillis() }
+        // An observation-only connection is handed off separately before its first measurement.
+        if (temporaryObserver) return ts
+        tmux.beforePublish(ts)
         _sessions.update { it + ts }
         tmux.registered(ts)
+        tmux.orderChanged(_sessions.value.map { it.id })
         if (ts.keepAliveEligible) {
             MokeSessionService.ensureRunning(appContext)
         }
@@ -377,13 +392,19 @@ class SessionManager internal constructor(
         _sessions.update { list ->
             commitListOrder(ReorderList.SESSIONS, list.map { it.id }, orderedIds).map { list[it.toInt()] }
         }
+        tmux.orderChanged(_sessions.value.map { it.id })
     }
 
     fun close(id: String) {
         val session = get(id) ?: return
-        session.markUserClosed()
+        dispose(session, notifyBackend = true)
+    }
+
+    internal fun dispose(session: TermSession, notifyBackend: Boolean = false) {
+        if (!session.markUserClosed()) return
+        val id = session.id
         session.endMetadata()
-        tmux.close(session)
+        if (notifyBackend) tmux.close(session)
         titleJobs.remove(id)?.cancel()
         session.forwards?.let { scope.launch(Dispatchers.IO) { it.stopAll() } }
         session.controller.onAlert = null
@@ -392,7 +413,10 @@ class SessionManager internal constructor(
         attachmentUploads.forget(id)
         TerminalAlerts.cancel(appContext, id)
         runCatching { session.session.dispose() }
-        _sessions.update { list -> list.filterNot { it.id == id } }
-        refreshDisplayTitles()
+        if (get(id) === session) {
+            _sessions.update { list -> list.filterNot { it === session } }
+            tmux.orderChanged(_sessions.value.map { it.id })
+            refreshDisplayTitles()
+        }
     }
 }
