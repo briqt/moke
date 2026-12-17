@@ -360,6 +360,10 @@ impl TmuxHub {
         else {
             unreachable!()
         };
+        if matches!(j.phase, Phase::Candidate(_)) && !self.reuse_live(&j) {
+            self.fail(j);
+            return true;
+        }
         if let Some(reason) = failure
             && self.is_current(&evidence.host_id, evidence.ticket)
             && let Some(c) = self.get_mut(&step.scope)
@@ -372,11 +376,7 @@ impl TmuxHub {
             });
             self.publish(&step.scope);
         }
-        if matches!(j.phase, Phase::Candidate(_)) && !self.reuse_live(&j) {
-            self.fail(j);
-        } else {
-            self.finish(j, *outcome);
-        }
+        self.finish(j, *outcome);
         true
     }
 

@@ -1641,3 +1641,42 @@ fn startup_capability_failure_only_blocks_reads_that_require_an_owner() {
         }
     }
 }
+
+#[test]
+fn only_a_live_reuse_reports_a_failed_preference_write() {
+    for ended in [true, false] {
+        let mut r = prefix(CHOICE, 32);
+        let step = r.remember.take().unwrap().step;
+        let scope = step.scope.clone();
+        if ended {
+            r.hub.dispatch(I::Eof {
+                scope: scope.clone(),
+            });
+        }
+        let b = r.hub.dispatch(I::Remembered {
+            step,
+            failure: Some(TmuxRememberFailure::Encryption),
+        });
+        let Some(E::Done {
+            outcome: O::Session { connection_id },
+            ..
+        }) = b.effects.last()
+        else {
+            panic!("expected selection result")
+        };
+        assert_eq!(
+            connection_id.as_ref(),
+            (!ended).then_some(&scope.connection_id)
+        );
+        let expected = if ended {
+            TmuxProblem::ConnectionEnded
+        } else {
+            TmuxProblem::RememberEncryption
+        };
+        assert_eq!(r.hub.snapshot(&scope).unwrap().1.problem, Some(expected));
+        assert_eq!(
+            b.effects.iter().any(|e| matches!(e, E::Published { .. })),
+            !ended
+        );
+    }
+}
