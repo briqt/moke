@@ -102,7 +102,9 @@ bash scripts/test-verify-netbridge.sh
 (cd netbridge && go test -race -count=1 -tags moshlab ./internal/relay)
 ```
 
-CI 执行 Rust 测试与 clippy、Go race 测试、核心模块与网络桥接及 Debug 构建、随包字体校验、JVM 测试和 Android Lint。
+CI 并行构建 Rust 核心和 Go 网络桥接，同时执行 Rust 测试与 Clippy。网络桥接任务包含 Go race 测试。两项构建完成后，CI 组装 Debug APK，校验随包字体、16 KB 对齐、包内核心库和声明文件，再执行 JVM 测试与 Android Lint。
+
+拉取请求只读取构建缓存，只有推送到 `main` 时才写入缓存。推送到 `main` 和发版时还会独立重建核心，逐字节比对 Android 核心库、Kotlin 绑定和声明文件。
 
 安全巡检工作流每周检查 Rust、Go 和文件预览模块的依赖漏洞。推送到 `main` 的改动涉及受监测的依赖文件或巡检工作流本身时，也会触发检查。
 

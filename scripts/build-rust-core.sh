@@ -195,7 +195,7 @@ STAGE="$(mktemp -d "$(dirname "$OUT")/rust-core-artifacts/gen.XXXXXXXX")"
 mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/host" "$STAGE/kotlin"
 
 export MOKE_VT_NATIVE="$STAGE/native"
-python3 "$REPO_ROOT/scripts/vt/native.py" build "$MOKE_VT_NATIVE"
+python3 "$REPO_ROOT/scripts/vt/native.py" build "$MOKE_VT_NATIVE" "$@"
 
 export CARGO_TARGET_DIR="$WORK"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"

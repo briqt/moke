@@ -1,4 +1,5 @@
 """Build the two static archives offline from pinned release files."""
+import argparse
 import base64
 from contextlib import contextmanager
 import fcntl
@@ -179,7 +180,7 @@ def notices(work, src, dirs):
     return "\n\n".join(parts + [extra]) + "\n"
 
 
-def build(work, output):
+def build(work, output, host_only=False):
     # Do not let ambient Zig overrides select a different standard library or runner.
     for key in list(os.environ):
         if key.startswith("ZIG_"):
@@ -200,7 +201,10 @@ def build(work, output):
     (output / "NOTICES.txt").write_text(notices(work, src, dirs))
     verify(output / "NOTICES.txt", LOCK["notices_sha256"])
     shutil.copytree(src / "include/ghostty", output / "include/ghostty")
-    for name, target in (("host", HOST), ("android", "aarch64-linux-android.30")):
+    targets = [("host", HOST)]
+    if not host_only:
+        targets.append(("android", "aarch64-linux-android.30"))
+    for name, target in targets:
         prefix = work / name
         subprocess.run([*offline, zig, "build", "--system", deps, "--prefix", prefix,
                         "-Demit-lib-vt", "-Dvt-features=-kitty-graphics", "-Dsimd=true",
@@ -249,17 +253,47 @@ def build_directory(work):
             owner.truncate(0)
 
 
+def native_digest(root, key):
+    digest = hashlib.sha256(key.encode())
+    for path in sorted(root.rglob("*")):
+        require(not path.is_symlink(), path)
+        if path.is_file():
+            digest.update(b"\0" + str(path.relative_to(root)).encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    verify(root / "NOTICES.txt", LOCK["notices_sha256"])
+    return digest.hexdigest()
+
+
+def build_native(output, host_only, cache_key):
+    # Only CI opts into the exact-key archive cache. Never reuse a compiler tree.
+    cache = HERE.parents[1] / "build/ci-vt"
+    native = cache / "native"
+    stamp = cache / "sha256"
+    if cache_key and cache.exists():
+        require(not cache.is_symlink() and not native.is_symlink(), cache)
+        require(stamp.read_text() == native_digest(native, cache_key), "native cache")
+        shutil.copytree(native, output)
+        return
+
+    work = HERE.parents[1] / "build/vt-work"
+    with build_directory(work):
+        snapshot(work, False)
+        authenticate(work)
+        build(work, output, host_only)
+    if cache_key and not host_only:
+        shutil.copytree(output, native)
+        stamp.write_text(native_digest(native, cache_key))
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["fetch"]:
         with tempfile.TemporaryDirectory() as tmp:
             snapshot(Path(tmp), True)
             authenticate(Path(tmp))
-    elif len(sys.argv) == 3 and sys.argv[1] == "build":
-        # Stable cache and object paths. Never consume a previous compiler tree.
-        work = HERE.parents[1] / "build/vt-work"
-        with build_directory(work):
-            snapshot(work, False)
-            authenticate(work)
-            build(work, Path(sys.argv[2]).resolve())
     else:
-        sys.exit("Usage: native.py fetch | build OUTPUT")
+        parser = argparse.ArgumentParser()
+        parser.add_argument("command", choices=["build", "build-host"])
+        parser.add_argument("output", type=Path)
+        parser.add_argument("--ci-cache", metavar="KEY")
+        args = parser.parse_args()
+        build_native(args.output.resolve(), args.command == "build-host", args.ci_cache)
