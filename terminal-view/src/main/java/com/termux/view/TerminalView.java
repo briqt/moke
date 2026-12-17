@@ -505,8 +505,6 @@ public final class TerminalView extends View {
         checkInputContext();
         syncViewport();
         // Following/Reading is explicit. Normal output never turns Reading into Following.
-        // In particular, the emulator scroll counter also counts non-history margin copies.
-        mEmulator.clearScrollCounter();
         scheduleMokeSearchRefresh();
 
         invalidate();
@@ -619,7 +617,7 @@ public final class TerminalView extends View {
 
     public MokeSearchListener mokeSearchListener;
     private String mMokeSearchQuery = "";
-    private TerminalSearchHighlight mMokeSearchHighlight;
+    private TerminalEngine.Search mMokeSearchResult;
     private boolean mMokeSearchRefreshPosted;
     private boolean mSearchScrollPending;
     private final Runnable mMokeSearchRefreshRunnable = () -> {
@@ -639,7 +637,7 @@ public final class TerminalView extends View {
         mSearchScrollPending = false;
         if (normalized.isEmpty()) {
             if (mEmulator != null) mEmulator.clearSearch();
-            mMokeSearchHighlight = null;
+            mMokeSearchResult = null;
             notifyMokeSearch(0, 0);
             invalidate();
             return;
@@ -663,19 +661,16 @@ public final class TerminalView extends View {
     private void stepMokeSearch(int delta) {
         if (mMokeSearchQuery.isEmpty() || mEmulator == null) return;
         Screen screen = mEmulator.getScreen();
-        if (mMokeSearchHighlight == null || mMokeSearchHighlight.result.screen() != screen
-            || mMokeSearchHighlight.result.generation() != screen.getHistoryGeneration()
-            || mMokeSearchHighlight.result.shift() != screen.getHistoryShift()) {
+        if (mMokeSearchResult == null || mMokeSearchResult.screen() != screen
+            || mMokeSearchResult.generation() != screen.getHistoryGeneration()
+            || mMokeSearchResult.shift() != screen.getHistoryShift()) {
             recomputeMokeSearch(false);
         }
-        if (mMokeSearchHighlight == null || mMokeSearchHighlight.result.count() == 0) return;
-        int total = mMokeSearchHighlight.result.count();
-        int cur = mMokeSearchHighlight.focusedIndex;
-        int next = ((cur < 0 ? 0 : cur) + delta % total + total) % total;
-        next = mMokeSearchHighlight.result.step(delta > 0, next);
+        if (mMokeSearchResult == null || mMokeSearchResult.count() == 0) return;
+        int total = mMokeSearchResult.count();
+        int next = mMokeSearchResult.step(delta > 0);
         if (next < 0) return;
-        mMokeSearchHighlight = new TerminalSearchHighlight(mMokeSearchHighlight.result, next);
-        scrollMokeMatchIntoView(mMokeSearchHighlight.result, next);
+        scrollMokeMatchIntoView(mMokeSearchResult, next);
         notifyMokeSearch(next + 1, total);
         invalidate();
     }
@@ -688,33 +683,29 @@ public final class TerminalView extends View {
 
     private void recomputeMokeSearch(boolean selectLatestAndScroll) {
         if (mMokeSearchQuery.isEmpty() || mEmulator == null) {
-            mMokeSearchHighlight = null;
+            mMokeSearchResult = null;
             notifyMokeSearch(0, 0);
             return;
         }
-        TerminalSearchHighlight previous = mMokeSearchHighlight;
         if (mDetached) return;
         mEmulator.viewport(mBindingGeneration, mTopRow, (float) mViewport.fraction());
         TerminalEngine.Search res = mEmulator.search(mMokeSearchQuery);
         if (!res.complete()) {
             mSearchScrollPending |= selectLatestAndScroll;
-            mMokeSearchHighlight = null;
+            mMokeSearchResult = null;
             removeCallbacks(mMokeSearchRefreshRunnable);
             mMokeSearchRefreshPosted = true;
             postOnAnimation(mMokeSearchRefreshRunnable);
             return;
         }
         mSearchScrollPending = false;
+        mMokeSearchResult = res;
         int total = res.count();
         if (total == 0) {
-            mMokeSearchHighlight = new TerminalSearchHighlight(res, -1);
             notifyMokeSearch(0, 0);
             return;
         }
-        int focused = previous == null || selectLatestAndScroll ? total - 1
-            : res.retainFocus(previous.result, previous.focusedIndex);
-        focused = res.focus(focused);
-        mMokeSearchHighlight = new TerminalSearchHighlight(res, focused);
+        int focused = res.focus();
         if (selectLatestAndScroll) {
             scrollMokeMatchIntoView(res, focused);
         }
@@ -842,7 +833,7 @@ public final class TerminalView extends View {
             mViewportBuffer = screen;
             mViewport = mViewports.computeIfAbsent(screen, ignored -> new ScrollViewport());
         }
-        if (isSelectingText() || mEmulator.isAutoScrollDisabled()) mViewport.hold();
+        if (isSelectingText()) mViewport.hold();
         if (mViewport.hasObservation() && mViewport.historyGeneration() != screen.getHistoryGeneration()) {
             // A saved main-buffer mark may have been reflowed lazily while the alternate buffer was shown.
             int[] mapped = mEmulator.takeResizeAnchor();
@@ -1694,16 +1685,6 @@ public final class TerminalView extends View {
      * {@link #onSizeChanged(int, int, int, int)}. Calling on onResume() if emulator is already set
      * is necessary, since onEmulatorSet() may not be called after activity is started after device
      * display timeout with double tap and not power button.
-     *
-     * It should also be called on the
-     * {@link com.termux.terminal.TerminalSessionClient#onTerminalCursorStateChange(boolean)}
-     * callback when cursor is enabled or disabled so that blinker is disabled if cursor is not
-     * to be shown. It should also be checked if activity is visible if blinker is to be started
-     * before calling this.
-     *
-     * It should also be called after terminal is reset with {@link TerminalSession#reset()} in case
-     * cursor blinker was disabled before reset due to call to
-     * {@link com.termux.terminal.TerminalSessionClient#onTerminalCursorStateChange(boolean)}.
      *
      * How cursor blinker starting works is by registering a {@link Runnable} with the looper of
      * the main thread of the app which when run, toggles the cursor blinking state and re-registers

@@ -65,6 +65,7 @@ class VtEngineTest {
 
     @Test fun inputBeforeFirstSizeUsesTheSameCharacterEncoder() {
         val bytes = ByteArray(5)
+        assertEquals(0, VtEngine.encodeBeforeSize(0xd800, false, false, false, bytes))
         val size = VtEngine.encodeBeforeSize('a'.code, true, true, true, bytes)
         assertArrayEquals(byteArrayOf(27, 1), bytes.copyOf(size))
     }

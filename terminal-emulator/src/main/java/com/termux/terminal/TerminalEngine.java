@@ -27,12 +27,10 @@ public interface TerminalEngine {
         long generation();
         int count();
         default boolean complete() { return true; }
-        default int focus(int suggested) { return suggested; }
-        default int step(boolean forward, int suggested) { return suggested; }
+        int focus();
+        int step(boolean forward);
         int firstRow(int match);
         int lastRow(int match);
-        int firstCol(int match);
-        int retainFocus(Search previous, int index);
     }
 
     int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32, MOUSE_WHEELUP_BUTTON = 64, MOUSE_WHEELDOWN_BUTTON = 65;
@@ -71,8 +69,6 @@ public interface TerminalEngine {
     long getInputModeGeneration();
     String getTitle();
     boolean isAlternateBufferActive();
-    boolean isAutoScrollDisabled();
-    void clearScrollCounter();
     int getCursorRow();
     int getCursorCol();
     boolean isCursorEnabled();
@@ -92,8 +88,6 @@ public interface TerminalEngine {
     void paste(String text);
 
     /** Inclusive selection endpoints. Spans are triples of row, start and inclusive end. */
-    int selectionColumn(int row, int col, boolean start);
-    int[] wordAt(int row, int col);
     String getSelectedText(int x1, int y1, int x2, int y2);
     Search search(String query);
     String visibleText(int firstRow);

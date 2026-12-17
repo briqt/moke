@@ -51,6 +51,7 @@ internal class VtEngine private constructor(
 
         override fun encodeBeforeSize(codePoint: Int, physical: Boolean, control: Boolean, alt: Boolean,
                                       destination: ByteArray): Int {
+            if (!Character.isValidCodePoint(codePoint) || codePoint in 0xd800..0xdfff) return 0
             val mods = (if (control) 4 else 0) or (if (alt) 8 else 0)
             val bytes = vtEncodeCharacter(codePoint.toUInt(), physical, mods.toUByte())
             bytes.copyInto(destination)
@@ -272,8 +273,6 @@ internal class VtEngine private constructor(
     override fun getScreenEpoch() = state.screenEpoch
     override fun getInputModeGeneration() = state.inputGeneration
     override fun isAlternateBufferActive() = state.alternate
-    override fun isAutoScrollDisabled() = false
-    override fun clearScrollCounter() = Unit
     override fun isMouseTrackingActive() = state.mouseMode.toInt() != 0
     override fun isBracketedPasteMode() = bracketed
     override fun isCursorEnabled() = cursorOn
@@ -457,9 +456,6 @@ internal class VtEngine private constructor(
         if (firstRow != top) return@guarded ""
         stamped { vt.visibleText(it) }
     }
-    // The app always supplies a recognizer. Do not scan or reclassify native text in the view.
-    override fun wordAt(row: Int, col: Int) = intArrayOf(col, col)
-    override fun selectionColumn(row: Int, col: Int, start: Boolean) = col
     fun <T> recognizeAt(col: Int, row: Int, read: (VtSessionInterface, VtFrameStamp, VtPoint) -> T?): T? =
         guarded(null) {
             val first = window().stamp
@@ -485,11 +481,9 @@ internal class VtEngine private constructor(
         override fun generation() = gen
         override fun count() = result?.count?.toInt() ?: 0
         override fun firstRow(match: Int) = result?.target?.row ?: 0
-        override fun firstCol(match: Int) = result?.target?.col ?: 0
         override fun lastRow(match: Int) = firstRow(match)
         override fun complete() = result?.complete != false
-        override fun focus(suggested: Int) = result?.focused?.toInt() ?: -1
-        override fun retainFocus(previous: Search, index: Int) = focus(-1)
+        override fun focus() = result?.focused?.toInt() ?: -1
 
         fun advance(action: VtFind) {
             if (owner != binding || activeSearch !== this) return
@@ -502,10 +496,10 @@ internal class VtEngine private constructor(
             dirty = true
             if (next.complete) refresh = false
         }
-        override fun step(forward: Boolean, suggested: Int): Int = guarded(-1) {
+        override fun step(forward: Boolean): Int = guarded(-1) {
             if (activeSearch !== this || !complete()) return@guarded -1
             advance(VtFind.Step(forward))
-            focus(-1)
+            focus()
         }
     }
     override fun clearSearch() {

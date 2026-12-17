@@ -18,7 +18,6 @@ public interface TerminalSessionClient {
     default void onControl(TerminalSession session, TerminalEngine.Control control, int id, boolean enabled) {}
     default void onDirectoryAt(TerminalSession session, String uri, int row, int column, boolean alternate,
                                long epoch, long generation, long shift) {
-        onDirectoryChanged(session, uri);
     }
 
     void onTextChanged(@NonNull TerminalSession changedSession);
@@ -38,15 +37,7 @@ public interface TerminalSessionClient {
 
     void onColorsChanged(@NonNull TerminalSession session);
 
-    void onTerminalCursorStateChange(boolean state);
-
-    void setTerminalShellPid(@NonNull TerminalSession session, int pid);
-
-
-
     Integer getTerminalCursorStyle();
-
-
 
     void logError(String tag, String message);
 
@@ -65,9 +56,5 @@ public interface TerminalSessionClient {
 
     /** [moke] Remote program requested a desktop notification (OSC 9 / OSC 777). [title] may be null. */
     default void onNotification(@NonNull TerminalSession session, String title, String body) {
-    }
-
-    /** [moke] A complete OSC 7 frame reported a raw directory URI; the client validates it. */
-    default void onDirectoryChanged(@NonNull TerminalSession session, @NonNull String uri) {
     }
 }

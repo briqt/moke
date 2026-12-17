@@ -143,15 +143,6 @@ class TerminalController(
 
     override fun onTextChanged(changedSession: TerminalSession) { onActivity?.invoke(); view?.onScreenUpdated() }
     override fun onTitleChanged(changedSession: TerminalSession) { onTitle(changedSession.title) }
-    override fun onDirectoryChanged(session: TerminalSession, uri: String) {
-        // Reported as it is parsed, so the cursor is where output under the reported directory begins, and where
-        // output under the previous report ends. A report from another machine vouches for nothing, not even
-        // for the output before it, which may already come from there.
-        val emulator = session.emulator
-        if (emulator != null) noteDirectoryReport(OscDirectoryReport.parse(uri)?.takeIf(directoryReportFromTarget)?.path, emulator)
-        onDirectory(uri)
-    }
-
     override fun onDirectoryAt(session: TerminalSession, uri: String, row: Int, column: Int, alternate: Boolean,
                                epoch: Long, generation: Long, shift: Long) {
         val engine = session.emulator ?: return
@@ -160,13 +151,12 @@ class TerminalController(
             reportsVersion++
         } else {
             val path = OscDirectoryReport.parse(uri)?.takeIf(directoryReportFromTarget)?.path
-            noteDirectoryReport(path, engine, DirectoryAnchor(path, engine, row, shift, generation, alternate))
+            noteDirectoryReport(path, DirectoryAnchor(path, engine, row, shift, generation, alternate))
         }
         onDirectory(uri)
     }
 
-    private fun noteDirectoryReport(path: String?, emulator: TerminalEngine,
-                                    anchor: DirectoryAnchor = DirectoryAnchor.at(path, emulator)) {
+    private fun noteDirectoryReport(path: String?, anchor: DirectoryAnchor) {
         val row = anchor.atReport(anchor) ?: return
         var barrier = false
         // An earlier report below this row is from a screen that was cleared or redrawn since; another report on
@@ -302,8 +292,6 @@ class TerminalController(
     override fun onColorsChanged(session: TerminalSession) {
         view?.invalidate()
     }
-    override fun onTerminalCursorStateChange(state: Boolean) {}
-    override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
     override fun getTerminalCursorStyle(): Int = cursorStyle
 
     // ---------- TerminalViewClient ----------

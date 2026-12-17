@@ -19,7 +19,7 @@ final class Adapter {
         do { result = engine.search(query); } while (!result.complete());
         // The comparison adapter focuses the first match, not the initial UI focus.
         if (result.count() > 1) {
-            if (result.step(true, 0) != 0) throw new AssertionError("Search focus mismatch");
+            if (result.step(true) != 0) throw new AssertionError("Search focus mismatch");
         }
     }
 

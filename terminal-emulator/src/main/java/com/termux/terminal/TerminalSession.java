@@ -250,9 +250,17 @@ public class TerminalSession extends TerminalOutput {
     /** Input events may arrive between attaching a session and its first size. */
     public void writeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown) {
         if (mDisposed || mFinished) return;
-        int count = mEmulator == null
-            ? engineFactory.encodeBeforeSize(codePoint, physical, controlDown, altDown, mUtf8InputBuffer)
-            : mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
+        int count;
+        if (mEmulator == null) {
+            try {
+                count = engineFactory.encodeBeforeSize(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
+            } catch (Exception | LinkageError error) {
+                onEngineFailure();
+                return;
+            }
+        } else {
+            count = mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
+        }
         if (count > 0) write(mUtf8InputBuffer, 0, count);
     }
 
@@ -366,11 +374,6 @@ public class TerminalSession extends TerminalOutput {
         if (mEndNotified) return;
         mEndNotified = true;
         if (mClient != null) mClient.onSessionFinished(this);
-    }
-
-    @Override
-    public void onDirectoryChanged(String uri) {
-        if (mClient != null) mClient.onDirectoryChanged(this, uri);
     }
 
     @Override

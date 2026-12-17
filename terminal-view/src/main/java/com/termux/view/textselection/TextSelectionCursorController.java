@@ -135,9 +135,6 @@ public class TextSelectionCursorController implements CursorController {
             mSelY2 = content.lastRow;
             return;
         }
-        int[] word = terminalView.mEmulator.wordAt(mSelY1, mSelX1);
-        mSelX1 = word[0];
-        mSelX2 = word[1];
     }
 
     private boolean canClipboardPaste() {
@@ -363,15 +360,6 @@ public class TextSelectionCursorController implements CursorController {
 
                 terminalView.setTopRow(topRow);
             }
-
-            int rawSelX1 = mSelX1;
-            mSelX1 = Math.max(0, Math.min(maxCol, engine.selectionColumn(mSelY1, rawSelX1, true)));
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                int endCol = engine.selectionColumn(mSelY1, rawSelX1, false);
-                int prevStart = rawSelX1 > 0 ? engine.selectionColumn(mSelY1, rawSelX1 - 1, true) : 0;
-                mSelX1 = (endCol == mSelX2 && prevStart < mSelX2) ? prevStart : mSelX2;
-            }
-
         } else {
             mSelX2 = terminalView.getCursorX(x);
             mSelY2 = terminalView.getCursorY(y);
@@ -410,11 +398,6 @@ public class TextSelectionCursorController implements CursorController {
                 }
 
                 terminalView.setTopRow(topRow);
-            }
-
-            mSelX2 = Math.max(0, Math.min(maxCol, engine.selectionColumn(mSelY2, mSelX2, false)));
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX2 = mSelX1;
             }
         }
 

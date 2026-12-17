@@ -42,13 +42,8 @@ public abstract class TerminalOutput {
     /** [moke] A complete OSC 7 frame reported a raw directory URI; the client validates it. */
     public void onDirectoryAt(String uri, int row, int column, boolean alternate,
                               long epoch, long generation, long shift) {
-        onDirectoryChanged(uri);
     }
 
     public void onControl(TerminalEngine.Control control, int id, boolean enabled) {}
     public void onEngineFailure() {}
-
-    public void onDirectoryChanged(String uri) {
-    }
-
 }
