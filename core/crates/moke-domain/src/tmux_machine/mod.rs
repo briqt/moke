@@ -25,6 +25,7 @@ const SECOND: u64 = 1_000_000_000;
 
 #[derive(Default)]
 pub struct TmuxHub {
+    identity: std::sync::Arc<()>,
     connections: HashMap<String, Connection>,
     order: Vec<String>,
     tickets: HashMap<String, u64>,
@@ -151,16 +152,12 @@ impl TmuxHub {
             (_, intent) => intent.clone(),
         })
     }
-    pub fn dispatch(&mut self, input: TmuxInput) -> TmuxBatch {
-        let prepared = self.decoder(&input).decode(input);
-        self.apply(prepared)
-    }
     pub fn claim(&mut self, step: TmuxStep, route: Option<TmuxRoute>) -> TmuxBatch {
         self.dispatch(TmuxInput::Claim { step, route })
     }
-    pub fn apply(&mut self, prepared: TmuxPrepared) -> TmuxBatch {
+    pub fn dispatch(&mut self, input: TmuxInput) -> TmuxBatch {
         use TmuxInput::*;
-        let accepted = match prepared.input {
+        let accepted = match input {
             Register { connection } => self.register(connection, None),
             Ready { scope, ready } => self.ready(scope, ready),
             SessionOrder { ids } => {
@@ -199,7 +196,6 @@ impl TmuxHub {
                 true
             }
             Claim { step, route } => self.claim_step(&step, route.as_ref()),
-            Completed { step, .. } => self.complete(step, prepared.reply),
             TempOpened { step, connection } => self.temp_opened(step, connection),
             Opened {
                 step,

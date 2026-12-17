@@ -181,10 +181,6 @@ pub enum TmuxInput {
         step: TmuxStep,
         route: Option<TmuxRoute>,
     },
-    Completed {
-        step: TmuxStep,
-        frame: Option<String>,
-    },
     TempOpened {
         step: TmuxStep,
         connection: Option<TmuxRegistration>,
@@ -367,6 +363,22 @@ pub struct TmuxHubSnapshot {
     pub view: TmuxView,
 }
 
+/// Immutable verification context for one claimed bridge call.
+#[derive(uniffi::Object)]
+pub struct TmuxReplyDecoder(TmuxDecoder);
+
+#[derive(uniffi::Object)]
+pub struct TmuxCompletion(Mutex<TmuxPrepared>);
+
+#[uniffi::export]
+impl TmuxReplyDecoder {
+    /// Parse and verify the complete reply off the serial delivery path.
+    pub fn prepare(&self, frame: Option<String>) -> Arc<TmuxCompletion> {
+        let prepared = self.0.prepare(frame.as_deref());
+        Arc::new(TmuxCompletion(Mutex::new(prepared)))
+    }
+}
+
 /// The host delivers batches through a single ordered consumer. No network,
 /// storage, timer or UI callback runs while the state mutex is held.
 #[derive(uniffi::Object)]
@@ -381,12 +393,17 @@ impl TmuxHub {
 
     pub fn dispatch(&self, input: TmuxInput) -> TmuxBatch {
         // Hub transitions must never panic under the lock. A poisoned state cannot be reused.
-        if !matches!(input, TmuxInput::Completed { .. }) {
-            return self.0.lock().unwrap().dispatch(input);
-        }
-        let decoder = self.0.lock().unwrap().decoder(&input);
-        let prepared = decoder.decode(input);
-        self.0.lock().unwrap().apply(prepared)
+        self.0.lock().unwrap().dispatch(input)
+    }
+
+    pub fn decoder(&self, step: TmuxStep) -> Arc<TmuxReplyDecoder> {
+        Arc::new(TmuxReplyDecoder(self.0.lock().unwrap().decoder(step)))
+    }
+
+    /// Deliver through the same serial entry point as dispatch.
+    pub fn apply(&self, completion: Arc<TmuxCompletion>) -> TmuxBatch {
+        let mut prepared = completion.0.lock().unwrap();
+        self.0.lock().unwrap().apply(&mut prepared)
     }
 
     pub fn commit_remember(&self, evidence: TmuxRememberCheck) -> bool {

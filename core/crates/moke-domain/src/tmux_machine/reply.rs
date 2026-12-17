@@ -2,21 +2,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use std::sync::Arc;
 
-/// Snapshot decoding context under the lock. Parsing and proving the frame
-/// happen outside it. Applying the result checks the exact step again.
+/// Captured from the claimed step. The host cannot substitute a different
+/// request ID, owner policy, socket or connection for verification.
 pub struct TmuxDecoder {
-    step: Option<TmuxStep>,
-    read: Option<TmuxReadPlan>,
+    hub: Arc<()>,
+    step: TmuxStep,
+    kind: Decode,
 }
 
+enum Decode {
+    Unclaimed,
+    Read(TmuxReadPlan),
+    Write,
+}
+
+/// Move the verified frame into the hub once without copying it at delivery.
 pub struct TmuxPrepared {
-    pub(super) input: TmuxInput,
-    pub(super) reply: Reply,
+    hub: Arc<()>,
+    step: TmuxStep,
+    reply: Option<Reply>,
 }
 
 pub(super) enum Reply {
-    Unclaimed,
     None,
     Invalid,
     Observation {
@@ -28,65 +37,69 @@ pub(super) enum Reply {
 }
 
 impl TmuxHub {
-    pub fn decoder(&self, input: &TmuxInput) -> TmuxDecoder {
-        if let TmuxInput::Completed { step, .. } = input
-            && let Some(j) = self.jobs.get(&step.op_id)
-            && j.claimed
-            && j.step == *step
-        {
-            return TmuxDecoder {
-                step: Some(step.clone()),
-                read: match &j.stage {
-                    Stage::Read(plan) => Some(plan.clone()),
-                    _ => None,
-                },
-            };
-        }
+    pub fn decoder(&self, step: TmuxStep) -> TmuxDecoder {
+        let kind = match self.jobs.get(&step.op_id) {
+            Some(j) if j.claimed && j.step == step => match &j.stage {
+                Stage::Read(plan) => Decode::Read(plan.clone()),
+                Stage::Write { .. } => Decode::Write,
+                _ => Decode::Unclaimed,
+            },
+            _ => Decode::Unclaimed,
+        };
         TmuxDecoder {
-            step: None,
-            read: None,
+            hub: self.identity.clone(),
+            step,
+            kind,
         }
+    }
+
+    pub fn apply(&mut self, prepared: &mut TmuxPrepared) -> TmuxBatch {
+        let accepted = Arc::ptr_eq(&self.identity, &prepared.hub)
+            && prepared
+                .reply
+                .take()
+                .is_some_and(|reply| self.complete(prepared.step.clone(), reply));
+        self.batch(accepted)
     }
 }
 
 impl TmuxDecoder {
-    pub fn decode(self, mut input: TmuxInput) -> TmuxPrepared {
-        let mut reply = Reply::Unclaimed;
-        if let TmuxInput::Completed { step, frame } = &mut input
-            && self.step.as_ref() == Some(step)
-        {
-            let Some(raw) = frame.take() else {
-                return TmuxPrepared {
-                    input,
-                    reply: Reply::None,
-                };
-            };
-            reply = if let Some(read) = self.read {
-                match tmux_parse_observation(&raw, &read.request_id) {
-                    None => Reply::Invalid,
-                    Some(frame) => {
-                        let verified = tmux_verified(
-                            &frame,
-                            read.ready.nonce.as_deref(),
-                            read.ready.require_owner,
-                            read.socket.as_deref(),
-                        );
-                        let binding = if verified {
-                            tmux_binding(&step.scope, &frame).map(Box::new)
-                        } else {
-                            None
-                        };
-                        Reply::Observation {
-                            frame,
-                            verified,
-                            binding,
-                        }
-                    }
-                }
-            } else {
-                tmux_parse_operation(&raw).map_or(Reply::Invalid, Reply::Operation)
-            };
+    /// Pure worker-side decoding. Does not hold or access the hub.
+    pub fn prepare(&self, frame: Option<&str>) -> TmuxPrepared {
+        let reply = match (&self.kind, frame) {
+            (Decode::Unclaimed, _) => None,
+            (_, None) => Some(Reply::None),
+            (Decode::Write, Some(raw)) => {
+                Some(tmux_parse_operation(raw).map_or(Reply::Invalid, Reply::Operation))
+            }
+            (Decode::Read(plan), Some(raw)) => Some(self.observe(plan, raw)),
+        };
+        TmuxPrepared {
+            hub: self.hub.clone(),
+            step: self.step.clone(),
+            reply,
         }
-        TmuxPrepared { input, reply }
+    }
+
+    fn observe(&self, read: &TmuxReadPlan, raw: &str) -> Reply {
+        let Some(frame) = tmux_parse_observation(raw, &read.request_id) else {
+            return Reply::Invalid;
+        };
+        let verified = tmux_verified(
+            &frame,
+            read.ready.nonce.as_deref(),
+            read.ready.require_owner,
+            read.socket.as_deref(),
+        );
+        let binding = if verified {
+            tmux_binding(&self.step.scope, &frame).map(Box::new)
+        } else {
+            None
+        };
+        Reply::Observation {
+            frame,
+            verified,
+            binding,
+        }
     }
 }

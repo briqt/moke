@@ -174,10 +174,6 @@ pub enum TmuxInput {
         step: TmuxStep,
         route: Option<TmuxRoute>,
     },
-    Completed {
-        step: TmuxStep,
-        frame: Option<String>,
-    },
     TempOpened {
         step: TmuxStep,
         connection: Option<TmuxRegistration>,

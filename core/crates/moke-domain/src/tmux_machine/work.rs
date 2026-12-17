@@ -151,9 +151,6 @@ impl TmuxHub {
     }
 
     pub(super) fn complete(&mut self, step: TmuxStep, reply: Reply) -> bool {
-        if matches!(reply, Reply::Unclaimed) {
-            return false;
-        }
         if !self.jobs.get(&step.op_id).is_some_and(|j| {
             j.step == step && j.claimed && matches!(j.stage, Stage::Read(_) | Stage::Write { .. })
         }) {

@@ -584,10 +584,7 @@ impl Replay {
             }
             "observed" | "operated" | "scrollReply" => {
                 let step = self.io.remove(&(id.into(), k == "scrollReply")).unwrap();
-                let b = self.hub.dispatch(I::Completed {
-                    step,
-                    frame: e["frame"].as_str().map(str::to_owned),
-                });
+                let b = complete(&mut self.hub, step, e["frame"].as_str().map(str::to_owned));
                 assert!(b.accepted || self.hub.snapshot(&key.unwrap()).is_none());
                 self.accept(b);
             }
@@ -799,6 +796,11 @@ fn frame(raw: &str, n: usize) -> String {
     let row: V = serde_json::from_str(raw.lines().nth(n - 1).unwrap()).unwrap();
     text(&event(&row)["frame"]).into()
 }
+fn complete(hub: &mut TmuxHub, step: TmuxStep, frame: Option<String>) -> TmuxBatch {
+    let mut prepared = hub.decoder(step).prepare(frame.as_deref());
+    hub.apply(&mut prepared)
+}
+
 fn read_step(b: TmuxBatch) -> TmuxStep {
     b.effects
         .into_iter()
@@ -828,10 +830,7 @@ fn logical_end_allows_a_new_binding_but_not_after_eof() {
         action: A::Refresh,
     }));
     assert!(h.claim(step.clone(), None).accepted);
-    h.dispatch(I::Completed {
-        step,
-        frame: Some(frame(SCROLL, 24)),
-    });
+    complete(&mut h, step, Some(frame(SCROLL, 24)));
     let (_, v) = h.snapshot(&key).unwrap();
     assert!(!v.restore_missing && v.current().is_some());
     h.dispatch(I::Eof { scope: key.clone() });
@@ -851,16 +850,13 @@ fn harmless_refresh_keeps_confirmation_but_replaced_client_blocks_it() {
         if switched {
             raw = raw.replace("CLIENT_PANE|80|", "CLIENT_PANE|81|");
         }
-        let reply = I::Completed {
-            step,
-            frame: Some(raw),
-        };
-        let b = r.hub.dispatch(reply.clone());
+        let mut reply = r.hub.decoder(step).prepare(Some(&raw));
+        let b = r.hub.apply(&mut reply);
         assert_eq!(
             b.effects.iter().any(|e| matches!(e, E::Operate { .. })),
             !switched
         );
-        assert!(!r.hub.dispatch(reply).accepted);
+        assert!(!r.hub.apply(&mut reply).accepted);
     }
 }
 
@@ -884,7 +880,7 @@ fn cancel_waiter_read_or_write_separately() {
         assert_eq!(view.problem, Some(problem));
         assert!(!view.busy && !view.refreshing);
         assert!(!r.hub.dispatch(cancel(false)).accepted);
-        assert!(!r.hub.dispatch(I::Completed { step, frame: None }).accepted);
+        assert!(!complete(&mut r.hub, step, None).accepted);
     }
 }
 
@@ -962,10 +958,11 @@ fn scroll_claim_rechecks_client_after_an_intervening_read() {
         action: A::Refresh,
     }));
     assert!(r.hub.claim(read.clone(), None).accepted);
-    r.hub.dispatch(I::Completed {
-        step: read,
-        frame: Some(frame(SCROLL, 24).replace("CLIENT_PANE|80|", "CLIENT_PANE|81|")),
-    });
+    complete(
+        &mut r.hub,
+        read,
+        Some(frame(SCROLL, 24).replace("CLIENT_PANE|80|", "CLIENT_PANE|81|")),
+    );
     assert_eq!(
         r.hub
             .snapshot(&write.scope)
@@ -998,10 +995,7 @@ fn polling_never_completes_an_unrequested_operation() {
     assert!(matches!(tick.effects.as_slice(), [E::Schedule { .. }]));
     let (_, pending) = r.hub.snapshot(&scope).unwrap();
     assert!(pending.refreshing);
-    let done = r.hub.dispatch(I::Completed {
-        step,
-        frame: Some(frame(SCROLL, 6)),
-    });
+    let done = complete(&mut r.hub, step, Some(frame(SCROLL, 6)));
     let (last_seq, view) = r.hub.snapshot(&scope).unwrap();
     assert_eq!(last_seq, done.batch_seq);
     assert!(!view.refreshing && view.current().is_some());
@@ -1052,10 +1046,7 @@ fn partial_order_keeps_live_sessions_once_in_their_remaining_order() {
             ids: ids.into_iter().map(String::from).collect(),
         });
         let step = r.io.remove(&("a".into(), false)).unwrap();
-        let reply = r.hub.dispatch(I::Completed {
-            step,
-            frame: Some(frame(raw, 16)),
-        });
+        let reply = complete(&mut r.hub, step, Some(frame(raw, 16)));
         let order: Vec<_> = reply
             .effects
             .iter()
@@ -1088,10 +1079,7 @@ fn validated_open_survives_eof_only_on_the_original_route() {
     for matching in [true, false] {
         let mut r = prefix(CHOICE, 13);
         let read = r.io.remove(&("a".into(), false)).unwrap();
-        let reply = r.hub.dispatch(I::Completed {
-            step: read,
-            frame: Some(frame(CHOICE, 39)),
-        });
+        let reply = complete(&mut r.hub, read, Some(frame(CHOICE, 39)));
         let Some(E::OpenSession { step, .. }) = reply.effects.last() else {
             panic!()
         };
@@ -1136,5 +1124,40 @@ fn cancelled_creation_preserves_the_source_problem() {
         assert_eq!(r.hub.snapshot(&scope).unwrap().1, before);
         assert!(r.hub.snapshot(&r.scopes["b"]).is_none());
         assert!(!r.hub.dispatch(cancel).accepted);
+    }
+}
+
+#[test]
+fn stale_prepared_frame_cannot_settle_a_later_step() {
+    for cancelled in [false, true] {
+        let mut r = prefix(END, 13);
+        let step = r.io.remove(&("a".into(), false)).unwrap();
+        let scope = step.scope.clone();
+        let decoder = r.hub.decoder(step.clone());
+        let mut old = decoder.prepare(Some(&frame(END, 14)));
+        let next = if cancelled {
+            r.hub.dispatch(I::Cancelled {
+                scope: scope.clone(),
+                op_id: step.op_id,
+                waiter_only: false,
+            });
+            read_step(r.hub.dispatch(I::Request {
+                scope: scope.clone(),
+                action: A::Refresh,
+            }))
+        } else {
+            let batch = r.hub.apply(&mut decoder.prepare(Some(&frame(END, 14))));
+            let Some(E::Operate { step: write, .. }) = batch.effects.last() else {
+                panic!()
+            };
+            assert_eq!(write.op_id, step.op_id);
+            assert_ne!(write.step_id, step.step_id);
+            write.clone()
+        };
+        assert!(r.hub.claim(next, None).accepted);
+        let (_, before) = r.hub.snapshot(&scope).unwrap();
+        let rejected = r.hub.apply(&mut old);
+        assert!(!rejected.accepted && rejected.effects.is_empty());
+        assert_eq!(r.hub.snapshot(&scope).unwrap().1, before);
     }
 }
