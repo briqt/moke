@@ -160,6 +160,12 @@ class TmuxTraceTest(private val scenario: String) : TmuxCoordinatorFixture() {
                 expected = external)
         }
 
+        fun scrollFailure() {
+            fixture.state.value = state.copy(message = TmuxProblem.RESULT_UNKNOWN.name)
+            expect(id, "scrollFailure", "problem" to state.message)
+            publish(state, external = true)
+        }
+
         fun invalidate(network: Boolean = false) {
             expect(id, if (network) "networkInvalidated" else "routeChanged")
             fixture.state.value = state.copy(targetChanged = true, canStartNewConnection = false)
@@ -240,12 +246,14 @@ class TmuxTraceTest(private val scenario: String) : TmuxCoordinatorFixture() {
         val signal = if (close) "close" else "eof"
         event(a, signal)
         if (close) c.coordinator.close() else c.coordinator.dataEnded()
+        val endedBeforeReply = c.state
         gate.complete(Unit)
         action.await()
         fork(a, prefix, "beforeClaim")
         expect(a, signal)
         expect(a, "claim", "accepted" to false)
-        expect(a, "return", "request" to "kill", "value" to false, "busy" to false, "remoteEnded" to false)
+        expect(a, "return", "request" to "kill", "value" to false)
+        expect(a, "finalState", "state" to endedBeforeReply.copy(busy = false).data())
     }
 
     private suspend fun create() {
@@ -290,16 +298,24 @@ class TmuxTraceTest(private val scenario: String) : TmuxCoordinatorFixture() {
         var oldAssigned = 0L
         val claimed = tickets.claim(host, previous) { oldAssigned = previous }
         event(a, "claimTicket", "ticket" to previous, "accepted" to claimed, "assigned" to oldAssigned)
+        fun select(source: Connection, row: TmuxSession): TmuxSelection {
+            val selected = checkNotNull(source.state.selectionFor(row))
+            expect(source.id, "selectRequested", "host" to host, "mode" to "reuseOrOpen",
+                "selection" to selected.data())
+            return selected
+        }
+        val oldSelection = select(old, second)
         val firstTicket = tickets.issue(host)
         event(a, "issue", "host" to host, "ticket" to firstTicket)
         val gate = CompletableDeferred<Unit>()
         old.pauseRead = gate
         val late = async(start = CoroutineStart.UNDISPATCHED) {
-            old.validate(checkNotNull(old.state.selectionFor(second)), current = false)
+            old.validate(oldSelection, current = false)
         }
+        val newSelection = select(recent, first)
         val ticket = tickets.issue(host)
         event(b, "issue", "host" to host, "ticket" to ticket)
-        check(recent.validate(checkNotNull(recent.state.selectionFor(first)), current = false))
+        check(recent.validate(newSelection, current = false))
         val eligible = TmuxLaunchPolicy.canReuse(host, recent.key.targetStamp, target, host, true, candidate.state)
         event(candidate.id, "canReuse", "target" to target.refData(), "value" to eligible)
         check(eligible && candidate.validate())
@@ -338,10 +354,7 @@ class TmuxTraceTest(private val scenario: String) : TmuxCoordinatorFixture() {
             val firstWrite = counts.getInt("scroll") == 1
             if (firstWrite) gate.await()
             expect(a, "scrollReply", "frame" to if (firstWrite) null else ack())
-            if (firstWrite && c.state.currentBinding == binding) {
-                c.fixture.state.value = c.state.copy(message = TmuxProblem.RESULT_UNKNOWN.name)
-                expect(a, "scrollFailure", "problem" to c.state.message)
-            }
+            if (firstWrite && c.state.currentBinding == binding) c.scrollFailure()
         }
         suspend fun track() {
             event(a, "track", "enabled" to true)

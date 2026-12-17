@@ -26,18 +26,45 @@ Each row has `id`, cumulative `counts` and exactly one event body.
 
 ## Replay
 
-Dispatch `register`, `refresh`, `freshPane`, `validate`, `rename`, `kill`,
-`create`, `detach`, `eof` and `close` on the named connection. Keep the original
-selection across validation and mutation. Match `observe` and `operate` at
-bridge entry. Feed `observed` and `operated` frames to the pending call on that
-connection. Null means no reply. `releaseRead` lifts a barrier. Check each
-`return` by request name, including immediate returns during a pending read.
-These are component boundaries. When replaying a combined operation, match
-its internal steps once, including the rename broadcast back to its source.
+| Role | Event types |
+| --- | --- |
+| Input | `register`, `ready`, `refresh`, `freshPane`, `validate`, `rename`, `kill`, `create`, `detach`, `eof`, `close`, `createRequested`, `selectRequested`, `routeChanged`, `networkInvalidated`, `track`, `cancel` |
+| Input (reply or replay control) | `observed`, `operated`, `scrollReply`, `lateOpen`, `releaseRead`, `fork` |
+| Effect | `observe`, `operate`, `published`, `broadcast`, `openTemp`, `openSession`, `disposeTemp`, `rememberPrepare`, `scrollWrite` |
+| Synchronous call | `issue`, `claimTicket`, `invalidateTicket`, `isCurrent`, `canReuse`, `claim`, `rememberCommit` |
+| Assertion only | `return`, `finalState`, `scrollAttempt`, `managementDuringScroll`, `scrollFailure` |
 
-Compare every `published` row, even equal states. `seq` starts at 1 across
-connections. `revision` is the per-connection attachment input revision.
-`directory` reports whether the current pane can supply a directory key.
+Use `id` as the source connection for requests. In case 7, `"id":"shared"`
+identifies the host issuing a ticket before a connection exists. Each
+`selectRequested` freezes `selection.target` for that host in `reuseOrOpen`
+mode. Match internal steps once when replaying a combined operation.
+In particular, `invalidateTicket` records the ticket check inside the adjacent
+`networkInvalidated` operation. The rename broadcast includes the source.
+
+Match `observe` and `operate` at bridge entry. Feed reply frames to the pending
+call on that connection. Null means no reply. `releaseRead` lifts a barrier.
+The observation ID in `BEGIN` and `END` is `r_<generation>_<clockHex>`
+(decimal read generation, unsigned lowercase hex nanoseconds, here `a`).
+Each actual read consumes a generation even on failure. Coalesced calls
+consume none. A replayer may substitute its pending request ID in both records.
+
+Match `return` by request name alone within its connection, in occurrence order
+for repeated names. Ignore its position relative to publications. In cases
+4 and 5, `finalState` requires the last state published in the branch after
+settlement to match the full projection, with zero control writes.
+
+Compare every `published` row, including equal states and external updates.
+`seq` starts at 1 across connections. The host derives two fields per connection.
+All sampled panes already match the connection scope, so omitting the scope
+filter here gives the same result.
+
+- `revision` starts at zero with a null key. Increment it whenever the key
+  changes between publications. The key is the full binding paired with pane
+  ID, or null without a current pane. Generation alone does not change it.
+- `directory` is true for a current pane with a path starting with a single
+  slash, exactly one pane in the window, no active mode and a shell command
+  (remove a leading dash and use the basename, always `sh` in these traces).
+
 State carries phase, presence, optional reason and problem codes, true flags,
 snapshot generation, server, ordered sessions, current and last bindings and
 usable pane. Omitted optional fields are absent. Arrays use these positions.

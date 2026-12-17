@@ -24,4 +24,5 @@
 {"counts":{"read":2},"expected":{"after":16,"name":"beforeClaim","type":"fork"},"id":"a"}
 {"counts":{"read":2},"expected":{"type":"eof"},"id":"a"}
 {"counts":{"read":2},"expected":{"accepted":false,"type":"claim"},"id":"a"}
-{"counts":{"read":2},"expected":{"busy":false,"remoteEnded":false,"request":"kill","type":"return","value":false},"id":"a"}
+{"counts":{"read":2},"expected":{"request":"kill","type":"return","value":false},"id":"a"}
+{"counts":{"read":2},"expected":{"state":{"flags":[],"generation":3,"last":[["90|100|200|7|800|12345678-1234-1234-1234-123456789abc|/tmp/tmux-1000/default","$0",1000,"first"],"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",70,1000,150,"/dev/pts/2",80,900,"/dev/pts/2"],"phase":"READY","presence":"Ended","problem":"CONNECTION_ENDED","server":"90|100|200|7|800|12345678-1234-1234-1234-123456789abc|/tmp/tmux-1000/default","sessions":[["$0",1000,"first",1,1],["$1",1001,"second",1,0]]},"type":"finalState"},"id":"a"}
