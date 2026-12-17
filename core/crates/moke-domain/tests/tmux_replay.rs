@@ -476,7 +476,7 @@ impl Replay {
                 assert!(self.pending_read(id).is_some());
                 let v = self.last[id].clone();
                 self.answer(id, "ready", v);
-                assert!(self.hub.snapshot(&self.scopes[id]).unwrap().busy);
+                assert!(self.hub.snapshot(&self.scopes[id]).unwrap().1.busy);
             }
             "openSession" => {
                 let E::OpenSession {
@@ -626,7 +626,7 @@ impl Replay {
                 );
             }
             "scrollFailure" => assert_eq!(
-                code(self.hub.snapshot(&key.unwrap()).unwrap().problem.unwrap()),
+                code(self.hub.snapshot(&key.unwrap()).unwrap().1.problem.unwrap()),
                 e["problem"]
             ),
             "routeChanged" => self.send(I::RouteChanged {
@@ -822,7 +822,7 @@ fn logical_end_allows_a_new_binding_but_not_after_eof() {
     let r = prefix(CREATE, 9);
     let key = r.scopes["a"].clone();
     let mut h = r.hub;
-    assert!(h.snapshot(&key).unwrap().restore_missing);
+    assert!(h.snapshot(&key).unwrap().1.restore_missing);
     let step = read_step(h.dispatch(I::Request {
         scope: key.clone(),
         action: A::Refresh,
@@ -832,7 +832,7 @@ fn logical_end_allows_a_new_binding_but_not_after_eof() {
         step,
         frame: Some(frame(SCROLL, 24)),
     });
-    let v = h.snapshot(&key).unwrap();
+    let (_, v) = h.snapshot(&key).unwrap();
     assert!(!v.restore_missing && v.current().is_some());
     h.dispatch(I::Eof { scope: key.clone() });
     let b = h.dispatch(I::Request {
@@ -880,7 +880,7 @@ fn cancel_waiter_read_or_write_separately() {
         assert!(r.hub.dispatch(cancel(true)).effects.is_empty());
         assert!(!r.hub.claim(step.clone(), None).accepted);
         assert!(r.hub.dispatch(cancel(false)).accepted);
-        let view = r.hub.snapshot(&step.scope).unwrap();
+        let (_, view) = r.hub.snapshot(&step.scope).unwrap();
         assert_eq!(view.problem, Some(problem));
         assert!(!view.busy && !view.refreshing);
         assert!(!r.hub.dispatch(cancel(false)).accepted);
@@ -970,6 +970,7 @@ fn scroll_claim_rechecks_client_after_an_intervening_read() {
         r.hub
             .snapshot(&write.scope)
             .unwrap()
+            .1
             .current()
             .unwrap()
             .client

@@ -361,6 +361,12 @@ pub fn tmux_write_command(plan: TmuxWritePlan) -> Option<String> {
     plan.command()
 }
 
+#[derive(uniffi::Record)]
+pub struct TmuxHubSnapshot {
+    pub last_seq: u64,
+    pub view: TmuxView,
+}
+
 /// The host delivers batches through a single ordered consumer. No network,
 /// storage, timer or UI callback runs while the state mutex is held.
 #[derive(uniffi::Object)]
@@ -374,6 +380,7 @@ impl TmuxHub {
     }
 
     pub fn dispatch(&self, input: TmuxInput) -> TmuxBatch {
+        // Hub transitions must never panic under the lock. A poisoned state cannot be reused.
         if !matches!(input, TmuxInput::Completed { .. }) {
             return self.0.lock().unwrap().dispatch(input);
         }
@@ -386,8 +393,11 @@ impl TmuxHub {
         self.0.lock().unwrap().commit_remember(evidence)
     }
 
-    pub fn snapshot(&self, scope: TmuxScope) -> Option<TmuxView> {
-        self.0.lock().unwrap().snapshot(&scope)
+    /// Use the snapshot only when the last delivered batchSeq >= lastSeq.
+    /// Otherwise wait for the serial consumer to catch up before using the view.
+    pub fn snapshot(&self, scope: TmuxScope) -> Option<TmuxHubSnapshot> {
+        let (last_seq, view) = self.0.lock().unwrap().snapshot(&scope)?;
+        Some(TmuxHubSnapshot { last_seq, view })
     }
 
     pub fn reconnect_intent(&self, scope: TmuxScope) -> Option<TmuxIntent> {

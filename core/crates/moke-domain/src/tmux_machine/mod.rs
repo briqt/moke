@@ -130,8 +130,9 @@ impl TmuxHub {
             .get_mut(&scope.connection_id)
             .filter(|c| c.reg.scope == *scope)
     }
-    pub fn snapshot(&self, scope: &TmuxScope) -> Option<TmuxView> {
-        self.get(scope).map(|c| c.view.clone())
+    /// The delivery boundary is the last batch, not a publication number.
+    pub fn snapshot(&self, scope: &TmuxScope) -> Option<(u64, TmuxView)> {
+        self.get(scope).map(|c| (self.batch_seq, c.view.clone()))
     }
     pub fn reconnect_intent(&self, scope: &TmuxScope) -> Option<TmuxIntent> {
         let c = self.get(scope)?;
