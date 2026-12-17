@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.VtFrameRequest
 import com.briqt.moke.core.uniffi.VtSession
 import com.briqt.moke.core.uniffi.VtSize
+import com.termux.terminal.DrawSource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -43,6 +44,47 @@ class VtFrameReaderTest {
             val full = reader.read(request, next, vt::framePart)
             assertNotSame(next.lines[0], full.lines[0])
             vt.publishFrame(full.stamp)
+        }
+    }
+
+    @Test fun graphicsSplitByScalarAndFlagsKeepTheirTwoLogicalCells() {
+        VtSession(VtSize(16, 4, 8, 16), 100).use { vt ->
+            vt.feed("┌─┐██🬀🇨🇳🇯 ".encodeToByteArray(), true)
+            val parts = mutableListOf<ByteArray>()
+            val frame = reader.read(request, null) { vt.framePart(it).also(parts::add) }
+            val row = frame.row(0)
+            for (phase in listOf(true, false)) {
+                val runs = mutableListOf<Pair<Int, Int>>()
+                val pairs = mutableListOf<Int>()
+                row.visitRuns(false, phase, object : DrawSource.Sink {
+                    override fun gridAligned(t: CharArray, start: Int, count: Int, cols: Int, flags: Int) = true
+                    override fun drawRun(row: DrawSource.Row, run: DrawSource.Run) {
+                        if (run.primitive() == DrawSource.GLYPH) runs += run.glyphCodePoint() to run.columns()
+                        if (run.flagPair()) {
+                            pairs += run.column()
+                            assertEquals(2, run.columns())
+                            assertEquals(1, row.clusterWidth(run.start()))
+                            assertEquals(0, run.borrowMask())
+                        }
+                    }
+                })
+                assertEquals(listOf(0x250c to 1, 0x2500 to 1, 0x2510 to 1, 0x2588 to 2, 0x1fb00 to 1), runs)
+                assertEquals(listOf(6), pairs)
+            }
+            val first = 1209 + request.sessionId.length + 4 + frame.lines.first().clusters
+            frame.close()
+            fun reject(index: Int, field: Int, value: Int) {
+                val corrupt = parts.single().clone()
+                corrupt[first + index * CLUSTER_BYTES + field] = value.toByte()
+                assertThrows(IllegalArgumentException::class.java) { reader.read(request, null) { corrupt } }
+            }
+            reject(0, 13, SYMBOL_FLAG)
+            reject(1, 14, 7)
+            reject(2, 15, 1)
+            reject(5, 16, 1)
+            reject(6, 13, 16)
+            reject(7, 13, FLAG_START or SYMBOL_FLAG)
+            reject(8, 13, FLAG_START or SYMBOL_FLAG)
         }
     }
 }

@@ -253,19 +253,9 @@ fn primitives_styles_and_borrowing() {
     let a = draw(&mut t, None);
     let cells = &a.rows[0].cells;
     assert_eq!(cells[0].borrow, 1);
-    for (i, p) in [
-        [1, 5, 0],
-        [2, 3, 0],
-        [3, 1, 0],
-        [4, 2, 8],
-        [6, 1, 0],
-        [5, 14, 0],
-        [7, 7, 0],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(cells[i + 2].graphic, p);
+    for cell in &cells[2..9] {
+        assert_eq!(cell.graphic, [8, 0, 0]);
+        assert!(!cell.symbol && cell.borrow == 0);
     }
     t.feed(b"\x1b[?25l").unwrap();
     let b = draw(&mut t, Some(&a));
@@ -1376,4 +1366,71 @@ fn cursor_shape_is_session_wide_across_screen_modes() {
         check(&mut t, leave.clone(), false, 0);
         check(&mut t, format!("{enter}\x1b[4 q{leave}\x1b[6 q"), false, 2);
     }
+}
+
+#[test]
+fn graphics_and_indicator_pairs_round_trip_and_reject_damage() {
+    let mut t = terminal(20, 4);
+    t.feed("┌─┐⣿🬀🇨🇳🇯🇵🇺 ".as_bytes()).unwrap();
+    let parts = collect(&mut t, request(0)).unwrap();
+    let image = decode(&parts, None).unwrap();
+    let cells = &image.rows[0].cells;
+    assert_eq!(
+        cells[..5]
+            .iter()
+            .map(|c| c.text.as_ref())
+            .collect::<String>(),
+        "┌─┐⣿🬀"
+    );
+    assert!(
+        cells[..5]
+            .iter()
+            .all(|c| c.graphic == [8, 0, 0] && !c.symbol && c.borrow == 0)
+    );
+    assert_eq!(
+        cells
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.flag_start)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>(),
+        [5, 7]
+    );
+    assert!(cells[5..10].iter().all(|c| c.borrow == 0));
+    let row = 1209 + request(0).session_id.len() + 4;
+    let units = u32::from_le_bytes(parts[0][row + 1..row + 5].try_into().unwrap());
+    let first = row + 21 + 2 * units as usize;
+    for (i, field, value) in [
+        (0, 13, 4),
+        (1, 14, 9),
+        (2, 15, 1),
+        (3, 16, 2),
+        (4, 13, 8),
+        (6, 13, 12),
+        (9, 13, 12),
+        (19, 13, 12),
+    ] {
+        let mut broken = parts.clone();
+        broken[0][first + i * 17 + field] = value;
+        assert!(decode(&broken, None).is_err(), "{i} {field}");
+    }
+}
+
+#[test]
+fn indicator_conflicts_never_shift_pairing_or_cross_a_row() {
+    let mut t = terminal(10, 5);
+    t.feed(
+        "🇨\x1b[31m🇳🇯🇵\r\n🇨\x1b]8;;urn:x\x07🇳\x1b]8;;\x07🇯🇵\r\n🇨🇳🇯🇵\r\n123456789🇨🇳\x1b[3;2H"
+            .as_bytes(),
+    )
+    .unwrap();
+    let a = draw(&mut t, None);
+    for row in &a.rows[..3] {
+        assert!(!row.cells[0].flag_start && !row.cells[1].flag_start && row.cells[2].flag_start);
+    }
+    assert!(!a.rows[3].cells[9].flag_start && !a.rows[4].cells[0].flag_start);
+    t.update_overlay(&a.stamp, Overlay::Select(point(2, 2), point(2, 2)))
+        .unwrap();
+    let b = draw(&mut t, Some(&a));
+    assert!(!b.rows[2].cells[2].flag_start);
 }

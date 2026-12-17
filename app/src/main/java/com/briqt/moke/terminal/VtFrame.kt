@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.VtFrameRequest
 import com.briqt.moke.core.uniffi.VtFrameStamp
+import com.briqt.moke.core.uniffi.glyphRanges
 import com.termux.terminal.DrawSource
 
 private const val MAX_PART = 8 shl 20
@@ -9,6 +10,7 @@ private const val MAX_WINDOW = 64 shl 20
 internal const val CLUSTER_BYTES = 17
 internal const val BORROW_MASK = 3
 internal const val SYMBOL_FLAG = 4
+internal const val FLAG_START = 8
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
 
@@ -18,7 +20,7 @@ internal fun ByteArray.i32(i: Int) = u16(i) or (u16(i + 2) shl 16)
 
 /** Every retained row owns exactly its payload, including the row-local link table.
  * A single surviving row must never keep an old frame or a whole part alive. */
-internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?) {
+internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGraphics: Boolean) {
     val units = bytes.i32(1)
     val clusters = ROW_HEADER + 2 * units
     val runs = clusters + CLUSTER_BYTES * bytes.i32(5)
@@ -85,6 +87,18 @@ internal class VtFrame(
 /** Bounds checks precede all length arithmetic and allocations driven by wire data. */
 internal class VtFrameReader {
     private val scratch = VtRowCursor()
+    private val ranges = glyphRanges().toIntArray()
+
+    private fun isGraphic(cp: Int): Boolean {
+        if (cp < ranges[0]) return false
+        var i = 0
+        while (i < ranges.size && cp >= ranges[i]) {
+            if (cp <= ranges[i + 1]) return true
+            i += 2
+        }
+        return false
+    }
+
     private var boundaries = BooleanArray(0)
     private var ends = IntArray(0)
     private lateinit var data: ByteArray
@@ -185,7 +199,7 @@ internal class VtFrameReader {
                     f.reuse(base, int())
                 } else {
                     require(size in ROW_HEADER..(limit - offset) && total + size + 4 <= MAX_WINDOW)
-                    row(size, f.columns())
+                    row(size, f.columns(), f.cursorAt(f.firstRow() + f.lines.size))
                 }
                 total += line.bytes.size + 4
                 require(total <= MAX_WINDOW)
@@ -197,7 +211,7 @@ internal class VtFrameReader {
         return checkNotNull(image).also { require(it.lines.size == it.rowCount()) }
     }
 
-    private fun row(size: Int, cols: Int): VtLine {
+    private fun row(size: Int, cols: Int, cursor: Int): VtLine {
         val begin = offset
         limit = begin + size
         val flags = byte()
@@ -214,6 +228,10 @@ internal class VtFrameReader {
         var pos = 0
         val clusterStart = offset
         var adjacentBlank = false
+        var oddIndicator = false
+        var pendingFlag = false
+        var hasFlags = false
+        var graphics = false
         repeat(clusters) {
             require(int() == x)
             val start = int()
@@ -227,37 +245,42 @@ internal class VtFrameReader {
             val b = byte()
             val pad = flags and 2 != 0 && x == cols - 1
             require(start == pos && end in start..units && (start == end) == pad &&
-                width in 1..2 && x + width <= cols && attributes < 8 &&
+                width in 1..2 && x + width <= cols && (attributes < 8 || attributes == (SYMBOL_FLAG or FLAG_START)) &&
                 (!symbol || (width == 1 && kind == 0 && !pad && data.u16(text + 2 * start) >= 128)) &&
                 (borrow == 0 || (symbol && x + 1 < cols)))
             if (adjacentBlank) require(width == 1 && (pad || (end == start + 1 && data.u16(text + start * 2) == 32)))
             adjacentBlank = borrow != 0
             var scalars = 0
+            var cp = -1
             while (pos < end) {
                 val c = data.u16(text + 2 * pos++)
                 if (c in 0xd800..0xdfff) {
-                    require(c < 0xdc00 && pos < end && data.u16(text + 2 * pos++) in 0xdc00..0xdfff)
-                }
+                    require(c < 0xdc00 && pos < end)
+                    val low = data.u16(text + 2 * pos++)
+                    require(low in 0xdc00..0xdfff)
+                    cp = Character.toCodePoint(c.toChar(), low.toChar())
+                } else cp = c
                 scalars++
             }
-            require(kind == 0 || scalars == 1)
-            require(when (kind) {
-                0 -> a == 0 && b == 0
-                1 -> a > 0 && (b == 0 || b in 2..4)
-                2 -> a < 4 && b == 0
-                3 -> a in 1..3 && b == 0
-                4 -> a < 4 && b in 1..8
-                5 -> a in 1..14 && b == 0
-                6 -> a in 1..3 && b == 0
-                7 -> a < 8 && b == 0
-                else -> false
-            })
+            val custom = scalars == 1 && isGraphic(cp)
+            require(a == 0 && b == 0 && kind == (if (custom) DrawSource.GLYPH else DrawSource.TEXT))
+            graphics = graphics || custom
+            val indicator = scalars == 1 && width == 1 && cp in 0x1f1e6..0x1f1ff
+            require(!indicator || (symbol && borrow == 0))
+            require(!pendingFlag || indicator)
+            pendingFlag = attributes and FLAG_START != 0
+            if (pendingFlag) {
+                require(indicator && !oddIndicator && x + 1 < cols && cursor != x && cursor != x + 1)
+                hasFlags = true
+            }
+            oddIndicator = indicator && !oddIndicator
             boundaries[x] = true
             if (width == 2) boundaries[x + 1] = false
             x += width
         }
         require(x == cols && pos == units && (flags and 2 == 0 || data.i32(offset - CLUSTER_BYTES + 4) == units))
         boundaries[cols] = true
+        val runStart = offset
         x = 0
         repeat(runs) {
             require(int() == x)
@@ -299,6 +322,18 @@ internal class VtFrameReader {
             }
             mask
         }
+        if (hasFlags) {
+            var run = runStart
+            for (i in 0 until clusters) {
+                val at = clusterStart + i * CLUSTER_BYTES
+                if (data.u8(at + 13) and FLAG_START == 0) continue
+                val col = data.i32(at)
+                while (data.i32(run + 4) <= col) run += RUN_BYTES
+                require(data.i32(run + 4) > col + 1)
+                if (marks != null) require(marks[col] == marks[col + 1] &&
+                    marks[col].toInt() and (DrawSource.MATCH or DrawSource.FOCUS) == 0)
+            }
+        }
         repeat(links) {
             when (byte()) {
                 0 -> Unit
@@ -308,7 +343,7 @@ internal class VtFrameReader {
         }
         require(offset == limit)
         limit = data.size
-        return VtLine(data.copyOfRange(begin, offset), marks)
+        return VtLine(data.copyOfRange(begin, offset), marks, graphics)
     }
 
     // Check link bytes without allocating per-link strings. Recognition uses the native table.

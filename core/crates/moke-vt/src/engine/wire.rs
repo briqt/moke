@@ -163,6 +163,9 @@ impl Writer {
         let mut pad = false;
         let mut last = None::<(u16, Paint)>;
         let mut borrow = None::<(usize, Borrow)>;
+        // Pending only for odd positions of a physical row's indicator run.
+        // A conflict consumes both positions, so the next pair never slides left.
+        let mut indicator = None;
         let wrap = native.visit_row(
             y,
             cols,
@@ -245,18 +248,30 @@ impl Writer {
                 number(&mut self.clusters, begin);
                 number(&mut self.clusters, end);
                 self.clusters.push(w as u8);
-                let symbol = !pad && w == 1 && paint::symbol(cp);
-                if symbol {
-                    borrow = Some((self.clusters.len(), cell));
-                }
-                // Symbol isolation does not depend on a usable neighbor.
-                self.clusters.push(u8::from(symbol) << 2);
-                self.clusters
-                    .extend_from_slice(&if !pad && chars.len() == 1 {
-                        paint::primitive(cp)
+                let single = !pad && chars.len() == 1;
+                let graphic = if single { paint::primitive(cp) } else { [0; 3] };
+                let symbol = !pad && w == 1 && graphic[0] == 0 && paint::symbol(cp);
+                let ri = single && w == 1 && (0x1f1e6..=0x1f1ff).contains(&cp);
+                if ri {
+                    let eligible = cursor.is_none() && mark & 6 == 0;
+                    if let Some((at, first)) = indicator.take() {
+                        if eligible && first == Some((style, p.link, mark)) {
+                            self.clusters[at] |= paint::FLAG_START;
+                        }
                     } else {
-                        [0; 3]
-                    });
+                        indicator = Some((
+                            self.clusters.len(),
+                            eligible.then_some((style, p.link, mark)),
+                        ));
+                    }
+                } else {
+                    indicator = None;
+                    if symbol {
+                        borrow = Some((self.clusters.len(), cell));
+                    }
+                }
+                self.clusters.push(u8::from(symbol) << 2);
+                self.clusters.extend_from_slice(&graphic);
                 Ok(())
             },
         )?;

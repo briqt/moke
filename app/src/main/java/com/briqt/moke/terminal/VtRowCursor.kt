@@ -16,6 +16,9 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
     private var style = 0
     private var mark = 0
     private var graphic = 0
+    private var scalar = 0
+    private var cellWidth = 1
+    private var pair = false
     private var borrow = 0
     private var atCursor = false
     private var symbol = false
@@ -48,6 +51,9 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
         else -> 0
     }
     override fun primitive() = graphic
+    override fun glyphCodePoint() = scalar
+    override fun glyphColumns() = cellWidth
+    override fun flagPair() = pair
     override fun isolatedSymbol() = symbol
     override fun borrowMask() = borrow
 
@@ -86,23 +92,25 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
         var at = row.clusters
         while (at < row.runs) {
             val x = bytes.i32(at)
-            val width = bytes.u8(at + 12)
+            val attributes = bytes.u8(at + 13)
+            val paired = !backgrounds && attributes and FLAG_START != 0
+            val last = if (paired) at + CLUSTER_BYTES else at
+            val width = if (paired) 2 else bytes.u8(at + 12)
             val start = bytes.i32(at + 4)
-            val end = row.end(at)
+            val end = row.end(last)
             if (x == bytes.i32(run + 4)) run += RUN_BYTES
             val cursor = showCursor && cursorX >= x && cursorX < x + width
             val overlays = row.overlays?.get(x)?.toInt() ?: 0
-            val primitive = if (backgrounds) 0 else DrawSource.primitive(
-                bytes.u8(at + 14), bytes.u8(at + 15), bytes.u8(at + 16),
-            )
-            val attributes = bytes.u8(at + 13)
+            val primitive = if (backgrounds) DrawSource.TEXT else bytes.u8(at + 14)
+            val cp = if (primitive == DrawSource.GLYPH) Character.codePointAt(buffer, start, end) else 0
             val ink = !backgrounds && primitive == 0
             val flags = bytes.u8(run + 24)
             val isolate = ink && (attributes and SYMBOL_FLAG) != 0
             val own = isolate || (ink && !sink.gridAligned(buffer, start, end - start, width, flags))
             if (x == 0 || (run != style && (showCursor || !sameHiddenStyle(bytes, run, style))) ||
                 cursor != atCursor || overlays != mark ||
-                primitive != graphic || own || previousOwn) {
+                primitive != graphic || cp != scalar || (cp != 0 && width != cellWidth) ||
+                own || previousOwn) {
                 if (x > 0) sink.drawRun(this, this)
                 left = x
                 from = start
@@ -110,13 +118,16 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
                 atCursor = cursor
                 mark = overlays
                 graphic = primitive
+                scalar = cp
+                cellWidth = width
+                pair = paired
                 symbol = isolate
                 borrow = attributes and BORROW_MASK
             }
             span = x + width - left
             until = end
             previousOwn = own
-            at += CLUSTER_BYTES
+            at = last + CLUSTER_BYTES
         }
         sink.drawRun(this, this)
     }

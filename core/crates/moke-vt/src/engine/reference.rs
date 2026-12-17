@@ -11,6 +11,7 @@ pub(super) struct Cell {
     pub borrow: u8,
     pub symbol: bool,
     pub graphic: [u8; 3],
+    pub flag_start: bool,
     pub colors: [u32; 4],
     pub flags: u8,
     pub line: u8,
@@ -122,7 +123,7 @@ impl<'a> Reader<'a> {
         Ok((stamp, meta))
     }
 
-    fn row(&mut self, cols: usize) -> Result<Row> {
+    fn row(&mut self, cols: usize, cursor: Option<usize>) -> Result<Row> {
         let len = self.0.len();
         let flags = self.byte()?;
         let (units, clusters, runs, overlays, links) =
@@ -143,6 +144,8 @@ impl<'a> Reader<'a> {
             .collect();
         let mut cells = Vec::with_capacity(cols);
         let mut offset = 0;
+        let mut odd = false;
+        let mut pending = false;
         for _ in 0..clusters {
             let (x, start, end, width, attributes) =
                 (self.n()?, self.n()?, self.n()?, self.byte()?, self.byte()?);
@@ -156,27 +159,28 @@ impl<'a> Reader<'a> {
                     && start == offset
                     && end >= start
                     && end <= units
-                    && attributes < 8
+                    && (attributes < 8 || attributes == 12)
                     && (!symbol || (width == 1 && graphic[0] == 0 && start < end))
                     && (borrow == 0 || (symbol && x + 1 < cols)),
             )?;
             let pad = flags & 2 != 0 && x + 1 == cols;
             check((start == end) == pad)?;
             let glyph: String = String::from_utf16(&text[start..end]).map_err(|_| Error::Bounds)?;
-            let [kind, a, b] = graphic;
+            let mut chars = glyph.chars();
+            let cp = chars.next().map(u32::from);
+            let single = cp.is_some() && chars.next().is_none();
+            let custom = single && cp.is_some_and(moke_glyph::classify);
+            check(graphic == if custom { [8, 0, 0] } else { [0; 3] })?;
+            let flag_start = attributes & 8 != 0;
+            let ri = single && width == 1 && matches!(cp, Some(0x1f1e6..=0x1f1ff));
+            check(!ri || (symbol && borrow == 0))?;
+            check(!pending || ri)?;
             check(
-                match kind {
-                    0 => a == 0 && b == 0,
-                    1 => a > 0 && matches!(b, 0 | 2..=4),
-                    2 => a < 4 && b == 0,
-                    3 => (1..=3).contains(&a) && b == 0,
-                    4 => a < 4 && (1..=8).contains(&b),
-                    5 => (1..=14).contains(&a) && b == 0,
-                    6 => (1..=3).contains(&a) && b == 0,
-                    7 => a < 8 && b == 0,
-                    _ => false,
-                } && (kind == 0 || glyph.chars().count() == 1),
+                !flag_start
+                    || (ri && !odd && x + 1 < cols && cursor != Some(x) && cursor != Some(x + 1)),
             )?;
+            odd = ri && !odd;
+            pending = flag_start;
             offset = end;
             let mut cell = Cell {
                 text: glyph.into(),
@@ -184,6 +188,7 @@ impl<'a> Reader<'a> {
                 borrow,
                 symbol,
                 graphic,
+                flag_start,
                 colors: [0; 4],
                 flags: 0,
                 line: 0,
@@ -211,6 +216,7 @@ impl<'a> Reader<'a> {
                     && end > start
                     && end <= cols
                     && cells[start].width != 0
+                    && !cells[end - 1].flag_start
                     && (end == cols || cells[end].width != 0),
             )?;
             let colors = [
@@ -270,6 +276,9 @@ impl<'a> Reader<'a> {
             }
         }
         for (x, c) in cells.iter().enumerate() {
+            if c.flag_start {
+                check(c.marks & 6 == 0 && c.marks == cells[x + 1].marks)?;
+            }
             if c.borrow != 0 {
                 let neighbor = cells.get(x + 1).ok_or(Error::Bounds)?;
                 check(
@@ -355,7 +364,10 @@ pub(super) fn decode(parts: &[Vec<u8>], base: Option<&Image>) -> Result<Image> {
                 )?;
                 old.rows.get(source as usize).ok_or(Error::Stale)?.clone()
             } else {
-                Arc::new(Reader(r.take(len)?).row(cols)?)
+                let cursor = (frame.meta.flags & 1 != 0
+                    && frame.meta.cursor.0 == frame.stamp.first_row + j as i32)
+                    .then_some(frame.meta.cursor.1 as usize);
+                Arc::new(Reader(r.take(len)?).row(cols, cursor)?)
             };
             retained += row.len + 4;
             check(retained <= 64 << 20)?;
