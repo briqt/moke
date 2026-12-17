@@ -132,7 +132,11 @@ class TerminalController(
         callback?.let { TerminalAlerts.observeVisibility(it, true) }
     }
 
+    private val _engineFailed = MutableStateFlow(false)
+    internal val engineFailed = _engineFailed.asStateFlow()
+
     override fun onEngineFailure(session: TerminalSession) {
+        _engineFailed.value = true
         view?.mokeCancelScroll()
         toast(R.string.terminal_engine_error)
     }

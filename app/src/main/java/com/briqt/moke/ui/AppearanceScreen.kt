@@ -67,7 +67,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.briqt.moke.R
 import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.FontCatalog
@@ -523,5 +522,5 @@ private fun AppearancePreview(
         view.onScreenUpdated()
     }
 
-    AndroidView(factory = { view }, modifier = modifier)
+    TerminalCanvas(view, controller, modifier)
 }

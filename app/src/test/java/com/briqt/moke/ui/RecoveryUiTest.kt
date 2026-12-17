@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -26,6 +27,11 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.PreviewTransport
+import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.VtEngine
+import com.termux.terminal.TerminalSession
+import com.termux.view.TerminalView
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -79,6 +85,22 @@ class RecoveryUiTest {
         } finally {
             activity.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        }
+    }
+
+    @Test fun engineInitializationFailureRemainsVisibleWhenReturningToTheTerminal() {
+        val controller = TerminalController(app)
+        val session = TerminalSession(PreviewTransport(), 50001, controller, VtEngine)
+        try {
+            session.updateSize(20, 4, 8, 16)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
+            val view = TerminalView(app, null)
+            screen({ TerminalCanvas(view, controller, Modifier) }) { all ->
+                val message = all.single { it.text() == app.getString(R.string.terminal_engine_error) }
+                assertTrue(message.size.width > 0 && message.size.height > 0)
+            }
+        } finally {
+            session.dispose()
         }
     }
 

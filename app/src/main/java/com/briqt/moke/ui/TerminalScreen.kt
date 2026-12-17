@@ -143,6 +143,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Composable
+internal fun TerminalCanvas(view: TerminalView, controller: TerminalController, modifier: Modifier) {
+    androidx.compose.runtime.key(view) {
+        val failed by controller.engineFailed.collectAsState()
+        if (failed) {
+            Box(
+                modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                InfoNote(stringResource(R.string.terminal_engine_error), error = true)
+            }
+        } else {
+            AndroidView(factory = { view }, modifier = modifier)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TerminalScreen(
@@ -768,10 +785,7 @@ fun TerminalScreen(
                         .onSizeChanged { viewportHeightPx = it.height },
                     hasAttachment = hasAttachment,
                     terminal = {
-                        AndroidView(
-                            factory = { view },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        TerminalCanvas(view, controller, Modifier.fillMaxSize())
                         // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
                         if (!searchOpen && !hasAttachment) {
                             zoomHintSp?.let { sp ->
