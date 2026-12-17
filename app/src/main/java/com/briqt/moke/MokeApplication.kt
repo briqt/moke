@@ -73,9 +73,13 @@ class MokeApplication : Application() {
         mirrorHostKeyPolicy()
         // Remove with the legacy terminal engine. A failed read must not block session creation.
         appScope.launch {
-            settingsStore.useLegacyTerminalEngine
-                .catch { emit(false) }
-                .collect { legacyTerminalEngine.value = it }
+            try {
+                settingsStore.useLegacyTerminalEngine
+                    .catch { emit(false) }
+                    .collect { legacyTerminalEngine.value = it }
+            } finally {
+                legacyTerminalEngine.compareAndSet(null, false)
+            }
         }
         cleanLegacyTempKeys()
         com.briqt.moke.terminal.TerminalAlerts.cancelStale(this)
