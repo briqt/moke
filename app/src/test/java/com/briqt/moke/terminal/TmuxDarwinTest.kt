@@ -1,10 +1,10 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.tmuxVerified
+import com.briqt.moke.core.uniffi.tmuxBinding
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -146,12 +146,12 @@ class TmuxDarwinTest {
 
     @Test fun `Darwin frames bind uniquely but cannot mix Linux ticks tty or arbitrary tty paths`() {
         val observed = TmuxRemote.parseObservation(frame(), "darwin")!!
-        assertTrue(TmuxCoordinatorRules.verified(observed, nonce, true, null))
+        assertTrue(tmuxVerified(observed.core(), nonce, true, null))
         val scope = TmuxScope("target", "connection")
-        assertEquals("/dev/ttys000", TmuxCoordinatorRules.binding(scope, observed)?.client?.tty)
+        assertEquals("/dev/ttys000", tmuxBinding(scope.core(), observed.core())?.client?.tty)
         val ambiguous = observed.copy(clients = observed.clients + observed.clients.single().copy(identity = TmuxClientId(401, 1700000003, "/dev/ttys000")))
-        assertFalse(TmuxCoordinatorRules.verified(ambiguous, nonce, true, null))
-        assertNull(TmuxCoordinatorRules.binding(scope, ambiguous))
+        assertFalse(tmuxVerified(ambiguous.core(), nonce, true, null))
+        assertNull(tmuxBinding(scope.core(), ambiguous.core()))
         for (tty in listOf("/dev/ttys000suffix", "/dev/ttys", "/dev/ttys000/../x", "/tmp/ttys000", "/dev/pts/1"))
             assertNull(tty, TmuxRemote.parseObservation(frame(tty = tty), "darwin"))
         assertNull(TmuxRemote.parseObservation(frame(ownerBirth = "1234"), "darwin"))
@@ -159,62 +159,6 @@ class TmuxDarwinTest {
         assertNull(TmuxRemote.parseObservation(frame(ownerBirth = "-0"), "darwin"))
         assertNull(TmuxRemote.parseObservation(frame(serverBirth = "-9007199254740992"), "darwin"))
         assertFalse(observed.server == observed.server!!.copy(startedTicks = -observed.server.startedTicks))
-    }
-
-    @Test fun `ready data with unsupported failed or missing owner capability never stays pending`() = runBlocking {
-        for (capability in listOf(TmuxObserverCapability.Unsupported, TmuxObserverCapability.Failure, null)) {
-            val state = MutableStateFlow(TmuxUiState())
-            val coordinator = TmuxCoordinator(TmuxScope("target", "source"), TmuxIntent.None,
-                object : TmuxCoordinator.Bridge {
-                    override suspend fun observe(command: String): String? = error("must not probe without carrier")
-                    override suspend fun operation(command: String): String? = error("must not mutate")
-                }, { null }, true, { true }, { true }, state, { it.name }, observerCapability = { capability })
-            coordinator.refresh()
-            assertEquals(TmuxPhase.ERROR, state.value.phase)
-            assertEquals(TmuxPresence.Unknown(if (capability == TmuxObserverCapability.Unsupported)
-                TmuxUnknownReason.UNSUPPORTED else TmuxUnknownReason.RECONNECT_REQUIRED), state.value.presence)
-            assertEquals(if (capability == TmuxObserverCapability.Unsupported)
-                TmuxProblem.PLATFORM_UNSUPPORTED.name else TmuxProblem.OWNER_UNAVAILABLE.name, state.value.message)
-            assertFalse(state.value.canCreate)
-        }
-    }
-
-    @Test fun `SSH startup preflight failure does not permanently gate refresh after network recovery`() = runBlocking {
-        val observed = TmuxRemote.parseObservation(frame().lineSequence()
-            .filterNot { it.startsWith("${p}OWNER|") }.joinToString("\n"), "darwin")!!
-        val state = MutableStateFlow(TmuxUiState())
-        val startup = sshTmuxStartup(null, null, nonce, observeDefaultShell = true) { TmuxObserverCapability.Failure }
-        assertNull(startup.command)
-        assertNull(startup.nonce)
-        assertEquals(TmuxObserverCapability.Failure, startup.capability)
-        var ready = false
-        var networkRecovered = false
-        var observations = 0
-        val coordinator = TmuxCoordinator(TmuxScope("target", "ssh-source"), TmuxIntent.None,
-            object : TmuxCoordinator.Bridge {
-                override suspend fun observe(command: String): String? {
-                    observations++
-                    return if (networkRecovered) "authenticated recovered response" else null
-                }
-                override suspend fun operation(command: String): String? = error("must not replay or mutate")
-            }, { startup.nonce }, false, { ready }, { true }, state, { it.name },
-            observationParser = { _, _ -> observed }, observerCapability = { startup.capability })
-        coordinator.refresh()
-        assertEquals(0, observations)
-        assertEquals(TmuxPresence.Pending, state.value.presence)
-        ready = true
-        coordinator.refresh()
-        assertEquals("historical preflight failure must not bypass a fresh SSH read", 1, observations)
-        assertEquals(TmuxPresence.Unknown(), state.value.presence)
-        networkRecovered = true
-        coordinator.refresh()
-        assertEquals(2, observations)
-        assertEquals(TmuxPhase.READY, state.value.phase)
-        assertTrue(state.value.snapshot!!.verified)
-        assertTrue(state.value.canManage)
-        assertNull(state.value.currentBinding)
-        assertNull(state.value.snapshot!!.observation.owner)
-        assertEquals("an ownerless management list is never a fabricated current attachment", TmuxPresence.Unknown(), state.value.presence)
     }
 
     @Test fun `generated shell frames parse on Linux without treating another OS as missing server`() {

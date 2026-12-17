@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.tmuxVerified
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -238,7 +239,7 @@ class TmuxDarwinShellTest {
             assertEquals("/dev/ttys000", observation.owner?.tty)
             assertEquals(1, output.lineSequence().count { it.startsWith("__MOKE_TMUX_V1__|OWNER|") })
             assertFalse(output, output.lineSequence().any { it == "UNKNOWN" })
-            assertTrue(TmuxCoordinatorRules.verified(observation, nonce, true, null))
+            assertTrue(tmuxVerified(observation.core(), nonce, true, null))
             val operation = "printf '__MOKE_TMUX_V1__|OP_BEGIN\\n__MOKE_TMUX_V1__|RESULT|OK\\n__MOKE_TMUX_V1__|OP_END|0\\n'"
             val (guardCode, guarded) = host.production(TmuxRemote.guardPeer(nonce, true, boot, operation))
             assertEquals(guarded, 0, guardCode)

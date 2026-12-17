@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.tmuxVerified
+import com.briqt.moke.core.uniffi.tmuxBinding
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -77,8 +79,8 @@ class TmuxLinuxOwnerTest {
                     Thread.sleep(20)
                     observed = observe(nonce)
                 }
-                assertTrue(observed.toString(), TmuxCoordinatorRules.verified(observed, nonce, true, socket))
-                assertNotNull(TmuxCoordinatorRules.binding(TmuxScope("local", "owner-$index"), observed))
+                assertTrue(observed.toString(), tmuxVerified(observed.core(), nonce, true, socket))
+                assertNotNull(tmuxBinding(TmuxScope("local", "owner-$index").core(), observed.core()))
                 observed
             }
             assertNotEquals(observations[0].owner!!.tty, observations[1].owner!!.tty)

@@ -1,18 +1,14 @@
 package com.briqt.moke.ui
 
-import com.briqt.moke.terminal.TmuxCoordinator
-import com.briqt.moke.terminal.TmuxIntent
-import com.briqt.moke.terminal.TmuxObservation
-import com.briqt.moke.terminal.TmuxProbeKind
+import com.briqt.moke.terminal.TmuxUiFixture
+import com.briqt.moke.terminal.attachedFrame
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxUiState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
@@ -131,45 +127,41 @@ class TmuxRefreshFeedbackTest {
 
     @Test fun coalescingWithAnExistingReadCompletesWithoutWaitingForAnotherRefreshingEdge() = withScope { scope ->
         val feedback = TmuxRefreshFeedback(scope)
-        val state = MutableStateFlow(TmuxUiState())
-        var reply = CompletableDeferred<String?>()
+        val terminal = TmuxUiFixture(TmuxScope("target", "connection", 1))
+        var reply = CompletableDeferred<Unit>()
         var reads = 0
-        val coordinator = TmuxCoordinator(
-            TmuxScope("target", "connection", 1), TmuxIntent.None,
-            object : TmuxCoordinator.Bridge {
-                override suspend fun observe(command: String): String? { reads++; return reply.await() }
-                override suspend fun operation(command: String): String? = error("Not a mutation test")
-            },
-            { null }, false, { true }, { true }, state, { it.name },
-            observationParser = { _, _ -> TmuxObservation(TmuxProbeKind.NO_SERVER,
-                peerBootId = "12345678-1234-1234-1234-123456789abc", defaultSocketPath = "/tmp/tmux-1000/default") },
-        )
-        val background = scope.launch { coordinator.refresh() }
-        assertTrue(state.value.refreshing)
+        suspend fun refresh() = terminal.refresh { request ->
+            reads++
+            reply.await()
+            attachedFrame(request)
+        }
+        val background = scope.launch { refresh() }
+        assertTrue(terminal.state.refreshing)
         assertFalse(feedback.refreshing.value)
-        feedback.refresh { scope.launch { coordinator.refresh() } }
-        // tryLock coalesces the explicit request: its Job is complete, not a new pending read.
+        feedback.refresh { scope.launch { refresh() } }
+        // The hub coalesces the explicit request: its Job is complete, not a new pending read.
         assertFalse(feedback.refreshing.value)
-        assertTrue(state.value.refreshing)
+        assertTrue(terminal.state.refreshing)
         assertEquals(1, reads)
-        reply.complete("response")
+        reply.complete(Unit)
         assertTrue(background.isCompleted)
-        assertFalse(state.value.refreshing)
+        assertFalse(terminal.state.refreshing)
 
         reply = CompletableDeferred()
-        feedback.refresh { scope.launch { coordinator.refresh() } }
-        assertTrue(state.value.refreshing)
+        feedback.refresh { scope.launch { refresh() } }
+        assertTrue(terminal.state.refreshing)
         assertTrue(feedback.refreshing.value)
-        reply.complete("response")
+        reply.complete(Unit)
         assertFalse(feedback.refreshing.value)
 
         // A later polling read cannot restart the previous user request's feedback.
         reply = CompletableDeferred()
-        val nextPoll = scope.launch { coordinator.refresh() }
-        assertTrue(state.value.refreshing)
+        val nextPoll = scope.launch { refresh() }
+        assertTrue(terminal.state.refreshing)
         assertFalse(feedback.refreshing.value)
-        reply.complete("response")
+        reply.complete(Unit)
         assertTrue(nextPoll.isCompleted)
+        terminal.close()
         assertEquals(3, reads)
         assertFalse(feedback.refreshing.value)
     }

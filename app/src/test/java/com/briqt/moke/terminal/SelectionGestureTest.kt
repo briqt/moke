@@ -41,7 +41,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -630,55 +629,33 @@ class SelectionGestureTest {
         checkNotNull(previewItem(8))
     }
 
-    @Test fun coordinatorRefreshFlagAndRouteUpdatesCannotRebuildAnAnchorFromStaleGeneration() = runBlocking {
+    @Test fun refreshAndRouteUpdatesCannotRebuildAnAnchorFromStaleGeneration() = runBlocking {
         controller.canPreviewPath = { true }
         val scope = TmuxScope("target-a", "conn-a", 1L)
-        val boot = "0123abcd-0123-4567-89ab-0123456789ab"
-        val nonce = "0123456789abcdef0123456789abcdef"
-        val server = TmuxServerId(90, 1700000000, "/tmp/tmux-1000/default", boot, 700, 12, 34)
-        val owner = TmuxOwnerProof(nonce, 70, 1000, 777, "/dev/pts/8")
-        val session = TmuxSession("\$1", "main", 1, 1, 1700000001)
-        val client = TmuxClientId(80, 1700000002, owner.tty)
-        var pane = TmuxPane("%1", "t", "/work/pane", "bash", windowPanes = 1)
-        fun currentObservation() = TmuxObservation(
-            TmuxProbeKind.READY, owner, server, listOf(session),
-            listOf(TmuxClient(client, session.id, session.created, pane)),
-            peerBootId = boot, defaultSocketPath = server.socketPath,
-        )
-        val tmuxState = MutableStateFlow(TmuxUiState())
-        fun noteState(s: TmuxUiState = tmuxState.value) {
-            val observed = s.currentPane?.takeIf { it.binding.scope == scope }
+        val terminal = TmuxUiFixture(scope)
+        var panes = 1
+        var gate: suspend () -> Unit = {}
+        fun noteState() {
+            val observed = terminal.state.pane?.sample()
             controller.notePanePublished(TerminalDirectory.usablePaneKey(observed), observed?.generation ?: 0L)
         }
         fun syncPage() {
-            val dir = tmuxState.value.currentPane?.takeIf { it.binding.scope == scope }?.let(TerminalDirectory::pane)
+            val dir = terminal.state.pane?.sample()?.let(TerminalDirectory::pane)
             controller.directoryEvidence = { dir }
             controller.notePaneDirectory(dir?.key, dir?.ready == true, dir?.observed?.generation ?: 0L)
         }
-        var gate: suspend () -> Unit = {}
-        val coordinator = TmuxCoordinator(
-            scope = scope,
-            intent = TmuxIntent.None,
-            bridge = object : TmuxCoordinator.Bridge {
-                override suspend fun observe(command: String): String {
-                    gate()
-                    return "ok"
-                }
-                override suspend fun operation(command: String): String? = null
-            },
-            ownerNonce = { nonce },
-            requireOwner = true,
-            dataReady = { true },
-            dataAlive = { true },
-            state = tmuxState,
-            message = { it.name },
-            observationParser = { _, _ -> currentObservation() },
-            onPublished = ::noteState,
-        )
+        suspend fun refresh() {
+            terminal.refresh {
+                noteState()
+                gate()
+                attachedFrame(it, panes)
+            }
+            noteState()
+        }
 
         // Advance coordinator to successful observation generation 4 and anchor on it.
-        repeat(4) { coordinator.refresh() }
-        assertEquals(4L, tmuxState.value.currentPane?.generation)
+        repeat(4) { refresh() }
+        assertEquals(4L, terminal.state.pane?.generation)
         syncPage()
         feed("make\r\n(src/gen4.rs:1:1) \r\n$ ")
         assertEquals("/work/pane/src/gen4.rs", previewed(1))
@@ -691,18 +668,18 @@ class SelectionGestureTest {
 
         // Re-publishing the same generation=4 state via route update, and via coordinator's refreshing=true
         // while generation=5 is still in flight, must NOT rebuild the anchor.
-        tmuxState.value = tmuxState.value.copy(canStartNewConnection = true)
+        terminal.route(true)
         noteState()
         syncPage()
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         gate = { entered.complete(Unit); release.await() }
         val inFlight = async(start = CoroutineStart.UNDISPATCHED) {
-            coordinator.refresh()
+            refresh()
         }
         entered.await()
-        assertTrue(tmuxState.value.refreshing)
-        assertEquals(4L, tmuxState.value.currentPane?.generation)
+        assertTrue(terminal.state.refreshing)
+        assertEquals(4L, terminal.state.pane?.generation)
         syncPage()
         feed("ls\r\n(src/while_refreshing.rs:2:2) \r\n$ ")
         assertNull(previewed(3))
@@ -711,7 +688,7 @@ class SelectionGestureTest {
         gate = {}
         release.complete(Unit)
         inFlight.await()
-        assertEquals(5L, tmuxState.value.currentPane?.generation)
+        assertEquals(5L, terminal.state.pane?.generation)
         syncPage()
         feed("ls\r\n(src/gen5.rs:3:3) \r\n$ ")
         assertNull(previewed(3))
@@ -719,22 +696,25 @@ class SelectionGestureTest {
 
         // Leaving the page also requires a strictly newer coordinator observation generation (6 > 5).
         controller.forgetPaneDirectory()
-        tmuxState.value = tmuxState.value.copy(canStartNewConnection = false)
+        terminal.route(true)
         noteState()
         syncPage()
         feed("ls\r\n(src/after_leave.rs:4:4) \r\n$ ")
         assertNull(previewed(7))
-        coordinator.refresh()
-        assertEquals(6L, tmuxState.value.currentPane?.generation)
+        refresh()
+        assertEquals(6L, terminal.state.pane?.generation)
         syncPage()
         feed("ls\r\n(src/gen6.rs:5:5) \r\n$ ")
         assertNull(previewed(7))
         assertEquals("/work/pane/src/gen6.rs", previewed(9))
 
         // Any ineligible publication (for example multi-pane) immediately revokes the anchor.
-        pane = pane.copy(windowPanes = 2)
-        coordinator.refresh()
+        panes = 2
+        refresh()
         assertNull(previewed(9))
+        terminal.route(false)
+        assertNull(terminal.state.pane)
+        terminal.close()
     }
 
     private fun registerExternalGalleryProvider(): Pair<Uri, Uri> {

@@ -1,16 +1,9 @@
 package com.briqt.moke.ui
 
-import com.briqt.moke.terminal.TmuxCoordinator
-import com.briqt.moke.terminal.TmuxIntent
-import com.briqt.moke.terminal.TmuxObservation
-import com.briqt.moke.terminal.TmuxPhase
-import com.briqt.moke.terminal.TmuxPresence
-import com.briqt.moke.terminal.TmuxProbeKind
+import com.briqt.moke.terminal.TmuxUiFixture
+import com.briqt.moke.core.uniffi.SessionTmuxPresence
+import com.briqt.moke.core.uniffi.TmuxPhase as CorePhase
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxServerId
-import com.briqt.moke.terminal.TmuxSession
-import com.briqt.moke.terminal.TmuxSnapshot
-import com.briqt.moke.terminal.TmuxUiState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -54,38 +47,28 @@ class TmuxSheetControllerTest {
     @Test fun readinessDoesNotWaitForFirstObservationAndResultsUpdateInPlace() = runBlocking {
         val (controller, request) = automatic()
         val result = CompletableDeferred<String?>()
-        val state = MutableStateFlow(TmuxUiState())
-        var ready = false
-        var output: suspend () -> String? = { result.await() }
-        val coordinator = TmuxCoordinator(source, TmuxIntent.None,
-            object : TmuxCoordinator.Bridge {
-                override suspend fun observe(command: String): String? = output()
-                override suspend fun operation(command: String): String? = error("not an action")
-            }, { null }, false, { ready }, { true }, state, { it.name },
-            observationParser = { _, _ -> TmuxObservation(TmuxProbeKind.NO_SERVER,
-                peerBootId = "12345678-1234-1234-1234-123456789abc", defaultSocketPath = "/tmp/tmux-1000/default") })
-        assertFalse(request.visible(ready = ready))
-        ready = true
-        val read = async(start = CoroutineStart.UNDISPATCHED) { coordinator.refresh() }
-        assertEquals(TmuxPhase.CHECKING, state.value.phase)
-        assertNull(state.value.snapshot)
-        assertTrue(state.value.refreshing)
-        assertTrue(request.visible(ready = ready))
+        val terminal = TmuxUiFixture(source)
+        assertFalse(request.visible(ready = false))
+        val read = async(start = CoroutineStart.UNDISPATCHED) { terminal.refresh { result.await() } }
+        assertEquals(CorePhase.CHECKING, terminal.state.phase)
+        assertNull(terminal.state.snapshot)
+        assertTrue(terminal.state.refreshing)
+        assertTrue(request.visible(ready = true))
         controller.presented(request)
         val shown = controller.request.value!!
         result.complete(null)
         read.await()
-        assertEquals(TmuxPhase.ERROR, state.value.phase)
-        assertNull(state.value.snapshot)
+        assertEquals(CorePhase.ERROR, terminal.state.phase)
+        assertNull(terminal.state.snapshot)
         assertEquals(shown, controller.request.value)
         assertTrue(shown.visible())
         // A second real read is valid, but neither success nor failure chooses presentation.
-        output = { "response" }
-        coordinator.refresh()
-        assertTrue(state.value.snapshot?.verified == true)
+        terminal.refresh()
+        assertTrue(terminal.state.snapshot?.verified == true)
         assertEquals(shown, controller.request.value)
         controller.dismiss(shown)
-        coordinator.refresh()
+        terminal.refresh()
+        terminal.close()
         assertNull(controller.request.value)
     }
 
@@ -317,28 +300,19 @@ class TmuxSheetControllerTest {
             // The exact request instance owns the still-composed sheet and its in-progress rename
             // draft. Natural EOF must not replace/remove that editor owner, even in the background.
             val editorOwner = controller.request.value!!
-            val server = TmuxServerId(90, 100, "/tmp/tmux-1000/default",
-                "12345678-1234-1234-1234-123456789abc", 200, 7, 800)
-            val row = TmuxSession("\$0", "before-rename", 1, 0, 1000)
-            val observation = TmuxObservation(TmuxProbeKind.READY, server = server, sessions = listOf(row),
-                peerBootId = server.bootId, defaultSocketPath = server.socketPath)
-            val state = MutableStateFlow(TmuxUiState(phase = TmuxPhase.READY, sessions = listOf(row),
-                snapshot = TmuxSnapshot(source, 1, observation, verified = true), presence = TmuxPresence.Unknown()))
-            val coordinator = TmuxCoordinator(source, TmuxIntent.None,
-                object : TmuxCoordinator.Bridge {
-                    override suspend fun observe(command: String): String? = error("not observing")
-                    override suspend fun operation(command: String): String? = error("not mutating")
-                }, { null }, false, { true }, { false }, state, { it.name })
-            assertTrue(state.value.canManage)
-            assertTrue(state.value.canCreate)
+            val terminal = TmuxUiFixture(source)
+            terminal.refresh()
+            assertTrue(terminal.state.canManage)
+            assertTrue(terminal.state.canCreate)
             if (background) controller.background(source, visit)
-            coordinator.dataEnded()
+            terminal.end()
             controller.dataEnded(source)
             assertSame(editorOwner, controller.request.value)
             assertTrue(editorOwner.visible(alive = false, foreground = !background))
-            assertFalse(state.value.canManage)
-            assertFalse(state.value.canCreate)
-            assertTrue(state.value.presence is TmuxPresence.Ended)
+            assertFalse(terminal.state.canManage)
+            assertFalse(terminal.state.canCreate)
+            assertTrue(terminal.state.presence is SessionTmuxPresence.Ended)
+            terminal.close()
             // Repeated EOF/store/status emissions are not a user dismissal either.
             controller.dataEnded(source)
             assertSame(editorOwner, controller.request.value)
