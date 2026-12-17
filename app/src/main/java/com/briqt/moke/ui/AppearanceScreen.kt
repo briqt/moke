@@ -431,7 +431,6 @@ fun AppearanceScreen(
     }
 }
 
-/** 分组小标题（字体 / 排版 / 配色 / 光标）。 */
 /** 配色前导：5 个小色块（背景 / 红 / 绿 / 蓝 / 前景）。 */
 @Composable
 private fun SchemeSwatches(s: TermColorScheme) {

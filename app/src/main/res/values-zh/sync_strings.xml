@@ -3,7 +3,7 @@
     <string name="menu_sync_off">备份和恢复主机、密钥等</string>
     <string name="menu_sync_last_backup">%1$s · 上次备份 %2$s</string>
     <string name="sync_empty_title">备份与恢复配置</string>
-    <string name="sync_empty_hint">将主机、密钥、网络、指纹和偏好设置加密备份到自己的 WebDAV。恢复时，可选择一份备份和要恢复的内容。</string>
+    <string name="sync_empty_hint">将主机、密钥、网络、指纹和偏好设置加密备份到自己的 WebDAV。你可以从任一备份中选择要恢复的内容。</string>
     <string name="sync_setup_webdav">连接 WebDAV</string>
     <string name="sync_upload">上传本机配置</string>
     <string name="sync_uploading">正在加密并上传…</string>
@@ -27,7 +27,7 @@
     <string name="sync_password_keep_hint">留空则不修改</string>
     <string name="sync_password_short">至少 8 个字符</string>
     <string name="sync_password_mismatch">两次输入不一致</string>
-    <string name="sync_password_note">恢复时需要创建备份时使用的密码。忘记密码将无法恢复。修改密码只影响之后的备份。</string>
+    <string name="sync_password_note">请妥善保管备份密码。忘记密码将无法恢复对应的备份。修改密码只影响之后的备份。</string>
     <string name="sync_connecting">正在连接…</string>
     <string name="webdav_remove">移除 WebDAV 配置</string>
     <string name="webdav_remove_title">移除 WebDAV 配置？</string>

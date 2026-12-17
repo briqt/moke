@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cloud
@@ -134,7 +137,14 @@ internal fun syncSummary(settings: SyncSettings?): String {
 @Composable
 private fun SyncTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
     TopAppBar(
-        title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+        title = {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            )
+        },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back)) } },
         actions = { actions() },
         expandedHeight = MokeDimens.topBarHeight,
@@ -251,6 +261,7 @@ fun SyncScreen(
                                     ListRow(
                                         icon = Icons.Filled.PhoneAndroid,
                                         title = b.parsed?.device ?: b.name,
+                                        maxLines = Int.MAX_VALUE,
                                         subtitle = backupSubtitle(b)?.let(::AnnotatedString),
                                         onClick = { onOpen(b) },
                                     )
@@ -266,7 +277,11 @@ fun SyncScreen(
 
 @Composable
 private fun SyncEmpty(padding: PaddingValues, onSetup: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
             Text(stringResource(R.string.sync_empty_title), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)

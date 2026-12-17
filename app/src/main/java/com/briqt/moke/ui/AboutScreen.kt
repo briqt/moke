@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.briqt.moke.R
 import com.briqt.moke.ui.theme.MokeDimens
@@ -265,7 +264,7 @@ private fun PitchCard(onFeedback: () -> Unit, onShare: () -> Unit, modifier: Mod
 private fun ButtonLabel(icon: ImageVector, text: String) {
     Icon(icon, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-    Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(text)
 }
 
 /** 仓库地址的展示形态（去掉协议前缀，副标题里更干净）。 */

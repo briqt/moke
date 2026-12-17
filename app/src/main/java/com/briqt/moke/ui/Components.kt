@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
@@ -303,7 +304,7 @@ fun KeyboardModeDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.keyboard_mode), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 KeyboardMode.entries.forEach { m ->
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(MokeShapes.control).clickable { onPick(m) }
@@ -576,6 +577,7 @@ fun ListRow(
     onLongClick: (() -> Unit)? = null,
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
+    maxLines: Int = 1,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val shape = segmentShape(LocalRowPosition.current, lifted = dragging)
@@ -604,14 +606,14 @@ fun ListRow(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) Text(
                 subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -648,15 +650,14 @@ fun DropdownSettingRow(
     SettingsRowShell(onClick = { open = true }) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         SettingsRowText(title, "")
-        Box {
+        Box(Modifier.weight(1f).wrapContentWidth(Alignment.End)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     selected?.title ?: missingTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = valueMaxWidth),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = valueMaxWidth),
                 )
                 Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -704,8 +705,7 @@ fun SliderSettingRow(
             title,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.padding(start = RowIconTextGap, end = 4.dp).widthIn(min = 52.dp),
+            modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 4.dp),
         )
         androidx.compose.material3.IconButton(onClick = onMinus, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))

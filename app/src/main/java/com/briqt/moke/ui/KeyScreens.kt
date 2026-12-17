@@ -206,6 +206,7 @@ fun KeysScreen(
                                     ListRow(
                                         icon = Icons.Filled.Key,
                                         title = entry.name,
+                                        maxLines = Int.MAX_VALUE,
                                         subtitle = subtitle.takeIf { it.isNotEmpty() },
                                         onClick = { onOpen(entry) },
                                         onLongClick = { menuFor = entry.id },
