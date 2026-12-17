@@ -8,7 +8,7 @@
 除构建脚本改为Kotlin DSL外，本地修改如下：
 
 - `TerminalRenderer` 从只读 `DrawSource` 借用一帧，先画所有背景、查找高亮和光标，再画文字、图元与装饰。字体测量、定位和缩放保留在视图层。
-- `CellGlyph` / `TerminalGraphics` 按引擎给出的图元编号和参数绘制块元素、线画和常用分隔符。
+- 应用注入的 `GlyphPainter` 预取并缓存 `moke-glyph` 生成的矩形和闭合路径，按帧内前景色绘制框线、块元素、盲文和分隔符。
 - `GlyphLayout` 处理字形落位、可用宽度内的缩放和新增行距的上下分配。
 - `TerminalView`：
   - 新增 `setFontSpacing(lineSpacingMul, letterSpacingEm)`，重建渲染器并重算行列；
@@ -20,4 +20,4 @@
 
 其余定制应在 `app/` 或通过 `TerminalTransport` 完成，以便跟进上游。详见根目录 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
-宿主侧绘制调用比对及微基准见 [renderer-check](renderer-check/README.md)。
+宿主侧绘制调用比对见 [renderer-check](renderer-check/README.md)。
