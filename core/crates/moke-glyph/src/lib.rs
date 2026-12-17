@@ -58,9 +58,19 @@ pub enum Op {
 }
 
 /// Includes optional notches: frame classification must not depend on view preferences.
+pub const RANGES: &[(u32, u32)] = &[
+    (0x2500, 0x259f),
+    (0x2800, 0x28ff),
+    (0xe0b0, 0xe0bf),
+    (0xe0d2, 0xe0d2),
+    (0xe0d4, 0xe0d4),
+    (0x1cd00, 0x1cde5),
+    (0x1fb00, 0x1fb3b),
+    (0x1fb70, 0x1fb8b),
+];
+
 pub fn classify(cp: u32) -> bool {
-    matches!(cp, 0x2500..=0x259f | 0x2800..=0x28ff | 0xe0b0..=0xe0bf |
-        0xe0d2 | 0xe0d4 | 0x1fb00..=0x1fb3b | 0x1fb70..=0x1fb8b | 0x1cd00..=0x1cde5)
+    cp >= 0x2500 && RANGES.iter().any(|&(lo, hi)| cp >= lo && cp <= hi)
 }
 
 struct Tile {
