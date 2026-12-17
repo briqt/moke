@@ -66,10 +66,13 @@ public final class TerminalView extends View {
 
     private Handler mTerminalCursorBlinkerHandler;
     private TerminalCursorBlinkerRunnable mTerminalCursorBlinkerRunnable;
-    private int mTerminalCursorBlinkerRate;
+    private int mTerminalCursorBlinkerRate = TERMINAL_CURSOR_BLINK_RATE_DEFAULT;
+    /** Last requested blinker state; resumed when the window becomes visible again. */
+    private boolean mTerminalCursorBlinkerWanted;
     private boolean mCursorInvisibleIgnoreOnce;
     public static final int TERMINAL_CURSOR_BLINK_RATE_MIN = 100;
     public static final int TERMINAL_CURSOR_BLINK_RATE_MAX = 2000;
+    public static final int TERMINAL_CURSOR_BLINK_RATE_DEFAULT = 500;
 
     /** The top row of text to display. Ranges from -activeTranscriptRows to 0. */
     int mTopRow;
@@ -1719,12 +1722,15 @@ public final class TerminalView extends View {
      *                                 starting the cursor blinker.
      */
     public synchronized void setTerminalCursorBlinkerState(boolean start, boolean startOnlyIfCursorEnabled) {
+        mTerminalCursorBlinkerWanted = start;
         // Stop any existing cursor blinker callbacks
         stopTerminalCursorBlinker();
 
         if (mEmulator == null) return;
 
         mEmulator.setCursorBlinkingEnabled(false);
+        // Show the steady cursor now; an idle screen may otherwise keep the hidden phase.
+        invalidate();
 
         if (start) {
             // If cursor blinker is not enabled or is not valid
@@ -1742,6 +1748,7 @@ public final class TerminalView extends View {
                 mClient.logVerbose(LOG_TAG, "Starting cursor blinker with the blink rate " + mTerminalCursorBlinkerRate);
             if (mTerminalCursorBlinkerHandler == null)
                 mTerminalCursorBlinkerHandler = new Handler(Looper.getMainLooper());
+            if (getWindowVisibility() != VISIBLE) return;
             mTerminalCursorBlinkerRunnable = new TerminalCursorBlinkerRunnable(mEmulator, mTerminalCursorBlinkerRate);
             mEmulator.setCursorBlinkingEnabled(true);
             mTerminalCursorBlinkerRunnable.run();
@@ -1786,7 +1793,8 @@ public final class TerminalView extends View {
                     mCursorVisible = !mCursorVisible;
                     //mClient.logVerbose(LOG_TAG, "Toggling cursor blink state to " + mCursorVisible);
                     mEmulator.setCursorBlinkState(mCursorVisible);
-                    invalidate();
+                    // A hidden cursor looks the same in both phases.
+                    if (mEmulator.isCursorEnabled()) invalidate();
                 }
             } finally {
                 // Recall the Runnable after mBlinkRate milliseconds to toggle the blink state
@@ -1965,7 +1973,19 @@ public final class TerminalView extends View {
     }
 
     @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == VISIBLE) {
+            if (mTerminalCursorBlinkerWanted) setTerminalCursorBlinkerState(true, false);
+        } else {
+            stopTerminalCursorBlinker();
+            if (mEmulator != null) mEmulator.setCursorBlinkState(true);
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
+        stopTerminalCursorBlinker();
         mDetached = true;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();

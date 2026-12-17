@@ -182,7 +182,7 @@ class SettingsStore internal constructor(
 
     /** 光标是否闪烁。 */
     val cursorBlink: Flow<Boolean> = safeData.map { prefs ->
-        prefs[cursorBlinkKey] ?: true
+        prefs[cursorBlinkKey] ?: false
     }
 
     /** 终端底部附加键是否显示（默认显示）。 */
@@ -475,7 +475,7 @@ class SettingsStore internal constructor(
             prefs[lineSpacingKey] = DEFAULT_SPACING
             prefs[letterSpacingKey] = DEFAULT_SPACING
             prefs[cursorStyleKey] = 0
-            prefs[cursorBlinkKey] = true
+            prefs[cursorBlinkKey] = false
         }
     }
 

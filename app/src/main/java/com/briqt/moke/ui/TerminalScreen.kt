@@ -535,7 +535,7 @@ fun TerminalScreen(
     }
     LaunchedEffect(ts.id, cursorBlink) {
         controller.cursorBlink = cursorBlink
-        view.setTerminalCursorBlinkerState(cursorBlink, true)
+        view.setTerminalCursorBlinkerState(cursorBlink, false)
     }
     // 常亮开关热生效（不必退出会话重进）。
     LaunchedEffect(ts.id, keepScreenOn) { view.keepScreenOn = keepScreenOn }

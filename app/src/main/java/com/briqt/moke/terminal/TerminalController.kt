@@ -115,7 +115,7 @@ class TerminalController(
 
     /** 光标样式（0=方块 1=下划线 2=竖线）与是否闪烁，由 UI 设置。 */
     @Volatile var cursorStyle: Int = 0
-    @Volatile var cursorBlink: Boolean = true
+    @Volatile var cursorBlink: Boolean = false
 
     /** 软键盘模式（见 [KeyboardMode]）；改动后须 [restartInput] 让输入法重新取 EditorInfo。 */
     @Volatile var keyboardMode: KeyboardMode = KeyboardMode.SECURE
@@ -898,7 +898,7 @@ class TerminalController(
             onModifiersConsumed?.invoke()
         }
     }
-    override fun onEmulatorSet() { view?.setTerminalCursorBlinkerState(cursorBlink, true) }
+    override fun onEmulatorSet() { view?.setTerminalCursorBlinkerState(cursorBlink, false) }
 
     // ---------- 日志（两个接口共用同签名，单实现即可）----------
     override fun logError(tag: String?, message: String?) { Log.e(tag ?: TAG, message ?: "") }

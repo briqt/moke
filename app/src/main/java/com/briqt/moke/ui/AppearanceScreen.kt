@@ -521,7 +521,7 @@ private fun AppearancePreview(
     }
     LaunchedEffect(cursorBlink) {
         controller.cursorBlink = cursorBlink
-        view.setTerminalCursorBlinkerState(cursorBlink, true)
+        view.setTerminalCursorBlinkerState(cursorBlink, false)
     }
     LaunchedEffect(schemeId) {
         // 确保全局调色板=当前所选，再刷新预览 emulator 的调色板（顺序无关）。
