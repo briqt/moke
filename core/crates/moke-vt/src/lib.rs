@@ -281,7 +281,6 @@ impl Terminal {
     pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
         self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
-        self.life.started |= !bytes.is_empty();
         let layout = native.frame_revisions()[2];
         let mut effects = Vec::new();
         let mut reports = Vec::new();

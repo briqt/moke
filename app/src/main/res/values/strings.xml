@@ -152,7 +152,6 @@
     <string name="section_background_notifications">Background &amp; notifications</string>
     <string name="section_sessions">Sessions</string>
     <string name="section_host_verification">Host verification</string>
-    <string name="section_compatibility">Compatibility</string>
     <string name="menu_appearance">Appearance</string>
     <string name="menu_appearance_subtitle">Theme, colors and fonts</string>
     <string name="menu_terminal_input_subtitle">Shortcuts, sessions and background</string>
@@ -428,8 +427,6 @@
     <string name="menu_ongoing_notification">Ongoing notification</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">tmux scrolling</string>
-    <string name="menu_legacy_terminal_engine">Use legacy terminal engine</string>
-    <string name="menu_legacy_terminal_engine_desc">Applies only to new sessions</string>
     <string name="menu_keep_screen_on">Keep screen on</string>
     <string name="update_found">New version %1$s available</string>
 

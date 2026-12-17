@@ -1,14 +1,11 @@
 package com.termux.terminal;
 
-import java.util.Properties;
-
 /** One main-thread terminal per session. Feed delivers ordered effects synchronously via
  * the factory's TerminalOutput (including replies, title, clipboard, directory and bell).
  * Transport writes and their cancellation tokens stay with the session. */
 public interface TerminalEngine {
-    /** Chooses the engine before transport startup. Also owns defaults available before first size. */
+    /** Creates a session on the first resize and encodes characters received before it. */
     interface Factory {
-        void setDefaultPalette(Properties colors);
         int encodeBeforeSize(int codePoint, boolean physical, boolean control, boolean alt, byte[] destination);
         TerminalEngine create(TerminalOutput events, int columns, int rows, int cellWidth, int cellHeight,
                               Integer transcriptRows, TerminalSessionClient client);
@@ -36,17 +33,7 @@ public interface TerminalEngine {
         int lastRow(int match);
         int firstCol(int match);
         int retainFocus(Search previous, int index);
-        int cellState(int focusedIndex, Screen current, int row, int col, long shift, long generation);
     }
-
-    interface Highlight {
-        int CELL_NONE = 0, CELL_MATCH = 1, CELL_FOCUSED = 2;
-        int cellState(Screen screen, int row, int column, long shift, long generation);
-    }
-
-    // Host-specific capabilities and directory evidence stay in the app.
-    interface Recognizer<T> { T recognize(TerminalTextSnapshot snapshot); }
-    interface ExtraKey { String encode(boolean applicationCursor); }
 
     int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32, MOUSE_WHEELUP_BUTTON = 64, MOUSE_WHEELDOWN_BUTTON = 65;
     int KEYMOD_ALT = 0x80000000, KEYMOD_CTRL = 0x40000000, KEYMOD_SHIFT = 0x20000000, KEYMOD_NUM_LOCK = 0x10000000;
@@ -58,7 +45,6 @@ public interface TerminalEngine {
     default void visibilityChanged() {}
     default void viewport(long binding, int top, float fraction) {}
     default boolean failed() { return false; }
-    default boolean nativeFrames() { return false; }
     default boolean needsSearchRefresh() { return true; }
     default void clearSearch() {}
     default int route(int mode, boolean selecting, boolean running) {
@@ -100,7 +86,6 @@ public interface TerminalEngine {
     /** Write one scalar and optional escape to a borrowed five-byte destination. */
     int encodeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown, byte[] destination);
     String encodeKey(int keyCode, int modifiers);
-    String encodeExtraKey(ExtraKey key);
     byte[] encodeMouseEvent(int button, int x, int y, boolean pressed);
     void sendMouseEvent(int button, int x, int y, boolean pressed);
     String formatPaste(String text);
@@ -111,12 +96,11 @@ public interface TerminalEngine {
     int[] wordAt(int row, int col);
     String getSelectedText(int x1, int y1, int x2, int y2);
     Search search(String query);
-    <T> T recognizeAt(int col, int row, Recognizer<T> recognizer);
     String visibleText(int firstRow);
 
     /** Prepare the complete candidate, then acknowledge before exposing it to the renderer. */
     DrawSource frame(long binding, int top, float fraction, int y1, int y2, int x1, int x2,
-                     int[] selection, int[] tap, Highlight highlight);
+                     int[] selection, int[] tap);
     void publishFrame(DrawSource frame);
     void detachView(long binding);
     void endOfInput();

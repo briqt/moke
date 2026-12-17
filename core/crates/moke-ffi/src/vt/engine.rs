@@ -43,7 +43,6 @@ pub struct VtFrameRequest {
 
 #[derive(uniffi::Enum)]
 pub enum VtMutation {
-    TransportStarted,
     Feed {
         bytes: Vec<u8>,
         visible: bool,
@@ -338,7 +337,6 @@ impl TryFrom<VtMutation> for Mutation {
     type Error = VtError;
     fn try_from(value: VtMutation) -> Result<Self, VtError> {
         Ok(match value {
-            VtMutation::TransportStarted => Self::TransportStarted,
             VtMutation::Feed {
                 bytes,
                 visible,
@@ -409,9 +407,6 @@ impl VtSession {
                 })
                 .collect(),
         })
-    }
-    pub fn fallback_allowed(&self) -> Result<bool, VtError> {
-        Ok(self.lock()?.fallback_allowed())
     }
     pub fn clipboard_current(
         &self,
@@ -575,4 +570,11 @@ impl VtSession {
             .lock()?
             .scroll_route(&stamp, generation, mode, selecting, running)?)
     }
+}
+
+#[uniffi::export]
+pub fn vt_encode_character(scalar: u32, physical: bool, modifiers: u8) -> Result<Vec<u8>, VtError> {
+    Ok(moke_vt::engine::encode_character(
+        scalar, physical, modifiers,
+    )?)
 }

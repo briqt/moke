@@ -8,7 +8,6 @@ import android.graphics.Typeface;
 import android.util.SparseArray;
 
 import com.termux.terminal.DrawSource;
-import com.termux.terminal.LegacyGlyph;
 
 /** Renders a terminal using one grid for backgrounds, graphics, text and interaction. */
 public final class TerminalRenderer implements DrawSource.Sink {
@@ -21,7 +20,6 @@ public final class TerminalRenderer implements DrawSource.Sink {
     private final int mFontAscent;
     final int mFontLineSpacingAndAscent;
     private final float mBaselineShift;
-    private final TerminalGraphics mGraphics;
     private final int lightStroke;
     private GlyphPainter glyphPainter;
     private final SparseArray<Boolean> flags = new SparseArray<>();
@@ -30,7 +28,6 @@ public final class TerminalRenderer implements DrawSource.Sink {
     public interface GlyphPainter {
         void prepare(DrawSource source, Canvas canvas, float width, int height, int light);
         boolean draw(Canvas canvas, DrawSource.Run run, float top, int color);
-        default boolean combineFlags() { return true; }
     }
     private final Rect mTextBounds = new Rect();
     private final Rect mClipBounds = new Rect();
@@ -77,7 +74,6 @@ public final class TerminalRenderer implements DrawSource.Sink {
         mFontLineSpacingAndAscent = mFontLineSpacing + mFontAscent;
         mFontWidth = mTextPaint.measureText("X");
         mBaselineShift = GlyphLayout.baselineShift((int) Math.ceil(naturalSpacing), mFontLineSpacing);
-        mGraphics = new TerminalGraphics(mFontWidth, mFontLineSpacing);
         lightStroke = Math.max(1, (int) Math.ceil(mTextPaint.getUnderlineThickness()));
 
         // Letter spacing belongs to the grid; each glyph keeps its natural metrics.
@@ -170,29 +166,21 @@ public final class TerminalRenderer implements DrawSource.Sink {
         float baseline = bottom - mFontLineSpacingAndAscent + mBaselineShift;
         char[] text = row.text();
         int startIndex = run.start(), end = run.end(), count = end - startIndex;
-        if (run.glyphCodePoint() != 0) {
-            // Bare renderers (including the transcript tool) have no application adapter.
-            boolean painted = glyphPainter != null
-                ? glyphPainter.draw(canvas, run, top, color)
-                : mGraphics.drawRepeated(canvas, LegacyGlyph.primitive(run.glyphCodePoint()), left, top, color, columns);
-            if (!painted) {
-                // Optional separators keep their original symbol permissions when drawn as text.
-                boolean borrow = (run.borrowMask() & (cursorVisible ? 2 : 1)) != 0;
+        if (run.primitive() == DrawSource.GLYPH) {
+            if (glyphPainter == null || !glyphPainter.draw(canvas, run, top, color)) {
                 int units = Character.charCount(run.glyphCodePoint());
                 for (int offset = 0; offset < columns; offset += run.glyphColumns()) {
-                    drawGlyph(text, startIndex, units, startColumn + offset, run.glyphColumns(), baseline, borrow);
+                    drawGlyph(text, startIndex, units, startColumn + offset, run.glyphColumns(), baseline, false);
                 }
             }
         } else if (run.flagPair()) {
-            if (glyphPainter != null && glyphPainter.combineFlags() && hasFlag(text, startIndex)) {
+            if (hasFlag(text, startIndex)) {
                 drawGlyph(text, startIndex, count, startColumn, 2, baseline, false);
             } else {
                 int second = row.clusterEnd(startIndex);
                 drawGlyph(text, startIndex, second - startIndex, startColumn, 1, baseline, false);
                 drawGlyph(text, second, end - second, startColumn + 1, 1, baseline, false);
             }
-        } else if (run.primitive() != DrawSource.TEXT) {
-            mGraphics.drawRepeated(canvas, run.primitive(), left, top, color, columns);
         } else if (count > 0) {
             float advance = measure(text, startIndex, count);
             if (!run.isolatedSymbol() && gridAligned(advance, columns * mFontWidth)) {

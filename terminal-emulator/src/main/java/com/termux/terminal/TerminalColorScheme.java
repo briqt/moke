@@ -10,6 +10,10 @@ import java.util.Properties;
  * @see TerminalColors
  */
 public final class TerminalColorScheme {
+    public static final int COLOR_INDEX_FOREGROUND = 256;
+    public static final int COLOR_INDEX_BACKGROUND = 257;
+    public static final int COLOR_INDEX_CURSOR = 258;
+    public static final int NUM_INDEXED_COLORS = 259;
 
     /** http://upload.wikimedia.org/wikipedia/en/1/15/Xterm_256color_chart.svg, but with blue color brighter. */
     private static final int[] DEFAULT_COLORSCHEME = {
@@ -59,14 +63,14 @@ public final class TerminalColorScheme {
         // COLOR_INDEX_DEFAULT_FOREGROUND, COLOR_INDEX_DEFAULT_BACKGROUND and COLOR_INDEX_DEFAULT_CURSOR:
         0xffffffff, 0xff000000, 0xffffffff};
 
-    public final int[] mDefaultColors = new int[TextStyle.NUM_INDEXED_COLORS];
+    public final int[] mDefaultColors = new int[NUM_INDEXED_COLORS];
 
     public TerminalColorScheme() {
         reset();
     }
 
     private void reset() {
-        System.arraycopy(DEFAULT_COLORSCHEME, 0, mDefaultColors, 0, TextStyle.NUM_INDEXED_COLORS);
+        System.arraycopy(DEFAULT_COLORSCHEME, 0, mDefaultColors, 0, NUM_INDEXED_COLORS);
     }
 
     public void updateWith(Properties props) {
@@ -78,11 +82,11 @@ public final class TerminalColorScheme {
             int colorIndex;
 
             if (key.equals("foreground")) {
-                colorIndex = TextStyle.COLOR_INDEX_FOREGROUND;
+                colorIndex = COLOR_INDEX_FOREGROUND;
             } else if (key.equals("background")) {
-                colorIndex = TextStyle.COLOR_INDEX_BACKGROUND;
+                colorIndex = COLOR_INDEX_BACKGROUND;
             } else if (key.equals("cursor")) {
-                colorIndex = TextStyle.COLOR_INDEX_CURSOR;
+                colorIndex = COLOR_INDEX_CURSOR;
                 cursorPropExists = true;
             } else if (key.startsWith("color")) {
                 try {
@@ -113,13 +117,13 @@ public final class TerminalColorScheme {
      * above (too bright), we use black cursor.
      */
     public void setCursorColorForBackground() {
-        int backgroundColor = mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND];
+        int backgroundColor = mDefaultColors[COLOR_INDEX_BACKGROUND];
         int brightness = TerminalColors.getPerceivedBrightnessOfColor(backgroundColor);
         if (brightness > 0) {
             if (brightness < 130)
-                mDefaultColors[TextStyle.COLOR_INDEX_CURSOR] = 0xffffffff;
+                mDefaultColors[COLOR_INDEX_CURSOR] = 0xffffffff;
             else
-                mDefaultColors[TextStyle.COLOR_INDEX_CURSOR] = 0xff000000;
+                mDefaultColors[COLOR_INDEX_CURSOR] = 0xff000000;
         }
     }
 

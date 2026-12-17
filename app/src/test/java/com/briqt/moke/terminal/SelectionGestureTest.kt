@@ -82,7 +82,7 @@ class SelectionGestureTest {
             override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
             override fun close() {}
         }
-        view.attachSession(TerminalSession(transport, 2000, controller, terminalEngineFactory))
+        view.attachSession(TerminalSession(transport, 2000, controller, VtEngine))
         main.idle()
     }
 

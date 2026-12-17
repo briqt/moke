@@ -15,13 +15,10 @@ import com.briqt.moke.core.uniffi.VtSize
 import com.briqt.moke.terminal.FontRepository
 import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.VtFrameReader
-import com.termux.terminal.LegacyEngine
-import com.termux.terminal.LegacyGlyph
-import com.termux.terminal.TerminalEmulator
+import com.briqt.moke.terminal.VtEngine
+import com.termux.terminal.DrawSource
+import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalOutput
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalSessionClient
-import com.termux.terminal.TextStyle
 import kotlin.math.ceil
 import kotlin.math.floor
 import org.junit.After
@@ -42,10 +39,13 @@ class TerminalRendererTest {
     private val context: Context =
         InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
     private val fonts = FontRepository(context)
+    private val engines = mutableListOf<VtEngine>()
     private val images = mutableListOf<Bitmap>()
 
     @After
     fun recycleImages() {
+        engines.forEach { it.close() }
+        engines.clear()
         images.forEach { it.recycle() }
         images.clear()
     }
@@ -118,7 +118,7 @@ class TerminalRendererTest {
             val area = f.area(0, 0, f.columns).apply {
                 bottom = top + f.rows * f.renderer.mFontLineSpacing
                 // Tight spacing may place the first grid edge above the View's viewport.
-                intersect(0, 0, image.width, image.height)
+                check(intersect(0, 0, image.width, image.height))
             }
             assertSolid("$name size=$size line=$line letter=$letter", image, area, FG)
         }
@@ -132,11 +132,9 @@ class TerminalRendererTest {
             val image = bitmap(ceil(origin + columns * width).toInt() + 2, 2 * height + 3)
             val canvas = Canvas(image)
             canvas.drawColor(BG)
-            val graphics = TerminalGraphics(width, height)
             canvas.clipRect(origin, 0.375f, origin + columns * width, 0.375f + 2 * height)
-            repeat(2) { row -> repeat(columns) { column ->
-                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0x2588), origin + column * width, 0.375f + row * height, FG))
-            } }
+            canvas.translate(origin, 0.375f)
+            drawGrid(canvas, width, height, List(2) { "█".repeat(columns) })
             assertSolid("fractional width=$width origin=$origin", image,
                 Rect(ceil(origin).toInt(), 1, floor(origin + columns * width).toInt(), 2 * height), FG)
         }
@@ -189,81 +187,64 @@ class TerminalRendererTest {
                 val image = f.draw()
                 for (column in 0..4) {
                     val area = f.area(1, column)
-                    val ink = inkBounds(image, area)
-                    assertEquals("$name size=$size line=$line letter=$letter column=$column",
-                        Rect(0, 0, area.width(), area.height()), ink)
+                    val color = image.getPixel(area.centerX(), area.centerY())
+                    assertTrue(color != BG)
+                    assertSolid("$name size=$size line=$line letter=$letter column=$column", image, area, color)
                 }
             }
         }
     }
 
+    // Use published runs with explicit fractional metrics, independent of font rounding.
+    private fun drawGrid(canvas: Canvas, width: Float, height: Int, rows: List<String>) {
+        val f = Fixture(faces(null).single().second, columns = rows.maxOf { it.length }, rows = rows.size)
+        rows.forEachIndexed { index, row -> f.put(index, 0, row) }
+        val painter = TerminalGlyphs()
+        f.frame().use { frame ->
+            painter.prepare(frame, canvas, width, height, 1)
+            for (y in rows.indices) frame.row(y).visitRuns(false, false, object : DrawSource.Sink {
+                override fun gridAligned(text: CharArray, start: Int, count: Int, columns: Int, flags: Int) = true
+                override fun drawRun(row: DrawSource.Row, run: DrawSource.Run) {
+                    if (run.primitive() == DrawSource.GLYPH) {
+                        assertTrue(painter.draw(canvas, run, (y * height).toFloat(), run.foreground(false)))
+                    }
+                }
+            })
+        }
+    }
+
     @Test
-    fun shadePixelsAreBalancedAndJoinAcrossRowsAndColumnsWithoutLosingDensity() {
-        val width = 16
-        val height = 32
-        for (codePoint in 0x2591..0x2593) {
-            val image = bitmap(2 * width, 2 * height)
+    fun translucentShadesJoinAcrossRowsAndColumnsWithoutOverdraw() {
+        for ((index, shade) in "░▒▓".withIndex()) {
+            val image = bitmap(32, 64)
             val canvas = Canvas(image)
             canvas.drawColor(BG)
-            val graphics = TerminalGraphics(width.toFloat(), height)
-            repeat(2) { row -> repeat(2) { column ->
-                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(codePoint), (column * width).toFloat(),
-                    (row * height).toFloat(), FG))
-            } }
-            val cell = Rect(0, 0, width, height)
-            assertEquals("U+${codePoint.toString(16)} bounds", cell, inkBounds(image, cell))
-            near("U+${codePoint.toString(16)} density", (codePoint - 0x2590) / 4.0,
-                coverage(image, cell), 0.0)
-            for (y in 0 until height) for (x in 0 until width) {
-                val pixel = image.getPixel(x, y)
-                assertEquals("Rotational balance", pixel, image.getPixel(width - 1 - x, height - 1 - y))
-                assertEquals("Horizontal periodicity", pixel, image.getPixel(x + width, y))
-                assertEquals("Vertical periodicity", pixel, image.getPixel(x, y + height))
-            }
-            for (y in 0 until 2 * height) {
-                assertEquals("No phase break at the column edge", image.getPixel(width - 1, y), image.getPixel(width, y))
-            }
-            for (x in 0 until 2 * width) {
-                assertEquals("No phase break at the row edge", image.getPixel(x, height - 1), image.getPixel(x, height))
-            }
+            drawGrid(canvas, 16f, 32, List(2) { shade.toString().repeat(2) })
+            val area = Rect(0, 0, 32, 64)
+            near("shade coverage", (index + 1) / 4.0, coverage(image, area), 0.01)
+            assertSolid("uniform shade", image, area, image.getPixel(0, 0))
         }
     }
 
     @Test
     fun shadeEdgesRemainPresentWithFractionalMetricsAndTranslatedClipping() {
         for (width in listOf(7.25f, 25.8f)) for (origin in listOf(0.25f, 0.375f)) {
-            val height = 37
-            val image = bitmap(ceil(origin + 4 * width).toInt() + 2, 2 * height + 3)
-            val canvas = Canvas(image)
-            canvas.drawColor(BG)
-            val graphics = TerminalGraphics(width, height)
-            canvas.clipRect(origin, 0.375f, origin + 4 * width, 0.375f + 2 * height)
-            for (column in 0..3) repeat(2) { row ->
-                assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0x2591), origin + column * width, 0.375f + row * height, FG))
+            fun grid(glyph: String): Bitmap {
+                val image = bitmap(ceil(origin + 4 * width).toInt() + 2, 77)
+                val canvas = Canvas(image)
+                canvas.drawColor(BG)
+                canvas.clipRect(origin, 0.375f, origin + 4 * width, 74.375f)
+                canvas.translate(origin, 0.375f)
+                drawGrid(canvas, width, 37, List(2) { glyph.repeat(4) })
+                return image
             }
-            // A ceil/floor interior crop can remove a narrow half-dot at a fractional
-            // horizontal edge. Compare the complete raster envelope to a full-block
-            // reference under the same translation/clip, not to that inset crop.
-            val reference = bitmap(image.width, image.height)
-            val referenceCanvas = Canvas(reference)
-            referenceCanvas.drawColor(BG)
-            referenceCanvas.clipRect(origin, 0.375f, origin + 4 * width, 0.375f + 2 * height)
-            for (column in 0..3) repeat(2) { row ->
-                assertTrue(graphics.draw(referenceCanvas, LegacyGlyph.primitive(0x2588), origin + column * width,
-                    0.375f + row * height, FG))
+            val image = grid("░")
+            val reference = grid("█")
+            val color = image.getPixel(2, 2)
+            assertTrue(color != BG)
+            for (y in 0 until image.height) for (x in 0 until image.width) {
+                assertEquals(if (reference.getPixel(x, y) == BG) BG else color, image.getPixel(x, y))
             }
-            val entireImage = Rect(0, 0, image.width, image.height)
-            assertEquals("width=$width origin=$origin whole-grid envelope",
-                inkBounds(reference, entireImage), inkBounds(image, entireImage))
-            for (column in 0..3) {
-                val cell = Rect(ceil(origin + column * width).toInt(), 1,
-                    floor(origin + (column + 1) * width).toInt(), height)
-                val ink = inkBounds(image, cell)
-                assertEquals("column=$column top edge", 0, ink.top)
-                assertEquals("column=$column bottom edge", cell.height(), ink.bottom)
-            }
-            assertSolid("Outside the translated clip", image,
-                Rect(ceil(origin + 4 * width).toInt(), 0, image.width, image.height), BG)
         }
     }
 
@@ -374,11 +355,8 @@ class TerminalRendererTest {
             val canvas = Canvas(image)
             canvas.drawColor(BG)
             canvas.translate(origin, origin)
-            val graphics = TerminalGraphics(width, height)
             val paint = Paint(0).apply { color = FG }
-            canvas.drawRect(2 * width, height.toFloat(), 4 * width, (2 * height).toFloat(), paint)
-            assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0xe0b6), width, height.toFloat(), FG))
-            assertTrue(graphics.draw(canvas, LegacyGlyph.primitive(0xe0b4), 4 * width, height.toFloat(), FG))
+            drawGrid(canvas, width, height, listOf("      ", " ██ "))
             // Independent native rounded-rectangle intersections, not the product's cubic path.
             val reference = bitmap(image.width, image.height)
             val referenceCanvas = Canvas(reference)
@@ -475,8 +453,7 @@ class TerminalRendererTest {
                 f.area(0, 0, f.columns))
             val selected = f.draw(Selection(0, 0, 13, 36))
             val inverse = Fixture(face, size = 29, letter = 0.0375f, columns = f.columns)
-            inverse.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = BG
-            inverse.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = FG
+            inverse.palette(BG, FG)
             inverse.put(0, 0, text)
             val inverseReference = inverse.draw()
             repeat(text.length) { column ->
@@ -634,8 +611,7 @@ class TerminalRendererTest {
                 val styled = Fixture(face, size = 43, line = 1.3f, columns = 4)
                 styled.put(1, 1, style + glyph + "\u001b[0m ")
                 val expected = Fixture(face, size = 43, line = 1.3f, columns = 4)
-                expected.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = foreground
-                expected.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = background
+                expected.palette(foreground, background)
                 expected.put(1, 1, glyph)
                 val image = styled.draw()
                 assertSameArea("Rounded style must use resolved colour without changing geometry", expected.draw(), image,
@@ -646,8 +622,7 @@ class TerminalRendererTest {
             hidden.put(1, 1, "\u001b[8m$glyph\u001b[0m ")
             assertSolid("Hidden rounded graphic", hidden.draw(), hidden.area(1, 1), BG)
             val inverse = Fixture(face, size = 43, line = 1.3f, columns = 4)
-            inverse.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = BG
-            inverse.emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = FG
+            inverse.palette(BG, FG)
             inverse.put(1, 1, glyph)
             assertSameArea("Local selection inverts colour, not rounded geometry", inverse.draw(),
                 plain.draw(Selection(1, 1, 1, 1)), plain.area(1, 1))
@@ -664,6 +639,7 @@ class TerminalRendererTest {
             f.renderer.mFontLineSpacingAndAscent + f.rows * f.renderer.mFontLineSpacing)
         val canvas = Canvas(image)
         canvas.drawColor(BG)
+        f.feed("\r\n")
         val fraction = 0.375f
         f.render(canvas, fraction, null)
         val boundary = (f.renderer.mFontLineSpacingAndAscent + (1 - fraction) * f.renderer.mFontLineSpacing).toInt()
@@ -741,16 +717,25 @@ class TerminalRendererTest {
         val rows: Int = 3,
     ) {
         val renderer = TerminalRenderer(size, face, line, letter)
-        val emulator = TerminalEmulator(NoOutput, columns, rows,
-            ceil(renderer.mFontWidth).toInt(), renderer.mFontLineSpacing, 100, NoClient)
-
-        private val engine = LegacyEngine(emulator)
+        val emulator = VtEngine.open(NoOutput, columns, rows, ceil(renderer.mFontWidth).toInt(),
+            renderer.mFontLineSpacing, 100, null)
+        private val painter = TerminalGlyphs()
+        private var paper = BG
 
         init {
-            emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND] = FG
-            emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND] = BG
-            emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_CURSOR] = FG
+            engines += emulator
+            emulator.viewport(1, 0, 0f)
+            palette(FG, BG)
             feed("\u001b[?25l")
+        }
+
+        fun palette(foreground: Int, background: Int) {
+            paper = background
+            emulator.setPalette(TerminalColors.COLOR_SCHEME.mDefaultColors.clone().apply {
+                this[256] = foreground
+                this[257] = background
+                this[258] = FG
+            })
         }
 
         fun feed(text: String) {
@@ -766,16 +751,21 @@ class TerminalRendererTest {
             val canvas = Canvas(image)
             // TerminalView owns clearing the default background on EVERY frame. In particular,
             // rendering twice on a dirty bitmap without this clear is not a valid ghosting test.
-            canvas.drawColor(emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND])
+            canvas.drawColor(paper)
             render(canvas, 0f, selection)
             return image
         }
 
+        fun frame(fraction: Float = 0f, selection: Selection? = null): DrawSource {
+            val frame = checkNotNull(emulator.frame(1, if (fraction == 0f) 0 else -1, fraction,
+                selection?.y1 ?: -1, selection?.y2 ?: -1, selection?.x1 ?: -1, selection?.x2 ?: -1, null, null))
+            emulator.publishFrame(frame)
+            assertEquals(fraction, frame.fraction(), 0.0001f)
+            return frame
+        }
+
         fun render(canvas: Canvas, fraction: Float, selection: Selection?) {
-            val frame = engine.frame(1, 0, fraction, selection?.y1 ?: -1, selection?.y2 ?: -1,
-                selection?.x1 ?: -1, selection?.x2 ?: -1, null, null, null)
-            engine.publishFrame(frame)
-            renderer.render(frame, canvas)
+            renderer.render(frame(fraction, selection), canvas, painter)
         }
 
         fun area(row: Int, column: Int, span: Int = 1) = Rect(
@@ -834,7 +824,7 @@ class TerminalRendererTest {
     private fun coverage(image: Bitmap, area: Rect): Double {
         var sum = 0.0
         for (y in area.top until area.bottom) for (x in area.left until area.right) {
-            // Mean channel coverage also measures stipple and antialiased diagonals, without
+            // Mean channel coverage measures translucent fills and antialiased diagonals, without
             // demanding a font-specific or implementation-specific shade pattern.
             sum += ((Color.red(image.getPixel(x, y)) - Color.red(BG)).toDouble() /
                 (Color.red(FG) - Color.red(BG))).coerceIn(0.0, 1.0)
@@ -883,26 +873,6 @@ class TerminalRendererTest {
         override fun onPasteTextFromClipboard() = Unit
         override fun onBell() = Unit
         override fun onColorsChanged() = Unit
-    }
-
-    private object NoClient : TerminalSessionClient {
-        override fun onTextChanged(changedSession: TerminalSession) = Unit
-        override fun onTitleChanged(changedSession: TerminalSession) = Unit
-        override fun onSessionFinished(finishedSession: TerminalSession) = Unit
-        override fun onCopyTextToClipboard(session: TerminalSession, text: String?) = Unit
-        override fun onPasteTextFromClipboard(session: TerminalSession?) = Unit
-        override fun onBell(session: TerminalSession) = Unit
-        override fun onColorsChanged(session: TerminalSession) = Unit
-        override fun onTerminalCursorStateChange(state: Boolean) = Unit
-        override fun setTerminalShellPid(session: TerminalSession, pid: Int) = Unit
-        override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
-        override fun logError(tag: String?, message: String?) = Unit
-        override fun logWarn(tag: String?, message: String?) = Unit
-        override fun logInfo(tag: String?, message: String?) = Unit
-        override fun logDebug(tag: String?, message: String?) = Unit
-        override fun logVerbose(tag: String?, message: String?) = Unit
-        override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) = Unit
-        override fun logStackTrace(tag: String?, e: Exception?) = Unit
     }
 
     private companion object {

@@ -7,13 +7,8 @@ import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextHit
-import com.briqt.moke.core.uniffi.recognizeSelection
 import com.briqt.moke.core.uniffi.VtEvidence
-import com.briqt.moke.core.uniffi.VtFrameStamp
 import com.briqt.moke.core.uniffi.VtLink
-import com.briqt.moke.core.uniffi.VtPoint
-import com.briqt.moke.core.uniffi.VtSessionInterface
-import com.termux.terminal.TerminalTextSnapshot
 import com.termux.terminal.TerminalEngine
 
 /**
@@ -90,7 +85,7 @@ internal class DirectoryAnchor(
         val moved = current.screen.historyShift - shift
         if (moved < 0 || moved > Int.MAX_VALUE) return null
         val translated = row - moved
-        if (current.nativeFrames() && translated < -current.screen.activeTranscriptRows) return null
+        if (translated < -current.screen.activeTranscriptRows) return null
         return translated.toInt()
     }
 
@@ -141,10 +136,6 @@ internal val TextHit.linkChoices: List<LinkChoice>
             candidates.map { LinkChoice(it.url, it.forward, it.actions, it.spans) }
     }
 
-internal interface NativeRecognition<T> : TerminalEngine.Recognizer<T> {
-    fun read(native: VtSessionInterface, stamp: VtFrameStamp, point: VtPoint): T?
-}
-
 object TerminalLinks {
     /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
     internal fun hit(
@@ -152,23 +143,19 @@ object TerminalLinks {
         evidence: SelectionEvidence = SelectionEvidence(),
         recheck: (() -> SelectionEvidence?)? = null,
     ): TextHit? {
-        return emulator.recognizeAt(col, row, object : NativeRecognition<TextHit> {
-            override fun recognize(snapshot: TerminalTextSnapshot): TextHit? =
-                recognizeSelection(snapshot.toCore(session, binding, evidence.directories, evidence.paneLines), caps)
-
-            override fun read(native: VtSessionInterface, stamp: VtFrameStamp, point: VtPoint): TextHit? {
-                if (session != stamp.sessionId || binding != stamp.binding) return null
-                val current = if (recheck == null) evidence else recheck() ?: return null
-                if (current != evidence) return null
-                val result = native.recognizeAt(stamp, point, caps, VtEvidence(current.directories, current.paneLines))
-                val hit = result.hit ?: return null
-                return when (val link = result.link) {
-                    VtLink.None -> hit
-                    VtLink.Unavailable -> hit.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
-                    is VtLink.Complete -> hit.takeIf { it.url == link.target }
-                }
+        if (emulator !is VtEngine) return null
+        return emulator.recognizeAt(col, row) { native, stamp, point ->
+            if (session != stamp.sessionId || binding != stamp.binding) return@recognizeAt null
+            val current = if (recheck == null) evidence else recheck() ?: return@recognizeAt null
+            if (current != evidence) return@recognizeAt null
+            val result = native.recognizeAt(stamp, point, caps, VtEvidence(current.directories, current.paneLines))
+            val hit = result.hit ?: return@recognizeAt null
+            when (val link = result.link) {
+                VtLink.None -> hit
+                VtLink.Unavailable -> hit.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
+                is VtLink.Complete -> hit.takeIf { it.url == link.target }
             }
-        })
+        }
     }
 }
 
@@ -203,7 +190,6 @@ internal class ContentSelection(
             emulator.screen.historyGeneration != stamp.generation) return false
         val delta = emulator.screen.historyShift - stamp.shift
         if (delta < 0 || delta > Int.MAX_VALUE) return false
-        if (!emulator.nativeFrames() && delta == 0L && emulator.contentVersion == stamp.version && caps == capabilities && evidence == currentEvidence) return true
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.rows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence, recheck) ?: return false

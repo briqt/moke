@@ -20,7 +20,7 @@ internal class VtEngine private constructor(
     private val vt: VtSession,
     private var size: VtSize,
 ) : TerminalEngine {
-    private val session = client?.engineSessionId() ?: (output as? TerminalSession)?.mHandle ?: UUID.randomUUID().toString()
+    internal val session = client?.engineSessionId() ?: (output as? TerminalSession)?.mHandle ?: UUID.randomUUID().toString()
     private val reader = VtFrameReader()
     private val screens = arrayOf(History(), History())
     private lateinit var state: VtEngineUpdate
@@ -44,7 +44,19 @@ internal class VtEngine private constructor(
     private var delivering = false
     private var visibilityPending = false
 
-    companion object {
+    companion object : TerminalEngine.Factory {
+        override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
+                            transcriptRows: Int?, client: TerminalSessionClient?) =
+            open(events, columns, rows, cellWidth, cellHeight, transcriptRows, client)
+
+        override fun encodeBeforeSize(codePoint: Int, physical: Boolean, control: Boolean, alt: Boolean,
+                                      destination: ByteArray): Int {
+            val mods = (if (control) 4 else 0) or (if (alt) 8 else 0)
+            val bytes = vtEncodeCharacter(codePoint.toUInt(), physical, mods.toUByte())
+            bytes.copyInto(destination)
+            return bytes.size
+        }
+
         private fun geometry(cols: Int, rows: Int, w: Int, h: Int) =
             if (w == 0 && h == 0) VtSize(cols, rows, 1, 1) else VtSize(cols, rows, w, h)
 
@@ -57,9 +69,8 @@ internal class VtEngine private constructor(
         internal fun connect(events: TerminalOutput, client: TerminalSessionClient?, size: VtSize, vt: VtSession): VtEngine {
             try {
                 val engine = VtEngine(events, client, vt, size)
-                engine.commit(VtMutation.Palette(TerminalColors().mCurrentColors.toList()))
+                engine.commit(VtMutation.Palette(TerminalColors.COLOR_SCHEME.mDefaultColors.toList()))
                 engine.commit(engine.cursorPreference())
-                check(vt.fallbackAllowed())
                 return engine
             } catch (error: Throwable) {
                 try { vt.shutdown() } finally { vt.close() }
@@ -68,7 +79,6 @@ internal class VtEngine private constructor(
         }
     }
 
-    override fun nativeFrames() = true
     override fun failed() = failure
     override fun close() {
         if (dead) return
@@ -200,7 +210,6 @@ internal class VtEngine private constructor(
     }
 
     override fun transportStarted() {
-        mutate(VtMutation.TransportStarted)
         if (!dead) client?.observeTerminalVisibility(::visibilityChanged)
     }
     private fun isVisible() = binding > 0 && client?.terminalVisible() == true && client?.activeTerminalId() == session
@@ -237,7 +246,8 @@ internal class VtEngine private constructor(
         if (!state.eof) mutate(VtMutation.PrimaryOnly(ignore))
     }
     override fun reset() { if (!state.eof) mutate(VtMutation.Reset) }
-    override fun resetPalette() = mutate(VtMutation.Palette(TerminalColors().mCurrentColors.toList()))
+    override fun resetPalette() = setPalette(TerminalColors.COLOR_SCHEME.mDefaultColors)
+    internal fun setPalette(colors: IntArray) = mutate(VtMutation.Palette(colors.toList()))
     override fun setResizeAnchor(row: Int, column: Int) = guarded(Unit) {
         val point = if (row in -state.history until size.rows && column in 0 until size.columns)
             VtPoint(row, column) else null
@@ -364,7 +374,7 @@ internal class VtEngine private constructor(
     }
 
     override fun frame(binding: Long, top: Int, fraction: Float, y1: Int, y2: Int, x1: Int, x2: Int,
-                       selection: IntArray?, tap: IntArray?, highlight: TerminalEngine.Highlight?): DrawSource? =
+                       selection: IntArray?, tap: IntArray?): DrawSource? =
         guarded(null) {
             viewport(binding, top, fraction)
             if (binding != this.binding) return@guarded null
@@ -450,15 +460,14 @@ internal class VtEngine private constructor(
     // The app always supplies a recognizer. Do not scan or reclassify native text in the view.
     override fun wordAt(row: Int, col: Int) = intArrayOf(col, col)
     override fun selectionColumn(row: Int, col: Int, start: Boolean) = col
-    override fun <T> recognizeAt(col: Int, row: Int, recognizer: TerminalEngine.Recognizer<T>): T? =
+    fun <T> recognizeAt(col: Int, row: Int, read: (VtSessionInterface, VtFrameStamp, VtPoint) -> T?): T? =
         guarded(null) {
-            if (recognizer !is NativeRecognition<T>) return@guarded null
             val first = window().stamp
             val viewportRow = row - first.firstRow
             stamped { stamp ->
                 if (stamp.binding != first.binding || stamp.screenEpoch != first.screenEpoch ||
                     stamp.historyGeneration != first.historyGeneration || viewportRow !in 0 until stamp.rowCount) null
-                else recognizer.read(vt, stamp, VtPoint(stamp.firstRow + viewportRow, col))
+                else read(vt, stamp, VtPoint(stamp.firstRow + viewportRow, col))
             }
         }
 
@@ -481,7 +490,6 @@ internal class VtEngine private constructor(
         override fun complete() = result?.complete != false
         override fun focus(suggested: Int) = result?.focused?.toInt() ?: -1
         override fun retainFocus(previous: Search, index: Int) = focus(-1)
-        override fun cellState(focusedIndex: Int, current: Screen, row: Int, col: Int, shift: Long, generation: Long) = 0
 
         fun advance(action: VtFind) {
             if (owner != binding || activeSearch !== this) return
@@ -557,10 +565,8 @@ internal class VtEngine private constructor(
         bytes.copyInto(destination)
         return bytes.size
     }
-    override fun encodeExtraKey(key: TerminalEngine.ExtraKey): String {
-        if (key !is ExtraInput) return ""
-        return encode(key.input())?.decodeToString().orEmpty()
-    }
+    fun encodeExtraKey(key: ExtraInput) = encode(key.input())?.decodeToString().orEmpty()
+
     override fun encodeMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         encode(VtInput.Mouse(button.toUByte(), x, y, pressed))
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) {

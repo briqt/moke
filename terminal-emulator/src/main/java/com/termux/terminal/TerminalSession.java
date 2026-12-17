@@ -156,8 +156,13 @@ public class TerminalSession extends TerminalOutput {
 
     /** 创建 emulator 并启动底层传输。 */
     public void initializeEmulator(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
-        if (mDisposed || mEmulator != null) return;
-        mEmulator = engineFactory.create(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
+        if (mDisposed || mEngineFailed || mEmulator != null) return;
+        try {
+            mEmulator = engineFactory.create(this, columns, rows, cellWidthPixels, cellHeightPixels, mTranscriptRows, mClient);
+        } catch (Exception | LinkageError error) {
+            onEngineFailure();
+            return;
+        }
         mEmulator.setMokeIgnoreAltScreen(mMokeIgnoreAltScreen);
         if (mEngineFailed) return;
         mEmulator.transportStarted();
@@ -244,7 +249,7 @@ public class TerminalSession extends TerminalOutput {
 
     /** Input events may arrive between attaching a session and its first size. */
     public void writeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown) {
-        if (mDisposed) return;
+        if (mDisposed || mFinished) return;
         int count = mEmulator == null
             ? engineFactory.encodeBeforeSize(codePoint, physical, controlDown, altDown, mUtf8InputBuffer)
             : mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);

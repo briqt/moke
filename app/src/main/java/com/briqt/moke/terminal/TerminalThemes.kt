@@ -1,10 +1,11 @@
 package com.briqt.moke.terminal
 
+import com.termux.terminal.TerminalColors
 import java.util.Properties
 
 /**
  * 终端配色方案：16 个 ANSI 色 + 前景/背景 + 一个 UI accent（均为 #rrggbb）。
- * 引擎工厂接收默认调色板，影响随后创建或重置配色的会话。
+ * 更新默认调色板，影响随后创建或重置配色的会话。
  */
 data class TermColorScheme(
     val id: String,
@@ -25,7 +26,7 @@ data class TermColorScheme(
         p["foreground"] = fg
         p["background"] = bg
         ansi.forEachIndexed { i, c -> p["color$i"] = c }
-        terminalEngineFactory.setDefaultPalette(p)
+        TerminalColors.COLOR_SCHEME.updateWith(p)
     }
 }
 

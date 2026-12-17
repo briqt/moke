@@ -73,7 +73,7 @@ import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.PreviewTransport
-import com.briqt.moke.terminal.terminalEngineFactory
+import com.briqt.moke.terminal.VtEngine
 import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
@@ -465,7 +465,7 @@ private fun AppearancePreview(
     val context = LocalContext.current
     val controller = remember { TerminalController(context) }
     val view = remember { TerminalView(context, null).apply { setGlyphPainter(TerminalGlyphs()) } }
-    val session = remember { TerminalSession(PreviewTransport(), 200, controller, terminalEngineFactory) }
+    val session = remember { TerminalSession(PreviewTransport(), 200, controller, VtEngine) }
     val density = LocalDensity.current.density
 
     DisposableEffect(Unit) {

@@ -4,10 +4,8 @@ import com.briqt.moke.core.uniffi.VtExtraKey
 import com.briqt.moke.core.uniffi.VtInput
 import com.briqt.moke.core.uniffi.VtKeyStep
 import com.briqt.moke.core.uniffi.vtConsumeModifiers
-import com.termux.terminal.TerminalEngine
 
-internal class ExtraInput(private val key: KeyId, private val mods: Modifiers) : TerminalEngine.ExtraKey {
-    override fun encode(applicationCursor: Boolean) = mods.encode(key, applicationCursor)
+internal class ExtraInput(private val key: KeyId, private val mods: Modifiers) {
 
     private fun mask(shift: Boolean, ctrl: Boolean, alt: Boolean) =
         (if (shift) 2 else 0) or (if (ctrl) 4 else 0) or (if (alt) 8 else 0)

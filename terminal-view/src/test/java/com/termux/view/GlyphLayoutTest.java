@@ -1,7 +1,5 @@
 package com.termux.view;
 
-import com.termux.terminal.LegacyGlyph;
-
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -36,24 +34,6 @@ public class GlyphLayoutTest {
         assertEquals(1f, origin, EPS);
         assertTrue(origin - scale >= 0);
         assertTrue(origin + 42 * scale <= 50);
-    }
-
-    @Test public void everyBorrowPreconditionIsRequired() {
-        assertTrue(LegacyGlyph.canBorrow(true, 1, true, true, false, false));
-        assertFalse(LegacyGlyph.canBorrow(false, 1, true, true, false, false));
-        assertFalse(LegacyGlyph.canBorrow(true, 2, true, true, false, false));
-        assertFalse(LegacyGlyph.canBorrow(true, 1, false, true, false, false));
-        assertFalse(LegacyGlyph.canBorrow(true, 1, true, false, false, false));
-        assertFalse(LegacyGlyph.canBorrow(true, 1, true, true, true, false));
-        assertFalse(LegacyGlyph.canBorrow(true, 1, true, true, false, true));
-    }
-
-    @Test public void symbolsDoNotIncludeOrdinaryLettersOrCombiningMarks() {
-        assertTrue(LegacyGlyph.isSymbol(0xf015));
-        assertTrue(LegacyGlyph.isSymbol(0x2192));
-        assertFalse(LegacyGlyph.isSymbol('W'));
-        assertFalse(LegacyGlyph.isSymbol(0x4e2d));
-        assertFalse(LegacyGlyph.isSymbol(0x0301));
     }
 
     @Test public void containmentHoldsAcrossSpacingBoundsAndInkBearings() {

@@ -8,7 +8,6 @@ use super::{
 use crate::{Change, Effect, Event, Palette, Point, Size};
 
 pub enum Mutation {
-    TransportStarted,
     Feed {
         bytes: Vec<u8>,
         visible: bool,
@@ -125,7 +124,6 @@ pub(crate) enum Signal {
 
 #[derive(Default)]
 pub(crate) struct Lifecycle {
-    pub(crate) started: bool,
     pub(crate) eof: bool,
     pub(crate) visibility: Option<i64>,
     pub(crate) retired: Option<i64>,
@@ -147,9 +145,6 @@ impl Terminal {
             });
         }
         Ok(())
-    }
-    pub fn fallback_allowed(&self) -> bool {
-        self.native.is_some() && !self.life.started && !self.life.eof
     }
     pub fn clipboard_current(&self, session: &str, epoch: i64, visible: bool) -> Result<bool> {
         self.engine()?;
@@ -190,10 +185,7 @@ impl Terminal {
         if self.life.eof
             && matches!(
                 mutation,
-                Mutation::Feed { .. }
-                    | Mutation::TransportStarted
-                    | Mutation::Reset
-                    | Mutation::PrimaryOnly(_)
+                Mutation::Feed { .. } | Mutation::Reset | Mutation::PrimaryOnly(_)
             )
         {
             return Err(Error::Closed);
@@ -285,7 +277,6 @@ impl Terminal {
             Mutation::Palette(colors) => return self.set_palette(*colors),
             Mutation::PrimaryOnly(enabled) => self.primary_only(enabled)?,
             Mutation::Reset => return self.reset(),
-            Mutation::TransportStarted => self.life.started = true,
             Mutation::Eof => {
                 // Mutations are synchronous. All complete effects have already
                 // been handed off before this barrier. Discard incomplete OSC.

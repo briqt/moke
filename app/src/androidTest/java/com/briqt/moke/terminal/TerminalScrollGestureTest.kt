@@ -592,7 +592,7 @@ class TerminalScrollGestureTest {
         val finished = CountDownLatch(1)
         val transport = MemoryTransport()
         val controller = TerminalController(context, onFinished = { finished.countDown() })
-        val session = TerminalSession(transport, 2_000, controller, terminalEngineFactory)
+        val session = TerminalSession(transport, 2_000, controller, VtEngine)
         val view = TerminalView(context, null)
         var keyboardRequests = 0
 

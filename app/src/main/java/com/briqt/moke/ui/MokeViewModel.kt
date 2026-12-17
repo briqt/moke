@@ -941,8 +941,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun openSession(host: HostSummary): String {
         val epoch = sessions.nextTmuxChoice(host.id)
-        // Wait for the local preference before the first connection, outside the store lock.
-        useLegacyTerminalEngine.first { it != null }
         return storeMutex.withLock { openSessionLocked(host, epoch) }
     }
 
@@ -1335,10 +1333,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun setKeyboardMode(m: KeyboardMode) = viewModelScope.launch { settings.setKeyboardMode(m) }
 
     fun setTmuxScrollSetup(on: Boolean) = viewModelScope.launch { settings.setTmuxScrollSetup(on) }
-
-    // Remove with the legacy terminal engine.
-    val useLegacyTerminalEngine = com.briqt.moke.terminal.legacyTerminalEngine.asStateFlow()
-    fun setUseLegacyTerminalEngine(on: Boolean) = viewModelScope.launch { settings.setUseLegacyTerminalEngine(on) }
 
     fun setConfirmCloseSession(on: Boolean) = viewModelScope.launch { settings.setConfirmCloseSession(on) }
 

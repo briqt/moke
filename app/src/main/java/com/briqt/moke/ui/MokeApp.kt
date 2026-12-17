@@ -180,7 +180,6 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
     val backgroundWakeLock by vm.backgroundWakeLock.collectAsState()
     val autoTrustNewHostKey by vm.autoTrustNewHostKey.collectAsState()
     val terminalAlerts by vm.terminalAlerts.collectAsState()
-    val useLegacyTerminalEngine by vm.useLegacyTerminalEngine.collectAsState()
     val hostKeyRequest by vm.hostKeyRequest.collectAsState()
     val hostKeyChange by vm.hostKeyChange.collectAsState()
     val sshAuthRequests by TailscaleSshAuth.pending.collectAsState()
@@ -816,7 +815,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             }
         }
 
-        is Screen.Appearance -> if (useLegacyTerminalEngine != null) AppearanceScreen(
+        is Screen.Appearance -> AppearanceScreen(
             themeMode = themeMode,
             dynamicColor = dynamicColor,
             onThemeMode = { vm.setThemeMode(it) },
@@ -876,8 +875,6 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
             confirmClose = confirmClose,
             autoTrustNewHostKey = autoTrustNewHostKey,
             terminalAlerts = terminalAlerts,
-            useLegacyTerminalEngine = useLegacyTerminalEngine == true,
-            onUseLegacyTerminalEngine = { vm.setUseLegacyTerminalEngine(it) },
             onTerminalAlerts = { vm.setTerminalAlerts(it) },
             onKeyboardMode = { vm.setKeyboardMode(it) },
             onTmuxScrollSetup = { vm.setTmuxScrollSetup(it) },

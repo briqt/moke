@@ -201,7 +201,7 @@ object KeySeq {
     fun modifier(ctrl: Boolean, alt: Boolean, shift: Boolean): Int =
         1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
 
-    /** 与内核 KeyHandler 一致：无修饰按 DECCKM 发 CSI / SS3，带修饰始终发 `ESC[1;mA`。 */
+    /** 无修饰按 DECCKM 发 CSI / SS3，带修饰始终发 `ESC[1;mA`。 */
     private fun cursor(final: Char, mod: Int, cursorKeysApplication: Boolean): String = when {
         mod != 1 -> "$ESC[1;$mod$final"
         cursorKeysApplication -> "${ESC}O$final"

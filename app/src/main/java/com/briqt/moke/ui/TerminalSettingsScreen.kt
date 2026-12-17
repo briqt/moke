@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwipeVertical
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,7 +67,6 @@ fun TerminalSettingsScreen(
     confirmClose: Boolean,
     autoTrustNewHostKey: Boolean,
     terminalAlerts: Boolean,
-    useLegacyTerminalEngine: Boolean,
     extraKeysLayout: String,
     onOpenExtraKeys: () -> Unit,
     onTerminalAlerts: (Boolean) -> Unit,
@@ -77,7 +75,6 @@ fun TerminalSettingsScreen(
     onKeepScreenOn: (Boolean) -> Unit,
     onBackgroundWakeLock: (Boolean) -> Unit,
     onConfirmClose: (Boolean) -> Unit,
-    onUseLegacyTerminalEngine: (Boolean) -> Unit,
     onAutoTrustNewHostKey: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -311,17 +308,6 @@ fun TerminalSettingsScreen(
                     title = stringResource(R.string.menu_auto_trust_hostkey),
                     checked = autoTrustNewHostKey,
                     onCheckedChange = onAutoTrustNewHostKey,
-                )
-            }
-            SectionHeader(stringResource(R.string.section_compatibility))
-            SettingsGroup {
-                // Remove with the legacy terminal engine.
-                SwitchRow(
-                    icon = Icons.Filled.Terminal,
-                    title = stringResource(R.string.menu_legacy_terminal_engine),
-                    subtitle = stringResource(R.string.menu_legacy_terminal_engine_desc),
-                    checked = useLegacyTerminalEngine,
-                    onCheckedChange = onUseLegacyTerminalEngine,
                 )
             }
         }

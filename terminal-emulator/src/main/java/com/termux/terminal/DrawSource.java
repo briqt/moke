@@ -9,10 +9,7 @@ public interface DrawSource extends AutoCloseable {
     int BLOCK = 0, UNDERLINE = 1, BAR = 2;
     int BOLD = 1, ITALIC = 2, STRIKE = 4, INVISIBLE = 8, BLINK = 16;
     int SELECTED = 1, MATCH = 2, FOCUS = 4, TAP = 8;
-    int TEXT = 0, BOX = 1, ARC = 2, DIAGONAL = 3, BLOCK_ELEMENT = 4, QUADRANTS = 5, SHADE = 6, POWERLINE = 7, GLYPH = 8;
-
-    /** VTF1 primitive and two unsigned byte arguments in low-to-high order. */
-    static int primitive(int kind, int a, int b) { return kind | (a << 8) | (b << 16); }
+    int TEXT = 0, GLYPH = 8;
 
     /** A stale selection or tap was discarded while preparing this draw. */
     default boolean overlayDiscarded() { return false; }
@@ -74,7 +71,7 @@ public interface DrawSource extends AutoCloseable {
         int searchColor();
         boolean cursor();
         int primitive();
-        /** Scalar for a GLYPH run or an optional isolated text symbol, zero otherwise. */
+        /** Scalar for a GLYPH run, zero otherwise. */
         default int glyphCodePoint() { return 0; }
         default int glyphColumns() { return 1; }
         /** Two independent single-column text clusters sharing only their ink. */

@@ -81,8 +81,6 @@ class SettingsStore internal constructor(
     // 首次连接一台新主机时，是否直接信任它的主机密钥（不弹确认）。
     private val autoTrustNewHostKeyKey = booleanPreferencesKey("auto_trust_new_host_key")
     private val terminalAlertsKey = booleanPreferencesKey("terminal_alerts")
-    // Local only. Remove with the legacy terminal engine.
-    private val useLegacyTerminalEngineKey = booleanPreferencesKey("use_legacy_terminal_engine")
     // 静默检查更新：上次检查时间戳 + 已知的最新版本 tag 与其发布页地址（用于跨启动保留"有更新"小圆点与跳转目标）。
     private val lastUpdateCheckKey = androidx.datastore.preferences.core.longPreferencesKey("last_update_check_at")
     private val latestSeenTagKey = stringPreferencesKey("latest_seen_tag")
@@ -410,12 +408,6 @@ class SettingsStore internal constructor(
 
     suspend fun setTmuxScrollSetup(on: Boolean) {
         preferencesStore.edit { it[tmuxScrollSetupKey] = on }
-    }
-
-    val useLegacyTerminalEngine: Flow<Boolean> = safeData.map { it[useLegacyTerminalEngineKey] ?: false }
-
-    suspend fun setUseLegacyTerminalEngine(on: Boolean) {
-        preferencesStore.edit { it[useLegacyTerminalEngineKey] = on }
     }
 
     suspend fun setConfirmCloseSession(on: Boolean) {

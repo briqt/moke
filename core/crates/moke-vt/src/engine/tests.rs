@@ -749,11 +749,7 @@ fn local_reset_once_and_read_after_eof() {
         cell_height: 0,
     };
     let mut t = Terminal::new(size, 6).unwrap();
-    assert!(t.fallback_allowed());
     assert_eq!((t.size.cell_width, t.size.cell_height), (1, 1));
-    t.apply_mutation("test".into(), Mutation::TransportStarted)
-        .unwrap();
-    assert!(!t.fallback_allowed());
     let u = feed_event(
         &mut t,
         b"first\r\nsecond\r\nthird\r\nlast\x1b[?1002;1006;2004;5h",
@@ -845,7 +841,6 @@ fn local_reset_once_and_read_after_eof() {
     assert!(matches!(t.visible_text(&image.stamp), Err(Error::Closed)));
     let mut t = terminal(12, 3);
     feed_event(&mut t, b"x", true, 1);
-    assert!(!t.fallback_allowed());
     t.close().unwrap();
     t.close().unwrap();
 }
@@ -1436,7 +1431,7 @@ fn indicator_conflicts_never_shift_pairing_or_cross_a_row() {
 }
 
 #[test]
-fn text_clusters_and_optional_separators_keep_distinct_borrow_rules() {
+fn text_clusters_and_private_symbols_keep_distinct_borrow_rules() {
     let mut t = terminal(16, 4);
     t.feed("─\u{301} \u{e0d2} \u{e0d4} \u{e0d2}X\u{e0d4}\u{301} \u{e0b0} ".as_bytes())
         .unwrap();

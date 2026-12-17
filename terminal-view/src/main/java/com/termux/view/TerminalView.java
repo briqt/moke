@@ -693,7 +693,7 @@ public final class TerminalView extends View {
             return;
         }
         TerminalSearchHighlight previous = mMokeSearchHighlight;
-        if (mDetached && mEmulator.nativeFrames()) return;
+        if (mDetached) return;
         mEmulator.viewport(mBindingGeneration, mTopRow, (float) mViewport.fraction());
         TerminalEngine.Search res = mEmulator.search(mMokeSearchQuery);
         if (!res.complete()) {
@@ -882,7 +882,7 @@ public final class TerminalView extends View {
     }
 
     private void refreshViewportAnchor() {
-        if (mEmulator == null || (mDetached && mEmulator.nativeFrames())) return;
+        if (mEmulator == null || mDetached) return;
         mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
         if (mViewport.isFollowing()) mEmulator.takeResizeAnchor();
         else mEmulator.setResizeAnchor(mViewport.topRow(), 0);
@@ -1447,7 +1447,7 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (mEmulator == null || mEmulator.failed() || (mDetached && mEmulator.nativeFrames())) {
+        if (mEmulator == null || mEmulator.failed() || mDetached) {
             canvas.drawColor(0XFF000000);
         } else {
             checkInputContext();
@@ -1463,14 +1463,14 @@ public final class TerminalView extends View {
             }
             int[] tap = selSpans == null && !isSelectingText() ? mTapHighlightSpans : null;
             boolean trace = android.os.Trace.isEnabled() && getContext().getApplicationInfo().isProfileableByShell();
-            if (trace) android.os.Trace.beginSection(mEmulator.nativeFrames() ? "Terminal.render.vtf1" : "Terminal.render.java");
+            if (trace) android.os.Trace.beginSection("Terminal.render.vtf1");
             try {
                 DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),
-                    sel[0], sel[1], sel[2], sel[3], selSpans, tap, mMokeSearchHighlight);
+                    sel[0], sel[1], sel[2], sel[3], selSpans, tap);
                 if (frame == null) return;
                 mEmulator.publishFrame(frame);
                 boolean discarded = frame.overlayDiscarded();
-                mRenderer.render(frame, canvas, mEmulator.nativeFrames() ? glyphPainter : null);
+                mRenderer.render(frame, canvas, glyphPainter);
                 if (discarded) forceStopTextSelection();
             } finally {
                 if (trace) android.os.Trace.endSection();
@@ -1965,7 +1965,7 @@ public final class TerminalView extends View {
         mDetached = false;
         if (mEmulator != null) mEmulator.detachView(mBindingGeneration);
         mBindingGeneration = NEXT_BINDING.incrementAndGet();
-        if (mEmulator != null && mEmulator.nativeFrames()) {
+        if (mEmulator != null) {
             // Register the binding now. Leave the reading anchor alone until the viewport is synchronized.
             mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
             if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);

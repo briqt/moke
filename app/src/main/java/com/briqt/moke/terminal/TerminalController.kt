@@ -173,7 +173,7 @@ class TerminalController(
         // this same row that disagrees with [path] is an observed conflict. Either seals everything above [row] so
         // an older report never pairs across a conflict or redraw.
         reports.retainAll { existing ->
-            if (emulator.nativeFrames() && existing.alternate != anchor.alternate) return@retainAll true
+            if (existing.alternate != anchor.alternate) return@retainAll true
             val r = existing.atReport(anchor)
             if (r == null) {
                 false
@@ -300,7 +300,7 @@ class TerminalController(
 
     override fun onNotification(session: TerminalSession, title: String?, body: String?) { onAlert?.invoke(title, body) }
     override fun onColorsChanged(session: TerminalSession) {
-        if (session.emulator?.nativeFrames() == true) view?.invalidate() else view?.onScreenUpdated()
+        view?.invalidate()
     }
     override fun onTerminalCursorStateChange(state: Boolean) {}
     override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
@@ -680,7 +680,7 @@ class TerminalController(
             last.row,
             (last.endCol - 1).coerceAtLeast(last.startCol),
             spans.toRowSpans(),
-            if (v.mEmulator?.nativeFrames() == true) link.hit.copyText else target?.url ?: link.hit.copyText,
+            link.hit.copyText,
         )
     }
 

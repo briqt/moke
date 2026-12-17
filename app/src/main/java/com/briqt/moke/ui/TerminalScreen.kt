@@ -124,6 +124,7 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.BackgroundKeepalive
 import com.briqt.moke.terminal.KeyId
 import com.briqt.moke.terminal.ExtraInput
+import com.briqt.moke.terminal.VtEngine
 import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
@@ -1168,10 +1169,10 @@ private fun KeyboardPanelOverlay(
 
 /**
  * 按当前修饰把一个附加键编码后写入会话，并消费一次性修饰（锁定态保留）。
- * 字节一律经 `KeySeq` 生成——这样 Ctrl+← / Shift+Tab 这类组合才成立。
+ * 引擎就绪后由内核按当前终端模式编码。
  */
 private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
-    val engine = ts.session.emulator
+    val engine = ts.session.emulator as? VtEngine
     val input = ExtraInput(key, mods)
     val bytes = engine?.encodeExtraKey(input) ?: mods.encode(key)
     if (bytes.isNotEmpty()) {
@@ -1179,7 +1180,7 @@ private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modif
         ts.session.write(bytes)
     }
     // 附加键消费掉一次性修饰后必须同步 controller，否则输入法打的下一个字母会被重复加上 Ctrl。
-    return (if (engine?.nativeFrames() == true) input.consumed() else mods.consumeOnce()).also { syncMods(controller, it) }
+    return (if (engine != null) input.consumed() else mods.consumeOnce()).also { syncMods(controller, it) }
 }
 
 /** 点一下切换一次性/关，按住锁定。并把 Ctrl/Alt 同步给 controller（输入法打字那条路要用）。 */

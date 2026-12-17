@@ -146,7 +146,6 @@
     <string name="section_background_notifications">后台与通知</string>
     <string name="section_sessions">会话</string>
     <string name="section_host_verification">主机验证</string>
-    <string name="section_compatibility">兼容</string>
     <string name="menu_appearance">外观</string>
     <string name="menu_appearance_subtitle">主题、配色与字体</string>
     <string name="menu_terminal_input_subtitle">快捷键、会话与后台</string>
@@ -422,8 +421,6 @@
     <string name="menu_ongoing_notification">常驻通知</string>
     <string name="section_ui">界面</string>
     <string name="menu_tmux_scroll_setup">tmux 滚屏</string>
-    <string name="menu_legacy_terminal_engine">使用旧终端引擎</string>
-    <string name="menu_legacy_terminal_engine_desc">仅对新打开的会话生效</string>
     <string name="menu_keep_screen_on">屏幕常亮</string>
     <string name="update_found">发现新版本 %1$s</string>
 

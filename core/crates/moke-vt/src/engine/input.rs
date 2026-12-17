@@ -230,6 +230,16 @@ fn physical(key: &str, mods: u8, state: u32) -> Option<Vec<u8>> {
     };
     named(name, mods, app)
 }
+/// Character input has no mode dependencies, including before the first resize.
+pub fn encode_character(scalar: u32, physical: bool, modifiers: u8) -> Result<Vec<u8>> {
+    Ok(character(
+        char::from_u32(scalar).ok_or(Error::Bounds)?,
+        modifiers,
+        physical,
+        false,
+    ))
+}
+
 fn character(mut c: char, mods: u8, physical: bool, extra: bool) -> Vec<u8> {
     if mods & CTRL != 0 {
         c = match c {
@@ -357,12 +367,7 @@ fn encode(state: u32, size: Size, input: VtInput) -> Result<Option<Vec<u8>>> {
             scalar,
             physical,
             modifiers,
-        } => Some(character(
-            char::from_u32(scalar).ok_or(Error::Bounds)?,
-            modifiers,
-            physical,
-            false,
-        )),
+        } => Some(encode_character(scalar, physical, modifiers)?),
         VtInput::Extra { key, modifiers } => extra(key, modifiers, app, false),
         VtInput::Combo { steps, modifiers } => {
             let single = steps.len() == 1;

@@ -1,8 +1,8 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
-import com.termux.terminal.WcWidth
-import com.termux.terminal.LegacyEngine
+import com.termux.terminal.DrawSource
+import org.junit.After
 import com.termux.terminal.TerminalOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,14 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TerminalLinksTest {
+    private val engines = mutableListOf<VtEngine>()
 
-    private fun isLocal(url: String) = PortForwards.targetOf(url) != null
+    @After fun closeEngines() = engines.forEach { it.close() }
 
-    private fun urlAt(emu: LegacyEngine, col: Int, row: Int): String? =
-        TerminalLinks.hit(emu, col, row, "test", 0, SelectionCaps(true, true, false))?.url
+
+    private fun urlAt(emu: VtEngine, col: Int, row: Int): String? =
+        TerminalLinks.hit(emu, col, row, emu.session, 1, SelectionCaps(true, true, false))?.url
 
     private fun urlAt(text: String, index: Int): String? {
-        val col = text.substring(0, index).codePoints().map { WcWidth.width(it) }.sum()
+        val col = emulator(text.length * 2 + 2, 3, text.take(index)).cursorCol
         val emu = emulator(text.length * 2 + 2, 3, text)
         return urlAt(emu, col, 0)
     }
@@ -51,20 +53,7 @@ class TerminalLinksTest {
         assertNull(urlAt("file:///etc/hosts", 3))
     }
 
-    @Test
-    fun `local addresses`() {
-        assertTrue(isLocal("http://localhost:5173/"))
-        assertTrue(isLocal("http://127.0.0.1:8080/api"))
-        assertTrue(isLocal("http://0.0.0.0:3000"))
-        assertTrue(isLocal("http://[::1]:8000/"))
-        assertTrue(isLocal("HTTP://LOCALHOST"))
-        assertFalse(isLocal("https://example.com/localhost"))
-        assertFalse(isLocal("https://localhost.example.com/"))
-    }
-
-    // ---------- 终端层：真的 LegacyEngine ----------
-
-    private fun emulator(cols: Int, rows: Int, text: String): LegacyEngine {
+    private fun emulator(cols: Int, rows: Int, text: String): VtEngine {
         val out = object : TerminalOutput() {
             override fun write(data: ByteArray, offset: Int, count: Int) {}
             override fun titleChanged(oldTitle: String?, newTitle: String?) {}
@@ -73,7 +62,9 @@ class TerminalLinksTest {
             override fun onBell() {}
             override fun onColorsChanged() {}
         }
-        return LegacyEngine(out, cols, rows, 10, 20, rows * 2, null).also {
+        return VtEngine.open(out, cols, rows, 10, 20, rows * 2, null).also {
+            engines += it
+            it.viewport(1, 0, 0f)
             val b = text.toByteArray(Charsets.UTF_8)
             it.append(b, b.size)
         }
@@ -168,5 +159,56 @@ class TerminalLinksTest {
         val emu = emulator(40, 3, "https://a.com")
         assertNull(urlAt(emu, 30, 0))
         assertNull(urlAt(emu, 0, 2))
+    }
+
+    @Test fun widePrefixAndLinkSurviveReflow() {
+        val url = "https://example.org/a/long/path"
+        val engine = emulator(64, 6, "中文 $url ")
+        engine.resize(16, 6, 10, 20)
+        assertNull(urlAt(engine, 4, 0))
+        assertEquals(url, urlAt(engine, 5, 0))
+        assertEquals(url, urlAt(engine, 0, 1))
+    }
+
+    @Test fun searchMarksFollowHistoryAndNeverLeakToTheAlternateScreen() {
+        val engine = emulator(30, 4, "alpha hit\r\nbeta HIT\r\n")
+        fun marks(top: Int): List<List<Int>> {
+            val frame = checkNotNull(engine.frame(1, top, 0f, -1, -1, -1, -1, null, null)) as VtFrame
+            engine.publishFrame(frame)
+            return frame.use { it.lines.map { line -> List(30) { line.overlays?.get(it)?.toInt() ?: 0 } } }
+        }
+        assertEquals(2, engine.search("hit").count())
+        val before = marks(0)
+        assertEquals(listOf(0, 1, 1, 1, 0).map { it * DrawSource.MATCH }, before[0].subList(5, 10))
+        assertEquals(List(3) { DrawSource.FOCUS }, before[1].subList(5, 8))
+        fun feed(text: String) = text.encodeToByteArray().let { engine.append(it, it.size) }
+        feed("one\r\ntwo\r\nthree\r\n")
+        val shift = engine.screen.historyShift.toInt()
+        assertTrue(shift > 0)
+        assertEquals(before.take(2), marks(-shift).take(2))
+        feed("\u001b[?1049h")
+        assertTrue(marks(0).flatten().all { it == 0 })
+    }
+
+    @Test fun selectionMovesWithHistoryAndRejectsOverwriteOrRebinding() {
+        val caps = SelectionCaps(true, true, true)
+        val engine = emulator(36, 3, "https://example.org/")
+        fun feed(text: String) = text.encodeToByteArray().let { engine.append(it, it.size) }
+        fun ticket() = ContentSelection(engine, 1, 0,
+            checkNotNull(TerminalLinks.hit(engine, 1, 0, engine.session, 1, caps)), caps)
+        val link = ticket()
+        feed("\r\n".repeat(engine.rows))
+        engine.viewport(1, -1, 0f)
+        assertTrue(link.refresh(engine, engine.session, 1, caps))
+        assertEquals(-1, link.hit.spans.first().row)
+        assertFalse(link.refresh(engine, "other", 1, caps))
+        assertFalse(link.refresh(engine, engine.session, 2, caps))
+        feed("\u001b[?1049h\u001b[?1049l")
+        assertFalse(link.refresh(engine, engine.session, 1, caps))
+        feed("\u001b[Hhttps://example.org/   ")
+        engine.viewport(1, 0, 0f)
+        val changed = ticket()
+        feed("\rhttps://example.net/")
+        assertFalse(changed.refresh(engine, engine.session, 1, caps))
     }
 }

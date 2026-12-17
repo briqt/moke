@@ -18,7 +18,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.ui.entityMenuActions
-import com.termux.terminal.LegacyEngine
 import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalTransport
@@ -50,47 +49,37 @@ class VtEngineTest {
         override fun close() {}
     }
 
-    @Test fun defaultAndInitializationFallback() {
+    @Test fun failedInitializationStopsBeforeTransportAndDoesNotRetry() {
         val transport = Transport()
-        val previous = legacyTerminalEngine.value
-        val session = try {
-            legacyTerminalEngine.value = false
-            assertSame(VtFactory, terminalEngineFactory)
-            val normal = TerminalSession(Transport(), 2000, null, terminalEngineFactory)
-            legacyTerminalEngine.value = true
-            assertSame(LegacyEngine.FACTORY, terminalEngineFactory)
-            val legacy = TerminalSession(Transport(), 2000, null, terminalEngineFactory)
-            try {
-                normal.updateSize(20, 4, 0, 0)
-                assertTrue(normal.emulator is VtEngine)
-                legacyTerminalEngine.value = false
-                legacy.updateSize(20, 4, 0, 0)
-                assertTrue(legacy.emulator is LegacyEngine)
-            } finally {
-                normal.dispose()
-                legacy.dispose()
-            }
-            TerminalSession(transport, 50001, null, terminalEngineFactory)
+        val session = TerminalSession(transport, 50001, null, VtEngine)
+        try {
+            session.updateSize(20, 4, 0, 0)
+            session.updateSize(20, 4, 0, 0)
+            assertNull(session.emulator)
+            assertFalse(session.isRunning)
+            assertEquals(0, transport.starts)
         } finally {
-            legacyTerminalEngine.value = previous
+            session.dispose()
         }
-        session.updateSize(20, 4, 0, 0)
-        assertTrue(session.emulator is LegacyEngine)
-        assertEquals(1, transport.starts)
-        session.dispose()
+    }
+
+    @Test fun inputBeforeFirstSizeUsesTheSameCharacterEncoder() {
+        val bytes = ByteArray(5)
+        val size = VtEngine.encodeBeforeSize('a'.code, true, true, true, bytes)
+        assertArrayEquals(byteArrayOf(27, 1), bytes.copyOf(size))
     }
 
     @Test fun sessionThroughNativeBindings() {
         val controller = TerminalController(ApplicationProvider.getApplicationContext<Application>())
         val transport = Transport()
-        val session = TerminalSession(transport, 2000, controller, VtFactory)
+        val session = TerminalSession(transport, 2000, controller, VtEngine)
         session.updateSize(32, 4, 0, 0)
         val engine = session.emulator as VtEngine
         engine.viewport(1, 0, 0f)
         val renderer = TerminalRenderer(16, Typeface.MONOSPACE)
         val canvas = Canvas(Bitmap.createBitmap(512, 128, Bitmap.Config.ARGB_8888))
         fun draw(end: Int = -1) {
-            val frame = checkNotNull(engine.frame(1, 0, 0f, 0, 0, if (end < 0) -1 else 0, end, null, null, null))
+            val frame = checkNotNull(engine.frame(1, 0, 0f, 0, 0, if (end < 0) -1 else 0, end, null, null))
             engine.publishFrame(frame)
             renderer.render(frame, canvas)
         }
@@ -139,7 +128,7 @@ class VtEngineTest {
                 return super.framePart(request).also { if (damaged) it[0] = 0 }
             }
         }
-        val factory = object : TerminalEngine.Factory by VtFactory {
+        val factory = object : TerminalEngine.Factory by VtEngine {
             override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
                                 transcriptRows: Int?, client: com.termux.terminal.TerminalSessionClient?) =
                 VtEngine.connect(events, client, size, native)
@@ -148,7 +137,7 @@ class VtEngineTest {
         val session = TerminalSession(transport, 100, null, factory)
         session.updateSize(12, 3, 8, 16)
         val engine = session.emulator
-        fun frame() = engine.frame(1, 0, 0f, -1, -1, -1, -1, null, null, null)
+        fun frame() = engine.frame(1, 0, 0f, -1, -1, -1, -1, null, null)
         frame().close()
         damaged = true
         engine.append(byteArrayOf(65), 1)
@@ -165,7 +154,7 @@ class VtEngineTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val controller = TerminalController(activity)
         val view = TerminalView(activity, null)
-        val session = TerminalSession(Transport(), 200, controller, VtFactory)
+        val session = TerminalSession(Transport(), 200, controller, VtEngine)
         val clipboard = activity.getSystemService(ClipboardManager::class.java)
         val original = TerminalAlerts.visibleSessionId
         try {
