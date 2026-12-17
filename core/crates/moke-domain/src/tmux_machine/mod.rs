@@ -211,13 +211,26 @@ impl TmuxHub {
                 op_id,
                 waiter_only,
             } => {
-                if self.jobs.get(&op_id).is_some_and(|j| j.source == scope) {
-                    if !waiter_only {
-                        self.cancel(op_id);
+                match self.jobs.get(&op_id).filter(|j| j.source == scope) {
+                    None => false,
+                    Some(_) if waiter_only => true,
+                    Some(j) if j.temp.is_some() => {
+                        // Cancellation releases the temporary owner without reporting
+                        // a failure on the original connection.
+                        if let Some(job) = self.jobs.remove(&op_id) {
+                            self.finish(
+                                job,
+                                Outcome::Session {
+                                    connection_id: None,
+                                },
+                            );
+                        }
+                        true
                     }
-                    true
-                } else {
-                    false
+                    Some(_) => {
+                        self.cancel(op_id);
+                        true
+                    }
                 }
             }
             Eof { scope } => self.end(&scope, false),

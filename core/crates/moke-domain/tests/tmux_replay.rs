@@ -1104,3 +1104,37 @@ fn validated_open_survives_eof_only_on_the_original_route() {
         assert_eq!(r.hub.claim(step.clone(), Some(route)).accepted, matching);
     }
 }
+
+#[test]
+fn cancelled_creation_preserves_the_source_problem() {
+    for line in [13, 17, 29] {
+        let mut r = prefix(CREATE, line);
+        let scope = r.scopes["a"].clone();
+        let (_, before) = r.hub.snapshot(&scope).unwrap();
+        let op_id = *r.requests.keys().next().unwrap();
+        let cancel = I::Cancelled {
+            scope: scope.clone(),
+            op_id,
+            waiter_only: false,
+        };
+        let batch = r.hub.dispatch(cancel.clone());
+        assert!(batch.accepted);
+        assert_eq!(
+            batch
+                .effects
+                .iter()
+                .filter(|e| matches!(e, E::DisposeTemp { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            !batch
+                .effects
+                .iter()
+                .any(|e| matches!(e, E::Published { state, .. } if state.scope == scope))
+        );
+        assert_eq!(r.hub.snapshot(&scope).unwrap().1, before);
+        assert!(r.hub.snapshot(&r.scopes["b"]).is_none());
+        assert!(!r.hub.dispatch(cancel).accepted);
+    }
+}
