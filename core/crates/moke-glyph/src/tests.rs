@@ -175,3 +175,115 @@ fn shades_use_uniform_coverage_and_private_symbols_stay_text() {
         assert!(geometry(cp, cell).prims.is_empty());
     }
 }
+
+const BOX_CELL: Cell = Cell {
+    w: 32,
+    h: 32,
+    light: 4,
+};
+
+fn box_mask(cp: u32) -> Glyph {
+    let glyph = geometry(cp, BOX_CELL);
+    assert!(
+        glyph
+            .prims
+            .iter()
+            .all(|p| matches!(p, Prim::Rect { alpha: 255, .. })),
+        "{cp:x}"
+    );
+    glyph
+}
+
+#[test]
+fn straight_edges_and_dash_counts_match_character_names() {
+    // Frozen Unicode names are independent of both the host runtime and the arm table.
+    let mut names = include_str!("../tests/fixtures/box-names.tsv").lines();
+    for cp in (0x2500..=0x257f).filter(|cp| !(0x256d..=0x2573).contains(cp)) {
+        let (code, name) = names.next().unwrap().split_once('\t').unwrap();
+        assert_eq!(u32::from_str_radix(code, 16).unwrap(), cp);
+        let name = name.strip_prefix("BOX DRAWINGS ").unwrap();
+        let glyph = box_mask(cp);
+        if name.contains("DASH") {
+            let count = match name.split_whitespace().nth(1).unwrap() {
+                "TRIPLE" => 3,
+                "QUADRUPLE" => 4,
+                "DOUBLE" => 2,
+                _ => panic!("{name}"),
+            };
+            let on = |i| {
+                if name.contains("HORIZONTAL") {
+                    ink(&glyph, i, 16)
+                } else {
+                    ink(&glyph, 16, i)
+                }
+            };
+            let runs = (0..32).filter(|&i| on(i) && (i == 0 || !on(i - 1))).count();
+            assert_eq!(runs, count, "{name}");
+            continue;
+        }
+
+        let weight = |word: &str| match word {
+            "SINGLE" | "LIGHT" => Some(1),
+            "HEAVY" => Some(2),
+            "DOUBLE" => Some(3),
+            _ => None,
+        };
+        let inherited = name.split_whitespace().next().and_then(weight);
+        for (side, axis, edge) in [
+            ("LEFT", "HORIZONTAL", 0),
+            ("RIGHT", "HORIZONTAL", 31),
+            ("UP", "VERTICAL", 0),
+            ("DOWN", "VERTICAL", 31),
+        ] {
+            let stroke = name
+                .split(" AND ")
+                .find(|s| s.contains(side) || s.contains(axis))
+                .map(|s| {
+                    s.split_whitespace()
+                        .find_map(weight)
+                        .or(inherited)
+                        .expect(name)
+                });
+            for i in 0..32 {
+                let actual = if axis == "HORIZONTAL" {
+                    ink(&glyph, edge, i)
+                } else {
+                    ink(&glyph, i, edge)
+                };
+                let expected = match stroke {
+                    None => false,
+                    Some(1) => (14..18).contains(&i),
+                    Some(2) => (12..20).contains(&i),
+                    Some(3) => (10..14).contains(&i) || (18..22).contains(&i),
+                    _ => unreachable!(),
+                };
+                assert_eq!(actual, expected, "{name} {side} {i}");
+            }
+        }
+    }
+    assert!(names.next().is_none());
+}
+
+#[test]
+fn junctions_preserve_nested_rails_and_single_branches() {
+    for (ch, expected) in [
+        ('╔', "...../.####/.#.../.#.##/.#.#."),
+        ('╒', "...../..###/..#../..###/..#.."),
+        ('╓', "...../...../.####/.#.#./.#.#."),
+        ('╠', ".#.#./.#.##/.#.../.#.##/.#.#."),
+        ('╪', "..#../#####/..#../#####/..#.."),
+        ('╫', ".#.#./.#.#./#####/.#.#./.#.#."),
+        ('╬', ".#.#./##.##/...../##.##/.#.#."),
+    ] {
+        let glyph = box_mask(ch as u32);
+        for (y, row) in expected.split('/').enumerate() {
+            for (x, mark) in row.chars().enumerate() {
+                assert_eq!(
+                    ink(&glyph, 8 + 4 * x as i32, 8 + 4 * y as i32),
+                    mark == '#',
+                    "{ch} ({x},{y})"
+                );
+            }
+        }
+    }
+}
