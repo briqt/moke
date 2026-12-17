@@ -30,7 +30,6 @@ enum class TmuxProblem {
 class TmuxCoordinator(
     val scope: TmuxScope,
     val intent: TmuxIntent,
-    val scripts: TmuxScripts,
     val bridge: Bridge,
     private val ownerNonce: () -> String?,
     private val requireOwner: Boolean,
@@ -309,7 +308,7 @@ class TmuxCoordinator(
     }
 
     private fun guard(fresh: Fresh, command: String): String = TmuxRemote.guardPeer(
-        scripts, fresh.ticket.nonce, requireOwner, fresh.snapshot.observation.peerBootId, command,
+        fresh.ticket.nonce, requireOwner, fresh.snapshot.observation.peerBootId, command,
     )
 
     private suspend fun readLocked(): Fresh? {
@@ -367,7 +366,7 @@ class TmuxCoordinator(
         val requestId = "r_${ticket.generation}_${clockNanos().toULong().toString(16)}"
         var problem = TmuxProblem.PROBE_UNAVAILABLE
         val observation = try {
-            val output = bridge.observe(TmuxRemote.observe(scripts, requestId, ticket.nonce, requireOwner,
+            val output = bridge.observe(TmuxRemote.observe(requestId, ticket.nonce, requireOwner,
                 ticket.socket, previousServer = ticket.previousServer))
             if (output == null) null else {
                 problem = TmuxProblem.INVALID_RESPONSE

@@ -50,25 +50,23 @@ internal fun sshTmuxStartup(
     startupCommand: String?,
     effectiveStartup: String?,
     observerNonce: String?,
-    scripts: TmuxScripts?,
     observeDefaultShell: Boolean = false,
     capability: () -> TmuxObserverCapability,
 ): TmuxStartup = tmuxStartup(
-    effectiveStartup, observerNonce.takeIf { observeDefaultShell || !startupCommand.isNullOrBlank() }, scripts, capability,
+    effectiveStartup, observerNonce.takeIf { observeDefaultShell || !startupCommand.isNullOrBlank() }, capability,
 )
 
 /** Mosh also uses the default-shell carrier. Failure must preserve the original nullable command. */
 internal fun tmuxStartup(
     effectiveStartup: String?,
     observerNonce: String?,
-    scripts: TmuxScripts?,
     capability: () -> TmuxObserverCapability,
 ): TmuxStartup {
-    if (observerNonce == null || scripts == null) return TmuxStartup(effectiveStartup)
+    if (observerNonce == null) return TmuxStartup(effectiveStartup)
     return runCatching {
         val result = capability()
         if (result == TmuxObserverCapability.Supported)
-            TmuxStartup(TmuxRemote.launch(scripts, observerNonce, effectiveStartup), observerNonce, result)
+            TmuxStartup(TmuxRemote.launch(observerNonce, effectiveStartup), observerNonce, result)
         else TmuxStartup(effectiveStartup, capability = result)
     }.getOrElse { TmuxStartup(effectiveStartup, capability = TmuxObserverCapability.Failure) }
 }

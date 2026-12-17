@@ -59,7 +59,6 @@ class MoshTransport internal constructor(
     /** 经网络连不上时报给会话（需要登录时失败条给出「登录」）。 */
     private val onRecovery: (NetworkRecovery) -> Unit = {},
     private val observerNonce: String? = null,
-    private val tmuxScripts: TmuxScripts? = null,
     private val suppressLogin: Boolean = false,
     private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
@@ -300,7 +299,7 @@ class MoshTransport internal constructor(
         return bootstrapOperation.run(
             connect = { SshConnector(appContext, access).connect(binding, dialHost = bootstrapDialHost, authOwner = authenticationOwner) },
             prepare = { connected ->
-                val startup = tmuxStartup(effectiveStartup, observerNonce, tmuxScripts) { supportsTmuxObserver(connected.exec) }
+                val startup = tmuxStartup(effectiveStartup, observerNonce) { supportsTmuxObserver(connected.exec) }
                 tmuxObserverCapability = startup.capability
                 BootstrapCommand(MoshOrphanGuard.serverCommand(startup.command, instanceNonce), startup.nonce)
             },

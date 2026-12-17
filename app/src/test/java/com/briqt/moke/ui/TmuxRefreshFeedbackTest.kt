@@ -5,7 +5,6 @@ import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxObservation
 import com.briqt.moke.terminal.TmuxProbeKind
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.TmuxUiState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -136,7 +135,7 @@ class TmuxRefreshFeedbackTest {
         var reply = CompletableDeferred<String?>()
         var reads = 0
         val coordinator = TmuxCoordinator(
-            TmuxScope("target", "connection", 1), TmuxIntent.None, TmuxScripts("observer", "probe"),
+            TmuxScope("target", "connection", 1), TmuxIntent.None,
             object : TmuxCoordinator.Bridge {
                 override suspend fun observe(command: String): String? { reads++; return reply.await() }
                 override suspend fun operation(command: String): String? = error("Not a mutation test")

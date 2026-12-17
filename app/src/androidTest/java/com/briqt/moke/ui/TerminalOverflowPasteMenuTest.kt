@@ -27,7 +27,6 @@ import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.attach.Attachments
@@ -140,7 +139,6 @@ class TerminalOverflowPasteMenuTest {
                         displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
-                        scripts = TmuxScripts("", ""),
                         problemText = { "" },
                     ).also {
                         it.dataReady.value = true
@@ -459,7 +457,6 @@ class TerminalOverflowPasteMenuTest {
                         displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
-                        scripts = TmuxScripts("", ""),
                         problemText = { "" },
                     ).also {
                         it.dataReady.value = true

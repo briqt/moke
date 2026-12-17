@@ -5,7 +5,6 @@ import org.junit.Test
 
 class TmuxControlOperationTest {
     private val nonce = "0123456789abcdef0123456789abcdef"
-    private val scripts = TmuxScripts("observer test payload", "probe test payload")
     private val supported = "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n"
 
     @Test fun `capability distinguishes unsupported from malformed truncated conflicting and failed probes`() {
@@ -19,70 +18,41 @@ class TmuxControlOperationTest {
         )) assertEquals(output, TmuxObserverCapability.Failure, parseTmuxObserverCapability(output))
     }
 
-    @Test fun `ordinary SSH startShell and Windows or host configured commands do not even probe`() {
+    @Test fun `ordinary SSH and host commands skip the observer probe`() {
         var probes = 0
         val capability = { probes++; TmuxObserverCapability.Supported }
-        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, null, scripts, capability = capability))
-        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, nonce, scripts, capability = capability))
-        assertEquals(TmuxStartup("powershell.exe"), sshTmuxStartup(null, "powershell.exe", nonce, scripts, capability = capability))
-        assertEquals(TmuxStartup("cmd.exe"), sshTmuxStartup("cmd.exe", "cmd.exe", null, scripts, capability = capability))
-        assertEquals(TmuxStartup(null), sshTmuxStartup(" ", null, nonce, scripts, capability = capability))
+        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, nonce, capability = capability))
+        assertEquals(TmuxStartup("custom"), sshTmuxStartup(null, "custom", nonce, capability = capability))
+        assertEquals(TmuxStartup("custom"), sshTmuxStartup("custom", "custom", null, capability = capability))
+        assertEquals(TmuxStartup(null), sshTmuxStartup(" ", null, nonce, capability = capability))
+        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, null, observeDefaultShell = true, capability = capability))
         assertEquals(0, probes)
     }
 
-    @Test fun `explicit default SSH observation keeps startShell and preserves capability outcome`() {
-        var probes = 0
-        val unsupported = { probes++; TmuxObserverCapability.Unsupported }
-        assertEquals(TmuxStartup(null, capability = TmuxObserverCapability.Unsupported),
-            sshTmuxStartup(null, null, nonce, scripts, observeDefaultShell = true, capability = unsupported))
-        assertEquals(1, probes)
-        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, null, scripts, observeDefaultShell = true) { error("must not probe") })
-        assertEquals(TmuxStartup(null, capability = TmuxObserverCapability.Failure),
-            sshTmuxStartup(null, null, nonce, scripts, observeDefaultShell = true) { error("probe failed") })
-    }
-
-    @Test fun `explicit default SSH observation uses Remote shell carrier not a fabricated login command`() {
-        var probes = 0
-        val result = sshTmuxStartup(null, null, nonce, scripts, observeDefaultShell = true) { probes++; TmuxObserverCapability.Supported }
-        assertEquals(TmuxStartup(TmuxRemote.launch(scripts, nonce, null), nonce, TmuxObserverCapability.Supported), result)
-        assertEquals(1, probes)
-    }
-
-    @Test fun `unsupported or failed SSH capability leaves protocol exec command unchanged`() {
-        val original = "tmux attach-session -t '\$1'"
-        assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Unsupported),
-            sshTmuxStartup(original, original, nonce, scripts) { TmuxObserverCapability.Unsupported })
-        assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Failure),
-            sshTmuxStartup(original, original, nonce, scripts) { error("unsupported shell") })
-        assertEquals(TmuxStartup(original), sshTmuxStartup(original, original, nonce, null) { error("must not probe") })
-    }
-
-    @Test fun `supported explicit SSH startup is exactly the Remote launcher and publishes nonce`() {
-        val original = "tmux attach-session -t '\$1'"
-        val expected = TmuxStartup(TmuxRemote.launch(scripts, nonce, original), nonce, TmuxObserverCapability.Supported)
-        assertEquals(expected, sshTmuxStartup(original, original, nonce, scripts) { TmuxObserverCapability.Supported })
-    }
-
-    @Test fun `unsupported mosh preserves default null carrier and custom command exactly`() {
-        for (original in listOf(null, "printf 'hello'; exec bash -l")) {
-            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Unsupported),
-                tmuxStartup(original, nonce, scripts) { TmuxObserverCapability.Unsupported })
+    @Test fun `SSH selection and explicit startup probe once and use the planned carrier`() {
+        for (original in listOf(null, "custom")) {
+            var probes = 0
+            val result = sshTmuxStartup(original, original, nonce, observeDefaultShell = original == null) {
+                probes++
+                TmuxObserverCapability.Supported
+            }
+            assertEquals(1, probes)
+            assertEquals(TmuxStartup(TmuxRemote.launch(nonce, original), nonce, TmuxObserverCapability.Supported), result)
             assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Failure),
-                tmuxStartup(original, nonce, scripts) { error("capability failed") })
-            assertEquals(TmuxStartup(original), tmuxStartup(original, null, scripts) { error("no nonce") })
+                sshTmuxStartup(original, original, nonce, observeDefaultShell = original == null) { error("probe failed") })
         }
     }
 
-    @Test fun `supported mosh wraps default and command carriers without inventing a shell`() {
-        for (original in listOf(null, "exec tmux attach-session -t '\$1'")) {
-            assertEquals(TmuxStartup(TmuxRemote.launch(scripts, nonce, original), nonce, TmuxObserverCapability.Supported),
-                tmuxStartup(original, nonce, scripts) { TmuxObserverCapability.Supported })
+    @Test fun `shared startup keeps the original command unless the carrier is available`() {
+        for (original in listOf(null, "custom")) {
+            assertEquals(TmuxStartup(original), tmuxStartup(original, null) { error("no nonce") })
+            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Unsupported),
+                tmuxStartup(original, nonce) { TmuxObserverCapability.Unsupported })
+            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Failure),
+                tmuxStartup(original, "invalid") { TmuxObserverCapability.Supported })
+            assertEquals(TmuxStartup(TmuxRemote.launch(nonce, original), nonce, TmuxObserverCapability.Supported),
+                tmuxStartup(original, nonce) { TmuxObserverCapability.Supported })
         }
-    }
-
-    @Test fun `invalid nonce cannot break fallback terminal`() {
-        assertEquals(TmuxStartup(null, capability = TmuxObserverCapability.Failure),
-            tmuxStartup(null, "invalid", scripts) { TmuxObserverCapability.Supported })
     }
 
     private class Command(private val result: () -> SshExecOutcome) : SshExecChannel {

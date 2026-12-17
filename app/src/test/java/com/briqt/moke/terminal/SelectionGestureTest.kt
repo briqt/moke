@@ -659,7 +659,6 @@ class SelectionGestureTest {
         val coordinator = TmuxCoordinator(
             scope = scope,
             intent = TmuxIntent.None,
-            scripts = TmuxScripts("obs", "probe"),
             bridge = object : TmuxCoordinator.Bridge {
                 override suspend fun observe(command: String): String {
                     gate()

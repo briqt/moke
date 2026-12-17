@@ -54,14 +54,12 @@ class TmuxLinuxOwnerTest {
             assertEquals(output, 0, process.exitValue())
             return output
         }
-        val assetRoot = listOf(File("src/main/assets/tmux"), File("app/src/main/assets/tmux")).first { it.isDirectory }
-        val scripts = TmuxScripts(File(assetRoot, "observer.sh").readText(), File(assetRoot, "probe.sh").readText())
         val nonces = listOf("a".repeat(32), "b".repeat(32))
         val owners = mutableListOf<Process>()
         var request = 0
         fun observe(nonce: String): TmuxObservation {
             val id = "owner_${++request}"
-            val output = execute(TmuxRemote.observe(scripts, id, nonce, true, socket))
+            val output = execute(TmuxRemote.observe(id, nonce, true, socket))
             return TmuxRemote.parseObservation(output, id).also { assertNotNull(output, it) }!!
         }
         try {
@@ -70,7 +68,7 @@ class TmuxLinuxOwnerTest {
             assertNotNull(createdOutput, target)
             val observations = nonces.mapIndexed { index, nonce ->
                 val payload = "tmux -N -u -S ${q(socket)} attach-session -t ${q(target!!.id)}"
-                val command = TmuxRemote.launch(scripts, nonce, payload)
+                val command = TmuxRemote.launch(nonce, payload)
                 owners += builder(executable("script")!!.path, "-q", "-f", "-c", command, "/dev/null")
                     .redirectOutput(File(root, "pty-$index")).start()
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -87,7 +85,7 @@ class TmuxLinuxOwnerTest {
             assertNotEquals(observations[0].owner!!.pid, observations[1].owner!!.pid)
             val final = observe(nonces[0])
             assertEquals(2, final.clients.size)
-            val wrongPlatform = execute(TmuxRemote.observe(scripts, "wrong_platform", nonces[0], true, socket,
+            val wrongPlatform = execute(TmuxRemote.observe("wrong_platform", nonces[0], true, socket,
                 target!!.server.copy(startedTicks = -target.server.startedTicks)))
             assertEquals(wrongPlatform, TmuxProbeKind.UNKNOWN, TmuxRemote.parseObservation(wrongPlatform, "wrong_platform")?.kind)
             val record = File(root, ".moke-tty-${nonces[0]}/record")
@@ -113,8 +111,8 @@ class TmuxLinuxOwnerTest {
             assertEquals(TmuxProbeKind.READY, observe(nonces[0]).kind)
             // Exercise the complete nested guard as actually sent, including its argv size,
             // repeated live owner proof, frozen server/session and complete operation ACK.
-            val rename = TmuxRemote.guardPeer(scripts, nonces[0], true, final.peerBootId,
-                TmuxRemote.rename(target!!, "owner-renamed"))
+            val rename = TmuxRemote.guardPeer(nonces[0], true, final.peerBootId,
+                TmuxRemote.rename(target, "owner-renamed"))
             val renamed = execute(rename)
             assertEquals(renamed, TmuxOperationCode.OK, TmuxRemote.parseOperation(renamed)?.code)
             assertEquals("owner-renamed", observe(nonces[0]).sessions.single().name)

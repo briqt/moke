@@ -24,7 +24,6 @@ import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
 import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxRemote
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.execTmuxChannel
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -139,13 +138,12 @@ class SftpSession(
 
     /** Probes the witnessed non-tmux shell working directory over the already-open SSH connection. */
     internal fun probeWitnessedShellCwd(
-        scripts: TmuxScripts,
         nonce: String,
         expectedOwner: TmuxOwnerProof?,
     ): String? {
         client()
         val exec = conn.get()?.exec ?: return null
-        val output = runCatching { execTmuxChannel(exec, TmuxRemote.shellCwd(scripts, nonce)) }.getOrNull() ?: return null
+        val output = runCatching { execTmuxChannel(exec, TmuxRemote.shellCwd(nonce)) }.getOrNull() ?: return null
         return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
     }
 

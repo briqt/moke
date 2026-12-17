@@ -1062,7 +1062,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             val nonce = tc?.tmuxNonce?.takeIf { it.isNotBlank() }
             if (nonce != null && tc.tmuxObserverCapability != TmuxObserverCapability.Unsupported) {
                 val expectedOwner = (tmuxNow.presence as? TmuxPresence.Shell)?.owner
-                val shellPath = connection.probeWitnessedShellCwd(from.scripts, nonce, expectedOwner)
+                val shellPath = connection.probeWitnessedShellCwd(nonce, expectedOwner)
                 fun shellStillCurrent(): Boolean {
                     val latest = from.tmuxState.value
                     return sessionEligible() && latest.currentBinding == null && latest.presence !is TmuxPresence.Ended

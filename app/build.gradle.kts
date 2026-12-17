@@ -96,6 +96,7 @@ android {
         if (validation) getByName("release").manifest.srcFile(profilingManifest)
 
         getByName("test").resources.directories.add("../core/crates/moke-domain/tests/fixtures")
+        getByName("test").resources.directories.add("../core/crates/moke-domain/src/tmux_plan/scripts")
         getByName("test").resources.directories.add("../core/crates/moke-text/tests/fixtures")
         getByName("test").resources.directories.add("../core/crates/moke-ssh/tests/fixtures")
         getByName("main") {

@@ -39,7 +39,6 @@ import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxPane
 import com.briqt.moke.terminal.TmuxPaneSnapshot
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.TmuxServerId
 import com.briqt.moke.terminal.TmuxSessionRef
 import com.briqt.moke.ui.AttachmentOverlay
@@ -102,7 +101,7 @@ class AttachmentInsertionTest {
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
         displayTitleState = MutableStateFlow(""), alive = MutableStateFlow(true), startedAt = 0,
-        scripts = TmuxScripts("", ""), problemText = { "" },
+        problemText = { "" },
     )
     private val ts = target()
     private val uploads = AttachmentUploads(app, scope) { it === ts }

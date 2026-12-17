@@ -72,7 +72,6 @@ class TermSession(
     private val displayTitleState: MutableStateFlow<String>,
     val alive: StateFlow<Boolean>,
     val startedAt: Long,
-    val scripts: TmuxScripts,
     problemText: (TmuxProblem) -> String,
     val copyMark: String? = null,
     @Volatile var rememberEpoch: Long = 0L,
@@ -126,7 +125,6 @@ class TermSession(
     val tmuxCoordinator = TmuxCoordinator(
         scope = scopeKey,
         intent = tmuxIntent,
-        scripts = scripts,
         bridge = object : TmuxCoordinator.Bridge {
             override suspend fun observe(command: String): String? = withContext(Dispatchers.IO) {
                 transport.exec(command)
@@ -197,7 +195,6 @@ class SessionManager(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val scripts by lazy { TmuxScripts.load(appContext) }
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private val networkEpochs = ConcurrentHashMap<String, AtomicLong>()
     internal val connectionAccess = ConnectionAccess(hostStore, networkStore, keyStore, storeMutex, ::networkEpoch)
@@ -293,12 +290,12 @@ class SessionManager(
             )
             mosh -> MoshTransport(
                 host, appContext, jumpHost, command, network, onRecovery,
-                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer, tmuxScripts = scripts,
+                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer,
             )
             else -> SshTransport(
                 host = host, context = appContext, jumpHost = jumpHost, network = network,
                 expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
-                observerNonce = observer, tmuxScripts = scripts, observeDefaultShell = observeTmux,
+                observerNonce = observer, observeDefaultShell = observeTmux,
             )
         }
         controller.engineId = id
@@ -311,7 +308,7 @@ class SessionManager(
             scopeKey = scopeKey, sshInsteadOfMosh = fallbackToSsh,
             tmuxIntent = actualIntent, title = title.asStateFlow(), baseTitleState = MutableStateFlow(base),
             customTitle = custom, displayTitleState = display, alive = alive.asStateFlow(),
-            startedAt = System.currentTimeMillis(), scripts = scripts,
+            startedAt = System.currentTimeMillis(),
             problemText = { appContext.tmuxProblemText(it) },
             copyMark = carryFrom?.takeIf { sameTarget }?.let { nextCopyMark(host.id) }, rememberEpoch = rememberEpoch,
             customPrefix = prefix, keepAliveEligible = keepAliveEligible,
@@ -411,7 +408,7 @@ class SessionManager(
                 val connection = ts.transport as? TmuxConnection
                 if (connection == null) null else runCatching {
                     connection.execTmuxOperation(TmuxRemote.guardPeer(
-                        ts.scripts, connection.tmuxNonce, connection.tmuxOwnerRequired, binding.server.bootId,
+                        connection.tmuxNonce, connection.tmuxOwnerRequired, binding.server.bootId,
                         TmuxRemote.scrollSetup(binding.session),
                     ))?.let(TmuxRemote::parseOperation)
                 }.getOrNull()

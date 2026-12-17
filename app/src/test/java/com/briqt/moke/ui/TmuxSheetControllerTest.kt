@@ -7,7 +7,6 @@ import com.briqt.moke.terminal.TmuxPhase
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.TmuxProbeKind
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.TmuxServerId
 import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.TmuxSnapshot
@@ -58,7 +57,7 @@ class TmuxSheetControllerTest {
         val state = MutableStateFlow(TmuxUiState())
         var ready = false
         var output: suspend () -> String? = { result.await() }
-        val coordinator = TmuxCoordinator(source, TmuxIntent.None, TmuxScripts("observer", "probe"),
+        val coordinator = TmuxCoordinator(source, TmuxIntent.None,
             object : TmuxCoordinator.Bridge {
                 override suspend fun observe(command: String): String? = output()
                 override suspend fun operation(command: String): String? = error("not an action")
@@ -325,7 +324,7 @@ class TmuxSheetControllerTest {
                 peerBootId = server.bootId, defaultSocketPath = server.socketPath)
             val state = MutableStateFlow(TmuxUiState(phase = TmuxPhase.READY, sessions = listOf(row),
                 snapshot = TmuxSnapshot(source, 1, observation, verified = true), presence = TmuxPresence.Unknown()))
-            val coordinator = TmuxCoordinator(source, TmuxIntent.None, TmuxScripts("observer", "probe"),
+            val coordinator = TmuxCoordinator(source, TmuxIntent.None,
                 object : TmuxCoordinator.Bridge {
                     override suspend fun observe(command: String): String? = error("not observing")
                     override suspend fun operation(command: String): String? = error("not mutating")

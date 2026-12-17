@@ -10,7 +10,6 @@ import org.junit.Test
 
 // type: executable pinned socket path regression tests
 class TmuxRemoteSocketTest {
-    private val scripts = TmuxScripts("", "")
     private fun q(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
     private inner class Host(realTmux: Boolean = false) : AutoCloseable {
@@ -81,7 +80,7 @@ class TmuxRemoteSocketTest {
 
         fun observe(path: String? = null, tmpBase: File = base, previous: TmuxServerId? = null): TmuxObservation {
             val id = "socket_${++request}"
-            val output = execute(TmuxRemote.observe(scripts, id, null, false, path, previous), tmpBase)
+            val output = execute(TmuxRemote.observe(id, null, false, path, previous), tmpBase)
             return TmuxRemote.parseObservation(output, id).also { assertNotNull(output, it) }!!
         }
 

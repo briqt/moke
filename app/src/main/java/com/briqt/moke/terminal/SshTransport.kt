@@ -44,7 +44,6 @@ class SshTransport internal constructor(
      */
     private val startupCommand: String? = null,
     private val observerNonce: String? = null,
-    private val tmuxScripts: TmuxScripts? = null,
     /** Only the explicit tmux picker/create path may observe a default login shell. */
     private val observeDefaultShell: Boolean = false,
     private val suppressLogin: Boolean = false,
@@ -132,7 +131,7 @@ class SshTransport internal constructor(
                     disconnect = RustSshConnection::close,
                     openChannel = { conn ->
                         val startup = sshTmuxStartup(
-                            startupCommand, effectiveStartup, observerNonce, tmuxScripts,
+                            startupCommand, effectiveStartup, observerNonce,
                             observeDefaultShell = observeDefaultShell,
                         ) { supportsTmuxObserver(conn.exec) }
                         conn.openShell(windowSize.current(), startup.command).also {

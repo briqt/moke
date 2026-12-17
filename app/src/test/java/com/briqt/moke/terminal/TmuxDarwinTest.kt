@@ -99,7 +99,9 @@ class TmuxDarwinTest {
             "proc" -> "['proc','200']"
             else -> "['owner','200',nonce]"
         }
-        val program = bridge + "\n" + TmuxDarwin.native +
+        val native = tmuxScript("darwin.sh")
+            .substringAfter("<<'MOKE_DARWIN_NATIVE'\n").substringBefore("\nMOKE_DARWIN_NATIVE\n")
+        val program = bridge + "\n" + native +
             "\nconst result = run($args); console.log(result); console.log(targetArgvReads);"
         val process = ProcessBuilder("node", "-e", program, scenario).redirectErrorStream(true).start()
         assertTrue(process.waitFor(10, TimeUnit.SECONDS))
@@ -162,7 +164,7 @@ class TmuxDarwinTest {
     @Test fun `ready data with unsupported failed or missing owner capability never stays pending`() = runBlocking {
         for (capability in listOf(TmuxObserverCapability.Unsupported, TmuxObserverCapability.Failure, null)) {
             val state = MutableStateFlow(TmuxUiState())
-            val coordinator = TmuxCoordinator(TmuxScope("target", "source"), TmuxIntent.None, TmuxScripts("", ""),
+            val coordinator = TmuxCoordinator(TmuxScope("target", "source"), TmuxIntent.None,
                 object : TmuxCoordinator.Bridge {
                     override suspend fun observe(command: String): String? = error("must not probe without carrier")
                     override suspend fun operation(command: String): String? = error("must not mutate")
@@ -181,15 +183,14 @@ class TmuxDarwinTest {
         val observed = TmuxRemote.parseObservation(frame().lineSequence()
             .filterNot { it.startsWith("${p}OWNER|") }.joinToString("\n"), "darwin")!!
         val state = MutableStateFlow(TmuxUiState())
-        val scripts = TmuxScripts("", "")
-        val startup = sshTmuxStartup(null, null, nonce, scripts, observeDefaultShell = true) { TmuxObserverCapability.Failure }
+        val startup = sshTmuxStartup(null, null, nonce, observeDefaultShell = true) { TmuxObserverCapability.Failure }
         assertNull(startup.command)
         assertNull(startup.nonce)
         assertEquals(TmuxObserverCapability.Failure, startup.capability)
         var ready = false
         var networkRecovered = false
         var observations = 0
-        val coordinator = TmuxCoordinator(TmuxScope("target", "ssh-source"), TmuxIntent.None, scripts,
+        val coordinator = TmuxCoordinator(TmuxScope("target", "ssh-source"), TmuxIntent.None,
             object : TmuxCoordinator.Bridge {
                 override suspend fun observe(command: String): String? {
                     observations++
@@ -220,7 +221,7 @@ class TmuxDarwinTest {
         val directory = Files.createTempDirectory("moke-platform-").toFile()
         try {
             File(directory, "uname").apply { writeText("#!/bin/sh\nprintf 'FreeBSD\\n'\n"); setExecutable(true) }
-            val builder = ProcessBuilder("/bin/sh", "-c", TmuxRemote.observe(TmuxScripts("", ""), "other", null, false))
+            val builder = ProcessBuilder("/bin/sh", "-c", TmuxRemote.observe("other", null, false))
             builder.environment()["PATH"] = directory.path + File.pathSeparator + System.getenv("PATH")
             val process = builder.redirectErrorStream(true).start()
             assertTrue(process.waitFor(10, TimeUnit.SECONDS))

@@ -104,7 +104,7 @@ class TmuxCoordinatorTest {
         var now = 10L
         val bridge = FakeBridge().apply { observation = observed(owner = proof) }
         val state = MutableStateFlow(initial)
-        val coordinator = TmuxCoordinator(source, intent, TmuxScripts("observer", "probe"), bridge,
+        val coordinator = TmuxCoordinator(source, intent, bridge,
             { currentNonce }, required, { ready }, { alive }, state, { it.name }, { now },
             if (injectObservation) { _, _ -> bridge.observation } else TmuxRemote::parseObservation)
         suspend fun select(session: TmuxSession = first): TmuxSelection {
@@ -1059,7 +1059,7 @@ class TmuxCoordinatorTest {
         f.select()
         assertNotNull(f.state.value.currentBinding)
         f.bridge.commandObservation = { command, request ->
-            val withPreviousBirth = TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+            val withPreviousBirth = TmuxRemote.observe(request, nonce, true,
                 server.socketPath, previousServer = server)
             // Simulate the Remote contract: only a supplied previous birth can distinguish
             // a still-live server behind an unavailable control socket from genuine absence.
@@ -1082,7 +1082,7 @@ class TmuxCoordinatorTest {
         val f = Fixture()
         f.select()
         f.bridge.commandObservation = { command, request ->
-            assertEquals(TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+            assertEquals(TmuxRemote.observe(request, nonce, true,
                 server.socketPath, previousServer = server), command)
             observed(TmuxProbeKind.NO_SERVER)
         }
@@ -1098,7 +1098,7 @@ class TmuxCoordinatorTest {
     @Test fun explicitOpenSuppliesPreviousBirthBeforeAnyLocalAttachmentWitness() = runBlocking {
         val f = Fixture(TmuxIntent.Open(first.ref(server)))
         f.bridge.commandObservation = { command, request ->
-            assertEquals(TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+            assertEquals(TmuxRemote.observe(request, nonce, true,
                 server.socketPath, previousServer = server), command)
             observed(TmuxProbeKind.UNKNOWN)
         }
@@ -1119,7 +1119,7 @@ class TmuxCoordinatorTest {
             assertNull(f.state.value.lastBinding)
             assertTrue(f.state.value.snapshot!!.verified)
             f.bridge.commandObservation = { command, request ->
-                assertEquals(TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+                assertEquals(TmuxRemote.observe(request, nonce, true,
                     server.socketPath, previousServer = null), command)
                 f.bridge.observation
             }
@@ -1138,7 +1138,7 @@ class TmuxCoordinatorTest {
             sessions = observation.sessions, snapshot = TmuxSnapshot(scope, 4, observation, true),
             presence = TmuxPresence.Attached(binding), lastBinding = binding))
         f.bridge.commandObservation = { command, request ->
-            assertEquals(TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+            assertEquals(TmuxRemote.observe(request, nonce, true,
                 actualServer.socketPath, previousServer = actualServer), command)
             observation
         }
@@ -1153,7 +1153,7 @@ class TmuxCoordinatorTest {
             snapshot = TmuxSnapshot(foreign, 4, observed(), true),
             presence = TmuxPresence.Attached(binding), lastBinding = binding))
         f.bridge.commandObservation = { command, request ->
-            assertEquals(TmuxRemote.observe(TmuxScripts("observer", "probe"), request, nonce, true,
+            assertEquals(TmuxRemote.observe(request, nonce, true,
                 socketPath = null, previousServer = null), command)
             observed()
         }
@@ -1489,7 +1489,7 @@ class TmuxCoordinatorTest {
         }
         val state = MutableStateFlow(TmuxUiState())
         var nonceReads = 0
-        val coordinator = TmuxCoordinator(scope, TmuxIntent.None, TmuxScripts("observer", "probe"), bridge,
+        val coordinator = TmuxCoordinator(scope, TmuxIntent.None, bridge,
             ownerNonce = {
                 if (++nonceReads == 3) {
                     state.value = state.value.copy(restoreMissing = true, presence = TmuxPresence.Pending,
@@ -1702,7 +1702,7 @@ class TmuxCoordinatorTest {
         val failure = AtomicReference<Throwable?>()
         val state = MutableStateFlow(TmuxUiState())
         val bridge = FakeBridge()
-        val coordinator = TmuxCoordinator(scope, TmuxIntent.None, TmuxScripts("observer", "probe"), bridge,
+        val coordinator = TmuxCoordinator(scope, TmuxIntent.None, bridge,
             { nonce }, true, { true }, { true }, state, { it.name }, { 1L }, { output, request ->
                 val parsed = TmuxRemote.parseObservation(output, request)
                 entered.countDown()

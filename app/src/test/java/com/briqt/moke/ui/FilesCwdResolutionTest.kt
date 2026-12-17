@@ -4,7 +4,6 @@ import com.briqt.moke.data.FilesSort
 import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxRemote
 import com.briqt.moke.terminal.TmuxScope
-import com.briqt.moke.terminal.TmuxScripts
 import com.briqt.moke.terminal.sftp.DecodedText
 import com.briqt.moke.terminal.sftp.LineEnding
 import com.briqt.moke.terminal.sftp.RemoteEntry
@@ -90,11 +89,6 @@ class FilesCwdResolutionTest {
             .firstOrNull { it.isFile && it.canExecute() }
         if (!File("/proc/sys/kernel/random/boot_id").isFile || scriptBin == null) return
 
-        val assetRoot = listOf(File("src/main/assets/tmux"), File("app/src/main/assets/tmux")).first { it.isDirectory }
-        val scripts = TmuxScripts(
-            observer = File(assetRoot, "observer.sh").readText(),
-            probe = File(assetRoot, "probe.sh").readText(),
-        )
         val root = Files.createTempDirectory("moke-shell-cwd-").toFile().canonicalFile
         Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwx------"))
         val realWorkDir = File(root, "real-project").apply { mkdirs() }
@@ -119,14 +113,13 @@ class FilesCwdResolutionTest {
         }
 
         // Absent witness returns UNAVAILABLE -> null.
-        val missingOut = runSh(TmuxRemote.shellCwd(scripts, nonce))
+        val missingOut = runSh(TmuxRemote.shellCwd(nonce))
         assertNull(TmuxRemote.parseShellCwd(missingOut, nonce))
 
         // Launch witnessed observer.sh in a real PTY whose child shell cd's into symlinkDir.
         val qSymlink = "'" + symlinkDir.path.replace("'", "'\\''") + "'"
         val qMarker = "'" + readyMarker.path.replace("'", "'\\''") + "'"
         val launchCmd = TmuxRemote.launch(
-            scripts = scripts,
             nonce = nonce,
             originalCommand = "cd $qSymlink && : > $qMarker && sleep 30",
         )
@@ -140,7 +133,7 @@ class FilesCwdResolutionTest {
             }
             assertTrue("PTY child shell did not reach ready state", readyMarker.isFile)
 
-            val output = runSh(TmuxRemote.shellCwd(scripts, nonce))
+            val output = runSh(TmuxRemote.shellCwd(nonce))
             val resolved = TmuxRemote.parseShellCwd(output, nonce)
             assertEquals(realWorkDir.canonicalPath, resolved)
         } finally {

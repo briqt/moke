@@ -110,7 +110,7 @@ class TmuxDarwinShellTest {
             execute(adapt(command), socketBase = socketBase)
 
         val core = "moke_uint() { case \"\$1\" in ''|*[!0-9]*) return 1;; esac; }\n" +
-            "moke_restore_locale() { :; }\n" + TmuxDarwin.core
+            "moke_restore_locale() { :; }\n" + tmuxScript("darwin.sh")
                 .replace("/usr/bin/stat", stat.path).replace("/usr/bin/osascript", native.path)
 
         fun publish(value: String = ownerRow + "\n") {
@@ -136,7 +136,7 @@ class TmuxDarwinShellTest {
             return process.exitValue() to process.inputStream.bufferedReader().readText()
         }
         fun probe(scenario: String = "good", birth: String = "-1700000000123456", tmp: File = base) =
-            execute(TmuxDarwin.probe, scenario, birth, tmp, args = arrayOf(nonce)).let { (code, output) -> assertEquals(output, 0, code); output }
+            execute(tmuxScript("darwin_probe.sh"), scenario, birth, tmp, args = arrayOf(nonce)).let { (code, output) -> assertEquals(output, 0, code); output }
 
         override fun close() {
             if (Files.isSymbolicLink(alias.toPath())) Files.delete(alias.toPath())
@@ -205,12 +205,12 @@ class TmuxDarwinShellTest {
             val (code, directoryId) = host.execute(body)
             assertEquals(directoryId, 0, code)
             assertTrue(directoryId, directoryId.endsWith(":40700\n"))
-            val (_, proof) = host.execute(TmuxDarwin.probe + "\nprintf '%s\\n' \"\$first_record_id\"", args = arrayOf(nonce))
+            val (_, proof) = host.execute(tmuxScript("darwin_probe.sh") + "\nprintf '%s\\n' \"\$first_record_id\"", args = arrayOf(nonce))
             assertTrue(proof, proof.lineSequence().any { it.contains(":100600:") })
         }
         Host().use { host ->
             val payload = "chmod 4600 ${q(host.record.path)}; exit 7"
-            assertEquals(7, host.execute(TmuxDarwin.observer, args = arrayOf(nonce, "command", payload)).first)
+            assertEquals(7, host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
             assertTrue("cleanup must not remove a record with changed special mode bits", host.record.isFile)
         }
     }
@@ -229,9 +229,7 @@ class TmuxDarwinShellTest {
     @Test fun `complete production observation and peer guard use exactly one platform owner probe`() {
         Host().use { host ->
             host.publish()
-            val assets = listOf(File("src/main/assets/tmux"), File("app/src/main/assets/tmux")).first { it.isDirectory }
-            val scripts = TmuxScripts(File(assets, "observer.sh").readText(), File(assets, "probe.sh").readText())
-            val (code, output) = host.production(TmuxRemote.observe(scripts, "full_darwin", nonce, true))
+            val (code, output) = host.production(TmuxRemote.observe("full_darwin", nonce, true))
             assertEquals(output, 0, code)
             val observation = TmuxRemote.parseObservation(output, "full_darwin")
             assertNotNull(output, observation)
@@ -242,7 +240,7 @@ class TmuxDarwinShellTest {
             assertFalse(output, output.lineSequence().any { it == "UNKNOWN" })
             assertTrue(TmuxCoordinatorRules.verified(observation, nonce, true, null))
             val operation = "printf '__MOKE_TMUX_V1__|OP_BEGIN\\n__MOKE_TMUX_V1__|RESULT|OK\\n__MOKE_TMUX_V1__|OP_END|0\\n'"
-            val (guardCode, guarded) = host.production(TmuxRemote.guardPeer(scripts, nonce, true, boot, operation))
+            val (guardCode, guarded) = host.production(TmuxRemote.guardPeer(nonce, true, boot, operation))
             assertEquals(guarded, 0, guardCode)
             assertEquals(guarded, TmuxOperationCode.OK, TmuxRemote.parseOperation(guarded)?.code)
         }
@@ -305,15 +303,22 @@ class TmuxDarwinShellTest {
         }
     }
 
+    private fun previousServer(server: TmuxServerId): String {
+        val command = TmuxRemote.observe("prior", null, false, previousServer = server)
+        return command.replace("'\\''", "'")
+            .substringAfterLast("if [ \"\$moke_platform\" = Darwin ]; then\n")
+            .substringBefore("\nfi\ncommand -v tmux")
+    }
+
     @Test fun `prior process disappearance requires ESRCH or different tagged birth not permissions`() {
         Host().use { host ->
             val server = TmuxServerId(200, 1700000000, "/private/tmp/tmux-${host.uid}/default", boot, -1700000000123456, 1, 2)
-            val body = TmuxDarwin.previousServer(server) + "\nmoke_prior_gone; printf '%s\\n' \"\$?\""
+            val body = previousServer(server) + "\nmoke_prior_gone; printf '%s\\n' \"\$?\""
             assertEquals("1\n", host.execute(body).second)
             assertEquals("0\n", host.execute(body, birth = "-1700000001123456").second)
             assertEquals("0\n", host.execute(body, scenario = "absent").second)
             assertEquals("2\n", host.execute(body, scenario = "permission").second)
-            val wrongPlatform = TmuxDarwin.previousServer(server.copy(startedTicks = 1234)) +
+            val wrongPlatform = previousServer(server.copy(startedTicks = 1234)) +
                 "\nmoke_prior_gone; printf '%s\\n' \"\$?\""
             assertEquals("2\n", host.execute(wrongPlatform).second)
         }
@@ -322,7 +327,7 @@ class TmuxDarwinShellTest {
     @Test fun `observer atomically publishes before payload preserves exit code and cleans only its record`() {
         Host().use { host ->
             val payload = "test -f ${q(host.record.path)} && printf 'PUBLISHED\\n'; exit 7"
-            val result = host.execute(TmuxDarwin.observer, args = arrayOf(nonce, "command", payload))
+            val result = host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload))
             assertEquals(7, result.first)
             assertEquals("PUBLISHED\n", result.second)
             assertFalse(host.recordDir.exists())
@@ -331,7 +336,7 @@ class TmuxDarwinShellTest {
             val original = host.recordDir.path + ".original"
             val payload = "mv ${q(host.recordDir.path)} ${q(original)}; mkdir -m 700 ${q(host.recordDir.path)}; " +
                 "printf 'replacement\\n' > ${q(host.record.path)}; exit 7"
-            assertEquals(7, host.execute(TmuxDarwin.observer, args = arrayOf(nonce, "command", payload)).first)
+            assertEquals(7, host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
             assertEquals("replacement\n", host.record.readText())
             assertTrue(File(original, "record").isFile)
         }
