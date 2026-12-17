@@ -1220,31 +1220,36 @@ fn reuse_requires_a_fresh_route_before_ticket_transfer() {
     }
 }
 
+fn ready_session(uses_mosh: bool, persistent: bool) -> (TmuxHub, TmuxScope) {
+    let mut hub = TmuxHub::new();
+    let scope = TmuxScope {
+        target_stamp: "route".into(),
+        connection_id: "a".into(),
+        network_epoch: 4,
+    };
+    let connection = TmuxRegistration {
+        scope: scope.clone(),
+        host_id: "shared".into(),
+        network_id: Some("network".into()),
+        intent: TmuxIntent::None,
+        ready: Some(TmuxReady {
+            nonce: None,
+            require_owner: uses_mosh,
+            capability: None,
+        }),
+        ticket: 0,
+        persistent,
+        uses_mosh,
+        ssh_fallback: false,
+    };
+    assert!(hub.dispatch(I::Register { connection }).accepted);
+    (hub, scope)
+}
+
 #[test]
 fn plain_ssh_distinguishes_profile_edits_from_network_invalidation() {
     for (uses_mosh, persistent) in [(false, false), (false, true), (true, false)] {
-        let mut hub = TmuxHub::new();
-        let scope = TmuxScope {
-            target_stamp: "route".into(),
-            connection_id: "a".into(),
-            network_epoch: 4,
-        };
-        let connection = TmuxRegistration {
-            scope: scope.clone(),
-            host_id: "shared".into(),
-            network_id: Some("network".into()),
-            intent: TmuxIntent::None,
-            ready: Some(TmuxReady {
-                nonce: None,
-                require_owner: uses_mosh,
-                capability: None,
-            }),
-            ticket: 0,
-            persistent,
-            uses_mosh,
-            ssh_fallback: false,
-        };
-        assert!(hub.dispatch(I::Register { connection }).accepted);
+        let (mut hub, scope) = ready_session(uses_mosh, persistent);
         for stamp in ["other", "route"] {
             hub.dispatch(I::RouteChanged {
                 scope: scope.clone(),
@@ -1260,5 +1265,84 @@ fn plain_ssh_distinguishes_profile_edits_from_network_invalidation() {
         });
         let (_, view) = hub.snapshot(&scope).unwrap();
         assert!(view.target_changed && !view.can_open);
+    }
+}
+
+#[test]
+fn first_observation_rechecks_an_earlier_route_edit() {
+    for restore_before_reply in [false, true] {
+        let (mut hub, scope) = ready_session(false, false);
+        hub.dispatch(I::Tick { now_ns: 10 });
+        let change = |stamp: &str| I::RouteChanged {
+            scope: scope.clone(),
+            stamp: Some(stamp.into()),
+            epoch: 4,
+        };
+        hub.dispatch(change("other"));
+        assert!(!hub.snapshot(&scope).unwrap().1.target_changed);
+        let step = read_step(hub.dispatch(I::Request {
+            scope: scope.clone(),
+            action: A::Refresh,
+        }));
+        assert!(hub.claim(step.clone(), None).accepted);
+        if restore_before_reply {
+            hub.dispatch(change("route"));
+        }
+        let raw = frame(SCROLL, 6)
+            .lines()
+            .filter(|line| !line.contains("|OWNER|"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        complete(&mut hub, step, Some(raw));
+        let (_, view) = hub.snapshot(&scope).unwrap();
+        assert_eq!(view.can_open, restore_before_reply);
+        assert_eq!(view.can_manage, restore_before_reply);
+        assert_eq!(view.target_changed, !restore_before_reply);
+        let snapshot = view.verified().unwrap();
+        if restore_before_reply {
+            continue;
+        }
+        assert_eq!(view.problem, Some(TmuxProblem::TargetChanged));
+        let row = &snapshot.observation.sessions[0];
+        let selection = TmuxSelection {
+            scope: scope.clone(),
+            generation: snapshot.generation,
+            session: TmuxSessionRef {
+                server: snapshot.observation.server.clone().unwrap(),
+                id: row.id.clone(),
+                created: row.created,
+                name: row.name.clone(),
+            },
+            expected_client: None,
+        };
+        for action in [
+            A::Rename {
+                selection: selection.clone(),
+                name: "other".into(),
+            },
+            A::Kill {
+                selection: selection.clone(),
+            },
+            A::Detach { selection },
+        ] {
+            let batch = hub.dispatch(I::Request {
+                scope: scope.clone(),
+                action,
+            });
+            assert!(
+                !batch
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, E::Observe { .. } | E::Operate { .. }))
+            );
+            assert!(matches!(
+                batch.effects.last(),
+                Some(E::Done {
+                    outcome: O::Success { value: false },
+                    ..
+                })
+            ));
+        }
     }
 }

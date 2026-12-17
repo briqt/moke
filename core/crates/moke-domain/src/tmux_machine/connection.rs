@@ -11,6 +11,10 @@ pub(super) struct Connection {
     pub view: TmuxView,
     pub active: Option<u64>,
     pub terminated: bool,
+    route_matches: Option<bool>,
+    // A list first seen after the route changed cannot grant management
+    // authority. Previously witnessed sessions retain their original proof.
+    pub first_seen_off_route: bool,
     pub epoch: u64,
     pub generation: i64,
     pub socket: Option<String>,
@@ -50,12 +54,13 @@ impl TmuxView {
         };
         self.matches(&selection, true).then_some(selection)
     }
-    pub(super) fn project(&mut self) {
+    pub(super) fn project(&mut self, first_seen_off_route: bool) {
         if self.target_changed || self.verified().is_none() || self.current().is_none() {
             self.pane = None;
         }
         let ready = !self.busy && self.phase == TmuxPhase::Ready;
         self.can_manage = ready
+            && !first_seen_off_route
             && self
                 .verified()
                 .and_then(|s| s.observation.server.as_ref())
@@ -143,6 +148,8 @@ impl Connection {
             peer,
             active: None,
             terminated: false,
+            route_matches: None,
+            first_seen_off_route: false,
             epoch: 0,
             generation: 0,
             scroll_target: None,
@@ -150,6 +157,17 @@ impl Connection {
             polling: false,
             next_poll: None,
         }
+    }
+
+    pub fn route(&mut self, matches: bool) {
+        self.route_matches = Some(matches);
+        let observes_target = self.reg.uses_mosh
+            || self.reg.persistent
+            || self.reg.intent != TmuxIntent::None
+            || self.view.snapshot.is_some()
+            || self.view.last_binding.is_some();
+        self.view.target_changed |= !matches && observes_target;
+        self.view.can_open = matches && !self.view.target_changed;
     }
 
     pub fn end(&mut self) {
@@ -238,6 +256,14 @@ impl Connection {
             .map(|s| s.socket_path.clone())
             .or_else(|| observation.default_socket_path.clone());
         self.peer = observation.peer_boot_id.clone();
+        // The route event can precede the first frame on ordinary SSH.
+        if self.view.snapshot.is_none()
+            && let Some(matches) = self.route_matches
+        {
+            self.first_seen_off_route = !matches;
+            self.view.target_changed |= !matches;
+            self.view.can_open = matches && !self.view.target_changed;
+        }
         let v = &mut self.view;
         v.last_binding = binding.clone().or_else(|| v.last_binding.take());
         if let Some(last) = &mut v.last_binding
@@ -296,7 +322,11 @@ impl Connection {
             verified: true,
         });
         v.restore_missing = missing;
-        v.problem = missing.then_some(Problem::RemoteEnded);
+        v.problem = if self.first_seen_off_route {
+            Some(Problem::TargetChanged)
+        } else {
+            missing.then_some(Problem::RemoteEnded)
+        };
     }
 
     pub fn known(&self, t: &TmuxSessionRef) -> bool {

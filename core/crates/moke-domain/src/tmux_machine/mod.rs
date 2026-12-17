@@ -265,7 +265,7 @@ impl TmuxHub {
         let Some(c) = self.get_mut(scope) else {
             return;
         };
-        c.view.project();
+        c.view.project(c.first_seen_off_route);
         let state = c.view.clone();
         self.seq += 1;
         self.out.effects.push(Effect::PanePublished {
@@ -335,13 +335,7 @@ impl TmuxHub {
         let Some(c) = self.get_mut(scope) else {
             return false;
         };
-        let observes_target = c.reg.uses_mosh
-            || c.reg.persistent
-            || c.reg.intent != TmuxIntent::None
-            || c.view.snapshot.is_some()
-            || c.view.last_binding.is_some();
-        c.view.target_changed |= !matches && observes_target;
-        c.view.can_open = matches && !c.view.target_changed;
+        c.route(matches);
         self.publish(scope);
         true
     }
@@ -492,7 +486,15 @@ impl TmuxHub {
             }
         }
         let c = self.get_mut(&scope).unwrap();
-        if opening && c.view.target_changed {
+        let manage = matches!(
+            j.action,
+            Action::Rename { .. }
+                | Action::Kill { .. }
+                | Action::Detach { .. }
+                | Action::EndCurrent { .. }
+                | Action::Track { .. }
+        );
+        if (opening && c.view.target_changed) || (manage && c.first_seen_off_route) {
             c.view.problem = Some(Problem::TargetChanged);
             self.publish(&scope);
             self.fail(j);
