@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+moke-glyph.workspace = true
 base64ct = { version = "=1.8.3", features = ["alloc"] }
 
 [build-dependencies]

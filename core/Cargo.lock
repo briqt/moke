@@ -1391,6 +1391,7 @@ name = "moke-ffi"
 version = "0.1.0"
 dependencies = [
  "moke-domain",
+ "moke-glyph",
  "moke-pty",
  "moke-ssh",
  "moke-sync",
@@ -1399,6 +1400,10 @@ dependencies = [
  "moke-vt",
  "uniffi",
 ]
+
+[[package]]
+name = "moke-glyph"
+version = "0.1.0"
 
 [[package]]
 name = "moke-pty"
@@ -1457,6 +1462,7 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "cc",
+ "moke-glyph",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ default = ["vt"]
 vt = ["dep:moke-vt"]
 
 [dependencies]
+moke-glyph.workspace = true
 moke-vt = { path = "../moke-vt", optional = true }
 moke-domain.workspace = true
 moke-text.workspace = true
