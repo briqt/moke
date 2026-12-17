@@ -41,8 +41,8 @@ class TerminalGlyphsTest {
     }
 
     @Test fun curvedLegsMatchVerticalStrokesAtFractionalOrigins() {
-        for (options in listOf(0, 8)) for (offset in listOf(0.25f, 0.5f, 0.75f)) {
-            val image = render("█╭╮╭╮╭╮\r\n█││││││", TerminalGlyphs(options), offset)
+        for (offset in listOf(0.25f, 0.5f, 0.75f)) {
+            val image = render("█╭╮╭╮╭╮\r\n█││││││", TerminalGlyphs(), offset)
             fun scan(y: Int) = (width.toInt() + 2 until image.width).map { image.getPixel(it, y) }
             // Both samples lie on straight sections, away from the curve and join.
             val join = (0 until image.height).first { image.getPixel(2, it) == Color.WHITE } + height
@@ -68,29 +68,5 @@ class TerminalGlyphsTest {
         assertTrue(recovered.sameAs(render("╭│", painter)))
         assertTrue(recovered.sameAs(render("╭│", TerminalGlyphs())))
         assertEquals(List(3) { listOf(0x256d, 0x2502) }, batches)
-    }
-
-    @Test fun ditherRepeatsAcrossCellBoundariesWithoutFilteringOrColorLeaks() {
-        val painter = TerminalGlyphs(options = 1)
-        for ((index, shade) in "░▒▓".withIndex()) {
-            val row = shade.toString().repeat(8)
-            val text = "█$row\r\n█\u001b[38;2;255;0;0m$row"
-            val image = render(text, painter)
-            assertTrue(image.sameAs(render(text, painter)))
-            val top = (0 until image.height).first { image.getPixel(2, it) == Color.WHITE }
-            for (line in 0..1) {
-                val y = top + line * height + 3
-                val fg = if (line == 0) Color.WHITE else Color.RED
-                val start = width.toInt() + 2
-                val last = (9 * width).toInt() - 2
-                for (x in start until last - 2) {
-                    val pixels = listOf(image.getPixel(x, y), image.getPixel(x + 1, y),
-                        image.getPixel(x, y + 1), image.getPixel(x + 1, y + 1))
-                    assertTrue(pixels.all { it == fg || it == Color.BLACK })
-                    assertEquals(index + 1, pixels.count { it == fg })
-                    assertEquals(image.getPixel(x, y), image.getPixel(x + 2, y))
-                }
-            }
-        }
     }
 }

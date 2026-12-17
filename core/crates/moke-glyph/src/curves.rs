@@ -9,19 +9,6 @@ use super::{
 const CIRCLE: f32 = 0.552_284_8;
 
 impl Tile {
-    pub(super) fn dot(&mut self, x: i32, y: i32, size: i32) {
-        let r = size as f32 / 2.;
-        let (x, y) = (x as f32 + r, y as f32 + r);
-        let k = CIRCLE * r;
-        self.fill(vec![
-            Move(x + r, y),
-            Cubic(x + r, y + k, x + k, y + r, x, y + r),
-            Cubic(x - k, y + r, x - r, y + k, x - r, y),
-            Cubic(x - r, y - k, x - k, y - r, x, y - r),
-            Cubic(x + k, y - r, x + r, y - k, x + r, y),
-        ]);
-    }
-
     pub(super) fn diagonal(&mut self, rising: bool) {
         let (w, h) = (self.w as f32, self.h as f32);
         // Intersect a constant-width strip with the four cell edges.
@@ -51,11 +38,7 @@ impl Tile {
         );
         let r = a.min(b) as f32;
         let p = p as f32;
-        let k = if self.style.circular_arcs {
-            CIRCLE
-        } else {
-            0.75
-        };
+        let k = 0.75;
         let x = |v: f32| if right { x0 as f32 + v } else { x1 as f32 - v };
         let y = |v: f32| if down { y0 as f32 + v } else { y1 as f32 - v };
         let outer = (1. - k) * r;
@@ -75,18 +58,8 @@ impl Tile {
     pub(super) fn separator(&mut self, cp: u32) {
         let (w, h, p) = (self.w as f32, self.h as f32, self.pen as f32);
         let half = h / 2.;
-        let notch = cp >= 0xe0d2;
-        let flip = if notch { cp == 0xe0d4 } else { cp & 2 != 0 };
-        let x = |v| if flip { w - v } else { v };
-        if notch {
-            self.fill(vec![
-                Move(x(0.), 0.),
-                Line(x(w), 0.),
-                Line(x(w / 2.), half),
-                Line(x(w), h),
-                Line(x(0.), h),
-            ]);
-        } else if cp < 0xe0b4 {
+        let x = |v| if cp & 2 != 0 { w - v } else { v };
+        if cp < 0xe0b4 {
             let d = (p * w.hypot(half) / half).min(w);
             let mut ops = vec![Move(x(0.), 0.), Line(x(w), half), Line(x(0.), h)];
             if cp & 1 == 1 {

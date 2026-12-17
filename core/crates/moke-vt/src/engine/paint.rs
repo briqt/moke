@@ -8,7 +8,7 @@ pub(super) const GLYPH: u8 = 8;
 pub(super) const FLAG_START: u8 = 8;
 
 pub(super) fn primitive(cp: u32) -> [u8; 3] {
-    if moke_glyph::classify(cp) && !moke_glyph::optional(cp) {
+    if moke_glyph::classify(cp) {
         [GLYPH, 0, 0]
     } else {
         [0; 3]

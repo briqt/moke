@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{Prim, Shade, Tile};
+use super::{Prim, Tile};
 
 // Half-way ties belong to both halves. Narrow strips retain at least one pixel.
 fn band(size: i32, start: i32, end: i32, parts: i32) -> (i32, i32) {
@@ -105,48 +105,15 @@ impl Tile {
         }
     }
     fn shade(&mut self, level: u8) {
-        match self.style.shade {
-            Shade::Solid => self.glyph.prims.push(Prim::Rect {
-                x0: 0,
-                y0: 0,
-                x1: self.w,
-                y1: self.h,
-                alpha: level * 64,
-            }),
-            Shade::Dither => {
-                // Repeat one pixel-aligned tile across cell boundaries, even for odd widths.
-                let (w, h) = (self.w.min(2), self.h.min(2));
-                self.glyph.repeat = Some((w as u8, h as u8));
-                for &(x, y) in &[(0, 0), (1, 1), (1, 0)][..usize::from(level)] {
-                    if x < w && y < h {
-                        self.rect(x, y, x + 1, y + 1);
-                    }
-                }
-            }
-            Shade::Stipple => {
-                let edge =
-                    |n: i32, size: i32, count: i32| (n.clamp(0, count) * size + count / 2) / count;
-                for y in 0..=8 {
-                    for x in 0..=4 {
-                        let dots = (x & 1) + (y & 1);
-                        let on = match level {
-                            1 => dots == 0,
-                            2 => dots != 1,
-                            _ => dots != 0,
-                        };
-                        if on {
-                            self.rect(
-                                edge(x * 2 - 1, self.w, 8),
-                                edge(y * 2 - 1, self.h, 16),
-                                edge(x * 2 + 1, self.w, 8),
-                                edge(y * 2 + 1, self.h, 16),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        self.glyph.prims.push(Prim::Rect {
+            x0: 0,
+            y0: 0,
+            x1: self.w,
+            y1: self.h,
+            alpha: level * 64,
+        });
     }
+
     pub(super) fn braille(&mut self, bits: u8) {
         let d = (self.w / 4).min(self.h / 8).max(1);
         for (i, bit) in [0, 3, 1, 4, 2, 5, 6, 7].into_iter().enumerate() {
@@ -156,11 +123,7 @@ impl Tile {
             let i = i as i32;
             let x = (((2 * (i % 2) + 1) * self.w - 2 * d + 2) / 4).min(self.w - d);
             let y = (((2 * (i / 2) + 1) * self.h - 4 * d + 4) / 8).min(self.h - d);
-            if self.style.round_dots {
-                self.dot(x, y, d)
-            } else {
-                self.rect(x, y, x + d, y + d);
-            }
+            self.rect(x, y, x + d, y + d);
         }
     }
 }

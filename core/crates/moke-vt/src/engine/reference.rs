@@ -170,8 +170,7 @@ impl<'a> Reader<'a> {
             let cp = chars.next().map(u32::from);
             let single = cp.is_some() && chars.next().is_none();
             check(!symbol || single)?;
-            let custom =
-                single && cp.is_some_and(|c| moke_glyph::classify(c) && !moke_glyph::optional(c));
+            let custom = single && cp.is_some_and(moke_glyph::classify);
             check(graphic == if custom { [8, 0, 0] } else { [0; 3] })?;
             let flag_start = attributes & 8 != 0;
             let ri = single && width == 1 && matches!(cp, Some(0x1f1e6..=0x1f1ff));

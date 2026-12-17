@@ -84,7 +84,9 @@ impl JavaCell {
         let cp = self.text.chars().next().unwrap() as u32;
         if self.width != 1
             || cp < 128
-            || matches!(cp,0x2500..=0x259f|0xe0b0..=0xe0b7)
+            || graphic(self)
+            || self.text.chars().count() != 1
+            || (0x1f1e6..=0x1f1ff).contains(&cp)
             || !symbols.contains(&cp)
             || other.text != " "
         {
@@ -96,67 +98,15 @@ impl JavaCell {
     }
 }
 
-// Use the pre-interface renderer's table from the same revision as the input fixtures.
-fn arms() -> Vec<u8> {
-    let path =
-        env::var_os("GOLDEN_CELL_GLYPH").expect("run golden/compare.sh to export CellGlyph.java");
-    let source = fs::read_to_string(path).expect("read frozen CellGlyph.java");
-    let table = source
-        .split_once("int[] CONNECTIONS = {")
-        .expect("missing connection table in frozen CellGlyph.java")
-        .1
-        .split_once("};")
-        .unwrap()
-        .0;
-    let values: Vec<_> = table
-        .lines()
-        .flat_map(|l| l.split("//").next().unwrap().split(','))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| u8::from_str_radix(s.trim_start_matches("0x"), 16).unwrap())
-        .collect();
-    assert_eq!(values.len(), 128);
-    values
-}
-fn graphic(c: &JavaCell, arms: &[u8]) -> [u8; 3] {
-    if c.text.chars().count() != 1 {
-        return [0; 3];
-    }
-    let cp = c.text.chars().next().unwrap() as usize;
-    if (0x2500..=0x257f).contains(&cp) {
-        let a = arms[cp - 0x2500];
-        if (0x256d..=0x2570).contains(&cp) {
-            return [2, u8::from(a & 12 != 0) + 2 * u8::from(a & 192 != 0), 0];
-        }
-        if a == 0 {
-            return [3, u8::from(cp != 0x2572) + 2 * u8::from(cp != 0x2571), 0];
-        }
-        return [
-            1,
-            a,
-            match cp {
-                0x2504..=0x2507 => 3,
-                0x2508..=0x250b => 4,
-                0x254c..=0x254f => 2,
-                _ => 0,
-            },
-        ];
-    }
-    match cp {
-        0x2580 => [4, 0, 4],
-        0x2581..=0x2588 => [4, 2, (cp - 0x2580) as u8],
-        0x2589..=0x258f => [4, 3, (0x2590 - cp) as u8],
-        0x2590 => [4, 1, 4],
-        0x2591..=0x2593 => [6, (cp - 0x2590) as u8, 0],
-        0x2594 => [4, 0, 1],
-        0x2595 => [4, 1, 1],
-        0x2596..=0x259f => [5, [4, 8, 1, 13, 9, 7, 11, 2, 6, 14][cp - 0x2596], 0],
-        0xe0b0..=0xe0b7 => [7, [0, 2, 1, 3, 4, 6, 5, 7][cp - 0xe0b0], 0],
-        _ => [0; 3],
-    }
+// The frozen dump supplies the text. Validate the current wire repertoire
+// independently of the production classifier.
+fn graphic(c: &JavaCell) -> bool {
+    c.text.chars().count() == 1
+        && matches!(c.text.chars().next().unwrap() as u32,
+        0x2500..=0x259f|0x2800..=0x28ff|0xe0b0..=0xe0bf|0x1cd00..=0x1cde5|0x1fb00..=0x1fb3b|0x1fb70..=0x1fb8b)
 }
 
-fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>, arms: &[u8]) {
+fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>) {
     let mut fields = input.split_whitespace();
     assert_eq!(fields.next(), Some("R"));
     assert_eq!(fields.next().unwrap().parse::<i32>().unwrap(), y);
@@ -187,13 +137,18 @@ fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>, arms:
             glyph.decor(),
             "style at {y}/{x}"
         );
-        assert_eq!(cell.graphic, graphic(glyph, arms), "graphic at {y}/{x}");
+        assert_eq!(
+            cell.graphic,
+            if graphic(glyph) { [8, 0, 0] } else { [0; 3] },
+            "graphic at {y}/{x}"
+        );
         let cp = glyph.text.chars().next().unwrap() as u32;
         assert_eq!(
             cell.symbol,
             glyph.width == 1
                 && cp >= 128
-                && !matches!(cp,0x2500..=0x259f|0xe0b0..=0xe0b7)
+                && glyph.text.chars().count() == 1
+                && !graphic(glyph)
                 && symbols.contains(&cp),
             "symbol at {y}/{x}"
         );
@@ -214,7 +169,7 @@ fn compare_row(image: &Image, y: i32, input: &str, symbols: &HashSet<u32>, arms:
 }
 
 #[test]
-#[ignore = "requires external replay, frozen CellGlyph.java and JDK character categories"]
+#[ignore = "requires external replay, JDK character categories"]
 fn java_semantics() {
     let dir = PathBuf::from(env::var_os("MOKE_VT_REPLAY").unwrap());
     let symbols: HashSet<u32> = fs::read_to_string(env::var_os("GOLDEN_SYMBOLS").unwrap())
@@ -222,7 +177,6 @@ fn java_semantics() {
         .lines()
         .map(|s| s.parse().unwrap())
         .collect();
-    let arms = arms();
     let palette = fs::read(dir.join("palette")).unwrap();
     let mut initial = [[0; 3]; 259];
     for (color, b) in initial.iter_mut().zip(palette.as_chunks::<3>().0) {
@@ -320,7 +274,7 @@ fn java_semantics() {
                         }
                         let stop = image.stamp.first_row + rows;
                         while y < stop {
-                            compare_row(&image, y, java.next().unwrap(), &symbols, &arms);
+                            compare_row(&image, y, java.next().unwrap(), &symbols);
                             total += image.stamp.columns;
                             y += 1;
                         }

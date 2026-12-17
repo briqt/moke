@@ -49,12 +49,8 @@ fn ink(g: &Glyph, x: i32, y: i32) -> bool {
 
 #[test]
 fn repertoire_and_edges() {
-    let style = Style {
-        notches: true,
-        ..Style::default()
-    };
     let codes: Vec<_> = (0..=0x10ffff).filter(|&cp| classify(cp)).collect();
-    assert_eq!(codes.len(), 752);
+    assert_eq!(codes.len(), 750);
     for cp in 0..=0x10ffff {
         let g = geometry(
             cp,
@@ -63,7 +59,6 @@ fn repertoire_and_edges() {
                 h: 24,
                 light: 1,
             },
-            style,
         );
         assert_eq!(!g.prims.is_empty(), classify(cp) && cp != 0x2800, "{cp:x}");
     }
@@ -72,7 +67,7 @@ fn repertoire_and_edges() {
             for light in [1, 2, 6] {
                 let cell = Cell { w, h, light };
                 for &cp in &codes {
-                    let g = geometry(cp, cell, style);
+                    let g = geometry(cp, cell);
                     check_bounds(&g, cell);
                     assert_eq!(g.prims.is_empty(), cp == 0x2800, "{cp:x} {cell:?}");
                     if (0x2800..=0x28ff).contains(&cp) {
@@ -84,7 +79,7 @@ fn repertoire_and_edges() {
                     (0x250f, 0x2513, 0x2517, 0x251b),
                     (0x2554, 0x2557, 0x255a, 0x255d),
                 ] {
-                    let [tl, tr, bl, br] = [a, b, c, d].map(|cp| geometry(cp, cell, style));
+                    let [tl, tr, bl, br] = [a, b, c, d].map(|cp| geometry(cp, cell));
                     let (x, y) = (i32::from(w) - 1, i32::from(h) - 1);
                     for i in 0..=x {
                         assert_eq!(ink(&tl, i, y), ink(&bl, i, 0));
@@ -107,7 +102,7 @@ fn partition_masks_and_rounding() {
         h: 24,
         light: 1,
     };
-    let render = |cp| geometry(cp, cell, Style::default());
+    let render = |cp| geometry(cp, cell);
     // Remove patterns representable by other block characters from the binary sequence.
     for (base, rows, aliases) in [
         (0x1fb00, 3, &[0x258c, 0x2590][..]),
@@ -143,10 +138,10 @@ fn partition_masks_and_rounding() {
         h: 20,
         light: 1,
     };
-    let half = geometry(0x258c, odd, Style::default());
+    let half = geometry(0x258c, odd);
     assert!(ink(&half, 3, 0) && !ink(&half, 4, 0));
     for (cp, lo, hi) in [(0x1fb00, 0, 7), (0x1fb03, 7, 13), (0x1fb0f, 13, 20)] {
-        let g = geometry(cp, odd, Style::default());
+        let g = geometry(cp, odd);
         for y in 0..20 {
             assert_eq!(ink(&g, 1, y), (lo..hi).contains(&y));
         }
@@ -158,27 +153,25 @@ fn partition_masks_and_rounding() {
             h: 8,
             light: 8,
         },
-        Style::default(),
     );
     assert!((0..5).all(|x| ink(&tiny, x, 3) && !ink(&tiny, x, 4)));
 }
 
 #[test]
-fn comparison_styles_stay_inside_the_cell() {
-    for shade in [Shade::Solid, Shade::Dither, Shade::Stipple] {
-        let alt = Style {
-            shade,
-            width_based: true,
-            circular_arcs: true,
-            round_dots: true,
-            notches: false,
-        };
-        for w in [5, 12, 39] {
-            let cell = Cell { w, h: 21, light: 2 };
-            for cp in [0x256d, 0x2570, 0x28ff, 0x2591, 0x2592, 0x2593] {
-                check_bounds(&geometry(cp, cell, alt), cell);
-            }
-            assert!(geometry(0xe0d2, cell, alt).prims.is_empty());
-        }
+fn shades_use_uniform_coverage_and_private_symbols_stay_text() {
+    let cell = Cell {
+        w: 13,
+        h: 23,
+        light: 2,
+    };
+    for level in 1..=3 {
+        let g = geometry(0x2590 + level, cell);
+        assert!(
+            matches!(g.prims[..], [Prim::Rect{x0:0,y0:0,x1:13,y1:23,alpha}] if alpha==level as u8 * 64)
+        );
+    }
+    for cp in [0xe0d2, 0xe0d4] {
+        assert!(!classify(cp));
+        assert!(geometry(cp, cell).prims.is_empty());
     }
 }

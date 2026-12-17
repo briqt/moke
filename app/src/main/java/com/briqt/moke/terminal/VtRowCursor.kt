@@ -105,11 +105,7 @@ internal class VtRowCursor : DrawSource.Row, DrawSource.Run {
             val ink = !backgrounds && primitive == 0
             val flags = bytes.u8(run + 24)
             val isolate = ink && (attributes and SYMBOL_FLAG) != 0
-            val cp = when {
-                primitive == DrawSource.GLYPH -> Character.codePointAt(buffer, start, end)
-                isolate && row.hasGraphics -> row.notchAt(at)
-                else -> 0
-            }
+            val cp = if (primitive == DrawSource.GLYPH) Character.codePointAt(buffer, start, end) else 0
             val own = isolate || (ink && !sink.gridAligned(buffer, start, end - start, width, flags))
             if (x == 0 || (run != style && (showCursor || !sameHiddenStyle(bytes, run, style))) ||
                 cursor != atCursor || overlays != mark ||

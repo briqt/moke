@@ -109,7 +109,7 @@ class VtFrameReaderTest {
         }
     }
 
-    @Test fun optionalShapesExposeTheOriginalBorrowPermissionsOnlyForSingleScalars() {
+    @Test fun privateSymbolsCanBorrowOnlyForSingleScalars() {
         VtSession(VtSize(16, 4, 8, 16), 100).use { vt ->
             vt.feed("─\u0301 \ue0d2 \ue0d4 \ue0d2X\ue0d4\u0301 ".encodeToByteArray(), true)
             val frame = reader.read(request, null, vt::framePart)
@@ -118,7 +118,7 @@ class VtFrameReaderTest {
                 override fun gridAligned(t: CharArray, start: Int, count: Int, cols: Int, flags: Int) = true
                 override fun drawRun(row: DrawSource.Row, run: DrawSource.Run) {
                     assertEquals(DrawSource.TEXT, run.primitive())
-                    if (run.isolatedSymbol()) candidates += run.glyphCodePoint() to run.borrowMask()
+                    if (run.isolatedSymbol()) candidates += row.text()[run.start()].code to run.borrowMask()
                     else assertEquals(0, run.borrowMask())
                 }
             })
