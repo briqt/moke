@@ -115,6 +115,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.briqt.moke.R
+import com.briqt.moke.terminal.installGlyphs
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.data.ScrollMode
 import com.briqt.moke.data.SessionPersistence
@@ -296,7 +297,7 @@ fun TerminalScreen(
     val controller = ts.controller
     val scope = rememberCoroutineScope()
     // View 按会话 id 记忆：切换会话得到全新 View，attach 到既有 session 后滚屏/连接保留。
-    val view = remember(ts.id) { TerminalView(context, null) }
+    val view = remember(ts.id) { TerminalView(context, null).also(::installGlyphs) }
     val imeFallback = remember(ts.id) { TerminalImeFallback() }
     val composeView = LocalView.current
     var windowFocused by remember(ts.id, composeView) { mutableStateOf(composeView.hasWindowFocus()) }

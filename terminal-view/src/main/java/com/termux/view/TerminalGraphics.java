@@ -29,7 +29,7 @@ public final class TerminalGraphics implements CellGlyph.Sink {
         return drawRepeated(canvas, primitive, left, top, color, 1);
     }
 
-    boolean drawRepeated(Canvas canvas, int primitive, float left, float top, int color, int count) {
+    public boolean drawRepeated(Canvas canvas, int primitive, float left, float top, int color, int count) {
         float width = count * geometry.width;
         if (primitive == DrawSource.TEXT || count <= 0 || !Float.isFinite(left) || !Float.isFinite(top)
             || !Float.isFinite(left + width) || !Float.isFinite(top + geometry.height)) return false;

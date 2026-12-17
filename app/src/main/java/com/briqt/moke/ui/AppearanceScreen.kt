@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.briqt.moke.R
+import com.briqt.moke.terminal.installGlyphs
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.PreviewTransport
@@ -463,7 +464,7 @@ private fun AppearancePreview(
 ) {
     val context = LocalContext.current
     val controller = remember { TerminalController(context) }
-    val view = remember { TerminalView(context, null) }
+    val view = remember { TerminalView(context, null).also(::installGlyphs) }
     val session = remember { TerminalSession(PreviewTransport(), 200, controller, terminalEngineFactory) }
     val density = LocalDensity.current.density
 
