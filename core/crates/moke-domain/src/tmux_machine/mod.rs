@@ -43,6 +43,7 @@ struct Job {
     phase: Phase,
     stage: Stage,
     claimed: bool,
+    host_request: bool,
     ticket: u64,
     temp: Option<TmuxScope>,
     busy: bool,
@@ -86,14 +87,16 @@ impl Job {
     fn opening(&self) -> bool {
         matches!(self.action, Action::Select { .. } | Action::Create { .. })
     }
-    fn failure(&self) -> Outcome {
+    fn failure(&self, connection: Option<&Connection>) -> Outcome {
         match self.action {
             Action::Select { .. } | Action::Create { .. } => Outcome::Session {
                 connection_id: None,
             },
             Action::FreshPane => Outcome::Pane { sample: None },
             Action::Track { .. } => Outcome::Tracked { binding: None },
-            Action::Refresh => Outcome::Rejected,
+            Action::Refresh => connection.map_or(Outcome::Rejected, |c| Outcome::Refreshed {
+                state: c.view.clone(),
+            }),
             _ => Outcome::Success { value: false },
         }
     }
@@ -447,6 +450,7 @@ impl TmuxHub {
             phase: Phase::Single,
             stage: Stage::Queued,
             claimed: false,
+            host_request: user,
             ticket,
             temp: None,
             busy: false,
@@ -536,7 +540,7 @@ impl TmuxHub {
             source.view.problem = Some(problem);
             self.publish(&j.source);
         }
-        let outcome = j.failure();
+        let outcome = j.failure(self.get(&j.source));
         self.finish(j, outcome);
     }
     fn finish(&mut self, mut j: Job, outcome: Outcome) {
@@ -552,9 +556,11 @@ impl TmuxHub {
             });
             self.end(&scope, true);
         }
-        self.out.effects.push(Effect::Done {
-            op_id: j.step.op_id,
-            outcome,
-        });
+        if j.host_request {
+            self.out.effects.push(Effect::Done {
+                op_id: j.step.op_id,
+                outcome,
+            });
+        }
     }
 }

@@ -979,3 +979,62 @@ fn scroll_claim_rechecks_client_after_an_intervening_read() {
     );
     assert!(!r.hub.claim(write, None).accepted);
 }
+
+#[test]
+fn polling_never_completes_an_unrequested_operation() {
+    let mut r = prefix(SCROLL, 2);
+    let scope = r.scopes["a"].clone();
+    let visible = r.hub.dispatch(I::Visibility {
+        scope: scope.clone(),
+        visible: true,
+        panel: false,
+        close_unknown: false,
+    });
+    let step = read_step(visible);
+    assert!(r.hub.claim(step.clone(), None).accepted);
+    let tick = r.hub.dispatch(I::Tick {
+        now_ns: 5_000_000_010,
+    });
+    assert!(matches!(tick.effects.as_slice(), [E::Schedule { .. }]));
+    let (_, pending) = r.hub.snapshot(&scope).unwrap();
+    assert!(pending.refreshing);
+    let done = r.hub.dispatch(I::Completed {
+        step,
+        frame: Some(frame(SCROLL, 6)),
+    });
+    let (last_seq, view) = r.hub.snapshot(&scope).unwrap();
+    assert_eq!(last_seq, done.batch_seq);
+    assert!(!view.refreshing && view.current().is_some());
+    for batch in [tick, done] {
+        assert!(batch.op_id.is_none());
+        assert!(!batch.effects.iter().any(|e| matches!(e, E::Done { .. })));
+    }
+}
+
+#[test]
+fn interrupted_refresh_returns_the_registered_view() {
+    for close in [false, true] {
+        let mut r = prefix(SCROLL, 4);
+        let scope = r.scopes["a"].clone();
+        let batch = r.hub.dispatch(if close {
+            I::Close {
+                scope: scope.clone(),
+            }
+        } else {
+            I::Eof {
+                scope: scope.clone(),
+            }
+        });
+        let Some(E::Done { outcome, .. }) = batch.effects.last() else {
+            panic!()
+        };
+        match (r.hub.snapshot(&scope), outcome) {
+            (Some((seq, view)), O::Refreshed { state }) => {
+                assert_eq!(seq, batch.batch_seq);
+                assert_eq!(&view, state);
+            }
+            (None, O::Rejected) if close => {}
+            _ => panic!("unexpected refresh result"),
+        }
+    }
+}
