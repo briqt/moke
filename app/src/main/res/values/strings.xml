@@ -146,6 +146,13 @@
     <string name="date_earlier">Earlier</string>
 
     <!-- 设置菜单 -->
+    <string name="section_preferences">Preferences</string>
+    <string name="section_connections_data">Connections &amp; data</string>
+    <string name="section_input_scrolling">Input &amp; scrolling</string>
+    <string name="section_background_notifications">Background &amp; notifications</string>
+    <string name="section_sessions_security">Sessions &amp; security</string>
+    <string name="section_host_verification">Host verification</string>
+    <string name="section_compatibility">Compatibility</string>
     <string name="menu_appearance">Appearance</string>
     <string name="menu_appearance_subtitle">Theme, colors and fonts</string>
     <string name="menu_terminal_input_subtitle">Shortcuts, sessions and background</string>

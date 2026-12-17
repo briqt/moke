@@ -58,9 +58,6 @@ private data class NotificationSystemState(
     val alertChannelEnabled: Boolean,
 )
 
-/**
- * 「终端与输入」设置页：按输入、会话与后台、安全三组分段组织。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalSettingsScreen(
@@ -201,8 +198,9 @@ fun TerminalSettingsScreen(
     ) { padding ->
         CenteredScrollColumn(
             contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            SectionHeader(stringResource(R.string.section_input_scrolling))
             SettingsGroup {
                 NavRow(
                     Icons.Filled.KeyboardAlt,
@@ -227,6 +225,7 @@ fun TerminalSettingsScreen(
                     onCheckedChange = onTmuxScrollSetup,
                 )
             }
+            SectionHeader(stringResource(R.string.section_background_notifications))
             SettingsGroup {
                 SwitchRow(
                     icon = Icons.Filled.BatterySaver,
@@ -289,6 +288,9 @@ fun TerminalSettingsScreen(
                         },
                     )
                 }
+            }
+            SectionHeader(stringResource(R.string.section_sessions_security))
+            SettingsGroup {
                 SwitchRow(
                     icon = Icons.Filled.LightMode,
                     title = stringResource(R.string.menu_keep_screen_on),
@@ -301,6 +303,18 @@ fun TerminalSettingsScreen(
                     checked = confirmClose,
                     onCheckedChange = onConfirmClose,
                 )
+            }
+            SectionHeader(stringResource(R.string.section_host_verification))
+            SettingsGroup {
+                SwitchRow(
+                    icon = Icons.Filled.Key,
+                    title = stringResource(R.string.menu_auto_trust_hostkey),
+                    checked = autoTrustNewHostKey,
+                    onCheckedChange = onAutoTrustNewHostKey,
+                )
+            }
+            SectionHeader(stringResource(R.string.section_compatibility))
+            SettingsGroup {
                 // Remove with the legacy terminal engine.
                 SwitchRow(
                     icon = Icons.Filled.Terminal,
@@ -308,14 +322,6 @@ fun TerminalSettingsScreen(
                     subtitle = stringResource(R.string.menu_legacy_terminal_engine_desc),
                     checked = useLegacyTerminalEngine,
                     onCheckedChange = onUseLegacyTerminalEngine,
-                )
-            }
-            SettingsGroup {
-                SwitchRow(
-                    icon = Icons.Filled.Key,
-                    title = stringResource(R.string.menu_auto_trust_hostkey),
-                    checked = autoTrustNewHostKey,
-                    onCheckedChange = onAutoTrustNewHostKey,
                 )
             }
         }

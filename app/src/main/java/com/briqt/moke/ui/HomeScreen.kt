@@ -1090,9 +1090,8 @@ private fun SettingsMenuContent(
         LocaleManager.EN -> stringResource(R.string.lang_en)
         else -> stringResource(R.string.lang_system)
     }
-    CenteredScrollColumn(contentPadding = padding) {
-        // 一级设置只放「分组入口」，具体开关都在二级页 —— 功能变多时靠加/扩分组消化，
-        // 而不是继续往这一屏平铺（那样很快就乱）。
+    CenteredScrollColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeader(stringResource(R.string.section_preferences))
         SettingsGroup {
             NavRow(
                 Icons.Filled.Palette,
@@ -1106,15 +1105,19 @@ private fun SettingsMenuContent(
                 stringResource(R.string.menu_terminal_input_subtitle),
                 onClick = onOpenTerminalSettings,
             )
+            NavRow(Icons.Filled.Language, stringResource(R.string.menu_language), langLabel, onClick = { langDialog = true })
+        }
+        SectionHeader(stringResource(R.string.section_connections_data))
+        SettingsGroup {
             NavRow(Icons.Filled.Hub, stringResource(R.string.menu_network), networkSubtitle, onClick = onOpenNetworks, showDot = needsLogin != null)
             NavRow(Icons.Filled.Key, stringResource(R.string.menu_keys), keysSubtitle, onClick = onOpenKeys)
             NavRow(Icons.Filled.CloudSync, stringResource(R.string.menu_sync), syncSubtitle, onClick = onOpenSync)
-            NavRow(Icons.Filled.Language, stringResource(R.string.menu_language), langLabel, onClick = { langDialog = true })
         }
         // 有新版时在「关于」上点一方朱砂小印（静默检查的唯一提示）。
         NavRow(
             Icons.Filled.Info,
             stringResource(R.string.menu_about),
+            modifier = Modifier.padding(top = 6.dp),
             subtitle = updateInfo?.let { stringResource(R.string.update_found, it.tag) }.orEmpty(),
             onClick = onOpenAbout,
             showDot = updateInfo != null,
