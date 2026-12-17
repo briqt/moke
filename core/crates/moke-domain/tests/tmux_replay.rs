@@ -1573,3 +1573,46 @@ fn creation_waits_for_connection_then_retries_only_observations() {
         }
     }
 }
+
+#[test]
+fn startup_capability_failure_only_blocks_reads_that_require_an_owner() {
+    use TmuxCapability::{Failure, Unsupported};
+    use TmuxProblem::{OwnerUnavailable, PlatformUnsupported};
+    for (required, capability, blocked) in [
+        (true, Some(Unsupported), Some(PlatformUnsupported)),
+        (true, Some(Failure), Some(OwnerUnavailable)),
+        (true, None, Some(OwnerUnavailable)),
+        (false, Some(Failure), None),
+    ] {
+        let (mut hub, scope) = ready_session(required, false);
+        hub.dispatch(I::Tick { now_ns: 10 });
+        hub.dispatch(I::Ready {
+            scope: scope.clone(),
+            ready: TmuxReady {
+                nonce: None,
+                require_owner: required,
+                capability,
+            },
+        });
+        let read = hub.dispatch(I::Request {
+            scope: scope.clone(),
+            action: A::Refresh,
+        });
+        if let Some(problem) = blocked {
+            assert!(!read.effects.iter().any(|e| matches!(e, E::Observe { .. })));
+            assert_eq!(hub.snapshot(&scope).unwrap().1.problem, Some(problem));
+        } else {
+            let step = read_step(read);
+            assert!(hub.claim(step.clone(), None).accepted);
+            let raw = frame(SCROLL, 6)
+                .lines()
+                .filter(|line| !line.contains("|OWNER|"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            complete(&mut hub, step, Some(raw));
+            let view = hub.snapshot(&scope).unwrap().1;
+            assert!(view.can_manage && view.current().is_none());
+        }
+    }
+}

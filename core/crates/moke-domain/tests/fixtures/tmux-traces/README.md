@@ -93,5 +93,5 @@ usable pane. Omitted optional fields are absent. Arrays use these positions.
    reattach to the same session, then switch away and back. Only `track` invokes
    the tracker. Expect three attempts.
 
-`TmuxTraceTest` writes fresh traces to `app/build/tmux-traces/` and checks each
-line against these resources. Review differences before replacing fixtures.
+Run `cargo test --locked -p moke-domain --test tmux_replay` from the workspace
+to replay the recorded events. Review differences before replacing fixtures.
