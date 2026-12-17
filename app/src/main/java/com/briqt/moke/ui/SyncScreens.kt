@@ -374,7 +374,7 @@ fun WebDavEditScreen(
                 modifier = Modifier.fillMaxWidth())
             FormTextField(directory, { directory = it }, stringResource(R.string.webdav_directory),
                 hint = stringResource(R.string.webdav_directory_hint), enabled = !submitting, modifier = Modifier.fillMaxWidth())
-            SectionHeader(stringResource(R.string.sync_encryption), startPadding = 0.dp)
+            FormSectionHeader(stringResource(R.string.sync_encryption))
             FormTextField(syncPassword, { syncPassword = it }, stringResource(R.string.sync_password), error = syncError, submitted = submitted,
                 hint = if (initial != null) stringResource(R.string.sync_password_keep_hint) else null, enabled = !submitting,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

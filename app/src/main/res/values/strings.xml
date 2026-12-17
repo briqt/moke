@@ -150,7 +150,7 @@
     <string name="section_connections_data">Connections &amp; data</string>
     <string name="section_input_scrolling">Input &amp; scrolling</string>
     <string name="section_background_notifications">Background &amp; notifications</string>
-    <string name="section_sessions_security">Sessions &amp; security</string>
+    <string name="section_sessions">Sessions</string>
     <string name="section_host_verification">Host verification</string>
     <string name="section_compatibility">Compatibility</string>
     <string name="menu_appearance">Appearance</string>

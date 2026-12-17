@@ -289,7 +289,7 @@ fun TerminalSettingsScreen(
                     )
                 }
             }
-            SectionHeader(stringResource(R.string.section_sessions_security))
+            SectionHeader(stringResource(R.string.section_sessions))
             SettingsGroup {
                 SwitchRow(
                     icon = Icons.Filled.LightMode,

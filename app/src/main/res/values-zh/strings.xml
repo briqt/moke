@@ -144,7 +144,7 @@
     <string name="section_connections_data">连接与数据</string>
     <string name="section_input_scrolling">输入与滚动</string>
     <string name="section_background_notifications">后台与通知</string>
-    <string name="section_sessions_security">会话与安全</string>
+    <string name="section_sessions">会话</string>
     <string name="section_host_verification">主机验证</string>
     <string name="section_compatibility">兼容</string>
     <string name="menu_appearance">外观</string>

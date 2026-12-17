@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
@@ -650,14 +649,14 @@ fun DropdownSettingRow(
     SettingsRowShell(onClick = { open = true }) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         SettingsRowText(title, "")
-        Box(Modifier.weight(1f).wrapContentWidth(Alignment.End)) {
+        Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     selected?.title ?: missingTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    modifier = Modifier.weight(1f, fill = false).widthIn(max = valueMaxWidth),
+                    modifier = Modifier.widthIn(max = valueMaxWidth),
                 )
                 Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -705,7 +704,7 @@ fun SliderSettingRow(
             title,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f).padding(start = RowIconTextGap, end = 4.dp),
+            modifier = Modifier.padding(start = RowIconTextGap, end = 4.dp).widthIn(min = 52.dp, max = 120.dp),
         )
         androidx.compose.material3.IconButton(onClick = onMinus, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.decrease), modifier = Modifier.size(18.dp))
