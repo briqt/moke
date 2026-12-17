@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.LegacySessionTmux
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.TerminalController
@@ -139,7 +140,7 @@ class TerminalOverflowPasteMenuTest {
                         displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
-                        problemText = { "" },
+                        bindTmux = { LegacySessionTmux(it) { "" } },
                     ).also {
                         it.dataReady.value = true
                     }
@@ -457,7 +458,7 @@ class TerminalOverflowPasteMenuTest {
                         displayTitleState = MutableStateFlow(""),
                         alive = MutableStateFlow(true),
                         startedAt = 0L,
-                        problemText = { "" },
+                        bindTmux = { LegacySessionTmux(it) { "" } },
                     ).also {
                         it.dataReady.value = true
                     }

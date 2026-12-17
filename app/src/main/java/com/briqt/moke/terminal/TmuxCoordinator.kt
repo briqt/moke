@@ -35,7 +35,7 @@ class TmuxCoordinator(
     private val requireOwner: Boolean,
     private val dataReady: () -> Boolean,
     private val dataAlive: () -> Boolean,
-    val state: MutableStateFlow<TmuxUiState>,
+    private val state: MutableStateFlow<TmuxUiState>,
     private val message: (TmuxProblem) -> String,
     private val clockNanos: () -> Long = System::nanoTime,
     private val observationParser: (String, String) -> TmuxObservation? = TmuxRemote::parseObservation,

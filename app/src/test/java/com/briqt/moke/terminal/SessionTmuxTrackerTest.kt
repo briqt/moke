@@ -80,15 +80,18 @@ class SessionTmuxTrackerTest {
         fun preferences(name: String) = PreferenceDataStoreFactory.create(scope = io) { dir.resolve("$name.preferences_pb") }
         val hosts = HostStore(preferences("hosts"), { it }, { it })
         val settings = SettingsStore(dir, preferences("settings"))
-        val manager = SessionManager(app, hosts, NetworkStore(preferences("networks"), { it }, { it }),
-            KeyStore(preferences("keys"), { it }, { it }), settings, Mutex())
+        val networks = NetworkStore(preferences("networks"), { it }, { it })
+        val keys = KeyStore(preferences("keys"), { it }, { it })
+        val mutex = Mutex()
+        val manager = SessionManager(app, hosts, networks, keys, settings, mutex) { sessions ->
+            LegacyTmuxBackend(sessions, app, hosts, networks, keys, settings, mutex) { observed(it, 100) }
+        }
         val host = Host(id = "host", host = "host.example", persistence = SessionPersistence.TMUX)
         try {
             assertTrue(hosts.updateAll { listOf(host) })
             settings.setTmuxScrollSetup(false)
             val session = manager.open(host.summary(), rememberEpoch = manager.nextTmuxChoice(host.id), ephemeral = true)
             try {
-                session.tmuxState.value = observed(session.scopeKey, 100)
                 withTimeout(5_000) {
                     while ((manager.storedRouteOf(host.id) as Route.Ok).host.tmuxTargetStamp != session.scopeKey.targetStamp) {
                         shadowOf(app.mainLooper).idle()

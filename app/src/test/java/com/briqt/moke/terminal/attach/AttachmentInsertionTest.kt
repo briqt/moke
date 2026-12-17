@@ -30,7 +30,9 @@ import com.briqt.moke.R
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.LegacySessionTmux
 import com.briqt.moke.terminal.TermSession
+import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TmuxBinding
 import com.briqt.moke.terminal.TmuxClientId
@@ -96,12 +98,12 @@ class AttachmentInsertionTest {
         }
     }
     private val session = TerminalSession(transport, 2000, controller, terminalEngineFactory)
-    private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
+    private fun target(host: Host = Host(), persistent: Boolean = true, initial: TmuxUiState = TmuxUiState()) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
         displayTitleState = MutableStateFlow(""), alive = MutableStateFlow(true), startedAt = 0,
-        problemText = { "" },
+        bindTmux = { LegacySessionTmux(it, initial = initial) { "" } },
     )
     private val ts = target()
     private val uploads = AttachmentUploads(app, scope) { it === ts }
@@ -244,8 +246,8 @@ class AttachmentInsertionTest {
         assertTrue(returned > first)
         tracker.observe(null)
         assertTrue(tracker.observe(pane) > returned)
-        ts.tmuxState.value = ts.tmuxState.value.copy(lastBinding = binding)
-        assertNull(ts.attachmentInput())
+        val ended = target(initial = TmuxUiState(lastBinding = binding))
+        assertNull(ended.attachmentInput())
     }
 
     @Test fun unreadablePastePreservesManualReceiptAndReportsFailure() {

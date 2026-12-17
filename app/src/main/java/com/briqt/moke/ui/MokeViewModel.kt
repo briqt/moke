@@ -21,13 +21,9 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.MokeTransferService
 import com.briqt.moke.terminal.TermSession
-import com.briqt.moke.terminal.TmuxPhase
 import com.briqt.moke.terminal.TmuxIntent
 import com.briqt.moke.terminal.TmuxLaunchPolicy
-import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.terminal.TmuxSelection
-import com.briqt.moke.terminal.TmuxSessionRef
-import com.briqt.moke.terminal.selectionFor
 import com.briqt.moke.data.FilesSort
 import com.briqt.moke.data.GroupBy
 import com.briqt.moke.data.KeyboardMode
@@ -867,7 +863,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- tmux：管理动作永远使用来源连接；新连接另行校验最新持久化 Route。 ----------
     private val sheetEndJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
-    private val tmuxOpening = mutableMapOf<String, kotlinx.coroutines.sync.Mutex>()
     private val tmuxSheets = TmuxSheetController()
     internal val tmuxSheet: StateFlow<TmuxSheetRequest?> = tmuxSheets.request
 
@@ -895,152 +890,22 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun dismissTmuxSheet(request: TmuxSheetRequest) = tmuxSheets.dismiss(request)
 
-    fun refreshTmux(ts: TermSession) = viewModelScope.launch {
-        if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return@launch
-        sessions.updateTmuxRoute(ts, sessions.storedRouteOf(ts.host.id))
-        ts.tmuxCoordinator.refresh()
-        ts.negotiatedTerm.value = ts.tmuxState.value.snapshot?.observation?.term
-    }
+    fun refreshTmux(ts: TermSession) = viewModelScope.launch { sessions.tmux.refresh(ts) }
 
-    /** A newly edited target must never inherit an old list, even when its host ID is unchanged. */
-    private suspend fun routeForTmuxOpen(ts: TermSession): Route.Ok? {
-        val route = sessions.storedRouteOf(ts.host.id)
-        sessions.updateTmuxRoute(ts, route)
-        if (route !is Route.Ok || !sessions.routeMatches(ts, route) || ts.tmuxState.value.targetChanged) {
-            ts.tmuxState.update { it.copy(message = route.refusalText(getApplication()) ?: str(R.string.tmux_target_changed)) }
-            return null
-        }
-        return route
-    }
+    suspend fun tmuxRename(ts: TermSession, selection: TmuxSelection, name: String): Boolean =
+        sessions.tmux.rename(ts, selection, name)
 
-    suspend fun tmuxRename(ts: TermSession, selection: TmuxSelection, name: String): Boolean {
-        if (sessions.get(ts.id) !== ts || !ts.tmuxCoordinator.rename(selection, name)) return false
-        sessions.renamed(ts.scopeKey.targetStamp, selection.session, name)
-        // A non-current row may be the saved preference, but must not replace a newer selection.
-        storeMutex.withLock {
-            if (sessions.isCurrentTmuxChoice(ts) && sessions.routeMatches(ts, sessions.storedRouteOf(ts.host.id))) store.update(ts.host.id) { host ->
-                if (host.tmuxTargetStamp == ts.scopeKey.targetStamp && host.tmuxSessionName == selection.session.name)
-                    host.copy(tmuxSessionName = name) else host
-            }
-        }
-        return true
-    }
+    suspend fun tmuxDetach(ts: TermSession, selection: TmuxSelection): Boolean = sessions.tmux.detach(ts, selection)
 
-    suspend fun tmuxDetach(ts: TermSession, selection: TmuxSelection): Boolean =
-        sessions.get(ts.id) === ts && ts.tmuxCoordinator.detach(selection)
+    suspend fun tmuxKill(ts: TermSession, selection: TmuxSelection): Boolean = sessions.tmux.kill(ts, selection)
 
-    suspend fun tmuxKill(ts: TermSession, selection: TmuxSelection): Boolean =
-        sessions.get(ts.id) === ts && ts.tmuxCoordinator.kill(selection)
-
-    suspend fun tmuxEndCurrent(ts: TermSession, selection: TmuxSelection): Boolean {
-        if (selection.expectedClient == null || sessions.get(ts.id) !== ts ||
-            !ts.tmuxCoordinator.validateSelection(selection, requireCurrent = true)) return false
-        return ts.tmuxCoordinator.kill(selection)
-    }
-
-    private suspend fun <T> withTmuxOpening(ts: TermSession, action: suspend () -> T?): T? {
-        if (sessions.get(ts.id) !== ts) return null
-        val lock = tmuxOpening.getOrPut(ts.id) { kotlinx.coroutines.sync.Mutex() }
-        if (!lock.tryLock()) return null
-        try { return action() } finally { lock.unlock() }
-    }
+    suspend fun tmuxEndCurrent(ts: TermSession, selection: TmuxSelection): Boolean =
+        sessions.tmux.endCurrent(ts, selection)
 
     suspend fun openTmuxSession(source: TermSession, target: TmuxSelection, detachOthers: Boolean = false): String? =
-        withTmuxOpening(source) {
-            val epoch = sessions.nextTmuxChoice(source.host.id)
-            val route = routeForTmuxOpen(source) ?: return@withTmuxOpening null
-            if (!source.tmuxCoordinator.validateSelection(target)) return@withTmuxOpening null
-            if (!detachOthers) {
-                val candidate = sessions.findReusable(source.host.id, source.scopeKey.targetStamp, target.session)
-                val state = candidate?.tmuxState?.value
-                val row = state?.sessions?.singleOrNull { it.id == target.session.id && it.created == target.session.created }
-                val selection = row?.let { state.selectionFor(it) }
-                if (candidate != null && selection != null &&
-                    candidate.tmuxCoordinator.validateSelection(selection, requireCurrent = true)) {
-                    val accepted = storeMutex.withLock {
-                        if (sessions.get(source.id) !== source || sessions.get(candidate.id) !== candidate ||
-                            routeForTmuxOpen(source) == null) false else {
-                            sessions.claimTmuxChoice(candidate, epoch)
-                            true
-                        }
-                    }
-                    if (!accepted) return@withTmuxOpening null
-                    rememberCurrentTmux(candidate)
-                    return@withTmuxOpening candidate.id
-                }
-            }
-            openTmuxTarget(source, route, target.session, epoch, detachOthers)?.id
-        }
+        sessions.tmux.select(source, target, detachOthers)
 
-    private suspend fun openTmuxTarget(source: TermSession, route: Route.Ok, target: TmuxSessionRef,
-        epoch: Long, detachOthers: Boolean = false): TermSession? = storeMutex.withLock {
-        if (sessions.get(source.id) !== source || routeForTmuxOpen(source) == null) return@withLock null
-        sessions.openTmux(
-            source, target, route.jump, route.network, detachOthers = detachOthers,
-            host = route.host, rememberEpoch = epoch,
-        )
-    }
-
-    private suspend fun rememberCurrentTmux(ts: TermSession) {
-        val binding = ts.tmuxState.value.currentBinding ?: return
-        storeMutex.withLock {
-            if (sessions.get(ts.id) === ts && sessions.isCurrentTmuxChoice(ts) && sessions.routeMatches(ts, sessions.storedRouteOf(ts.host.id)) &&
-                ts.tmuxState.value.snapshot?.verified == true && ts.tmuxState.value.currentBinding == binding &&
-                ts.host.persistence == SessionPersistence.TMUX) {
-                store.rememberTmux(ts.host, binding.session.name, ts.scopeKey.targetStamp)
-            }
-        }
-    }
-
-    /** Strict creation and attachment share one frozen Route; a concurrent edit cannot redirect it. */
-    suspend fun tmuxNew(source: TermSession, name: String): String? = withTmuxOpening(source) {
-        val epoch = sessions.nextTmuxChoice(source.host.id)
-        val route = routeForTmuxOpen(source) ?: return@withTmuxOpening null
-        val sourceState = source.tmuxState.value
-        val ended = !source.alive.value || sourceState.restoreMissing || sourceState.presence is TmuxPresence.Ended
-        var temporary: TermSession? = null
-        try {
-            val creator = if (!ended) source else storeMutex.withLock {
-                if (sessions.get(source.id) !== source || routeForTmuxOpen(source) == null) return@withTmuxOpening null
-                sessions.open(
-                    host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
-                    jumpHost = route.jump, network = route.network, observeTmux = true, ephemeral = true,
-                    sshInsteadOfMosh = source.sshInsteadOfMosh,
-                    startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
-                ).also { temporary = it; it.session.updateSize(80, 24, 0, 0) }
-            }
-            if (!awaitTmuxReady(creator)) {
-                source.tmuxState.update { it.copy(message = creator.tmuxState.value.message ?: str(R.string.tmux_control_unavailable)) }
-                return@withTmuxOpening null
-            }
-            val created = creator.tmuxCoordinator.create(name)
-            if (created == null) {
-                source.tmuxState.update { it.copy(message = creator.tmuxState.value.message) }
-                return@withTmuxOpening null
-            }
-            openTmuxTarget(source, route, created, epoch)?.id
-        } finally {
-            temporary?.let { sessions.close(it.id) }
-        }
-    }
-
-    private suspend fun awaitTmuxReady(ts: TermSession): Boolean {
-        val ready = kotlinx.coroutines.withTimeoutOrNull(180_000) {
-            combine(ts.dataReady, ts.alive, sessions.sessions) { up, alive, list ->
-                up || !alive || list.none { it === ts }
-            }.first { it }
-            ts.dataReady.value && ts.alive.value && sessions.get(ts.id) === ts
-        } == true
-        if (!ready) return false
-        for (wait in listOf(0L, 1_000L, 2_000L, 4_000L, 8_000L)) {
-            if (wait > 0) delay(wait)
-            if (sessions.get(ts.id) !== ts || !ts.alive.value) return false
-            val state = ts.tmuxCoordinator.refresh()
-            if (state.snapshot?.verified == true || state.currentBinding != null) return true
-            if (state.phase == TmuxPhase.NOT_INSTALLED || state.restoreMissing || state.targetChanged) return false
-        }
-        return false
-    }
+    suspend fun tmuxNew(source: TermSession, name: String): String? = sessions.tmux.create(source, name)
 
     /** [useSsh]: open this time over SSH because the server has no mosh-server; saved host settings stay as they are. */
     suspend fun reconnectSession(source: TermSession, useSsh: Boolean = false): String {
@@ -1051,7 +916,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             val ok = route as? Route.Ok
             if (ok != null && !sessions.routeMatches(source, ok)) return@withLock openSessionLocked(ok.host, epoch)
             touchHost(source.host)
-            val intent = source.tmuxCoordinator.reconnectIntent()
+            val intent = source.tmux.reconnectIntent()
             val picker = intent == TmuxIntent.None && ok?.host?.persistence == SessionPersistence.TMUX
             val host = ok?.host ?: source.host
             val session = sessions.open(
@@ -1192,7 +1057,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (source.pane) {
             val frozen = source.observed ?: return false
             val fresh = try {
-                ts.tmuxCoordinator.freshPane()
+                ts.tmux.freshPane()
             } catch (t: kotlinx.coroutines.CancellationException) {
                 throw t
             } catch (_: Exception) {
@@ -1548,7 +1413,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->
             val ids = current.map { it.id }.toSet()
-            tmuxOpening.keys.retainAll(ids)
             sheetEndJobs.keys.filterNot { it in ids }.forEach { sheetEndJobs.remove(it)?.cancel() }
             tmuxSheets.retainSources(current.map { it.scopeKey }.toSet())
             for (ts in current) {

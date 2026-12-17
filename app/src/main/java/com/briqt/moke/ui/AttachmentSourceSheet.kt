@@ -173,7 +173,7 @@ internal fun rememberAttachmentPicker(
                     verifyPane = {
                         // Polling pauses while the picker is foreground. Require a fresh managed pane.
                         request.input?.managed != true || withTimeoutOrNull(5_000) {
-                            ts.tmuxCoordinator.freshPane()
+                            ts.tmux.freshPane()
                         } != null
                     },
                     checkTarget = { manager.checkAttachmentTarget(ts) },

@@ -1017,7 +1017,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         if (!from.dataReady.value || !from.alive.value || from.scopeKey.networkEpoch != expectedEpoch ||
             TerminalPathProbe.capture(from.scopeKey, actualTargetStamp, from.tmuxState.value) == null) return null
         try {
-            from.tmuxCoordinator.refresh()
+            from.tmux.refresh()
         } catch (t: CancellationException) { throw t }
         catch (_: Exception) { return null }
         if (from.scopeKey.networkEpoch != expectedEpoch) return null
