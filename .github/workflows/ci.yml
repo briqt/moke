@@ -74,7 +74,7 @@ jobs:
           name: netbridge
           path: netbridge.tar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
       - name: Save Go modules and build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go_cache.outputs.cache-hit != 'true'
@@ -131,17 +131,19 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build/ci-vt
-          key: ci-core-vt-v1-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('scripts/vt/**', 'scripts/build-rust-core.sh', 'core/rust-toolchain.toml', 'core/Cargo.lock', 'core/crates/moke-vt/build.rs') }}
+          key: ci-core-vt-v1-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('scripts/vt/**', 'scripts/build-rust-core.sh') }}
 
-      # Fall back across manifest changes only within one lock and toolchain.
+      # Fall back across manifest and lock changes within one toolchain; Cargo rebuilds what changed.
       - &target
         name: Restore compiled Cargo dependencies
         id: target
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build/rust-target
-          key: ci-rust-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock', 'scripts/build-rust-core.sh', 'scripts/vt/**', 'core/**/build.rs') }}-${{ hashFiles('core/**/Cargo.toml') }}
-          restore-keys: ci-rust-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('core/rust-toolchain.toml', 'core/Cargo.lock', 'scripts/build-rust-core.sh', 'scripts/vt/**', 'core/**/build.rs') }}-
+          key: ci-rust-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('core/rust-toolchain.toml', 'scripts/build-rust-core.sh', 'core/**/build.rs') }}-${{ hashFiles('core/Cargo.lock') }}-${{ hashFiles('core/**/Cargo.toml') }}
+          restore-keys: |
+            ci-rust-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('core/rust-toolchain.toml', 'scripts/build-rust-core.sh', 'core/**/build.rs') }}-${{ hashFiles('core/Cargo.lock') }}-
+            ci-rust-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-android30-${{ hashFiles('core/rust-toolchain.toml', 'scripts/build-rust-core.sh', 'core/**/build.rs') }}-
 
       - name: Build host and Android libraries, headers and bindings
         env:
@@ -157,7 +159,7 @@ jobs:
           name: rust-core
           path: rust-core.tar
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
       - name: Save verified inputs
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.inputs.outputs.cache-hit != 'true'
