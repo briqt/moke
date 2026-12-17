@@ -8,6 +8,7 @@ val netbridgeAar = file("libs/netbridge.aar")
 // 通用核心引擎（Rust + UniFFI）：scripts/build-rust-core.sh 生成，不入库。
 val rustCoreDir = file("libs/rust-core")
 
+val tmuxHub = providers.gradleProperty("moke.tmuxHub").orNull.toBoolean()
 // Opt-in profiling builds always use the local debug signature.
 val validation = providers.gradleProperty("moke.validation").orNull.toBoolean()
 val releaseKeyPath = if (validation) null else System.getenv("MOKE_KEYSTORE")
@@ -24,6 +25,7 @@ android {
         applicationId = "com.briqt.moke"
         minSdk = 30
         targetSdk = 36
+        buildConfigField("boolean", "TMUX_HUB", tmuxHub.toString())
         versionCode = 89
         versionName = "0.2.7-rc.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

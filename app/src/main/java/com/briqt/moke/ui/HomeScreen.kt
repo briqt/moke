@@ -238,18 +238,26 @@ fun HomeScreen(
         if (!showAddHostFab) addHostFabTop = null
     }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val visibleSessions by rememberUpdatedState(sessions)
-    val refreshSession by rememberUpdatedState(onTmuxRefresh)
-    LaunchedEffect(tab, lifecycleOwner) {
-        if (tab != HomeTab.Sessions) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                visibleSessions.filter {
-                    it.alive.value && observesCurrentTmux(it.usesMosh,
-                        it.host.persistence == SessionPersistence.TMUX, it.tmuxIntent)
-                }.forEach { refreshSession(it.id) }
-                delay(5_000)
+    if (tab == HomeTab.Sessions && sessions.any { it.tmux.managesPolling }) {
+        sessions.forEach { session ->
+            key(session.id) {
+                TmuxVisibility(session, unknown = pendingClose?.let { it.first == session.id && it.second.unknown } == true)
+            }
+        }
+    } else {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val visibleSessions by rememberUpdatedState(sessions)
+        val refreshSession by rememberUpdatedState(onTmuxRefresh)
+        LaunchedEffect(tab, lifecycleOwner) {
+            if (tab != HomeTab.Sessions) return@LaunchedEffect
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    visibleSessions.filter {
+                        it.alive.value && observesCurrentTmux(it.usesMosh,
+                            it.host.persistence == SessionPersistence.TMUX, it.tmuxIntent)
+                    }.forEach { refreshSession(it.id) }
+                    delay(5_000)
+                }
             }
         }
     }

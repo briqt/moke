@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import android.os.SystemClock
+import com.briqt.moke.BuildConfig
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
 import com.briqt.moke.core.uniffi.commitListOrder
@@ -182,8 +183,12 @@ class SessionManager internal constructor(
     val tmuxMemoryMutex: Mutex get() = storeMutex
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
-    internal val tmux: TmuxBackend = backend?.invoke(this)
-        ?: LegacyTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
+    // Choose exactly one owner for all current and future sessions in this process.
+    internal val tmux: TmuxBackend = backend?.invoke(this) ?: if (BuildConfig.TMUX_HUB) {
+        RustTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
+    } else {
+        LegacyTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
+    }
 
     fun open(
         host: HostSummary,

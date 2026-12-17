@@ -256,14 +256,18 @@ fun TerminalScreen(
             paneDirectory?.observed?.generation ?: 0L,
         )
     }
-    val refreshTmux by rememberUpdatedState(onTmuxRefresh)
-    val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
-    LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
-        if (!pollTmux) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                refreshTmux()
-                delay(5_000)
+    if (ts.tmux.managesPolling) {
+        TmuxVisibility(ts, panel = showTmux, unknown = closeTarget?.unknown == true)
+    } else {
+        val refreshTmux by rememberUpdatedState(onTmuxRefresh)
+        val pollTmux = dataReady && shouldPollTmux(observeCurrent, showTmux, closeTarget)
+        LaunchedEffect(ts.id, lifecycleOwner, pollTmux) {
+            if (!pollTmux) return@LaunchedEffect
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    refreshTmux()
+                    delay(5_000)
+                }
             }
         }
     }
@@ -946,7 +950,7 @@ fun TerminalScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
                         Text(
-                            stringResource(when (endNotice) {
+                            tmuxState.routeRefusal ?: stringResource(when (endNotice) {
                                 TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
                                 TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
                                 TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left

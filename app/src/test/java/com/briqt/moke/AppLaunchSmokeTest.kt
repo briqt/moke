@@ -200,19 +200,20 @@ class AppLaunchSmokeTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         val vm = ViewModelProvider(activity.get())[MokeViewModel::class.java]
         val backend = vm.sessions.tmux
-        val locks = backend.javaClass.getDeclaredField("tmuxOpening").run {
+        assertEquals(BuildConfig.TMUX_HUB, backend is com.briqt.moke.terminal.RustTmuxBackend)
+        val locks = if (BuildConfig.TMUX_HUB) null else backend.javaClass.getDeclaredField("tmuxOpening").run {
             isAccessible = true
             get(backend) as Map<*, *>
         }
         val source = vm.sessions.open(com.briqt.moke.data.Host(id = "retired").summary(), ephemeral = true)
         try {
             assertNull(vm.tmuxNew(source, "work"))
-            assertTrue(source.id in locks)
+            if (locks != null) assertTrue(source.id in locks)
             vm.sessions.close(source.id)
             Shadows.shadowOf(app.mainLooper).idle()
-            assertFalse(source.id in locks)
+            if (locks != null) assertFalse(source.id in locks)
             assertNull(vm.tmuxNew(source, "work"))
-            assertFalse(source.id in locks)
+            if (locks != null) assertFalse(source.id in locks)
         } finally {
             vm.sessions.close(source.id)
             activity.pause().stop().destroy()

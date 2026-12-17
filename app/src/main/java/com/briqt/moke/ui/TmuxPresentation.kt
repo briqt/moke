@@ -1,5 +1,14 @@
 package com.briqt.moke.ui
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.core.uniffi.sessionCloseHidesMessage
 import com.briqt.moke.core.uniffi.sessionCloseRequiresChoice
 import com.briqt.moke.core.uniffi.sessionCloseTarget
@@ -163,3 +172,22 @@ internal fun canReconnectFromNotice(notice: TerminalEndNotice): Boolean =
 internal fun canCreateTmuxFromEndNotice(state: TmuxUiState): Boolean =
     !state.busy && !state.targetChanged && (state.canCreate ||
         ((state.restoreMissing || state.presence is TmuxPresence.Ended) && state.canStartNewConnection))
+
+/** A visit can overlap another screen showing the same connection. */
+@Composable
+internal fun TmuxVisibility(session: TermSession, panel: Boolean = false, unknown: Boolean = false) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val interest by rememberUpdatedState(panel to unknown)
+    LaunchedEffect(session, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val owner = Any()
+            try {
+                snapshotFlow { interest }.collect { (open, pending) ->
+                    session.tmux.visibility(owner, true, open, pending)
+                }
+            } finally {
+                session.tmux.visibility(owner, false)
+            }
+        }
+    }
+}
