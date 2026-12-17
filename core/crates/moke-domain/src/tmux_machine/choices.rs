@@ -341,7 +341,11 @@ impl TmuxHub {
             && (check.saved_stamp != check.route_stamp || check.saved_name != e.target.name)
     }
 
-    pub(super) fn remembered(&mut self, step: TmuxStep, failed: bool) -> bool {
+    pub(super) fn remembered(
+        &mut self,
+        step: TmuxStep,
+        failure: Option<TmuxRememberFailure>,
+    ) -> bool {
         if !self
             .jobs
             .get(&step.op_id)
@@ -356,11 +360,16 @@ impl TmuxHub {
         else {
             unreachable!()
         };
-        if failed
+        if let Some(reason) = failure
             && self.is_current(&evidence.host_id, evidence.ticket)
             && let Some(c) = self.get_mut(&step.scope)
         {
-            c.view.problem = Some(Problem::RememberFailed);
+            c.view.problem = Some(match reason {
+                TmuxRememberFailure::Unreadable => Problem::RememberUnreadable,
+                TmuxRememberFailure::Encryption => Problem::RememberEncryption,
+                TmuxRememberFailure::Invalid => Problem::RememberInvalid,
+                TmuxRememberFailure::Io => Problem::RememberIo,
+            });
             self.publish(&step.scope);
         }
         if matches!(j.phase, Phase::Candidate(_)) && !self.reuse_live(&j) {

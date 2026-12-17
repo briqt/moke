@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.TmuxInput
 import com.briqt.moke.core.uniffi.TmuxRemember
 import com.briqt.moke.core.uniffi.TmuxRememberCheck
+import com.briqt.moke.core.uniffi.TmuxRememberFailure
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeyStore
@@ -31,7 +32,7 @@ internal class TmuxMemory(
     private val networkEpoch: (String?) -> Long,
 ) {
     suspend fun remember(evidence: TmuxRemember, host: HostSummary?) {
-        var failed = false
+        var failure: TmuxRememberFailure? = null
         try {
             if (host == null || host.id != evidence.hostId) return
             val result = storeMutex.withLock {
@@ -47,12 +48,18 @@ internal class TmuxMemory(
                     ))
                 }
             }
-            failed = result is StoreResult.Failed && result.reason != StoreFailure.CONFLICT && result.reason != StoreFailure.MISSING
+            failure = when ((result as? StoreResult.Failed)?.reason) {
+                null, StoreFailure.CONFLICT, StoreFailure.MISSING -> null
+                StoreFailure.UNREADABLE -> TmuxRememberFailure.UNREADABLE
+                StoreFailure.ENCRYPTION -> TmuxRememberFailure.ENCRYPTION
+                StoreFailure.INVALID -> TmuxRememberFailure.INVALID
+                else -> TmuxRememberFailure.IO
+            }
         } catch (_: Exception) {
-            failed = true
+            failure = TmuxRememberFailure.IO
         } finally {
             withContext(NonCancellable) {
-                serial.send(TmuxInput.Remembered(evidence.step, failed))
+                serial.send(TmuxInput.Remembered(evidence.step, failure))
             }
         }
     }

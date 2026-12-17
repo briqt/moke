@@ -43,6 +43,14 @@ pub enum TmuxUnknownReason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmuxRememberFailure {
+    Unreadable,
+    Encryption,
+    Invalid,
+    Io,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TmuxProblem {
     ConnectionEnded,
     ProbeUnavailable,
@@ -57,7 +65,10 @@ pub enum TmuxProblem {
     RemoteEnded,
     PlatformUnsupported,
     OwnerUnavailable,
-    RememberFailed,
+    RememberUnreadable,
+    RememberEncryption,
+    RememberInvalid,
+    RememberIo,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +197,7 @@ pub enum TmuxInput {
     },
     Remembered {
         step: TmuxStep,
-        failed: bool,
+        failure: Option<TmuxRememberFailure>,
     },
     Cancelled {
         scope: TmuxScope,

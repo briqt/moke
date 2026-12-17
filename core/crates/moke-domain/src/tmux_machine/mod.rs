@@ -202,7 +202,7 @@ impl TmuxHub {
                 step,
                 connection_id,
             } => self.opened(step, connection_id),
-            Remembered { step, failed } => self.remembered(step, failed),
+            Remembered { step, failure } => self.remembered(step, failure),
             Cancelled {
                 scope,
                 op_id,

@@ -720,7 +720,7 @@ impl Replay {
                 }
                 self.send(I::Remembered {
                     step: r.step,
-                    failed: false,
+                    failure: None,
                 });
             }
             "return" => self
@@ -950,7 +950,7 @@ fn stale_candidate_cannot_commit_or_return_as_a_reuse() {
     }));
     let b = r.hub.dispatch(I::Remembered {
         step,
-        failed: false,
+        failure: None,
     });
     assert!(matches!(
         b.effects.last(),
@@ -1512,7 +1512,7 @@ fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
             };
             let batch = hub.dispatch(I::Remembered {
                 step: evidence.step.clone(),
-                failed: false,
+                failure: None,
             });
             assert!(
                 matches!(batch.effects.last(),Some(E::Done{outcome:O::Session{connection_id:Some(id)},..}) if id=="a")

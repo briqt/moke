@@ -50,6 +50,14 @@ pub enum TmuxUnknownReason {
 }
 
 #[uniffi::remote(Enum)]
+pub enum TmuxRememberFailure {
+    Unreadable,
+    Encryption,
+    Invalid,
+    Io,
+}
+
+#[uniffi::remote(Enum)]
 pub enum TmuxProblem {
     ConnectionEnded,
     ProbeUnavailable,
@@ -64,7 +72,10 @@ pub enum TmuxProblem {
     RemoteEnded,
     PlatformUnsupported,
     OwnerUnavailable,
-    RememberFailed,
+    RememberUnreadable,
+    RememberEncryption,
+    RememberInvalid,
+    RememberIo,
 }
 
 #[uniffi::remote(Record)]
@@ -193,7 +204,7 @@ pub enum TmuxInput {
     },
     Remembered {
         step: TmuxStep,
-        failed: bool,
+        failure: Option<TmuxRememberFailure>,
     },
     Cancelled {
         scope: TmuxScope,
