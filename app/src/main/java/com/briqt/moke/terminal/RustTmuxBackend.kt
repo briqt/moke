@@ -141,7 +141,9 @@ internal class RustTmuxBackend(
     private suspend fun submit(ts: TermSession, action: TmuxAction): TmuxOutcome {
         if (sessions.get(ts.id) !== ts || ts.host.isTelnet || ts.isClosedByUser) return TmuxOutcome.Rejected
         val link = links[ts.scopeKey.core()] ?: return TmuxOutcome.Rejected
-        if (action is TmuxAction.Create || action is TmuxAction.Select) {
+        // A request on a connecting source can otherwise wait for a terminal
+        // that cannot come up. Live choices take their ticket before any I/O.
+        if (action is TmuxAction.Create && ts.alive.value && !ts.dataReady.value) {
             val route = storeMutex.withLock { updateRoute(link) }
             if (route == null && !link.state.value.targetChanged) return TmuxOutcome.Rejected
         }
@@ -202,10 +204,15 @@ internal class RustTmuxBackend(
 
     /** Called under the store mutex. A rejected claim also delivers its settlement batch. */
     private suspend fun claimRoute(step: TmuxStep, source: CoreScope): Route.Ok? {
-        val ts = links[source]?.session
-        val route = ts?.takeUnless { it.isClosedByUser }?.let { sessions.storedRouteOf(it.host.id) } as? Route.Ok
-        val accepted = serial.send(TmuxInput.Claim(step, route?.checkedRoute())).accepted
-        return route.takeIf { accepted }
+        val link = links[source]?.takeUnless { it.session.isClosedByUser }
+        val route = link?.let { sessions.storedRouteOf(it.session.host.id) }
+        val current = (route as? Route.Ok)?.checkedRoute()
+        if (link != null && (current?.stamp != source.targetStamp || current.epoch != source.networkEpoch)) {
+            link.refusal = route?.refusalText(context)
+            serial.send(TmuxInput.RouteChanged(source, current?.stamp, current?.epoch ?: 0L))
+        }
+        val accepted = serial.send(TmuxInput.Claim(step, current)).accepted
+        return (route as? Route.Ok).takeIf { accepted }
     }
 
     private suspend fun bridge(step: TmuxStep, write: Boolean, create: Boolean, render: () -> String?) =
@@ -275,6 +282,6 @@ internal class RustTmuxBackend(
                 if (!transferred && link != null) dispose(link.key)
             }
         }
-        if (transferred) temporary.session.updateSize(effect.columns.toInt(), effect.rows.toInt(), 0, 0)
+        if (transferred && !temporary.isClosedByUser) temporary.session.updateSize(effect.columns.toInt(), effect.rows.toInt(), 0, 0)
     }
 }

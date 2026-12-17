@@ -106,54 +106,43 @@ internal class TmuxSerial(
         serialized { deliver(tmuxNative { hub.apply(completion) }) }
     }
 
-    private suspend fun <T> serialized(block: Delivery.() -> T): T = withContext(NonCancellable) {
-        val delivery = Delivery()
-        try {
-            gate.withLock {
-                val now = clock().toULong()
-                while (timers.isNotEmpty() && timers.peek() <= now) timers.remove()
-                delivery.deliver(tmuxNative { hub.dispatch(TmuxInput.Tick(now)) })
-                delivery.block()
-            }
-        } finally {
-            // In particular open/close may produce new inputs. Never run them
-            // inline during publication or while holding the gate.
-            delivery.release()
+    private suspend fun <T> serialized(block: () -> T): T = withContext(NonCancellable) {
+        gate.withLock {
+            val now = clock().toULong()
+            while (timers.isNotEmpty() && timers.peek() <= now) timers.remove()
+            deliver(tmuxNative { hub.dispatch(TmuxInput.Tick(now)) })
+            block()
         }
     }
 
-    private inner class Delivery {
-        private val tasks = mutableListOf<() -> Unit>()
-
-        fun deliver(batch: TmuxBatch): TmuxBatch {
-            check(batch.batchSeq == delivered.value + 1uL)
-            try {
-                for (effect in batch.effects) {
-                    try {
-                        when (effect) {
-                            is TmuxEffect.PanePublished, is TmuxEffect.Published -> publish(effect)
-                            is TmuxEffect.Validated, is TmuxEffect.Broadcast -> Unit
-                            is TmuxEffect.Schedule -> timers.add(effect.atNs)
-                            is TmuxEffect.Done -> waiters.remove(effect.opId)?.let { waiter ->
-                                tasks.add { waiter.result.complete(effect.outcome) }
-                            }
-                            else -> {
-                                val source = effect.stepOrNull()?.let { waiters[it.opId]?.source ?: it.scope }
-                                tasks.add { scope.launch { execute(effect, source) } }
+    private fun deliver(batch: TmuxBatch): TmuxBatch {
+        check(batch.batchSeq == delivered.value + 1uL)
+        try {
+            for (effect in batch.effects) {
+                try {
+                    when (effect) {
+                        is TmuxEffect.PanePublished, is TmuxEffect.Published -> publish(effect)
+                        is TmuxEffect.Validated, is TmuxEffect.Broadcast -> Unit
+                        is TmuxEffect.Schedule -> timers.add(effect.atNs)
+                        is TmuxEffect.Done -> waiters.remove(effect.opId)?.result?.complete(effect.outcome)
+                        else -> {
+                            val source = effect.stepOrNull()?.let { waiters[it.opId]?.source ?: it.scope }
+                            scope.launch {
+                                // Cross the gate once before open/close can enqueue derived inputs.
+                                gate.withLock { Unit }
+                                execute(effect, source)
                             }
                         }
-                    } catch (error: Exception) {
-                        Log.e("Tmux", "Could not deliver terminal event", error)
                     }
+                } catch (error: Exception) {
+                    Log.e("Tmux", "Could not deliver terminal event: " + error.javaClass.simpleName)
                 }
-            } finally {
-                delivered.value = batch.batchSeq
-                arm()
             }
-            return batch
+        } finally {
+            delivered.value = batch.batchSeq
+            arm()
         }
-
-        fun release() = tasks.forEach { it() }
+        return batch
     }
 
     private fun arm() {
