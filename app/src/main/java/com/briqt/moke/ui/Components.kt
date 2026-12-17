@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -144,6 +145,21 @@ fun fontCapabilityBadges(
 val SegmentGap = 2.dp
 private val RowIconTextGap = 16.dp
 private val RowMinHeight = 56.dp
+
+@Composable
+internal fun SectionHeader(
+    text: String,
+    modifier: Modifier = Modifier,
+    startPadding: Dp = 16.dp,
+    topPadding: Dp = 6.dp,
+) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = startPadding, top = topPadding).semantics { heading() },
+    )
+}
 
 /** 设置分组：把相邻的 [NavRow] / [SwitchRow] 收成一组分段列表（见 [SegmentGap]）。 */
 @Composable
@@ -424,12 +440,7 @@ fun MokeSegmentedChoices(
 /** 配置表单分组小标题（与设置页分组头字阶一致，贴合表单水平节奏）。 */
 @Composable
 fun FormSectionHeader(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 4.dp, top = 6.dp),
-    )
+    SectionHeader(text, modifier, startPadding = 4.dp)
 }
 
 /** 开关行：与 [NavRow] 同款外壳，右侧是无粗框色阶 Switch（整行可点即切换）。 */

@@ -432,18 +432,6 @@ fun AppearanceScreen(
 }
 
 /** 分组小标题（字体 / 排版 / 配色 / 光标）。 */
-@Composable
-private fun SectionHeader(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        // 与主机页分组头、行内文字同一起点（距卡片边 16dp）。
-        modifier = Modifier.padding(start = 16.dp, top = 6.dp),
-    )
-}
-
-
 /** 配色前导：5 个小色块（背景 / 红 / 绿 / 蓝 / 前景）。 */
 @Composable
 private fun SchemeSwatches(s: TermColorScheme) {

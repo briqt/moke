@@ -259,7 +259,7 @@ fun ExtraKeysSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
 
-                    ExtraKeysSectionHeader(stringResource(R.string.extra_keys_section_layout))
+                    SectionHeader(stringResource(R.string.extra_keys_section_layout))
                     val columnOptions = listOf(
                         DropdownOption("6", stringResource(R.string.extra_keys_columns_6)),
                         DropdownOption("7", stringResource(R.string.extra_keys_columns_7)),
@@ -312,16 +312,6 @@ fun ExtraKeysSettingsScreen(
             onDismiss = { editingSlot = null },
         )
     }
-}
-
-@Composable
-private fun ExtraKeysSectionHeader(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, top = 4.dp),
-    )
 }
 
 @Composable

@@ -20,6 +20,7 @@
     <string name="webdav_directory">Folder</string>
     <string name="webdav_directory_hint">Backups are stored in this folder. It is created if missing.</string>
     <string name="webdav_required">Required</string>
+    <string name="sync_encryption">Backup encryption</string>
     <string name="sync_password">Sync password</string>
     <string name="sync_password_confirm">Confirm sync password</string>
     <string name="sync_password_keep_hint">Leave blank to keep the current one</string>

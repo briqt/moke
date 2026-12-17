@@ -121,12 +121,6 @@ private fun SyncTopBar(title: String, onBack: () -> Unit, actions: @Composable (
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, top = 8.dp))
-}
-
-@Composable
 private fun platformLabel(platform: String): String = if (platform == BackupName.PLATFORM_ANDROID) "Android" else platform
 
 /** 「2026年11月15日 14:30 · Android · v0.2.2」（随应用语言）。名字解析不了时为 null：标题已经是文件名。 */
@@ -214,7 +208,7 @@ fun SyncScreen(
                     val parsed = BackupName.parse(name)
                     InfoNote(stringResource(R.string.sync_uploaded, parsed?.let { backupSubtitle(RemoteBackup(com.briqt.moke.sync.RemoteFile(name, 0, null), it)) } ?: name))
                 }
-                SectionTitle(stringResource(R.string.sync_backups))
+                SectionHeader(stringResource(R.string.sync_backups))
                 when (val l = listing) {
                     Listing.Loading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -343,7 +337,7 @@ fun WebDavEditScreen(
                 modifier = Modifier.fillMaxWidth())
             FormTextField(directory, { directory = it }, stringResource(R.string.webdav_directory),
                 hint = stringResource(R.string.webdav_directory_hint), enabled = !submitting, modifier = Modifier.fillMaxWidth())
-            SectionTitle(stringResource(R.string.sync_password))
+            SectionHeader(stringResource(R.string.sync_encryption), startPadding = 0.dp)
             FormTextField(syncPassword, { syncPassword = it }, stringResource(R.string.sync_password), error = syncError, submitted = submitted,
                 hint = if (initial != null) stringResource(R.string.sync_password_keep_hint) else null, enabled = !submitting,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -558,7 +552,7 @@ private fun RestoreForm(
         categories = next
     }
 
-    SectionTitle(stringResource(R.string.sync_restore_what))
+    SectionHeader(stringResource(R.string.sync_restore_what))
     SettingsGroup {
         CategoryRow(stringResource(R.string.sync_cat_hosts), pluralStringResource(R.plurals.sync_items, bundle.hosts.size, bundle.hosts.size),
             RestoreCategory.HOSTS in categories, !applying) { toggle(RestoreCategory.HOSTS, it) }
@@ -574,7 +568,7 @@ private fun RestoreForm(
     if (autoKeys) InfoNote(stringResource(R.string.sync_auto_keys))
     if (autoNetworks) InfoNote(stringResource(R.string.sync_auto_networks))
 
-    SectionTitle(stringResource(R.string.sync_mode))
+    SectionHeader(stringResource(R.string.sync_mode))
     MokeSegmentedChoices(
         options = listOf(stringResource(R.string.sync_mode_merge), stringResource(R.string.sync_mode_replace)),
         selectedIndex = if (mode == RestoreMode.REPLACE) 1 else 0,
@@ -584,7 +578,7 @@ private fun RestoreForm(
     Text(stringResource(if (mode == RestoreMode.MERGE) R.string.sync_mode_merge_hint else R.string.sync_mode_replace_hint),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
 
-    SectionTitle(stringResource(R.string.sync_preview))
+    SectionHeader(stringResource(R.string.sync_preview))
     PlanPreview(plan)
 
     Button(onClick = { confirm = true }, enabled = plan.hasChanges && !applying, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
@@ -740,7 +734,7 @@ private fun RestoreResultView(
         }
     }
     if (result.needsLogin.isNotEmpty()) {
-        SectionTitle(stringResource(R.string.sync_result_login))
+        SectionHeader(stringResource(R.string.sync_result_login))
         SettingsGroup {
             result.needsLogin.forEach { e ->
                 val phase = tailnetPhase(e.summary(), live, loginFlows[e.id])

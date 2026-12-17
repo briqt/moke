@@ -20,6 +20,7 @@
     <string name="webdav_directory">目录</string>
     <string name="webdav_directory_hint">备份存放在这个目录，不存在会自动创建</string>
     <string name="webdav_required">必填</string>
+    <string name="sync_encryption">备份加密</string>
     <string name="sync_password">同步密码</string>
     <string name="sync_password_confirm">再次输入同步密码</string>
     <string name="sync_password_keep_hint">留空则不修改</string>
