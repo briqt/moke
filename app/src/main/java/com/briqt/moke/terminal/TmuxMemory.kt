@@ -16,6 +16,7 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.summaries
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -55,6 +56,8 @@ internal class TmuxMemory(
                 StoreFailure.INVALID -> TmuxRememberFailure.INVALID
                 else -> TmuxRememberFailure.IO
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             failure = TmuxRememberFailure.IO
         } finally {
