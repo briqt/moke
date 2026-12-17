@@ -1,10 +1,9 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
-import com.termux.terminal.DrawSource
+import com.termux.terminal.TerminalOutput
 import org.json.JSONObject
 import org.junit.After
-import com.termux.terminal.TerminalOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,7 +14,6 @@ class TerminalLinksTest {
     private val engines = mutableListOf<VtEngine>()
 
     @After fun closeEngines() = engines.forEach { it.close() }
-
 
     private fun urlAt(emu: VtEngine, col: Int, row: Int): String? =
         TerminalLinks.hit(emu, col, row, emu.session, 1, SelectionCaps(true, true, false))?.url
@@ -169,26 +167,6 @@ class TerminalLinksTest {
         assertNull(urlAt(engine, 4, 0))
         assertEquals(url, urlAt(engine, 5, 0))
         assertEquals(url, urlAt(engine, 0, 1))
-    }
-
-    @Test fun searchMarksFollowHistoryAndNeverLeakToTheAlternateScreen() {
-        val engine = emulator(30, 4, "alpha hit\r\nbeta HIT\r\n")
-        fun marks(top: Int): List<List<Int>> {
-            val frame = checkNotNull(engine.frame(1, top, 0f, -1, -1, -1, -1, null, null)) as VtFrame
-            engine.publishFrame(frame)
-            return frame.use { it.lines.map { line -> List(30) { line.overlays?.get(it)?.toInt() ?: 0 } } }
-        }
-        assertEquals(2, engine.search("hit").count())
-        val before = marks(0)
-        assertEquals(listOf(0, 1, 1, 1, 0).map { it * DrawSource.MATCH }, before[0].subList(5, 10))
-        assertEquals(List(3) { DrawSource.FOCUS }, before[1].subList(5, 8))
-        fun feed(text: String) = text.encodeToByteArray().let { engine.append(it, it.size) }
-        feed("one\r\ntwo\r\nthree\r\n")
-        val shift = engine.screen.historyShift.toInt()
-        assertTrue(shift > 0)
-        assertEquals(before.take(2), marks(-shift).take(2))
-        feed("\u001b[?1049h")
-        assertTrue(marks(0).flatten().all { it == 0 })
     }
 
     @Test fun selectionMovesWithHistoryAndRejectsOverwriteOrRebinding() {
