@@ -114,12 +114,12 @@ impl Tile {
                 alpha: level * 64,
             }),
             Shade::Dither => {
-                // Order the two opposite corners first to form a checkerboard at 50%.
-                for y in 0..self.h {
-                    for x in 0..self.w {
-                        if [[0, 2], [3, 1]][(y % 2) as usize][(x % 2) as usize] < level {
-                            self.rect(x, y, x + 1, y + 1);
-                        }
+                // Repeat one pixel-aligned tile across cell boundaries, even for odd widths.
+                let (w, h) = (self.w.min(2), self.h.min(2));
+                self.glyph.repeat = Some((w as u8, h as u8));
+                for &(x, y) in &[(0, 0), (1, 1), (1, 0)][..usize::from(level)] {
+                    if x < w && y < h {
+                        self.rect(x, y, x + 1, y + 1);
                     }
                 }
             }

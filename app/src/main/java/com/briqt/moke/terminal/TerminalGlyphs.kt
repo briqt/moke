@@ -1,9 +1,15 @@
 package com.briqt.moke.terminal
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.Shader
 import android.util.LongSparseArray
 import com.briqt.moke.core.uniffi.GlyphRequest
 import com.briqt.moke.core.uniffi.glyphBatch
@@ -27,6 +33,7 @@ internal class TerminalGlyphs(
     private val matrix = Matrix()
     private val transform = FloatArray(9)
     private var origin = 0f
+    private var sampleOffsetY = 0f
     private var advance = 0f
     private var cellHeight = 0
     private var light = 0
@@ -34,11 +41,16 @@ internal class TerminalGlyphs(
     // Use the same absolute endpoints in both passes. The hardware canvas is
     // recorded in view-local coordinates; its matrix need not reflect the window.
     @Suppress("DEPRECATION")
-    private fun originX(canvas: Canvas): Float {
-        if (canvas.isHardwareAccelerated) return 0f
-        canvas.getMatrix(matrix)
-        matrix.getValues(transform)
-        return transform[Matrix.MTRANS_X]
+    private fun updateOrigin(canvas: Canvas, scrollY: Float) {
+        var y = scrollY
+        origin = 0f
+        if (!canvas.isHardwareAccelerated) {
+            canvas.getMatrix(matrix)
+            matrix.getValues(transform)
+            origin = transform[Matrix.MTRANS_X]
+            y += transform[Matrix.MTRANS_Y]
+        }
+        sampleOffsetY = y - y.roundToInt()
     }
 
     private fun edge(column: Int) = (origin + column * advance).roundToInt()
@@ -53,7 +65,7 @@ internal class TerminalGlyphs(
             cellHeight = height
             this.light = light
         }
-        origin = originX(canvas)
+        updateOrigin(canvas, -source.fraction() * height)
         for (index in source.lines.indices) {
             val line = source.lines[index]
             if (!line.hasGraphics) continue
@@ -119,6 +131,17 @@ internal class TerminalGlyphs(
             val w = edge(x + span) - left
             val ink = cache[key(cp, w)] ?: return false
             if (ink.empty) return cp == 0x2800
+            ink.tile?.let { tile ->
+                // One grid phase across odd-width cells. The shader is never stretched.
+                val save = canvas.save()
+                // Move only the sampling grid. Compensate both rectangle edges
+                // so they still track the same fractional scroll as the background.
+                canvas.translate(-origin, -sampleOffsetY)
+                val y = top + sampleOffsetY
+                canvas.drawRect(origin + x * advance, y, origin + end * advance, y + cellHeight, tile.tinted(color))
+                canvas.restoreToCount(save)
+                return true
+            }
             val start = x * advance
             val stop = (x + span) * advance
             // Preserve the background's exact outer edges. Only interior divisions
@@ -154,15 +177,45 @@ internal class TerminalGlyphs(
         return true
     }
 
-    /** One entry per shape. Dense pixel patterns use a single non-AA winding path. */
+    private class RepeatTile(width: Int, height: Int, boxes: IntArray, used: Int) {
+        private val paint = Paint(0)
+        private var tint = Color.TRANSPARENT
+
+        init {
+            val pixels = IntArray(width * height)
+            for (i in 0 until used step 4) {
+                for (y in boxes[i + 1] until boxes[i + 3]) {
+                    for (x in boxes[i] until boxes[i + 2]) pixels[y * width + x] = Color.WHITE
+                }
+            }
+            val mask = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+            paint.shader = BitmapShader(mask, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            paint.isFilterBitmap = false
+        }
+
+        fun tinted(color: Int): Paint {
+            // Use the same sampling pipeline even on the first white run. At a
+            // half-pixel translation adding a filter can change nearest-neighbor ties.
+            if (color != tint || paint.colorFilter == null) {
+                paint.colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+                tint = color
+            }
+            return paint
+        }
+    }
+
+    /** One entry per shape. Dense stipples use a single non-AA winding path. */
     private class Ink(bytes: ByteBuffer) {
         val alpha: Int
         val rects: IntArray?
         val paths: List<Path>?
         val smooth: Boolean
-        val empty get() = rects == null && paths == null
+        val tile: RepeatTile?
+        val empty get() = rects == null && paths == null && tile == null
 
         init {
+            var tileWidth = 0
+            var tileHeight = 0
             var coverage = 255
             var boxes = IntArray(0)
             var used = 0
@@ -186,11 +239,21 @@ internal class TerminalGlyphs(
                         fills.add(contour)
                         contour = null
                     }
+                    6 -> {
+                        check(used == 0 && contour == null && fills == null && tileWidth == 0)
+                        tileWidth = bytes.get().toInt()
+                        tileHeight = bytes.get().toInt()
+                        check(tileWidth in 1..2 && tileHeight in 1..2)
+                    }
                     else -> error("Invalid glyph command")
                 }
             }
             check(contour == null)
             alpha = coverage
+            tile = if (tileWidth == 0) null else {
+                check(fills == null && used > 0)
+                RepeatTile(tileWidth, tileHeight, boxes, used)
+            }
             if (used > 64 && fills == null) {
                 smooth = false
                 rects = null
@@ -203,9 +266,9 @@ internal class TerminalGlyphs(
             } else {
                 smooth = true
                 paths = fills
-                rects = when (used) {
-                    0 -> null
-                    boxes.size -> boxes
+                rects = when {
+                    used == 0 || tile != null -> null
+                    used == boxes.size -> boxes
                     else -> boxes.copyOf(used)
                 }
             }

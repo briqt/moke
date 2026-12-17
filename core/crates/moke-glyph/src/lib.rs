@@ -34,6 +34,8 @@ pub struct Style {
 
 #[derive(Debug, Default)]
 pub struct Glyph {
+    /// When present, the primitives describe one repeating tile in device pixels.
+    pub repeat: Option<(u8, u8)>,
     pub prims: Vec<Prim>,
 }
 

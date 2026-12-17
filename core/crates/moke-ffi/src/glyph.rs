@@ -24,6 +24,7 @@ pub fn glyph_ranges() -> Vec<i32> {
 
 /// Ordered little-endian command streams. Each glyph ends in 0. Rectangles
 /// carry one alpha byte and four i32 edges. Closed contours use f32 pairs.
+/// An optional leading 6 supplies the repeat tile's width and height in pixels.
 #[uniffi::export]
 pub fn glyph_batch(requests: Vec<GlyphRequest>) -> Vec<u8> {
     let mut out = Vec::new();
@@ -44,7 +45,11 @@ pub fn glyph_batch(requests: Vec<GlyphRequest>) -> Vec<u8> {
             h: req.height.clamp(0, 4096) as u16,
             light: req.light.clamp(1, 4096) as u16,
         };
-        for prim in geometry(req.codepoint as u32, cell, style).prims {
+        let glyph = geometry(req.codepoint as u32, cell, style);
+        if let Some((w, h)) = glyph.repeat {
+            out.extend([6, w, h]);
+        }
+        for prim in glyph.prims {
             match prim {
                 Prim::Rect {
                     x0,
@@ -96,4 +101,23 @@ fn empty_glyph_keeps_batch_alignment() {
     assert_eq!(&bytes[..3], &[0, 1, 128]);
     assert_eq!(&bytes[19..22], &[0, 1, 255]);
     assert_eq!(bytes.len(), 39);
+}
+
+#[test]
+fn dither_payload_is_independent_of_cell_area() {
+    for level in 1..=3 {
+        let pattern = |size| {
+            glyph_batch(vec![GlyphRequest {
+                codepoint: 0x2590 + level,
+                width: size,
+                height: size * 2,
+                light: 1,
+                options: 1,
+            }])
+        };
+        let bytes = pattern(5);
+        assert_eq!(bytes, pattern(120));
+        assert_eq!(&bytes[..3], &[6, 2, 2]);
+        assert_eq!(bytes.len(), 4 + 18 * level as usize);
+    }
 }
