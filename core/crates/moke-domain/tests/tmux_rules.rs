@@ -499,3 +499,75 @@ fn selection_falls_through_distinct_candidates_before_opening() {
         }
     }
 }
+
+#[test]
+fn selection_queued_behind_detach_skips_the_terminated_client() {
+    let rows = observation("READY", CLIENT);
+    let next_rows = rows
+        .replace("|80|900|", "|81|901|")
+        .replace("/dev/pts/2", "/dev/pts/3");
+    let list = observation("READY", "");
+    for another in [false, true] {
+        let mut h = TmuxHub::new();
+        let source = register(&mut h, "source", TmuxIntent::None, true);
+        let first = register(&mut h, "first", TmuxIntent::None, true);
+        let next = register(&mut h, "next", TmuxIntent::None, true);
+        let source_view = refresh(&mut h, &source, &list);
+        let target = selection(&refresh(&mut h, &first, &rows));
+        if another {
+            refresh(&mut h, &next, &next_rows);
+        }
+        let detach = request(
+            &mut h,
+            &first,
+            A::Detach {
+                selection: target.clone(),
+            },
+        );
+        let detach_id = detach.op_id.unwrap();
+        let write_pending = read(&mut h, detach, &first, &rows);
+        let select = request(
+            &mut h,
+            &source,
+            A::Select {
+                selection: TmuxSelection {
+                    scope: source.clone(),
+                    generation: source_view.verified().unwrap().generation,
+                    ..target
+                },
+                take_over: false,
+            },
+        );
+        let ticket = select.ticket;
+        let queued = read(&mut h, select, &source, &list);
+        assert!(!queued.effects.iter().any(|e| matches!(
+            e,
+            E::Observe { .. } | E::OpenSession { .. } | E::Done { .. }
+        )));
+        let mut b = write(&mut h, write_pending, Some(&ack("OK")));
+        assert!(view(&h, &first).ended());
+        b.effects
+            .retain(|e| !matches!(e, E::Done { op_id, .. } if *op_id == detach_id));
+        if another {
+            let b = read(&mut h, b, &next, &next_rows);
+            let Some(E::Reuse { step, .. }) = b.effects.last() else {
+                panic!("expected reuse")
+            };
+            assert_eq!(step.scope, next);
+            assert!(h.claim(step.clone(), Some(route())).accepted);
+            assert_eq!(h.assigned(&next), ticket);
+        } else {
+            let Some(E::OpenSession {
+                step,
+                ticket: opened,
+                ..
+            }) = b.effects.last()
+            else {
+                panic!("expected open")
+            };
+            assert_eq!(step.scope, source);
+            assert_eq!(Some(*opened), ticket);
+            assert!(h.claim(step.clone(), Some(route())).accepted);
+        }
+    }
+}

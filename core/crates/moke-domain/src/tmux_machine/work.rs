@@ -12,6 +12,11 @@ impl TmuxHub {
             return self.fail(j);
         };
         if c.terminated {
+            // A detach ahead of this read can end the candidate without an EOF.
+            if matches!(j.phase, Phase::Candidate(_)) {
+                self.release(&mut j);
+                return self.selected(j, false);
+            }
             return self.fail(j);
         }
         if let Action::Track { enabled } = j.action {
