@@ -1216,3 +1216,46 @@ fn reuse_requires_a_fresh_route_before_ticket_transfer() {
         );
     }
 }
+
+#[test]
+fn plain_ssh_distinguishes_profile_edits_from_network_invalidation() {
+    for (uses_mosh, persistent) in [(false, false), (false, true), (true, false)] {
+        let mut hub = TmuxHub::new();
+        let scope = TmuxScope {
+            target_stamp: "route".into(),
+            connection_id: "a".into(),
+            network_epoch: 4,
+        };
+        let connection = TmuxRegistration {
+            scope: scope.clone(),
+            host_id: "shared".into(),
+            network_id: Some("network".into()),
+            intent: TmuxIntent::None,
+            ready: Some(TmuxReady {
+                nonce: None,
+                require_owner: uses_mosh,
+                capability: None,
+            }),
+            ticket: 0,
+            persistent,
+            uses_mosh,
+            ssh_fallback: false,
+        };
+        assert!(hub.dispatch(I::Register { connection }).accepted);
+        for stamp in ["other", "route"] {
+            hub.dispatch(I::RouteChanged {
+                scope: scope.clone(),
+                stamp: Some(stamp.into()),
+                epoch: 4,
+            });
+            let (_, view) = hub.snapshot(&scope).unwrap();
+            assert_eq!(view.target_changed, uses_mosh || persistent);
+            assert_eq!(view.can_open, stamp == "route" && !view.target_changed);
+        }
+        hub.dispatch(I::NetworkInvalidated {
+            network_id: "network".into(),
+        });
+        let (_, view) = hub.snapshot(&scope).unwrap();
+        assert!(view.target_changed && !view.can_open);
+    }
+}

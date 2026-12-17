@@ -335,7 +335,12 @@ impl TmuxHub {
         let Some(c) = self.get_mut(scope) else {
             return false;
         };
-        c.view.target_changed |= !matches;
+        let observes_target = c.reg.uses_mosh
+            || c.reg.persistent
+            || c.reg.intent != TmuxIntent::None
+            || c.view.snapshot.is_some()
+            || c.view.last_binding.is_some();
+        c.view.target_changed |= !matches && observes_target;
         c.view.can_open = matches && !c.view.target_changed;
         self.publish(scope);
         true
@@ -353,8 +358,13 @@ impl TmuxHub {
             if self.is_current(&reg.host_id, reg.ticket) {
                 self.issue(&reg.host_id);
             }
-            self.route(&reg.scope, false);
-            if reg.ready.is_none() && self.get(&reg.scope).is_some() {
+            let Some(c) = self.get_mut(&reg.scope) else {
+                continue;
+            };
+            c.view.target_changed = true;
+            c.view.can_open = false;
+            self.publish(&reg.scope);
+            if reg.ready.is_none() {
                 if !self
                     .jobs
                     .values()
