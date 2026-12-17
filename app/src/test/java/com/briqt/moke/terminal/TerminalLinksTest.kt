@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.termux.terminal.DrawSource
+import org.json.JSONObject
 import org.junit.After
 import com.termux.terminal.TerminalOutput
 import org.junit.Assert.assertEquals
@@ -210,5 +211,30 @@ class TerminalLinksTest {
         val changed = ticket()
         feed("\rhttps://example.net/")
         assertFalse(changed.refresh(engine, engine.session, 1, caps))
+    }
+
+    @Test fun capturedStreamsProduceTheAnnotatedGridAndCrossRowTargets() {
+        for (name in listOf("selfwrap-45", "adv-box-wrap")) {
+            val resource = requireNotNull(javaClass.getResource("/hard-wrap/$name.json"))
+            val data = JSONObject(resource.readText())
+            val engine = emulator(data.getInt("columns"), data.getInt("height"), data.getString("stream"))
+            val rows = data.getJSONArray("rows")
+            val frame = checkNotNull(engine.frame(1, 0, 0f, -1, -1, -1, -1, null, null)) as VtFrame
+            engine.publishFrame(frame)
+            frame.use {
+                assertEquals(rows.length(), it.lines.size)
+                for ((y, line) in it.lines.withIndex()) {
+                    val text = String(line.bytes, ROW_HEADER, line.units * 2, Charsets.UTF_16LE)
+                    val actual = if (it.row(y).wraps()) "W|$text" else "-|${text.trimEnd()}"
+                    assertEquals("$name row $y", rows.getString(y), actual)
+                }
+            }
+            val link = data.getJSONArray("links").getJSONObject(0)
+            val spans = link.optJSONArray("touch") ?: link.getJSONArray("cells")
+            for (i in 0 until spans.length()) {
+                val span = spans.getJSONArray(i)
+                assertEquals(name, link.getString("url"), urlAt(engine, span.getInt(1), span.getInt(0)))
+            }
+        }
     }
 }
