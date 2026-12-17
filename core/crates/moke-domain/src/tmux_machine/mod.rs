@@ -1,0 +1,559 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Deterministic tmux coordination. The host serializes local batch delivery,
+//! executes plans on workers and supplies monotonic time in nanoseconds.
+
+mod choices;
+mod connection;
+mod reply;
+mod types;
+mod work;
+
+use crate::*;
+use TmuxAction as Action;
+use TmuxEffect as Effect;
+use TmuxOutcome as Outcome;
+use TmuxProblem as Problem;
+use connection::Connection;
+use reply::Reply;
+pub use reply::{TmuxDecoder, TmuxPrepared};
+use std::collections::{BTreeMap, HashMap};
+pub use types::*;
+
+const SECOND: u64 = 1_000_000_000;
+
+#[derive(Default)]
+pub struct TmuxHub {
+    connections: HashMap<String, Connection>,
+    order: Vec<String>,
+    tickets: HashMap<String, u64>,
+    jobs: BTreeMap<u64, Job>,
+    next_op: u64,
+    now: u64,
+    batch_seq: u64,
+    seq: u64,
+    out: TmuxBatch,
+}
+
+struct Job {
+    source: TmuxScope,
+    step: TmuxStep,
+    action: Action,
+    phase: Phase,
+    stage: Stage,
+    claimed: bool,
+    ticket: u64,
+    temp: Option<TmuxScope>,
+    busy: bool,
+}
+
+// The user's request survives changes of executor (candidate or temporary).
+// Phase selects the next decision. Stage identifies the single pending step.
+enum Phase {
+    Single,
+    CheckEnd,
+    Source,
+    Candidate(TmuxSelection),
+    Ready(usize),
+    Creating,
+    Track(TmuxBinding),
+}
+
+enum Stage {
+    Queued,
+    Read(TmuxReadPlan),
+    Write {
+        plan: TmuxWritePlan,
+        current: bool,
+    },
+    TempOpen,
+    Waiting(u64),
+    Open,
+    Remember {
+        evidence: Box<TmuxRemember>,
+        checked: bool,
+        outcome: Box<Outcome>,
+    },
+}
+
+impl Job {
+    fn next(&mut self, stage: Stage) {
+        self.step.step_id += 1;
+        self.claimed = false;
+        self.stage = stage;
+    }
+    fn opening(&self) -> bool {
+        matches!(self.action, Action::Select { .. } | Action::Create { .. })
+    }
+    fn failure(&self) -> Outcome {
+        match self.action {
+            Action::Select { .. } | Action::Create { .. } => Outcome::Session {
+                connection_id: None,
+            },
+            Action::FreshPane => Outcome::Pane { sample: None },
+            Action::Track { .. } => Outcome::Tracked { binding: None },
+            Action::Refresh => Outcome::Rejected,
+            _ => Outcome::Success { value: false },
+        }
+    }
+    fn selection(&self) -> (Option<&TmuxSelection>, bool) {
+        if let Phase::Candidate(s) = &self.phase {
+            return (Some(s), true);
+        }
+        match &self.action {
+            Action::Validate {
+                selection,
+                require_current,
+            } => (Some(selection), *require_current),
+            Action::EndCurrent { selection } => (Some(selection), true),
+            Action::Select { selection, .. }
+            | Action::Rename { selection, .. }
+            | Action::Kill { selection }
+            | Action::Detach { selection } => (Some(selection), false),
+            _ => (None, false),
+        }
+    }
+}
+
+impl TmuxHub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn get(&self, scope: &TmuxScope) -> Option<&Connection> {
+        self.connections
+            .get(&scope.connection_id)
+            .filter(|c| c.reg.scope == *scope)
+    }
+    fn get_mut(&mut self, scope: &TmuxScope) -> Option<&mut Connection> {
+        self.connections
+            .get_mut(&scope.connection_id)
+            .filter(|c| c.reg.scope == *scope)
+    }
+    pub fn snapshot(&self, scope: &TmuxScope) -> Option<TmuxView> {
+        self.get(scope).map(|c| c.view.clone())
+    }
+    pub fn reconnect_intent(&self, scope: &TmuxScope) -> Option<TmuxIntent> {
+        let c = self.get(scope)?;
+        Some(match (&c.view.last_binding, &c.reg.intent) {
+            (Some(b), _) => TmuxIntent::Open {
+                target: b.session.clone(),
+                take_over: false,
+            },
+            (_, TmuxIntent::Open { target, .. }) => TmuxIntent::Open {
+                target: target.clone(),
+                take_over: false,
+            },
+            (_, intent) => intent.clone(),
+        })
+    }
+    pub fn dispatch(&mut self, input: TmuxInput) -> TmuxBatch {
+        let prepared = self.decoder(&input).decode(input);
+        self.apply(prepared)
+    }
+    pub fn claim(&mut self, step: TmuxStep, route: Option<TmuxRoute>) -> TmuxBatch {
+        self.dispatch(TmuxInput::Claim { step, route })
+    }
+    pub fn apply(&mut self, prepared: TmuxPrepared) -> TmuxBatch {
+        use TmuxInput::*;
+        let accepted = match prepared.input {
+            Register { connection } => self.register(connection, None),
+            Ready { scope, ready } => self.ready(scope, ready),
+            SessionOrder { ids } => {
+                let mut seen = std::collections::HashSet::new();
+                let valid = ids.len() == self.connections.len()
+                    && ids
+                        .iter()
+                        .all(|id| self.connections.contains_key(id) && seen.insert(id));
+                if valid {
+                    self.order = ids;
+                }
+                valid
+            }
+            Issue { host_id } => {
+                self.out.ticket = Some(self.issue(&host_id));
+                true
+            }
+            Request { scope, action } => self.start(scope, action, true),
+            Tick { now_ns } => self.tick(now_ns),
+            Visibility {
+                scope,
+                visible,
+                panel,
+                close_unknown,
+            } => self.visibility(scope, visible, panel, close_unknown),
+            RouteChanged {
+                scope,
+                stamp,
+                epoch,
+            } => self.route(
+                &scope,
+                stamp.as_deref() == Some(&scope.target_stamp) && scope.network_epoch == epoch,
+            ),
+            NetworkInvalidated { network_id } => {
+                self.invalidate(&network_id);
+                true
+            }
+            Claim { step, route } => self.claim_step(&step, route.as_ref()),
+            Completed { step, .. } => self.complete(step, prepared.reply),
+            TempOpened { step, connection } => self.temp_opened(step, connection),
+            Opened {
+                step,
+                connection_id,
+            } => self.opened(step, connection_id),
+            Remembered { step, failed } => self.remembered(step, failed),
+            Cancelled {
+                scope,
+                op_id,
+                waiter_only,
+            } => {
+                if self.jobs.get(&op_id).is_some_and(|j| j.source == scope) {
+                    if !waiter_only {
+                        self.cancel(op_id);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            Eof { scope } => self.end(&scope, false),
+            Close { scope } => self.end(&scope, true),
+        };
+        self.batch(accepted)
+    }
+
+    fn batch(&mut self, accepted: bool) -> TmuxBatch {
+        // Network work never runs in this loop. Only an explicit request queues;
+        // timer refreshes coalesce at submission.
+        while let Some(id) = self.jobs.iter().find_map(|(id, j)| {
+            (matches!(j.stage, Stage::Queued)
+                && self.get(&j.step.scope).is_none_or(|c| {
+                    c.active.is_none()
+                        && (!matches!(j.action, Action::Track { .. }) || c.tracking.is_none())
+                }))
+            .then_some(*id)
+        }) {
+            let j = self.jobs.remove(&id).unwrap();
+            self.begin(j);
+        }
+        self.batch_seq += 1;
+        let mut batch = std::mem::take(&mut self.out);
+        batch.batch_seq = self.batch_seq;
+        batch.accepted = accepted;
+        batch.effects.sort_by_key(|e| match e {
+            Effect::PanePublished { .. } => 0,
+            Effect::Done { .. } => 2,
+            _ => 1,
+        });
+        batch
+    }
+    fn publish(&mut self, scope: &TmuxScope) {
+        let Some(c) = self.get_mut(scope) else {
+            return;
+        };
+        c.view.project();
+        let state = c.view.clone();
+        self.seq += 1;
+        self.out.effects.push(Effect::PanePublished {
+            seq: self.seq,
+            scope: scope.clone(),
+            sample: state.pane.clone(),
+        });
+        self.out.effects.push(Effect::Published {
+            seq: self.seq,
+            state,
+        });
+    }
+
+    /// Restore a witnessed initial frame without issuing a read.
+    pub fn register_seeded(
+        &mut self,
+        connection: TmuxRegistration,
+        frame: &str,
+        request_id: &str,
+    ) -> TmuxBatch {
+        let accepted = tmux_parse_observation(frame, request_id)
+            .is_some_and(|o| self.register(connection, Some(o)));
+        self.batch(accepted)
+    }
+    fn register(&mut self, reg: TmuxRegistration, seed: Option<TmuxWireObservation>) -> bool {
+        let key = reg.scope.clone();
+        if self.connections.contains_key(&key.connection_id) || key.connection_id.is_empty() {
+            return false;
+        }
+        if reg.ticket > self.tickets.get(&reg.host_id).copied().unwrap_or_default() {
+            return false;
+        }
+        match &reg.intent {
+            TmuxIntent::Open { target, .. } if !tmux_valid_ref(target) => return false,
+            TmuxIntent::Restore { name, socket_path }
+                if !crate::tmux_wire::name(name)
+                    || socket_path
+                        .as_ref()
+                        .is_some_and(|p| !p.starts_with('/') || !crate::tmux_wire::text(p)) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        let mut c = Connection::new(reg);
+        if let Some(o) = seed {
+            let Some(r) = &c.reg.ready else {
+                return false;
+            };
+            if !tmux_verified(&o, r.nonce.as_deref(), r.require_owner, c.socket.as_deref())
+                || c.peer
+                    .as_ref()
+                    .is_some_and(|p| Some(p) != o.peer_boot_id.as_ref())
+            {
+                return false;
+            }
+            c.generation = 1;
+            let binding = tmux_binding(&key, &o);
+            c.observed(o, binding);
+        }
+        self.order.push(key.connection_id.clone());
+        self.connections.insert(key.connection_id.clone(), c);
+        self.publish(&key);
+        true
+    }
+    fn route(&mut self, scope: &TmuxScope, matches: bool) -> bool {
+        let Some(c) = self.get_mut(scope) else {
+            return false;
+        };
+        c.view.target_changed |= !matches;
+        c.view.can_open = matches && !c.view.target_changed;
+        self.publish(scope);
+        true
+    }
+    fn invalidate(&mut self, network: &str) {
+        let affected: Vec<_> = self
+            .order
+            .iter()
+            .filter_map(|id| {
+                let c = &self.connections[id];
+                (c.reg.network_id.as_deref() == Some(network)).then(|| c.reg.clone())
+            })
+            .collect();
+        for reg in affected {
+            if self.is_current(&reg.host_id, reg.ticket) {
+                self.issue(&reg.host_id);
+            }
+            self.route(&reg.scope, false);
+            if reg.ready.is_none() && self.get(&reg.scope).is_some() {
+                if !self
+                    .jobs
+                    .values()
+                    .any(|j| j.temp.as_ref() == Some(&reg.scope))
+                {
+                    self.out.effects.push(Effect::CloseSession {
+                        scope: reg.scope.clone(),
+                    });
+                }
+                self.end(&reg.scope, true);
+            }
+        }
+    }
+    fn end(&mut self, scope: &TmuxScope, close: bool) -> bool {
+        let Some(c) = self.get_mut(scope) else {
+            return false;
+        };
+        c.end();
+        self.publish(scope);
+        if close {
+            let c = self.get_mut(scope).unwrap();
+            c.view.busy = false;
+            self.publish(scope);
+            self.connections.remove(&scope.connection_id);
+            self.order.retain(|id| id != &scope.connection_id);
+        }
+        let ids: Vec<_> = self
+            .jobs
+            .iter()
+            .filter_map(|(id, j)| {
+                let affected =
+                    j.step.scope == *scope || j.source == *scope || j.temp.as_ref() == Some(scope);
+                let await_ack = j.claimed && matches!(j.stage, Stage::Write { .. });
+                let terminate = close
+                    || (j.step.scope == *scope
+                        && !await_ack
+                        && matches!(
+                            j.stage,
+                            Stage::Queued
+                                | Stage::Waiting(_)
+                                | Stage::Write { .. }
+                                | Stage::Read(_)
+                        ));
+                (affected && terminate).then_some(*id)
+            })
+            .collect();
+        for id in ids {
+            self.cancel(id);
+        }
+        true
+    }
+    fn cancel(&mut self, id: u64) {
+        let Some(j) = self.jobs.remove(&id) else {
+            return;
+        };
+        let key = &j.step.scope;
+        if let Some(c) = self.get_mut(key) {
+            match &j.stage {
+                Stage::Read(plan) => {
+                    if c.live(plan) {
+                        c.view.uncertain(Problem::ProbeUnavailable, false);
+                    }
+                    c.view.refreshing = false;
+                    self.publish(key);
+                }
+                Stage::Write { .. } if j.claimed && !matches!(j.phase, Phase::Track(_)) => {
+                    c.view.uncertain(Problem::ResultUnknown, false);
+                    self.publish(key);
+                }
+                _ => {}
+            }
+        }
+        self.fail(j);
+    }
+
+    fn start(&mut self, scope: TmuxScope, action: Action, user: bool) -> bool {
+        let Some(c) = self.get(&scope) else {
+            return false;
+        };
+        let opening = matches!(action, Action::Select { .. } | Action::Create { .. });
+        if opening && self.jobs.values().any(|j| j.source == scope && j.opening()) {
+            return false;
+        }
+        let host = c.reg.host_id.clone();
+        let mut ticket = c.reg.ticket;
+        if opening {
+            ticket = self.issue(&host);
+            self.out.ticket = Some(ticket);
+        }
+        self.next_op += 1;
+        let id = self.next_op;
+        if user {
+            self.out.op_id = Some(id);
+        }
+        let mut j = Job {
+            source: scope.clone(),
+            step: TmuxStep {
+                scope: scope.clone(),
+                op_id: id,
+                step_id: 0,
+            },
+            action,
+            phase: Phase::Single,
+            stage: Stage::Queued,
+            claimed: false,
+            ticket,
+            temp: None,
+            busy: false,
+        };
+        if matches!(j.action, Action::Track { .. }) {
+            // An independent scroll write may outlive several observations.
+            // Keep the latest tracker input without blocking management.
+            if let Some(old) = self
+                .jobs
+                .values()
+                .find(|q| {
+                    q.source == scope
+                        && matches!(q.action, Action::Track { .. })
+                        && matches!(q.stage, Stage::Queued)
+                })
+                .map(|q| q.step.op_id)
+            {
+                self.cancel(old);
+            }
+        }
+        let c = self.get_mut(&scope).unwrap();
+        if opening && c.view.target_changed {
+            c.view.problem = Some(Problem::TargetChanged);
+            self.publish(&scope);
+            self.fail(j);
+            return true;
+        }
+        match &j.action {
+            Action::Select { .. } => j.phase = Phase::Source,
+            Action::Create { .. } => {
+                if c.terminated || c.view.restore_missing || c.view.ended() {
+                    let ssh_fallback = c.reg.ssh_fallback;
+                    j.next(Stage::TempOpen);
+                    self.out.effects.push(Effect::OpenTemp {
+                        step: j.step.clone(),
+                        columns: 80,
+                        rows: 24,
+                        ssh_fallback,
+                    });
+                } else if c.reg.ready.is_none() {
+                    self.wait(j, 180 * SECOND);
+                    return true;
+                } else {
+                    j.phase = Phase::Ready(0);
+                }
+            }
+            Action::EndCurrent { selection } => {
+                if selection.expected_client.is_none() {
+                    self.fail(j);
+                    return true;
+                }
+                j.phase = Phase::CheckEnd;
+            }
+            Action::Refresh if c.active.is_some() || c.terminated => {
+                let state = c.view.clone();
+                self.finish(j, Outcome::Refreshed { state });
+                return true;
+            }
+            _ => {}
+        }
+        self.save(j);
+        true
+    }
+
+    fn save(&mut self, j: Job) {
+        self.jobs.insert(j.step.op_id, j);
+    }
+    fn release(&mut self, j: &mut Job) {
+        if let Some(c) = self.get_mut(&j.step.scope)
+            && c.active == Some(j.step.op_id)
+        {
+            c.active = None;
+            if j.busy {
+                c.view.busy = false;
+                j.busy = false;
+                self.publish(&j.step.scope);
+            }
+        }
+    }
+    fn fail(&mut self, j: Job) {
+        if let Some(temp) = &j.temp
+            && let Some(problem) = self
+                .get(temp)
+                .map(|c| c.view.problem.unwrap_or(Problem::ProbeUnavailable))
+            && let Some(source) = self.get_mut(&j.source)
+        {
+            source.view.problem = Some(problem);
+            self.publish(&j.source);
+        }
+        let outcome = j.failure();
+        self.finish(j, outcome);
+    }
+    fn finish(&mut self, mut j: Job, outcome: Outcome) {
+        self.release(&mut j);
+        if let Some(c) = self.get_mut(&j.source)
+            && c.tracking == Some(j.step.op_id)
+        {
+            c.tracking = None;
+        }
+        if let Some(scope) = j.temp.take() {
+            self.out.effects.push(Effect::DisposeTemp {
+                scope: scope.clone(),
+            });
+            self.end(&scope, true);
+        }
+        self.out.effects.push(Effect::Done {
+            op_id: j.step.op_id,
+            outcome,
+        });
+    }
+}
