@@ -57,6 +57,10 @@ fn command_bytes_match_reference() {
     record("restore", restore(NAME, None, None, false));
     record("ms", restore(NAME, Some("vt100"), Some(SOCKET), true));
     record("missing", guard_peer(None, true, Some(BOOT), "true"));
+    record(
+        "ssh-guard",
+        guard_peer(Some(NONCE), false, Some(BOOT), "true"),
+    );
     record("unknown", guard_peer(Some(NONCE), true, None, "true"));
     for (os, birth, tty) in [
         ("linux", 810, "/dev/pts/2"),
@@ -97,7 +101,7 @@ fn command_bytes_match_reference() {
 
 #[test]
 fn reject_invalid_inputs_before_execution() {
-    let mut t = target(810);
+    let t = target(810);
     for name in ["", "line\nbreak", "bad:name", "bad.name", "bad\0name"] {
         assert!(create(name, None).is_none());
         assert!(rename(&t, name).is_none());
@@ -107,20 +111,59 @@ fn reject_invalid_inputs_before_execution() {
     assert!(observe("r1", Some("bad"), false, None, None).is_none());
     assert!(observe("r1", None, false, Some("/other"), Some(&t.server)).is_none());
     assert!(launch("bad", None).is_none());
+    assert!(launch("x;bad", None).is_none());
     assert!(shell_cwd("bad").is_none());
     assert!(
         guard_peer(None, false, Some("bad"), "UNREACHABLE")
             .is_some_and(|s| !s.contains("UNREACHABLE"))
     );
     for path in ["relative", "/bad\npath"] {
+        assert!(observe("r1", None, false, Some(path), None).is_none());
         assert!(create(NAME, Some(path)).is_none());
         assert!(restore(NAME, None, Some(path), false).is_none());
     }
-    t.server.socket_inode = 0;
-    assert!(observe("r1", None, false, None, Some(&t.server)).is_none());
-    assert!(open(&t, false, None, false).is_none());
-    assert!(scroll_setup(&t).is_none());
-    t = target(810);
-    t.id = "$4;other".into();
-    assert!(kill(&t).is_none());
+
+    let client = TmuxWireClientId {
+        pid: 24,
+        created: 66,
+        tty: "/dev/pts/8".into(),
+    };
+    let bad_tty = TmuxWireClientId {
+        tty: "/dev/pts/8;bad".into(),
+        ..client.clone()
+    };
+    let bad_pid = TmuxWireClientId {
+        pid: 0,
+        ..client.clone()
+    };
+    assert!(pane_cwd(&t, &bad_tty).is_none());
+    assert!(pane_cwd(&t, &bad_pid).is_none());
+
+    let weak_servers: &[fn(&mut TmuxWireServer)] = &[
+        |s| s.pid = 1,
+        |s| s.started = 0,
+        |s| s.started_ticks = 0,
+        |s| s.socket_inode = 0,
+        |s| s.socket_device = -1,
+        |s| s.boot_id.clear(),
+        |s| s.boot_id = "not-a-boot".into(),
+        |s| s.socket_path = "relative".into(),
+        |s| s.socket_path = "/bad\npath".into(),
+    ];
+    for weaken in weak_servers {
+        let mut bad = t.clone();
+        weaken(&mut bad.server);
+        assert!(
+            observe("r1", None, false, None, Some(&bad.server)).is_none(),
+            "{bad:?}"
+        );
+        assert!(open(&bad, false, None, false).is_none(), "{bad:?}");
+        assert!(scroll_setup(&bad).is_none(), "{bad:?}");
+        assert!(pane_cwd(&bad, &client).is_none(), "{bad:?}");
+    }
+    let bad_id = TmuxSessionRef {
+        id: "$4;other".into(),
+        ..t
+    };
+    assert!(kill(&bad_id).is_none());
 }
