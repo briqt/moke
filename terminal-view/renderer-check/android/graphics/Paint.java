@@ -35,6 +35,7 @@ public class Paint {
             (int) Math.ceil(measureText(text, start, count)) + (bold ? 1 : 0), 4);
     }
     public float getUnderlinePosition() { return 1.5f; }
+    public boolean hasGlyph(String text) { return false; }
     public float getUnderlineThickness() { return 1.25f; }
     public float getStrikeThruPosition() { return -4; }
     public float getStrikeThruThickness() { return .75f; }

@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.VtFind
 import com.briqt.moke.core.uniffi.VtFrameRequest
 import com.briqt.moke.core.uniffi.VtSession
 import com.briqt.moke.core.uniffi.VtSize
@@ -73,6 +74,13 @@ class VtFrameReaderTest {
             }
             val first = 1209 + request.sessionId.length + 4 + frame.lines.first().clusters
             frame.close()
+            vt.publishFrame(frame.stamp)
+            val search = vt.findText(frame.stamp, 1, VtFind.Start("🇨"))
+            assertEquals(1, search.count.toInt())
+            val hit = reader.read(request, null, vt::framePart)
+            val line = hit.lines[0]
+            assertEquals(0, line.bytes.u8(line.clusters + 6 * CLUSTER_BYTES + 13) and FLAG_START)
+            hit.close()
             fun reject(index: Int, field: Int, value: Int) {
                 val corrupt = parts.single().clone()
                 corrupt[first + index * CLUSTER_BYTES + field] = value.toByte()
@@ -85,6 +93,19 @@ class VtFrameReaderTest {
             reject(6, 13, 16)
             reject(7, 13, FLAG_START or SYMBOL_FLAG)
             reject(8, 13, FLAG_START or SYMBOL_FLAG)
+        }
+    }
+
+    @Test fun preclusteredFlagsStaySingleClusters() {
+        VtSession(VtSize(12, 3, 8, 16), 100).use { vt ->
+            vt.feed("\u001b[?2027h🇨🇳🇯🇵".encodeToByteArray(), true)
+            val frame = reader.read(request, null, vt::framePart)
+            val row = frame.row(0)
+            for (start in listOf(0, 4)) {
+                assertEquals(2, row.clusterWidth(start))
+                assertEquals(start + 4, row.clusterEnd(start))
+            }
+            frame.close()
         }
     }
 }

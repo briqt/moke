@@ -9,7 +9,12 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.briqt.moke.core.uniffi.VtFrameRequest
+import com.briqt.moke.core.uniffi.VtSession
+import com.briqt.moke.core.uniffi.VtSize
 import com.briqt.moke.terminal.FontRepository
+import com.briqt.moke.terminal.TerminalGlyphs
+import com.briqt.moke.terminal.VtFrameReader
 import com.termux.terminal.LegacyEngine
 import com.termux.terminal.LegacyGlyph
 import com.termux.terminal.TerminalEmulator
@@ -43,6 +48,42 @@ class TerminalRendererTest {
     fun recycleImages() {
         images.forEach { it.recycle() }
         images.clear()
+    }
+
+    @Test
+    fun scalarGraphicsUseTheCurrentColorsAtHalfPixelTranslations() {
+        val renderer = TerminalRenderer(31, faces(null).single().second, 1.2f, 0.05f)
+        val painter = TerminalGlyphs()
+        val width = renderer.fontWidth
+        val height = renderer.fontLineSpacing
+        VtSession(VtSize(12, 3, 8, 16), 100).use { vt ->
+            // Reuse the same paths under two different foreground/background pairs.
+            val input = "\u001b[?25l\u001b[38;2;255;0;0;48;2;0;0;255m██▒⠀╭╳" +
+                "\r\n\u001b[38;2;0;0;255;48;2;255;0;0m██▒⠀╭╳"
+            vt.feed(input.encodeToByteArray(), true)
+            val frame = VtFrameReader().read(VtFrameRequest("pixels", 1, 1, 0, 0u, 0, 0, 0u), null, vt::framePart)
+            vt.publishFrame(frame.stamp)
+            for (offset in listOf(0f, 0.5f)) {
+                val image = bitmap(ceil(width * 12).toInt() + 2, height * 4)
+                val canvas = Canvas(image)
+                canvas.translate(offset, offset)
+                renderer.render(frame, canvas, painter)
+                for (row in 0..1) {
+                    val fg = if (row == 0) Color.RED else Color.BLUE
+                    val bg = if (row == 0) Color.BLUE else Color.RED
+                    val y = renderer.mFontLineSpacingAndAscent + row * height + height / 2
+                    for (x in 1 until floor(2 * width).toInt()) assertEquals(fg, image.getPixel(x, y))
+                    val shade = image.getPixel((width * 2.5f).toInt(), y)
+                    assertTrue(Color.red(shade) in 126..129 && Color.blue(shade) in 126..129)
+                    assertEquals(bg, image.getPixel((width * 3.5f).toInt(), y))
+                    val arc = Rect(ceil(width * 4).toInt() + 1, y - height / 3, floor(width * 5).toInt(), y + height / 3)
+                    assertTrue(!inkBounds(image, arc, fg, bg).isEmpty)
+                    // Two independent diagonal fills must not cancel where their winding differs.
+                    val cx = (offset + 5.5f * width).toInt()
+                    assertTrue(isInk(image.getPixel(cx, y), fg, bg))
+                }
+            }
+        }
     }
 
     @Test

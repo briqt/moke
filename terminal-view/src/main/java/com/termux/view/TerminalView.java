@@ -58,6 +58,12 @@ public final class TerminalView extends View {
     public TerminalEngine mEmulator;
 
     public TerminalRenderer mRenderer;
+    private TerminalRenderer.GlyphPainter glyphPainter;
+
+    public void setGlyphPainter(TerminalRenderer.GlyphPainter painter) {
+        glyphPainter = painter;
+        invalidate();
+    }
 
     public TerminalViewClient mClient;
     public Runnable onSelectionFrame;
@@ -1464,7 +1470,7 @@ public final class TerminalView extends View {
                 if (frame == null) return;
                 mEmulator.publishFrame(frame);
                 boolean discarded = frame.overlayDiscarded();
-                mRenderer.render(frame, canvas);
+                mRenderer.render(frame, canvas, mEmulator.nativeFrames() ? glyphPainter : null);
                 if (discarded) forceStopTextSelection();
             } finally {
                 if (trace) android.os.Trace.endSection();

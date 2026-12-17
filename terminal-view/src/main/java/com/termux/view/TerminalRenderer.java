@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.util.SparseArray;
 
 import com.termux.terminal.DrawSource;
+import com.termux.terminal.LegacyGlyph;
 
 /** Renders a terminal using one grid for backgrounds, graphics, text and interaction. */
 public final class TerminalRenderer implements DrawSource.Sink {
@@ -21,6 +22,16 @@ public final class TerminalRenderer implements DrawSource.Sink {
     final int mFontLineSpacingAndAscent;
     private final float mBaselineShift;
     private final TerminalGraphics mGraphics;
+    private final int lightStroke;
+    private GlyphPainter glyphPainter;
+    private final SparseArray<Boolean> flags = new SparseArray<>();
+
+    /** Optional host adapter for scalar graphics. All native preparation precedes both passes. */
+    public interface GlyphPainter {
+        void prepare(DrawSource source, Canvas canvas, float width, int height, int light);
+        boolean draw(Canvas canvas, DrawSource.Run run, float top, int color);
+        default boolean combineFlags() { return true; }
+    }
     private final Rect mTextBounds = new Rect();
     private final Rect mClipBounds = new Rect();
     private final float[] asciiMeasures = new float[127];
@@ -67,6 +78,7 @@ public final class TerminalRenderer implements DrawSource.Sink {
         mFontWidth = mTextPaint.measureText("X");
         mBaselineShift = GlyphLayout.baselineShift((int) Math.ceil(naturalSpacing), mFontLineSpacing);
         mGraphics = new TerminalGraphics(mFontWidth, mFontLineSpacing);
+        lightStroke = Math.max(1, (int) Math.ceil(mTextPaint.getUnderlineThickness()));
 
         // Letter spacing belongs to the grid; each glyph keeps its natural metrics.
         mTextPaint.setLetterSpacing(0f);
@@ -84,8 +96,16 @@ public final class TerminalRenderer implements DrawSource.Sink {
 
     /** Consumes one published frame and releases the borrowed row storage after both passes. */
     public void render(DrawSource source, Canvas target) {
+        render(source, target, null);
+    }
+
+    public void render(DrawSource source, Canvas target, GlyphPainter painter) {
         try (source) {
+            if (painter != null) painter.prepare(source, target, mFontWidth, mFontLineSpacing, lightStroke);
+            glyphPainter = painter;
             renderFrame(source, target);
+        } finally {
+            glyphPainter = null;
         }
     }
 
@@ -150,7 +170,26 @@ public final class TerminalRenderer implements DrawSource.Sink {
         float baseline = bottom - mFontLineSpacingAndAscent + mBaselineShift;
         char[] text = row.text();
         int startIndex = run.start(), end = run.end(), count = end - startIndex;
-        if (run.primitive() != DrawSource.TEXT) {
+        if (run.primitive() == DrawSource.GLYPH) {
+            // Bare renderers (including the transcript tool) have no application adapter.
+            boolean painted = glyphPainter != null
+                ? glyphPainter.draw(canvas, run, top, color)
+                : mGraphics.drawRepeated(canvas, LegacyGlyph.primitive(run.glyphCodePoint()), left, top, color, columns);
+            if (!painted) {
+                int units = Character.charCount(run.glyphCodePoint());
+                for (int offset = 0; offset < columns; offset += run.glyphColumns()) {
+                    drawGlyph(text, startIndex, units, startColumn + offset, run.glyphColumns(), baseline, false);
+                }
+            }
+        } else if (run.flagPair()) {
+            if (glyphPainter != null && glyphPainter.combineFlags() && hasFlag(text, startIndex)) {
+                drawGlyph(text, startIndex, count, startColumn, 2, baseline, false);
+            } else {
+                int second = row.clusterEnd(startIndex);
+                drawGlyph(text, startIndex, second - startIndex, startColumn, 1, baseline, false);
+                drawGlyph(text, second, end - second, startColumn + 1, 1, baseline, false);
+            }
+        } else if (run.primitive() != DrawSource.TEXT) {
             mGraphics.drawRepeated(canvas, run.primitive(), left, top, color, columns);
         } else if (count > 0) {
             float advance = measure(text, startIndex, count);
@@ -169,6 +208,17 @@ public final class TerminalRenderer implements DrawSource.Sink {
             }
         }
         drawDecorations(canvas, left, right, baseline, run);
+    }
+
+    private boolean hasFlag(char[] text, int start) {
+        // Both indicators are supplementary scalars in the same surrogate block.
+        int key = (text[start + 1] << 16) | text[start + 3];
+        Boolean supported = flags.get(key);
+        if (supported == null) {
+            supported = mTextPaint.hasGlyph(new String(text, start, 4));
+            flags.put(key, supported);
+        }
+        return supported;
     }
 
     private void drawGlyph(char[] text, int index, int count, int column, int columns,
