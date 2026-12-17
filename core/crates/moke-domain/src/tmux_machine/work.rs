@@ -33,7 +33,7 @@ impl TmuxHub {
             // Record the attempt before validation, even if its reply is lost.
             c.scroll_target = Some(binding.session.clone());
             c.tracking = Some(j.step.op_id);
-            j.phase = Phase::Track(binding);
+            j.phase = Phase::Track(Box::new(binding));
         }
         let (selection, require_current) = j.selection();
         let selection = if let Phase::Track(b) = &j.phase {
@@ -285,7 +285,7 @@ impl TmuxHub {
             return self.selected(j, valid);
         }
         if let Phase::Track(binding) = &j.phase {
-            let binding = binding.clone();
+            let binding = binding.as_ref().clone();
             self.release(&mut j);
             if !valid {
                 return self.tracked(j, binding);

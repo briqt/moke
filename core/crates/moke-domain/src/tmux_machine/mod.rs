@@ -59,7 +59,7 @@ enum Phase {
     Candidate(VecDeque<TmuxSelection>),
     Ready(usize),
     Creating,
-    Track(TmuxBinding),
+    Track(Box<TmuxBinding>),
 }
 
 enum Stage {
