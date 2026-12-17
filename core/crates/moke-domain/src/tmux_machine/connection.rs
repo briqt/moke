@@ -44,15 +44,18 @@ impl TmuxView {
             tmux_selection_matches(selection, &self.scope, s, self.current(), current)
         })
     }
-    pub(super) fn selection(&self) -> Option<TmuxSelection> {
+    // CREATED invalidates the list, but the attached client is still a
+    // candidate for a fresh read. Only matches() can authorize reuse.
+    pub(super) fn selection_for_read(&self) -> Option<TmuxSelection> {
         let binding = self.current()?;
-        let selection = TmuxSelection {
+        let snapshot = self.snapshot.as_ref()?;
+        matching_row(&snapshot.observation, &binding.session)?;
+        Some(TmuxSelection {
             scope: self.scope.clone(),
-            generation: self.verified()?.generation,
+            generation: snapshot.generation,
             session: binding.session.clone(),
             expected_client: Some(binding.client.clone()),
-        };
-        self.matches(&selection, true).then_some(selection)
+        })
     }
     pub(super) fn project(&mut self, first_seen_off_route: bool) {
         if self.target_changed || self.verified().is_none() || self.current().is_none() {

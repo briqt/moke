@@ -1346,3 +1346,152 @@ fn first_observation_rechecks_an_earlier_route_edit() {
         }
     }
 }
+
+#[test]
+fn selecting_the_creator_from_a_new_attachment_revalidates_its_client() {
+    for replaced in [false, true] {
+        let r = prefix(SCROLL, 9);
+        let mut hub = r.hub;
+        let creator = r.scopes["a"].clone();
+        let route = || {
+            Some(TmuxRoute {
+                stamp: "route".into(),
+                epoch: 4,
+            })
+        };
+        let target = hub
+            .snapshot(&creator)
+            .unwrap()
+            .1
+            .current()
+            .unwrap()
+            .session
+            .clone();
+        let mut batch = hub.dispatch(I::Request {
+            scope: creator.clone(),
+            action: A::Create { name: "new".into() },
+        });
+        for n in [2, 3] {
+            let step = read_step(batch);
+            assert!(hub.claim(step.clone(), None).accepted);
+            batch = complete(
+                &mut hub,
+                step,
+                Some(frame(SCROLL, 6).replace("r_1_a", &format!("r_{n}_a"))),
+            );
+        }
+        let Some(E::Operate { step, .. }) = batch.effects.last().cloned() else {
+            panic!()
+        };
+        assert!(hub.claim(step.clone(), route()).accepted);
+        let batch = complete(&mut hub, step, Some(frame(CREATE, 30)));
+        let Some(E::OpenSession {
+            step,
+            ticket,
+            target: new,
+            ..
+        }) = batch.effects.last().cloned()
+        else {
+            panic!()
+        };
+        assert!(hub.claim(step.clone(), route()).accepted);
+        let source = TmuxScope {
+            connection_id: "b".into(),
+            ..creator.clone()
+        };
+        let nonce = "b".repeat(32);
+        let both = frame(SCROLL, 6)
+            .replace("|KIND|READY", "|SESSION|$2|1100|1|1|new\n__MOKE_TMUX_V1__|CLIENT_PANE|81|901|$2|1100|/dev/pts/3|%2|title|/work|0|sh|1\n__MOKE_TMUX_V1__|KIND|READY");
+        let source_frame = both
+            .replace(&"a".repeat(32), &nonce)
+            .replace("|70|1000|150|/dev/pts/2", "|71|1000|151|/dev/pts/3");
+        let reg = TmuxRegistration {
+            scope: source.clone(),
+            host_id: "shared".into(),
+            network_id: Some("route".into()),
+            intent: TmuxIntent::Open {
+                target: new,
+                take_over: false,
+            },
+            ready: Some(TmuxReady {
+                nonce: Some(nonce),
+                require_owner: true,
+                capability: None,
+            }),
+            ticket,
+            persistent: true,
+            uses_mosh: false,
+            ssh_fallback: false,
+        };
+        assert!(hub.register_seeded(reg, &source_frame, "r_1_a").accepted);
+        assert!(
+            hub.dispatch(I::Opened {
+                step,
+                connection_id: Some("b".into())
+            })
+            .accepted
+        );
+        assert!(hub.snapshot(&creator).unwrap().1.verified().is_none());
+        assert_eq!(
+            hub.snapshot(&source)
+                .unwrap()
+                .1
+                .current()
+                .unwrap()
+                .session
+                .id,
+            "$2"
+        );
+        let select = hub.dispatch(I::Request {
+            scope: source.clone(),
+            action: A::Select {
+                selection: TmuxSelection {
+                    scope: source,
+                    generation: 1,
+                    session: target,
+                    expected_client: None,
+                },
+                take_over: false,
+            },
+        });
+        let select_ticket = select.ticket;
+        let step = read_step(select);
+        assert!(hub.claim(step.clone(), None).accepted);
+        let batch = complete(&mut hub, step, Some(source_frame.replace("r_1_a", "r_2_a")));
+        assert!(
+            !batch
+                .effects
+                .iter()
+                .any(|e| matches!(e, E::OpenSession { .. })),
+            "opened a duplicate without validating the existing client"
+        );
+        let step = read_step(batch);
+        assert_eq!(step.scope, creator);
+        assert!(hub.claim(step.clone(), None).accepted);
+        let mut proof = both.replace("r_1_a", "r_4_a");
+        if replaced {
+            proof = proof.replace("|80|900|", "|82|902|");
+        }
+        let batch = complete(&mut hub, step, Some(proof));
+        if replaced {
+            assert!(matches!(batch.effects.last(), Some(E::OpenSession { .. })));
+        } else {
+            let Some(E::Reuse { step, .. }) = batch.effects.last().cloned() else {
+                panic!()
+            };
+            let claim = hub.claim(step, route());
+            assert!(claim.accepted);
+            assert_eq!(hub.assigned(&creator), select_ticket);
+            let Some(E::RememberPrepare { evidence }) = claim.effects.last() else {
+                panic!()
+            };
+            let batch = hub.dispatch(I::Remembered {
+                step: evidence.step.clone(),
+                failed: false,
+            });
+            assert!(
+                matches!(batch.effects.last(),Some(E::Done{outcome:O::Session{connection_id:Some(id)},..}) if id=="a")
+            );
+        }
+    }
+}

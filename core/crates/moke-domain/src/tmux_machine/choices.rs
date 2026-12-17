@@ -43,7 +43,7 @@ impl TmuxHub {
                 return None;
             }
             c.view
-                .selection()
+                .selection_for_read()
                 .filter(|s| tmux_same_object(&s.session, target))
         })
     }

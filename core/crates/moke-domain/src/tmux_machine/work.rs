@@ -37,7 +37,7 @@ impl TmuxHub {
         }
         let (selection, require_current) = j.selection();
         let selection = if let Phase::Track(b) = &j.phase {
-            let Some(s) = c.view.selection().filter(|s| {
+            let Some(s) = c.view.selection_for_read().filter(|s| {
                 tmux_same_object(&s.session, &b.session)
                     && s.expected_client.as_ref() == Some(&b.client)
             }) else {
