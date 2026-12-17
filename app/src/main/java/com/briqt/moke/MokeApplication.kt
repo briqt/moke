@@ -17,6 +17,7 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.Tmux
+import com.briqt.moke.terminal.legacyTerminalEngine
 import com.briqt.moke.terminal.sftp.TransferManager
 import com.termux.terminal.TerminalSession
 import java.io.File
@@ -24,6 +25,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -66,12 +68,15 @@ class MokeApplication : Application() {
 
         CrashHandler.install(this)
         CrashBreadcrumbs.record(Breadcrumb.APP_CREATE, this)
-        if (BuildConfig.ENGINE_SELECTABLE) {
-            com.briqt.moke.terminal.validationVt = File(noBackupFilesDir, "terminal-vt").isFile
-        }
         if (BuildConfig.DEBUG) installDebugStrictMode()
         installTerminalStatusText()
         mirrorHostKeyPolicy()
+        // Remove with the legacy terminal engine. A failed read must not block session creation.
+        appScope.launch {
+            settingsStore.useLegacyTerminalEngine
+                .catch { emit(false) }
+                .collect { legacyTerminalEngine.value = it }
+        }
         cleanLegacyTempKeys()
         com.briqt.moke.terminal.TerminalAlerts.cancelStale(this)
         maintainStores()

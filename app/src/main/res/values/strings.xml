@@ -421,6 +421,8 @@
     <string name="menu_ongoing_notification">Ongoing notification</string>
     <string name="section_ui">Interface</string>
     <string name="menu_tmux_scroll_setup">tmux scrolling</string>
+    <string name="menu_legacy_terminal_engine">Use legacy terminal engine</string>
+    <string name="menu_legacy_terminal_engine_desc">Applies only to new sessions</string>
     <string name="menu_keep_screen_on">Keep screen on</string>
     <string name="update_found">New version %1$s available</string>
 

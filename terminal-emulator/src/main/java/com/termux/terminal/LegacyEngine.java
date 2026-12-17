@@ -2,6 +2,7 @@ package com.termux.terminal;
 
 import java.util.Properties;
 
+// Remove with the legacy terminal engine.
 /** Owns the Java emulator and all adapters that need its mutable buffer model. */
 public final class LegacyEngine implements TerminalEngine {
     public static final Factory FACTORY = new Factory() {

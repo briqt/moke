@@ -60,10 +60,8 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
-            buildConfigField("boolean", "ENGINE_SELECTABLE", "true")
         }
         release {
-            buildConfigField("boolean", "ENGINE_SELECTABLE", validation.toString())
             if (validation) {
                 applicationIdSuffix = ".review"
                 versionNameSuffix = "-review"

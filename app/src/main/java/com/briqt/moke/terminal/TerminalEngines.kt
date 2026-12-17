@@ -1,17 +1,20 @@
 package com.briqt.moke.terminal
 
 import android.util.Log
-import com.briqt.moke.BuildConfig
 import com.termux.terminal.LegacyEngine
 import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSessionClient
+import kotlinx.coroutines.flow.MutableStateFlow
 
-/** Read once on startup in debug and validation builds. Each new session keeps its chosen engine. */
-internal var validationVt = false
+// Remove with the legacy terminal engine. Null until the first local settings snapshot.
+internal val legacyTerminalEngine = MutableStateFlow<Boolean?>(null)
+
+// Each session captures its factory at construction, before it receives its initial size.
 internal val terminalEngineFactory: TerminalEngine.Factory
-    get() = if (BuildConfig.ENGINE_SELECTABLE && validationVt) VtFactory else LegacyEngine.FACTORY
+    get() = if (legacyTerminalEngine.value == true) LegacyEngine.FACTORY else VtFactory
 
+// Remove the delegation and initialization fallback with the legacy terminal engine.
 internal object VtFactory : TerminalEngine.Factory by LegacyEngine.FACTORY {
     override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
                         transcriptRows: Int?, client: TerminalSessionClient?): TerminalEngine {

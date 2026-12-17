@@ -52,15 +52,28 @@ class VtEngineTest {
 
     @Test fun defaultAndInitializationFallback() {
         val transport = Transport()
-        assertSame(LegacyEngine.FACTORY, terminalEngineFactory)
-        val factory = try {
-            validationVt = true
-            terminalEngineFactory
+        val previous = legacyTerminalEngine.value
+        val session = try {
+            legacyTerminalEngine.value = false
+            assertSame(VtFactory, terminalEngineFactory)
+            val normal = TerminalSession(Transport(), 2000, null, terminalEngineFactory)
+            legacyTerminalEngine.value = true
+            assertSame(LegacyEngine.FACTORY, terminalEngineFactory)
+            val legacy = TerminalSession(Transport(), 2000, null, terminalEngineFactory)
+            try {
+                normal.updateSize(20, 4, 0, 0)
+                assertTrue(normal.emulator is VtEngine)
+                legacyTerminalEngine.value = false
+                legacy.updateSize(20, 4, 0, 0)
+                assertTrue(legacy.emulator is LegacyEngine)
+            } finally {
+                normal.dispose()
+                legacy.dispose()
+            }
+            TerminalSession(transport, 50001, null, terminalEngineFactory)
         } finally {
-            validationVt = false
+            legacyTerminalEngine.value = previous
         }
-        assertSame(VtFactory, factory)
-        val session = TerminalSession(transport, 50001, null, factory)
         session.updateSize(20, 4, 0, 0)
         assertTrue(session.emulator is LegacyEngine)
         assertEquals(1, transport.starts)
