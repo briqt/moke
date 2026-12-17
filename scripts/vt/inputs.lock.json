@@ -128,10 +128,10 @@
   },
   "patches": [
     {
-      "file": "regional-indicators.patch",
-      "sha256": "1ebd38e873fc194006fb0825fd69af35c5b611973ad80bb3f914a62593e84643",
+      "file": "terminal-unicode.patch",
+      "sha256": "0e6b79f3e818f00253e542211eb44b7e4bd45d32fa23ad547716bf338b276363",
       "outputs": {
-        "src/terminal/Terminal.zig": "6995271504ff1759dad8b18d806d69cec7afd6277392a49ace37d94bd8c7ae3a"
+        "src/terminal/Terminal.zig": "541626f2cac7ceda804c687f5402bca9ebc19086fb0d97204ea6e2523e1690e7"
       }
     },
     {

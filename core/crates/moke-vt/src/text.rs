@@ -40,6 +40,21 @@ impl Terminal {
             None,
         )
     }
+    /// Read the active buffer without a view binding or changing the selection.
+    pub fn transcript_text(&self) -> Result<String> {
+        self.select(
+            self.version,
+            Point {
+                row: -(self.history()? as i32),
+                col: 0,
+            },
+            Point {
+                row: i32::from(self.size.rows) - 1,
+                col: self.size.cols - 1,
+            },
+        )
+    }
+
     /// Select inclusive physical coordinates, including both halves of a wide cell.
     pub fn select(&self, version: u64, a: Point, b: Point) -> Result<String> {
         self.check(version)?;

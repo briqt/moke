@@ -254,6 +254,10 @@ impl Terminal {
                 let (mut a, mut b) = self.frames.overlays.ends().ok_or(Error::Stale)?;
                 if start_handle {
                     a = self.adjust(point, true, true)?;
+                    // At the opposite handle, keep the whole wide cell instead of crossing it.
+                    if point == b && a.col > b.col {
+                        a = self.adjust(point, true, false)?;
+                    }
                 } else {
                     b = self.adjust(point, false, true)?;
                 }

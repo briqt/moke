@@ -509,6 +509,10 @@ impl VtSession {
         Ok(self.lock()?.copy_selection(&stamp)?)
     }
 
+    pub fn transcript_text(&self) -> Result<String, VtError> {
+        Ok(self.lock()?.transcript_text()?)
+    }
+
     pub fn visible_text(&self, stamp: VtFrameStamp) -> Result<String, VtError> {
         Ok(self.lock()?.visible_text(&stamp)?)
     }

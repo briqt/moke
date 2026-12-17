@@ -32,3 +32,14 @@
 +        @intCast(unicode.table.get(c).width);
 
      // Note: it is possible to have a width of "3" and a width of "-1" from
+@@ -2179,8 +2190,3 @@
+-        // If this is a emoji variation selector, prev must be an emoji
+-        if (c == 0xFE0F or c == 0xFE0E) {
+-            const prev_props = unicode.table.get(prev.content.codepoint.data);
+-            const emoji = prev_props.grapheme_break == .extended_pictographic;
+-            if (!emoji) return;
+-        }
+-
++        // Preserve zero-width selectors for copying and link safety checks,
++        // even when the base character has no emoji presentation.
+         try self.screens.active.appendGrapheme(prev, c);

@@ -65,8 +65,9 @@ public interface TerminalEngine {
         int action = selecting ? ACTION_LOCAL : scrollRoute(mode);
         return running || action == ACTION_LOCAL ? action : ACTION_NONE;
     }
-    /** When supported, return both inclusive endpoints as row, column pairs. */
-    default int[] dragSelection(boolean startHandle, int row, int column) { return null; }
+    /** Drag from the current view selection, which may not have been drawn yet. Returns inclusive row/column pairs. */
+    default int[] dragSelection(boolean startHandle, int row, int column,
+                                int y1, int y2, int x1, int x2, int[] spans) { return null; }
     void append(byte[] bytes, int length);
     void resize(int columns, int rows, int cellWidth, int cellHeight);
     void reset();

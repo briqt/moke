@@ -420,7 +420,8 @@ public class TextSelectionCursorController implements CursorController {
 
         if (engine.nativeFrames()) {
             boolean start = handle == mStartHandle;
-            int[] ends = engine.dragSelection(start, start ? mSelY1 : mSelY2, start ? mSelX1 : mSelX2);
+            int[] ends = engine.dragSelection(start, start ? mSelY1 : mSelY2, start ? mSelX1 : mSelX2,
+                prevY1, prevY2, prevX1, prevX2, getSelectionSpans());
             if (ends == null) {
                 mSelY1 = prevY1; mSelX1 = prevX1;
                 mSelY2 = prevY2; mSelX2 = prevX2;

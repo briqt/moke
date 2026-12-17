@@ -288,7 +288,9 @@ internal class VtEngine private constructor(
         override fun getActiveRows() = depth + size.rows
         override fun getHistoryShift() = shift
         override fun getHistoryGeneration() = generation
-        override fun getTranscriptText() = visibleText(top)
+        override fun getTranscriptText() = guarded("") {
+            if (this === history()) vt.transcriptText().trim() else ""
+        }
         override fun getLineWrap(row: Int) = guarded(false) {
             val f = window()
             f.lines.getOrNull(row - f.firstRow())?.bytes?.u8(0)?.and(1) == 1
@@ -428,7 +430,9 @@ internal class VtEngine private constructor(
         selection = Region(y1, y2, x1, x2, ranges?.clone(), isTap)
     }
 
-    override fun dragSelection(startHandle: Boolean, row: Int, column: Int): IntArray? = guarded(null) {
+    override fun dragSelection(startHandle: Boolean, row: Int, column: Int,
+                               y1: Int, y2: Int, x1: Int, x2: Int, spans: IntArray?): IntArray? = guarded(null) {
+        syncSelection(y1, y2, x1, x2, spans, null)
         val result = overlay(VtOverlay.Drag(startHandle, VtPoint(row, column)))
         val a = result.start ?: return@guarded null
         val b = result.end ?: return@guarded null
