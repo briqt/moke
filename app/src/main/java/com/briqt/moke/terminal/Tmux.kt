@@ -18,7 +18,6 @@ data class TmuxProjection(
     val pane: TmuxPaneSnapshot?,
     val canManage: Boolean,
     val canCreate: Boolean,
-    val routeRefusal: String?,
 )
 
 enum class TmuxPhase {
@@ -48,7 +47,6 @@ data class TmuxUiState(
     val refreshing: Boolean = false,
     private val projection: TmuxProjection? = null,
 ) {
-    val routeRefusal: String? get() = projection?.routeRefusal
     val currentBinding: TmuxBinding? get() = (presence as? TmuxPresence.Attached)?.binding
     /** No cached/unverified pane is current, even if a last binding is retained for reconnect. */
     val currentPane: TmuxPaneSnapshot? get() {

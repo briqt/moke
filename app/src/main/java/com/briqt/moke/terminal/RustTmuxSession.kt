@@ -31,19 +31,6 @@ internal class RustTmuxSession(
     @Volatile var tracker: Job? = null
     @Volatile var refusal: String? = null
 
-    // Only the main thread creates or disposes a recovery observer.
-    var recoveryObserver: TermSession? = null
-        private set
-
-    fun recoveryRoute(matches: Boolean) {
-        view.update { it.copy(canStartNewConnection = matches) }
-    }
-
-    fun recovery(observer: TermSession?, message: String? = null) {
-        recoveryObserver = observer
-        view.update { it.copy(busy = observer != null, message = message) }
-    }
-
     fun registration() = TmuxRegistration(
         key, session.host.id, session.network?.id, session.tmuxIntent.core(), null, ticket.toULong(),
         supported && session.host.persistence == SessionPersistence.TMUX,

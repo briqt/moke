@@ -24,7 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -126,22 +125,21 @@ class SessionTmuxTrackerTest {
     }
 
     @Test
-    fun `refused terminal can create only after its original route returns`(): Unit = runBlocking {
+    fun `refused terminal stays outside the hub when its route returns`(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val dir = Files.createTempDirectory("session-store").toFile()
         val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         fun preferences(name: String) = PreferenceDataStoreFactory.create(scope = io) { dir.resolve("$name.preferences_pb") }
         val hosts = HostStore(preferences("hosts"), { it }, { it })
-        val manager = SessionManager(app, hosts, NetworkStore(preferences("networks"), { it }, { it }),
-            KeyStore(preferences("keys"), { it }, { it }), SettingsStore(dir, preferences("settings")), Mutex())
+        val networks = NetworkStore(preferences("networks"), { it }, { it })
+        val keys = KeyStore(preferences("keys"), { it }, { it })
+        val settings = SettingsStore(dir, preferences("settings"))
+        val mutex = Mutex()
+        val manager = SessionManager(app, hosts, networks, keys, settings, mutex) {
+            RustTmuxBackend(it, app, hosts, networks, keys, settings, mutex)
+        }
         val host = Host(id = "host", host = "host.example", persistence = SessionPersistence.TMUX)
         val source = manager.open(host.summary(), refusal = "unavailable", ephemeral = true)
-        suspend fun drainUntil(done: () -> Boolean) = withTimeout(5_000) {
-            while (!done()) {
-                shadowOf(app.mainLooper).idle()
-                yield()
-            }
-        }
         try {
             source.session.updateSize(80, 24, 0, 0)
             shadowOf(app.mainLooper).idle()
@@ -149,13 +147,10 @@ class SessionTmuxTrackerTest {
             assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
             assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))
             assertTrue(hosts.updateAll { listOf(host) })
-            drainUntil { canCreateTmuxFromEndNotice(source.tmuxState.value) }
-            assertTrue(hosts.updateAll { listOf(host.copy(port = 2222)) })
-            drainUntil { !canCreateTmuxFromEndNotice(source.tmuxState.value) }
-            assertFalse(source.tmuxState.value.targetChanged)
-            val rejected = async { manager.tmux.create(source, "work") }
-            drainUntil { rejected.isCompleted }
-            assertEquals(null, rejected.await())
+            assertTrue(manager.routeMatches(source, manager.storedRouteOf(host.id)))
+            assertEquals(null, (source.tmux as RustTmuxSession).tracker)
+            assertEquals(null, manager.tmux.create(source, "work"))
+            assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))
             assertEquals(listOf(source), manager.sessions.value)
         } finally {
             manager.close(source.id)

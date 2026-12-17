@@ -127,7 +127,6 @@ import com.briqt.moke.terminal.ExtraInput
 import com.briqt.moke.terminal.ModKind
 import com.briqt.moke.terminal.ModState
 import com.briqt.moke.terminal.Modifiers
-import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
@@ -951,7 +950,7 @@ fun TerminalScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp)) {
                         Text(
-                            tmuxState.routeRefusal ?: stringResource(when (endNotice) {
+                            stringResource(when (endNotice) {
                                 TerminalEndNotice.REMOTE_ENDED -> R.string.tmux_remote_ended
                                 TerminalEndNotice.TARGET_CHANGED -> R.string.tmux_target_changed
                                 TerminalEndNotice.LEFT_TMUX -> R.string.tmux_left
@@ -966,17 +965,14 @@ fun TerminalScreen(
                         ) {
                             val action = recovery ?: loginNetwork?.let { NetworkRecovery(RecoveryKind.LOGIN_NETWORK, it) }
                                 ?: if (connectFailed) NetworkRecovery(RecoveryKind.EDIT_HOST) else null
-                            val recovered = endNotice == TerminalEndNotice.CONNECTION_FAILED &&
-                                ts.transport is RefusedTransport && !ts.host.isTelnet && tmuxState.canStartNewConnection
-                            if (endNotice == TerminalEndNotice.REMOTE_ENDED || recovered) {
-                                TextButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxState)) {
-                                    Text(stringResource(R.string.tmux_new))
-                                }
-                            }
                             if (endNotice == TerminalEndNotice.TARGET_CHANGED) {
                                 TextButton(onClick = onEditHost) { Text(stringResource(R.string.action_edit_host)) }
                                 TextButton(onClick = { keyboard?.hide(); onOpenTmux() }) {
                                     Text(stringResource(R.string.tmux_select_session))
+                                }
+                            } else if (endNotice == TerminalEndNotice.REMOTE_ENDED) {
+                                TextButton(onClick = { showNewTmux = true }, enabled = canCreateTmuxFromEndNotice(tmuxState)) {
+                                    Text(stringResource(R.string.tmux_new))
                                 }
                             } else if (canReconnectFromNotice(endNotice)) {
                                 // Unknown connection loss is reconnectable, but is not proof of recovered work.
