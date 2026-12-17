@@ -154,7 +154,12 @@ class HostStore internal constructor(
     }
 
     /** Remember a verified selection only while the captured connection still targets this record. */
-    suspend fun rememberTmux(host: HostSummary, name: String, stamp: String): StoreResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun rememberTmux(
+        host: HostSummary,
+        name: String,
+        stamp: String,
+        authorize: ((HostSummary, List<HostSummary>) -> Boolean)? = null,
+    ): StoreResult<Unit> = withContext(Dispatchers.IO) {
         try {
             var result: StoreResult<Unit> = StoreResult.Failed(StoreFailure.UNREADABLE)
             dataStore.edit { prefs ->
@@ -170,10 +175,17 @@ class HostStore internal constructor(
                 if (name.isEmpty() || stamp.isBlank()) { result = StoreResult.Failed(StoreFailure.INVALID); return@edit }
                 val saved = old.copy(tmuxSessionName = name, tmuxTargetStamp = stamp)
                 val encrypted = encode(current.map { if (it.id == saved.id) saved else it })
-                if (encrypted == null) result = StoreResult.Failed(StoreFailure.ENCRYPTION) else {
-                    prefs[key] = encrypted
-                    result = StoreResult.Saved(Unit)
+                if (encrypted == null) {
+                    result = StoreResult.Failed(StoreFailure.ENCRYPTION)
+                    return@edit
                 }
+                // All preparation precedes the synchronous authorization and assignment.
+                if (authorize != null && !authorize(old.summary(), current.map { it.summary() })) {
+                    result = StoreResult.Failed(StoreFailure.CONFLICT)
+                    return@edit
+                }
+                prefs[key] = encrypted
+                result = StoreResult.Saved(Unit)
             }
             result
         } catch (e: CancellationException) {
