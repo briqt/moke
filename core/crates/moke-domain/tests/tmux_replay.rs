@@ -1038,3 +1038,69 @@ fn interrupted_refresh_returns_the_registered_view() {
         }
     }
 }
+
+#[test]
+fn partial_order_keeps_live_sessions_once_in_their_remaining_order() {
+    let raw = include_str!("fixtures/tmux-traces/03-rename.jsonl");
+    for (ids, expected) in [
+        (vec!["missing", "b", "b"], ["b", "a"]),
+        (vec!["a", "missing"], ["a", "b"]),
+        (vec![], ["a", "b"]),
+    ] {
+        let mut r = prefix(raw, 15);
+        r.send(I::SessionOrder {
+            ids: ids.into_iter().map(String::from).collect(),
+        });
+        let step = r.io.remove(&("a".into(), false)).unwrap();
+        let reply = r.hub.dispatch(I::Completed {
+            step,
+            frame: Some(frame(raw, 16)),
+        });
+        let order: Vec<_> = reply
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                E::Broadcast { scope, .. } => Some(scope.connection_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, expected);
+    }
+}
+
+#[test]
+fn invalidation_revokes_only_the_current_host_ticket() {
+    for (lines, revoked) in [(8, true), (10, false)] {
+        let mut r = prefix(CHOICE, lines);
+        let old = r.hub.assigned(&r.scopes["a"]).unwrap();
+        assert_eq!(r.hub.is_current("shared", old), revoked);
+        r.send(I::NetworkInvalidated {
+            network_id: "old".into(),
+        });
+        assert!(!r.hub.is_current("shared", old));
+        assert!(!r.hub.claim_ticket(&r.scopes["a"], old));
+        assert!(r.hub.is_current("shared", old + 1));
+    }
+}
+
+#[test]
+fn validated_open_survives_eof_only_on_the_original_route() {
+    for matching in [true, false] {
+        let mut r = prefix(CHOICE, 13);
+        let read = r.io.remove(&("a".into(), false)).unwrap();
+        let reply = r.hub.dispatch(I::Completed {
+            step: read,
+            frame: Some(frame(CHOICE, 39)),
+        });
+        let Some(E::OpenSession { step, .. }) = reply.effects.last() else {
+            panic!()
+        };
+        let scope = step.scope.clone();
+        let route = TmuxRoute {
+            stamp: scope.target_stamp.clone(),
+            epoch: scope.network_epoch + i64::from(!matching),
+        };
+        r.hub.dispatch(I::Eof { scope });
+        assert_eq!(r.hub.claim(step.clone(), Some(route)).accepted, matching);
+    }
+}

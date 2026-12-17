@@ -137,15 +137,9 @@ impl TmuxHub {
                             .is_some_and(|s| c.view.matches(s, j.selection().1)),
                     }
             }
-            Stage::Open | Stage::TempOpen => {
-                saved_route
-                    && match &j.action {
-                        Action::Select { selection, .. } => {
-                            !c.terminated && c.view.matches(selection, false)
-                        }
-                        _ => true,
-                    }
-            }
+            // The source may have reached EOF after validation. Open still
+            // targets the frozen session on the checked route.
+            Stage::Open | Stage::TempOpen => saved_route,
             _ => false,
         });
         if !valid {

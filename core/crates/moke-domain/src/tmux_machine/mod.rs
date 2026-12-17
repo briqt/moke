@@ -164,15 +164,15 @@ impl TmuxHub {
             Register { connection } => self.register(connection, None),
             Ready { scope, ready } => self.ready(scope, ready),
             SessionOrder { ids } => {
-                let mut seen = std::collections::HashSet::new();
-                let valid = ids.len() == self.connections.len()
-                    && ids
-                        .iter()
-                        .all(|id| self.connections.contains_key(id) && seen.insert(id));
-                if valid {
-                    self.order = ids;
-                }
-                valid
+                // A session list can race registration and removal. Keep the
+                // first mention of each live ID, then the remaining live order.
+                let mut remaining: std::collections::HashSet<_> = self.connections.keys().collect();
+                self.order = ids
+                    .into_iter()
+                    .chain(std::mem::take(&mut self.order))
+                    .filter(|id| remaining.remove(id))
+                    .collect();
+                true
             }
             Issue { host_id } => {
                 self.out.ticket = Some(self.issue(&host_id));
