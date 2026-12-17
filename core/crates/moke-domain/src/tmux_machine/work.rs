@@ -196,6 +196,7 @@ impl TmuxHub {
         {
             if c.peer.is_some() && frame.peer_boot_id.is_some() && c.peer != frame.peer_boot_id {
                 c.view.target_changed = true;
+                c.view.can_open = false;
                 self.publish(key);
                 self.get_mut(key)
                     .unwrap()
