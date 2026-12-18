@@ -4,6 +4,7 @@ members = [
     "crates/moke-glyph",
     "crates/moke-vt",
     "crates/moke-domain",
+    "crates/moke-kernel",
     "crates/moke-pty",
     "crates/moke-ssh",
     "crates/moke-sync",

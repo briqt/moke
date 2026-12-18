@@ -1,0 +1,12 @@
+[package]
+name = "moke-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+moke-domain.workspace = true
+
+[dev-dependencies]
+serde_json = "=1.0.157"

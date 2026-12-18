@@ -1406,6 +1406,14 @@ name = "moke-glyph"
 version = "0.1.0"
 
 [[package]]
+name = "moke-kernel"
+version = "0.1.0"
+dependencies = [
+ "moke-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "moke-pty"
 version = "0.1.0"
 dependencies = [

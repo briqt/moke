@@ -1,0 +1,8 @@
+{"raw":"https://control.example","host":"control.example","path":"","port":-1,"stamp":true,"destination":true}
+{"raw":"HTTPS://Control.example:443/","host":"Control.example","path":"/","port":443,"stamp":true,"destination":false}
+{"raw":"https://control.example/a%2Fb","host":"control.example","path":"/a%2Fb","port":-1,"stamp":false,"destination":false}
+{"raw":"https://control.example:8443/","host":"control.example","path":"/","port":8443,"stamp":false,"destination":false}
+{"raw":"https://control.example/?","private":true}
+{"raw":"https://control.example/#part","private":true}
+{"raw":"https://user@control.example","private":true}
+{"raw":"bad uri","stamp":false,"destination":false}
