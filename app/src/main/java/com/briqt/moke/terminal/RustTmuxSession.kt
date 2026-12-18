@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.update
 internal class RustTmuxSession(
     val session: TermSession,
     private val ticket: Long,
-    private val serial: TmuxSerial,
+    private val serial: TmuxCommands,
     private val context: Context,
 ) {
     val key = session.scopeKey.core()
@@ -53,12 +53,12 @@ internal class RustTmuxSession(
         if (session.isClosedByUser) return
         if (session.transport is RefusedTransport) {
             view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
-        } else {
+        } else if (supported && (!serial.native || session.usesMosh || (session.transport as? KernelSshTransport)?.admitted != true)) {
             serial.post(TmuxInput.Eof(key))
         }
     }
 
-    fun reconnectIntent(): TmuxIntent =
+    suspend fun reconnectIntent(): TmuxIntent =
         serial.reconnectIntent(key)?.intent() ?: TmuxIntent.None
 
     suspend fun refresh(): TmuxUiState {

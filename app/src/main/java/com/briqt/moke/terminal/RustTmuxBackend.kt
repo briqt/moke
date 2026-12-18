@@ -43,137 +43,15 @@ internal interface TerminalObserver {
 }
 
 internal class RustTmuxBackend(
-    private val sessions: SessionManager,
-    private val context: Context,
+    sessions: SessionManager,
+    context: Context,
     hosts: HostStore,
     networks: NetworkStore,
     keys: KeyStore,
     settings: SettingsStore,
-    private val storeMutex: Mutex,
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val links = ConcurrentHashMap<CoreScope, RustTmuxSession>()
-    private val serial = TmuxSerial(scope, ::publish, ::execute)
-    private val memory = TmuxMemory(serial, hosts, networks, keys, storeMutex, sessions::networkEpoch)
-    private val sharing = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
-    private val configs = combine(hosts.summaries, networks.summaries, keys.summaries, ::Triple)
-        .shareIn(scope, sharing, replay = 1)
-    private val scroll = settings.tmuxScrollSetup.shareIn(scope, sharing, replay = 1)
-
-    fun bind(session: TermSession, ticket: Long) = RustTmuxSession(session, ticket, serial, context)
-
-    fun beforePublish(ts: TermSession) {
-        if (ts.transport is RefusedTransport) return
-        val link = ts.tmux
-        links[link.key] = link
-        serial.post(TmuxInput.Register(link.registration()))
-    }
-
-    fun registered(ts: TermSession) {
-        val link = links[ts.scopeKey.core()] ?: return
-        if (!link.supported) return
-        link.tracker = scope.launch {
-            launch {
-                // A cached catalog may predate registration. Confirm a changed
-                // target against storage before invalidating a live session.
-                configs.map { (hosts, networks, keys) ->
-                    resolveRouteSummaries(ts.host.id, hosts, networks, keys)
-                }.distinctUntilChanged().collect {
-                    storeMutex.withLock { updateRoute(link) }
-                }
-            }
-            val observed = link.state.map { state ->
-                (state.snapshot != null) to state.currentBinding?.takeIf { state.snapshot?.verified == true }
-            }.distinctUntilChanged()
-            combine(observed, scroll) { evidence, enabled -> evidence to enabled }.distinctUntilChanged()
-                .collect { (evidence, enabled) ->
-                    if (evidence.first && evidence.second == null && !link.state.value.targetChanged) {
-                        storeMutex.withLock { updateRoute(link) }
-                    }
-                    if (evidence.second != null) {
-                        serial.send(TmuxInput.Request(link.key, TmuxAction.Track(enabled)))
-                    }
-                }
-        }
-    }
-
-    private fun Route.Ok.checkedRoute() = TmuxRoute(
-        TmuxTargetStamp.of(host, jump, network), sessions.networkEpoch(network?.id),
-    )
-
-    private suspend fun updateRoute(link: RustTmuxSession): Route.Ok? {
-        val route = sessions.storedRouteOf(link.session.host.id)
-        val ok = route as? Route.Ok
-        val current = ok?.checkedRoute()
-        link.refusal = route.refusalText(context)
-        serial.send(TmuxInput.RouteChanged(link.key, current?.stamp, current?.epoch ?: 0L))
-        return ok
-    }
-
-    fun orderChanged(ids: List<String>) {
-        serial.post(TmuxInput.SessionOrder(ids))
-    }
-
-    fun ready(session: TermSession) {
-        links[session.scopeKey.core()]?.ready()
-    }
-
-    fun close(session: TermSession) {
-        val key = session.scopeKey.core()
-        val link = links[key] ?: return
-        link.tracker?.cancel()
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            serial.send(TmuxInput.Close(key))
-            links.remove(key, link)
-        }
-    }
-
-    fun invalidateNetwork(id: String) {
-        serial.post(TmuxInput.NetworkInvalidated(id))
-    }
-
-    suspend fun issue(hostId: String) = requireNotNull(serial.send(TmuxInput.Issue(hostId)).ticket).toLong()
-
-    suspend fun refresh(ts: TermSession) {
-        if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return
-        val link = links[ts.scopeKey.core()] ?: return
-        if (!link.supported) return
-        storeMutex.withLock { updateRoute(link) }
-        serial.request(link.key, TmuxAction.Refresh, waiterOnly = true)
-    }
-
-    private suspend fun submit(ts: TermSession, action: TmuxAction): TmuxOutcome {
-        if (sessions.get(ts.id) !== ts || ts.host.isTelnet || ts.isClosedByUser) return TmuxOutcome.Rejected
-        val link = links[ts.scopeKey.core()] ?: return TmuxOutcome.Rejected
-        // A request on a connecting source can otherwise wait for a terminal
-        // that cannot come up. Live choices take their ticket before any I/O.
-        if (action is TmuxAction.Create && ts.alive.value && !ts.dataReady.value) {
-            val route = storeMutex.withLock { updateRoute(link) }
-            if (route == null && !link.state.value.targetChanged) return TmuxOutcome.Rejected
-        }
-        return serial.request(link.key, action)
-    }
-
-    private suspend fun manage(ts: TermSession, action: TmuxAction) =
-        (submit(ts, action) as? TmuxOutcome.Success)?.value == true
-
-    suspend fun rename(ts: TermSession, selection: TmuxSelection, name: String) =
-        manage(ts, TmuxAction.Rename(selection.core(), name))
-
-    suspend fun detach(ts: TermSession, selection: TmuxSelection) =
-        manage(ts, TmuxAction.Detach(selection.core()))
-
-    suspend fun kill(ts: TermSession, selection: TmuxSelection) =
-        manage(ts, TmuxAction.Kill(selection.core()))
-
-    suspend fun endCurrent(ts: TermSession, selection: TmuxSelection) =
-        manage(ts, TmuxAction.EndCurrent(selection.core()))
-
-    suspend fun select(source: TermSession, target: TmuxSelection, detachOthers: Boolean) =
-        (submit(source, TmuxAction.Select(target.core(), detachOthers)) as? TmuxOutcome.Session)?.connectionId
-
-    suspend fun create(source: TermSession, name: String) =
-        (submit(source, TmuxAction.Create(name)) as? TmuxOutcome.Session)?.connectionId
+    storeMutex: Mutex,
+) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex) {
+    override val serial = TmuxSerial(scope, ::publish, ::execute)
 
     private fun publish(effect: TmuxEffect) {
         when (effect) {
@@ -195,7 +73,10 @@ internal class RustTmuxBackend(
                 is TmuxEffect.OpenSession -> open(effect, effect.step)
                 is TmuxEffect.DisposeTemp -> dispose(effect.scope)
                 is TmuxEffect.CloseSession -> dispose(effect.scope)
-                is TmuxEffect.RememberPrepare -> memory.remember(effect.evidence, links[effect.evidence.step.scope]?.session?.host)
+                is TmuxEffect.RememberPrepare -> {
+                    val failure = memory.remember(effect.evidence, links[effect.evidence.step.scope]?.session?.host, serial::commitRemember)
+                    serial.send(TmuxInput.Remembered(effect.evidence.step, failure))
+                }
                 else -> error("Unexpected terminal work")
             }
         } catch (failure: Exception) {

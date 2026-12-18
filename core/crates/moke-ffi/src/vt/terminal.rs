@@ -364,6 +364,9 @@ impl TerminalHandle {
 
 #[uniffi::export]
 impl Kernel {
+    pub async fn tmux_cancel_approval(&self, id: OperationId) -> Result<(), KernelError> {
+        Ok(self.0.tmux_cancel_approval(id).await?)
+    }
     pub async fn tmux_write(
         &self,
         id: OperationId,

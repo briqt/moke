@@ -31,10 +31,15 @@ pub struct TmuxTask {
 }
 #[derive(Clone, Debug)]
 pub enum TmuxResource {
+    CheckRoute {
+        scope: TmuxScope,
+    },
     Handoff {
         id: OperationId,
         scope: TmuxScope,
         accepted: bool,
+        columns: u32,
+        rows: u32,
     },
     Release {
         scope: TmuxScope,
@@ -78,6 +83,8 @@ struct Pending {
     step: TmuxStep,
     task: TmuxTask,
     execution: Option<u64>,
+    #[cfg(feature = "vt")]
+    approval: Option<watch::Sender<bool>>,
 }
 struct Waiter {
     source: TmuxScope,
@@ -94,8 +101,10 @@ struct Link {
     native: Option<ssh::Native>,
     pane: Option<(TmuxBinding, String)>,
     sample: u64,
+    start: Option<OperationId>,
     mosh: bool,
     scroll: Option<bool>,
+    unbound: bool,
     tracked: Option<(TmuxBinding, bool)>,
 }
 
@@ -110,6 +119,7 @@ pub(crate) struct Driver {
     pending: HashMap<u64, Pending>,
     waiters: HashMap<OperationId, Waiter>,
     out: VecDeque<Packet>,
+    delivered: watch::Sender<u64>,
 }
 
 impl Driver {
@@ -125,6 +135,7 @@ impl Driver {
             pending: HashMap::new(),
             waiters: HashMap::new(),
             out: VecDeque::new(),
+            delivered: watch::channel(0).0,
         }
     }
     pub(crate) fn front(&self) -> Option<u64> {
@@ -133,6 +144,7 @@ impl Driver {
     pub(crate) fn ack(&mut self, sequence: u64) {
         let packet = self.out.pop_front().unwrap();
         assert_eq!(packet.delivery.sequence, sequence);
+        self.delivered.send_replace(sequence);
         for (job, outcome) in packet.done {
             if let Some(w) = self.waiters.values().find(|w| w.job == job) {
                 w.result.send_replace(Some(Arc::new(outcome)));
@@ -260,6 +272,18 @@ impl Driver {
                     }
                     let mut sample = 0;
                     if let Some(link) = self.links.get_mut(&state.scope.connection_id) {
+                        let unbound = state.snapshot.is_some()
+                            && (state.current().is_none() || state.verified().is_none());
+                        if unbound
+                            && !link.unbound
+                            && !state.target_changed
+                            && link.scroll.is_some()
+                        {
+                            delivery.resources.push(TmuxResource::CheckRoute {
+                                scope: state.scope.clone(),
+                            });
+                        }
+                        link.unbound = unbound;
                         let current = state
                             .pane
                             .as_ref()
@@ -329,6 +353,8 @@ impl Driver {
                             step,
                             task: task.clone(),
                             execution: None,
+                            #[cfg(feature = "vt")]
+                            approval: None,
                         },
                     );
                     #[cfg(feature = "vt")]
@@ -373,6 +399,19 @@ impl Driver {
                 done: vec![],
             });
         }
+    }
+    fn start_temp(&mut self, id: OperationId, scope: &TmuxScope) -> bool {
+        if self.hub.lock().unwrap().assigned(scope).is_none() {
+            return false;
+        }
+        let Some(link) = self.links.get_mut(&scope.connection_id) else {
+            return false;
+        };
+        if link.start != Some(id) {
+            return false;
+        }
+        link.start = None;
+        true
     }
     fn lookup(&self, id: OperationId) -> Option<&Pending> {
         self.pending.get(&id.serial).filter(|p| p.task.id == id)
@@ -422,7 +461,8 @@ impl Driver {
         }
         let step = p.step.clone();
         let input = match (&p.task.effect, answer) {
-            (E::OpenTemp { .. }, TmuxAnswer::Temporary { connection }) => {
+            (E::OpenTemp { columns, rows, .. }, TmuxAnswer::Temporary { connection }) => {
+                let (columns, rows) = (*columns, *rows);
                 self.pending.remove(&id.serial);
                 let scope = connection.scope.clone();
                 let mosh = connection.uses_mosh;
@@ -437,6 +477,7 @@ impl Driver {
                         scope.connection_id.clone(),
                         Link {
                             mosh,
+                            start: Some(id),
                             ..Default::default()
                         },
                     );
@@ -445,6 +486,8 @@ impl Driver {
                     id,
                     scope,
                     accepted,
+                    columns,
+                    rows,
                 });
                 return accepted;
             }

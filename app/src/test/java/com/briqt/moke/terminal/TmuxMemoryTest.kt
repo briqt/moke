@@ -3,11 +3,6 @@ package com.briqt.moke.terminal
 import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
-import com.briqt.moke.core.uniffi.TmuxAction
-import com.briqt.moke.core.uniffi.TmuxEffect
-import com.briqt.moke.core.uniffi.TmuxInput
-import com.briqt.moke.core.uniffi.TmuxReady
-import com.briqt.moke.core.uniffi.TmuxRegistration
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
@@ -53,13 +48,12 @@ class TmuxMemoryTest {
                 for (failure in listOf(null, StoreFailure.CONFLICT, StoreFailure.ENCRYPTION, StoreFailure.UNREADABLE)) {
                     var editing = false
                     var issued = false
-                    lateinit var serial: TmuxSerial
-                    lateinit var memory: TmuxMemory
+                    val terminal = TmuxUiFixture(TmuxScope(stamp, "session"), host.id)
                     val hosts = HostStore(prefs, { bytes ->
                         if (editing && failure == StoreFailure.ENCRYPTION) error("Encryption failed")
                         if (editing && failure == StoreFailure.CONFLICT) {
                             // The candidate is encoded inside the edit, immediately before authorization.
-                            issued = runBlocking { serial.send(TmuxInput.Issue(host.id)).ticket == 2uL }
+                            issued = terminal.issue() == 2uL
                         }
                         "encoded:$bytes"
                     }, { bytes ->
@@ -68,29 +62,15 @@ class TmuxMemoryTest {
                     })
                     assertTrue(hosts.save(listOf(host)))
                     val before = prefs.data.first()
-                    serial = TmuxSerial(io, {}, { effect, _ ->
-                        when (effect) {
-                            is TmuxEffect.Observe -> {
-                                check(serial.send(TmuxInput.Claim(effect.step, null)).accepted)
-                                serial.apply(requireNotNull(serial.prepare(effect.step, attachedFrame(effect.plan.requestId))))
-                            }
-                            is TmuxEffect.RememberPrepare -> memory.remember(effect.evidence, host.summary())
-                            else -> error("Unexpected operation")
-                        }
-                    }, clock = { 10L })
-                    memory = TmuxMemory(serial, hosts, networks, keys, Mutex()) { 0L }
-                    val ticket = requireNotNull(serial.send(TmuxInput.Issue(host.id)).ticket)
-                    val key = TmuxScope(stamp, "session").core()
-                    val registration = TmuxRegistration(key, host.id, null, TmuxIntent.None.core(),
-                        TmuxReady("a".repeat(32), true, null), ticket, true, false, false)
-                    assertTrue(serial.send(TmuxInput.Register(registration)).accepted)
-                    serial.request(key, TmuxAction.Refresh)
+                    val memory = TmuxMemory(hosts, networks, keys, Mutex()) { 0L }
+                    terminal.refresh()
                     editing = true
-                    serial.request(key, TmuxAction.Track(false))
+                    terminal.remember(memory, host.summary())
                     assertEquals(failure == StoreFailure.CONFLICT, issued)
                     val expected = failure?.takeUnless { it == StoreFailure.CONFLICT }
                     assertEquals(expected?.let { app.localized(storeFailureMessage(it)) },
-                        requireNotNull(serial.snapshot(key)).ui(app).message)
+                        terminal.state.ui(app).message)
+                    terminal.close()
                     if (failure != null) assertEquals(before, prefs.data.first())
                     else assertEquals("first", hosts.hosts.first().single().tmuxSessionName)
                 }

@@ -16,10 +16,15 @@ pub struct TmuxTask {
 }
 #[uniffi::remote(Enum)]
 pub enum TmuxResource {
+    CheckRoute {
+        scope: TmuxScope,
+    },
     Handoff {
         id: OperationId,
         scope: TmuxScope,
         accepted: bool,
+        columns: u32,
+        rows: u32,
     },
     Release {
         scope: TmuxScope,
@@ -96,6 +101,22 @@ impl Kernel {
     }
     pub async fn tmux_intent(&self, scope: TmuxScope) -> Result<Option<TmuxIntent>, KernelError> {
         Ok(self.0.tmux_intent(scope).await?)
+    }
+    pub async fn tmux_start_temp(
+        &self,
+        id: OperationId,
+        scope: TmuxScope,
+    ) -> Result<bool, KernelError> {
+        Ok(self.0.tmux_start_temp(id, scope).await?)
+    }
+    pub async fn tmux_snapshot(&self, scope: TmuxScope) -> Result<Option<TmuxView>, KernelError> {
+        Ok(self.0.tmux_snapshot(scope).await?)
+    }
+    pub async fn tmux_script(&self, id: OperationId) -> Result<Option<String>, KernelError> {
+        Ok(self.0.tmux_script(id).await?)
+    }
+    pub async fn tmux_finish(&self) -> Result<bool, KernelError> {
+        Ok(self.0.tmux_finish().await?)
     }
     pub async fn tmux_claim(
         &self,

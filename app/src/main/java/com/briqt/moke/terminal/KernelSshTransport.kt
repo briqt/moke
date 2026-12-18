@@ -57,6 +57,13 @@ internal class KernelSshTransport(
     @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
         private set
     override val tmuxOwnerRequired = false
+    var registration: Job? = null
+    @Volatile var admitted = false
+        private set
+    internal fun operationAttempt(cancel: () -> Unit) = HostAttempt(app, access, binding, cancel)
+    internal fun projectedSample(value: ULong) {
+        if (!closed.get() && ::engine.isInitialized) engine.sampleChanged(value)
+    }
     var onEstablished: (() -> Unit)? = null
     private lateinit var engine: KernelScreen
     private val commands = Channel<TerminalCommand>(256)
@@ -114,9 +121,15 @@ internal class KernelSshTransport(
             var root: OperationId? = null
             var commandPump: Job? = null
             try {
+                registration?.let {
+                    it.join()
+                    check(!it.isCancelled)
+                    if (closed.get()) return@launch
+                }
                 val terminal = bridge.submit(attempt) { kernel, op ->
                     val decision = kernel.openTerminal(op, spec)
                     check(decision == Admission.ACCEPTED)
+                    admitted = true
                     checkNotNull(kernel.terminal(op)).also { root = op }
                 }
                 handle = terminal

@@ -1,6 +1,5 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.core.uniffi.TmuxInput
 import com.briqt.moke.core.uniffi.TmuxRemember
 import com.briqt.moke.core.uniffi.TmuxRememberCheck
 import com.briqt.moke.core.uniffi.TmuxRememberFailure
@@ -17,39 +16,35 @@ import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.summaries
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 /** Use the host and jump records from the edit itself, including for a rename. */
 internal class TmuxMemory(
-    private val serial: TmuxSerial,
     private val hosts: HostStore,
     private val networks: NetworkStore,
     private val keys: KeyStore,
     private val storeMutex: Mutex,
     private val networkEpoch: (String?) -> Long,
 ) {
-    suspend fun remember(evidence: TmuxRemember, host: HostSummary?) {
-        var failure: TmuxRememberFailure? = null
-        try {
-            if (host == null || host.id != evidence.hostId) return
+    suspend fun remember(evidence: TmuxRemember, host: HostSummary?, commit: (TmuxRememberCheck) -> Boolean): TmuxRememberFailure? {
+        return try {
+            if (host == null || host.id != evidence.hostId) return null
             val result = storeMutex.withLock {
                 val networkState = networks.summaries.first()
                 val keyState = keys.summaries.first()
                 hosts.rememberTmux(host, evidence.target.name, evidence.step.scope.targetStamp) { current, records ->
                     val route = resolveRouteSummaries(current.id, ListState.Ready(records), networkState, keyState)
                         as? Route.Ok ?: return@rememberTmux false
-                    serial.commitRemember(TmuxRememberCheck(
+                    commit(TmuxRememberCheck(
                         evidence.step, current.id, TmuxTargetStamp.of(current, route.jump, route.network),
                         networkEpoch(route.network?.id), current.persistence == SessionPersistence.TMUX,
                         current.tmuxTargetStamp, current.tmuxSessionName,
                     ))
                 }
             }
-            failure = when ((result as? StoreResult.Failed)?.reason) {
+            when ((result as? StoreResult.Failed)?.reason) {
                 null, StoreFailure.CONFLICT, StoreFailure.MISSING -> null
                 StoreFailure.UNREADABLE -> TmuxRememberFailure.UNREADABLE
                 StoreFailure.ENCRYPTION -> TmuxRememberFailure.ENCRYPTION
@@ -59,11 +54,7 @@ internal class TmuxMemory(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            failure = TmuxRememberFailure.IO
-        } finally {
-            withContext(NonCancellable) {
-                serial.send(TmuxInput.Remembered(evidence.step, failure))
-            }
+            TmuxRememberFailure.IO
         }
     }
 }

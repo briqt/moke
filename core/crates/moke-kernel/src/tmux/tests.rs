@@ -160,7 +160,9 @@ fn temporary_handoff_rejects_a_late_offer_and_releases_an_accepted_one_once() {
             ),
             !late
         );
+        assert!(!t.start_temp(op(999), &reg("b").scope));
         t.advance(Duration::from_secs(181));
+        assert!(!t.start_temp(id, &reg("b").scope));
         t.input(I::Close { scope });
         let resources: Vec<_> = t.out.iter().flat_map(|p| &p.delivery.resources).collect();
         assert!(matches!(resources[0],TmuxResource::Handoff{accepted,..} if *accepted!=late));
@@ -173,4 +175,72 @@ fn temporary_handoff_rejects_a_late_offer_and_releases_an_accepted_one_once() {
         );
         assert!(t.pending.is_empty() && !t.links.contains_key("b"));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
+    let port = Port::start(
+        &tokio::runtime::Handle::current(),
+        1,
+        Arc::new(crate::port::SystemClock(tokio::time::Instant::now())),
+    );
+    assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
+    port.tmux_start().await.unwrap();
+    let connection = reg("a");
+    let scope = connection.scope.clone();
+    port.tmux_fact(I::Register { connection }).await.unwrap();
+    let batch = port.next_control().await.unwrap();
+    assert_eq!(batch, port.next_control().await.unwrap());
+    port.ack(1, batch.sequence).await.unwrap();
+    for i in 1..=REQUESTS as u64 {
+        assert_eq!(
+            port.tmux_submit(op(i), scope.clone(), TmuxAction::FreshPane)
+                .await
+                .unwrap(),
+            Admission::Accepted
+        );
+    }
+    assert_eq!(
+        port.tmux_submit(op(999), scope.clone(), TmuxAction::Refresh)
+            .await
+            .unwrap(),
+        Admission::Busy
+    );
+    assert_eq!(
+        port.submit(op(1), crate::control::ReplyKind::Permission, 1, 5000)
+            .await
+            .unwrap(),
+        Admission::Accepted
+    );
+    let b = port.next_control().await.unwrap();
+    let sequence = b
+        .items
+        .iter()
+        .find_map(|n| match n {
+            crate::control::Notice::Tmux { sequence } => Some(*sequence),
+            _ => None,
+        })
+        .unwrap();
+    let packet = port.tmux_delivery(sequence).await.unwrap().unwrap();
+    let id = packet.tasks[0].id;
+    let execution = port.tmux_claim(id, None).await.unwrap().unwrap();
+    assert_eq!(port.tmux_execution(id).await.unwrap(), Some(execution));
+    assert_eq!(port.tmux_claim(id, None).await.unwrap(), None);
+    assert_eq!(port.next_control().await.unwrap(), b);
+    port.ack(1, b.sequence).await.unwrap();
+    port.tmux_fact(I::Close { scope }).await.unwrap();
+    assert!(
+        !port
+            .tmux_answer(id, Some(execution), TmuxAnswer::Failed)
+            .await
+            .unwrap()
+    );
+    for i in 1..=REQUESTS as u64 {
+        port.tmux_retire(op(i), false).await.unwrap();
+    }
+    while port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+        let batch = port.next_control().await.unwrap();
+        port.ack(1, batch.sequence).await.unwrap();
+    }
+    assert!(port.tmux_finish().await.unwrap());
 }

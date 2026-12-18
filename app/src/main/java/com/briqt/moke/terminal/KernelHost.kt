@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** One application reader. Views may disappear while a prompt or ticket is outstanding. */
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
+    @Volatile var multiplexer: KernelTmuxBackend? = null
     private val startup = Mutex()
     private val producer = Mutex()
     private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
@@ -45,14 +46,24 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     internal suspend fun finishApplication() {
         startup.withLock {
             check(owners.isEmpty() && work.isEmpty())
+            if (multiplexer != null) withTimeout(5_000) {
+                check(running?.tmuxFinish() != false)
+            }
             reader?.cancelAndJoin()
             reader = null
+            multiplexer = null
+            delivered = 0uL
             running?.close()
             running = null
         }
     }
 
-    internal val idle get() = owners.isEmpty() && work.isEmpty()
+    internal val idle get() = owners.isEmpty() && work.isEmpty() && multiplexer?.busy != true
+
+    suspend fun <T> admission(block: suspend (Kernel, OperationId) -> T): T {
+        val kernel = start()
+        return producer.withLock { block(kernel, OperationId(kernel.instance(), ++serial)) }
+    }
 
     private val resumes = java.util.concurrent.atomic.AtomicLong()
     fun resume() {
@@ -149,6 +160,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
+    private var delivered = 0uL
     private suspend fun consume(kernel: Kernel) {
         while (currentCoroutineContext().isActive) {
             val batch = kernel.nextControl()
@@ -168,7 +180,11 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     }
                     is Notice.Terminal -> { touched.add(item.op); ended.add(item.op) }
                     is Notice.Result -> Unit
-                    is Notice.Tmux -> error("Unexpected terminal delivery")
+                    is Notice.Tmux -> if (item.sequence > delivered) {
+                        val delivery = checkNotNull(kernel.tmuxDelivery(item.sequence))
+                        checkNotNull(multiplexer).deliver(kernel, delivery)
+                        delivered = item.sequence
+                    }
                 }
             }
             check(kernel.ack(batch.instance, batch.sequence))

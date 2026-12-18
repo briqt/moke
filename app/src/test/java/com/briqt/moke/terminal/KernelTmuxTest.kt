@@ -1,0 +1,72 @@
+package com.briqt.moke.terminal
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.summary
+import com.briqt.moke.ui.PreviewTestStorage
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Assume.assumeNotNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
+class KernelTmuxTest {
+    @Test(timeout = 90_000)
+    fun createAfterEofAndOperateOnTheNewAttachment(): Unit = runBlocking {
+        val server = System.getenv("MOKE_SSH_IT")
+        assumeNotNull(server)
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val sessions = SessionManager(app, app.hostStore, app.networkStore, app.keyStore,
+            app.settingsStore, app.storeMutex, ::KernelTmuxBackend)
+        val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
+            username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
+        assertTrue(app.hostStore.save(listOf(host)))
+        val old = HostKeyPrompt.autoTrust
+        HostKeyPrompt.autoTrust = true
+        val name = "test-" + System.nanoTime()
+        suspend fun until(label: String, check: () -> Boolean) {
+            val limit = System.nanoTime() + 20_000_000_000L
+            while (!check()) {
+                check(System.nanoTime() < limit) { label }
+                HostKeyPrompt.pending.value?.let { HostKeyPrompt.resolve(it.id, true) }
+                shadowOf(Looper.getMainLooper()).idle()
+                yield()
+            }
+        }
+        suspend fun <T> action(label: String, body: suspend () -> T): T {
+            val job = async(Dispatchers.Default) { body() }
+            until(label) { job.isCompleted }
+            return job.await()
+        }
+        try {
+            val source = sessions.open(host.summary(), startupCommand = "exit 0", ephemeral = true)
+            source.session.updateSize(80, 24, 8, 16)
+            until("source ended") { !source.alive.value && source.tmuxState.value.presence is TmuxPresence.Ended }
+            val id = action("create") { sessions.tmux.create(source, name) }
+            val attached = checkNotNull(id?.let(sessions::get)) { "Missing destination: " + source.tmuxState.value.message }
+            assertEquals(2, sessions.sessions.value.size)
+            attached.session.updateSize(80, 24, 8, 16)
+            until("attachment") { attached.tmuxState.value.currentBinding?.session?.name == name }
+            fun selected(label: String): TmuxSelection {
+                val state = attached.tmuxState.value
+                return checkNotNull(state.selectionFor(state.sessions.single { it.name == label }))
+            }
+            assertEquals(id, action("reuse") { sessions.tmux.select(attached, selected(name), false) })
+            assertTrue(action("rename") { sessions.tmux.rename(attached, selected(name), name + "a") })
+            assertTrue(action("end") { sessions.tmux.endCurrent(attached, selected(name + "a")) })
+            until("end acknowledged") { !attached.alive.value }
+        } finally {
+            sessions.sessions.value.forEach { sessions.close(it.id) }
+            HostKeyPrompt.autoTrust = old
+            until("reclaimed") { app.kernelHost.idle }
+            app.kernelHost.finishApplication()
+        }
+    }
+}

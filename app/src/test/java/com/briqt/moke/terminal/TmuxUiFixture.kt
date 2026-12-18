@@ -1,11 +1,8 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.core.uniffi.TmuxAction
-import com.briqt.moke.core.uniffi.TmuxEffect
-import com.briqt.moke.core.uniffi.TmuxHub
-import com.briqt.moke.core.uniffi.TmuxInput
-import com.briqt.moke.core.uniffi.TmuxReady
-import com.briqt.moke.core.uniffi.TmuxRegistration
+import com.briqt.moke.core.uniffi.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 internal fun attachedFrame(request: String, panes: Int = 1) = """
     __MOKE_TMUX_V1__|BEGIN|$request
@@ -19,31 +16,72 @@ internal fun attachedFrame(request: String, panes: Int = 1) = """
     __MOKE_TMUX_V1__|END|$request|0
 """.trimIndent() + "\n"
 
-/** Drive a single connection without a transport or a timer. */
-internal class TmuxUiFixture(scope: TmuxScope) : AutoCloseable {
-    private val hub = TmuxHub()
+/** Keep the fixture synchronous up to the test's explicit reply barrier. */
+internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null) : AutoCloseable {
+    private fun <T> turn(action: suspend () -> T): T = runBlocking { withTimeout(5_000) { action() } }
+    private val kernel = turn { applicationKernel() }
+    private val auth = turn { kernel.tmuxStart() }
     private val key = scope.core()
-    val state get() = requireNotNull(hub.snapshot(key)).view
+    private var serial = 0uL
+    lateinit var state: TmuxView
+        private set
+
+    fun issue() = turn { checkNotNull(kernel.tmuxFact(TmuxInput.Issue(checkNotNull(host))).ticket) }
 
     init {
         val ready = TmuxReady("a".repeat(32), true, null)
-        check(hub.dispatch(TmuxInput.Register(TmuxRegistration(key, "host", null, TmuxIntent.None.core(),
-            ready, 0uL, false, false, false))).accepted)
+        val registration = TmuxRegistration(key, host ?: "host", null, TmuxIntent.None.core(),
+            ready, if (host == null) 0uL else issue(), host != null, true, false)
+        fact(TmuxInput.Register(registration))
     }
 
-    suspend fun refresh(reply: suspend (String) -> String? = { attachedFrame(it) }) {
-        val effects = hub.dispatch(TmuxInput.Request(key, TmuxAction.Refresh)).effects
-        val read = effects.filterIsInstance<TmuxEffect.Observe>().singleOrNull() ?: return
-        check(hub.dispatch(TmuxInput.Claim(read.step, null)).accepted)
-        val output = reply(read.plan.requestId)
-        val completion = requireNotNull(hub.decoder(read.step)).use { it.prepare(output) }
-        completion.use { check(hub.apply(it).accepted) }
+    private suspend fun receive(): TmuxTask? {
+        val batch = kernel.nextControl()
+        check(kernel.nextControl() == batch)
+        val sequence = (batch.items.single() as Notice.Tmux).sequence
+        val delivery = checkNotNull(kernel.tmuxDelivery(sequence))
+        delivery.views.lastOrNull()?.let { state = it }
+        check(kernel.ack(batch.instance, batch.sequence))
+        return delivery.tasks.singleOrNull()
     }
 
-    fun route(matches: Boolean) {
-        hub.dispatch(TmuxInput.RouteChanged(key, key.targetStamp.takeIf { matches }, key.networkEpoch))
+    private fun fact(input: TmuxInput) = turn {
+        check(kernel.tmuxFact(input).accepted)
+        check(receive() == null)
     }
 
-    fun end() { hub.dispatch(TmuxInput.Eof(key)) }
-    override fun close() = hub.close()
+    private suspend fun request(action: TmuxAction, answer: suspend (TmuxEffect) -> TmuxAnswer) {
+        val op = turn { OperationId(kernel.instance(), ++serial) }
+        val pending = turn {
+            check(kernel.tmuxSubmit(op, key, action) == Admission.ACCEPTED)
+            receive()?.let { it to checkNotNull(kernel.tmuxClaim(it.id, null)) }
+        }
+        if (pending != null) {
+            val (task, execution) = pending
+            val value = answer(task.effect)
+            turn { if (kernel.tmuxAnswer(task.id, execution, value)) check(receive() == null) }
+        }
+        turn {
+            checkNotNull(kernel.tmuxResult(op))
+            kernel.tmuxRetire(op, false)
+        }
+    }
+
+    suspend fun refresh(reply: suspend (String) -> String? = { attachedFrame(it) }) =
+        request(TmuxAction.Refresh) { TmuxAnswer.Output(reply((it as TmuxEffect.Observe).plan.requestId)) }
+
+    suspend fun remember(memory: TmuxMemory, host: com.briqt.moke.data.HostSummary) =
+        request(TmuxAction.Track(false)) {
+            val evidence = (it as TmuxEffect.RememberPrepare).evidence
+            TmuxAnswer.Stored(memory.remember(evidence, host, auth::commitRemember))
+        }
+
+    fun route(matches: Boolean) = fact(TmuxInput.RouteChanged(key, key.targetStamp.takeIf { matches }, key.networkEpoch))
+    fun end() = fact(TmuxInput.Eof(key))
+    override fun close() {
+        fact(TmuxInput.Close(key))
+        turn { check(kernel.tmuxFinish()) }
+        auth.close()
+        kernel.close()
+    }
 }

@@ -49,7 +49,11 @@ internal class TmuxSerial(
     private val publish: (TmuxEffect) -> Unit,
     private val execute: suspend (TmuxEffect, CoreScope?) -> Unit,
     private val clock: () -> Long = SystemClock::elapsedRealtimeNanos,
-) {
+) : TmuxCommands {
+    override val native = false
+    override suspend fun fact(input: TmuxInput) = send(input).let {
+        com.briqt.moke.core.uniffi.TmuxReceipt(it.accepted, it.ticket)
+    }
     private val hub = tmuxNative { TmuxHub() }
     private val gate = Mutex()
     private val delivered = MutableStateFlow(0uL)
@@ -64,12 +68,12 @@ internal class TmuxSerial(
     private val waiters = mutableMapOf<ULong, Waiter>()
 
     /** Start acquiring the gate before returning to the non-suspending producer. */
-    fun post(input: TmuxInput) = scope.launch(start = CoroutineStart.UNDISPATCHED) { send(input) }
+    override fun post(input: TmuxInput) = scope.launch(start = CoroutineStart.UNDISPATCHED) { send(input) }
 
     suspend fun send(input: TmuxInput): TmuxBatch =
         serialized { deliver(tmuxNative { hub.dispatch(input) }) }
 
-    suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean = false): TmuxOutcome {
+    override suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean): TmuxOutcome {
         currentCoroutineContext().ensureActive()
         val waiter = Waiter(source)
         val batch = serialized {
@@ -89,9 +93,9 @@ internal class TmuxSerial(
     // These use only the hub's short native lock. In particular, storage must
     // never wait for a suspended delivery coroutine inside the edit transform.
     fun commitRemember(check: TmuxRememberCheck) = tmuxNative { hub.commitRemember(check) }
-    fun reconnectIntent(key: CoreScope) = tmuxNative { hub.reconnectIntent(key) }
+    override suspend fun reconnectIntent(key: CoreScope) = tmuxNative { hub.reconnectIntent(key) }
 
-    suspend fun snapshot(key: CoreScope): TmuxView? {
+    override suspend fun snapshot(key: CoreScope): TmuxView? {
         val snapshot = tmuxNative { hub.snapshot(key) } ?: return null
         delivered.first { it >= snapshot.lastSeq }
         return snapshot.view

@@ -141,7 +141,12 @@ impl Native {
         });
     }
 
-    async fn owned(&self, root: OperationId, script: String) -> Option<String> {
+    async fn owned(
+        &self,
+        root: OperationId,
+        script: String,
+        mut cancelled: watch::Receiver<bool>,
+    ) -> Option<String> {
         let (notices, mut progress) = mpsc::channel(4);
         let platform = Arc::new(Platform {
             port: self.port.clone(),
@@ -177,6 +182,7 @@ impl Native {
         tokio::pin!(dial);
         let route = loop {
             tokio::select! {
+                _=cancelled.wait_for(|v|*v)=>return None,
                 result=&mut dial=>break result?,
                 Some(_)=progress.recv()=>{},
             }
@@ -188,6 +194,19 @@ impl Native {
 }
 
 impl Port {
+    pub async fn tmux_cancel_approval(&self, id: OperationId) -> Result<(), Closed> {
+        self.dispatch(move |l, _| {
+            if let Some(cancel) = l
+                .tmux
+                .as_ref()
+                .and_then(|t| t.lookup(id))
+                .and_then(|p| p.approval.as_ref())
+            {
+                cancel.send_replace(true);
+            }
+        })
+        .await
+    }
     /// The independent authentication root is installed before entering
     /// the bridge. After admission only the operation owns its receipt.
     pub async fn tmux_write(
@@ -227,7 +246,9 @@ impl Port {
                 return false;
             };
             let handle = port.handle.clone();
-            let task = handle.spawn(async move { native.owned(root, script).await });
+            let (cancel, rx) = watch::channel(false);
+            t.pending.get_mut(&id.serial).unwrap().approval = Some(cancel);
+            let task = handle.spawn(async move { native.owned(root, script, rx).await });
             handle.spawn(async move {
                 let text = task.await.ok().flatten();
                 let _ = port

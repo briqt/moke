@@ -124,13 +124,85 @@ impl Port {
         })
         .await
     }
+    pub async fn tmux_start_temp(&self, id: OperationId, scope: TmuxScope) -> Result<bool, Closed> {
+        self.dispatch(move |l, _| l.tmux.as_mut().is_some_and(|t| t.start_temp(id, &scope)))
+            .await
+    }
+    /// A host may reconnect a projection only after earlier invalidations.
+    pub async fn tmux_snapshot(&self, scope: TmuxScope) -> Result<Option<TmuxView>, Closed> {
+        let Some((view, mut delivered, through)) = self
+            .dispatch(move |l, _| {
+                let t = l.tmux.as_ref()?;
+                let (_, view) = t.hub.lock().unwrap().snapshot(&scope)?;
+                Some((
+                    view,
+                    t.delivered.subscribe(),
+                    t.out.back().map_or(0, |p| p.delivery.sequence),
+                ))
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        delivered
+            .wait_for(|seq| *seq >= through)
+            .await
+            .map_err(|_| Closed)?;
+        Ok(Some(view))
+    }
+    pub async fn tmux_script(&self, id: OperationId) -> Result<Option<String>, Closed> {
+        let effect = self
+            .dispatch(move |l, _| {
+                let p = l.tmux.as_ref()?.lookup(id)?;
+                (p.task.mosh && p.execution.is_none()).then(|| p.task.effect.clone())
+            })
+            .await?;
+        Ok(match effect {
+            Some(E::Observe { plan, .. }) => plan.command(),
+            Some(E::Operate { plan, .. }) => plan.command(),
+            _ => None,
+        })
+    }
+    pub async fn tmux_finish(&self) -> Result<bool, Closed> {
+        let pending = self
+            .dispatch(|l, _| {
+                let t = l.tmux.as_ref()?;
+                Some((t.delivered.subscribe(), t.out.back()?.delivery.sequence))
+            })
+            .await?;
+        if let Some((mut rx, last)) = pending {
+            rx.wait_for(|n| *n >= last).await.map_err(|_| Closed)?;
+        }
+        self.dispatch(move |l, _| {
+            let idle = l.tmux.as_ref().is_none_or(|t| {
+                t.pending.is_empty()
+                    && t.out.is_empty()
+                    && t.waiters.is_empty()
+                    && t.links.is_empty()
+            });
+            if idle {
+                l.tmux = None;
+            }
+            idle
+        })
+        .await
+    }
     pub async fn tmux_claim(
         &self,
         id: OperationId,
         route: Option<TmuxRoute>,
     ) -> Result<Option<u64>, Closed> {
-        self.dispatch(move |l, _| l.tmux.as_mut()?.claim(id, route))
-            .await
+        self.dispatch(move |l, _| {
+            let t = l.tmux.as_mut()?;
+            let pending = t.lookup(id)?;
+            if !pending.task.mosh
+                && matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
+            {
+                return None;
+            }
+            t.claim(id, route)
+        })
+        .await
     }
     pub async fn tmux_execution(&self, id: OperationId) -> Result<Option<u64>, Closed> {
         self.dispatch(move |l, _| l.tmux.as_ref()?.lookup(id)?.execution)

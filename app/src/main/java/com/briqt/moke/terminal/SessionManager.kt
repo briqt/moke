@@ -171,6 +171,7 @@ class SessionManager internal constructor(
     private val keyStore: KeyStore,
     settingsStore: SettingsStore,
     private val storeMutex: Mutex,
+    tmuxFactory: TmuxFactory = ::RustTmuxBackend,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -181,7 +182,7 @@ class SessionManager internal constructor(
     val tmuxMemoryMutex: Mutex get() = storeMutex
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
-    internal val tmux = RustTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
+    internal val tmux = tmuxFactory(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)
 
     fun open(
         host: HostSummary,
