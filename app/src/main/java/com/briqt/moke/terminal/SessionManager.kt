@@ -266,14 +266,15 @@ class SessionManager internal constructor(
                 host, appContext, jumpHost, command, network, onRecovery,
                 expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer,
             )
-            else -> SshTransport(
+            else -> KernelSshTransport(
                 host = host, context = appContext, jumpHost = jumpHost, network = network,
                 expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
                 observerNonce = observer, observeDefaultShell = observeTmux,
             )
         }
         controller.engineId = id
-        val session = TerminalSession(transport, 2000, controller, VtEngine)
+        val factory = if (transport is KernelSshTransport) transport else VtEngine
+        val session = TerminalSession(transport, 2000, controller, factory)
         // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
         if (mosh) session.setMokeIgnoreAltScreen(true)
         val ts = TermSession(
@@ -306,7 +307,7 @@ class SessionManager internal constructor(
             }
         }
         when (transport) {
-            is SshTransport -> transport.onEstablished = onUp
+            is KernelSshTransport -> transport.onEstablished = onUp
             is MoshTransport -> transport.onEstablished = onUp
             is TelnetTransport -> transport.onEstablished = onUp
         }

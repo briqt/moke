@@ -6,7 +6,10 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
-import com.termux.terminal.TerminalSession
+import com.briqt.moke.terminal.sftp.SftpSession
+import java.net.Socket
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -42,37 +45,35 @@ class KernelTerminalTest {
         val joined = AtomicBoolean()
         HostKeyPrompt.autoTrust = false
         HostKeyPrompt.onWaitForTest = { if (it) joined.set(true) }
-        val sessions = mutableListOf<TerminalSession>()
+        val sessions = mutableListOf<TermSession>()
         var bells = 0
-        var ready = 0
-        fun open(): TerminalSession {
+        fun open(): TermSession {
             val script = """
                 stty raw -echo
                 head -c 131072 /dev/zero | tr '\000' x
                 printf '\r\n\007\033[5n'
                 python3 -c 'import sys; assert sys.stdin.buffer.read(4)==b"\x1b[0n"; print("\033]2;ask\007",flush=True); assert sys.stdin.buffer.read(3)==b"go\r"; print("\r\nTAIL\r\n")'
             """.trimIndent()
-            val transport = KernelSshTransport(host.summary(),app,startupCommand = script)
-            transport.onEstablished = { ready++ }
-            val controller = TerminalController(app)
-            controller.onAlert = { _,_ -> bells++ }
-            return TerminalSession(transport,2000,controller,transport).also {
+            return app.sessions.open(host.summary(), startupCommand = script, ephemeral = true).also {
                 sessions.add(it)
-                it.updateSize(80,24,8,16)
+                it.controller.onAlert = { _, _ -> bells++ }
+                it.session.updateSize(80,24,8,16)
             }
         }
         try {
             val first = open()
             until("first trust prompt") { HostKeyPrompt.pending.value != null }
             val prompt = checkNotNull(HostKeyPrompt.pending.value)
-            val next = open()
+            val second = open()
+            val next = second.session
             until("second waiter") { joined.get() }
-            first.dispose()
+            app.sessions.close(first.id)
             assertEquals(prompt.id, HostKeyPrompt.pending.value?.id)
             HostKeyPrompt.resolve(prompt.id,true)
             until("status reply and title") { next.title == "ask" || !next.isRunning }
             assertTrue(next.isRunning)
-            assertEquals(1,ready)
+            assertFalse(first.dataReady.value)
+            assertTrue(second.dataReady.value)
             assertEquals(1,bells)
             val screen = next.emulator as KernelScreen
             screen.viewport(1,0,0f)
@@ -91,12 +92,47 @@ class KernelTerminalTest {
             until("resize retained screen") {
                 screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.columns() == 82
             }
-            assertEquals(1,ready)
+            assertFalse(first.dataReady.value)
+            assertTrue(second.dataReady.value)
             assertEquals(1,bells)
+
+            val remote = checkNotNull(System.getenv("MOKE_SSH_IT_TUNNEL")).substringAfterLast(':')
+            val observed = app.sessions.open(host.copy(forwardPorts = remote).summary(), observeTmux = true,
+                suppressLogin = true, ephemeral = true)
+            sessions.add(observed)
+            observed.session.updateSize(80,24,8,16)
+            until("ready with observer") { observed.dataReady.value }
+            val connection = observed.transport as TmuxConnection
+            assertEquals(TmuxObserverCapability.Supported, connection.tmuxObserverCapability)
+            val nonce = checkNotNull(connection.tmuxNonce)
+            assertTrue(nonce.isNotEmpty())
+            assertFalse(connection.tmuxOwnerRequired)
+            assertTrue(observed.tmux.supported)
+            // Keep the shell in the witnessed directory until the probe completes.
+            // A new interactive prompt can immediately overwrite the title.
+            observed.session.write("cd /tmp && printf '\\033]2;witness\\007' && read marker\r")
+            until("shell witness") { observed.session.title == "witness" }
+            val forwards = checkNotNull(observed.forwards)
+            until("automatic listener") { forwards.entries.value.any { it.state == PortForwards.State.ACTIVE } }
+            com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks.register(com.briqt.moke.core.uniffi.UniffiLib)
+            com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshStreamObserver.register(com.briqt.moke.core.uniffi.UniffiLib)
+            withContext(Dispatchers.IO) {
+                Socket("127.0.0.1", forwards.entries.value.single().localPort).use {
+                    it.soTimeout = 5000
+                    it.getOutputStream().write("GET / HTTP/1.0\r\n\r\n".toByteArray())
+                    it.shutdownOutput()
+                    assertTrue(it.getInputStream().bufferedReader().readLine().startsWith("HTTP/"))
+                }
+                SftpSession(observed.host, null, app).use {
+                    assertEquals("/tmp",it.probeWitnessedShellCwd(nonce,null))
+                }
+            }
         } finally {
-            sessions.forEach { it.dispose() }
+            sessions.forEach { app.sessions.close(it.id) }
             HostKeyPrompt.autoTrust = old
             HostKeyPrompt.onWaitForTest = null
+            until("application work reclaimed") { app.kernelHost.idle }
+            app.kernelHost.finishApplication()
         }
     }
 }

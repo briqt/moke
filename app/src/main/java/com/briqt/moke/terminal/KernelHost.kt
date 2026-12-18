@@ -14,7 +14,8 @@ import kotlinx.coroutines.sync.withLock
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
     private val startup = Mutex()
     private val producer = Mutex()
-    private var serial = SystemClock.elapsedRealtimeNanos().toULong() shr 1
+    private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
+    private var reader: Job? = null
     @Volatile private var running: Kernel? = null
     private val owners = ConcurrentHashMap<ULong, HostAttempt>()
     private val network = Dispatchers.IO.limitedParallelism(4)
@@ -24,7 +25,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     suspend fun start(): Kernel = startup.withLock {
         running ?: applicationKernel().also { kernel ->
             running = kernel
-            scope.launch {
+            reader = scope.launch {
                 while (isActive) {
                     try { consume(kernel) } catch (failure: Exception) {
                         ensureActive()
@@ -35,6 +36,19 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             }
         }
     }
+
+    /** A test application can end while the process and its native runtime survive. */
+    internal suspend fun finishApplication() {
+        startup.withLock {
+            check(owners.isEmpty() && work.isEmpty())
+            reader?.cancelAndJoin()
+            reader = null
+            running?.close()
+            running = null
+        }
+    }
+
+    internal val idle get() = owners.isEmpty() && work.isEmpty()
 
     private val resumes = java.util.concurrent.atomic.AtomicLong()
     fun resume() {

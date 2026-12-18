@@ -32,7 +32,8 @@ class KernelBridgeTest {
         applicationKernel().use { kernel ->
             val instance = kernel.instance()
             val producer = Mutex()
-            var serial = 0uL
+            // The native process may have already served a different application fixture.
+            var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
             val issued = CompletableDeferred<OperationId>()
             val waiting = launch(start = CoroutineStart.UNDISPATCHED) { kernel.nextControl() }
             waiting.cancelAndJoin()

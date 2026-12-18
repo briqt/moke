@@ -19,7 +19,11 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.summary
-import com.briqt.moke.terminal.SshTransport
+import com.briqt.moke.terminal.KernelSshTransport
+import com.termux.terminal.TerminalEngine
+import com.termux.terminal.TerminalOutput
+import com.termux.terminal.TerminalSessionClient
+import com.briqt.moke.terminal.VtEngine
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
@@ -52,8 +56,12 @@ class PreviewTestStorage {
     @Implementation fun decrypt(blob: String) = blob
 }
 
-@Implements(SshTransport::class, isInAndroidSdk = false)
+@Implements(KernelSshTransport::class, isInAndroidSdk = false)
 class PreviewTestShell {
+    // These fixtures inject local output and exercise file actions without a remote session.
+    @Implementation fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
+        transcriptRows: Int?, client: TerminalSessionClient): TerminalEngine =
+        VtEngine.create(events, columns, rows, cellWidth, cellHeight, transcriptRows, client)
     @Implementation fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
 }
 

@@ -41,7 +41,7 @@ class AuthenticationOwnerTest {
 
     @Test fun closingSshOwnerBeforeBannerPreventsLatePrompt() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = SshTransport(host.summary(), context)
+        val transport = KernelSshTransport(host.summary(), context)
         try {
             withApproval(transport.authenticationOwner) {
                 inst.runOnMainSync { transport.close() }
@@ -95,7 +95,7 @@ class AuthenticationOwnerTest {
 
     @Test fun closingOwnerDismissesRealDialog() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = SshTransport(host.summary(), context)
+        val transport = KernelSshTransport(host.summary(), context)
         try {
             MokeActivityFixture.open().use { fixture ->
                 withApproval(transport.authenticationOwner) { approval ->
