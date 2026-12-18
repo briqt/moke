@@ -588,3 +588,23 @@ impl TmuxHub {
         }
     }
 }
+
+impl TmuxHub {
+    pub fn deadline(&self) -> Option<u64> {
+        self.jobs
+            .values()
+            .filter_map(|j| match j.stage {
+                Stage::Waiting(at) => Some(at),
+                _ => None,
+            })
+            .chain(self.connections.values().filter_map(|c| c.next_poll))
+            .min()
+    }
+
+    pub fn source(&self, step: &TmuxStep) -> Option<&TmuxScope> {
+        self.jobs
+            .get(&step.op_id)
+            .filter(|j| j.step == *step)
+            .map(|j| &j.source)
+    }
+}

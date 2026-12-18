@@ -154,6 +154,9 @@ pub struct OperationState {
 
 #[uniffi::remote(Enum)]
 pub enum Notice {
+    Tmux {
+        sequence: u64,
+    },
     Request {
         id: RequestId,
         source: u64,

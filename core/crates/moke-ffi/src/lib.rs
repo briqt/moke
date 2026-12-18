@@ -27,6 +27,7 @@ mod tmux_identity;
 mod tmux_machine;
 mod tmux_plan;
 mod tmux_probe;
+mod tmux_runtime;
 mod tmux_wire;
 mod transfer_plan;
 
@@ -53,6 +54,7 @@ pub use tmux_identity::*;
 pub use tmux_machine::*;
 pub use tmux_plan::*;
 pub use tmux_probe::*;
+pub use tmux_runtime::*;
 pub use tmux_wire::*;
 pub use transfer_plan::*;
 

@@ -168,6 +168,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     }
                     is Notice.Terminal -> { touched.add(item.op); ended.add(item.op) }
                     is Notice.Result -> Unit
+                    is Notice.Tmux -> error("Unexpected terminal delivery")
                 }
             }
             check(kernel.ack(batch.instance, batch.sequence))

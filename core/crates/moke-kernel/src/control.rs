@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationId {
     pub instance: u64,
     pub serial: u64,
@@ -73,6 +73,9 @@ pub struct OperationState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
+    Tmux {
+        sequence: u64,
+    },
     Request {
         id: RequestId,
         source: u64,
@@ -100,13 +103,14 @@ pub enum Notice {
 }
 
 impl Notice {
-    fn owner(self) -> OperationId {
+    fn owner(self) -> Option<OperationId> {
         match self {
+            Self::Tmux { .. } => None,
             Self::Request { id, .. }
             | Self::Interrupt { id }
             | Self::Handoff { id, .. }
-            | Self::Release { id, .. } => id.owner,
-            Self::Result { op, .. } | Self::Terminal { op, .. } => op,
+            | Self::Release { id, .. } => Some(id.owner),
+            Self::Result { op, .. } | Self::Terminal { op, .. } => Some(op),
         }
     }
 }
@@ -162,6 +166,7 @@ impl Entry {
 }
 
 pub(crate) struct Ledger {
+    pub(crate) tmux: Option<crate::tmux::Driver>,
     instance: u64,
     high: u64,
     generation: u64,
@@ -185,6 +190,7 @@ impl Ledger {
         Self {
             instance,
             high: 0,
+            tmux: None,
             generation: 0,
             sequence: 0,
             slots,
@@ -367,7 +373,9 @@ impl Ledger {
     }
 
     pub(crate) fn has_delivery(&self) -> bool {
-        self.outstanding.is_some() || !self.waiting.is_empty()
+        self.outstanding.is_some()
+            || !self.waiting.is_empty()
+            || self.tmux.as_ref().and_then(|t| t.front()).is_some()
     }
     pub(crate) fn state(&self, op: OperationId) -> Option<OperationState> {
         self.entries.get(&op).map(Entry::state)
@@ -378,9 +386,13 @@ impl Ledger {
             .values()
             .filter(|e| e.outcome == Outcome::Pending && e.deadline != Duration::MAX)
             .map(|e| e.deadline)
+            .chain(self.tmux.as_ref().and_then(|t| t.deadline()))
             .min()
     }
     pub(crate) fn expire(&mut self, now: Duration) {
+        if let Some(t) = self.tmux.as_mut() {
+            t.advance(now);
+        }
         let due: Vec<_> = self
             .entries
             .values()
@@ -501,13 +513,22 @@ impl Ledger {
         if self.outstanding.is_some() {
             return self.outstanding.clone();
         }
-        if self.waiting.is_empty() {
+        let tmux = self.tmux.as_ref().and_then(|t| t.front());
+        if self.waiting.is_empty() && tmux.is_none() {
             return None;
         }
-        let items: Vec<_> = self
+        let mut items: Vec<_> = self
             .waiting
-            .drain(..self.waiting.len().min(MAX_BATCH))
+            .drain(
+                ..self
+                    .waiting
+                    .len()
+                    .min(MAX_BATCH - usize::from(tmux.is_some())),
+            )
             .collect();
+        if let Some(sequence) = tmux {
+            items.push(Notice::Tmux { sequence });
+        }
         for item in &items {
             if let Notice::Request { id, .. } = item {
                 self.entries.get_mut(&id.owner).unwrap().delivered = true;
@@ -538,7 +559,11 @@ impl Ledger {
             return true;
         };
         for item in batch.items {
-            let op = item.owner();
+            if let Notice::Tmux { sequence } = item {
+                self.tmux.as_mut().unwrap().ack(sequence);
+                continue;
+            }
+            let op = item.owner().unwrap();
             let e = self.entries.get_mut(&op).unwrap();
             match item {
                 Notice::Handoff { .. } => e.handoff_pending = false,
@@ -557,7 +582,7 @@ impl Ledger {
                 .waiting
                 .iter()
                 .chain(self.outstanding.iter().flat_map(|b| &b.items))
-                .any(|n| n.owner() == op)
+                .any(|n| n.owner() == Some(op))
         {
             return false;
         }
