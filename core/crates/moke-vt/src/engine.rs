@@ -77,6 +77,37 @@ struct Snapshot {
     palette: [u32; 259],
     rows: Vec<FrameRow>,
 }
+/// No native references. Serialization may run on another worker.
+#[derive(Clone)]
+pub struct FrozenFrame {
+    snapshot: Arc<Snapshot>,
+    parts: Arc<[std::ops::Range<usize>]>,
+}
+impl FrozenFrame {
+    pub fn stamp(&self) -> &VtFrameStamp {
+        &self.snapshot.stamp
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.snapshot
+            .rows
+            .iter()
+            .map(|row| {
+                row.payload.len()
+                    + std::mem::size_of::<FrameRow>()
+                    + row.marks.len() * std::mem::size_of::<Mark>()
+            })
+            .sum::<usize>()
+            + 2048
+            + self.snapshot.stamp.session_id.len()
+    }
+    pub fn part(&self, index: u32) -> Result<Vec<u8>> {
+        if index as usize >= self.parts.len() {
+            return Err(Error::Bounds);
+        }
+        Ok(self.snapshot.part(index as usize, &self.parts))
+    }
+}
+
 struct Candidate {
     snapshot: Snapshot,
     request: VtFrameRequest,
@@ -86,7 +117,8 @@ struct Candidate {
 }
 #[derive(Default)]
 pub(super) struct Frames {
-    published: Option<Snapshot>,
+    published: Option<Arc<Snapshot>>,
+    frozen: Option<FrozenFrame>,
     candidate: Option<Candidate>,
     session: Option<String>,
     binding: i64,
@@ -174,6 +206,9 @@ impl Snapshot {
 
 impl Terminal {
     fn assemble(&mut self, request: &VtFrameRequest) -> Result<Candidate> {
+        self.assemble_bounded(request, 64 << 20)
+    }
+    fn assemble_bounded(&mut self, request: &VtFrameRequest, limit: usize) -> Result<Candidate> {
         let (raw, alternate) = self.screen;
         let history = self.depth(raw, alternate) as i32;
         let rows = i32::from(self.size.rows);
@@ -331,7 +366,7 @@ impl Terminal {
                 }
             };
             retained += payload.len() + 4;
-            if retained > 64 << 20 {
+            if retained > limit.min(64 << 20) {
                 return Err(Error::Limit);
             }
             snapshot.rows.push(FrameRow {
@@ -354,6 +389,9 @@ impl Terminal {
     }
 
     pub fn frame_part(&mut self, request: VtFrameRequest) -> Result<Vec<u8>> {
+        if self.frames.frozen.is_some() {
+            return Err(Error::Stale);
+        }
         self.engine()?;
         let mut candidate = if request.part == 0 && request.pending_id == 0 {
             if self.frames.candidate.take().is_some() {
@@ -394,12 +432,77 @@ impl Terminal {
         f.session = Some(stamp.session_id);
         f.binding = stamp.binding;
         f.view_revision = stamp.view_revision;
-        f.published = Some(c.snapshot);
+        f.published = Some(Arc::new(c.snapshot));
         f.dirty_valid = true;
         f.full_required = false;
         if replaced {
             self.revoke_visibility()
         }
+        Ok(())
+    }
+
+    /// Split the dirty generations here. Later writes belong to the next
+    /// capture, even if the consumer has only read the first part.
+    pub fn freeze_frame(&mut self, request: VtFrameRequest, limit: usize) -> Result<FrozenFrame> {
+        self.engine()?;
+        if self.frames.frozen.is_some()
+            || self.frames.candidate.is_some()
+            || request.part != 0
+            || request.pending_id != 0
+        {
+            return Err(Error::Stale);
+        }
+        let candidate = self.assemble_bounded(&request, limit)?;
+        self.native.as_mut().ok_or(Error::Closed)?.clean()?;
+        self.exported = None;
+        let f = &mut self.frames;
+        if f.binding != request.binding {
+            f.published = None;
+            f.overlays = Overlays::default();
+            f.view_revision = candidate.snapshot.stamp.view_revision;
+            f.binding = request.binding;
+        }
+        let snapshot = Arc::new(candidate.snapshot);
+        let frame = FrozenFrame {
+            snapshot,
+            parts: candidate.parts.into(),
+        };
+        f.frozen = Some(frame.clone());
+        f.dirty_valid = true;
+        f.full_required = false;
+        Ok(frame)
+    }
+
+    pub fn confirm_frame(&mut self, stamp: &VtFrameStamp) -> Result<()> {
+        let f = &mut self.frames;
+        if f.published
+            .as_ref()
+            .is_some_and(|base| base.stamp == *stamp)
+        {
+            return Ok(());
+        }
+        let frame = f
+            .frozen
+            .as_ref()
+            .filter(|p| p.stamp() == stamp)
+            .ok_or(Error::Stale)?;
+        f.published = Some(frame.snapshot.clone());
+        f.frozen = None;
+        Ok(())
+    }
+
+    pub fn discard_frame(&mut self, binding: i64, id: i64) -> Result<()> {
+        let f = &mut self.frames;
+        if !f
+            .frozen
+            .as_ref()
+            .is_some_and(|p| p.stamp().binding == binding && p.stamp().frame_id == id)
+        {
+            return Err(Error::Stale);
+        }
+        f.frozen = None;
+        f.full_required = true;
+        f.dirty_valid = false;
         Ok(())
     }
 
@@ -413,6 +516,7 @@ impl Terminal {
         if binding <= 0 || (!pending && binding != f.binding) {
             return Err(Error::Stale);
         }
+        f.frozen = None;
         f.detached_through = f.detached_through.max(binding);
         if pending {
             f.candidate = None;

@@ -1450,3 +1450,43 @@ fn text_clusters_and_private_symbols_keep_distinct_borrow_rules() {
     assert_eq!(cells[10].graphic, [8, 0, 0]);
     assert!(!cells[10].symbol && cells[10].borrow == 0);
 }
+
+#[test]
+fn frozen_parts_survive_activity_and_old_receipts_cannot_confirm_new_rows() {
+    let mut t = terminal(8, 260);
+    t.feed(b"a").unwrap();
+    let a = t.freeze_frame(request(0), 1 << 20).unwrap();
+    let first = a.part(0).unwrap();
+    t.feed(b"\rb").unwrap();
+    let old = decode(&[first, a.part(1).unwrap()], None).unwrap();
+    t.feed(b"\rc").unwrap();
+    t.confirm_frame(a.stamp()).unwrap();
+    let b = t
+        .freeze_frame(request(old.stamp.frame_id), 1 << 20)
+        .unwrap();
+    let delta = decode(&[b.part(0).unwrap(), b.part(1).unwrap()], Some(&old)).unwrap();
+    assert_ne!(delta.rows[0], old.rows[0]);
+    t.confirm_frame(b.stamp()).unwrap();
+    let full = draw(&mut t, None);
+    assert_eq!(full.rows, delta.rows);
+    let abandoned = t
+        .freeze_frame(request(full.stamp.frame_id), 1 << 20)
+        .unwrap();
+    t.discard_frame(1, abandoned.stamp().frame_id).unwrap();
+    let retry = t
+        .freeze_frame(request(full.stamp.frame_id), 1 << 20)
+        .unwrap();
+    assert_eq!(retry.snapshot.base_id, 0);
+    t.detach_view(1).unwrap();
+    let next = t
+        .freeze_frame(
+            VtFrameRequest {
+                binding: 2,
+                ..request(0)
+            },
+            1 << 20,
+        )
+        .unwrap();
+    assert_eq!(t.confirm_frame(retry.stamp()), Err(Error::Stale));
+    t.confirm_frame(next.stamp()).unwrap();
+}
