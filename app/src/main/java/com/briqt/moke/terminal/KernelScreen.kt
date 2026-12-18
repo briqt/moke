@@ -30,6 +30,8 @@ internal class KernelScreen(
     private var dirty = false
     private var full = true
     private var fetching = false
+    private var clipboardSequence = 0L
+    private var retryMillis = 16L
     private var dead = false
     private var blink = false
     private var blinkOn = true
@@ -48,10 +50,14 @@ internal class KernelScreen(
     private fun publishContext() {
         val snapshot = context()
         val generation = token
-        if (!dead && !transport.dispatch { it.changeContext(snapshot, generation) }) session.onEngineFailure()
+        if (!dead) transport.dispatch { it.changeContext(snapshot, generation) }
     }
     fun inputChanged() { inputs++; publishContext() }
-    fun paneChanged(revision: Long) { pane = revision.toULong(); publishContext() }
+    fun paneChanged(revision: Long) {
+        if (dead || revision.toULong() <= pane) return
+        pane = revision.toULong()
+        publishContext()
+    }
     override fun transportStarted() = client.observeTerminalVisibility(::visibilityChanged)
     override fun visibilityChanged() { epoch++; publishContext() }
     override fun updateTerminalSessionClient(client: TerminalSessionClient) {
@@ -78,6 +84,7 @@ internal class KernelScreen(
             hit = null
             copied = null
             selection = null
+            applied = null
             search = null
             (client as? TerminalController)?.invalidateDirectoryEvidence()
         }
@@ -90,9 +97,11 @@ internal class KernelScreen(
             VtEngineEffect.Bell -> session.onBell()
             is VtEngineEffect.Notification -> session.onNotification(effect.title, effect.body)
             is VtEngineEffect.Clipboard -> if (visible() && effect.sessionId == id && epoch == effect.visibilityEpoch) {
+                clipboardSequence = event.sequence
                 scope.launch {
                     if (runCatching { native.clipboardCurrent(id, effect.visibilityEpoch) }.getOrDefault(false) &&
-                        !dead && visible() && epoch == effect.visibilityEpoch) session.onRemoteCopyTextToClipboard(effect.text)
+                        !dead && visible() && epoch == effect.visibilityEpoch && clipboardSequence == event.sequence)
+                        session.onRemoteCopyTextToClipboard(effect.text)
                 }
             }
             is VtEngineEffect.Directory -> session.onDirectoryAt(effect.uri, effect.point?.row ?: Int.MIN_VALUE,
@@ -153,11 +162,13 @@ internal class KernelScreen(
                         if (owner != binding || dead) continue
                         native.confirm(image.stamp)
                         if (owner != binding || dead) continue
+                        retryMillis = 16L
                         base = image
                         val selected = selection
-                        if (selected != null && selected.spans == null) {
+                        if (selected != null && selected.spans == null && applied === selected) {
                             val text = runCatching { native.copy(image.stamp) }.getOrNull()
-                            if (text != null && selected == selection && owner == binding) copied = selected to text
+                            if (text != null && selected === selection && owner == binding && applied === selected)
+                                copied = Copy(selected, image.stamp, text)
                         }
                         if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) {
                             (client as? TerminalController)?.view?.invalidate()
@@ -166,9 +177,17 @@ internal class KernelScreen(
                     catch (failure: Exception) {
                         if (owner != binding || dead) continue
                         full = true
-                        if (old != null) dirty = true
-                        else if (failure !is VtException.Stale && failure !is VtException.Bounds && failure !is VtException.Limit)
-                            session.onEngineFailure()
+                        when {
+                            failure is VtException.Closed || failure is KernelException.Closed -> return@launch
+                            old != null -> dirty = true
+                            failure is VtException.Limit -> {
+                                // The last change may already be behind us. Retry even for a still screen.
+                                delay(retryMillis)
+                                retryMillis = (retryMillis * 2).coerceAtMost(500L)
+                                if (owner == binding && !dead) dirty = true
+                            }
+                            failure !is VtException.Stale && failure !is VtException.Bounds -> session.onEngineFailure()
+                        }
                     }
                 }
             } finally { fetching = false }
@@ -202,6 +221,7 @@ internal class KernelScreen(
         full = true
         search = null
         selection = null
+        applied = null
         copied = null
         hit = null
     }
@@ -245,7 +265,7 @@ internal class KernelScreen(
     }
     fun cursor() = (client.terminalCursorStyle ?: DrawSource.BLOCK).coerceIn(0,2).toUByte()
     private fun change(mutation: VtMutation) {
-        if (!transport.dispatch { it.control(mutation) }) session.onEngineFailure()
+        transport.dispatch { it.control(mutation) }
     }
     override fun setCursorStyle() = change(VtMutation.CursorStyle(cursor()))
     override fun reset() = change(VtMutation.Reset)
@@ -256,12 +276,12 @@ internal class KernelScreen(
         size = VtSize(columns,rows,cellWidth,cellHeight)
         val next = VtMutation.Resize(size, anchor)
         val owner = binding
-        if (!transport.dispatch { native ->
-                val moved = native.control(next)
-                if (moved != null) withContext(Dispatchers.Main) {
-                    if (owner == binding && size == next.size) (client as? TerminalController)?.view?.setTopRow(moved.row)
-                }
-            }) session.onEngineFailure()
+        transport.dispatch { native ->
+            val moved = native.control(next)
+            if (moved != null) withContext(Dispatchers.Main) {
+                if (owner == binding && size == next.size) (client as? TerminalController)?.view?.setTopRow(moved.row)
+            }
+        }
     }
 
     private fun displayedStamp(): VtFrameStamp? = shown?.stamp?.takeIf {
@@ -270,25 +290,31 @@ internal class KernelScreen(
     }
 
     private data class Hit(val stamp: VtFrameStamp, val col: Int, val row: Int, val caps: SelectionCaps,
-                           val evidence: SelectionEvidence, val result: TextHit?)
+                           val evidence: SelectionEvidence, val result: TextHit)
     private var hit: Hit? = null
-    fun recognize(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence, done: () -> Unit) {
-        val stamp = displayedStamp() ?: return
-        val native = handle ?: return
+    /** False delegates the gesture immediately. An accepted request always
+     * completes in the same binding, including stale or failed recognition. */
+    fun recognize(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence, done: (Boolean) -> Unit): Boolean {
+        hit = null
+        val stamp = displayedStamp() ?: return false
+        val native = handle ?: return false
+        if (dead) return false
         scope.launch {
             val result = runCatching {
                 native.recognize(stamp, VtPoint(row, col), caps, VtEvidence(evidence.directories, evidence.paneLines))
-            }.getOrNull() ?: return@launch
-            if (stamp != displayedStamp()) return@launch
-            val matched = when (val link = result.link) {
+            }.getOrNull()
+            if (dead || binding != stamp.binding) return@launch
+            val matched = if (result == null || stamp != displayedStamp()) null else when (val link = result.link) {
                 VtLink.None -> result.hit
                 VtLink.Unavailable -> result.hit?.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
                 is VtLink.Complete -> result.hit?.takeIf { it.url == link.target }
             }
-            hit = Hit(stamp,col,row,caps,evidence,matched)
-            done()
+            hit = matched?.let { Hit(stamp, col, row, caps, evidence, it) }
+            done(matched != null)
         }
+        return true
     }
+
     fun cached(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence): TextHit? {
         val stamp = displayedStamp() ?: return null
         return hit?.takeIf { it.col == col && it.row == row && it.caps == caps && it.evidence == evidence &&
@@ -298,7 +324,9 @@ internal class KernelScreen(
 
     private data class Region(val y1: Int, val y2: Int, val x1: Int, val x2: Int, val spans: List<Int>?, val tap: Boolean)
     private var selection: Region? = null
-    private var copied: Pair<Region, String>? = null
+    private data class Copy(val region: Region, val stamp: VtFrameStamp, val text: String)
+    private var copied: Copy? = null
+    private var applied: Region? = null
     private fun changeSelection(next: Region?) {
         val stamp = displayedStamp() ?: return
         val native = handle ?: return
@@ -310,12 +338,19 @@ internal class KernelScreen(
             else -> VtOverlay.Select(VtPoint(next.y1,next.x1), VtPoint(next.y2,next.x2))
         }
         selection = next
+        applied = null
         copied = null
         scope.launch {
-            if (binding != stamp.binding || selection != next) return@launch
-            val changed = runCatching { native.overlay(stamp,command) }.isSuccess
-            if (binding != stamp.binding || selection != next) return@launch
-            if (!changed) {
+            if (binding != stamp.binding || selection !== next) return@launch
+            val failure = runCatching { native.overlay(stamp, command) }.exceptionOrNull()
+            if (binding != stamp.binding || selection !== next) return@launch
+            if (failure == null) {
+                applied = next
+            } else {
+                copied = null
+                // A repaint may invalidate an ordinary selection while its handles
+                // are still in use. Do not retry the same coordinates on new text.
+                if (failure is VtException.Stale && next != null && next.spans == null) return@launch
                 selection = null
                 (client as? TerminalController)?.view?.dismissTextSelectionMode()
             }
@@ -330,8 +365,8 @@ internal class KernelScreen(
         return end
     }
     override fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int): String {
-        if (displayedStamp() == null) return ""
-        return copied?.takeIf { it.first == Region(y1,y2,x1,x2,null,false) }?.second.orEmpty()
+        val stamp = displayedStamp() ?: return ""
+        return copied?.takeIf { it.region == Region(y1, y2, x1, x2, null, false) && it.stamp == stamp }?.text.orEmpty()
     }
 
     private var queryId = 0L

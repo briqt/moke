@@ -72,7 +72,7 @@ class TermSession internal constructor(
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
     internal val attachmentInputTracker = AttachmentInputTracker { revision ->
-        (session.emulator as? KernelScreen)?.paneChanged(revision)
+        if (transport is KernelSshTransport) transport.paneChanged(revision)
     }
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */

@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
@@ -53,10 +54,16 @@ class KernelTerminalTest {
 
         val ts = app.sessions.open(host, ephemeral = true)
         try {
+            ts.session.writeCharacter(65, true, false, false)
             ts.session.updateSize(160, 12, 8, 16)
             until("removed host rejected") { !ts.alive.value }
             assertTrue(ts.connectFailed.value)
             val screen = ts.session.emulator as KernelScreen
+            assertFalse(screen.recognize(0, 0, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
+                SelectionEvidence()) { fail("An unbound screen must return the gesture") })
+            assertNull(ShadowToast.getTextOfLatestToast())
+            ts.session.onCopyTextToClipboard(screen.getSelectedText(0, 0, 0, 0))
+            assertEquals(app.localized(R.string.terminal_copy_failed), ShadowToast.getTextOfLatestToast())
             screen.viewport(1, 0, 0f)
             until("localized rejection in retained screen") {
                 screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
@@ -115,7 +122,11 @@ class KernelTerminalTest {
             screen.viewport(1,0,0f)
             until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
             screen.detachView(1)
-            (second.transport as KernelSshTransport).submit("go", true)
+            val current = second.transport as KernelSshTransport
+            assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Stale() })
+            assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Limit() })
+            assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Closed() })
+            current.submit("go", true)
             until("remote exit") { !next.isRunning }
             assertEquals(0,next.exitStatus)
             screen.viewport(2,0,0f)

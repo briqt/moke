@@ -165,7 +165,7 @@ class AttachmentUploads(
                     if (uploader != null) uploader(ts, uris, batch) else upload(ts, uris, batch)
                 }
             }
-            if (!batches.remove(ts.id, batch)) return@launch
+            if (batches[ts.id] !== batch) return@launch
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
                     TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
@@ -174,10 +174,11 @@ class AttachmentUploads(
                         context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
                             canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
                     } else tryInsert(ts, paths)
-                if (!isCurrent(ts) || batches.containsKey(ts.id)) return@launch
+                if (!batches.remove(ts.id, batch) || !isCurrent(ts)) return@launch
                 receipts.remove(ts.id)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
+                if (!batches.remove(ts.id, batch) || !isCurrent(ts)) return@launch
                 ts.attachments.value = when (error) {
                     is CancellationException -> receipts.remove(ts.id)
                     else -> AttachmentStatus.Failed(message(error), canRetry = error !is AttachmentProblem && error !is SecurityException && canTake(ts))

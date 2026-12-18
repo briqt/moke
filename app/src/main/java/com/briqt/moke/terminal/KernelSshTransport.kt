@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal
 
 import android.content.Context
+import android.os.SystemClock
 import android.widget.Toast
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
@@ -16,6 +17,7 @@ import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
@@ -57,6 +59,7 @@ internal class KernelSshTransport(
     private val commands = Channel<suspend (TerminalHandle) -> Unit>(256)
     private val pendingBytes = AtomicInteger()
     private val done = CompletableDeferred<Unit>()
+    private val nextWarning = AtomicLong()
     private val cancelledApproval = AtomicBoolean()
 
     override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
@@ -67,7 +70,7 @@ internal class KernelSshTransport(
     }
 
     override fun encodeBeforeSize(codePoint: Int, physical: Boolean, control: Boolean, alt: Boolean,
-                                  destination: ByteArray): Int { rejected(); return 0 }
+                                  destination: ByteArray): Int = 0
 
     private fun text(): TerminalText {
         val target = buildString {
@@ -116,7 +119,13 @@ internal class KernelSshTransport(
                 commandPump = launch {
                     for (action in commands) {
                         if (closed.get()) break
-                        action(terminal)
+                        try {
+                            action(terminal)
+                        } catch (failure: Exception) {
+                            // A rejected command does not change the session lifecycle.
+                            currentCoroutineContext().ensureActive()
+                            if (failure is VtException.Limit) rejected()
+                        }
                     }
                 }
                 var after = 0uL
@@ -175,23 +184,43 @@ internal class KernelSshTransport(
 
     private fun cancelAuthentication() {
         cancelledApproval.set(true)
-        handle?.let { bridge.scope.launch { runCatching { it.cancelApproval() }.getOrNull() } }
+        handle?.let { terminal ->
+            bridge.scope.launch {
+                try { terminal.cancelApproval() } catch (_: KernelException.Closed) { /* Already ended. */ }
+            }
+        }
     }
 
     fun dispatch(action: suspend (TerminalHandle) -> Unit): Boolean =
         !closed.get() && commands.trySend(action).isSuccess
 
-    fun rejected() {
-        if (!closed.get()) bridge.scope.launch(Dispatchers.Main) {
-            Toast.makeText(app, app.localized(R.string.terminal_input_rejected), Toast.LENGTH_SHORT).show()
+    fun paneChanged(revision: Long) {
+        bridge.scope.launch(Dispatchers.Main.immediate) {
+            if (!closed.get() && ::engine.isInitialized) engine.paneChanged(revision)
+        }
+    }
+
+    private fun rejected() {
+        if (closed.get() || !ready) return
+        val now = SystemClock.elapsedRealtime()
+        val next = nextWarning.get()
+        if (now < next || !nextWarning.compareAndSet(next, now + 2000)) return
+        bridge.scope.launch(Dispatchers.Main) {
+            if (ready && !closed.get())
+                Toast.makeText(app, app.localized(R.string.terminal_input_rejected), Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun enqueue(cost: Int, action: suspend (TerminalHandle) -> InputResult) {
-        if (!ready || cost > LIMIT) return rejected()
+        if (!ready || closed.get()) return
+        if (cost > LIMIT) return rejected()
         if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
-                try { if (action(it) != InputResult.ACCEPTED) rejected() }
-                finally { pendingBytes.addAndGet(-cost) }
+                try {
+                    when (action(it)) {
+                        InputResult.BUSY, InputResult.TOO_LARGE -> rejected()
+                        else -> Unit
+                    }
+                } finally { pendingBytes.addAndGet(-cost) }
             }) {
             pendingBytes.addAndGet(-cost)
             rejected()
@@ -203,7 +232,8 @@ internal class KernelSshTransport(
         enqueue(cost) { it.send(input, count.toUInt(), token, mode, null) }
     }
     override fun write(data: ByteArray, offset: Int, count: Int) {
-        if (count > LIMIT || !ready) return rejected()
+        if (!ready) return
+        if (count > LIMIT) return rejected()
         val copy = data.copyOfRange(offset, offset + count)
         enqueue(count) { it.literal(copy, false) }
     }
@@ -212,21 +242,27 @@ internal class KernelSshTransport(
         enqueue(bytes.size + if (enter) 1 else 0) { it.literal(bytes, enter) }
     }
 
-    suspend fun insert(text: String, expected: TerminalContext?): Boolean {
-        if (!ready) return false
+    suspend fun insert(text: String, expected: TerminalContext?): Boolean = coroutineScope {
+        if (!ready) return@coroutineScope false
         val result = CompletableDeferred<Boolean>()
         if (!dispatch { terminal ->
-                // Submit in order but leave the queue free for a revoking context change.
-                bridge.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                // The receipt belongs to the upload. Cancellation drops the native
+                // receiver so the writer can reject an insertion still in its FIFO.
+                if (isActive && result.isActive) launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                     val accepted = runCatching {
                         terminal.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED
                     }.getOrDefault(false)
                     result.complete(accepted)
                 }
-            }) return false
-        return kotlinx.coroutines.selects.select {
-            result.onAwait { it }
-            done.onAwait { false }
+            }) return@coroutineScope false
+        try {
+            kotlinx.coroutines.selects.select {
+                result.onAwait { it }
+                done.onAwait { false }
+            }
+        } finally {
+            result.cancel()
+            coroutineContext.cancelChildren()
         }
     }
 
@@ -237,7 +273,11 @@ internal class KernelSshTransport(
         attempt.cancel()
         commands.close()
         done.complete(Unit)
-        handle?.let { bridge.scope.launch { runCatching { it.stop() }.getOrNull() } }
+        handle?.let { terminal ->
+            bridge.scope.launch {
+                try { terminal.stop() } catch (_: IllegalStateException) { /* Already disposed. */ }
+            }
+        }
     }
 
     override fun acquireForwardClient(): ForwardClient? =

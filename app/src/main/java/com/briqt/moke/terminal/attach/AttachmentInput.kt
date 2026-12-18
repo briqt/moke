@@ -11,22 +11,32 @@ internal class AttachmentInputTracker(private val changed: (Long) -> Unit = {}) 
     private var revision = 0L
     private var blocked = false
 
-    @Synchronized
-    fun setBlocked(value: Boolean) {
-        if (value && !blocked) changed(++revision)
+    private inline fun <T> update(block: () -> T): T {
+        val (result, notify) = synchronized(this) {
+            val before = revision
+            val result = block()
+            result to revision.takeIf { it != before }
+        }
+        notify?.let(changed)
+        return result
+    }
+
+    fun setBlocked(value: Boolean) = update {
+        if (value && !blocked) revision++
         blocked = value
     }
 
-    @Synchronized
-    fun capture(count: Long, pane: TmuxPaneSnapshot?): AttachmentInput? =
-        if (blocked) null else AttachmentInput(count, observe(pane), pane != null)
+    fun capture(count: Long, pane: TmuxPaneSnapshot?): AttachmentInput? = update {
+        if (blocked) null else AttachmentInput(count, observeLocked(pane), pane != null)
+    }
 
-    @Synchronized
-    fun observe(pane: TmuxPaneSnapshot?): Long {
+    fun observe(pane: TmuxPaneSnapshot?): Long = update { observeLocked(pane) }
+
+    private fun observeLocked(pane: TmuxPaneSnapshot?): Long {
         val next = pane?.let { it.binding to it.pane.id }
         if (current != next) {
             current = next
-            changed(++revision)
+            revision++
         }
         return revision
     }

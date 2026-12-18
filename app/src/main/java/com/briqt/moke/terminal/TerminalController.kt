@@ -222,13 +222,14 @@ class TerminalController(
 
     /** OSC 52: only the visible foreground session may write; background requests are dropped, not queued. */
     override fun onRemoteCopyTextToClipboard(session: TerminalSession, text: String?) {
-        if (isForegroundVisible()) setClipboard(text)
+        if (isForegroundVisible()) setClipboard(text, remote = true)
     }
 
-    private fun setClipboard(text: String?) {
-        if (text.isNullOrEmpty()) return
-        // Very large clips can exceed the system's transaction limit; the copy is then dropped silently.
-        runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("moke", text)) }
+    private fun setClipboard(text: String?, remote: Boolean = false) {
+        val written = !text.isNullOrEmpty() && runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("moke", text))
+        }.isSuccess
+        if (!written && !remote) toast(R.string.terminal_copy_failed)
     }
 
     /**
@@ -688,12 +689,15 @@ class TerminalController(
             val point = v.getColumnAndRow(e, true)
             val screen = v.mEmulator as? KernelScreen
             if (screen != null) {
-                screen.recognize(point[0],point[1],caps(),evidence(screen)) {
-                    if (view === v && v.mEmulator === screen) {
-                        val selected = selection(v, point[0], point[1])
-                        if (selected?.hit?.url != null) onLinkTapped?.invoke(selected) else showKeyboard()
+                val binding = v.bindingGeneration
+                val accepted = screen.recognize(point[0], point[1], caps(), evidence(screen)) { matched ->
+                    if (view === v && v.mEmulator === screen && v.bindingGeneration == binding) {
+                        val selected = if (matched) selection(v, point[0], point[1]) else null
+                        if (selected?.hit?.url != null && onLinkTapped != null) onLinkTapped?.invoke(selected)
+                        else showKeyboard()
                     }
                 }
+                if (!accepted) showKeyboard()
                 return
             }
             selection(v, point[0], point[1])
@@ -706,6 +710,8 @@ class TerminalController(
 
     override fun selectText(view: TerminalView, column: Int, row: Int): SelectionContent {
         val selected = selection(view, column, row)
+        val plain = selected == null && view.mEmulator is KernelScreen
+        val binding = view.bindingGeneration
         val hit = selected?.hit
         val first = hit?.spans?.firstOrNull()
         val last = hit?.spans?.lastOrNull()
@@ -777,7 +783,9 @@ class TerminalController(
         ) {
             override fun hostShowsActions() = entityMenu
             override fun rowSpans() = entitySpans
-            override fun isCurrent() = selected != null && current(selected)
+            override fun isCurrent() = if (plain) {
+                this@TerminalController.view === view && view.currentSession === session && view.bindingGeneration == binding
+            } else selected != null && current(selected)
             override fun onFreeSelection() {
                 handleMoved = true
                 detachFocusListener()
@@ -790,7 +798,7 @@ class TerminalController(
             }
 
             private fun allowedActions(free: Boolean): List<TextAction> = when {
-                free || handleMoved -> freeActions
+                free || handleMoved || plain -> freeActions
                 selected == null -> emptyList()
                 !current(selected) -> emptyList()
                 entityMenu -> emptyList()
@@ -892,13 +900,13 @@ class TerminalController(
         val point = v.getColumnAndRow(event, true)
         val x = event.x
         val y = event.y
-        screen.recognize(point[0],point[1],caps(),evidence(screen)) {
-            if (view === v && v.mEmulator === screen && !v.isSelectingText) {
+        val binding = v.bindingGeneration
+        return screen.recognize(point[0], point[1], caps(), evidence(screen)) {
+            if (view === v && v.mEmulator === screen && v.bindingGeneration == binding && !v.isSelectingText) {
                 val press = MotionEvent.obtain(0,0,MotionEvent.ACTION_DOWN,x,y,0)
                 try { v.startTextSelectionMode(press) } finally { press.recycle() }
             }
         }
-        return true
     }
     override fun readControlKey(): Boolean = ctrlActive
     override fun readAltKey(): Boolean = altActive

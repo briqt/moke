@@ -219,7 +219,10 @@ public class TextSelectionCursorController implements CursorController {
                     boolean free = isUserFreeSelection();
                     for (SelectionContent.Item action : mPreparedItems) {
                         if (action.id != item.getItemId() || !item.isEnabled()) continue;
-                        if (!free && !action.paste && !selected.isCurrent()) break;
+                        if (!free && !action.paste && !selected.isCurrent()) {
+                            if (action.usesSelectedText) terminalView.mTermSession.onCopyTextToClipboard(null);
+                            break;
+                        }
                         String text = action.usesSelectedText ? getSelectedText() : "";
                         terminalView.dismissTextSelectionMode();
                         selected.perform(action.id, free, text);
