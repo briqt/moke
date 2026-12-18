@@ -42,7 +42,7 @@ internal class KernelSshTransport(
     private val suppressLogin: Boolean = false,
     private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
-) : TerminalTransport, TerminalEngine.Factory, ForwardCapable, TmuxConnection, TerminalObserver {
+) : TerminalTransport, TerminalEngine.Factory, ForwardCapable, TmuxConnection {
     private val app = context.applicationContext as MokeApplication
     private val bridge = app.kernelHost
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
@@ -324,12 +324,6 @@ internal class KernelSshTransport(
     override fun acquireForwardClient(): ForwardClient? =
         handle?.takeIf { ready && !closed.get() }?.let { KernelForward(it, bridge.scope) { ready && !closed.get() } }
     override fun releaseForwardClient(client: ForwardClient) { (client as KernelForward).release() }
-    override suspend fun observe(step: TmuxStep, plan: TmuxReadPlan): String? =
-        handle?.takeIf { ready && !closed.get() }?.observe(step.scope, plan)
-
-    // Claim already transferred execution to the operation. It owns its connection until the reply.
-    override fun execTmuxOperation(command: String): String? =
-        runCatching { execTmuxOwned(SshConnector(app, access), binding, command) }.getOrNull()
 
     private companion object { const val LIMIT = 1 shl 20 }
 }

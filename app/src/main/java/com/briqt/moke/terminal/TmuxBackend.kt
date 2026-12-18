@@ -31,10 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal typealias TmuxFactory = (SessionManager, Context, HostStore, NetworkStore, KeyStore, SettingsStore, Mutex) -> TmuxBackend
-
 internal interface TmuxCommands {
-    val native: Boolean
     fun post(input: TmuxInput): Job
     suspend fun fact(input: TmuxInput): TmuxReceipt
     suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean = false): TmuxOutcome
@@ -50,24 +47,23 @@ internal abstract class TmuxBackend(
     keys: KeyStore,
     settings: SettingsStore,
     protected val storeMutex: Mutex,
-) {
+) : TmuxCommands {
     protected val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     protected val links = ConcurrentHashMap<CoreScope, RustTmuxSession>()
-    protected abstract val serial: TmuxCommands
     protected val memory by lazy { TmuxMemory(hosts, networks, keys, storeMutex, sessions::networkEpoch) }
     private val sharing = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
     private val configs = combine(hosts.summaries, networks.summaries, keys.summaries, ::Triple)
         .shareIn(scope, sharing, replay = 1)
     private val scroll = settings.tmuxScrollSetup.shareIn(scope, sharing, replay = 1)
 
-    fun bind(session: TermSession, ticket: Long) = RustTmuxSession(session, ticket, serial, context)
+    fun bind(session: TermSession, ticket: Long) = RustTmuxSession(session, ticket, this, context)
 
     fun beforePublish(ts: TermSession) {
         if (!ts.tmux.supported) return
         val link = ts.tmux
         links[link.key] = link
-        val registration = serial.post(TmuxInput.Register(link.registration()))
-        if (serial.native && ts.transport is KernelSshTransport) ts.transport.registration = registration
+        val registration = post(TmuxInput.Register(link.registration()))
+        if (ts.transport is KernelSshTransport) ts.transport.registration = registration
     }
 
     fun registered(ts: TermSession) {
@@ -83,22 +79,7 @@ internal abstract class TmuxBackend(
                     storeMutex.withLock { updateRoute(link) }
                 }
             }
-            if (serial.native) {
-                scroll.collect { serial.fact(TmuxInput.Request(link.key, TmuxAction.Track(it))) }
-                return@launch
-            }
-            val observed = link.state.map { state ->
-                (state.snapshot != null) to state.currentBinding?.takeIf { state.snapshot?.verified == true }
-            }.distinctUntilChanged()
-            combine(observed, scroll) { evidence, enabled -> evidence to enabled }.distinctUntilChanged()
-                .collect { (evidence, enabled) ->
-                    if (evidence.first && evidence.second == null && !link.state.value.targetChanged) {
-                        storeMutex.withLock { updateRoute(link) }
-                    }
-                    if (evidence.second != null) {
-                        serial.fact(TmuxInput.Request(link.key, TmuxAction.Track(enabled)))
-                    }
-                }
+            scroll.collect { fact(TmuxInput.Request(link.key, TmuxAction.Track(it))) }
         }
     }
 
@@ -111,16 +92,16 @@ internal abstract class TmuxBackend(
         val ok = route as? Route.Ok
         val current = ok?.checkedRoute()
         link.refusal = route.refusalText(context)
-        serial.fact(TmuxInput.RouteChanged(link.key, current?.stamp, current?.epoch ?: 0L))
+        fact(TmuxInput.RouteChanged(link.key, current?.stamp, current?.epoch ?: 0L))
         return ok
     }
 
     fun orderChanged(ids: List<String>) {
-        if (links.isNotEmpty()) serial.post(TmuxInput.SessionOrder(ids))
+        if (links.isNotEmpty()) post(TmuxInput.SessionOrder(ids))
     }
 
     fun ready(session: TermSession) {
-        if (!serial.native || session.usesMosh) links[session.scopeKey.core()]?.ready()
+        if (session.usesMosh) links[session.scopeKey.core()]?.ready()
     }
 
     fun close(session: TermSession) {
@@ -128,23 +109,23 @@ internal abstract class TmuxBackend(
         val link = links[key] ?: return
         link.tracker?.cancel()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            serial.fact(TmuxInput.Close(key))
+            fact(TmuxInput.Close(key))
             links.remove(key, link)
         }
     }
 
     fun invalidateNetwork(id: String) {
-        if (links.isNotEmpty()) serial.post(TmuxInput.NetworkInvalidated(id))
+        if (links.isNotEmpty()) post(TmuxInput.NetworkInvalidated(id))
     }
 
-    suspend fun issue(hostId: String) = requireNotNull(serial.fact(TmuxInput.Issue(hostId)).ticket).toLong()
+    suspend fun issue(hostId: String) = requireNotNull(fact(TmuxInput.Issue(hostId)).ticket).toLong()
 
     suspend fun refresh(ts: TermSession) {
         if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return
         val link = links[ts.scopeKey.core()] ?: return
         if (!link.supported) return
         storeMutex.withLock { updateRoute(link) }
-        serial.request(link.key, TmuxAction.Refresh, waiterOnly = true)
+        request(link.key, TmuxAction.Refresh, waiterOnly = true)
     }
 
     private suspend fun submit(ts: TermSession, action: TmuxAction): TmuxOutcome {
@@ -156,7 +137,7 @@ internal abstract class TmuxBackend(
             val route = storeMutex.withLock { updateRoute(link) }
             if (route == null && !link.state.value.targetChanged) return TmuxOutcome.Rejected
         }
-        return serial.request(link.key, action)
+        return request(link.key, action)
     }
 
     private suspend fun manage(ts: TermSession, action: TmuxAction) =

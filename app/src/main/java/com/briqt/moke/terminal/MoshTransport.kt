@@ -70,7 +70,7 @@ class MoshTransport internal constructor(
     @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
         private set
 
-    override fun execTmuxOperation(command: String): String? {
+    internal fun executeClaimedMutation(command: String): String? {
         // Never register this short-lived owner in data resources or the reusable control slot.
         return runCatching {
             execTmuxOwned(SshConnector(appContext, access), binding, command, bootstrapDialHost)

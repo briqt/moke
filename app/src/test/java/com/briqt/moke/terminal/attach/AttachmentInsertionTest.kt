@@ -31,7 +31,10 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.RustTmuxSession
-import com.briqt.moke.terminal.TmuxSerial
+import com.briqt.moke.terminal.TmuxCommands
+import com.briqt.moke.core.uniffi.TmuxAction
+import com.briqt.moke.core.uniffi.TmuxInput
+import com.briqt.moke.core.uniffi.TmuxScope as CoreScope
 import com.briqt.moke.terminal.TmuxUiFixture
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalController
@@ -82,6 +85,15 @@ import org.robolectric.shadows.ShadowToast
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class AttachmentInsertionTest {
+    private object NoCommands : TmuxCommands {
+        override fun post(input: TmuxInput): Nothing = error("Unexpected input")
+        override suspend fun fact(input: TmuxInput): Nothing = error("Unexpected input")
+        override suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean): Nothing =
+            error("Unexpected request")
+        override suspend fun snapshot(key: CoreScope) = null
+        override suspend fun reconnectIntent(key: CoreScope) = null
+    }
+
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val scope = MainScope()
     private val controller = TerminalController(app)
@@ -104,7 +116,7 @@ class AttachmentInsertionTest {
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
         displayTitleState = MutableStateFlow(""), alive = MutableStateFlow(true), startedAt = 0,
-        bindTmux = { RustTmuxSession(it, 0, TmuxSerial(scope, {}, { _, _ -> error("Unexpected I/O") }), app) },
+        bindTmux = { RustTmuxSession(it, 0, NoCommands, app) },
     )
     private val ts = target()
     private val uploads = AttachmentUploads(app, scope) { it === ts }

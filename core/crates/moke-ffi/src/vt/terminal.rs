@@ -267,13 +267,6 @@ pub struct ForwardLease(moke_kernel::session::Forward);
 
 #[uniffi::export]
 impl TerminalHandle {
-    pub async fn observe(
-        &self,
-        scope: moke_domain::TmuxScope,
-        plan: moke_domain::tmux_machine::TmuxReadPlan,
-    ) -> Option<String> {
-        self.0.observe(scope, plan).await
-    }
     pub async fn borrow_forward(&self, host: String, port: u16) -> Option<Arc<ForwardLease>> {
         self.0
             .forward(host, port)

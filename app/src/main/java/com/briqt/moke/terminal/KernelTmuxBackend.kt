@@ -19,9 +19,7 @@ internal class KernelTmuxBackend(
     keys: KeyStore,
     settings: SettingsStore,
     storeMutex: Mutex,
-) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex), TmuxCommands {
-    override val native = true
-    override val serial get() = this
+) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex) {
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
     private val workers = AtomicInteger()
@@ -202,7 +200,7 @@ internal class KernelTmuxBackend(
                         val accepted = if (create) storeMutex.withLock { claim(route(key)) } else claim()
                         if (!accepted) return@withContext
                         val output = if (effect is TmuxEffect.Observe) transport.exec(command)
-                            else transport.execTmuxOperation(command)
+                            else transport.executeClaimedMutation(command)
                         finish(TmuxAnswer.Output(output))
                     }
                 }

@@ -156,11 +156,10 @@ sealed interface TmuxIntent {
     data class Open(val target: TmuxSessionRef, val takeOver: Boolean = false) : TmuxIntent
 }
 
-/** All commands remain pinned to this transport's authenticated destination. */
+/** Read-only observation facts used by the directory probe. */
 interface TmuxConnection {
     val tmuxNonce: String?
     val tmuxOwnerRequired: Boolean
     /** Null means preflight has not completed (or no owner carrier was requested). */
     val tmuxObserverCapability: TmuxObserverCapability? get() = null
-    fun execTmuxOperation(command: String): String?
 }

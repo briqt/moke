@@ -12,7 +12,7 @@ pub(super) struct Access {
     pub(super) openings: Arc<Semaphore>,
 }
 impl Session {
-    pub async fn observe(&self, scope: TmuxScope, plan: TmuxReadPlan) -> Option<String> {
+    pub(crate) async fn observe(&self, scope: TmuxScope, plan: TmuxReadPlan) -> Option<String> {
         let script = plan.command()?;
         let route = self
             .turn(move |d| {

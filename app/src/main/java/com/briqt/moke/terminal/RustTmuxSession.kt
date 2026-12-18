@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.update
 internal class RustTmuxSession(
     val session: TermSession,
     private val ticket: Long,
-    private val serial: TmuxCommands,
+    private val commands: TmuxCommands,
     private val context: Context,
 ) {
     val key = session.scopeKey.core()
@@ -42,7 +42,7 @@ internal class RustTmuxSession(
             TmuxObserverCapability.Failure -> TmuxCapability.FAILURE
             null -> null
         }
-        serial.post(TmuxInput.Ready(key, TmuxReady(transport?.tmuxNonce, transport?.tmuxOwnerRequired == true, capability)))
+        commands.post(TmuxInput.Ready(key, TmuxReady(transport?.tmuxNonce, transport?.tmuxOwnerRequired == true, capability)))
     }
 
     fun publish(value: TmuxView) {
@@ -53,23 +53,23 @@ internal class RustTmuxSession(
         if (session.isClosedByUser) return
         if (session.transport is RefusedTransport) {
             view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
-        } else if (supported && (!serial.native || session.usesMosh || (session.transport as? KernelSshTransport)?.admitted != true)) {
-            serial.post(TmuxInput.Eof(key))
+        } else if (supported && ((session.transport as? KernelSshTransport)?.admitted != true)) {
+            commands.post(TmuxInput.Eof(key))
         }
     }
 
     suspend fun reconnectIntent(): TmuxIntent =
-        serial.reconnectIntent(key)?.intent() ?: TmuxIntent.None
+        commands.reconnectIntent(key)?.intent() ?: TmuxIntent.None
 
     suspend fun refresh(): TmuxUiState {
         if (!supported) return state.value
-        val result = serial.request(key, TmuxAction.Refresh) as? TmuxOutcome.Refreshed
-        return (result?.state ?: serial.snapshot(key))?.ui(context, refusal) ?: state.value
+        val result = commands.request(key, TmuxAction.Refresh) as? TmuxOutcome.Refreshed
+        return (result?.state ?: commands.snapshot(key))?.ui(context, refusal) ?: state.value
     }
 
     suspend fun freshPane(): TmuxPaneSnapshot? {
         if (!supported) return null
-        return (serial.request(key, TmuxAction.FreshPane) as? TmuxOutcome.Pane)?.sample?.sample()
+        return (commands.request(key, TmuxAction.FreshPane) as? TmuxOutcome.Pane)?.sample?.sample()
     }
 
     // Each visible composition owns a separate lease, including during overlap
@@ -81,6 +81,6 @@ internal class RustTmuxSession(
         if (!supported || session.isClosedByUser) return
         if (visible) this.visible[owner] = Interest(panel, unknown) else this.visible.remove(owner)
         val all = this.visible.values
-        serial.post(TmuxInput.Visibility(key, all.isNotEmpty(), all.any { it.panel }, all.any { it.unknown }))
+        commands.post(TmuxInput.Visibility(key, all.isNotEmpty(), all.any { it.panel }, all.any { it.unknown }))
     }
 }
