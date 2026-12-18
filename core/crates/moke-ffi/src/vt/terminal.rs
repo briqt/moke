@@ -72,6 +72,7 @@ pub struct TerminalOpen {
 
 #[derive(uniffi::Record)]
 pub struct TerminalProjection {
+    pub routes: Vec<VtScrollRoute>,
     pub established: bool,
     pub through: u64,
     pub gap: bool,
@@ -137,6 +138,7 @@ impl TerminalHandle {
     pub async fn next(&self, after: u64) -> Result<TerminalProjection, KernelError> {
         let s = self.0.next(after).await?;
         Ok(TerminalProjection {
+            routes: s.routes,
             established: s.established,
             through: s.through,
             gap: s.gap,
@@ -148,6 +150,12 @@ impl TerminalHandle {
             nonce: s.nonce,
             capability: s.capability,
         })
+    }
+    pub async fn begin_resume(&self, epoch: u64) {
+        self.0.begin_resume(epoch);
+    }
+    pub async fn reconcile_resume(&self, epoch: u64, authorized: bool) {
+        self.0.reconcile_resume(epoch, authorized);
     }
     pub async fn failure(&self) -> Result<(), SshError> {
         let err = self
@@ -192,7 +200,16 @@ impl TerminalHandle {
         attachment: Option<TerminalContext>,
     ) -> InputResult {
         let source = if let Some(expected) = attachment {
-            Source::Attachment(expected)
+            let (send, received) = tokio::sync::oneshot::channel();
+            if self
+                .0
+                .turn(move |d| d.insert(intent, expected, send))
+                .await
+                .is_err()
+            {
+                return InputResult::Closed;
+            }
+            return received.await.unwrap_or(InputResult::Closed);
         } else if let Some(token) = scroll {
             Source::Scroll(token, mode)
         } else {

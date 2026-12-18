@@ -436,6 +436,14 @@ impl Terminal {
         }
         encode(engine.input_state(), self.size, input)
     }
+    pub fn current_scroll_route(&self, mode: VtScrollMode) -> Result<VtScrollRoute> {
+        Ok(route(
+            self.engine()?.input_state(),
+            mode,
+            false,
+            !self.life.eof,
+        ))
+    }
     pub fn scroll_route(
         &self,
         stamp: &VtFrameStamp,

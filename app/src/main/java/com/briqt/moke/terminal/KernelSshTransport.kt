@@ -84,7 +84,8 @@ internal class KernelSshTransport(
         ).mapValues { status.connectFailed(app.localized(it.value)) }
         return TerminalText(connecting, status.connectFailed(""), errors, app.sshDisconnectText(null),
             status.sessionEnded(0), status.sessionEnded(1),
-            app.localized(R.string.startup_command_exited, "{command}", 987654321).replace("987654321", "{code}"))
+            com.briqt.moke.LocaleManager.localizedContext(app).getString(R.string.startup_command_exited)
+                .replace("%1\$s", "{command}").replace("%2\$d", "{code}"))
     }
 
     override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
@@ -115,6 +116,7 @@ internal class KernelSshTransport(
                     }
                 }
                 var after = 0uL
+                var ended = false
                 while (!closed.get()) {
                     val snapshot = terminal.next(after)
                     after = snapshot.through
@@ -124,7 +126,7 @@ internal class KernelSshTransport(
                         } else null
                     withContext(Dispatchers.Main.immediate) {
                         if (closed.get()) return@withContext
-                        if (!ready && snapshot.established) {
+                        if (!ended && !ready && snapshot.established) {
                             tmuxNonce = snapshot.nonce
                             tmuxObserverCapability = when (snapshot.capability) {
                                 TmuxCapability.SUPPORTED -> TmuxObserverCapability.Supported
@@ -136,7 +138,8 @@ internal class KernelSshTransport(
                             onEstablished?.invoke()
                         }
                         engine.project(terminal, snapshot)
-                        if (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT) {
+                        if (!ended && (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT)) {
+                            ended = true
                             ready = false
                             attempt.cancel()
                             failure?.networkRecovery()?.let(onRecovery)
@@ -144,7 +147,8 @@ internal class KernelSshTransport(
                             else session.onProjectedEnd(snapshot.displayCode)
                         }
                     }
-                    if (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT) break
+                    // A retained screen can still be resized and recolored.
+                    if (snapshot.stage == Stage.ENGINE_FAULT) break
                 }
                 done.await()
             } catch (failure: Exception) {
@@ -203,7 +207,15 @@ internal class KernelSshTransport(
     suspend fun insert(text: String, expected: TerminalContext?): Boolean {
         if (!ready) return false
         val result = CompletableDeferred<Boolean>()
-        if (!dispatch { result.complete(it.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED) }) return false
+        if (!dispatch { terminal ->
+                // Submit in order but leave the queue free for a revoking context change.
+                bridge.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    val accepted = runCatching {
+                        terminal.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED
+                    }.getOrDefault(false)
+                    result.complete(accepted)
+                }
+            }) return false
         return kotlinx.coroutines.selects.select {
             result.onAwait { it }
             done.onAwait { false }
@@ -217,7 +229,7 @@ internal class KernelSshTransport(
         attempt.cancel()
         commands.close()
         done.complete(Unit)
-        handle?.let { bridge.scope.launch { runCatching { it.stop() } } }
+        handle?.let { bridge.scope.launch { runCatching { it.stop() }.getOrNull() } }
     }
 
     override fun acquireForwardClient(): ForwardClient? =

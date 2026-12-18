@@ -19,6 +19,7 @@ internal class KernelScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val reader by lazy { VtFrameReader() }
     private var handle: TerminalHandle? = null
+    private var routes = emptyList<VtScrollRoute>()
     private var state: VtEngineUpdate? = null
     private var binding = 0L
     private var retired = 0L
@@ -66,6 +67,7 @@ internal class KernelScreen(
         val previous = state
         val update = next.update
         state = update
+        routes = next.routes
         if (previous?.textVersion != update.textVersion || previous.screenEpoch != update.screenEpoch) {
             hit = null
             copied = null
@@ -383,19 +385,19 @@ internal class KernelScreen(
         val stamp = displayedStamp() ?: return
         val native = handle ?: return
         val serial = ++queryId
-        scope.launch { runCatching { native.search(stamp,serial,VtFind.Clear) }; request() }
+        scope.launch {
+            if (runCatching { native.search(stamp,serial,VtFind.Clear) }.isSuccess) request()
+        }
     }
 
     override fun scrollRoute(mode: Int) = route(mode,false,state?.eof == false)
     override fun route(mode: Int, selecting: Boolean, running: Boolean): Int {
-        val mouse = state?.mouseMode?.toInt() ?: 0
-        return when {
-            selecting -> TerminalEngine.ACTION_LOCAL
-            mode != TerminalEngine.MODE_ARROWS && mouse == 9 -> TerminalEngine.ACTION_NONE
-            mode == TerminalEngine.MODE_SMART && mouse == 0 && !isAlternateBufferActive -> TerminalEngine.ACTION_LOCAL
-            !running -> TerminalEngine.ACTION_NONE
-            mode == TerminalEngine.MODE_ARROWS || mode == TerminalEngine.MODE_SMART && mouse == 0 -> TerminalEngine.ACTION_ARROWS
-            else -> TerminalEngine.ACTION_WHEEL
+        if (selecting) return TerminalEngine.ACTION_LOCAL
+        return when (routes.getOrNull(mode)) {
+            VtScrollRoute.LOCAL -> TerminalEngine.ACTION_LOCAL
+            VtScrollRoute.ARROWS -> if (running) TerminalEngine.ACTION_ARROWS else TerminalEngine.ACTION_NONE
+            VtScrollRoute.WHEEL -> if (running) TerminalEngine.ACTION_WHEEL else TerminalEngine.ACTION_NONE
+            else -> TerminalEngine.ACTION_NONE
         }
     }
     override fun sendScrollIntent(arrows: Boolean, units: Int, x: Int, y: Int, gesture: TerminalScrollToken): Boolean {

@@ -36,9 +36,25 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
+    private val resumes = java.util.concurrent.atomic.AtomicLong()
     fun resume() {
         val kernel = running ?: return
-        scope.launch { kernel.reportResume() }
+        val epoch = resumes.incrementAndGet().toULong()
+        scope.launch {
+            kernel.reportResume()
+            for ((serial, owner) in owners) launch {
+                val op = OperationId(kernel.instance(), serial)
+                kernel.terminal(op)?.use { terminal ->
+                    terminal.beginResume(epoch)
+                    val valid = runCatching {
+                        withContext(storage) { owner.revalidate() }
+                        owner.binding.route.network?.let { withContext(network) { app.networks.refreshLeases(it) } }
+                        !owner.owner.isCancelled
+                    }.getOrDefault(false)
+                    terminal.reconcileResume(epoch, valid && owners[serial] === owner)
+                }
+            }
+        }
     }
 
     suspend fun <T> submit(owner: HostAttempt, block: suspend (Kernel, OperationId) -> T): T {
@@ -149,6 +165,8 @@ internal class HostAttempt(
         owner.cancel()
         approval?.close()
     }
+
+    fun revalidate() = access.check(binding)
 
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
 

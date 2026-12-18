@@ -86,6 +86,12 @@ class KernelTerminalTest {
                 screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
                 screen.visibleText(0).contains("TAIL")
             }
+            next.updateSize(82, 25, 8, 16)
+            screen.resetPalette()
+            until("resize retained screen") {
+                screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.columns() == 82
+            }
+            assertEquals(1,ready)
             assertEquals(1,bells)
         } finally {
             sessions.forEach { it.dispose() }

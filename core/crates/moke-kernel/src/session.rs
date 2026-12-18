@@ -62,8 +62,27 @@ pub struct Session {
     tx: mpsc::Sender<Job>,
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
+    resume: watch::Sender<(u64, Option<bool>)>,
 }
 impl Session {
+    pub fn begin_resume(&self, epoch: u64) {
+        self.resume.send_if_modified(|s| {
+            if epoch <= s.0 {
+                return false;
+            }
+            *s = (epoch, None);
+            true
+        });
+    }
+    pub fn reconcile_resume(&self, epoch: u64, authorized: bool) {
+        self.resume.send_if_modified(|s| {
+            if s.0 != epoch || s.1.is_some() {
+                return false;
+            }
+            s.1 = Some(authorized);
+            true
+        });
+    }
     pub(crate) fn stopped(&self) -> bool {
         *self.stop.borrow()
     }
@@ -113,13 +132,22 @@ impl Port {
             let (tx, rx) = mpsc::channel(64);
             let (stop, cancel) = watch::channel(false);
             let (changed, updates) = watch::channel(0);
-            l.sessions.insert(op, Session { tx, stop, updates });
+            let (resume, review) = watch::channel((0, Some(true)));
+            l.sessions.insert(
+                op,
+                Session {
+                    tx,
+                    stop,
+                    updates,
+                    resume,
+                },
+            );
             port.handle.clone().spawn(run_screen(
                 port,
                 op,
                 executor,
                 spec,
-                Inbox { rx, cancel },
+                Inbox { rx, cancel, review },
                 changed,
             ));
             result
@@ -148,6 +176,8 @@ async fn run_screen(
     };
     let result = operate(&mut display, &mut inbox, op, &port, executor, &spec).await;
     display.access = None;
+    display.insert.take();
+    display.queue = Writes::default();
     let outcome = if *inbox.cancel.borrow() {
         display.stage = Stage::Ended;
         Outcome::Cancelled
@@ -174,6 +204,7 @@ async fn run_screen(
 struct Inbox {
     rx: mpsc::Receiver<Job>,
     cancel: watch::Receiver<bool>,
+    review: watch::Receiver<(u64, Option<bool>)>,
 }
 struct Connected {
     route: Arc<SshSession>,
@@ -374,7 +405,12 @@ async fn operate(
             d.stage = Stage::Closing;
             break;
         }
-        if let Some(bytes) = live.login.due(d.now())
+        let authorized = inbox.review.borrow_and_update().1;
+        if authorized == Some(false) {
+            live.login = Login::default();
+        }
+        if authorized == Some(true)
+            && let Some(bytes) = live.login.due(d.now())
             && d.queue.admit(d.stage, bytes, Source::Login) != InputResult::Accepted
         {
             return Err(moke_vt::Error::Limit);
@@ -383,6 +419,14 @@ async fn operate(
             && writing.is_none()
             && let Some(item) = d.queue.take(d.context)
         {
+            if matches!(item, Write::Data(_, Source::Attachment(_))) {
+                let Some(receipt) = d.insert.take() else {
+                    continue;
+                };
+                if receipt.send(InputResult::Accepted).is_err() {
+                    continue;
+                }
+            }
             let shell = live.channel.clone();
             writing = Some(Box::pin(async move {
                 match item {
@@ -391,9 +435,14 @@ async fn operate(
                 }
             }));
         }
-        let wait = live.login.deadline.map(|v| v.saturating_sub(d.now()));
+        let wait = live
+            .login
+            .deadline
+            .filter(|_| authorized == Some(true))
+            .map(|v| v.saturating_sub(d.now()));
         tokio::select! {
             _=inbox.cancel.changed()=>{d.stage=Stage::Closing;break;}
+            _=inbox.review.changed()=>{},
             Some(job)=inbox.rx.recv()=>job(d),
             _=async {if let Some(left)=wait {tokio::time::sleep(left).await}else{std::future::pending().await}}=>{},
             result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{

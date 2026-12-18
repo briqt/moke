@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
 
 pub struct Snapshot {
+    pub routes: Vec<moke_vt::engine::VtScrollRoute>,
     pub established: bool,
     pub through: u64,
     pub gap: bool,
@@ -32,6 +33,7 @@ struct Queued {
 }
 
 pub struct Display {
+    pub(super) insert: Option<oneshot::Sender<InputResult>>,
     pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
     pub(crate) terminal: Terminal,
@@ -71,6 +73,7 @@ impl Display {
         let update =
             terminal.apply_mutation(spec.id.clone(), Mutation::CursorStyle(spec.cursor))?;
         let mut d = Self {
+            insert: None,
             established: false,
             access: None,
             root: spec.id.clone(),
@@ -123,7 +126,17 @@ impl Display {
             }
         }
         self.bytes = 0;
+        use moke_vt::engine::{VtScrollMode::*, VtScrollRoute};
+        let routes = [Smart, Wheel, Arrows]
+            .into_iter()
+            .map(|mode| {
+                self.terminal
+                    .current_scroll_route(mode)
+                    .unwrap_or(VtScrollRoute::Ignore)
+            })
+            .collect();
         Snapshot {
+            routes,
             established: self.established,
             through,
             gap: after < self.lost,
@@ -218,6 +231,11 @@ impl Display {
         }
         let visibility =
             (context.visible, context.epoch) != (self.context.visible, self.context.epoch);
+        if context != self.context
+            && let Some(receipt) = self.insert.take()
+        {
+            let _ = receipt.send(InputResult::Stale);
+        }
         self.context = context;
         self.token = token;
         self.queue
@@ -242,6 +260,23 @@ impl Display {
         }
         self.apply(m)?;
         Ok(self.update.anchor)
+    }
+    pub fn insert(
+        &mut self,
+        input: VtInput,
+        expected: Context,
+        receipt: oneshot::Sender<InputResult>,
+    ) {
+        if self.insert.is_some() {
+            let _ = receipt.send(InputResult::Busy);
+            return;
+        }
+        let result = self.input(Input::Encode(input, 1), Source::Attachment(expected));
+        if result == InputResult::Accepted {
+            self.insert = Some(receipt);
+        } else {
+            let _ = receipt.send(result);
+        }
     }
     pub fn input(&mut self, input: Input, source: Source) -> InputResult {
         if self.stage != Stage::Ready {
