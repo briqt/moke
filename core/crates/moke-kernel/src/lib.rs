@@ -5,8 +5,10 @@ pub mod clock;
 pub mod control;
 pub mod executor;
 pub mod identity;
+pub mod platform;
 pub mod port;
 pub mod projection;
+pub mod rules;
 pub mod store;
 
 use tokio::runtime::{Builder, Runtime};

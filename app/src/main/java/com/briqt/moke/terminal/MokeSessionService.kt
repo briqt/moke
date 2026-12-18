@@ -105,6 +105,7 @@ class MokeSessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        (application as MokeApplication).kernelHost.resume()
         startInFlightUntilElapsedMs = 0L
         val hasLive = hasLiveSessions(application)
         currentHasLive = hasLive

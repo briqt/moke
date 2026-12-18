@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One ordered writer. The ordinary inbox cannot consume completion capacity.
+use crate::platform::{Child, Pending, SshAnswer, SshRequest};
 use crate::{
     clock::{Clock, Sample},
     control::*,
@@ -17,6 +18,7 @@ type Dispatch = Box<dyn FnOnce(&mut Ledger, Duration) + Send>;
 
 #[derive(Clone)]
 pub struct Port {
+    handle: Handle,
     id: u64,
     ordinary: mpsc::Sender<Dispatch>,
     reserved: mpsc::Sender<Dispatch>,
@@ -37,6 +39,7 @@ impl Port {
         let (changed, changes) = watch::channel(());
         handle.spawn(run(Ledger::new(id, SLOTS), rx, urgent, clock, changed));
         Self {
+            handle: handle.clone(),
             id,
             ordinary,
             reserved,
@@ -87,6 +90,59 @@ impl Port {
             .await
             .map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
+    }
+
+    pub(crate) async fn ask(
+        &self,
+        root: OperationId,
+        request: SshRequest,
+    ) -> Result<(SshAnswer, Child), moke_ssh::SshError> {
+        use moke_ssh::SshError;
+        let (sink, rx) = oneshot::channel();
+        let port = self.clone();
+        let owner = self
+            .dispatch(move |l, now| {
+                let op = l.request(
+                    root,
+                    Pending {
+                        request,
+                        sink: Some(sink),
+                    },
+                    now,
+                )?;
+                Some(Child {
+                    op,
+                    handle: port.handle.clone(),
+                    port,
+                    armed: true,
+                })
+            })
+            .await
+            .map_err(|_| SshError::Cancelled)?
+            .ok_or(SshError::Callback)?;
+        let answer = rx.await.map_err(|_| SshError::Cancelled)?;
+        if matches!(answer, SshAnswer::Failed) {
+            return Err(SshError::Callback);
+        }
+        Ok((answer, owner))
+    }
+    pub async fn ssh_request(&self, id: RequestId) -> Result<Option<(SshRequest, u64)>, Closed> {
+        self.dispatch(move |l, _| l.body(id)).await
+    }
+    pub async fn ssh_answer(&self, id: RequestId, value: SshAnswer) -> Result<Decision, Closed> {
+        self.dispatch(move |l, _| l.answer(id, value)).await
+    }
+    pub(crate) async fn finish_ticket(
+        &self,
+        op: OperationId,
+        consumed: bool,
+    ) -> Result<(), Closed> {
+        self.dispatch(move |l, _| l.finish_ticket(op, consumed))
+            .await
+    }
+    /// Dispatch samples the suspend-aware clock and expires requests before each job.
+    pub async fn resume(&self) -> Result<(), Closed> {
+        self.dispatch(|_, _| ()).await
     }
 
     pub async fn operation(&self, op: OperationId) -> Result<Option<OperationState>, Closed> {
@@ -168,7 +224,14 @@ async fn run(
         let next = ledger.deadline();
         let timer = async {
             if let Some(deadline) = next {
-                tokio::time::sleep(deadline.saturating_sub(clock.sample().elapsed)).await;
+                // The timer clock may exclude suspend. Bound the lag on wake even
+                // when the application has no active view to report a resume.
+                tokio::time::sleep(
+                    deadline
+                        .saturating_sub(clock.sample().elapsed)
+                        .min(Duration::from_secs(2)),
+                )
+                .await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -275,5 +338,109 @@ mod tests {
         let delivery = p.next_control().await.unwrap();
         assert!(p.ack(3, delivery.sequence).await.unwrap());
         assert!(p.dispose(op).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resumed_clock_expires_delivered_requests_without_advancing_runnable_time() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        #[derive(Default)]
+        struct Manual(AtomicU64);
+        impl Clock for Manual {
+            fn sample(&self) -> Sample {
+                Sample {
+                    elapsed: Duration::from_secs(self.0.load(Ordering::Acquire)),
+                    runnable: Duration::ZERO,
+                }
+            }
+        }
+        for report in [true, false] {
+            let clock = Arc::new(Manual::default());
+            let port = Port::start(&Handle::current(), 4, clock.clone());
+            let op = OperationId {
+                instance: 4,
+                serial: 1,
+            };
+            port.submit(op, ReplyKind::Permission, 0, 90000)
+                .await
+                .unwrap();
+            let batch = port.next_control().await.unwrap();
+            port.ack(4, batch.sequence).await.unwrap();
+            let before = tokio::time::Instant::now();
+            clock.0.store(100, Ordering::Release);
+            if report {
+                port.resume().await.unwrap();
+            }
+            tokio::task::yield_now().await;
+            let mut changes = port.changes.clone();
+            if !report {
+                changes.borrow_and_update();
+                tokio::time::advance(Duration::from_secs(2)).await;
+                changes.changed().await.unwrap();
+            }
+            let batch = port.next_control().await.unwrap();
+            assert!(before.elapsed() <= Duration::from_secs(if report { 0 } else { 2 }));
+            assert!(batch.items.iter().any(|n| matches!(
+                n,
+                Notice::Terminal {
+                    outcome: Outcome::TimedOut,
+                    ..
+                }
+            )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn credentials_are_delivered_once_and_children_do_not_retire_the_next_root() {
+        let port = Port::start(
+            &Handle::current(),
+            8,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let root = OperationId {
+            instance: 8,
+            serial: 1,
+        };
+        let caller = port.clone();
+        let task = tokio::spawn(async move {
+            caller
+                .ask(root, SshRequest::Authenticate { jump: true })
+                .await
+        });
+        let batch = port.next_control().await.unwrap();
+        let Notice::Request { id, source } = batch.items[0] else {
+            panic!()
+        };
+        assert_eq!(source, root.serial);
+        assert!(matches!(
+            port.ssh_request(id).await.unwrap(),
+            Some((SshRequest::Authenticate { jump: true }, _))
+        ));
+        assert_eq!(
+            port.ssh_answer(id, SshAnswer::Done).await.unwrap(),
+            Decision::Invalid
+        );
+        assert!(port.ack(8, batch.sequence).await.unwrap());
+        assert_eq!(
+            port.ssh_answer(id, SshAnswer::Approval).await.unwrap(),
+            Decision::Accepted
+        );
+        assert!(matches!(task.await.unwrap(), Ok((SshAnswer::Approval, _))));
+        assert!(port.ssh_request(id).await.unwrap().is_none());
+        assert_eq!(
+            port.submit(
+                OperationId { serial: 2, ..root },
+                ReplyKind::Permission,
+                1,
+                1000
+            )
+            .await
+            .unwrap(),
+            Admission::Accepted
+        );
     }
 }

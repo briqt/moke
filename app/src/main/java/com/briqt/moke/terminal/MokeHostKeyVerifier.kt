@@ -31,12 +31,13 @@ internal class MokeHostKeyVerifier(
         port: Int,
         key: SshHostKeyInfo,
         owner: TailscaleSshAuth.Owner? = null,
+        mayCommit: () -> Boolean = { true },
     ): SshHostKeyVerdict {
         val id = KnownHosts.idOf(hostname, port, namespace)
         val address = KnownHosts.idOf(hostname, port)
         val fp = key.sha256
         // A timed-out or cancelled handshake can still be waiting for the locks here; never write for it.
-        val live = { owner?.isCancelled != true }
+        val live = { owner?.isCancelled != true && mayCommit() }
         // A conflicting commit or a superseded prompt means another connection got there first: decide once more.
         for (attempt in 0..1) {
             val stored = known.stored(id)

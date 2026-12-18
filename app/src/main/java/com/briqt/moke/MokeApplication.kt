@@ -15,6 +15,7 @@ import com.briqt.moke.diag.CrashHandler
 import com.briqt.moke.sync.SyncConfigStore
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.Tmux
 import com.briqt.moke.terminal.sftp.TransferManager
@@ -40,6 +41,7 @@ class MokeApplication : Application() {
             Log.w("moke", "Background application task failed", t)
         })
     }
+    internal val kernelHost by lazy { KernelHost(this, appScope) }
     val storeMutex by lazy { Mutex() }
     val hostStore by lazy { HostStore(this) }
     val networkStore by lazy { NetworkStore(this) }

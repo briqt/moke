@@ -1,0 +1,208 @@
+package com.briqt.moke.terminal
+
+import android.os.SystemClock
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.*
+import com.briqt.moke.net.DialTicket
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** One application reader. Views may disappear while a prompt or ticket is outstanding. */
+internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
+    private val startup = Mutex()
+    private val producer = Mutex()
+    private var serial = 0uL
+    @Volatile private var running: Kernel? = null
+    private val owners = ConcurrentHashMap<ULong, HostAttempt>()
+    private val network = Dispatchers.IO.limitedParallelism(4)
+    private val storage = Dispatchers.IO.limitedParallelism(4)
+    private val cleanup = Dispatchers.IO.limitedParallelism(2)
+
+    suspend fun start(): Kernel = startup.withLock {
+        running ?: applicationKernel().also { kernel ->
+            running = kernel
+            scope.launch { consume(kernel) }
+        }
+    }
+
+    fun resume() {
+        val kernel = running ?: return
+        scope.launch { kernel.reportResume() }
+    }
+
+    suspend fun <T> submit(owner: HostAttempt, block: suspend (Kernel, OperationId) -> T): T {
+        val kernel = start()
+        return producer.withLock {
+            val op = OperationId(kernel.instance(), ++serial)
+            owners[op.serial] = owner
+            block(kernel, op)
+        }
+    }
+
+    fun forget(root: OperationId) { owners.remove(root.serial)?.cancel() }
+
+    private class Work(val owner: HostAttempt?) {
+        val waiter = TailscaleSshAuth.Owner()
+        @Volatile var ticket: DialTicket? = null
+    }
+    private val work = ConcurrentHashMap<OperationId, Work>()
+
+    private suspend fun retire(kernel: Kernel, op: OperationId) {
+        // Terminal may be acknowledged before a late offer and its rejected handoff.
+        if (kernel.dispose(op)) work.remove(op)
+    }
+
+    private suspend fun release(id: RequestId) {
+        val item = work[id.owner] ?: return
+        val ticket = item.ticket ?: return
+        withContext(cleanup) { app.networks.cancelDial(ticket).getOrThrow() }
+        item.ticket = null
+    }
+
+    private fun launchWork(kernel: Kernel, item: Notice.Request) {
+        val op = item.id.owner
+        val task = Work(owners[item.source])
+        if (work.putIfAbsent(op, task) != null) return
+        scope.launch {
+            val owner = task.owner
+            val response = try {
+                val job = checkNotNull(kernel.sshWork(item.id))
+                val pool = when (job.request) {
+                    is SshRequest.Verify -> Dispatchers.IO
+                    is SshRequest.Gateway, SshRequest.Diagnostic -> network
+                    else -> storage
+                }
+                withContext(pool) {
+                    checkNotNull(owner).answer(job, task.waiter, op.serial) { task.ticket = it }
+                }
+            } catch (failure: Exception) {
+                owner?.failure = failure
+                SshAnswer.Failed
+            }
+            kernel.answerSsh(item.id, response)
+            retire(kernel, op)
+        }
+    }
+
+    private suspend fun consume(kernel: Kernel) {
+        while (currentCoroutineContext().isActive) {
+            val batch = kernel.nextControl()
+            val touched = mutableSetOf<OperationId>()
+            for (item in batch.items) {
+                when (item) {
+                    is Notice.Request -> launchWork(kernel, item)
+                    is Notice.Interrupt -> work[item.id.owner]?.waiter?.cancel()
+                    is Notice.Handoff -> {
+                        if (!item.accepted) release(item.id)
+                        touched.add(item.id.owner)
+                    }
+                    is Notice.Release -> {
+                        release(item.id)
+                        touched.add(item.id.owner)
+                    }
+                    is Notice.Terminal -> touched.add(item.op)
+                    is Notice.Result -> Unit
+                }
+            }
+            check(kernel.ack(batch.instance, batch.sequence))
+            for (op in touched) if (work.containsKey(op)) retire(kernel, op)
+        }
+    }
+}
+
+internal class HostAttempt(
+    private val app: MokeApplication,
+    private val access: ConnectionAccess,
+    val binding: ConnectionBinding,
+    private val cancelApproval: () -> Unit,
+) {
+    private val route = binding.route
+    val owner = TailscaleSshAuth.Owner()
+    @Volatile var failure: Throwable? = null
+    @Volatile private var approval: TailscaleSshAuth.Approval? = null
+    @Volatile private var ticket: DialTicket? = null
+
+    fun cancel() {
+        owner.cancel()
+        approval?.close()
+    }
+
+    private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
+
+    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit): SshAnswer {
+        val release = owner.onCancel(waiter::cancel)
+        fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
+        try {
+            check(live())
+            return when (val request = job.request) {
+                SshRequest.Prepare -> {
+                    check(validTailscaleSshRoute(route.host, route.jump, route.network))
+                    val commands = access.commands(binding)
+                    val trust = app.knownHosts.awaitsTrust(route.host, route.network.takeIf { route.jump == null }) ||
+                        route.jump?.let { app.knownHosts.awaitsTrust(it, route.network) } == true
+                    SshAnswer.Commands(commands.startup, commands.login, trust)
+                }
+                is SshRequest.Route -> {
+                    approval?.close()
+                    approval = null
+                    access.check(binding)
+                    SshAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
+                        binding.networkEpoch.toULong())
+                }
+                is SshRequest.Gateway -> {
+                    access.check(binding)
+                    check(live())
+                    val opened = app.networks.openDial(requireNotNull(route.network))
+                    offer(opened)
+                    ticket = opened
+                    SshAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
+                }
+                SshRequest.Diagnostic -> {
+                    val reason = app.networks.dialError(requireNotNull(ticket), requireNotNull(route.network))
+                    failure = reason
+                    SshAnswer.Diagnostic(reason?.code)
+                }
+                is SshRequest.Verify -> {
+                    ticket = null
+                    val h = host(request.jump)
+                    var notice: String? = null
+                    val network = route.network.takeIf { request.jump || route.jump == null }
+                    val verifier = MokeHostKeyVerifier(app.knownHosts, app, { notice = it }, network?.id) { commit ->
+                        access.commitUnderRoute(binding) {
+                            if (live()) commit() else KnownHosts.Commit.Cancelled
+                        }
+                    }
+                    val key = SshHostKeyInfo(request.algorithm, request.fingerprint, request.legacy)
+                    val verdict = verifier.verifyFingerprint(h.host, h.port, key, waiter, ::live)
+                    if (verdict != SshHostKeyVerdict.TRUST) failure = SshIdentityException(notice.orEmpty())
+                    SshAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
+                }
+                is SshRequest.Authenticate -> access.authenticate(binding, request.jump) { material ->
+                    check(live())
+                    when (material) {
+                        is AuthenticationMaterial.Key -> SshAnswer.Key(material.pem, material.passphrase)
+                        is AuthenticationMaterial.Password -> SshAnswer.Password(material.value)
+                        AuthenticationMaterial.None -> {
+                            val pending = TailscaleSshAuth.approval(host(request.jump).displayName, cancelApproval)
+                            approval = pending
+                            if (!live()) pending.close()
+                            SshAnswer.Approval
+                        }
+                    }
+                }
+                is SshRequest.Banner -> {
+                    approval?.banner(request.text)
+                    SshAnswer.Done
+                }
+                SshRequest.Authenticated -> {
+                    approval?.close()
+                    approval = null
+                    SshAnswer.Done
+                }
+            }
+        } finally { release() }
+    }
+}

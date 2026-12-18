@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Asynchronous application dispatch. Dropping an observer never cancels an operation.
+use moke_domain::EffectiveTarget;
+use moke_kernel::platform::{SshAnswer, SshRequest};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -9,6 +11,75 @@ use moke_kernel::{
     projection::*,
 };
 use std::sync::Arc;
+#[uniffi::remote(Enum)]
+pub enum SshRequest {
+    Prepare,
+    Route {
+        jump: bool,
+    },
+    Gateway {
+        jump: bool,
+    },
+    Diagnostic,
+    Verify {
+        jump: bool,
+        algorithm: String,
+        fingerprint: String,
+        legacy: Option<String>,
+    },
+    Authenticate {
+        jump: bool,
+    },
+    Banner {
+        jump: bool,
+        text: String,
+    },
+    Authenticated,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SshAnswer {
+    Commands {
+        startup: Option<String>,
+        login: String,
+        trust_wait: bool,
+    },
+    Route {
+        target: EffectiveTarget,
+        epoch: u64,
+    },
+    Ticket {
+        resource: u64,
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+    },
+    Diagnostic {
+        code: Option<String>,
+    },
+    Verified {
+        trusted: bool,
+        changed: bool,
+        notice: Option<String>,
+    },
+    Password {
+        value: String,
+    },
+    Key {
+        pem: String,
+        passphrase: Option<String>,
+    },
+    Approval,
+    Done,
+    Failed,
+}
+
+#[derive(uniffi::Record)]
+pub struct HostWork {
+    pub request: SshRequest,
+    pub deadline_ms: u64,
+}
 
 #[uniffi::remote(Enum)]
 pub enum Phase {
@@ -174,6 +245,26 @@ pub async fn application_kernel() -> Arc<Kernel> {
 
 #[uniffi::export]
 impl Kernel {
+    pub async fn report_resume(&self) -> Result<(), KernelError> {
+        Ok(self.0.resume().await?)
+    }
+    pub async fn ssh_work(&self, id: RequestId) -> Result<Option<HostWork>, KernelError> {
+        Ok(self
+            .0
+            .ssh_request(id)
+            .await?
+            .map(|(request, deadline_ms)| HostWork {
+                request,
+                deadline_ms,
+            }))
+    }
+    pub async fn answer_ssh(
+        &self,
+        id: RequestId,
+        value: SshAnswer,
+    ) -> Result<Decision, KernelError> {
+        Ok(self.0.ssh_answer(id, value).await?)
+    }
     pub async fn instance(&self) -> u64 {
         self.0.instance()
     }

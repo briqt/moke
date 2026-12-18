@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reliable, single-consumer delivery. No I/O runs during a transition.
+use crate::platform::{Pending, SshAnswer, SshRequest};
 use crate::{executor::Phase, projection::Views};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -117,6 +118,7 @@ pub struct ControlBatch {
 }
 
 struct Entry {
+    call: Option<Pending>,
     id: RequestId,
     deadline: Duration,
     delivered: bool,
@@ -196,6 +198,18 @@ impl Ledger {
         source: u64,
         deadline: Duration,
     ) -> Admission {
+        if op.serial >= 1 << 63 {
+            return Admission::Invalid;
+        }
+        self.insert(op, kind, source, deadline)
+    }
+    fn insert(
+        &mut self,
+        op: OperationId,
+        kind: ReplyKind,
+        source: u64,
+        deadline: Duration,
+    ) -> Admission {
         if op.instance != self.instance || op.serial == 0 {
             return Admission::Invalid;
         }
@@ -208,7 +222,9 @@ impl Ledger {
         if self.entries.len() >= self.slots {
             return Admission::Busy;
         }
-        self.high = op.serial;
+        if op.serial < 1 << 63 {
+            self.high = op.serial;
+        }
         self.generation = self
             .generation
             .checked_add(1)
@@ -219,6 +235,7 @@ impl Ledger {
             expected: kind,
         };
         let entry = Entry {
+            call: None,
             id,
             deadline,
             delivered: false,
@@ -232,6 +249,90 @@ impl Ledger {
         self.entries.insert(op, entry);
         self.waiting.push_back(Notice::Request { id, source });
         Admission::Accepted
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        root: OperationId,
+        call: Pending,
+        now: Duration,
+    ) -> Option<OperationId> {
+        if root.instance != self.instance || root.serial == 0 || root.serial >= 1 << 63 {
+            return None;
+        }
+        let kind = if matches!(call.request, SshRequest::Gateway { .. }) {
+            ReplyKind::Handle
+        } else {
+            ReplyKind::Permission
+        };
+        let op = OperationId {
+            instance: self.instance,
+            serial: (1 << 63) | self.generation,
+        };
+        if self.insert(
+            op,
+            kind,
+            root.serial,
+            now.saturating_add(call.request.timeout()),
+        ) != Admission::Accepted
+        {
+            return None;
+        }
+        self.entries.get_mut(&op)?.call = Some(call);
+        Some(op)
+    }
+    pub(crate) fn body(&self, id: RequestId) -> Option<(SshRequest, u64)> {
+        let e = self.entries.get(&id.owner)?;
+        if e.id != id || !e.delivered || e.closed || e.report.is_some() {
+            return None;
+        }
+        Some((
+            e.call.as_ref()?.request.clone(),
+            e.deadline.as_millis() as u64,
+        ))
+    }
+    pub(crate) fn answer(&mut self, id: RequestId, value: SshAnswer) -> Decision {
+        let Some(e) = self.entries.get_mut(&id.owner) else {
+            return Decision::Invalid;
+        };
+        if e.id != id || !e.delivered {
+            return Decision::Invalid;
+        }
+        let Some(call) = e.call.as_mut() else {
+            return Decision::Invalid;
+        };
+        if !call.request.accepts(&value) {
+            return Decision::Invalid;
+        }
+        let report = match &value {
+            SshAnswer::Ticket { resource, .. } if *resource != 0 => PlatformReply::Offer {
+                resource: *resource,
+            },
+            SshAnswer::Ticket { .. } => return Decision::Invalid,
+            SshAnswer::Failed => PlatformReply::Abandoned,
+            _ => PlatformReply::Permission { granted: true },
+        };
+        let sink = call.sink.take();
+        let decision = self.reply(id, report);
+        if decision == Decision::Accepted
+            && let Some(tx) = sink
+        {
+            let _ = tx.send(value);
+        }
+        decision
+    }
+    pub(crate) fn finish_ticket(&mut self, op: OperationId, consumed: bool) {
+        if let Some(e) = self.entries.get_mut(&op)
+            && !e.closed
+            && matches!(e.report, Some(PlatformReply::Offer { .. }))
+            && e.call.is_some()
+        {
+            if consumed {
+                // The gateway took responsibility. No Release is due.
+                e.report = Some(PlatformReply::Permission { granted: true });
+            }
+            self.close(op, Outcome::Succeeded);
+        }
     }
 
     pub(crate) fn has_delivery(&self) -> bool {
@@ -273,6 +374,9 @@ impl Ledger {
             return;
         }
         e.closed = true;
+        if let Some(call) = &mut e.call {
+            call.sink.take();
+        }
         if e.outcome == Outcome::Pending {
             e.outcome = reason;
             if e.executing() {
@@ -519,6 +623,36 @@ mod tests {
                 Admission::Retired
             );
         }
+    }
+    #[test]
+    fn terminal_before_late_offer_retains_the_slot_until_handoff_ack() {
+        let (mut l, id) = start();
+        l.cancel(OP);
+        let first = l.next().unwrap();
+        assert!(
+            first
+                .items
+                .iter()
+                .any(|n| matches!(n, Notice::Terminal { .. }))
+        );
+        assert!(l.ack(7, first.sequence));
+        assert!(!l.dispose(OP));
+        assert_eq!(
+            l.reply(id, PlatformReply::Offer { resource: 9 }),
+            Decision::Rejected
+        );
+        let last = l.next().unwrap();
+        assert!(matches!(
+            last.items.as_slice(),
+            [Notice::Handoff {
+                accepted: false,
+                ..
+            }]
+        ));
+        assert_eq!(l.next().unwrap(), last);
+        assert!(!l.dispose(OP));
+        assert!(l.ack(7, last.sequence));
+        assert!(l.dispose(OP));
     }
     #[test]
     fn a_delivered_request_holds_capacity_until_reported() {
