@@ -36,6 +36,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -107,6 +108,23 @@ class PreviewTestSftp {
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class, PreviewTestShell::class, PreviewTestSftp::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalPreviewTest {
+    // The native runtime survives the test application. Release its sole
+    // control reader before another fixture installs a new one.
+    @org.junit.After fun finishApplication() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        withTimeout(5_000) {
+            val closing = async {
+                while (!app.kernelHost.idle) kotlinx.coroutines.yield()
+                app.kernelHost.finishApplication()
+            }
+            while (!closing.isCompleted) {
+                shadowOf(Looper.getMainLooper()).idle()
+                kotlinx.coroutines.yield()
+            }
+            closing.await()
+        }
+    }
+
     @Test fun genericTerminalFailuresAreDisplayedOnce() {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val generic = app.localized(R.string.session_connect_failed)
