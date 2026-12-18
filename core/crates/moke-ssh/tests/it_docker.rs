@@ -6,10 +6,12 @@
 //! `cargo test -p moke-ssh --test it_docker -- --ignored`. Additional endpoints
 //! use the same credentials. BEHIND is the address as seen from JUMP.
 
+mod common;
+use common::block_on;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use moke_ssh::runtime::block_on;
 use moke_ssh::{
     ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SshConnect,
     SshError, SshHooks, SshSession, Target,
@@ -55,7 +57,7 @@ impl Hooks {
             ConnectOptions::default(),
             self.clone(),
         );
-        block_on(connect.connect(moke_ssh::runtime::executor()))
+        block_on(connect.connect(common::executor()))
     }
 }
 

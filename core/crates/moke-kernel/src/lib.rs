@@ -21,13 +21,19 @@ pub fn runtime() -> Runtime {
 
 pub struct Kernel {
     pub pools: executor::Pools,
+    pub ssh: moke_ssh::runtime::SshExecutor,
     runtime: Runtime,
 }
 impl Kernel {
     pub fn new() -> Self {
         let runtime = runtime();
         let pools = executor::Pools::new(runtime.handle().clone(), 2, 4, 4);
-        Self { runtime, pools }
+        let ssh = moke_ssh::runtime::SshExecutor::new(runtime.handle().clone());
+        Self {
+            runtime,
+            pools,
+            ssh,
+        }
     }
     pub fn handle(&self) -> &tokio::runtime::Handle {
         self.runtime.handle()
@@ -51,6 +57,8 @@ mod tests {
         let a = super::Kernel::new();
         let b = super::Kernel::new();
         assert_ne!(a.handle().id(), b.handle().id());
+        assert_eq!(a.ssh.handle().id(), a.handle().id());
+        assert_eq!(b.ssh.handle().id(), b.handle().id());
         a.shutdown();
         let task = b
             .handle()

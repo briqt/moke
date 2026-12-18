@@ -3,13 +3,16 @@
 
 //! Scripted channel messages for failure and timing cases independent of system tools.
 
+mod common;
+use common::block_on;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moke_ssh::{
     ChannelRead, ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, IoKind, Pty,
-    SshConnect, SshError, SshHooks, SshSession, Target, runtime::block_on,
+    SshConnect, SshError, SshHooks, SshSession, Target,
 };
 use russh::{Channel, ChannelId, keys::ssh_key::private::Ed25519Keypair, server};
 use tokio::time::timeout;
@@ -237,13 +240,7 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
                 ConnectOptions::default(),
                 Arc::new(Peer),
             );
-            check(
-                session
-                    .connect(moke_ssh::runtime::executor())
-                    .await
-                    .unwrap(),
-            )
-            .await;
+            check(session.connect(common::executor()).await.unwrap()).await;
             task.await.unwrap();
         })
         .await
@@ -757,7 +754,7 @@ async fn with_jump(
             ConnectOptions::default(),
             Arc::new(Peer),
         );
-        let (jump, session) = tokio::join!(server, connect.connect(moke_ssh::runtime::executor()));
+        let (jump, session) = tokio::join!(server, connect.connect(common::executor()));
         let jump = jump.unwrap();
         let session = session.unwrap();
         assert!(session.alive());

@@ -8,6 +8,7 @@ mod extra_keys;
 mod glyph;
 mod host_form;
 mod host_trust;
+mod legacy;
 mod lists;
 mod preview;
 mod pty;

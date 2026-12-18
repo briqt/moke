@@ -7,6 +7,12 @@
 //! the types defined here, so `russh` / `russh-sftp` types never cross the crate boundary and
 //! upstream API changes stay contained in this crate.
 
+#[cfg(test)]
+extern crate self as moke_ssh;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod fixture;
+
 mod auth;
 mod channel;
 mod dial;

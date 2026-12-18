@@ -7,7 +7,7 @@ pub fn ssh_core_version() -> String {
     moke_ssh::version().to_owned()
 }
 
-use moke_ssh::{self as ssh, runtime::block_on};
+use moke_ssh as ssh;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -301,8 +301,9 @@ impl SshConnect {
     }
 
     pub fn connect(&self) -> Result<Arc<SshConnection>, SshError> {
-        Ok(Arc::new(SshConnection(block_on(
-            self.0.connect(ssh::runtime::executor()),
+        Ok(Arc::new(SshConnection(crate::legacy::wait(
+            &crate::legacy::KERNEL.ssh,
+            self.0.connect(crate::legacy::KERNEL.ssh.clone()),
         )?)))
     }
 }
@@ -322,18 +323,19 @@ impl SshConnection {
         self.0.received_bytes()
     }
     pub fn ping(&self) -> bool {
-        block_on(self.0.ping())
+        crate::legacy::wait(self.0.executor(), self.0.ping())
     }
     /// Wait off the UI thread for either hop to end or for a local disconnect.
     pub fn wait_disconnected(&self) {
-        block_on(self.0.wait_disconnected())
+        crate::legacy::wait(self.0.executor(), self.0.wait_disconnected())
     }
     pub fn open_shell(
         &self,
         pty: crate::SshPty,
         command: Option<String>,
     ) -> Result<Arc<crate::SshShell>, SshError> {
-        Ok(Arc::new(crate::SshShell(block_on(
+        Ok(Arc::new(crate::SshShell(crate::legacy::wait(
+            self.0.executor(),
             self.0.open_shell(pty.into(), command.as_deref()),
         )?)))
     }
@@ -342,15 +344,22 @@ impl SshConnection {
         host: String,
         port: u16,
     ) -> Result<Arc<crate::SshStream>, SshError> {
-        Ok(Arc::new(crate::SshStream(block_on(
+        Ok(Arc::new(crate::SshStream(crate::legacy::wait(
+            self.0.executor(),
             self.0.open_direct_tcpip(&host, port),
         )?)))
     }
     pub fn open_sftp(&self) -> Result<Arc<crate::SftpClient>, SshError> {
-        Ok(Arc::new(crate::SftpClient(block_on(self.0.open_sftp())?)))
+        Ok(Arc::new(crate::SftpClient(crate::legacy::wait(
+            self.0.executor(),
+            self.0.open_sftp(),
+        )?)))
     }
     pub fn open_exec(&self) -> Result<Arc<SshExecHandle>, SshError> {
-        Ok(Arc::new(SshExecHandle(block_on(self.0.open_exec())?)))
+        Ok(Arc::new(SshExecHandle(crate::legacy::wait(
+            self.0.executor(),
+            self.0.open_exec(),
+        )?)))
     }
 }
 
@@ -378,23 +387,26 @@ impl SshExecHandle {
         read_stderr: bool,
     ) -> Result<SshExecResult, SshError> {
         let limit = Duration::from_secs(timeout_seconds);
-        Ok(match block_on(self.0.run(&command, limit, read_stderr))? {
-            ssh::ExecOutcome::StillOpen => SshExecResult {
-                still_open: true,
-                exit_status: None,
-                stdout: None,
-                stderr: None,
+        Ok(
+            match crate::legacy::wait(self.0.executor(), self.0.run(&command, limit, read_stderr))?
+            {
+                ssh::ExecOutcome::StillOpen => SshExecResult {
+                    still_open: true,
+                    exit_status: None,
+                    stdout: None,
+                    stderr: None,
+                },
+                ssh::ExecOutcome::Closed {
+                    exit_status,
+                    stdout,
+                    stderr,
+                } => SshExecResult {
+                    still_open: false,
+                    exit_status,
+                    stdout,
+                    stderr,
+                },
             },
-            ssh::ExecOutcome::Closed {
-                exit_status,
-                stdout,
-                stderr,
-            } => SshExecResult {
-                still_open: false,
-                exit_status,
-                stdout,
-                stderr,
-            },
-        })
+        )
     }
 }

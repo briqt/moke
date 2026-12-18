@@ -1392,12 +1392,14 @@ version = "0.1.0"
 dependencies = [
  "moke-domain",
  "moke-glyph",
+ "moke-kernel",
  "moke-pty",
  "moke-ssh",
  "moke-sync",
  "moke-telnet",
  "moke-text",
  "moke-vt",
+ "tokio",
  "uniffi",
 ]
 
@@ -1410,6 +1412,7 @@ name = "moke-kernel"
 version = "0.1.0"
 dependencies = [
  "moke-domain",
+ "moke-ssh",
  "serde_json",
  "tokio",
 ]

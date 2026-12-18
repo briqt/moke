@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::SshError;
-use moke_ssh::{self as ssh, runtime::block_on};
+use moke_ssh as ssh;
 
 #[derive(uniffi::Record)]
 pub struct SshPty {
@@ -48,15 +48,18 @@ pub struct SshShell(pub(crate) ssh::ShellChannel);
 #[uniffi::export]
 impl SshShell {
     pub fn read(&self, max: u32) -> Result<SshChannelRead, SshError> {
-        Ok(block_on(self.0.read(max))?.into())
+        Ok(crate::legacy::wait(self.0.executor(), self.0.read(max))?.into())
     }
 
     pub fn write(&self, data: Vec<u8>) -> Result<(), SshError> {
-        Ok(block_on(self.0.write(&data))?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.write(&data))?)
     }
 
     pub fn resize(&self, pty: SshPty) -> Result<(), SshError> {
-        Ok(block_on(self.0.resize(pty.into()))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.resize(pty.into()),
+        )?)
     }
 
     pub fn cancel(&self) {
@@ -87,15 +90,18 @@ impl SshStream {
     }
 
     pub fn read(&self, max: u32) -> Result<SshChannelRead, SshError> {
-        Ok(block_on(self.0.read(max))?.into())
+        Ok(crate::legacy::wait(self.0.executor(), self.0.read(max))?.into())
     }
 
     pub fn write(&self, data: Vec<u8>) -> Result<(), SshError> {
-        Ok(block_on(self.0.write(&data))?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.write(&data))?)
     }
 
     pub fn shutdown_write(&self) -> Result<(), SshError> {
-        Ok(block_on(self.0.shutdown_write())?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.shutdown_write(),
+        )?)
     }
 
     pub fn finish(&self) {

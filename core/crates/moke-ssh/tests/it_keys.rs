@@ -10,11 +10,13 @@
 //!     cargo test -p moke-ssh --test it_keys -- --ignored generated_keys_authenticate
 //! ```
 
+mod common;
+use common::block_on;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use moke_ssh::keys::{self, KeyAlgorithm};
-use moke_ssh::runtime::block_on;
 use russh::client;
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 

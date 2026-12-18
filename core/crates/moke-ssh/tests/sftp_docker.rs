@@ -4,13 +4,16 @@
 //! Requires a disposable server with a writable home directory and the SFTP subsystem.
 //! Set MOKE_SSH_IT, MOKE_SSH_IT_USER and MOKE_SSH_IT_PASS as for the SSH tests.
 
+mod common;
+use common::block_on;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use moke_ssh::UploadCheckpoint;
 use moke_ssh::{
     ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SftpClient,
-    SshConnect, SshError, SshHooks, SshSession, Target, runtime::block_on,
+    SshConnect, SshError, SshHooks, SshSession, Target,
 };
 
 const READ: u32 = 1;
@@ -46,7 +49,7 @@ async fn connect_at(addr: &str) -> (SshSession, SftpClient) {
         user: std::env::var("MOKE_SSH_IT_USER").unwrap(),
     };
     let session = SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Fixture))
-        .connect(moke_ssh::runtime::executor())
+        .connect(common::executor())
         .await
         .unwrap();
     let client = session.open_sftp().await.unwrap();

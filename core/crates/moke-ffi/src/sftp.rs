@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use moke_ssh::{self as ssh, SftpAttrs, runtime::block_on, save::*};
+use moke_ssh::{self as ssh, SftpAttrs, save::*};
 
 use crate::SshError;
 
@@ -116,14 +116,17 @@ impl SftpClient {
         sample: Vec<u8>,
         checkpoint: Arc<UploadCheckpoint>,
     ) -> Result<Option<Arc<SftpFile>>, SshError> {
-        Ok(block_on(self.0.open_upload_checked(
-            &path,
-            expected.as_ref(),
-            offset,
-            total,
-            &sample,
-            &checkpoint.0,
-        ))?
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.open_upload_checked(
+                &path,
+                expected.as_ref(),
+                offset,
+                total,
+                &sample,
+                &checkpoint.0,
+            ),
+        )?
         .map(|file| Arc::new(SftpFile(file))))
     }
 
@@ -135,29 +138,40 @@ impl SftpClient {
         offset: u64,
         sample: Vec<u8>,
     ) -> Result<bool, SshError> {
-        Ok(block_on(self.0.verify_download(
-            &file.0, &path, &expected, offset, &sample,
-        ))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0
+                .verify_download(&file.0, &path, &expected, offset, &sample),
+        )?)
     }
 
     pub fn save_evidence(&self, path: String) -> Result<SaveEvidence, SshError> {
-        Ok(block_on(self.0.save_evidence(&path))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.save_evidence(&path),
+        )?)
     }
 
     pub fn save_text(&self, request: SaveRequest) -> SaveResult {
-        block_on(self.0.save_text(request))
+        crate::legacy::wait(self.0.executor(), self.0.save_text(request))
     }
 
     pub fn canonicalize(&self, path: String) -> Result<String, SshError> {
-        Ok(block_on(self.0.canonicalize(&path))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.canonicalize(&path),
+        )?)
     }
 
     pub fn readlink(&self, path: String) -> Result<String, SshError> {
-        Ok(block_on(self.0.readlink(&path))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.readlink(&path),
+        )?)
     }
 
     pub fn list_dir(&self, path: String) -> Result<Vec<SftpDirEntry>, SshError> {
-        Ok(block_on(self.0.list(&path))?
+        Ok(crate::legacy::wait(self.0.executor(), self.0.list(&path))?
             .into_iter()
             .map(|entry| SftpDirEntry {
                 name: entry.name,
@@ -167,11 +181,11 @@ impl SftpClient {
     }
 
     pub fn stat(&self, path: String) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.stat(&path))?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.stat(&path))?)
     }
 
     pub fn lstat(&self, path: String) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.lstat(&path))?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.lstat(&path))?)
     }
 
     pub fn open(
@@ -180,29 +194,42 @@ impl SftpClient {
         flags: u32,
         mode: Option<u32>,
     ) -> Result<Arc<SftpFile>, SshError> {
-        Ok(Arc::new(SftpFile(block_on(
+        Ok(Arc::new(SftpFile(crate::legacy::wait(
+            self.0.executor(),
             self.0.open(&path, flags, mode),
         )?)))
     }
 
     pub fn mkdir(&self, path: String, mode: Option<u32>) -> Result<(), SshError> {
-        Ok(block_on(self.0.mkdir(&path, mode))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.mkdir(&path, mode),
+        )?)
     }
 
     pub fn rmdir(&self, path: String) -> Result<(), SshError> {
-        Ok(block_on(self.0.rmdir(&path))?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.rmdir(&path))?)
     }
 
     pub fn remove(&self, path: String) -> Result<(), SshError> {
-        Ok(block_on(self.0.remove(&path))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.remove(&path),
+        )?)
     }
 
     pub fn chmod(&self, path: String, mode: u32) -> Result<(), SshError> {
-        Ok(block_on(self.0.chmod(&path, mode))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.chmod(&path, mode),
+        )?)
     }
 
     pub fn rename(&self, from: String, to: String, overwrite: bool) -> Result<(), SshError> {
-        Ok(block_on(self.0.rename(&from, &to, overwrite))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.rename(&from, &to, overwrite),
+        )?)
     }
 
     pub fn abort(&self) {
@@ -220,24 +247,33 @@ pub struct SftpFile(ssh::SftpFile);
 #[uniffi::export]
 impl SftpFile {
     pub fn stat(&self) -> Result<SftpAttrs, SshError> {
-        Ok(block_on(self.0.stat())?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.stat())?)
     }
 
     pub fn read_at(&self, offset: u64, length: u32) -> Result<Vec<u8>, SshError> {
-        Ok(block_on(self.0.read_at(offset, length))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.read_at(offset, length),
+        )?)
     }
 
     pub fn write_at(&self, offset: u64, data: Vec<u8>) -> Result<(), SshError> {
-        Ok(block_on(self.0.write_at(offset, &data))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.write_at(offset, &data),
+        )?)
     }
 
     pub fn set_len(&self, length: u64) -> Result<(), SshError> {
-        Ok(block_on(self.0.set_len(length))?)
+        Ok(crate::legacy::wait(
+            self.0.executor(),
+            self.0.set_len(length),
+        )?)
     }
 
     /// Wait for the server's CLOSE reply before publishing a completed write.
     pub fn finish(&self) -> Result<(), SshError> {
-        Ok(block_on(self.0.close())?)
+        Ok(crate::legacy::wait(self.0.executor(), self.0.close())?)
     }
 }
 
@@ -258,6 +294,9 @@ impl UploadCheckpoint {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<(), SshError> {
-        Ok(block_on(self.0.write(&file.0, &path, offset, data))?)
+        Ok(crate::legacy::wait(
+            file.0.executor(),
+            self.0.write(&file.0, &path, offset, data),
+        )?)
     }
 }
