@@ -6,6 +6,7 @@
 pub mod engine;
 mod native;
 mod osc;
+pub use osc::MAX_CLIPBOARD;
 mod packed;
 mod reply;
 mod text;

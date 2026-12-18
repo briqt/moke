@@ -142,14 +142,23 @@ impl Port {
                     resume,
                 },
             );
-            port.handle.clone().spawn(run_screen(
-                port,
+            let task = port.handle.spawn(run_screen(
+                port.clone(),
                 op,
                 executor,
                 spec,
                 Inbox { rx, cancel, review },
                 changed,
             ));
+            // The supervisor owns the final receipt even if the screen future
+            // unwinds before it can notify the application or while serving EOF.
+            port.handle.clone().spawn(async move {
+                if task.await.is_err() {
+                    let _ = port
+                        .dispatch(move |l, _| l.close(op, Outcome::EngineFault))
+                        .await;
+                }
+            });
             result
         })
         .await
@@ -170,7 +179,7 @@ async fn run_screen(
 ) {
     let Ok(mut display) = Display::new(&spec, port.clone(), changed) else {
         let _ = port
-            .dispatch(move |l, _| l.close(op, Outcome::Denied))
+            .dispatch(move |l, _| l.close(op, Outcome::EngineFault))
             .await;
         return;
     };
@@ -183,7 +192,7 @@ async fn run_screen(
         Outcome::Cancelled
     } else if result.is_err() {
         display.stage = Stage::EngineFault;
-        Outcome::Denied
+        Outcome::EngineFault
     } else if display.stage == Stage::Ended {
         Outcome::Succeeded
     } else {
@@ -411,9 +420,8 @@ async fn operate(
         }
         if authorized == Some(true)
             && let Some(bytes) = live.login.due(d.now())
-            && d.queue.admit(d.stage, bytes, Source::Login) != InputResult::Accepted
         {
-            return Err(moke_vt::Error::Limit);
+            d.generated(bytes, Source::Login);
         }
         if !broken
             && writing.is_none()
@@ -501,6 +509,127 @@ async fn operate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panic_after_ready_closes_the_root_and_allows_disposal() {
+        use moke_domain::{RouteAuth, RouteEndpoint};
+        let kernel = crate::Kernel::new();
+        let port = &kernel.port;
+        let op = OperationId {
+            instance: port.instance(),
+            serial: 1,
+        };
+        let spec = Start {
+            id: "test".into(),
+            epoch: 0,
+            observer: None,
+            startup: None,
+            target: EffectiveTarget {
+                host: RouteHost {
+                    id: "s".into(),
+                    telnet: false,
+                    use_mosh: false,
+                    auth: RouteAuth::Password,
+                    network_id: String::new(),
+                    jump_id: String::new(),
+                    endpoint: RouteEndpoint {
+                        address: String::new(),
+                        port: 22,
+                        username: String::new(),
+                    },
+                },
+                jump: None,
+                network: None,
+            },
+            suppress_login: true,
+            observe_default: false,
+            cursor: 0,
+            palette: None,
+            size: Size {
+                cols: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            text: Text {
+                connecting: String::new(),
+                failed: String::new(),
+                errors: Default::default(),
+                disconnected: String::new(),
+                normal: String::new(),
+                interrupted: String::new(),
+                command_exit: String::new(),
+            },
+        };
+        kernel.handle().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                assert_eq!(
+                    port.open_ssh(op, kernel.ssh.clone(), spec).await.unwrap(),
+                    Admission::Accepted
+                );
+                let session = port.session(op).await.unwrap().unwrap();
+                // Hold the actual handshake at Prepare. Exercise the late-fault
+                // case by delivering the ready receipt before injecting a panic.
+                let request = port.next_control().await.unwrap();
+                let Notice::Request { id, .. } = request.items[0] else {
+                    panic!()
+                };
+                assert!(port.ack(op.instance, request.sequence).await.unwrap());
+                port.dispatch(move |l, _| l.connected(op)).await.unwrap();
+                let ready = port.next_control().await.unwrap();
+                assert!(port.ack(op.instance, ready.sequence).await.unwrap());
+                let status = session
+                    .turn(|d| {
+                        d.stage = Stage::Ready;
+                        d.generated(vec![0; crate::rules::REPLIES + 1], Source::Reply);
+                        let first = d.snapshot(0);
+                        d.generated(vec![0; crate::rules::INPUT + 1], Source::Login);
+                        let second = d.snapshot(first.through);
+                        (
+                            first.gap,
+                            second.gap,
+                            d.input(Input::Bytes(vec![1]), Source::User),
+                        )
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(status, (true, true, InputResult::Accepted));
+                assert!(
+                    session
+                        .turn::<()>(|_| panic!("injected failure"))
+                        .await
+                        .is_err()
+                );
+                let mut ended = false;
+                let mut interrupted = false;
+                while !ended || !interrupted {
+                    let batch = port.next_control().await.unwrap();
+                    for item in batch.items {
+                        match item {
+                            Notice::Terminal { op: root, outcome } if root == op => {
+                                assert!(!ended);
+                                assert_eq!(outcome, Outcome::EngineFault);
+                                ended = true;
+                            }
+                            Notice::Interrupt { id: child } if child == id => {
+                                assert_eq!(
+                                    port.ssh_answer(id, SshAnswer::Failed).await.unwrap(),
+                                    Decision::Rejected
+                                );
+                                interrupted = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    assert!(port.ack(op.instance, batch.sequence).await.unwrap());
+                }
+                assert!(port.dispose(op).await.unwrap());
+                assert!(port.session(op).await.unwrap().is_none());
+            })
+            .await
+            .unwrap();
+        });
+    }
+
     #[test]
     fn pty_dimensions_cover_the_whole_pane() {
         let pane = pty(Size {

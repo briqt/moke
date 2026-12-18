@@ -29,7 +29,94 @@ struct Queued {
     expires: Duration,
     bytes: usize,
     event: EngineEvent,
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+#[derive(Default)]
+struct Effects {
+    queue: VecDeque<Queued>,
+    clipboard: Option<Queued>,
+    bytes: usize,
+    lost: u64,
+}
+impl Effects {
+    fn miss(&mut self, sequence: u64) {
+        self.lost = self.lost.max(sequence);
+    }
+
+    fn push(
+        &mut self,
+        event: EngineEvent,
+        sequence: u64,
+        now: Duration,
+        budget: &Arc<tokio::sync::Semaphore>,
+    ) {
+        use EngineEffect as E;
+        let expires = now + Duration::from_secs(5);
+        let bytes = 128
+            + match &event.effect {
+                E::Clipboard { text, .. } => {
+                    if text.len() > moke_vt::MAX_CLIPBOARD {
+                        self.miss(sequence);
+                        return;
+                    }
+                    if let Some(old) = self.clipboard.replace(Queued {
+                        sequence,
+                        expires,
+                        event,
+                        bytes: 0,
+                        _permit: None,
+                    }) {
+                        self.miss(old.sequence);
+                    }
+                    return;
+                }
+                E::Directory { uri, .. } => uri.len(),
+                E::Notification(title, body) => title.as_ref().map_or(0, String::len) + body.len(),
+                E::Color { changes, .. } => changes.len() * 8,
+                _ => 0,
+            };
+        if bytes > 16384 {
+            self.miss(sequence);
+            return;
+        }
+        while self.queue.len() >= 64 || self.bytes + bytes > 16384 {
+            let old = self.queue.pop_front().expect("nonempty event queue");
+            self.bytes -= old.bytes;
+            self.miss(old.sequence);
+        }
+        let Ok(permit) = budget.clone().try_acquire_many_owned(bytes as u32) else {
+            self.miss(sequence);
+            return;
+        };
+        self.bytes += bytes;
+        self.queue.push_back(Queued {
+            sequence,
+            expires,
+            event,
+            bytes,
+            _permit: Some(permit),
+        });
+    }
+
+    fn drain(&mut self, after: u64, now: Duration, out: &mut Vec<EngineEvent>) -> bool {
+        // Delivery may be cancelled after this turn. A reader returning
+        // without the receipt must see a gap, never a silent empty replay.
+        let mut gap = after < self.lost;
+        for item in self.queue.drain(..).chain(self.clipboard.take()) {
+            self.lost = self.lost.max(item.sequence);
+            if item.sequence > after {
+                if item.expires > now {
+                    out.push(item.event);
+                } else {
+                    gap = true;
+                }
+            }
+        }
+        self.bytes = 0;
+        out.sort_unstable_by_key(|e| e.sequence);
+        gap
+    }
 }
 
 pub struct Display {
@@ -51,9 +138,7 @@ pub struct Display {
     root: String,
     title: String,
     update: EngineUpdate,
-    events: VecDeque<Queued>,
-    lost: u64,
-    bytes: usize,
+    effects: Effects,
     port: Port,
     base: Option<OwnedSemaphorePermit>,
     pending: Option<(FrozenFrame, OwnedSemaphorePermit, Duration)>,
@@ -91,9 +176,7 @@ impl Display {
             display_code: 0,
             exit: None,
             title: String::new(),
-            events: VecDeque::new(),
-            lost: 0,
-            bytes: 0,
+            effects: Effects::default(),
             port,
             base: None,
             pending: None,
@@ -116,16 +199,7 @@ impl Display {
         let now = self.now();
         let through = *self.changed.borrow();
         let mut update = self.update.clone();
-        for item in self.events.drain(..) {
-            if item.sequence > after {
-                if item.expires > now {
-                    update.events.push(item.event);
-                } else {
-                    self.lost = self.lost.max(item.sequence);
-                }
-            }
-        }
-        self.bytes = 0;
+        let gap = self.effects.drain(after, now, &mut update.events);
         use moke_vt::engine::{VtScrollMode::*, VtScrollRoute};
         let routes = [Smart, Wheel, Arrows]
             .into_iter()
@@ -139,7 +213,7 @@ impl Display {
             routes,
             established: self.established,
             through,
-            gap: after < self.lost,
+            gap,
             title: self.title.clone(),
             update,
             stage: self.stage,
@@ -150,61 +224,32 @@ impl Display {
             failure: self.failure.clone(),
         }
     }
-    fn event(&mut self, event: EngineEvent) -> moke_vt::Result<()> {
-        use EngineEffect as E;
-        let bytes = 128
-            + match &event.effect {
-                E::Reply(bytes) => {
-                    if self.stage == Stage::Ready
-                        && self.queue.admit(self.stage, bytes.clone(), Source::Reply)
-                            != InputResult::Accepted
-                    {
-                        return Err(moke_vt::Error::Limit);
-                    }
-                    return Ok(());
-                }
-                E::Title(text) => {
-                    self.title = text.chars().take(1024).collect();
-                    return Ok(());
-                }
-                E::Clipboard { text, .. } => text.len(),
-                E::Directory { uri, .. } => uri.len(),
-                E::Notification(title, body) => title.as_ref().map_or(0, String::len) + body.len(),
-                E::Color { changes, .. } => changes.len() * 8,
-                _ => 0,
-            };
-        let sequence = *self.changed.borrow() + 1;
-        while self.events.len() >= 64 || self.bytes + bytes > 16384 {
-            let Some(old) = self.events.pop_front() else {
-                self.lost = sequence;
-                return Ok(());
-            };
-            self.bytes -= old.bytes;
-            self.lost = old.sequence;
+    pub(super) fn generated(&mut self, bytes: Vec<u8>, source: Source) {
+        if self.queue.admit(self.stage, bytes, source) != InputResult::Accepted {
+            let next = *self.changed.borrow() + 1;
+            self.effects.miss(next);
+            self.dirty();
         }
-        let Ok(permit) = self
-            .port
-            .effects
-            .clone()
-            .try_acquire_many_owned(bytes as u32)
-        else {
-            self.lost = sequence;
-            return Ok(());
-        };
-        self.bytes += bytes;
-        self.events.push_back(Queued {
-            sequence,
-            expires: self.now() + Duration::from_secs(5),
-            bytes,
-            event,
-            _permit: permit,
-        });
-        Ok(())
+    }
+    fn event(&mut self, event: EngineEvent) {
+        match event.effect {
+            EngineEffect::Reply(bytes) => {
+                if self.stage == Stage::Ready {
+                    self.generated(bytes, Source::Reply);
+                }
+            }
+            EngineEffect::Title(text) => self.title = text.chars().take(1024).collect(),
+            _ => {
+                let sequence = *self.changed.borrow() + 1;
+                self.effects
+                    .push(event, sequence, self.now(), &self.port.effects);
+            }
+        }
     }
     pub(super) fn apply(&mut self, m: Mutation) -> moke_vt::Result<()> {
         let mut update = self.terminal.apply_mutation(self.root.clone(), m)?;
         for event in update.events.drain(..) {
-            self.event(event)?;
+            self.event(event);
         }
         self.queue
             .invalidate_scroll(self.token, update.input_generation);
@@ -347,25 +392,23 @@ impl Display {
             self.pending = None;
         }
         // Account for native storage, wire and decoded rows across all sessions.
-        let available = self.port.frame_budget.available_permits().min(128 << 20);
-        if available < 6144 {
-            return Err(Error::Limit);
-        }
-        let mut permit = self
-            .port
-            .frame_budget
+        let budget = &self.port.frame_budget;
+        let mut permit = budget
             .clone()
-            .try_acquire_many_owned(available as u32)
+            .try_acquire_many_owned(0)
             .map_err(|_| Error::Limit)?;
-        let frame = self.terminal.freeze_frame(q, available / 3)?;
+        let frame = self.terminal.freeze_charged(q, 64 << 20, |bytes| {
+            let cost = u32::try_from(bytes * 3).map_err(|_| Error::Limit)?;
+            permit.merge(
+                budget
+                    .clone()
+                    .try_acquire_many_owned(cost)
+                    .map_err(|_| Error::Limit)?,
+            );
+            Ok(())
+        })?;
+        debug_assert_eq!(permit.num_permits(), frame.retained_bytes() * 3);
         self.binding = frame.stamp().binding;
-        let charge = frame.retained_bytes() * 3;
-        if charge > available {
-            self.terminal
-                .discard_frame(self.binding, frame.stamp().frame_id)?;
-            return Err(Error::Limit);
-        }
-        drop(permit.split(available - charge));
         self.pending = Some((frame.clone(), permit, self.now() + Duration::from_secs(5)));
         Ok(frame)
     }
@@ -394,4 +437,42 @@ impl Display {
 pub enum Input {
     Bytes(Vec<u8>),
     Encode(VtInput, usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn latest_clipboard_is_independent_and_a_lost_receipt_reports_a_gap() {
+        let mut effects = Effects::default();
+        let budget = Arc::new(tokio::sync::Semaphore::new(128));
+        let push = |effects: &mut Effects, sequence: i64, effect| {
+            effects.push(
+                EngineEvent { sequence, effect },
+                sequence as u64,
+                Duration::ZERO,
+                &budget,
+            )
+        };
+        let clip = |len| EngineEffect::Clipboard {
+            text: "x".repeat(len),
+            visibility_epoch: 3,
+            session_id: "s".into(),
+        };
+        push(&mut effects, 1, clip(20_000));
+        push(&mut effects, 2, EngineEffect::Bell);
+        assert_eq!(budget.available_permits(), 0);
+        push(&mut effects, 3, clip(1 << 20));
+        push(&mut effects, 4, clip((1 << 20) + 1));
+        let mut output = vec![];
+        assert!(effects.drain(0, Duration::ZERO, &mut output));
+        assert_eq!(output.len(), 2);
+        assert!(matches!(output[0].effect, EngineEffect::Bell));
+        assert!(matches!(&output[1].effect,EngineEffect::Clipboard{text,..} if text.len()==1<<20));
+        assert_eq!(budget.available_permits(), 128);
+        push(&mut effects, 5, EngineEffect::Bell);
+        assert!(!effects.drain(4, Duration::ZERO, &mut vec![]));
+        assert!(effects.drain(4, Duration::ZERO, &mut vec![]));
+        assert!(!effects.drain(5, Duration::ZERO, &mut vec![]));
+    }
 }

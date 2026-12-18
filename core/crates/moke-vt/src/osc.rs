@@ -4,7 +4,7 @@
 use super::{Effect, Signal, native::Native};
 use base64ct::{Base64, Base64Unpadded, Encoding};
 
-const MAX_CLIPBOARD: usize = 1 << 20;
+pub const MAX_CLIPBOARD: usize = 1 << 20;
 const MAX_OTHER: usize = 8192;
 // The pinned parser captures OSC 8 in 2048 bytes, including the NUL.
 // An invalid UTF-8 byte cannot be confused with an accepted UTF-8 URI.

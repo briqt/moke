@@ -62,6 +62,7 @@ pub enum Outcome {
     TimedOut,
     Abandoned,
     Denied,
+    EngineFault,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +425,11 @@ impl Ledger {
                 op,
                 outcome: reason,
             });
+        }
+        // Ready may already have been delivered. Its receipt is not the
+        // terminal outcome of an owner that subsequently failed.
+        if reason == Outcome::EngineFault {
+            e.outcome = reason;
         }
         if let Some(PlatformReply::Offer { resource }) = e.report {
             e.release_pending = true;

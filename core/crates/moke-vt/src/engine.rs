@@ -206,9 +206,14 @@ impl Snapshot {
 
 impl Terminal {
     fn assemble(&mut self, request: &VtFrameRequest) -> Result<Candidate> {
-        self.assemble_bounded(request, 64 << 20)
+        self.assemble_bounded(request, 64 << 20, |_| Ok(()))
     }
-    fn assemble_bounded(&mut self, request: &VtFrameRequest, limit: usize) -> Result<Candidate> {
+    fn assemble_bounded(
+        &mut self,
+        request: &VtFrameRequest,
+        limit: usize,
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Candidate> {
         let (raw, alternate) = self.screen;
         let history = self.depth(raw, alternate) as i32;
         let rows = i32::from(self.size.rows);
@@ -295,6 +300,7 @@ impl Terminal {
                 && p.palette == palette
                 && (p.flags ^ flags) & 4 == 0
         });
+        charge(2048 + request.session_id.len() + count as usize * std::mem::size_of::<FrameRow>())?;
         let mut snapshot = Snapshot {
             stamp,
             base_id: base.map_or(0, |p| p.stamp.frame_id),
@@ -369,6 +375,7 @@ impl Terminal {
             if retained > limit.min(64 << 20) {
                 return Err(Error::Limit);
             }
+            charge(payload.len() + marks.len() * std::mem::size_of::<Mark>())?;
             snapshot.rows.push(FrameRow {
                 stamp,
                 marks,
@@ -444,6 +451,17 @@ impl Terminal {
     /// Split the dirty generations here. Later writes belong to the next
     /// capture, even if the consumer has only read the first part.
     pub fn freeze_frame(&mut self, request: VtFrameRequest, limit: usize) -> Result<FrozenFrame> {
+        self.freeze_charged(request, limit, |_| Ok(()))
+    }
+
+    /// Charge only the header and rows being frozen. A failed reservation
+    /// leaves both the dirty baseline and the last confirmed frame intact.
+    pub fn freeze_charged(
+        &mut self,
+        request: VtFrameRequest,
+        limit: usize,
+        charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<FrozenFrame> {
         self.engine()?;
         if self.frames.frozen.is_some()
             || self.frames.candidate.is_some()
@@ -452,7 +470,7 @@ impl Terminal {
         {
             return Err(Error::Stale);
         }
-        let candidate = self.assemble_bounded(&request, limit)?;
+        let candidate = self.assemble_bounded(&request, limit, charge)?;
         self.native.as_mut().ok_or(Error::Closed)?.clean()?;
         self.exported = None;
         let f = &mut self.frames;

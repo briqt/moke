@@ -1455,7 +1455,19 @@ fn text_clusters_and_private_symbols_keep_distinct_borrow_rules() {
 fn frozen_parts_survive_activity_and_old_receipts_cannot_confirm_new_rows() {
     let mut t = terminal(8, 260);
     t.feed(b"a").unwrap();
-    let a = t.freeze_frame(request(0), 1 << 20).unwrap();
+    assert!(matches!(
+        t.freeze_charged(request(0), 1 << 20, |_| Err(Error::Limit)),
+        Err(Error::Limit)
+    ));
+    let mut charges = Vec::new();
+    let a = t
+        .freeze_charged(request(0), 1 << 20, |cost| {
+            charges.push(cost);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(charges.iter().sum::<usize>(), a.retained_bytes());
+    assert!(charges.iter().all(|&n| n < a.retained_bytes()));
     let first = a.part(0).unwrap();
     t.feed(b"\rb").unwrap();
     let old = decode(&[first, a.part(1).unwrap()], None).unwrap();

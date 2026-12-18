@@ -139,6 +139,7 @@ pub enum Outcome {
     TimedOut,
     Abandoned,
     Denied,
+    EngineFault,
 }
 
 #[uniffi::remote(Record)]
