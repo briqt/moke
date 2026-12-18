@@ -541,16 +541,9 @@ async fn operate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn panic_after_ready_closes_the_root_and_allows_disposal() {
+    fn test_start() -> Start {
         use moke_domain::{RouteAuth, RouteEndpoint};
-        let kernel = crate::Kernel::new();
-        let port = &kernel.port;
-        let op = OperationId {
-            instance: port.instance(),
-            serial: 1,
-        };
-        let spec = Start {
+        Start {
             id: "test".into(),
             epoch: 0,
             observer: None,
@@ -591,7 +584,63 @@ mod tests {
                 interrupted: String::new(),
                 command_exit: String::new(),
             },
+        }
+    }
+
+    #[test]
+    fn full_write_queue_keeps_the_latest_size_and_does_not_signal_a_view_gap() {
+        let kernel = crate::Kernel::new();
+        let mut d = Display::new(&test_start(), kernel.port.clone(), watch::channel(0).0).unwrap();
+        d.stage = Stage::Ready;
+        let context = Context::default();
+        for _ in 0..8192 {
+            d.generated(vec![1], Source::Reply);
+        }
+        assert_eq!(d.rejected_writes, 0);
+        d.generated(vec![2], Source::Reply);
+        d.generated(vec![3], Source::Login);
+        assert_eq!(d.rejected_writes, 2);
+        assert!(!d.snapshot(0).gap);
+        let mut size = d.size;
+        for cols in [100, 120] {
+            size.cols = cols;
+            d.control(Mutation::Resize { size, anchor: None }).unwrap();
+            assert_eq!(d.size, size);
+            assert_eq!(
+                d.terminal
+                    .read_rows(d.terminal.version(), 0, 1)
+                    .unwrap()
+                    .size
+                    .cols,
+                cols
+            );
+        }
+        let Some(Write::Resize(window)) = d.queue.take(context) else {
+            panic!("missing size")
         };
+        assert_eq!(window, pty(size));
+        for _ in 0..8192 {
+            assert!(matches!(
+                d.queue.take(context),
+                Some(Write::Data(_, Source::Reply))
+            ));
+        }
+        assert!(d.queue.take(context).is_none());
+        assert_eq!(
+            d.input(Input::Bytes(vec![1]), Source::User),
+            InputResult::Accepted
+        );
+    }
+
+    #[test]
+    fn panic_after_ready_closes_the_root_and_allows_disposal() {
+        let kernel = crate::Kernel::new();
+        let port = &kernel.port;
+        let op = OperationId {
+            instance: port.instance(),
+            serial: 1,
+        };
+        let spec = test_start();
         kernel.handle().block_on(async {
             tokio::time::timeout(Duration::from_secs(5), async {
                 assert_eq!(
@@ -609,22 +658,6 @@ mod tests {
                 port.dispatch(move |l, _| l.connected(op)).await.unwrap();
                 let ready = port.next_control().await.unwrap();
                 assert!(port.ack(op.instance, ready.sequence).await.unwrap());
-                let status = session
-                    .turn(|d| {
-                        d.stage = Stage::Ready;
-                        d.generated(vec![0; crate::rules::REPLIES + 1], Source::Reply);
-                        let first = d.snapshot(0);
-                        d.generated(vec![0; crate::rules::INPUT + 1], Source::Login);
-                        let second = d.snapshot(first.through);
-                        (
-                            first.gap,
-                            second.gap,
-                            d.input(Input::Bytes(vec![1]), Source::User),
-                        )
-                    })
-                    .await
-                    .unwrap();
-                assert_eq!(status, (true, true, InputResult::Accepted));
                 assert!(
                     session
                         .turn::<()>(|_| panic!("injected failure"))

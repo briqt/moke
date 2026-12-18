@@ -71,22 +71,17 @@ pub enum Write {
 }
 #[derive(Default)]
 pub struct Writes {
-    items: VecDeque<Write>,
+    items: VecDeque<(Vec<u8>, Source)>,
+    // Keep only the latest geometry while a previous write is in flight.
+    pending_size: Option<Pty>,
     bytes: usize,
     replies: usize,
     scroll: usize,
     batches: usize,
 }
 impl Writes {
-    pub fn resize(&mut self, size: Pty) -> InputResult {
-        if let Some(Write::Resize(last)) = self.items.back_mut() {
-            *last = size;
-        } else if self.items.len() >= 8192 {
-            return InputResult::Busy;
-        } else {
-            self.items.push_back(Write::Resize(size));
-        }
-        InputResult::Accepted
+    pub fn resize(&mut self, size: Pty) {
+        self.pending_size = Some(size);
     }
     pub fn admit(&mut self, stage: Stage, bytes: Vec<u8>, source: Source) -> InputResult {
         if stage != Stage::Ready {
@@ -119,12 +114,12 @@ impl Writes {
             self.batches += 1;
         }
         *used += n;
-        self.items.push_back(Write::Data(bytes, source));
+        self.items.push_back((bytes, source));
         InputResult::Accepted
     }
     pub fn invalidate_scroll(&mut self, token: u64, mode: i64) {
         self.items.retain(|w| match w {
-            Write::Data(data, Source::Scroll(t, m)) if (*t, *m) != (token, mode) => {
+            (data, Source::Scroll(t, m)) if (*t, *m) != (token, mode) => {
                 self.batches -= 1;
                 self.scroll -= data.len();
                 false
@@ -133,23 +128,24 @@ impl Writes {
         });
     }
     pub fn take(&mut self, context: Context) -> Option<Write> {
-        while let Some(item) = self.items.pop_front() {
-            if let Write::Data(bytes, source) = &item {
-                match source {
-                    Source::Reply => self.replies -= bytes.len(),
-                    Source::Scroll(..) => {
-                        self.scroll -= bytes.len();
-                        self.batches -= 1;
-                    }
-                    _ => self.bytes -= bytes.len(),
+        if let Some(size) = self.pending_size.take() {
+            return Some(Write::Resize(size));
+        }
+        while let Some((bytes, source)) = self.items.pop_front() {
+            match source {
+                Source::Reply => self.replies -= bytes.len(),
+                Source::Scroll(..) => {
+                    self.scroll -= bytes.len();
+                    self.batches -= 1;
                 }
-                if let Source::Attachment(expected) = source
-                    && (!context.visible || context != *expected)
-                {
-                    continue;
-                }
+                _ => self.bytes -= bytes.len(),
             }
-            return Some(item);
+            if let Source::Attachment(expected) = source
+                && (!context.visible || context != expected)
+            {
+                continue;
+            }
+            return Some(Write::Data(bytes, source));
         }
         None
     }

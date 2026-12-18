@@ -777,6 +777,7 @@
     <string name="attach_session_gone">会话已断开</string>
     <string name="attach_insert">插入路径</string>
     <string name="terminal_copy_failed">未能复制选中内容，请重试。</string>
+    <string name="terminal_frame_too_large">当前终端画面过大，无法显示。</string>
     <string name="terminal_input_rejected">输入未能发送。</string>
     <string name="attach_insert_failed">无法插入路径，请重试或复制路径。</string>
     <string name="attach_copy_failed">复制路径失败，请重试。</string>

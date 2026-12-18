@@ -21,6 +21,7 @@ pub enum Error {
     Stale,
     Bounds,
     Limit,
+    FrameBusy,
     Native,
     Unavailable,
 }

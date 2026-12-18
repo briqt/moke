@@ -34,6 +34,9 @@ pub struct Port {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed;
 
+#[cfg(feature = "vt")]
+pub(crate) const FRAME_BUDGET: usize = 128 << 20;
+
 const SLOTS: usize = 128;
 const QUEUE: usize = 64;
 const MAX_TITLE: usize = 4096;
@@ -55,7 +58,7 @@ impl Port {
             #[cfg(feature = "vt")]
             effects: Arc::new(tokio::sync::Semaphore::new(256 << 10)),
             #[cfg(feature = "vt")]
-            frame_budget: Arc::new(tokio::sync::Semaphore::new(128 << 20)),
+            frame_budget: Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET)),
             #[cfg(feature = "vt")]
             clock,
             id,

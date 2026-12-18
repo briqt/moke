@@ -3,11 +3,39 @@
 
 //! The terminal has one mutable owner. Only frozen rows leave its inbox.
 use super::*;
+use crate::port::FRAME_BUDGET;
 use moke_vt::engine::{
     EngineEffect, EngineEvent, EngineUpdate, FrozenFrame, VtFrameRequest, VtFrameStamp, VtInput,
 };
 use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
+
+const FRAME_COPIES: usize = 3;
+
+// A confirmed base stays pinned until the candidate is acknowledged. No
+// other session can free those bytes for us, so only external pressure is retryable.
+fn charge_frame(
+    budget: &Arc<tokio::sync::Semaphore>,
+    permit: &mut OwnedSemaphorePermit,
+    base: usize,
+    bytes: usize,
+) -> moke_vt::Result<()> {
+    use moke_vt::Error;
+    let remaining = FRAME_BUDGET
+        .saturating_sub(base)
+        .saturating_sub(permit.num_permits());
+    if bytes > remaining / FRAME_COPIES {
+        return Err(Error::Limit);
+    }
+    let cost = (bytes * FRAME_COPIES) as u32;
+    permit.merge(
+        budget
+            .clone()
+            .try_acquire_many_owned(cost)
+            .map_err(|_| Error::FrameBusy)?,
+    );
+    Ok(())
+}
 
 pub struct Snapshot {
     pub routes: Vec<moke_vt::engine::VtScrollRoute>,
@@ -60,15 +88,14 @@ impl Effects {
                         self.miss(sequence);
                         return;
                     }
-                    if let Some(old) = self.clipboard.replace(Queued {
+                    // A newer clipboard value supersedes the previous one by design.
+                    self.clipboard = Some(Queued {
                         sequence,
                         expires,
                         event,
                         bytes: 0,
                         _permit: None,
-                    }) {
-                        self.miss(old.sequence);
-                    }
+                    });
                     return;
                 }
                 E::Directory { uri, .. } => uri.len(),
@@ -140,6 +167,7 @@ pub struct Display {
     title: String,
     update: EngineUpdate,
     effects: Effects,
+    pub(super) rejected_writes: u64,
     port: Port,
     base: Option<OwnedSemaphorePermit>,
     pending: Option<(FrozenFrame, OwnedSemaphorePermit, Duration)>,
@@ -179,6 +207,7 @@ impl Display {
             exit: None,
             title: String::new(),
             effects: Effects::default(),
+            rejected_writes: 0,
             port,
             base: None,
             pending: None,
@@ -228,9 +257,7 @@ impl Display {
     }
     pub(super) fn generated(&mut self, bytes: Vec<u8>, source: Source) {
         if self.queue.admit(self.stage, bytes, source) != InputResult::Accepted {
-            let next = *self.changed.borrow() + 1;
-            self.effects.miss(next);
-            self.dirty();
+            self.rejected_writes = self.rejected_writes.saturating_add(1);
         }
     }
     fn event(&mut self, event: EngineEvent) {
@@ -293,19 +320,21 @@ impl Display {
         Ok(())
     }
     pub fn control(&mut self, m: Mutation) -> moke_vt::Result<Option<moke_vt::Point>> {
-        match &m {
-            Mutation::Resize { size, .. } => {
-                if self.stage == Stage::Ready
-                    && self.queue.resize(pty(*size)) != InputResult::Accepted
-                {
-                    return Err(moke_vt::Error::Limit);
+        match m {
+            Mutation::Resize { size, anchor } => {
+                let anchor = anchor.filter(|p| {
+                    p.col < self.size.cols
+                        && (-self.update.history..i32::from(self.size.rows)).contains(&p.row)
+                });
+                self.apply(Mutation::Resize { size, anchor })?;
+                self.size = size;
+                if self.stage == Stage::Ready {
+                    self.queue.resize(pty(size));
                 }
-                self.size = *size;
             }
-            Mutation::Reset | Mutation::Palette(_) | Mutation::CursorStyle(_) => {}
+            Mutation::Reset | Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,
             _ => return Err(moke_vt::Error::Bounds),
         }
-        self.apply(m)?;
         Ok(self.update.anchor)
     }
     pub fn insert(
@@ -399,17 +428,15 @@ impl Display {
             .clone()
             .try_acquire_many_owned(0)
             .map_err(|_| Error::Limit)?;
-        let frame = self.terminal.freeze_charged(q, 64 << 20, |bytes| {
-            let cost = u32::try_from(bytes * 3).map_err(|_| Error::Limit)?;
-            permit.merge(
-                budget
-                    .clone()
-                    .try_acquire_many_owned(cost)
-                    .map_err(|_| Error::Limit)?,
-            );
-            Ok(())
+        let base = self
+            .base
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits);
+        let limit = (FRAME_BUDGET - base) / FRAME_COPIES;
+        let frame = self.terminal.freeze_charged(q, limit, |bytes| {
+            charge_frame(budget, &mut permit, base, bytes)
         })?;
-        debug_assert_eq!(permit.num_permits(), frame.retained_bytes() * 3);
+        debug_assert_eq!(permit.num_permits(), frame.retained_bytes() * FRAME_COPIES);
         self.binding = frame.stamp().binding;
         self.pending = Some((frame.clone(), permit, self.now() + Duration::from_secs(5)));
         Ok(frame)
@@ -445,6 +472,29 @@ pub enum Input {
 mod tests {
     use super::*;
     #[test]
+    fn frame_pressure_is_temporary_only_when_other_owners_can_release_enough() {
+        use moke_vt::Error;
+        let budget = Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET));
+        let mut permit = budget.clone().try_acquire_many_owned(0).unwrap();
+        let max = FRAME_BUDGET / FRAME_COPIES;
+        assert_eq!(
+            charge_frame(&budget, &mut permit, 0, max + 1),
+            Err(Error::Limit)
+        );
+        let other = budget.clone().try_acquire_many_owned(3).unwrap();
+        assert_eq!(
+            charge_frame(&budget, &mut permit, 0, max),
+            Err(Error::FrameBusy)
+        );
+        drop(other);
+        charge_frame(&budget, &mut permit, 0, max).unwrap();
+        assert_eq!(charge_frame(&budget, &mut permit, 0, 1), Err(Error::Limit));
+        drop(permit);
+        let mut next = budget.clone().try_acquire_many_owned(0).unwrap();
+        assert_eq!(charge_frame(&budget, &mut next, 3, max), Err(Error::Limit));
+    }
+
+    #[test]
     fn latest_clipboard_is_independent_and_a_lost_receipt_reports_a_gap() {
         let mut effects = Effects::default();
         let budget = Arc::new(tokio::sync::Semaphore::new(128));
@@ -465,13 +515,14 @@ mod tests {
         push(&mut effects, 2, EngineEffect::Bell);
         assert_eq!(budget.available_permits(), 0);
         push(&mut effects, 3, clip(1 << 20));
-        push(&mut effects, 4, clip((1 << 20) + 1));
         let mut output = vec![];
-        assert!(effects.drain(0, Duration::ZERO, &mut output));
+        assert!(!effects.drain(0, Duration::ZERO, &mut output));
         assert_eq!(output.len(), 2);
         assert!(matches!(output[0].effect, EngineEffect::Bell));
         assert!(matches!(&output[1].effect,EngineEffect::Clipboard{text,..} if text.len()==1<<20));
         assert_eq!(budget.available_permits(), 128);
+        push(&mut effects, 4, clip((1 << 20) + 1));
+        assert!(effects.drain(3, Duration::ZERO, &mut vec![]));
         push(&mut effects, 5, EngineEffect::Bell);
         assert!(!effects.drain(4, Duration::ZERO, &mut vec![]));
         assert!(effects.drain(4, Duration::ZERO, &mut vec![]));

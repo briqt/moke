@@ -32,6 +32,7 @@ internal class KernelScreen(
     private var fetching = false
     private var clipboardSequence = 0L
     private var retryMillis = 16L
+    private var oversized = false
     private var dead = false
     private var blink = false
     private var blinkOn = true
@@ -50,7 +51,7 @@ internal class KernelScreen(
     private fun publishContext() {
         val snapshot = context()
         val generation = token
-        if (!dead) transport.dispatch { it.changeContext(snapshot, generation) }
+        if (!dead) transport.control(ScreenCommand.CONTEXT) { it.changeContext(snapshot, generation) }
     }
     fun inputChanged() { inputs++; publishContext() }
     fun paneChanged(revision: Long) {
@@ -163,6 +164,7 @@ internal class KernelScreen(
                         native.confirm(image.stamp)
                         if (owner != binding || dead) continue
                         retryMillis = 16L
+                        oversized = false
                         base = image
                         val selected = selection
                         if (selected != null && selected.spans == null && applied === selected) {
@@ -179,8 +181,13 @@ internal class KernelScreen(
                         full = true
                         when {
                             failure is VtException.Closed || failure is KernelException.Closed -> return@launch
-                            old != null -> dirty = true
                             failure is VtException.Limit -> {
+                                // Only a new viewport or screen update can make this frame fit.
+                                if (!oversized) transport.frameTooLarge()
+                                oversized = true
+                            }
+                            old != null -> dirty = true
+                            failure is VtException.FrameBusy -> {
                                 // The last change may already be behind us. Retry even for a still screen.
                                 delay(retryMillis)
                                 retryMillis = (retryMillis * 2).coerceAtMost(500L)
@@ -215,7 +222,7 @@ internal class KernelScreen(
         this.binding = 0
         retired = binding
         visibilityChanged()
-        transport.dispatch { it.detach(binding) }
+        transport.control(ScreenCommand.DETACH) { it.detach(binding) }
         shown = null
         base = null
         full = true
@@ -264,19 +271,19 @@ internal class KernelScreen(
         return image.lines.joinToString("\n") { String(it.bytes, ROW_HEADER, it.units * 2, Charsets.UTF_16LE).trimEnd() }
     }
     fun cursor() = (client.terminalCursorStyle ?: DrawSource.BLOCK).coerceIn(0,2).toUByte()
-    private fun change(mutation: VtMutation) {
-        transport.dispatch { it.control(mutation) }
+    private fun change(kind: ScreenCommand, mutation: VtMutation) {
+        transport.control(kind) { it.control(mutation) }
     }
-    override fun setCursorStyle() = change(VtMutation.CursorStyle(cursor()))
-    override fun reset() = change(VtMutation.Reset)
-    override fun resetPalette() = change(VtMutation.Palette(TerminalColors.COLOR_SCHEME.mDefaultColors.toList()))
+    override fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
+    override fun reset() = change(ScreenCommand.RESET, VtMutation.Reset)
+    override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalColors.COLOR_SCHEME.mDefaultColors.toList()))
     override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
     override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
     override fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         size = VtSize(columns,rows,cellWidth,cellHeight)
         val next = VtMutation.Resize(size, anchor)
         val owner = binding
-        transport.dispatch { native ->
+        transport.control(ScreenCommand.RESIZE) { native ->
             val moved = native.control(next)
             if (moved != null) withContext(Dispatchers.Main) {
                 if (owner == binding && size == next.size) (client as? TerminalController)?.view?.setTopRow(moved.row)

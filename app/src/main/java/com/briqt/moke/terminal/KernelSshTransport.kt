@@ -26,6 +26,9 @@ internal fun Context.sshDisconnectText(reason: String?): String {
     return if (reason.isNullOrBlank() || reason == reset) reset else localized(R.string.ssh_connection_lost, reason)
 }
 
+internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR }
+private typealias TerminalCommand = suspend (TerminalHandle) -> Unit
+
 /** Only the application owns this adapter. The view can detach at any time. */
 internal class KernelSshTransport(
     private val host: HostSummary,
@@ -56,7 +59,10 @@ internal class KernelSshTransport(
     override val tmuxOwnerRequired = false
     var onEstablished: (() -> Unit)? = null
     private lateinit var engine: KernelScreen
-    private val commands = Channel<suspend (TerminalHandle) -> Unit>(256)
+    private val commands = Channel<TerminalCommand>(256)
+    // A bounded tail for control state under pressure. Later input must not
+    // overtake a pending change, even if the consumer just freed a slot.
+    private val pendingControl = linkedMapOf<ScreenCommand, TerminalCommand>()
     private val pendingBytes = AtomicInteger()
     private val done = CompletableDeferred<Unit>()
     private val nextWarning = AtomicLong()
@@ -119,12 +125,12 @@ internal class KernelSshTransport(
                 commandPump = launch {
                     for (action in commands) {
                         if (closed.get()) break
+                        refill()
                         try {
                             action(terminal)
-                        } catch (failure: Exception) {
-                            // A rejected command does not change the session lifecycle.
+                        } catch (_: Exception) {
+                            // Only input admission results warrant an input warning.
                             currentCoroutineContext().ensureActive()
-                            if (failure is VtException.Limit) rejected()
                         }
                     }
                 }
@@ -191,8 +197,27 @@ internal class KernelSshTransport(
         }
     }
 
-    fun dispatch(action: suspend (TerminalHandle) -> Unit): Boolean =
-        !closed.get() && commands.trySend(action).isSuccess
+    fun dispatch(action: TerminalCommand): Boolean = synchronized(pendingControl) {
+        !closed.get() && pendingControl.isEmpty() && commands.trySend(action).isSuccess
+    }
+
+    fun control(kind: ScreenCommand, action: TerminalCommand) = synchronized(pendingControl) {
+        if (closed.get()) return@synchronized
+        if (pendingControl.isEmpty() && commands.trySend(action).isSuccess) return@synchronized
+        // Move the newest value to the end to preserve order across different changes.
+        pendingControl.remove(kind)
+        pendingControl[kind] = action
+    }
+
+    private fun refill() = synchronized(pendingControl) {
+        if (pendingControl.isEmpty()) return@synchronized
+        val iterator = pendingControl.values.iterator()
+        while (iterator.hasNext() && commands.trySend(iterator.next()).isSuccess) iterator.remove()
+    }
+
+    fun frameTooLarge() {
+        if (!closed.get()) Toast.makeText(app, app.localized(R.string.terminal_frame_too_large), Toast.LENGTH_SHORT).show()
+    }
 
     fun paneChanged(revision: Long) {
         bridge.scope.launch(Dispatchers.Main.immediate) {
@@ -271,7 +296,10 @@ internal class KernelSshTransport(
         if (!closed.compareAndSet(false, true)) return
         ready = false
         attempt.cancel()
-        commands.close()
+        synchronized(pendingControl) {
+            pendingControl.clear()
+            commands.close()
+        }
         done.complete(Unit)
         handle?.let { terminal ->
             bridge.scope.launch {

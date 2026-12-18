@@ -11,6 +11,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.terminal.sftp.SftpSession
 import java.net.Socket
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -121,11 +122,29 @@ class KernelTerminalTest {
             val screen = next.emulator as KernelScreen
             screen.viewport(1,0,0f)
             until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
-            screen.detachView(1)
             val current = second.transport as KernelSshTransport
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Stale() })
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Limit() })
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Closed() })
+            val entered = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            assertTrue(current.dispatch { entered.complete(Unit); resume.await() })
+            try {
+                until("pump suspended") { entered.isCompleted }
+                repeat(256) { assertTrue(current.dispatch {}) }
+                assertFalse(current.dispatch {})
+                screen.visibilityChanged()
+                next.updateSize(90, 24, 8, 16)
+                screen.resetPalette()
+                next.updateSize(92, 24, 8, 16)
+            } finally {
+                resume.complete(Unit)
+            }
+            until("latest size after congestion") {
+                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.columns() == 92
+            }
+            assertNull(ShadowToast.getTextOfLatestToast())
+            screen.detachView(1)
             current.submit("go", true)
             until("remote exit") { !next.isRunning }
             assertEquals(0,next.exitStatus)
