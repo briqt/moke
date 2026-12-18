@@ -237,7 +237,13 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
                 ConnectOptions::default(),
                 Arc::new(Peer),
             );
-            check(session.connect().await.unwrap()).await;
+            check(
+                session
+                    .connect(moke_ssh::runtime::executor())
+                    .await
+                    .unwrap(),
+            )
+            .await;
             task.await.unwrap();
         })
         .await
@@ -751,7 +757,7 @@ async fn with_jump(
             ConnectOptions::default(),
             Arc::new(Peer),
         );
-        let (jump, session) = tokio::join!(server, connect.connect());
+        let (jump, session) = tokio::join!(server, connect.connect(moke_ssh::runtime::executor()));
         let jump = jump.unwrap();
         let session = session.unwrap();
         assert!(session.alive());

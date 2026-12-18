@@ -46,7 +46,7 @@ async fn connect_at(addr: &str) -> (SshSession, SftpClient) {
         user: std::env::var("MOKE_SSH_IT_USER").unwrap(),
     };
     let session = SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Fixture))
-        .connect()
+        .connect(moke_ssh::runtime::executor())
         .await
         .unwrap();
     let client = session.open_sftp().await.unwrap();

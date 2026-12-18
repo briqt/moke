@@ -301,7 +301,9 @@ impl SshConnect {
     }
 
     pub fn connect(&self) -> Result<Arc<SshConnection>, SshError> {
-        Ok(Arc::new(SshConnection(block_on(self.0.connect())?)))
+        Ok(Arc::new(SshConnection(block_on(
+            self.0.connect(ssh::runtime::executor()),
+        )?)))
     }
 }
 

@@ -23,7 +23,8 @@ use russh_sftp::protocol::{FileAttributes, Name, OpenFlags, SftpHandle, StatusCo
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use crate::{SshError, runtime, session::Stop};
+use crate::runtime::SshExecutor;
+use crate::{SshError, session::Stop};
 
 const MAX_BATCH: usize = 2 * 1024 * 1024;
 const BLOCK: usize = 32 * 1024;
@@ -77,6 +78,7 @@ fn single_name(name: Name) -> Result<String, SshError> {
 }
 
 struct State {
+    executor: SshExecutor,
     transport: TransportStatus,
     raw: RawSftpSession,
     connection: Stop,
@@ -89,10 +91,10 @@ struct State {
 
 impl State {
     fn new(
+        executor: SshExecutor,
         raw: RawSftpSession,
         transport: TransportStatus,
-        connection: Stop,
-        jump: Stop,
+        route: (Stop, Stop),
         limits: Limits,
         posix_rename: bool,
         idle_secs: u64,
@@ -101,10 +103,11 @@ impl State {
         // upper bound must accommodate a whole window on a sequential peer.
         raw.set_timeout(idle_secs * WINDOW as u64);
         Self {
+            executor,
             raw,
             transport,
-            connection,
-            jump,
+            connection: route.0,
+            jump: route.1,
             closed: Stop::new(),
             limits,
             posix_rename,
@@ -136,8 +139,12 @@ impl State {
 pub struct SftpClient(Arc<State>);
 
 impl SftpClient {
+    pub fn executor(&self) -> &SshExecutor {
+        &self.0.executor
+    }
     pub(crate) async fn start(
         mut channel: Channel<Msg>,
+        executor: SshExecutor,
         connection: Stop,
         jump: Stop,
     ) -> Result<Self, SshError> {
@@ -169,10 +176,10 @@ impl SftpClient {
             Limits::default()
         };
         Ok(Self(Arc::new(State::new(
+            executor,
             raw,
             transport,
-            connection,
-            jump,
+            (connection, jump),
             limits,
             supports(extensions::POSIX_RENAME),
             TIMEOUT_SECS,
@@ -427,6 +434,9 @@ impl<T, E: Into<SshError>, F: Future<Output = Result<T, E>>> Window<F> {
 }
 
 impl SftpFile {
+    pub fn executor(&self) -> &SshExecutor {
+        &self.state.executor
+    }
     pub async fn stat(&self) -> Result<SftpAttrs, SshError> {
         self.state
             .run(async {
@@ -564,7 +574,7 @@ impl Drop for SftpFile {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.get_mut().take() {
             let state = self.state.clone();
-            runtime::runtime().spawn(async move {
+            self.state.executor.spawn(async move {
                 let _ = state
                     .run(async {
                         state.raw.close(handle).await?;

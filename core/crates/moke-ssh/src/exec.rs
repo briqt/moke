@@ -9,8 +9,9 @@ use std::time::Duration;
 use russh::{Channel, ChannelMsg, client};
 use tokio::time::timeout;
 
+use crate::runtime::SshExecutor;
 use crate::session::Stop;
-use crate::{IoKind, SshError, runtime};
+use crate::{IoKind, SshError};
 
 const OUTPUT_LIMIT: usize = 262_144;
 
@@ -44,14 +45,23 @@ impl Output {
 }
 
 pub struct ExecChannel {
+    executor: SshExecutor,
     channel: Mutex<Option<Channel<client::Msg>>>,
     connection: Stop,
     closed: Stop,
 }
 
 impl ExecChannel {
-    pub(crate) fn new(channel: Channel<client::Msg>, connection: Stop) -> Self {
+    pub fn executor(&self) -> &SshExecutor {
+        &self.executor
+    }
+    pub(crate) fn new(
+        executor: SshExecutor,
+        channel: Channel<client::Msg>,
+        connection: Stop,
+    ) -> Self {
         Self {
+            executor,
             channel: Mutex::new(Some(channel)),
             connection,
             closed: Stop::new(),
@@ -79,7 +89,7 @@ impl ExecChannel {
             }
         };
         if !matches!(result, Ok(ExecOutcome::Closed { .. })) {
-            close_channel(channel);
+            close_channel(&self.executor, channel);
         }
         result
     }
@@ -87,7 +97,7 @@ impl ExecChannel {
     pub fn close(&self) {
         self.closed.cancel();
         if let Some(channel) = self.channel.lock().unwrap().take() {
-            close_channel(channel);
+            close_channel(&self.executor, channel);
         }
     }
 }
@@ -98,11 +108,11 @@ impl Drop for ExecChannel {
     }
 }
 
-fn close_channel(channel: Channel<client::Msg>) {
+fn close_channel(executor: &SshExecutor, channel: Channel<client::Msg>) {
     // Unblock the session reader before queuing CLOSE on a busy connection.
     let (reader, writer) = channel.split();
     drop(reader);
-    runtime::runtime().spawn(async move {
+    executor.spawn(async move {
         // The caller has already returned. Allow a congested sender to recover
         // while still bounding the lifetime of this detached task.
         let _ = timeout(Duration::from_secs(30), writer.close()).await;

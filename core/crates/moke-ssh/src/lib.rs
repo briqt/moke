@@ -3,7 +3,7 @@
 
 //! SSH client core built on `russh`.
 //!
-//! The crate owns the async runtime, the transport and the protocol state; callers only see
+//! The crate owns transport and protocol state on an injected executor; callers only see
 //! the types defined here, so `russh` / `russh-sftp` types never cross the crate boundary and
 //! upstream API changes stay contained in this crate.
 

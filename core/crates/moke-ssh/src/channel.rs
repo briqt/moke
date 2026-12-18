@@ -15,14 +15,15 @@ use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client::Msg};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
-use crate::{IoKind, SshError, runtime, session::Stop};
+use crate::runtime::SshExecutor;
+use crate::{IoKind, SshError, session::Stop};
 
 const MAX_READ: usize = 1024 * 1024;
 const FORWARD_LIMIT: usize = 16 * 1024 * 1024;
-static FORWARDS: ForwardBudget = ForwardBudget::new(64 * 1024 * 1024);
+
 const TERMINAL_LIMIT: usize = 2 * 1024 * 1024;
 const JUMP_LIMIT: usize = 512 * 1024;
 // Leave room for window adjustments behind in-flight encrypted output when
@@ -30,7 +31,7 @@ const JUMP_LIMIT: usize = 512 * 1024;
 const JUMP_WRITE_LIMIT: usize = 8 * 1024 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
 // Only completed forwards may keep their receiver alive for a late CLOSE.
-static CLOSE_WAITERS: Semaphore = Semaphore::const_new(64);
+
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
@@ -129,14 +130,14 @@ impl Pending {
 
 // Each inbox owns its unread bytes. Atomic reservations keep normal traffic
 // independent; only admission under pressure needs a cross-stream scan.
-struct ForwardBudget {
+pub(crate) struct ForwardBudget {
     limit: usize,
     used: AtomicUsize,
     streams: StateLock<Vec<Weak<Inbox>>>,
 }
 
 impl ForwardBudget {
-    const fn new(limit: usize) -> Self {
+    pub(crate) const fn new(limit: usize) -> Self {
         Self {
             limit,
             used: AtomicUsize::new(0),
@@ -217,11 +218,11 @@ impl ForwardBudget {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Flow {
     Terminal,
     Jump,
-    Forward(&'static ForwardBudget),
+    Forward(Arc<ForwardBudget>),
 }
 
 struct Inbox {
@@ -235,7 +236,7 @@ struct Inbox {
 
 impl Drop for Inbox {
     fn drop(&mut self) {
-        if let Flow::Forward(budget) = self.flow {
+        if let Flow::Forward(budget) = &self.flow {
             budget
                 .used
                 .fetch_sub(self.state.get_mut().unwrap().unread, Ordering::Relaxed);
@@ -257,7 +258,7 @@ impl Inbox {
             writing: AtomicBool::new(false),
             evicted: Stop::new(),
         });
-        if let Flow::Forward(budget) = flow {
+        if let Flow::Forward(budget) = &inbox.flow {
             let mut streams = budget.streams.lock().unwrap();
             streams.retain(|stream| stream.strong_count() > 0);
             streams.push(Arc::downgrade(&inbox));
@@ -266,7 +267,7 @@ impl Inbox {
     }
 
     async fn push(&self, mut data: &[u8]) -> Result<(), SshError> {
-        if let Flow::Forward(budget) = self.flow {
+        if let Flow::Forward(budget) = &self.flow {
             return budget.push(self, data);
         }
         while !data.is_empty() {
@@ -334,7 +335,7 @@ impl Inbox {
                 let mut pending = self.state.lock().unwrap();
                 if pending.unread != 0 {
                     let bytes = pending.take(max);
-                    if let Flow::Forward(budget) = self.flow {
+                    if let Flow::Forward(budget) = &self.flow {
                         budget.used.fetch_sub(bytes.len(), Ordering::Relaxed);
                     } else {
                         self.space.notify_one();
@@ -353,6 +354,7 @@ impl Inbox {
 }
 
 struct Stream {
+    executor: SshExecutor,
     connection: Stop,
     closed: Stop,
     finished: Stop,
@@ -379,10 +381,16 @@ async fn close_writer(connection: &Stop, writer: &ChannelWriteHalf<Msg>) {
 }
 
 impl Stream {
-    fn pair(channel: Channel<Msg>, connection: Stop, flow: Flow) -> (Self, Pump) {
+    fn pair(
+        executor: SshExecutor,
+        channel: Channel<Msg>,
+        connection: Stop,
+        flow: Flow,
+    ) -> (Self, Pump) {
         let (channel, writer) = channel.split();
         let inbox = Inbox::new(flow);
         let stream = Self {
+            executor,
             connection,
             closed: Stop::new(),
             finished: Stop::new(),
@@ -403,13 +411,14 @@ impl Stream {
         let close_sent = self.close_sent.clone();
         let evicted = self.inbox.evicted.clone();
         let finished = self.finished.clone();
-        tokio::spawn(async move {
+        let executor = self.executor.clone();
+        self.executor.spawn(async move {
             // Keep draining after both EOFs. A real peer CLOSE lets the SSH
             // session reply and remove its channel reference. Locally sending
             // CLOSE first can leave that reference alive until disconnect.
             let close_deadline = async {
                 finished.cancelled().await;
-                if let Ok(_permit) = CLOSE_WAITERS.try_acquire() {
+                if let Ok(_permit) = executor.close_waiters().try_acquire() {
                     sleep(CLOSE_WAIT).await;
                 }
             };
@@ -511,7 +520,7 @@ impl Stream {
         {
             let writer = self.writer.clone();
             let connection = self.connection.clone();
-            runtime::runtime().spawn(async move {
+            self.executor.spawn(async move {
                 close_writer(&connection, &writer).await;
             });
         }
@@ -592,10 +601,11 @@ impl Pump {
 /// A nested SSH session can spend an entire window waiting for writes. Keep
 /// draining the outer channel independently so its window updates can arrive.
 pub(crate) fn jump_stream(
+    executor: SshExecutor,
     channel: Channel<Msg>,
     connection: Stop,
 ) -> impl AsyncRead + AsyncWrite + Unpin + Send {
-    let (stream, pump) = Stream::pair(channel, connection, Flow::Jump);
+    let (stream, pump) = Stream::pair(executor, channel, connection, Flow::Jump);
     let writer = stream.writer.make_writer();
     let closed = stream.peer_closed.clone();
     stream.start(pump, false);
@@ -676,13 +686,17 @@ impl AsyncWrite for JumpStream {
 pub struct ShellChannel(Stream);
 
 impl ShellChannel {
+    pub fn executor(&self) -> &SshExecutor {
+        &self.0.executor
+    }
     pub(crate) async fn start(
+        executor: SshExecutor,
         channel: Channel<Msg>,
         connection: Stop,
         pty: Pty,
         command: Option<&str>,
     ) -> Result<Self, SshError> {
-        let (stream, mut pump) = Stream::pair(channel, connection, Flow::Terminal);
+        let (stream, mut pump) = Stream::pair(executor, channel, connection, Flow::Terminal);
         stream
             .writer
             .request_pty(
@@ -731,8 +745,16 @@ impl ShellChannel {
 pub struct ByteStream(Stream);
 
 impl ByteStream {
-    pub(crate) fn new(channel: Channel<Msg>, connection: Stop) -> Self {
-        let (stream, pump) = Stream::pair(channel, connection, Flow::Forward(&FORWARDS));
+    pub fn executor(&self) -> &SshExecutor {
+        &self.0.executor
+    }
+    pub(crate) fn new(executor: SshExecutor, channel: Channel<Msg>, connection: Stop) -> Self {
+        let (stream, pump) = Stream::pair(
+            executor.clone(),
+            channel,
+            connection,
+            Flow::Forward(executor.forwards()),
+        );
         stream.start(pump, false);
         Self(stream)
     }
@@ -744,10 +766,11 @@ impl ByteStream {
         let closed = self.0.closed.clone();
         let finished = self.0.finished.clone();
         let connection = self.0.connection.clone();
-        runtime::runtime().spawn(async move {
+        let executor = self.0.executor.clone();
+        self.0.executor.spawn(async move {
             tokio::select! {
                 biased;
-                _ = evicted.cancelled() => { tokio::task::spawn_blocking(notify); }
+                _ = evicted.cancelled() => { executor.evict(notify); }
                 _ = closed.cancelled() => {}
                 _ = finished.cancelled() => {}
                 _ = connection.cancelled() => {}
@@ -803,37 +826,40 @@ mod tests {
 
     #[test]
     fn normal_forward_admission_does_not_wait_for_the_registry() {
-        static BUDGET: ForwardBudget = ForwardBudget::new(32);
-        let inbox = Inbox::new(Flow::Forward(&BUDGET));
-        let registry = BUDGET.streams.lock().unwrap();
+        let budget = Arc::new(ForwardBudget::new(32));
+        let inbox = Inbox::new(Flow::Forward(budget.clone()));
+        let registry = budget.streams.lock().unwrap();
         let (sent, received) = std::sync::mpsc::channel();
+        let sender = budget.clone();
         let worker = std::thread::spawn(move || {
-            sent.send(BUDGET.push(&inbox, b"packet")).unwrap();
+            sent.send(sender.push(&inbox, b"packet")).unwrap();
             inbox
         });
         let result = received.recv_timeout(Duration::from_secs(2));
         drop(registry);
         drop(worker.join().unwrap());
         assert_eq!(result.unwrap(), Ok(()));
-        assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
-        assert!(BUDGET.streams.lock().unwrap().is_empty());
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+        assert!(budget.streams.lock().unwrap().is_empty());
     }
 
     #[test]
     fn concurrent_forward_reservations_stay_within_budget() {
-        static BUDGET: ForwardBudget = ForwardBudget::new(4096);
+        let budget = Arc::new(ForwardBudget::new(4096));
         let start = std::sync::Barrier::new(8);
-        let inboxes: Vec<_> = (0..8).map(|_| Inbox::new(Flow::Forward(&BUDGET))).collect();
+        let inboxes: Vec<_> = (0..8)
+            .map(|_| Inbox::new(Flow::Forward(budget.clone())))
+            .collect();
         std::thread::scope(|scope| {
             for inbox in &inboxes {
                 scope.spawn(|| {
                     start.wait();
                     for _ in 0..64 {
-                        if BUDGET.push(inbox, &[0; 32]).is_err() {
+                        if budget.push(inbox, &[0; 32]).is_err() {
                             assert!(inbox.evicted.stopped());
                             break;
                         }
-                        assert!(BUDGET.used.load(Ordering::Relaxed) <= BUDGET.limit);
+                        assert!(budget.used.load(Ordering::Relaxed) <= budget.limit);
                     }
                 });
             }
@@ -842,31 +868,31 @@ mod tests {
             .iter()
             .map(|inbox| inbox.state.lock().unwrap().unread)
             .sum();
-        assert!(unread > 0 && unread <= BUDGET.limit);
-        assert_eq!(BUDGET.used.load(Ordering::Relaxed), unread);
+        assert!(unread > 0 && unread <= budget.limit);
+        assert_eq!(budget.used.load(Ordering::Relaxed), unread);
         drop(inboxes);
-        assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
-        assert!(BUDGET.streams.lock().unwrap().is_empty());
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+        assert!(budget.streams.lock().unwrap().is_empty());
     }
 
     #[test]
     fn shared_budget_evicts_only_the_largest_and_releases_unread_bytes() {
-        static BUDGET: ForwardBudget = ForwardBudget::new(20);
-        runtime::block_on(async {
-            let a = Inbox::new(Flow::Forward(&BUDGET));
-            let b = Inbox::new(Flow::Forward(&BUDGET));
-            let c = Inbox::new(Flow::Forward(&BUDGET));
+        let budget = Arc::new(ForwardBudget::new(20));
+        crate::runtime::block_on(async {
+            let a = Inbox::new(Flow::Forward(budget.clone()));
+            let b = Inbox::new(Flow::Forward(budget.clone()));
+            let c = Inbox::new(Flow::Forward(budget.clone()));
             a.push(&[1; 12]).await.unwrap();
             b.push(&[2; 5]).await.unwrap();
             c.push(&[3; 4]).await.unwrap();
             assert_eq!(a.read(1).await.unwrap_err(), reset());
             assert!(a.evicted.stopped());
-            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 9);
+            assert_eq!(budget.used.load(Ordering::Relaxed), 9);
             assert_eq!(b.read(2).await.unwrap(), ChannelRead::Data(vec![2; 2]));
             drop(b);
-            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 4);
+            assert_eq!(budget.used.load(Ordering::Relaxed), 4);
             assert_eq!(c.push(&[3; 17]).await.unwrap_err(), reset());
-            assert_eq!(BUDGET.used.load(Ordering::Relaxed), 0);
+            assert_eq!(budget.used.load(Ordering::Relaxed), 0);
         });
     }
 

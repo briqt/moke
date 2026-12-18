@@ -7,9 +7,9 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::runtime::SshExecutor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, lookup_host};
-use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::{DialTicket, Hop, IoKind, SshError, SshHooks, Target};
@@ -18,6 +18,7 @@ use crate::{DialTicket, Hop, IoKind, SshError, SshHooks, Target};
 const SOCKS_TIMEOUT: Duration = Duration::from_secs(35);
 
 struct Lease {
+    executor: SshExecutor,
     hooks: Arc<dyn SshHooks>,
     ticket: Option<DialTicket>,
 }
@@ -27,23 +28,32 @@ impl Drop for Lease {
         // Cancellation can race with the blocking open_dial callback itself.
         if let Some(ticket) = self.ticket.take() {
             let hooks = self.hooks.clone();
-            crate::runtime::runtime().spawn_blocking(move || hooks.cancel_dial(&ticket));
+            self.executor.return_ticket(move || {
+                let _ = hooks.cancel_dial(&ticket);
+            });
         }
     }
 }
 
 pub(crate) async fn dial(
+    executor: &SshExecutor,
     target: &Target,
     hop: Hop,
     hooks: Arc<dyn SshHooks>,
     connect_timeout: Duration,
 ) -> Result<TcpStream, SshError> {
-    let mut lease = spawn_blocking(move || {
-        let ticket = hooks.open_dial(hop)?;
-        Ok::<_, SshError>(Lease { hooks, ticket })
-    })
-    .await
-    .map_err(|_| SshError::Callback)??;
+    let origin = executor.clone();
+    let mut lease = executor
+        .blocking(move || {
+            let ticket = hooks.open_dial(hop)?;
+            Ok::<_, SshError>(Lease {
+                executor: origin,
+                hooks,
+                ticket,
+            })
+        })
+        .await
+        .map_err(|_| SshError::Callback)??;
     let Some(ticket) = lease.ticket.as_ref() else {
         return timeout(connect_timeout, direct(target)).await?;
     };
@@ -53,13 +63,12 @@ pub(crate) async fn dial(
         Ok(stream) => Ok(stream), // The gateway now owns the lease.
         Err(error) => {
             let hooks = lease.hooks.clone();
-            let code = spawn_blocking(move || {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            executor.return_ticket(move || {
                 let code = hooks.dial_error(&ticket);
-                hooks.cancel_dial(&ticket)?;
-                code
-            })
-            .await
-            .map_err(|_| SshError::Callback)??;
+                let _ = tx.send(hooks.cancel_dial(&ticket).and(code));
+            });
+            let code = rx.await.map_err(|_| SshError::Callback)??;
             Err(code.map_or(error, |code| SshError::Dial { code }))
         }
     }

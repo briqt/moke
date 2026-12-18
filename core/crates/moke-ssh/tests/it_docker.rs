@@ -55,7 +55,7 @@ impl Hooks {
             ConnectOptions::default(),
             self.clone(),
         );
-        block_on(connect.connect())
+        block_on(connect.connect(moke_ssh::runtime::executor()))
     }
 }
 

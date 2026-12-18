@@ -10,11 +10,11 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::runtime::SshExecutor;
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
-use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, SshHooks, auth, dial};
@@ -143,6 +143,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Transport<S> {
 }
 
 struct ClientHandler {
+    executor: SshExecutor,
     hooks: Arc<dyn SshHooks>,
     hop: Hop,
     stop: Stop,
@@ -170,7 +171,7 @@ impl client::Handler for ClientHandler {
         let verdict = tokio::select! {
             biased;
             _ = self.stop.cancelled() => return Err(SshError::Cancelled),
-            result = spawn_blocking(move || hooks.verify_host_key(hop, &info)) => result.map_err(|_| SshError::Callback)??,
+            result = self.executor.blocking(move || hooks.verify_host_key(hop, &info)) => result.map_err(|_| SshError::Callback)??,
         };
         match verdict {
             HostKeyVerdict::Trust => Ok(true),
@@ -199,7 +200,7 @@ impl client::Handler for ClientHandler {
         tokio::select! {
             biased;
             _ = self.stop.cancelled() => Err(SshError::Cancelled),
-            result = spawn_blocking(move || hooks.auth_banner(hop, &text)) => {
+            result = self.executor.blocking(move || hooks.auth_banner(hop, &text)) => {
                 if !matches!(result, Ok(Ok(()))) {
                     // The authentication handle receives a generic rejection when the handler exits.
                     self.banner_failed.store(true, Ordering::Release);
@@ -260,25 +261,26 @@ impl SshConnect {
         self.jump_stop.cancel();
     }
 
-    pub async fn connect(&self) -> Result<SshSession, SshError> {
+    pub async fn connect(&self, executor: SshExecutor) -> Result<SshSession, SshError> {
         if self.started.swap(true, Ordering::AcqRel) {
             return Err(SshError::protocol("connection attempt already used"));
         }
         tokio::select! {
             biased;
             _ = self.stop.cancelled() => Err(SshError::Cancelled),
-            result = self.establish() => result,
+            result = self.establish(executor) => result,
         }
     }
 
-    async fn before_dial(&self, hop: Hop) -> Result<(), SshError> {
+    async fn before_dial(&self, executor: &SshExecutor, hop: Hop) -> Result<(), SshError> {
         let hooks = self.hooks.clone();
-        spawn_blocking(move || hooks.before_dial(hop))
+        executor
+            .blocking(move || hooks.before_dial(hop))
             .await
             .map_err(|_| SshError::Callback)?
     }
 
-    async fn establish(&self) -> Result<SshSession, SshError> {
+    async fn establish(&self, executor: SshExecutor) -> Result<SshSession, SshError> {
         let route = Route {
             target: self.stop.clone(),
             jump: self.jump_stop.clone(),
@@ -287,15 +289,19 @@ impl SshConnect {
             Some(jump) => (jump, Hop::Jump),
             None => (&self.target, Hop::Target),
         };
-        self.before_dial(hop).await?;
-        let stream = dial::dial(first, hop, self.hooks.clone(), CONNECT_TIMEOUT).await?;
+        self.before_dial(&executor, hop).await?;
+        let stream = dial::dial(&executor, first, hop, self.hooks.clone(), CONNECT_TIMEOUT).await?;
         stream.set_nodelay(true)?;
-        let mut auth = auth::Authentication::new(self.stop.clone(), self.disconnected.clone());
+        let mut auth = auth::Authentication::new(
+            executor.clone(),
+            self.stop.clone(),
+            self.disconnected.clone(),
+        );
         let (target, jump) = if hop == Hop::Jump {
             let jump = self
                 .login(stream, first, hop, &route.jump, &mut auth)
                 .await?;
-            self.before_dial(Hop::Target).await?;
+            self.before_dial(&executor, Hop::Target).await?;
             let channel = timeout(
                 CONNECT_TIMEOUT,
                 jump.handle.channel_open_direct_tcpip(
@@ -308,7 +314,7 @@ impl SshConnect {
             .await??;
             let target = self
                 .login(
-                    crate::channel::jump_stream(channel, route.jump.clone()),
+                    crate::channel::jump_stream(executor.clone(), channel, route.jump.clone()),
                     &self.target,
                     Hop::Target,
                     &route.target,
@@ -324,6 +330,7 @@ impl SshConnect {
             )
         };
         Ok(SshSession {
+            executor,
             disconnected: self.disconnected.clone(),
             route,
             target,
@@ -352,6 +359,7 @@ impl SshConnect {
         let approval = Arc::new(AtomicBool::new(false));
         let banner_failed = Arc::new(AtomicBool::new(false));
         let handler = ClientHandler {
+            executor: auth.executor.clone(),
             hooks: self.hooks.clone(),
             hop,
             stop: stop.clone(),
@@ -371,14 +379,16 @@ impl SshConnect {
             timeout(limit, client::connect_stream(config, transport, handler)).await??;
         let hooks = self.hooks.clone();
         let cancelled = self.stop.clone();
-        let credential = spawn_blocking(move || {
-            if cancelled.stopped() {
-                return Err(SshError::Cancelled);
-            }
-            hooks.credentials(hop)
-        })
-        .await
-        .map_err(|_| SshError::Callback)??;
+        let credential = auth
+            .executor
+            .blocking(move || {
+                if cancelled.stopped() {
+                    return Err(SshError::Cancelled);
+                }
+                hooks.credentials(hop)
+            })
+            .await
+            .map_err(|_| SshError::Callback)??;
         approval.store(matches!(credential, Credential::None), Ordering::Release);
         let result = auth
             .authenticate(
@@ -408,6 +418,7 @@ struct Link {
 }
 
 pub struct SshSession {
+    executor: SshExecutor,
     disconnected: Stop,
     route: Route,
     target: Link,
@@ -415,6 +426,9 @@ pub struct SshSession {
 }
 
 impl SshSession {
+    pub fn executor(&self) -> &SshExecutor {
+        &self.executor
+    }
     pub fn alive(&self) -> bool {
         !self.route.target.stopped()
             && !self.disconnected.stopped()
@@ -463,7 +477,7 @@ impl SshSession {
             biased;
             _ = stop.cancelled() => Err(SshError::Cancelled),
             channel = timeout(HANDSHAKE_TIMEOUT, self.target.handle.channel_open_session()) => {
-                Ok(ExecChannel::new(channel??, stop.clone()))
+                Ok(ExecChannel::new(self.executor.clone(),channel??, stop.clone()))
             },
         }
     }
@@ -476,7 +490,8 @@ impl SshSession {
         let stop = &self.route.target;
         let open = async {
             let channel = self.target.handle.channel_open_session().await?;
-            crate::ShellChannel::start(channel, stop.clone(), pty, command).await
+            crate::ShellChannel::start(self.executor.clone(), channel, stop.clone(), pty, command)
+                .await
         };
         tokio::select! {
             biased;
@@ -495,12 +510,13 @@ impl SshSession {
         let handle = self.target.handle.clone();
         let stop = self.route.target.clone();
         let host = host.to_owned();
-        let open = tokio::spawn(async move {
+        let executor = self.executor.clone();
+        let open = self.executor.spawn(async move {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => Err(SshError::Cancelled),
                 result = handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0) => {
-                    Ok(crate::ByteStream::new(result?, stop))
+                    Ok(crate::ByteStream::new(executor,result?, stop))
                 },
             }
         });
@@ -512,8 +528,13 @@ impl SshSession {
     pub async fn open_sftp(&self) -> Result<crate::SftpClient, SshError> {
         let open = async {
             let channel = self.target.handle.channel_open_session().await?;
-            crate::SftpClient::start(channel, self.route.target.clone(), self.route.jump.clone())
-                .await
+            crate::SftpClient::start(
+                channel,
+                self.executor.clone(),
+                self.route.target.clone(),
+                self.route.jump.clone(),
+            )
+            .await
         };
         tokio::select! {
             biased;
@@ -557,15 +578,18 @@ mod tests {
     }
 
     fn connect_to(host: &str, port: u16) -> Result<SshSession, SshError> {
-        block_on(attempt(host, port).connect())
+        block_on(attempt(host, port).connect(crate::runtime::executor()))
     }
 
     #[test]
     fn cancelled_before_dial_is_terminal() {
         let connect = attempt("127.0.0.1", 1);
         connect.cancel();
-        assert_eq!(block_on(connect.connect()).err(), Some(SshError::Cancelled));
-        assert!(block_on(connect.connect()).is_err());
+        assert_eq!(
+            block_on(connect.connect(crate::runtime::executor())).err(),
+            Some(SshError::Cancelled)
+        );
+        assert!(block_on(connect.connect(crate::runtime::executor())).is_err());
     }
 
     #[test]
@@ -574,7 +598,8 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let connect = Arc::new(attempt("127.0.0.1", listener.local_addr().unwrap().port()));
         let worker = connect.clone();
-        let task = std::thread::spawn(move || block_on(worker.connect()).err());
+        let task =
+            std::thread::spawn(move || block_on(worker.connect(crate::runtime::executor())).err());
         let (mut socket, _) = listener.accept().unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))

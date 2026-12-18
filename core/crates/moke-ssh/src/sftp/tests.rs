@@ -29,10 +29,10 @@ async fn fixture_with_limits(posix: bool, limit: u64) -> (SftpClient, SftpFile, 
     });
     assert_eq!(version.unwrap().version, VERSION);
     let state = Arc::new(State::new(
+        SshExecutor::new(tokio::runtime::Handle::current()),
         raw,
         transport,
-        Stop::new(),
-        Stop::new(),
+        (Stop::new(), Stop::new()),
         Limits {
             read_len: Some(4),
             write_len: Some(limit),

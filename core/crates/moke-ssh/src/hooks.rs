@@ -20,7 +20,7 @@ pub struct DialTicket {
     pub password: String,
 }
 
-/// All callbacks may block and run on the blocking pool.
+/// Callbacks may block. Ticket cleanup uses a separate worker.
 pub trait SshHooks: Send + Sync + 'static {
     fn before_dial(&self, hop: Hop) -> Result<(), SshError>;
     /// Only the first hop uses a socket. None selects direct TCP.

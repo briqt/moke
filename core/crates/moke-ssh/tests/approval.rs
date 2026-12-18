@@ -85,9 +85,12 @@ fn login(accept: bool, fail_banner: bool) -> Result<(), SshError> {
             ConnectOptions::default(),
             hooks.clone(),
         );
-        let result = tokio::time::timeout(Duration::from_secs(5), connect.connect())
-            .await
-            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect.connect(moke_ssh::runtime::executor()),
+        )
+        .await
+        .unwrap();
         assert_eq!(*hooks.events.lock().unwrap(), ["none", BANNER]);
         let result = result.map(|session| session.close());
         tokio::time::timeout(Duration::from_secs(5), server)

@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::runtime::SshExecutor;
 use aws_lc_rs::{constant_time, hmac, rand};
 use russh::MethodKind;
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse as Challenge};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
-use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -18,12 +18,9 @@ use crate::{Credential, Hop, IoKind, SshError, TailscaleAuthKind, session::Stop}
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
-// A single encrypted key can require hundreds of MiB. A cancelled waiter
-// must not release a running derivation's permit while its worker is still busy.
-static DERIVATION_SLOT: Semaphore = Semaphore::const_new(1);
-
 /// Lives only on the connection attempt, never on the authenticated session.
 pub(crate) struct Authentication {
+    pub(crate) executor: SshExecutor,
     stop: Stop,
     disconnected: Stop,
     jump_key: Option<JumpKey>,
@@ -58,8 +55,9 @@ fn check_active(stop: &Stop, disconnected: &Stop) -> Result<(), SshError> {
 }
 
 impl Authentication {
-    pub(crate) fn new(stop: Stop, disconnected: Stop) -> Self {
+    pub(crate) fn new(executor: SshExecutor, stop: Stop, disconnected: Stop) -> Self {
         Self {
+            executor,
             stop,
             disconnected,
             jump_key: None,
@@ -76,22 +74,24 @@ impl Authentication {
         let derive = async move {
             let permit = if encrypted {
                 Some(
-                    DERIVATION_SLOT
-                        .acquire()
+                    self.executor
+                        .derivation()
+                        .acquire_owned()
                         .await
                         .map_err(|_| SshError::Cancelled)?,
                 )
             } else {
                 None
             };
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                // Cancellation can race both the permit and the blocking pool's queue.
-                check_active(&stop, &disconnected)?;
-                work()
-            })
-            .await
-            .map_err(|_| SshError::AuthFailed)?
+            self.executor
+                .blocking(move || {
+                    let _permit = permit;
+                    // Cancellation can race both the permit and the blocking pool's queue.
+                    check_active(&stop, &disconnected)?;
+                    work()
+                })
+                .await
+                .map_err(|_| SshError::AuthFailed)?
         };
         tokio::select! {
             biased;
@@ -282,6 +282,7 @@ mod tests {
     #[test]
     fn key_decryption_precedes_the_network_deadline() {
         block_on(async {
+            let executor = SshExecutor::new(tokio::runtime::Handle::current());
             let (a, b) = tokio::io::duplex(64 * 1024);
             let config = server::Config {
                 keys: vec![Ed25519Keypair::from_seed(&[1; 32]).into()],
@@ -297,7 +298,7 @@ mod tests {
                 pem: include_str!("../tests/fixtures/keys/corpus/ossh-ed25519-enc").into(),
                 passphrase: Some(pass.into()),
             };
-            let mut auth = Authentication::new(Stop::new(), Stop::new());
+            let mut auth = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             // A wrong passphrase is a local failure even if the network budget is zero.
             assert_eq!(
                 auth.authenticate(
@@ -332,7 +333,8 @@ mod tests {
     #[test]
     fn cancellation_does_not_release_a_busy_worker_or_run_a_queued_derivation() {
         block_on(async {
-            let running = Authentication::new(Stop::new(), Stop::new());
+            let executor = SshExecutor::new(tokio::runtime::Handle::current());
+            let running = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             let cancel = running.stop.clone();
             let (started, entered) = tokio::sync::oneshot::channel();
             let (release, gate) = std::sync::mpsc::channel();
@@ -354,9 +356,9 @@ mod tests {
                     .unwrap(),
                 Err(SshError::Cancelled)
             );
-            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
+            assert_eq!(executor.derivation().available_permits(), 0);
 
-            let queued = Authentication::new(Stop::new(), Stop::new());
+            let queued = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             let ran = Arc::new(AtomicBool::new(false));
             let observed = ran.clone();
             let pending = queued.derive(true, move || {
@@ -371,10 +373,10 @@ mod tests {
             );
             queued.stop.cancel();
             assert_eq!(pending.await, Err(SshError::Cancelled));
-            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
+            assert_eq!(executor.derivation().available_permits(), 0);
             release.send(()).unwrap();
 
-            let next = Authentication::new(Stop::new(), Stop::new());
+            let next = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             next.derive(true, || Ok(())).await.unwrap();
             assert!(!ran.load(Ordering::Acquire));
             next.disconnected.cancel();
@@ -390,8 +392,9 @@ mod tests {
     #[test]
     fn plain_keys_do_not_wait_for_an_encrypted_key_derivation() {
         block_on(async {
-            let _busy = DERIVATION_SLOT.acquire().await.unwrap();
-            let mut auth = Authentication::new(Stop::new(), Stop::new());
+            let executor = SshExecutor::new(tokio::runtime::Handle::current());
+            let _busy = executor.derivation().acquire_owned().await.unwrap();
+            let mut auth = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             for pem in [
                 include_str!("../tests/fixtures/keys/corpus/ossh-ed25519-plain"),
                 include_str!("../tests/fixtures/keys/corpus/ppk3-ed25519-plain"),
@@ -417,16 +420,17 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert_eq!(DERIVATION_SLOT.available_permits(), 0);
+            assert_eq!(executor.derivation().available_permits(), 0);
         });
     }
 
     #[test]
     fn jump_key_is_reused_once_only_for_identical_credentials() {
         block_on(async {
+            let executor = SshExecutor::new(tokio::runtime::Handle::current());
             let pem = include_str!("../tests/fixtures/keys/corpus/ppk2-ed25519-enc");
             let pass = || Some("pw-test".to_owned());
-            let mut auth = Authentication::new(Stop::new(), Stop::new());
+            let mut auth = Authentication::new(executor.clone(), Stop::new(), Stop::new());
             let jump = auth.load(Hop::Jump, pem.into(), pass()).await.unwrap();
             let target = auth.load(Hop::Target, pem.into(), pass()).await.unwrap();
             assert!(Arc::ptr_eq(&jump, &target));
