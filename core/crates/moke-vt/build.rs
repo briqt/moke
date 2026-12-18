@@ -10,7 +10,7 @@ fn main() {
         target => panic!("unsupported target: {target}"),
     };
     println!("cargo:rerun-if-env-changed=MOKE_VT_NATIVE");
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let repo = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .ancestors()
         .nth(3)
         .unwrap()
