@@ -23,8 +23,7 @@ class KernelTmuxTest {
         val server = System.getenv("MOKE_SSH_IT")
         assumeNotNull(server)
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        val sessions = SessionManager(app, app.hostStore, app.networkStore, app.keyStore,
-            app.settingsStore, app.storeMutex, ::KernelTmuxBackend)
+        val sessions = app.sessions
         val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
         assertTrue(app.hostStore.save(listOf(host)))

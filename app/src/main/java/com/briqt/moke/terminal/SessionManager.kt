@@ -171,7 +171,7 @@ class SessionManager internal constructor(
     private val keyStore: KeyStore,
     settingsStore: SettingsStore,
     private val storeMutex: Mutex,
-    tmuxFactory: TmuxFactory = ::RustTmuxBackend,
+    tmuxFactory: TmuxFactory = ::KernelTmuxBackend,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
