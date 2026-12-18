@@ -169,7 +169,7 @@ pub struct Kernel(Port);
 
 #[uniffi::export]
 pub async fn application_kernel() -> Arc<Kernel> {
-    Arc::new(Kernel(crate::legacy::KERNEL.port.clone()))
+    Arc::new(Kernel(crate::legacy::kernel().port.clone()))
 }
 
 #[uniffi::export]

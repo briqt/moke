@@ -301,9 +301,10 @@ impl SshConnect {
     }
 
     pub fn connect(&self) -> Result<Arc<SshConnection>, SshError> {
+        let executor = &crate::legacy::kernel().ssh;
         Ok(Arc::new(SshConnection(crate::legacy::wait(
-            &crate::legacy::KERNEL.ssh,
-            self.0.connect(crate::legacy::KERNEL.ssh.clone()),
+            executor,
+            self.0.connect(executor.clone()),
         )?)))
     }
 }

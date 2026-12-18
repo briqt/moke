@@ -3,9 +3,13 @@
 
 //! Synchronous adapters for external calling threads only.
 use moke_ssh::runtime::SshExecutor;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
-pub(crate) static KERNEL: LazyLock<moke_kernel::Kernel> = LazyLock::new(moke_kernel::Kernel::new);
+pub(crate) fn kernel() -> &'static moke_kernel::Kernel {
+    // Leave the slot empty if startup panics so the next caller can retry.
+    static KERNEL: OnceLock<moke_kernel::Kernel> = OnceLock::new();
+    KERNEL.get_or_init(moke_kernel::Kernel::new)
+}
 
 pub(crate) fn wait<F: Future>(executor: &SshExecutor, work: F) -> F::Output {
     assert!(
