@@ -59,6 +59,7 @@ pub struct Context {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     User,
+    Submit,
     Login,
     Reply,
     Scroll(u64, i64),

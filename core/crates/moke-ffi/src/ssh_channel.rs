@@ -8,25 +8,6 @@ use std::sync::Arc;
 use crate::SshError;
 use moke_ssh as ssh;
 
-#[derive(uniffi::Record)]
-pub struct SshPty {
-    pub cols: u32,
-    pub rows: u32,
-    pub px: u32,
-    pub py: u32,
-}
-
-impl From<SshPty> for ssh::Pty {
-    fn from(pty: SshPty) -> Self {
-        Self {
-            cols: pty.cols,
-            rows: pty.rows,
-            px: pty.px,
-            py: pty.py,
-        }
-    }
-}
-
 #[derive(uniffi::Enum)]
 pub enum SshChannelRead {
     Data { bytes: Vec<u8> },
@@ -39,31 +20,6 @@ impl From<ssh::ChannelRead> for SshChannelRead {
             ssh::ChannelRead::Data(bytes) => Self::Data { bytes },
             ssh::ChannelRead::Eof { exit_status } => Self::Eof { exit_status },
         }
-    }
-}
-
-#[derive(uniffi::Object)]
-pub struct SshShell(pub(crate) ssh::ShellChannel);
-
-#[uniffi::export]
-impl SshShell {
-    pub fn read(&self, max: u32) -> Result<SshChannelRead, SshError> {
-        Ok(crate::legacy::wait(self.0.executor(), self.0.read(max))?.into())
-    }
-
-    pub fn write(&self, data: Vec<u8>) -> Result<(), SshError> {
-        Ok(crate::legacy::wait(self.0.executor(), self.0.write(&data))?)
-    }
-
-    pub fn resize(&self, pty: SshPty) -> Result<(), SshError> {
-        Ok(crate::legacy::wait(
-            self.0.executor(),
-            self.0.resize(pty.into()),
-        )?)
-    }
-
-    pub fn cancel(&self) {
-        self.0.close()
     }
 }
 

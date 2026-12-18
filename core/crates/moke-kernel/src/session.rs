@@ -431,6 +431,14 @@ async fn operate(
             writing = Some(Box::pin(async move {
                 match item {
                     Write::Resize(size) => shell.resize(size).await,
+                    Write::Data(bytes, Source::Submit) if bytes.len() > 1 => {
+                        // Keep the final return a separate keystroke without letting
+                        // another input or a window change interleave.
+                        let (text, enter) = bytes.split_at(bytes.len() - 1);
+                        shell.write(text).await?;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        shell.write(enter).await
+                    }
                     Write::Data(bytes, _) => shell.write(&bytes).await,
                 }
             }));
@@ -493,6 +501,19 @@ async fn operate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pty_dimensions_cover_the_whole_pane() {
+        let pane = pty(Size {
+            cols: 60,
+            rows: 47,
+            cell_width: 18,
+            cell_height: 40,
+        });
+        assert_eq!(
+            (pane.cols, pane.rows, pane.px, pane.py),
+            (60, 47, 1080, 1880)
+        );
+    }
     #[test]
     fn appearance_and_feed_replay_in_ingress_order() {
         fn replay(reset_first: bool) -> u16 {

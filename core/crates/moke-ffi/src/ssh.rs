@@ -330,16 +330,6 @@ impl SshConnection {
     pub fn wait_disconnected(&self) {
         crate::legacy::wait(self.0.executor(), self.0.wait_disconnected())
     }
-    pub fn open_shell(
-        &self,
-        pty: crate::SshPty,
-        command: Option<String>,
-    ) -> Result<Arc<crate::SshShell>, SshError> {
-        Ok(Arc::new(crate::SshShell(crate::legacy::wait(
-            self.0.executor(),
-            self.0.open_shell(pty.into(), command.as_deref()),
-        )?)))
-    }
     pub fn open_direct_tcpip(
         &self,
         host: String,

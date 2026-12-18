@@ -1,17 +1,9 @@
 package com.termux.terminal;
 
 /**
- * 传输层抽象：把字节流通道（SSH / mosh / 预览样张）接到 {@link TerminalSession}。
- *
- * <p>{@link com.termux.view.TerminalView} 只绑定 {@link TerminalSession}，底层走 SSH 还是 mosh
- * 由本接口的实现决定；具体实现（SshTransport / MoshTransport / PreviewTransport）位于 app 层。
- *
- * <p>线程约定：
- * <ul>
- *   <li>实现自行管理读线程：从远端读到的字节调用 {@link TerminalSession#processToEmulator(byte[], int)}。</li>
- *   <li>远端关闭/进程退出时调用 {@link TerminalSession#onTransportFinished(int)}。</li>
- *   <li>{@link #write} 可能在 UI 线程被调用，实现需避免阻塞（内部缓冲/独立写线程）。</li>
- * </ul>
+ * Session lifecycle adapter. A projected session owns its input and output in the core.
+ * Stream adapters feed the terminal queue and report completion after draining.
+ * Writes and cancellation must return without waiting on remote I/O.
  */
 public interface TerminalTransport {
 

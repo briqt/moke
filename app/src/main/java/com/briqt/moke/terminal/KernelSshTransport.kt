@@ -19,6 +19,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
+internal fun Context.sshDisconnectText(reason: String?): String {
+    val reset = localized(R.string.ssh_connection_reset)
+    return if (reason.isNullOrBlank() || reason == reset) reset else localized(R.string.ssh_connection_lost, reason)
+}
+
 /** Only the application owns this adapter. The view can detach at any time. */
 internal class KernelSshTransport(
     private val host: HostSummary,
@@ -201,7 +206,11 @@ internal class KernelSshTransport(
     override fun write(data: ByteArray, offset: Int, count: Int) {
         if (count > LIMIT || !ready) return rejected()
         val copy = data.copyOfRange(offset, offset + count)
-        enqueue(count) { it.literal(copy) }
+        enqueue(count) { it.literal(copy, false) }
+    }
+    fun submit(text: String, enter: Boolean) {
+        val bytes = text.encodeToByteArray()
+        enqueue(bytes.size + if (enter) 1 else 0) { it.literal(bytes, enter) }
     }
 
     suspend fun insert(text: String, expected: TerminalContext?): Boolean {

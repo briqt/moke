@@ -24,9 +24,6 @@ internal class RustSshConnection(
 
     override fun ping(): Boolean = alive && runCatching { connection.ping() }.getOrDefault(false)
 
-    fun openShell(size: TerminalWindowSize, command: String?): RustShell =
-        RustShell(hooks.call { connection.openShell(size.pty(), command) }, hooks)
-
     override fun openDirectTcpip(host: String, port: Int): RustDirectStream {
         require(port in 1..65535)
         return RustDirectStream(hooks.call { connection.openDirectTcpip(host, port.toUShort()) }, hooks)

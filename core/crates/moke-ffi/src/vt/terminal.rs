@@ -220,12 +220,20 @@ impl TerminalHandle {
             .await
             .unwrap_or(InputResult::Closed)
     }
-    pub async fn literal(&self, bytes: Vec<u8>) -> InputResult {
+    pub async fn literal(&self, mut bytes: Vec<u8>, enter: bool) -> InputResult {
+        if enter {
+            bytes.push(b'\r');
+        }
         if bytes.len() > moke_kernel::rules::INPUT {
             return InputResult::TooLarge;
         }
         self.0
-            .turn(move |d| d.input(Input::Bytes(bytes), Source::User))
+            .turn(move |d| {
+                d.input(
+                    Input::Bytes(bytes),
+                    if enter { Source::Submit } else { Source::User },
+                )
+            })
             .await
             .unwrap_or(InputResult::Closed)
     }

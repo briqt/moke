@@ -79,7 +79,7 @@ class KernelTerminalTest {
             screen.viewport(1,0,0f)
             until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
             screen.detachView(1)
-            next.write("go\r")
+            (second.transport as KernelSshTransport).submit("go", true)
             until("remote exit") { !next.isRunning }
             assertEquals(0,next.exitStatus)
             screen.viewport(2,0,0f)

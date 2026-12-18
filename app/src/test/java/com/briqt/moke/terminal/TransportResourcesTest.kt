@@ -1,7 +1,5 @@
 package com.briqt.moke.terminal
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,121 +22,6 @@ class TransportResourcesTest {
         cancelled.stop().invoke()
         assertFalse(cancelled.start())
         assertFalse(cancelled.started)
-    }
-
-    @Test fun `session PTY shell and exec failures and normal EOF have the same final owner`() {
-        for (failure in listOf("session", "pty", "shell", "exec", "eof")) {
-            val leases = AtomicInteger()
-            val connection = Handle(leases)
-            var session: Handle? = null
-            val lifetime = TransportResources()
-            val finishes = AtomicInteger()
-            val outcome = runCatching {
-                withSshChannel(
-                    lifetime,
-                    connect = { connection },
-                    disconnect = Handle::close,
-                    openChannel = {
-                        if (failure != "eof") error(failure)
-                        Handle(leases).also { session = it }
-                    },
-                    closeChannel = Handle::close,
-                ) { _, _ ->
-                    assertTrue(lifetime.establish {})
-                    // Immediate EOF: no explicit UI close is needed to stop heartbeats or release leases.
-                }
-            }
-            if (failure == "eof") assertTrue(outcome.isSuccess)
-            else assertEquals(failure, outcome.exceptionOrNull()?.message)
-            // Assert BEFORE any explicit close: otherwise this test hides the original EOF leak.
-            assertTrue(failure, lifetime.closed)
-            assertEquals(failure, 1, connection.closes)
-            assertEquals(failure, if (failure == "eof") 1 else null, session?.closes)
-            assertEquals(failure, 0, leases.get())
-            lifetime.finish { finishes.incrementAndGet() }
-            lifetime.finish { finishes.incrementAndGet() }
-            lifetime.stop().invoke()
-            assertEquals(failure, 1, finishes.get())
-            assertEquals(failure, 1, connection.closes)
-        }
-    }
-
-    @Test fun `normal EOF cleans resources and stops future background work before finish`() {
-        val lifetime = TransportResources()
-        val leases = AtomicInteger()
-        val connection = Handle(leases)
-        val session = Handle(leases)
-        var finished = 0
-        withSshChannel(
-            lifetime, connect = { connection }, disconnect = Handle::close,
-            openChannel = { session }, closeChannel = Handle::close,
-        ) { _, _ -> assertTrue(lifetime.establish {}) }
-        lifetime.finish {
-            assertTrue(lifetime.closed) // Background workers (login command) use this same terminal condition.
-            assertEquals(0, leases.get())
-            finished++
-        }
-        assertEquals(1, finished)
-        assertEquals(1, connection.closes)
-        assertEquals(1, session.closes)
-    }
-
-    @Test fun `channel cancellation unblocks an in flight write before disconnect`() {
-        val lifetime = TransportResources()
-        val blockedWrite = CountDownLatch(1)
-        val writerDone = CountDownLatch(1)
-        val events = mutableListOf<String>()
-        val writer = Thread { blockedWrite.await(); writerDone.countDown() }.apply { isDaemon = true }
-        writer.start()
-        withSshChannel(
-            lifetime, connect = { Unit }, disconnect = { events.add("disconnect") },
-            openChannel = { Unit },
-            closeChannel = {
-                blockedWrite.countDown()
-                assertTrue(writerDone.await(2, TimeUnit.SECONDS))
-                events.add("channel")
-            },
-        ) { _, _ -> }
-        assertTrue(writerDone.await(2, TimeUnit.SECONDS))
-        assertEquals(listOf("channel", "disconnect"), events)
-    }
-
-    @Test fun `close during connect or session creation rejects and closes late handles`() {
-        for (stage in listOf("connect", "session", "channel")) {
-            val lifetime = TransportResources()
-            val entered = CountDownLatch(1)
-            val proceed = CountDownLatch(1)
-            val done = CountDownLatch(1)
-            val leases = AtomicInteger()
-            val handles = mutableListOf<Handle>()
-            val established = AtomicInteger()
-            fun gate(at: String) {
-                if (stage == at) { entered.countDown(); assertTrue(proceed.await(2, TimeUnit.SECONDS)) }
-            }
-            Thread {
-                try {
-                    runCatching {
-                        withSshChannel(
-                            lifetime,
-                            connect = { gate("connect"); Handle(leases).also { handles.add(it) } },
-                            disconnect = Handle::close,
-                            openChannel = { gate("session"); Handle(leases).also { handles.add(it) } },
-                            closeChannel = Handle::close,
-                        ) { _, _ ->
-                            gate("channel")
-                            lifetime.establish { established.incrementAndGet() }
-                        }
-                    }
-                } finally { done.countDown() }
-            }.start()
-            assertTrue(entered.await(2, TimeUnit.SECONDS))
-            lifetime.stop().invoke()
-            proceed.countDown()
-            assertTrue(done.await(2, TimeUnit.SECONDS))
-            assertEquals(stage, 0, established.get())
-            assertEquals(stage, 0, leases.get())
-            assertTrue(handles.all { it.closes == 1 })
-        }
     }
 
     @Test fun `stop detaches cleanup without waiting for a blocked writer and establishment is once`() {

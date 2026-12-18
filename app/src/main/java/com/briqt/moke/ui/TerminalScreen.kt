@@ -1011,7 +1011,10 @@ fun TerminalScreen(
                         showComposer = false
                         controller.showKeyboard()
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        scope.launch {
+                        val terminal = ts.transport as? com.briqt.moke.terminal.KernelSshTransport
+                        if (terminal != null) {
+                            terminal.submit(text, appendEnter)
+                        } else scope.launch {
                             if (text.isNotEmpty()) ts.session.write(text)
                             // 正文与回车分两次写、中间隔一个极小延时，让 CR 作为独立按键(单独一次 read)到达；
                             // 否则「正文+尾部 CR」会被 raw 模式全屏程序判为粘贴，只插入换行而不提交。

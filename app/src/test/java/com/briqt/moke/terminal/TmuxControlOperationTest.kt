@@ -18,31 +18,6 @@ class TmuxControlOperationTest {
         )) assertEquals(output, TmuxObserverCapability.Failure, parseTmuxObserverCapability(output))
     }
 
-    @Test fun `ordinary SSH and host commands skip the observer probe`() {
-        var probes = 0
-        val capability = { probes++; TmuxObserverCapability.Supported }
-        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, nonce, capability = capability))
-        assertEquals(TmuxStartup("custom"), sshTmuxStartup(null, "custom", nonce, capability = capability))
-        assertEquals(TmuxStartup("custom"), sshTmuxStartup("custom", "custom", null, capability = capability))
-        assertEquals(TmuxStartup(null), sshTmuxStartup(" ", null, nonce, capability = capability))
-        assertEquals(TmuxStartup(null), sshTmuxStartup(null, null, null, observeDefaultShell = true, capability = capability))
-        assertEquals(0, probes)
-    }
-
-    @Test fun `SSH selection and explicit startup probe once and use the planned carrier`() {
-        for (original in listOf(null, "custom")) {
-            var probes = 0
-            val result = sshTmuxStartup(original, original, nonce, observeDefaultShell = original == null) {
-                probes++
-                TmuxObserverCapability.Supported
-            }
-            assertEquals(1, probes)
-            assertEquals(TmuxStartup(TmuxRemote.launch(nonce, original), nonce, TmuxObserverCapability.Supported), result)
-            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Failure),
-                sshTmuxStartup(original, original, nonce, observeDefaultShell = original == null) { error("probe failed") })
-        }
-    }
-
     @Test fun `shared startup keeps the original command unless the carrier is available`() {
         for (original in listOf(null, "custom")) {
             assertEquals(TmuxStartup(original), tmuxStartup(original, null) { error("no nonce") })

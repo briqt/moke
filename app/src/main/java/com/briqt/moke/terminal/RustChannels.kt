@@ -1,8 +1,6 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SshChannelRead
-import com.briqt.moke.core.uniffi.SshPty
-import com.briqt.moke.core.uniffi.SshShell
 import com.briqt.moke.core.uniffi.SshStream
 import com.briqt.moke.core.uniffi.SshStreamObserver
 import java.io.InputStream
@@ -11,13 +9,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val READ_BYTES = 32 * 1024
 
-/** SSH reports the size of the whole pane, while the view measures one cell. */
-internal fun TerminalWindowSize.pty() = SshPty(
-    columns.toUInt(), rows.toUInt(),
-    columns.toUInt() * cellWidthPixels.coerceAtLeast(0).toUInt(),
-    rows.toUInt() * cellHeightPixels.coerceAtLeast(0).toUInt(),
-)
-
 private class ChannelOutput(private val send: (ByteArray) -> Unit) : OutputStream() {
     override fun write(b: Int) = send(byteArrayOf(b.toByte()))
 
@@ -25,18 +16,6 @@ private class ChannelOutput(private val send: (ByteArray) -> Unit) : OutputStrea
         if (off < 0 || len < 0 || off > bytes.size - len) throw IndexOutOfBoundsException()
         if (len == 0) return
         send(if (off == 0 && len == bytes.size) bytes else bytes.copyOfRange(off, off + len))
-    }
-}
-
-internal class RustShell(private val shell: SshShell, private val hooks: RustSshHooks) : AutoCloseable {
-    private val closed = AtomicBoolean()
-    val outputStream: OutputStream = ChannelOutput { hooks.call { shell.write(it) } }
-
-    fun read() = hooks.call { shell.read(READ_BYTES.toUInt()) }
-    fun resize(size: TerminalWindowSize) = hooks.call { shell.resize(size.pty()) }
-
-    override fun close() {
-        if (closed.compareAndSet(false, true)) shell.use { it.cancel() }
     }
 }
 

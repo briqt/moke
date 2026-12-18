@@ -45,17 +45,6 @@ internal data class TmuxStartup(
     val capability: TmuxObserverCapability? = null,
 )
 
-/** Ordinary SSH, including Windows and host-configured commands, never gets a POSIX wrapper. */
-internal fun sshTmuxStartup(
-    startupCommand: String?,
-    effectiveStartup: String?,
-    observerNonce: String?,
-    observeDefaultShell: Boolean = false,
-    capability: () -> TmuxObserverCapability,
-): TmuxStartup = tmuxStartup(
-    effectiveStartup, observerNonce.takeIf { observeDefaultShell || !startupCommand.isNullOrBlank() }, capability,
-)
-
 /** Mosh also uses the default-shell carrier. Failure must preserve the original nullable command. */
 internal fun tmuxStartup(
     effectiveStartup: String?,
