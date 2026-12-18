@@ -55,6 +55,7 @@ pub struct Context {
     pub epoch: i64,
     pub inputs: u64,
     pub pane: u64,
+    pub sample: u64,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {

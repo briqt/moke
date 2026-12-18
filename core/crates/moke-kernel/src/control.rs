@@ -415,6 +415,12 @@ impl Ledger {
     }
 
     pub(crate) fn close(&mut self, op: OperationId, reason: Outcome) {
+        #[cfg(feature = "vt")]
+        if self.sessions.contains_key(&op)
+            && let Some(t) = &mut self.tmux
+        {
+            t.lifecycle(op, None);
+        }
         let Some(e) = self.entries.get_mut(&op) else {
             return;
         };

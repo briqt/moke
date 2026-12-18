@@ -42,6 +42,7 @@ pub struct TerminalContext {
     pub epoch: i64,
     pub inputs: u64,
     pub pane: u64,
+    pub sample: u64,
 }
 
 #[uniffi::remote(Record)]
@@ -358,5 +359,17 @@ impl TerminalHandle {
             })
             .await
             .unwrap_or(false)
+    }
+}
+
+#[uniffi::export]
+impl Kernel {
+    pub async fn tmux_write(
+        &self,
+        id: OperationId,
+        root: OperationId,
+        route: Option<moke_domain::tmux_machine::TmuxRoute>,
+    ) -> Result<bool, KernelError> {
+        Ok(self.0.tmux_write(id, root, route).await?)
     }
 }

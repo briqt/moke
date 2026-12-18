@@ -19,6 +19,7 @@ use moke_ssh::{
     Target, runtime::SshExecutor,
 };
 use moke_vt::{Size, Terminal, engine::Mutation};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -59,6 +60,7 @@ type WriteFuture = Pin<Box<dyn Future<Output = Result<(), SshError>> + Send>>;
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
 #[derive(Clone)]
 pub struct Session {
+    pub(crate) pane: Arc<AtomicU64>,
     tx: mpsc::Sender<Job>,
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
@@ -88,6 +90,17 @@ impl Session {
     }
     pub(crate) fn stopped(&self) -> bool {
         *self.stop.borrow()
+    }
+    pub(crate) fn approved(&self) -> bool {
+        !self.stopped() && self.resume.borrow().1 == Some(true)
+    }
+    pub(crate) async fn await_review(&self) {
+        let mut stop = self.stop.subscribe();
+        let mut review = self.resume.subscribe();
+        tokio::select! {
+            _=stop.wait_for(|v|*v)=>{},
+            _=review.wait_for(|v|v.1.is_some())=>{},
+        }
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
@@ -128,6 +141,11 @@ impl Port {
         }
         let port = self.clone();
         self.launch(move |l| {
+            if let Some(t) = &l.tmux
+                && !t.registered(&spec)
+            {
+                return Admission::Invalid;
+            }
             let result = l.open_screen(op);
             if result != Admission::Accepted {
                 return result;
@@ -136,21 +154,37 @@ impl Port {
             let (stop, cancel) = watch::channel(false);
             let (changed, updates) = watch::channel(0);
             let (resume, review) = watch::channel((0, Some(true)));
+            let pane = Arc::new(AtomicU64::new(0));
             l.sessions.insert(
                 op,
                 Session {
+                    pane: pane.clone(),
                     tx,
                     stop,
                     updates,
                     resume,
                 },
             );
+            if let Some(t) = &mut l.tmux {
+                t.attach(
+                    op,
+                    &spec,
+                    l.sessions[&op].clone(),
+                    port.clone(),
+                    executor.clone(),
+                );
+            }
             let task = port.handle.spawn(run_screen(
                 port.clone(),
                 op,
                 executor,
                 spec,
-                Inbox { rx, cancel, review },
+                Inbox {
+                    rx,
+                    cancel,
+                    review,
+                    pane,
+                },
                 changed,
             ));
             // The supervisor owns the final receipt even if the screen future
@@ -186,6 +220,7 @@ async fn run_screen(
             .await;
         return;
     };
+    display.pane = inbox.pane.clone();
     let result = operate(&mut display, &mut inbox, op, &port, executor, &spec).await;
     display.access = None;
     display.insert.take();
@@ -214,6 +249,7 @@ async fn run_screen(
 }
 
 struct Inbox {
+    pane: Arc<AtomicU64>,
     rx: mpsc::Receiver<Job>,
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
@@ -233,7 +269,7 @@ impl Drop for Connected {
     }
 }
 
-fn address(host: &RouteHost) -> Result<Target, SshError> {
+pub(crate) fn address(host: &RouteHost) -> Result<Target, SshError> {
     let e = &host.endpoint;
     if host.telnet || !(1..=65535).contains(&e.port) {
         return Err(SshError::Callback);
@@ -245,7 +281,7 @@ fn address(host: &RouteHost) -> Result<Target, SshError> {
     })
 }
 
-async fn command(route: &SshSession, command: &str) -> Option<String> {
+pub(crate) async fn command(route: &SshSession, command: &str) -> Option<String> {
     let channel = route.open_exec().await.ok()?;
     match channel
         .run(command, Duration::from_secs(10), false)
@@ -436,9 +472,19 @@ async fn operate(
     d.established = true;
     d.stage = Stage::Ready;
     d.dirty();
-    port.dispatch(move |l, _| l.connected(op))
-        .await
-        .map_err(|_| moke_vt::Error::Closed)?;
+    let ready = moke_domain::tmux_machine::TmuxReady {
+        nonce: d.nonce.clone(),
+        capability: d.capability,
+        require_owner: false,
+    };
+    port.dispatch(move |l, _| {
+        l.connected(op);
+        if let Some(t) = &mut l.tmux {
+            t.lifecycle(op, Some(ready));
+        }
+    })
+    .await
+    .map_err(|_| moke_vt::Error::Closed)?;
     let mut writing: Option<WriteFuture> = None;
     let mut broken = false;
     loop {
@@ -459,10 +505,14 @@ async fn operate(
             && writing.is_none()
             && let Some(item) = d.queue.take(d.context)
         {
-            if matches!(item, Write::Data(_, Source::Attachment(_))) {
+            if let Write::Data(_, Source::Attachment(expected)) = item {
                 let Some(receipt) = d.insert.take() else {
                     continue;
                 };
+                if expected.sample != d.pane.load(Ordering::Acquire) {
+                    let _ = receipt.send(InputResult::Stale);
+                    continue;
+                }
                 if receipt.send(InputResult::Accepted).is_err() {
                     continue;
                 }
@@ -509,6 +559,13 @@ async fn operate(
             }
         }
     }
+    port.dispatch(move |l, _| {
+        if let Some(t) = &mut l.tmux {
+            t.lifecycle(op, None);
+        }
+    })
+    .await
+    .map_err(|_| moke_vt::Error::Closed)?;
     d.access = None;
     drop(writing);
     let command = live.command.take();
@@ -587,6 +644,68 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn registration_precedes_open_and_resume_checks_the_latest_generation() {
+        let handle = tokio::runtime::Handle::current();
+        let port = Port::start(
+            &handle,
+            1,
+            Arc::new(crate::port::SystemClock(tokio::time::Instant::now())),
+        );
+        let executor = SshExecutor::new(handle);
+        let op = OperationId {
+            instance: 1,
+            serial: 1,
+        };
+        assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
+        port.tmux_start().await.unwrap();
+        // Even if the start producer wins, it cannot emit an unregistered Ready.
+        assert_eq!(
+            port.open_ssh(op, executor.clone(), test_start())
+                .await
+                .unwrap(),
+            Admission::Invalid
+        );
+        let spec = test_start();
+        let scope = moke_domain::TmuxScope {
+            connection_id: spec.id.clone(),
+            network_epoch: 0,
+            target_stamp: moke_domain::tmux_target_stamp(&spec.target.host, None, None),
+        };
+        let reg = moke_domain::tmux_machine::TmuxRegistration {
+            scope,
+            host_id: "s".into(),
+            network_id: None,
+            intent: moke_domain::TmuxIntent::None,
+            ready: None,
+            ticket: 0,
+            persistent: false,
+            uses_mosh: false,
+            ssh_fallback: false,
+        };
+        assert!(
+            port.tmux_fact(moke_domain::tmux_machine::TmuxInput::Register { connection: reg })
+                .await
+                .unwrap()
+                .accepted
+        );
+        assert_eq!(
+            port.open_ssh(op, executor, spec).await.unwrap(),
+            Admission::Accepted
+        );
+        let session = port.session(op).await.unwrap().unwrap();
+        session.begin_resume(2);
+        session.reconcile_resume(1, true);
+        assert!(!session.approved());
+        session.reconcile_resume(2, true);
+        session.await_review().await;
+        assert!(session.approved());
+        session.begin_resume(3);
+        session.stop();
+        session.await_review().await;
+        assert!(!session.approved());
+    }
+
     #[test]
     fn full_write_queue_keeps_the_latest_size_and_does_not_signal_a_view_gap() {
         let kernel = crate::Kernel::new();
@@ -656,6 +775,7 @@ mod tests {
                 };
                 assert!(port.ack(op.instance, request.sequence).await.unwrap());
                 port.dispatch(move |l, _| l.connected(op)).await.unwrap();
+                assert!(port.dispatch(|l, _| l.tmux.is_none()).await.unwrap());
                 let ready = port.next_control().await.unwrap();
                 assert!(port.ack(op.instance, ready.sequence).await.unwrap());
                 assert!(

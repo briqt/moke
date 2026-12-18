@@ -47,7 +47,13 @@ internal class KernelScreen(
     private val screens = arrayOf(History(), History())
 
     private fun visible() = binding > 0 && client.terminalVisible() && client.activeTerminalId() == id
-    fun context() = TerminalContext(visible(), epoch, inputs, pane)
+    private var sample = 0uL
+    fun sampleChanged(value: ULong) {
+        if (value <= sample || dead) return
+        sample = value
+        publishContext()
+    }
+    fun context() = TerminalContext(visible(), epoch, inputs, pane, sample)
     private fun publishContext() {
         val snapshot = context()
         val generation = token

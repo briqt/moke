@@ -1,0 +1,239 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(feature = "vt")]
+
+use moke_domain::{
+    EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost, TmuxIntent, TmuxScope, TmuxSelection,
+    tmux_machine::*, tmux_target_stamp,
+};
+use moke_kernel::{
+    Kernel,
+    control::*,
+    platform::{SshAnswer, SshRequest},
+    session::{Start, Text},
+    tmux::*,
+};
+use moke_vt::Size;
+use std::{env, time::Duration};
+include!("support/ssh.rs");
+
+#[test]
+#[ignore = "requires a local secure shell fixture"]
+fn borrowed_observation_and_independent_mutations() {
+    let kernel = Kernel::new();
+    kernel.handle().block_on(async {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let port = &kernel.port;
+            let op = |serial| OperationId {
+                instance: port.instance(),
+                serial,
+            };
+            let mut start = spec(1);
+            start.startup = Some("while read line; do :; done".into());
+            start.observer = Some("a".repeat(32));
+            start.suppress_login = true;
+            let stamp = tmux_target_stamp(&start.target.host, None, None);
+            let scope = TmuxScope {
+                connection_id: start.id.clone(),
+                target_stamp: stamp.clone(),
+                network_epoch: 0,
+            };
+            let route = TmuxRoute { stamp, epoch: 0 };
+            port.tmux_start().await.unwrap();
+            assert!(
+                port.tmux_fact(TmuxInput::Register {
+                    connection: TmuxRegistration {
+                        scope: scope.clone(),
+                        host_id: "a".into(),
+                        network_id: None,
+                        intent: TmuxIntent::None,
+                        ready: None,
+                        ticket: 0,
+                        persistent: false,
+                        uses_mosh: false,
+                        ssh_fallback: false,
+                    }
+                })
+                .await
+                .unwrap()
+                .accepted
+            );
+            assert_eq!(
+                port.open_ssh(op(1), kernel.ssh.clone(), start)
+                    .await
+                    .unwrap(),
+                Admission::Accepted
+            );
+            let name = format!("test-{}", port.instance());
+            let mut logins = 0;
+            let mut writes = 0;
+            let mut finished = 0;
+            let mut created: Option<moke_domain::TmuxSessionRef> = None;
+            let mut started = false;
+            let mut killed = false;
+            let mut ended = false;
+            loop {
+                let batch = port.next_control().await.unwrap();
+                for item in batch.items {
+                    match item {
+                        Notice::Request { id, .. } => {
+                            let (req, _) = port.ssh_request(id).await.unwrap().unwrap();
+                            let answer = match req {
+                                SshRequest::Prepare => SshAnswer::Commands {
+                                    startup: None,
+                                    login: String::new(),
+                                    trust_wait: false,
+                                },
+                                SshRequest::Route { jump: false } => SshAnswer::Route {
+                                    target: target(),
+                                    epoch: 0,
+                                },
+                                SshRequest::Verify { jump: false, .. } => SshAnswer::Verified {
+                                    trusted: true,
+                                    changed: false,
+                                    notice: None,
+                                },
+                                SshRequest::Authenticate { jump: false } => {
+                                    logins += 1;
+                                    SshAnswer::Password {
+                                        value: env::var("MOKE_SSH_IT_PASS").unwrap(),
+                                    }
+                                }
+                                SshRequest::Authenticated => SshAnswer::Done,
+                                _ => panic!("unexpected request"),
+                            };
+                            assert_eq!(
+                                port.ssh_answer(id, answer).await.unwrap(),
+                                Decision::Accepted
+                            );
+                        }
+                        Notice::Terminal { op: id, .. } if id == op(1) => ended = true,
+                        Notice::Tmux { sequence } => {
+                            let delivery = port.tmux_delivery(sequence).await.unwrap().unwrap();
+                            for v in delivery.views {
+                                if v.refreshing {
+                                    continue;
+                                }
+                                let Some(snapshot) = v.verified() else {
+                                    continue;
+                                };
+                                if !started {
+                                    started = true;
+                                    assert_eq!(
+                                        port.tmux_submit(
+                                            op(2),
+                                            scope.clone(),
+                                            TmuxAction::Create { name: name.clone() }
+                                        )
+                                        .await
+                                        .unwrap(),
+                                        Admission::Accepted
+                                    );
+                                } else if let Some(ref target) = created
+                                    && !killed
+                                    && snapshot.observation.sessions.iter().any(|s| s.name == name)
+                                {
+                                    killed = true;
+                                    let selection = TmuxSelection {
+                                        scope: scope.clone(),
+                                        generation: snapshot.generation,
+                                        session: target.clone(),
+                                        expected_client: None,
+                                    };
+                                    assert_eq!(
+                                        port.tmux_submit(
+                                            op(4),
+                                            scope.clone(),
+                                            TmuxAction::Kill { selection }
+                                        )
+                                        .await
+                                        .unwrap(),
+                                        Admission::Accepted
+                                    );
+                                }
+                            }
+                            for task in delivery.tasks {
+                                match task.effect {
+                                    TmuxEffect::Operate { .. } => {
+                                        writes += 1;
+                                        assert!(
+                                            port.tmux_write(
+                                                task.id,
+                                                op(10 + writes),
+                                                Some(route.clone())
+                                            )
+                                            .await
+                                            .unwrap()
+                                        );
+                                    }
+                                    TmuxEffect::OpenSession { target, .. } => {
+                                        assert_eq!(target.name, name);
+                                        created = Some(target);
+                                        let execution = port
+                                            .tmux_claim(task.id, Some(route.clone()))
+                                            .await
+                                            .unwrap()
+                                            .unwrap();
+                                        assert!(
+                                            port.tmux_answer(
+                                                task.id,
+                                                Some(execution),
+                                                TmuxAnswer::Opened {
+                                                    connection_id: Some("other".into())
+                                                }
+                                            )
+                                            .await
+                                            .unwrap()
+                                        );
+                                        assert_eq!(
+                                            port.tmux_submit(
+                                                op(3),
+                                                scope.clone(),
+                                                TmuxAction::Refresh
+                                            )
+                                            .await
+                                            .unwrap(),
+                                            Admission::Accepted
+                                        );
+                                    }
+                                    _ => panic!("unexpected platform work"),
+                                }
+                            }
+                            for resource in delivery.resources {
+                                if matches!(resource, TmuxResource::Finished { .. }) {
+                                    finished += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                port.ack(batch.instance, batch.sequence).await.unwrap();
+                if finished == 2 {
+                    assert!(matches!(
+                        port.tmux_result(op(4)).await.unwrap(),
+                        Some(TmuxOutcome::Success { value: true })
+                    ));
+                    for id in 2..=4 {
+                        port.tmux_retire(op(id), false).await.unwrap();
+                    }
+                    port.tmux_fact(TmuxInput::Close {
+                        scope: scope.clone(),
+                    })
+                    .await
+                    .unwrap();
+                    port.cancel(op(1)).await.unwrap();
+                    finished += 1;
+                }
+                if ended {
+                    break;
+                }
+            }
+            assert_eq!((logins, writes, finished), (3, 2, 3));
+            assert!(port.dispose(op(1)).await.unwrap());
+        })
+        .await
+        .unwrap();
+    });
+}

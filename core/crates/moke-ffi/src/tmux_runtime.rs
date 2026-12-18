@@ -32,6 +32,7 @@ pub enum TmuxResource {
 pub struct TmuxDelivery {
     pub sequence: u64,
     pub views: Vec<TmuxView>,
+    pub samples: Vec<u64>,
     pub tasks: Vec<TmuxTask>,
     pub resources: Vec<TmuxResource>,
 }

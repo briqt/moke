@@ -4,6 +4,8 @@
 //! One ordered executor per application. Only the final storage check bypasses
 //! the port, under the same short, poisoning lock as the state transition.
 mod api;
+#[cfg(feature = "vt")]
+mod ssh;
 use crate::{
     control::{Admission, OperationId},
     port::{Closed, Port},
@@ -45,6 +47,7 @@ pub enum TmuxResource {
 pub struct TmuxDelivery {
     pub sequence: u64,
     pub views: Vec<TmuxView>,
+    pub samples: Vec<u64>,
     pub tasks: Vec<TmuxTask>,
     pub resources: Vec<TmuxResource>,
 }
@@ -87,6 +90,10 @@ struct Packet {
 }
 #[derive(Default)]
 struct Link {
+    #[cfg(feature = "vt")]
+    native: Option<ssh::Native>,
+    pane: Option<(TmuxBinding, String)>,
+    sample: u64,
     mosh: bool,
     scroll: Option<bool>,
     tracked: Option<(TmuxBinding, bool)>,
@@ -251,6 +258,25 @@ impl Driver {
                     if let Some(input) = self.follow(&state) {
                         follow.push(input)
                     }
+                    let mut sample = 0;
+                    if let Some(link) = self.links.get_mut(&state.scope.connection_id) {
+                        let current = state
+                            .pane
+                            .as_ref()
+                            .map(|p| (p.binding.clone(), p.pane.id.clone()));
+                        if current != link.pane {
+                            link.pane = current;
+                            link.sample += 1;
+                            #[cfg(feature = "vt")]
+                            if let Some(n) = &link.native {
+                                n.session
+                                    .pane
+                                    .store(link.sample, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                        sample = link.sample;
+                    }
+                    delivery.samples.push(sample);
                     delivery.views.push(state);
                 }
                 E::Done { op_id, outcome } => {
@@ -305,6 +331,16 @@ impl Driver {
                             execution: None,
                         },
                     );
+                    #[cfg(feature = "vt")]
+                    if let E::Observe {
+                        ref step, ref plan, ..
+                    } = task.effect
+                        && !mosh
+                        && let Some(n) = self.native(&step.scope)
+                    {
+                        n.observe(id, step.scope.clone(), plan.clone());
+                        continue;
+                    }
                     delivery.tasks.push(task);
                 }
             }
@@ -530,3 +566,6 @@ mod traces {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

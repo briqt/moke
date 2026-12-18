@@ -156,6 +156,7 @@ pub struct Display {
     pub(crate) size: Size,
     pub(crate) queue: Writes,
     pub(crate) context: Context,
+    pub(super) pane: Arc<AtomicU64>,
     pub(crate) token: u64,
     pub(crate) nonce: Option<String>,
     pub(crate) capability: Option<TmuxCapability>,
@@ -198,6 +199,7 @@ impl Display {
             update,
             changed,
             context: Context::default(),
+            pane: Arc::default(),
             token: 0,
             queue: Writes::default(),
             nonce: None,
@@ -363,7 +365,9 @@ impl Display {
             };
         }
         if let Source::Attachment(context) = source
-            && (!context.visible || self.context != context)
+            && (!context.visible
+                || self.context != context
+                || context.sample != self.pane.load(Ordering::Acquire))
         {
             return InputResult::Stale;
         }
