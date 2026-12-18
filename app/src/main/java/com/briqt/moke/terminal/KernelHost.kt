@@ -5,6 +5,10 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
 import com.briqt.moke.net.DialTicket
+import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.net.networkException
+import com.briqt.moke.net.routeUnavailable
+import com.termux.terminal.TerminalSession
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -76,7 +80,19 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         return producer.withLock {
             val op = OperationId(kernel.instance(), ++serial)
             owners[op.serial] = owner
-            block(kernel, op)
+            try {
+                block(kernel, op)
+            } catch (failure: Throwable) {
+                // A lost admission receipt does not prove that no work started.
+                withContext(NonCancellable) {
+                    try {
+                        if (kernel.operation(op) != null) dispose(op)
+                    } finally {
+                        forget(op)
+                    }
+                }
+                throw failure
+            }
         }
     }
 
@@ -126,8 +142,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     checkNotNull(owner).answer(job, task.waiter, op.serial) { task.ticket = it }
                 }
             } catch (failure: Exception) {
-                owner?.failure = failure
-                SshAnswer.Failed
+                owner?.failed(failure) ?: SshAnswer.Failed
             }
             kernel.answerSsh(item.id, response)
             retire(kernel, op)
@@ -180,6 +195,16 @@ internal class HostAttempt(
         approval?.close()
     }
 
+    fun failed(cause: Throwable): SshAnswer {
+        failure = cause
+        val network = cause.networkException()
+        val known = network != null || cause.routeUnavailable() != null ||
+            cause is SshIdentityException || cause is TailscaleSshAuthException
+        if (!known) return SshAnswer.Failed
+        val line = TerminalSession.statusText.connectFailed(cause.connectFailureText(app))
+        return SshAnswer.Failure(line, network?.code)
+    }
+
     fun revalidate() = access.check(binding)
 
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
@@ -214,8 +239,7 @@ internal class HostAttempt(
                 }
                 SshRequest.Diagnostic -> {
                     val reason = app.networks.dialError(requireNotNull(ticket), requireNotNull(route.network))
-                    failure = reason
-                    SshAnswer.Diagnostic(reason?.code)
+                    if (reason == null) SshAnswer.Diagnostic(null) else failed(reason)
                 }
                 is SshRequest.Verify -> {
                     ticket = null
@@ -229,7 +253,10 @@ internal class HostAttempt(
                     }
                     val key = SshHostKeyInfo(request.algorithm, request.fingerprint, request.legacy)
                     val verdict = verifier.verifyFingerprint(h.host, h.port, key, waiter, ::live)
-                    if (verdict != SshHostKeyVerdict.TRUST) failure = SshIdentityException(notice.orEmpty())
+                    if (verdict != SshHostKeyVerdict.TRUST) {
+                        failure = SshIdentityException(notice.orEmpty())
+                        notice = notice?.let { TerminalSession.statusText.connectFailed(it) }
+                    }
                     SshAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
                 }
                 is SshRequest.Authenticate -> access.authenticate(binding, request.jump) { material ->

@@ -86,8 +86,11 @@ internal class KernelSshTransport(
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
             "Unreachable" to R.string.net_err_target_unreachable, "Reset" to R.string.ssh_connection_reset,
             "UnknownHost" to R.string.ssh_unknown_host,
+            "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
+            "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
+            "Rejected" to R.string.tailscale_ssh_auth_rejected,
         ).mapValues { status.connectFailed(app.localized(it.value)) }
-        return TerminalText(connecting, status.connectFailed(""), errors, app.sshDisconnectText(null),
+        return TerminalText(connecting, status.connectFailed(app.localized(R.string.session_connect_failed)), errors, app.sshDisconnectText(null),
             status.sessionEnded(0), status.sessionEnded(1),
             com.briqt.moke.LocaleManager.localizedContext(app).getString(R.string.startup_command_exited)
                 .replace("%1\$s", "{command}").replace("%2\$d", "{code}"))
@@ -104,16 +107,12 @@ internal class KernelSshTransport(
             try {
                 val terminal = bridge.submit(attempt) { kernel, op ->
                     val decision = kernel.openTerminal(op, spec)
-                    if (decision != Admission.ACCEPTED) {
-                        bridge.forget(op)
-                        error("Session admission failed")
-                    }
-                    root = op
-                    checkNotNull(kernel.terminal(op))
+                    check(decision == Admission.ACCEPTED)
+                    checkNotNull(kernel.terminal(op)).also { root = op }
                 }
                 handle = terminal
                 if (closed.get()) return@launch
-                if (cancelledApproval.get()) terminal.stop()
+                if (cancelledApproval.get()) terminal.cancelApproval()
                 commandPump = launch {
                     for (action in commands) {
                         if (closed.get()) break
@@ -176,7 +175,7 @@ internal class KernelSshTransport(
 
     private fun cancelAuthentication() {
         cancelledApproval.set(true)
-        handle?.let { bridge.scope.launch { it.stop() } }
+        handle?.let { bridge.scope.launch { runCatching { it.cancelApproval() }.getOrNull() } }
     }
 
     fun dispatch(action: suspend (TerminalHandle) -> Unit): Boolean =

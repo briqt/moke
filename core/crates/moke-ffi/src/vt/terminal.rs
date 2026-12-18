@@ -151,6 +151,9 @@ impl TerminalHandle {
             capability: s.capability,
         })
     }
+    pub async fn cancel_approval(&self) -> Result<(), KernelError> {
+        Ok(self.0.cancel_approval().await?)
+    }
     pub async fn begin_resume(&self, epoch: u64) {
         self.0.begin_resume(epoch);
     }

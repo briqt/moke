@@ -120,6 +120,7 @@ impl Effects {
 }
 
 pub struct Display {
+    pub(super) approval_cancelled: bool,
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
     pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
@@ -158,6 +159,7 @@ impl Display {
         let update =
             terminal.apply_mutation(spec.id.clone(), Mutation::CursorStyle(spec.cursor))?;
         let mut d = Self {
+            approval_cancelled: false,
             insert: None,
             established: false,
             access: None,

@@ -81,6 +81,10 @@ pub enum SshAnswer {
     Approval,
     Done,
     Failed,
+    Failure {
+        message: String,
+        code: Option<String>,
+    },
 }
 
 impl SshRequest {
@@ -88,7 +92,7 @@ impl SshRequest {
         use SshAnswer as A;
         matches!(
             (self, answer),
-            (_, A::Failed)
+            (_, A::Failed | A::Failure { .. })
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Gateway { .. }, A::Ticket { .. })
@@ -137,6 +141,7 @@ impl Drop for Child {
 pub enum Progress {
     Stage(crate::rules::Stage),
     Notice(String),
+    Failure(String),
 }
 #[derive(Clone)]
 pub struct Platform {
@@ -162,10 +167,19 @@ impl Platform {
                 .await
                 .map_err(|_| SshError::Cancelled)?;
         }
-        self.port
-            .ask(self.root, request)
-            .await
-            .map(|(answer, _)| answer)
+        self.exchange(request).await.map(|(answer, _)| answer)
+    }
+
+    async fn exchange(&self, request: SshRequest) -> Result<(SshAnswer, Child), SshError> {
+        let (answer, child) = self.port.ask(self.root, request).await?;
+        if let SshAnswer::Failure { message, code } = answer {
+            self.notices
+                .send(Progress::Failure(message))
+                .await
+                .map_err(|_| SshError::Cancelled)?;
+            return Err(code.map_or(SshError::Callback, |code| SshError::Dial { code }));
+        }
+        Ok((answer, child))
     }
 }
 impl AsyncHooks for Platform {
@@ -196,13 +210,9 @@ impl AsyncHooks for Platform {
                 return Ok(None);
             }
             let (response, mut owner) = this
-                .port
-                .ask(
-                    this.root,
-                    SshRequest::Gateway {
-                        jump: hop == Hop::Jump,
-                    },
-                )
+                .exchange(SshRequest::Gateway {
+                    jump: hop == Hop::Jump,
+                })
                 .await?;
             let SshAnswer::Ticket {
                 host,
@@ -262,19 +272,25 @@ impl AsyncHooks for Platform {
             else {
                 return Err(SshError::Callback);
             };
-            if changed {
-                return Ok(HostKeyVerdict::Changed);
-            }
-            if !trusted {
-                return Ok(HostKeyVerdict::Reject);
-            }
+            let verdict = if changed {
+                HostKeyVerdict::Changed
+            } else if trusted {
+                HostKeyVerdict::Trust
+            } else {
+                HostKeyVerdict::Reject
+            };
             if let Some(line) = notice {
+                let progress = if verdict == HostKeyVerdict::Trust {
+                    Progress::Notice(line)
+                } else {
+                    Progress::Failure(line)
+                };
                 this.notices
-                    .send(Progress::Notice(line))
+                    .send(progress)
                     .await
                     .map_err(|_| SshError::Cancelled)?;
             }
-            Ok(HostKeyVerdict::Trust)
+            Ok(verdict)
         })
     }
     fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {

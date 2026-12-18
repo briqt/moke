@@ -3,6 +3,9 @@ package com.briqt.moke.terminal
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
+import com.briqt.moke.localized
+import com.briqt.moke.data.Route
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
@@ -30,6 +33,39 @@ class KernelTerminalTest {
             check(System.nanoTime() < limit) { label }
             shadowOf(Looper.getMainLooper()).idle()
             yield()
+        }
+    }
+
+    @Test(timeout = 45_000)
+    fun failedAdmissionAndRemovedHostLeaveNoOwner(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = Host(host = "missing.invalid").summary()
+        assertTrue(app.hostStore.save(emptyList()))
+        val access = app.connectionAccess
+        val attempt = HostAttempt(app, access, access.bind(Route.Ok(host, null, null))) {}
+        val failure = IllegalStateException("admission")
+        val reported = runCatching {
+            app.kernelHost.submit<Unit>(attempt) { _, _ -> throw failure }
+        }.exceptionOrNull()
+        assertSame(failure, reported)
+        assertTrue(app.kernelHost.idle)
+        assertTrue(attempt.owner.isCancelled)
+
+        val ts = app.sessions.open(host, ephemeral = true)
+        try {
+            ts.session.updateSize(160, 12, 8, 16)
+            until("removed host rejected") { !ts.alive.value }
+            assertTrue(ts.connectFailed.value)
+            val screen = ts.session.emulator as KernelScreen
+            screen.viewport(1, 0, 0f)
+            until("localized rejection in retained screen") {
+                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+                screen.visibleText(0).contains(app.localized(R.string.route_missing_host))
+            }
+        } finally {
+            app.sessions.close(ts.id)
+            until("failed terminal reclaimed") { app.kernelHost.idle }
+            app.kernelHost.finishApplication()
         }
     }
 

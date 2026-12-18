@@ -73,6 +73,10 @@ pub enum SshAnswer {
     Approval,
     Done,
     Failed,
+    Failure {
+        message: String,
+        code: Option<String>,
+    },
 }
 
 #[derive(uniffi::Record)]

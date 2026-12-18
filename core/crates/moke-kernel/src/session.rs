@@ -65,6 +65,9 @@ pub struct Session {
     resume: watch::Sender<(u64, Option<bool>)>,
 }
 impl Session {
+    pub async fn cancel_approval(&self) -> Result<(), Closed> {
+        self.turn(|d| d.approval_cancelled = true).await
+    }
     pub fn begin_resume(&self, epoch: u64) {
         self.resume.send_if_modified(|s| {
             if epoch <= s.0 {
@@ -318,7 +321,11 @@ async fn connect(
     })
 }
 
-fn advance(d: &mut Display, progress: crate::platform::Progress) -> moke_vt::Result<()> {
+fn advance(
+    d: &mut Display,
+    progress: crate::platform::Progress,
+    reason: &mut Option<String>,
+) -> moke_vt::Result<()> {
     match progress {
         crate::platform::Progress::Stage(stage) => {
             d.stage = stage;
@@ -326,6 +333,18 @@ fn advance(d: &mut Display, progress: crate::platform::Progress) -> moke_vt::Res
             Ok(())
         }
         crate::platform::Progress::Notice(line) => d.local(&line),
+        crate::platform::Progress::Failure(line) => {
+            // A localized diagnostic is plain text, never terminal controls.
+            let clean: String = line
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\r'))
+                .take(4096)
+                .collect();
+            if !clean.trim().is_empty() {
+                *reason = Some(clean);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -347,19 +366,27 @@ async fn operate(
         notices,
     });
     let mut opening = Box::pin(connect(spec, platform, executor, latest));
+    let mut reason = None;
     let result = loop {
+        if d.approval_cancelled {
+            break Err(SshError::TailscaleAuth {
+                kind: moke_ssh::TailscaleAuthKind::Cancelled,
+                detail: String::new(),
+            });
+        }
         if *inbox.cancel.borrow() {
             return Ok(());
         }
         tokio::select! {
             _=inbox.cancel.changed()=>return Ok(()),
             Some(job)=inbox.rx.recv()=>{job(d);size.send_replace(d.size);},
-            Some(line)=messages.recv()=>advance(d,line)?,
+            Some(line)=messages.recv()=>advance(d,line,&mut reason)?,
             result=&mut opening=>break result,
         }
     };
+    drop(opening);
     while let Ok(line) = messages.try_recv() {
-        advance(d, line)?;
+        advance(d, line, &mut reason)?;
     }
     if *inbox.cancel.borrow() {
         return Ok(());
@@ -380,7 +407,12 @@ async fn operate(
             };
             d.failure = Some(error);
             d.display_code = -1;
-            d.local(spec.text.errors.get(&key).unwrap_or(&spec.text.failed))?;
+            d.local(
+                reason
+                    .as_ref()
+                    .or_else(|| spec.text.errors.get(&key))
+                    .unwrap_or(&spec.text.failed),
+            )?;
             d.apply(Mutation::Eof)?;
             return Ok(());
         }

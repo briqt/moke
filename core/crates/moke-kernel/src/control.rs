@@ -340,7 +340,7 @@ impl Ledger {
                 resource: *resource,
             },
             SshAnswer::Ticket { .. } => return Decision::Invalid,
-            SshAnswer::Failed => PlatformReply::Abandoned,
+            SshAnswer::Failed | SshAnswer::Failure { .. } => PlatformReply::Abandoned,
             _ => PlatformReply::Permission { granted: true },
         };
         let sink = call.sink.take();
