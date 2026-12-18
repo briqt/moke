@@ -150,7 +150,7 @@ internal class VtFrameReader {
         return VtFrame(stamp, sequence, palette, input, encoding, history, y, x, shape, flags, IntArray(259) { int() }, scratch)
     }
 
-    fun read(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
+    inline fun read(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
         try {
             return assemble(request, base, fetch)
         } finally {
@@ -158,7 +158,7 @@ internal class VtFrameReader {
         }
     }
 
-    private fun assemble(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
+    private inline fun assemble(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {
         require(request.part == 0u && request.pendingId == 0L)
         var image: VtFrame? = null
         var parts = 1
@@ -365,5 +365,5 @@ internal class VtFrameReader {
         }
     }
 
-    private companion object { val EMPTY = ByteArray(0) }
+    companion object { val EMPTY = ByteArray(0) }
 }

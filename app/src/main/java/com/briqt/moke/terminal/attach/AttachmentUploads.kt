@@ -12,6 +12,8 @@ import com.briqt.moke.core.uniffi.attachmentInsertion
 import com.briqt.moke.core.uniffi.attachmentName
 import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
+import com.briqt.moke.terminal.KernelScreen
+import com.briqt.moke.terminal.KernelSshTransport
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
@@ -152,6 +154,7 @@ class AttachmentUploads(
         sources[ts.id] = Source(uris, input)
         // The picker has already returned. Any subsequent background trip invalidates this batch.
         val lastBackground = TerminalAlerts.lastBackgroundedAtElapsedMs
+        val context = (ts.session.emulator as? KernelScreen)?.context()
         val batch = Batch()
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
@@ -166,7 +169,12 @@ class AttachmentUploads(
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
                     TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
-                    input != null && ts.attachmentInput() == input && tryInsert(ts, paths)
+                    input != null && ts.attachmentInput() == input &&
+                    if (ts.transport is KernelSshTransport) {
+                        context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
+                            canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
+                    } else tryInsert(ts, paths)
+                if (!isCurrent(ts) || batches.containsKey(ts.id)) return@launch
                 receipts.remove(ts.id)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
@@ -206,9 +214,22 @@ class AttachmentUploads(
         canTake(ts) && ts.dataReady.value && ts.controller.tryPasteText(ts.session, attachmentInsertion(paths))
 
     /** The user asked for the paths, so they go into whatever the session shows now. */
+    private val inserting = ConcurrentHashMap.newKeySet<String>()
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
+        if (ts.transport is KernelSshTransport) {
+            if (!inserting.add(ts.id)) return
+            scope.launch {
+                try {
+                    if (canTake(ts) && ts.transport.insert(attachmentInsertion(done.paths), null)) {
+                        ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
+                        ts.controller.view?.mokePrepareForUserInput()
+                    } else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
+                } finally { inserting.remove(ts.id) }
+            }
+            return
+        }
         if (tryInsert(ts, done.paths)) ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
         else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
     }

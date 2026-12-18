@@ -42,6 +42,10 @@ pub enum SshRequest {
     Authenticated,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The host exchanges one owned route by value per hop."
+)]
 pub enum SshAnswer {
     Commands {
         startup: Option<String>,

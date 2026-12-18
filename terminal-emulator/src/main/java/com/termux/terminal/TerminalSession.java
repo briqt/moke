@@ -370,6 +370,16 @@ public class TerminalSession extends TerminalOutput {
         }
     }
 
+    /** The owner already drained the stream and committed the end of input. */
+    public void onProjectedEnd(int code) {
+        if (mDisposed || mFinished) return;
+        mFinished = true;
+        mExitStatus = code;
+        if (code < 0 && sessionStatusText != null) sessionStatusText.connectFailed("");
+        mProcessToTerminalIOQueue.close();
+        notifyFinished();
+    }
+
     private void notifyFinished() {
         if (mEndNotified) return;
         mEndNotified = true;

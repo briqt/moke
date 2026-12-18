@@ -14,7 +14,7 @@ import kotlinx.coroutines.sync.withLock
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
     private val startup = Mutex()
     private val producer = Mutex()
-    private var serial = 0uL
+    private var serial = SystemClock.elapsedRealtimeNanos().toULong() shr 1
     @Volatile private var running: Kernel? = null
     private val owners = ConcurrentHashMap<ULong, HostAttempt>()
     private val network = Dispatchers.IO.limitedParallelism(4)
@@ -24,7 +24,15 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     suspend fun start(): Kernel = startup.withLock {
         running ?: applicationKernel().also { kernel ->
             running = kernel
-            scope.launch { consume(kernel) }
+            scope.launch {
+                while (isActive) {
+                    try { consume(kernel) } catch (failure: Exception) {
+                        ensureActive()
+                        // An unacknowledged batch will be delivered again with the same IDs.
+                        delay(250)
+                    }
+                }
+            }
         }
     }
 
@@ -43,6 +51,15 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     }
 
     fun forget(root: OperationId) { owners.remove(root.serial)?.cancel() }
+
+    suspend fun dispose(root: OperationId) {
+        val kernel = start()
+        val attempt = owners[root.serial] ?: return
+        attempt.cancel()
+        kernel.cancel(root)
+        attempt.terminalAck.await()
+        if (kernel.dispose(root)) forget(root)
+    }
 
     private class Work(val owner: HostAttempt?) {
         val waiter = TailscaleSshAuth.Owner()
@@ -91,6 +108,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         while (currentCoroutineContext().isActive) {
             val batch = kernel.nextControl()
             val touched = mutableSetOf<OperationId>()
+            val ended = mutableSetOf<OperationId>()
             for (item in batch.items) {
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
@@ -103,12 +121,13 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                         release(item.id)
                         touched.add(item.id.owner)
                     }
-                    is Notice.Terminal -> touched.add(item.op)
+                    is Notice.Terminal -> { touched.add(item.op); ended.add(item.op) }
                     is Notice.Result -> Unit
                 }
             }
             check(kernel.ack(batch.instance, batch.sequence))
-            for (op in touched) if (work.containsKey(op)) retire(kernel, op)
+            for (op in ended) owners[op.serial]?.terminalAck?.complete(Unit)
+            for (op in touched) if (op.serial shr 63 != 0uL) retire(kernel, op)
         }
     }
 }
@@ -119,6 +138,7 @@ internal class HostAttempt(
     val binding: ConnectionBinding,
     private val cancelApproval: () -> Unit,
 ) {
+    val terminalAck = CompletableDeferred<Unit>()
     private val route = binding.route
     val owner = TailscaleSshAuth.Owner()
     @Volatile var failure: Throwable? = null

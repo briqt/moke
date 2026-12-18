@@ -48,6 +48,7 @@ pub struct TerminalContext {
 pub struct TerminalText {
     pub connecting: String,
     pub failed: String,
+    pub errors: std::collections::HashMap<String, String>,
     pub disconnected: String,
     pub normal: String,
     pub interrupted: String,
@@ -71,6 +72,7 @@ pub struct TerminalOpen {
 
 #[derive(uniffi::Record)]
 pub struct TerminalProjection {
+    pub established: bool,
     pub through: u64,
     pub gap: bool,
     pub title: String,
@@ -135,6 +137,7 @@ impl TerminalHandle {
     pub async fn next(&self, after: u64) -> Result<TerminalProjection, KernelError> {
         let s = self.0.next(after).await?;
         Ok(TerminalProjection {
+            established: s.established,
             through: s.through,
             gap: s.gap,
             title: s.title,
@@ -260,5 +263,72 @@ impl ForwardLease {
     }
     pub async fn open(&self) -> Result<Arc<crate::SshStream>, SshError> {
         Ok(Arc::new(crate::SshStream(self.0.open().await?)))
+    }
+}
+
+#[uniffi::export]
+impl TerminalHandle {
+    pub async fn overlay(
+        &self,
+        stamp: VtFrameStamp,
+        overlay: VtOverlay,
+    ) -> Result<VtSelection, VtError> {
+        let action = action_for(overlay)?;
+        let selected = self
+            .0
+            .turn(move |d| d.terminal().update_overlay(&stamp, action))
+            .await
+            .map_err(|_| VtError::Closed)??;
+        selection_result(selected)
+    }
+    pub async fn copy(&self, stamp: VtFrameStamp) -> Result<String, VtError> {
+        Ok(self
+            .0
+            .turn(move |d| d.terminal().copy_selection(&stamp))
+            .await
+            .map_err(|_| VtError::Closed)??)
+    }
+    pub async fn recognize(
+        &self,
+        stamp: VtFrameStamp,
+        point: VtPoint,
+        caps: SelectionCaps,
+        evidence: VtEvidence,
+    ) -> Result<VtRecognition, VtError> {
+        let p = point.point()?;
+        let request = stamp.clone();
+        let window = self
+            .0
+            .turn(move |d| d.terminal().recognition_window(&request, p))
+            .await
+            .map_err(|_| VtError::Closed)??;
+        recognize::hit(window, stamp, p, caps, evidence)
+    }
+    pub async fn search(
+        &self,
+        stamp: VtFrameStamp,
+        query_id: i64,
+        action: VtFind,
+    ) -> Result<VtFindResult, VtError> {
+        let request = stamp.clone();
+        let found = self
+            .0
+            .turn(move |d| {
+                d.terminal()
+                    .find_text(&request, query_id, find_action(action))
+            })
+            .await
+            .map_err(|_| VtError::Closed)??;
+        find_result(found, stamp, query_id)
+    }
+    pub async fn clipboard_current(&self, session: String, epoch: i64) -> bool {
+        self.0
+            .turn(move |d| {
+                d.terminal()
+                    .clipboard_current(&session, epoch, true)
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false)
     }
 }

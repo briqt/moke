@@ -39,6 +39,10 @@ public interface TerminalEngine {
     int ACTION_ARROWS = 0, ACTION_WHEEL = 1, ACTION_LOCAL = 2, ACTION_NONE = 3;
 
     enum Control { MODE, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
+    default void displayed(DrawSource frame) {}
+    default boolean sendKeyIntent(int keyCode, int modifiers) { return false; }
+    default boolean sendScrollIntent(boolean arrows, int units, int x, int y, TerminalScrollToken token) { return false; }
+    default void cancelScroll(TerminalScrollToken token) {}
     default void transportStarted() {}
     default void visibilityChanged() {}
     default void viewport(long binding, int top, float fraction) {}

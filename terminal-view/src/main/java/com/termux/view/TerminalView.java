@@ -658,6 +658,13 @@ public final class TerminalView extends View {
         stepMokeSearch(-1);
     }
 
+    public void onSearchStep(TerminalEngine.Search result) {
+        if (result != mMokeSearchResult || result.focus() < 0 || mDetached) return;
+        scrollMokeMatchIntoView(result, result.focus());
+        notifyMokeSearch(result.focus() + 1, result.count());
+        invalidate();
+    }
+
     private void stepMokeSearch(int delta) {
         if (mMokeSearchQuery.isEmpty() || mEmulator == null) return;
         Screen screen = mEmulator.getScreen();
@@ -760,7 +767,10 @@ public final class TerminalView extends View {
         mPendingScrollPixels = 0;
         mPhysicalWheelBatch.reset();
         mPhysicalWheelBatchUnits = 0;
-        if (mScrollGesture != null) mScrollGesture.token.cancel();
+        if (mScrollGesture != null) {
+            mScrollGesture.token.cancel();
+            mScrollGesture.emulator.cancelScroll(mScrollGesture.token);
+        }
         mScrollGesture = null;
         mPhysicalWheel.clear();
     }
@@ -950,6 +960,8 @@ public final class TerminalView extends View {
 
     private void dispatchRemoteUnits(ScrollGesture gesture, int units, int x, int y) {
         if (units == 0 || !isScrollValid(gesture)) return;
+        if (gesture.emulator.sendScrollIntent(gesture.action == MokeScroll.ACTION_ARROWS,
+            Integer.signum(units) * Math.min(Math.abs(units), ScrollMotion.MAX_UNITS_PER_FRAME), x, y, gesture.token)) return;
         byte[] unit = encodeScrollUnit(gesture, units, x, y);
         if (unit == null || unit.length == 0) return;
         ByteArrayOutputStream batch = new ByteArrayOutputStream();
@@ -998,6 +1010,7 @@ public final class TerminalView extends View {
                 // Each physical event targets its own cell, never the previous touch's starting pane.
                 int x = Math.max(1, Math.min(mEmulator.getColumns(), getCursorX(event.getX()) + 1));
                 int y = Math.max(1, Math.min(mEmulator.getRows(), currentScreenRow(event.getY()) + 1));
+                if (mEmulator.sendScrollIntent(mScrollGesture.action == MokeScroll.ACTION_ARROWS, units, x, y, mScrollGesture.token)) return true;
                 byte[] unit = encodeScrollUnit(mScrollGesture, units, x, y);
                 if (unit != null) {
                     for (int i = 0; i < Math.abs(units) && mPhysicalWheelBatch.size() + unit.length <= 1024; i++) {
@@ -1298,6 +1311,10 @@ public final class TerminalView extends View {
         if (handleKeyCodeAction(keyCode, keyMod))
             return true;
 
+        if (mEmulator.sendKeyIntent(keyCode, keyMod)) {
+            mokePrepareForUserInput();
+            return true;
+        }
         String code = mEmulator.encodeKey(keyCode, keyMod);
         if (code == null) return false;
         mokePrepareForUserInput();
@@ -1462,6 +1479,7 @@ public final class TerminalView extends View {
                 mEmulator.publishFrame(frame);
                 boolean discarded = frame.overlayDiscarded();
                 mRenderer.render(frame, canvas, glyphPainter);
+                mEmulator.displayed(frame);
                 if (discarded) forceStopTextSelection();
             } finally {
                 if (trace) android.os.Trace.endSection();

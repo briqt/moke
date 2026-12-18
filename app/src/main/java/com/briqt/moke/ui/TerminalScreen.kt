@@ -1188,6 +1188,12 @@ private fun KeyboardPanelOverlay(
 private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
     val engine = ts.session.emulator as? VtEngine
     val input = ExtraInput(key, mods)
+    val terminal = ts.transport as? com.briqt.moke.terminal.KernelSshTransport
+    if (terminal != null) {
+        controller.view?.mokePrepareForUserInput()
+        terminal.send(input.input())
+        return input.consumed().also { syncMods(controller, it) }
+    }
     val bytes = engine?.encodeExtraKey(input) ?: mods.encode(key)
     if (bytes.isNotEmpty()) {
         controller.view?.mokePrepareForUserInput()

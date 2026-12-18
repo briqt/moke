@@ -160,6 +160,12 @@ class TerminalController(
         onDirectory(uri)
     }
 
+    internal fun invalidateDirectoryEvidence() {
+        reports.clear()
+        reportsVersion++
+        forgetPaneDirectory()
+    }
+
     private fun noteDirectoryReport(path: String?, anchor: DirectoryAnchor) {
         val row = anchor.atReport(anchor) ?: return
         var barrier = false
@@ -680,6 +686,16 @@ class TerminalController(
         val v = view ?: return
         val link = if (e != null && v.isGridTouch(e)) {
             val point = v.getColumnAndRow(e, true)
+            val screen = v.mEmulator as? KernelScreen
+            if (screen != null) {
+                screen.recognize(point[0],point[1],caps(),evidence(screen)) {
+                    if (view === v && v.mEmulator === screen) {
+                        val selected = selection(v, point[0], point[1])
+                        if (selected?.hit?.url != null) onLinkTapped?.invoke(selected) else showKeyboard()
+                    }
+                }
+                return
+            }
             selection(v, point[0], point[1])
         } else null
         // A tap on a link only ever shows its menu; it never raises the keyboard.
@@ -869,7 +885,21 @@ class TerminalController(
         return false
     }
     override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
-    override fun onLongPress(event: MotionEvent?): Boolean = false
+    override fun onLongPress(event: MotionEvent?): Boolean {
+        val v = view ?: return false
+        val screen = v.mEmulator as? KernelScreen ?: return false
+        if (event == null || v.isSelectingText) return false
+        val point = v.getColumnAndRow(event, true)
+        val x = event.x
+        val y = event.y
+        screen.recognize(point[0],point[1],caps(),evidence(screen)) {
+            if (view === v && v.mEmulator === screen && !v.isSelectingText) {
+                val press = MotionEvent.obtain(0,0,MotionEvent.ACTION_DOWN,x,y,0)
+                try { v.startTextSelectionMode(press) } finally { press.recycle() }
+            }
+        }
+        return true
+    }
     override fun readControlKey(): Boolean = ctrlActive
     override fun readAltKey(): Boolean = altActive
     override fun readShiftKey(): Boolean = false

@@ -143,6 +143,10 @@ object TerminalLinks {
         evidence: SelectionEvidence = SelectionEvidence(),
         recheck: (() -> SelectionEvidence?)? = null,
     ): TextHit? {
+        if (emulator is KernelScreen) {
+            if (emulator.id != session || (recheck != null && recheck() != evidence)) return null
+            return emulator.cached(col,row,caps,evidence)?.takeIf { it.stamp.binding == binding }
+        }
         if (emulator !is VtEngine) return null
         return emulator.recognizeAt(col, row) { native, stamp, point ->
             if (session != stamp.sessionId || binding != stamp.binding) return@recognizeAt null

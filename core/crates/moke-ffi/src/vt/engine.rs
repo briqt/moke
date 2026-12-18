@@ -430,48 +430,7 @@ impl VtSession {
         stamp: VtFrameStamp,
         overlay: VtOverlay,
     ) -> Result<VtSelection, VtError> {
-        let action = match overlay {
-            VtOverlay::Select { start, end } => Overlay::Select(start.point()?, end.point()?),
-            VtOverlay::Drag {
-                start_handle,
-                point,
-            } => Overlay::Drag {
-                start_handle,
-                point: point.point()?,
-            },
-            VtOverlay::Clear => Overlay::Clear,
-            VtOverlay::Entity { spans, tap } => {
-                if spans.len() > 65536 {
-                    return Err(VtError::Limit);
-                }
-                let spans = spans
-                    .into_iter()
-                    .map(|s| {
-                        Ok(moke_vt::Span {
-                            row: s.row,
-                            start: s.start_col.try_into().map_err(|_| VtError::Bounds)?,
-                            end: s.end_col.try_into().map_err(|_| VtError::Bounds)?,
-                        })
-                    })
-                    .collect::<Result<_, VtError>>()?;
-                Overlay::Entity { spans, tap }
-            }
-        };
-        let result = self.lock()?.update_overlay(&stamp, action)?;
-        Ok(VtSelection {
-            view_revision: result.revision,
-            start: result.start.map(point),
-            end: result.end.map(point),
-            spans: result
-                .spans
-                .into_iter()
-                .map(|s| GridSpan {
-                    row: s.row,
-                    start_col: s.start.into(),
-                    end_col: s.end.into(),
-                })
-                .collect(),
-        })
+        selection_result(self.lock()?.update_overlay(&stamp, action_for(overlay)?)?)
     }
 
     pub fn copy_selection(&self, stamp: VtFrameStamp) -> Result<String, VtError> {
@@ -505,23 +464,12 @@ impl VtSession {
         query_id: i64,
         action: VtFind,
     ) -> Result<VtFindResult, VtError> {
-        let action = match action {
-            VtFind::Start { query } => Find::Start(query),
-            VtFind::Continue => Find::Continue,
-            VtFind::Step { forward } => Find::Step(forward),
-            VtFind::Clear => Find::Clear,
-        };
-        let found = self.lock()?.find_text(&stamp, query_id, action)?;
-        Ok(VtFindResult {
+        find_result(
+            self.lock()?
+                .find_text(&stamp, query_id, find_action(action))?,
+            stamp,
             query_id,
-            binding: stamp.binding,
-            text_version: stamp.text_version,
-            view_revision: found.revision,
-            complete: found.complete,
-            count: found.count,
-            focused: found.focused,
-            target: found.target.map(point),
-        })
+        )
     }
 
     pub fn encode_input(
@@ -585,3 +533,73 @@ fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
 
 #[path = "terminal.rs"]
 mod terminal;
+fn action_for(overlay: VtOverlay) -> Result<Overlay, VtError> {
+    let action = match overlay {
+        VtOverlay::Select { start, end } => Overlay::Select(start.point()?, end.point()?),
+        VtOverlay::Drag {
+            start_handle,
+            point,
+        } => Overlay::Drag {
+            start_handle,
+            point: point.point()?,
+        },
+        VtOverlay::Clear => Overlay::Clear,
+        VtOverlay::Entity { spans, tap } => {
+            if spans.len() > 65536 {
+                return Err(VtError::Limit);
+            }
+            let spans = spans
+                .into_iter()
+                .map(|s| {
+                    Ok(moke_vt::Span {
+                        row: s.row,
+                        start: s.start_col.try_into().map_err(|_| VtError::Bounds)?,
+                        end: s.end_col.try_into().map_err(|_| VtError::Bounds)?,
+                    })
+                })
+                .collect::<Result<_, VtError>>()?;
+            Overlay::Entity { spans, tap }
+        }
+    };
+    Ok(action)
+}
+fn selection_result(result: moke_vt::engine::Selection) -> Result<VtSelection, VtError> {
+    Ok(VtSelection {
+        view_revision: result.revision,
+        start: result.start.map(point),
+        end: result.end.map(point),
+        spans: result
+            .spans
+            .into_iter()
+            .map(|s| GridSpan {
+                row: s.row,
+                start_col: s.start.into(),
+                end_col: s.end.into(),
+            })
+            .collect(),
+    })
+}
+fn find_action(action: VtFind) -> Find {
+    match action {
+        VtFind::Start { query } => Find::Start(query),
+        VtFind::Continue => Find::Continue,
+        VtFind::Step { forward } => Find::Step(forward),
+        VtFind::Clear => Find::Clear,
+    }
+}
+fn find_result(
+    found: moke_vt::engine::FindResult,
+    stamp: VtFrameStamp,
+    query_id: i64,
+) -> Result<VtFindResult, VtError> {
+    Ok(VtFindResult {
+        query_id,
+        binding: stamp.binding,
+        text_version: stamp.text_version,
+        view_revision: found.revision,
+        complete: found.complete,
+        count: found.count,
+        focused: found.focused,
+        target: found.target.map(point),
+    })
+}

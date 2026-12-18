@@ -71,11 +71,16 @@ class TermSession internal constructor(
 ) {
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
-    internal val attachmentInputTracker = AttachmentInputTracker()
+    internal val attachmentInputTracker = AttachmentInputTracker { revision ->
+        (session.emulator as? KernelScreen)?.paneChanged(revision)
+    }
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
     val userInputCount: Long get() = userInputs.get()
-    fun noteUserInput() { userInputs.incrementAndGet() }
+    fun noteUserInput() {
+        userInputs.incrementAndGet()
+        (session.emulator as? KernelScreen)?.inputChanged()
+    }
 
     /** Whether this session's transport is mosh; [host] keeps the saved settings that bind authentication. */
     val usesMosh: Boolean get() = host.useMosh && !sshInsteadOfMosh

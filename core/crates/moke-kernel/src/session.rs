@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub struct Text {
     pub connecting: String,
     pub failed: String,
+    pub errors: std::collections::HashMap<String, String>,
     pub disconnected: String,
     pub normal: String,
     pub interrupted: String,
@@ -54,6 +55,7 @@ fn pty(size: Size) -> Pty {
         py: rows * u32::from(size.cell_height),
     }
 }
+type WriteFuture = Pin<Box<dyn Future<Output = Result<(), SshError>> + Send>>;
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
 #[derive(Clone)]
 pub struct Session {
@@ -329,9 +331,16 @@ async fn operate(
                 error,
                 SshError::HostKeyRejected | SshError::HostKeyChanged
             ));
+            let key = match &error {
+                SshError::Io { kind } => format!("{kind:?}"),
+                SshError::AuthFailed => "Auth".into(),
+                SshError::TailscaleAuth { kind, .. } => format!("{kind:?}"),
+                SshError::Protocol { .. } => "Protocol".into(),
+                _ => String::new(),
+            };
             d.failure = Some(error);
             d.display_code = -1;
-            d.local(&spec.text.failed)?;
+            d.local(spec.text.errors.get(&key).unwrap_or(&spec.text.failed))?;
             d.apply(Mutation::Eof)?;
             return Ok(());
         }
@@ -352,12 +361,13 @@ async fn operate(
         },
         openings: Arc::new(tokio::sync::Semaphore::new(64)),
     });
+    d.established = true;
     d.stage = Stage::Ready;
     d.dirty();
     port.dispatch(move |l, _| l.connected(op))
         .await
         .map_err(|_| moke_vt::Error::Closed)?;
-    let mut writing: Option<Pin<Box<dyn Future<Output = Result<(), SshError>> + Send>>> = None;
+    let mut writing: Option<WriteFuture> = None;
     let mut broken = false;
     loop {
         if *inbox.cancel.borrow() {

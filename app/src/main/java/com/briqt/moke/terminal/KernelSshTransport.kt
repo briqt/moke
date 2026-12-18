@@ -1,0 +1,234 @@
+package com.briqt.moke.terminal
+
+import android.content.Context
+import android.widget.Toast
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.ConnectionAccess
+import com.briqt.moke.data.HostSummary
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.routeSpec
+import com.briqt.moke.localized
+import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.networkRecovery
+import com.termux.terminal.*
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+
+/** Only the application owns this adapter. The view can detach at any time. */
+internal class KernelSshTransport(
+    private val host: HostSummary,
+    context: Context,
+    private val jumpHost: HostSummary? = null,
+    private val network: NetworkSummary? = null,
+    private val onRecovery: (NetworkRecovery) -> Unit = {},
+    private val startupCommand: String? = null,
+    private val observerNonce: String? = null,
+    private val observeDefaultShell: Boolean = false,
+    private val suppressLogin: Boolean = false,
+    private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
+    expectedEpoch: Long? = null,
+) : TerminalTransport, TerminalEngine.Factory, ForwardCapable, TmuxConnection, TerminalObserver {
+    private val app = context.applicationContext as MokeApplication
+    private val bridge = app.kernelHost
+    private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
+    private val closed = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    private val attempt = HostAttempt(app, access, binding) { cancelAuthentication() }
+    internal val authenticationOwner get() = attempt.owner
+    @Volatile private var handle: TerminalHandle? = null
+    @Volatile private var ready = false
+    @Volatile override var tmuxNonce: String? = null
+        private set
+    @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
+        private set
+    override val tmuxOwnerRequired = false
+    var onEstablished: (() -> Unit)? = null
+    private lateinit var engine: KernelScreen
+    private val commands = Channel<suspend (TerminalHandle) -> Unit>(256)
+    private val pendingBytes = AtomicInteger()
+    private val done = CompletableDeferred<Unit>()
+    private val cancelledApproval = AtomicBoolean()
+
+    override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
+                        transcriptRows: Int?, client: TerminalSessionClient): TerminalEngine {
+        val session = events as TerminalSession
+        engine = KernelScreen(this, session, client, VtSize(columns, rows, cellWidth, cellHeight))
+        return engine
+    }
+
+    override fun encodeBeforeSize(codePoint: Int, physical: Boolean, control: Boolean, alt: Boolean,
+                                  destination: ByteArray): Int { rejected(); return 0 }
+
+    private fun text(): TerminalText {
+        val target = buildString {
+            if (host.username.isNotBlank()) append(host.username).append('@')
+            append(host.host)
+            if (host.port != 22) append(':').append(host.port)
+        }
+        val connecting = listOfNotNull(
+            app.localized(R.string.ssh_connecting, target),
+            jumpHost?.let { app.localized(R.string.ssh_via_jump, it.host) },
+            network?.let { app.localized(R.string.net_via, it.name) },
+        ).joinToString("\r\n")
+        val status = TerminalSession.statusText
+        val errors = mapOf(
+            "Auth" to R.string.ssh_auth_failed, "Protocol" to R.string.ssh_protocol_error,
+            "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
+            "Unreachable" to R.string.net_err_target_unreachable, "Reset" to R.string.ssh_connection_reset,
+            "UnknownHost" to R.string.ssh_unknown_host,
+        ).mapValues { status.connectFailed(app.localized(it.value)) }
+        return TerminalText(connecting, status.connectFailed(""), errors, app.sshDisconnectText(null),
+            status.sessionEnded(0), status.sessionEnded(1),
+            app.localized(R.string.startup_command_exited, "{command}", 987654321).replace("987654321", "{code}"))
+    }
+
+    override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+        if (closed.get() || !started.compareAndSet(false, true)) return
+        val spec = TerminalOpen(engine.id, EffectiveTarget(host.routeSpec(), jumpHost?.routeSpec(), network?.routeSpec()),
+            binding.networkEpoch.toULong(), startupCommand, observerNonce, observeDefaultShell, suppressLogin, text(),
+            engine.size, engine.cursor(), TerminalColors.COLOR_SCHEME.mDefaultColors.toList())
+        bridge.scope.launch {
+            var root: OperationId? = null
+            var commandPump: Job? = null
+            try {
+                val terminal = bridge.submit(attempt) { kernel, op ->
+                    val decision = kernel.openTerminal(op, spec)
+                    if (decision != Admission.ACCEPTED) {
+                        bridge.forget(op)
+                        error("Session admission failed")
+                    }
+                    root = op
+                    checkNotNull(kernel.terminal(op))
+                }
+                handle = terminal
+                if (closed.get()) return@launch
+                if (cancelledApproval.get()) terminal.stop()
+                commandPump = launch {
+                    for (action in commands) {
+                        if (closed.get()) break
+                        action(terminal)
+                    }
+                }
+                var after = 0uL
+                while (!closed.get()) {
+                    val snapshot = terminal.next(after)
+                    after = snapshot.through
+                    val failure = if (snapshot.displayCode < 0) attempt.failure ?:
+                        runCatching { terminal.failure() }.exceptionOrNull()?.let {
+                            if (it is SshException) RustSshHooks(app, access, binding, app.knownHosts) {}.translate(it) else it
+                        } else null
+                    withContext(Dispatchers.Main.immediate) {
+                        if (closed.get()) return@withContext
+                        if (!ready && snapshot.established) {
+                            tmuxNonce = snapshot.nonce
+                            tmuxObserverCapability = when (snapshot.capability) {
+                                TmuxCapability.SUPPORTED -> TmuxObserverCapability.Supported
+                                TmuxCapability.UNSUPPORTED -> TmuxObserverCapability.Unsupported
+                                TmuxCapability.FAILURE -> TmuxObserverCapability.Failure
+                                null -> null
+                            }
+                            ready = true
+                            onEstablished?.invoke()
+                        }
+                        engine.project(terminal, snapshot)
+                        if (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT) {
+                            ready = false
+                            attempt.cancel()
+                            failure?.networkRecovery()?.let(onRecovery)
+                            if (snapshot.stage == Stage.ENGINE_FAULT) session.onEngineFailure()
+                            else session.onProjectedEnd(snapshot.displayCode)
+                        }
+                    }
+                    if (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT) break
+                }
+                done.await()
+            } catch (failure: Exception) {
+                if (!closed.get()) withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (!closed.get()) {
+                        if (cancelledApproval.get()) session.onProjectedEnd(-1) else session.onEngineFailure()
+                    }
+                }
+            } finally {
+                ready = false
+                commandPump?.cancel()
+                withContext(NonCancellable) {
+                    root?.let { bridge.dispose(it) }
+                    handle?.close()
+                    handle = null
+                }
+            }
+        }
+    }
+
+    private fun cancelAuthentication() {
+        cancelledApproval.set(true)
+        handle?.let { bridge.scope.launch { it.stop() } }
+    }
+
+    fun dispatch(action: suspend (TerminalHandle) -> Unit): Boolean =
+        !closed.get() && commands.trySend(action).isSuccess
+
+    fun rejected() {
+        if (!closed.get()) bridge.scope.launch(Dispatchers.Main) {
+            Toast.makeText(app, app.localized(R.string.terminal_input_rejected), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun enqueue(cost: Int, action: suspend (TerminalHandle) -> InputResult) {
+        if (!ready || cost > LIMIT) return rejected()
+        if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
+                try { if (action(it) != InputResult.ACCEPTED) rejected() }
+                finally { pendingBytes.addAndGet(-cost) }
+            }) {
+            pendingBytes.addAndGet(-cost)
+            rejected()
+        }
+    }
+
+    fun send(input: VtInput, count: Int = 1, token: ULong? = null, mode: Long = 0) {
+        val cost = if (input is VtInput.Paste) input.text.toByteArray().size else 1
+        enqueue(cost) { it.send(input, count.toUInt(), token, mode, null) }
+    }
+    override fun write(data: ByteArray, offset: Int, count: Int) {
+        if (count > LIMIT || !ready) return rejected()
+        val copy = data.copyOfRange(offset, offset + count)
+        enqueue(count) { it.literal(copy) }
+    }
+
+    suspend fun insert(text: String, expected: TerminalContext?): Boolean {
+        if (!ready) return false
+        val result = CompletableDeferred<Boolean>()
+        if (!dispatch { result.complete(it.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED) }) return false
+        return kotlinx.coroutines.selects.select {
+            result.onAwait { it }
+            done.onAwait { false }
+        }
+    }
+
+    override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        ready = false
+        attempt.cancel()
+        commands.close()
+        done.complete(Unit)
+        handle?.let { bridge.scope.launch { runCatching { it.stop() } } }
+    }
+
+    override fun acquireForwardClient(): ForwardClient? =
+        handle?.takeIf { ready && !closed.get() }?.let { KernelForward(it, bridge.scope) { ready && !closed.get() } }
+    override fun releaseForwardClient(client: ForwardClient) { (client as KernelForward).release() }
+    override suspend fun observe(step: TmuxStep, plan: TmuxReadPlan): String? =
+        handle?.takeIf { ready && !closed.get() }?.observe(step.scope, plan)
+
+    // Claim already transferred execution to the operation. It owns its connection until the reply.
+    override fun execTmuxOperation(command: String): String? =
+        runCatching { execTmuxOwned(SshConnector(app, access), binding, command) }.getOrNull()
+
+    private companion object { const val LIMIT = 1 shl 20 }
+}

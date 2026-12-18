@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use tokio::sync::OwnedSemaphorePermit;
 
 pub struct Snapshot {
+    pub established: bool,
     pub through: u64,
     pub gap: bool,
     pub title: String,
@@ -31,6 +32,7 @@ struct Queued {
 }
 
 pub struct Display {
+    pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
     pub(crate) terminal: Terminal,
     pub(crate) stage: Stage,
@@ -69,6 +71,7 @@ impl Display {
         let update =
             terminal.apply_mutation(spec.id.clone(), Mutation::CursorStyle(spec.cursor))?;
         let mut d = Self {
+            established: false,
             access: None,
             root: spec.id.clone(),
             stage: Stage::Connecting,
@@ -121,6 +124,7 @@ impl Display {
         }
         self.bytes = 0;
         Snapshot {
+            established: self.established,
             through,
             gap: after < self.lost,
             title: self.title.clone(),
@@ -309,6 +313,9 @@ impl Display {
         }
         // Account for native storage, wire and decoded rows across all sessions.
         let available = self.port.frame_budget.available_permits().min(128 << 20);
+        if available < 6144 {
+            return Err(Error::Limit);
+        }
         let mut permit = self
             .port
             .frame_budget
