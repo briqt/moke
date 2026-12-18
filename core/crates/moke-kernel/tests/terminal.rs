@@ -118,6 +118,26 @@ fn cancellation_then_a_fresh_unobserved_terminal_drains_through_exit() {
                             } if id == op => {
                                 assert!(!ready && serial == 2);
                                 ready = true;
+                                let endpoint = env::var("MOKE_SSH_IT_TUNNEL").unwrap();
+                                let (host, port) = endpoint.rsplit_once(':').unwrap();
+                                let lease = session
+                                    .forward(host.to_owned(), port.parse().unwrap())
+                                    .await
+                                    .unwrap();
+                                let stream = lease.open().await.unwrap();
+                                stream.write(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+                                stream.shutdown_write().await.unwrap();
+                                let mut reply = Vec::new();
+                                while let moke_ssh::ChannelRead::Data(data) =
+                                    stream.read(32768).await.unwrap()
+                                {
+                                    reply.extend(data);
+                                }
+                                assert!(reply.starts_with(b"HTTP/"));
+                                stream.finish();
+                                lease.stop();
+                                lease.ended().await;
+                                assert!(lease.open().await.is_err());
                                 let sent = session
                                     .turn(|d| {
                                         d.input(Input::Bytes(b"hello\r".to_vec()), Source::User)

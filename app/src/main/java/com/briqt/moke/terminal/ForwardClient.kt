@@ -21,9 +21,15 @@ interface ForwardListener : AutoCloseable {
     fun listen()
 }
 
+internal interface DirectSource {
+    val alive: Boolean
+    fun openDirectTcpip(host: String, port: Int): RustDirectStream
+    fun whileConnected(listener: ForwardListener, listen: () -> Unit)
+}
+
 /** One loopback listener borrows the same direct-tcpip implementation on both transports. */
 internal class DirectForwardListener(
-    private val connection: RustSshConnection,
+    private val connection: DirectSource,
     private val socket: ServerSocket,
     private val target: PortForwards.Target,
 ) : ForwardListener {

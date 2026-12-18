@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One ordered terminal owner. Connection, writer and display never wait on a view.
+mod borrow;
 mod display;
 use crate::{
     control::*,
@@ -10,6 +11,7 @@ use crate::{
     port::{Closed, Port},
     rules::*,
 };
+pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability, tmux_capability, tmux_plan};
 use moke_ssh::{
@@ -143,6 +145,7 @@ async fn run_screen(
         return;
     };
     let result = operate(&mut display, &mut inbox, op, &port, executor, &spec).await;
+    display.access = None;
     let outcome = if *inbox.cancel.borrow() {
         display.stage = Stage::Ended;
         Outcome::Cancelled
@@ -336,6 +339,19 @@ async fn operate(
     d.nonce = live.nonce.clone();
     d.capability = live.capability;
     d.queue.resize(pty(d.size));
+    d.access = Some(borrow::Access {
+        route: live.route.clone(),
+        scope: moke_domain::TmuxScope {
+            connection_id: spec.id.clone(),
+            network_epoch: spec.epoch as i64,
+            target_stamp: moke_domain::tmux_target_stamp(
+                &spec.target.host,
+                spec.target.jump.as_ref(),
+                spec.target.network.as_ref(),
+            ),
+        },
+        openings: Arc::new(tokio::sync::Semaphore::new(64)),
+    });
     d.stage = Stage::Ready;
     d.dirty();
     port.dispatch(move |l, _| l.connected(op))
@@ -386,6 +402,7 @@ async fn operate(
             }
         }
     }
+    d.access = None;
     drop(writing);
     let command = live.command.take();
     drop(live);

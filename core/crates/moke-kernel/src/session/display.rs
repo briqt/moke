@@ -31,6 +31,7 @@ struct Queued {
 }
 
 pub struct Display {
+    pub(super) access: Option<super::borrow::Access>,
     pub(crate) terminal: Terminal,
     pub(crate) stage: Stage,
     pub(crate) size: Size,
@@ -68,6 +69,7 @@ impl Display {
         let update =
             terminal.apply_mutation(spec.id.clone(), Mutation::CursorStyle(spec.cursor))?;
         let mut d = Self {
+            access: None,
             root: spec.id.clone(),
             stage: Stage::Connecting,
             size: spec.size,

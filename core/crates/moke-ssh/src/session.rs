@@ -488,14 +488,21 @@ impl SshSession {
     }
 
     pub async fn open_exec(&self) -> Result<ExecChannel, SshError> {
-        let stop = &self.route.target;
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => Err(SshError::Cancelled),
-            channel = timeout(HANDSHAKE_TIMEOUT, self.target.handle.channel_open_session()) => {
-                Ok(ExecChannel::new(self.executor.clone(),channel??, stop.clone()))
-            },
-        }
+        // The receiver can time out while the peer is still opening the
+        // channel. Keep receiving the reply and close any unclaimed channel.
+        let stop = self.route.target.clone();
+        let handle = self.target.handle.clone();
+        let executor = self.executor.clone();
+        let task = self.executor.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => Err(SshError::Cancelled),
+                channel = handle.channel_open_session() => Ok(ExecChannel::new(executor, channel?, stop)),
+            }
+        });
+        timeout(HANDSHAKE_TIMEOUT, task)
+            .await?
+            .map_err(|_| SshError::protocol("command channel task failed"))?
     }
 
     pub async fn open_shell(

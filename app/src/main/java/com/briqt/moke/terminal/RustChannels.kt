@@ -40,9 +40,14 @@ internal class RustShell(private val shell: SshShell, private val hooks: RustSsh
     }
 }
 
-internal class RustDirectStream(private val stream: SshStream, private val hooks: RustSshHooks) : AutoCloseable {
+internal class RustDirectStream(private val stream: SshStream, private val hooks: RustSshHooks? = null) : AutoCloseable {
+    private inline fun <T> call(block: () -> T): T = try {
+        block()
+    } catch (failure: com.briqt.moke.core.uniffi.SshException) {
+        throw (hooks?.translate(failure) ?: java.io.IOException("Channel closed", failure))
+    }
     private val closed = AtomicBoolean()
-    val outputStream: OutputStream = ChannelOutput { hooks.call { stream.write(it) } }
+    val outputStream: OutputStream = ChannelOutput { call { stream.write(it) } }
     val inputStream = object : InputStream() {
         override fun read(): Int {
             val one = ByteArray(1)
@@ -52,7 +57,7 @@ internal class RustDirectStream(private val stream: SshStream, private val hooks
         override fun read(bytes: ByteArray, off: Int, len: Int): Int {
             if (off < 0 || len < 0 || off > bytes.size - len) throw IndexOutOfBoundsException()
             if (len == 0) return 0
-            return when (val result = hooks.call { stream.read(minOf(len, READ_BYTES).toUInt()) }) {
+            return when (val result = call { stream.read(minOf(len, READ_BYTES).toUInt()) }) {
                 is SshChannelRead.Data -> {
                     result.bytes.copyInto(bytes, off)
                     result.bytes.size
@@ -69,7 +74,7 @@ internal class RustDirectStream(private val stream: SshStream, private val hooks
     val evicted: Boolean get() = stream.evicted()
     val peerClosedCleanly: Boolean get() = stream.peerClosedCleanly()
 
-    fun shutdownWrite() = hooks.call { stream.shutdownWrite() }
+    fun shutdownWrite() = call { stream.shutdownWrite() }
 
     fun finish() {
         if (closed.compareAndSet(false, true)) stream.use { it.finish() }

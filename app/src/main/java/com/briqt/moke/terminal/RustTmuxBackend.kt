@@ -38,6 +38,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal interface TerminalObserver {
+    suspend fun observe(step: TmuxStep, plan: com.briqt.moke.core.uniffi.TmuxReadPlan): String?
+}
+
 internal class RustTmuxBackend(
     private val sessions: SessionManager,
     private val context: Context,
@@ -182,7 +186,7 @@ internal class RustTmuxBackend(
     private suspend fun execute(effect: TmuxEffect, source: CoreScope?) {
         try {
             when (effect) {
-                is TmuxEffect.Observe -> bridge(effect.step, false, false) { tmuxReadCommand(effect.plan) }
+                is TmuxEffect.Observe -> bridge(effect.step, false, false, effect.plan) { tmuxReadCommand(effect.plan) }
                 is TmuxEffect.Operate -> bridge(effect.step, true, effect.plan.mutation is TmuxMutation.Create) {
                     tmuxWriteCommand(effect.plan)
                 }
@@ -220,17 +224,21 @@ internal class RustTmuxBackend(
         return (route as? Route.Ok).takeIf { accepted }
     }
 
-    private suspend fun bridge(step: TmuxStep, write: Boolean, create: Boolean, render: () -> String?) =
+    private suspend fun bridge(step: TmuxStep, write: Boolean, create: Boolean, plan: com.briqt.moke.core.uniffi.TmuxReadPlan? = null, render: () -> String?) =
         withContext(Dispatchers.IO) {
             val ts = links[step.scope]?.session ?: return@withContext
-            val command = requireNotNull(tmuxNative(render))
+            val observer = ts.transport as? TerminalObserver
+            val command = if (plan != null && observer != null) null else requireNotNull(tmuxNative(render))
             val accepted = if (create) storeMutex.withLock { claimRoute(step, step.scope) != null }
                 else serial.send(TmuxInput.Claim(step, null)).accepted
             if (!accepted) return@withContext
             var output: String? = null
             try {
-                output = if (write) (ts.transport as? TmuxConnection)?.execTmuxOperation(command)
-                    else ts.transport.exec(command)
+                output = when {
+                    command == null -> checkNotNull(observer).observe(step, checkNotNull(plan))
+                    write -> (ts.transport as? TmuxConnection)?.execTmuxOperation(command)
+                    else -> ts.transport.exec(command)
+                }
             } catch (_: Exception) {
                 // A partial reply or a lost connection cannot prove success.
             } finally {

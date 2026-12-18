@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
 internal class RustSshConnection(
     private val connection: SshConnection,
     private val hooks: RustSshHooks,
-) : ControlConnection {
+) : ControlConnection, DirectSource {
     private val closed = AtomicBoolean()
     override val exec = SshExec { RustExecChannel(hooks.call { connection.openExec() }, hooks) }
 
@@ -27,7 +27,7 @@ internal class RustSshConnection(
     fun openShell(size: TerminalWindowSize, command: String?): RustShell =
         RustShell(hooks.call { connection.openShell(size.pty(), command) }, hooks)
 
-    fun openDirectTcpip(host: String, port: Int): RustDirectStream {
+    override fun openDirectTcpip(host: String, port: Int): RustDirectStream {
         require(port in 1..65535)
         return RustDirectStream(hooks.call { connection.openDirectTcpip(host, port.toUShort()) }, hooks)
     }
@@ -66,7 +66,7 @@ internal class RustSshConnection(
         }
     }
 
-    fun whileConnected(listener: ForwardListener, listen: () -> Unit) {
+    override fun whileConnected(listener: ForwardListener, listen: () -> Unit) {
         listeners.add(listener)
         try {
             watchDisconnect()
