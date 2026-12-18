@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod clock;
+pub mod control;
 pub mod executor;
 pub mod identity;
+pub mod port;
+pub mod projection;
 pub mod store;
 
 use tokio::runtime::{Builder, Runtime};
@@ -20,6 +23,7 @@ pub fn runtime() -> Runtime {
 }
 
 pub struct Kernel {
+    pub port: port::Port,
     pub pools: executor::Pools,
     pub ssh: moke_ssh::runtime::SshExecutor,
     runtime: Runtime,
@@ -29,7 +33,15 @@ impl Kernel {
         let runtime = runtime();
         let pools = executor::Pools::new(runtime.handle().clone(), 2, 4, 4);
         let ssh = moke_ssh::runtime::SshExecutor::new(runtime.handle().clone());
+        let mut identity = [0u8; 8];
+        getrandom::getrandom(&mut identity).expect("cannot generate instance identity");
+        let port = port::Port::start(
+            runtime.handle(),
+            u64::from_ne_bytes(identity),
+            std::sync::Arc::new(port::SystemClock(tokio::time::Instant::now())),
+        );
         Self {
+            port,
             runtime,
             pools,
             ssh,
@@ -59,6 +71,22 @@ mod tests {
         assert_ne!(a.handle().id(), b.handle().id());
         assert_eq!(a.ssh.handle().id(), a.handle().id());
         assert_eq!(b.ssh.handle().id(), b.handle().id());
+        let op = crate::control::OperationId {
+            instance: a.port.instance(),
+            serial: 1,
+        };
+        use crate::control::{Admission, ReplyKind};
+        assert_eq!(
+            a.handle()
+                .block_on(a.port.submit(op, ReplyKind::Handle, 1, 1000)),
+            Ok(Admission::Accepted)
+        );
+        assert_eq!(
+            b.handle()
+                .block_on(b.port.submit(op, ReplyKind::Handle, 1, 1000)),
+            Ok(Admission::Invalid)
+        );
+        assert_eq!(b.handle().block_on(b.port.cancel(op)), Ok(None));
         a.shutdown();
         let task = b
             .handle()
