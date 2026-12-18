@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::hooks::{AsyncHooks, Legacy};
 use crate::runtime::SshExecutor;
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
@@ -143,8 +144,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Transport<S> {
 }
 
 struct ClientHandler {
-    executor: SshExecutor,
-    hooks: Arc<dyn SshHooks>,
+    hooks: Arc<dyn AsyncHooks>,
     hop: Hop,
     stop: Stop,
     disconnected: Stop,
@@ -171,7 +171,7 @@ impl client::Handler for ClientHandler {
         let verdict = tokio::select! {
             biased;
             _ = self.stop.cancelled() => return Err(SshError::Cancelled),
-            result = self.executor.blocking(move || hooks.verify_host_key(hop, &info)) => result.map_err(|_| SshError::Callback)??,
+            result = hooks.verify_host_key(hop,info) => result?,
         };
         match verdict {
             HostKeyVerdict::Trust => Ok(true),
@@ -200,8 +200,8 @@ impl client::Handler for ClientHandler {
         tokio::select! {
             biased;
             _ = self.stop.cancelled() => Err(SshError::Cancelled),
-            result = self.executor.blocking(move || hooks.auth_banner(hop, &text)) => {
-                if !matches!(result, Ok(Ok(()))) {
+            result = hooks.auth_banner(hop,text) => {
+                if result.is_err() {
                     // The authentication handle receives a generic rejection when the handler exits.
                     self.banner_failed.store(true, Ordering::Release);
                     return Err(SshError::Callback);
@@ -226,11 +226,16 @@ impl Drop for Route {
     }
 }
 
+enum Provider {
+    Sync(Arc<dyn SshHooks>),
+    Async(Arc<dyn AsyncHooks>),
+}
+
 pub struct SshConnect {
     target: Target,
     jump: Option<Target>,
     options: ConnectOptions,
-    hooks: Arc<dyn SshHooks>,
+    hooks: Provider,
     stop: Stop,
     jump_stop: Stop,
     disconnected: Stop,
@@ -243,6 +248,24 @@ impl SshConnect {
         jump: Option<Target>,
         options: ConnectOptions,
         hooks: Arc<dyn SshHooks>,
+    ) -> Self {
+        Self::build(target, jump, options, Provider::Sync(hooks))
+    }
+
+    pub fn with_provider(
+        target: Target,
+        jump: Option<Target>,
+        options: ConnectOptions,
+        hooks: Arc<dyn AsyncHooks>,
+    ) -> Self {
+        Self::build(target, jump, options, Provider::Async(hooks))
+    }
+
+    fn build(
+        target: Target,
+        jump: Option<Target>,
+        options: ConnectOptions,
+        hooks: Provider,
     ) -> Self {
         Self {
             target,
@@ -272,14 +295,6 @@ impl SshConnect {
         }
     }
 
-    async fn before_dial(&self, executor: &SshExecutor, hop: Hop) -> Result<(), SshError> {
-        let hooks = self.hooks.clone();
-        executor
-            .blocking(move || hooks.before_dial(hop))
-            .await
-            .map_err(|_| SshError::Callback)?
-    }
-
     async fn establish(&self, executor: SshExecutor) -> Result<SshSession, SshError> {
         let route = Route {
             target: self.stop.clone(),
@@ -289,8 +304,16 @@ impl SshConnect {
             Some(jump) => (jump, Hop::Jump),
             None => (&self.target, Hop::Target),
         };
-        self.before_dial(&executor, hop).await?;
-        let stream = dial::dial(&executor, first, hop, self.hooks.clone(), CONNECT_TIMEOUT).await?;
+        let provider: Arc<dyn AsyncHooks> = match &self.hooks {
+            Provider::Sync(h) => Arc::new(Legacy(executor.clone(), h.clone())),
+            Provider::Async(h) => h.clone(),
+        };
+        provider.before_dial(hop).await?;
+        let lease = provider.open_dial(hop).await?;
+        let stream = dial::dial(&first.host, first.port, lease, CONNECT_TIMEOUT, |t| {
+            provider.dial_error(t)
+        })
+        .await?;
         stream.set_nodelay(true)?;
         let mut auth = auth::Authentication::new(
             executor.clone(),
@@ -299,9 +322,9 @@ impl SshConnect {
         );
         let (target, jump) = if hop == Hop::Jump {
             let jump = self
-                .login(stream, first, hop, &route.jump, &mut auth)
+                .login(stream, first, hop, &route.jump, &mut auth, &provider)
                 .await?;
-            self.before_dial(&executor, Hop::Target).await?;
+            provider.before_dial(Hop::Target).await?;
             let channel = timeout(
                 CONNECT_TIMEOUT,
                 jump.handle.channel_open_direct_tcpip(
@@ -319,12 +342,13 @@ impl SshConnect {
                     Hop::Target,
                     &route.target,
                     &mut auth,
+                    &provider,
                 )
                 .await?;
             (target, Some(jump))
         } else {
             (
-                self.login(stream, first, hop, &route.target, &mut auth)
+                self.login(stream, first, hop, &route.target, &mut auth, &provider)
                     .await?,
                 None,
             )
@@ -345,6 +369,7 @@ impl SshConnect {
         hop: Hop,
         stop: &Stop,
         auth: &mut auth::Authentication,
+        provider: &Arc<dyn AsyncHooks>,
     ) -> Result<Link, SshError> {
         let config = Arc::new(client::Config {
             preferred: crate::hostkey::preferred(),
@@ -359,8 +384,7 @@ impl SshConnect {
         let approval = Arc::new(AtomicBool::new(false));
         let banner_failed = Arc::new(AtomicBool::new(false));
         let handler = ClientHandler {
-            executor: auth.executor.clone(),
-            hooks: self.hooks.clone(),
+            hooks: provider.clone(),
             hop,
             stop: stop.clone(),
             disconnected: self.disconnected.clone(),
@@ -377,18 +401,10 @@ impl SshConnect {
         let transport = Transport::new(stream, stop.clone(), received.clone());
         let mut handle =
             timeout(limit, client::connect_stream(config, transport, handler)).await??;
-        let hooks = self.hooks.clone();
         let cancelled = self.stop.clone();
-        let credential = auth
-            .executor
-            .blocking(move || {
-                if cancelled.stopped() {
-                    return Err(SshError::Cancelled);
-                }
-                hooks.credentials(hop)
-            })
-            .await
-            .map_err(|_| SshError::Callback)??;
+        let credential = provider
+            .credentials(hop, Box::new(move || cancelled.stopped()))
+            .await?;
         approval.store(matches!(credential, Credential::None), Ordering::Release);
         let result = auth
             .authenticate(

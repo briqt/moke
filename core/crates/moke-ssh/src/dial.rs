@@ -7,88 +7,46 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::runtime::SshExecutor;
+use crate::hooks::{GatewayLease, Hook};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::time::timeout;
 
-use crate::{DialTicket, Hop, IoKind, SshError, SshHooks, Target};
+use crate::{DialTicket, IoKind, SshError};
 
 // Let the network provider's 30-second dial return its classified error first.
 const SOCKS_TIMEOUT: Duration = Duration::from_secs(35);
 
-struct Lease {
-    executor: SshExecutor,
-    hooks: Arc<dyn SshHooks>,
-    ticket: Option<Arc<DialTicket>>,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        // Cancellation can race with the blocking open_dial callback itself.
-        if let Some(ticket) = self.ticket.take() {
-            let hooks = self.hooks.clone();
-            self.executor.return_ticket(move || {
-                let _ = hooks.cancel_dial(&ticket);
-            });
-        }
-    }
-}
-
-pub(crate) async fn dial(
-    executor: &SshExecutor,
-    target: &Target,
-    hop: Hop,
-    hooks: Arc<dyn SshHooks>,
+/// The caller selects a route. Only an explicit direct route resolves locally.
+pub async fn dial(
+    host: &str,
+    port: u16,
+    lease: Option<GatewayLease>,
     connect_timeout: Duration,
+    diagnose: impl FnOnce(Arc<DialTicket>) -> Hook<Option<String>>,
 ) -> Result<TcpStream, SshError> {
-    let origin = executor.clone();
-    let mut lease = executor
-        .blocking(move || {
-            let ticket = hooks.open_dial(hop)?;
-            Ok::<_, SshError>(Lease {
-                executor: origin,
-                hooks,
-                ticket: ticket.map(Arc::new),
-            })
-        })
-        .await
-        .map_err(|_| SshError::Callback)??;
-    let Some(ticket) = lease.ticket.as_ref() else {
-        return timeout(connect_timeout, direct(target)).await?;
+    let Some(lease) = lease else {
+        return timeout(connect_timeout, direct(host, port)).await?;
     };
-    match through_gateway(target, ticket, connect_timeout).await {
+    let ticket = lease.ticket();
+    match through_gateway(host, port, &ticket, connect_timeout).await {
         Ok(stream) => {
-            // From this point the gateway owns the lease.
-            lease.ticket.take();
+            lease.complete(true).await?;
             Ok(stream)
         }
         Err(error) => {
-            // Diagnostic lookups may block. Keep them off the return lane and
-            // leave the lease armed if this waiter is cancelled during lookup.
-            let hooks = lease.hooks.clone();
-            let lookup = ticket.clone();
-            let code = executor
-                .blocking(move || hooks.dial_error(&lookup))
-                .await
-                .map_err(|_| SshError::Callback)?;
-            let ticket = lease.ticket.take().expect("lease has not been consumed");
-            let hooks = lease.hooks.clone();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            executor.return_ticket(move || {
-                let _ = tx.send(hooks.cancel_dial(&ticket));
-            });
-            rx.await.map_err(|_| SshError::Callback)??;
+            let code = diagnose(ticket).await;
+            lease.complete(false).await?;
             Err(code?.map_or(error, |code| SshError::Dial { code }))
         }
     }
 }
 
-async fn direct(target: &Target) -> Result<TcpStream, SshError> {
+async fn direct(host: &str, port: u16) -> Result<TcpStream, SshError> {
     let unknown = SshError::Io {
         kind: IoKind::UnknownHost,
     };
-    let addrs = lookup_host((target.host.as_str(), target.port))
+    let addrs = lookup_host((host, port))
         .await
         .map_err(|_| unknown.clone())?;
     let mut last = unknown;
@@ -102,7 +60,8 @@ async fn direct(target: &Target) -> Result<TcpStream, SshError> {
 }
 
 async fn through_gateway(
-    target: &Target,
+    host: &str,
+    port: u16,
     ticket: &DialTicket,
     connect_timeout: Duration,
 ) -> Result<TcpStream, SshError> {
@@ -113,7 +72,7 @@ async fn through_gateway(
         .filter(IpAddr::is_loopback)
         .ok_or_else(|| SshError::protocol("invalid local gateway"))?;
     let mut stream = timeout(connect_timeout, TcpStream::connect((addr, ticket.port))).await??;
-    timeout(SOCKS_TIMEOUT, handshake(&mut stream, target, ticket)).await??;
+    timeout(SOCKS_TIMEOUT, handshake(&mut stream, host, port, ticket)).await??;
     Ok(stream)
 }
 
@@ -155,7 +114,8 @@ fn socks_target(host: &str, port: u16) -> Result<Vec<u8>, SshError> {
 
 async fn handshake(
     stream: &mut TcpStream,
-    target: &Target,
+    host: &str,
+    port: u16,
     ticket: &DialTicket,
 ) -> Result<(), SshError> {
     stream.write_all(&[5, 1, 2]).await?;
@@ -172,9 +132,7 @@ async fn handshake(
     if reply != [1, 0] {
         return Err(SshError::protocol("SOCKS authentication refused"));
     }
-    stream
-        .write_all(&socks_target(&target.host, target.port)?)
-        .await?;
+    stream.write_all(&socks_target(host, port)?).await?;
     let mut header = [0; 4];
     stream.read_exact(&mut header).await?;
     if header[0] != 5 || header[2] != 0 {

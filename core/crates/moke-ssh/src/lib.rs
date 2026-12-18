@@ -15,7 +15,7 @@ mod fixture;
 
 mod auth;
 mod channel;
-mod dial;
+pub mod dial;
 pub mod error;
 mod exec;
 pub mod hooks;

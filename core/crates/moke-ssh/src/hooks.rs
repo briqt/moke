@@ -39,3 +39,102 @@ pub trait SshHooks: Send + Sync + 'static {
         Ok(())
     }
 }
+
+use crate::runtime::SshExecutor;
+use std::{pin::Pin, sync::Arc};
+
+pub type Hook<T> = Pin<Box<dyn Future<Output = Result<T, SshError>> + Send>>;
+
+/// The cleanup action must schedule the transfer or return immediately, even
+/// when the future carrying its receipt is dropped.
+type Finish = Box<dyn FnOnce(Arc<DialTicket>, bool) -> Hook<()> + Send + Sync>;
+pub struct GatewayLease {
+    ticket: Arc<DialTicket>,
+    finish: Option<Finish>,
+}
+impl GatewayLease {
+    pub fn new(ticket: DialTicket, finish: Finish) -> Self {
+        Self {
+            ticket: Arc::new(ticket),
+            finish: Some(finish),
+        }
+    }
+    pub(crate) fn ticket(&self) -> Arc<DialTicket> {
+        self.ticket.clone()
+    }
+    pub(crate) fn complete(mut self, consumed: bool) -> Hook<()> {
+        self.finish.take().unwrap()(self.ticket(), consumed)
+    }
+}
+impl Drop for GatewayLease {
+    fn drop(&mut self) {
+        if let Some(finish) = self.finish.take() {
+            drop(finish(self.ticket(), false));
+        }
+    }
+}
+
+pub trait AsyncHooks: Send + Sync + 'static {
+    fn before_dial(&self, hop: Hop) -> Hook<()>;
+    fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>>;
+    fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>>;
+    fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict>;
+    fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential>;
+    fn auth_banner(&self, hop: Hop, text: String) -> Hook<()>;
+}
+
+pub(crate) struct Legacy(pub SshExecutor, pub Arc<dyn SshHooks>);
+impl Legacy {
+    fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Arc<dyn SshHooks>) -> Result<T, SshError> + Send + 'static,
+    ) -> Hook<T> {
+        let hooks = self.1.clone();
+        let work = self.0.blocking(move || f(hooks));
+        Box::pin(async move { work.await.map_err(|_| SshError::Callback)? })
+    }
+}
+impl AsyncHooks for Legacy {
+    fn before_dial(&self, hop: Hop) -> Hook<()> {
+        self.call(move |h| h.before_dial(hop))
+    }
+    fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>> {
+        let executor = self.0.clone();
+        self.call(move |h| {
+            // Construct the guard on the acquiring thread, before handing off.
+            Ok(h.open_dial(hop)?.map(|ticket| {
+                GatewayLease::new(
+                    ticket,
+                    Box::new(move |ticket, consumed| {
+                        if consumed {
+                            return Box::pin(async { Ok(()) });
+                        }
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        executor.return_ticket(move || {
+                            let _ = tx.send(h.cancel_dial(&ticket));
+                        });
+                        Box::pin(async move { rx.await.map_err(|_| SshError::Callback)? })
+                    }),
+                )
+            }))
+        })
+    }
+    fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>> {
+        self.call(move |h| h.dial_error(&ticket))
+    }
+    fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        self.call(move |h| h.verify_host_key(hop, &key))
+    }
+    fn credentials(&self, hop: Hop, cancelled: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+        self.call(move |h| {
+            if cancelled() {
+                Err(SshError::Cancelled)
+            } else {
+                h.credentials(hop)
+            }
+        })
+    }
+    fn auth_banner(&self, hop: Hop, text: String) -> Hook<()> {
+        self.call(move |h| h.auth_banner(hop, &text))
+    }
+}
