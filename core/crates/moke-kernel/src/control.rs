@@ -170,6 +170,8 @@ pub(crate) struct Ledger {
     waiting: VecDeque<Notice>,
     outstanding: Option<ControlBatch>,
     pub(crate) views: Views,
+    #[cfg(feature = "vt")]
+    pub(crate) sessions: BTreeMap<OperationId, crate::session::Session>,
 }
 
 // All records contain only bounded scalars. One slot covers the full lifecycle,
@@ -189,6 +191,8 @@ impl Ledger {
             waiting: VecDeque::with_capacity(slots * NOTICES_PER_SLOT),
             outstanding: None,
             views: Views::default(),
+            #[cfg(feature = "vt")]
+            sessions: BTreeMap::new(),
         }
     }
     pub(crate) fn submit(
@@ -249,6 +253,32 @@ impl Ledger {
         self.entries.insert(op, entry);
         self.waiting.push_back(Notice::Request { id, source });
         Admission::Accepted
+    }
+
+    #[cfg(feature = "vt")]
+    pub(crate) fn open_screen(&mut self, op: OperationId) -> Admission {
+        let result = self.submit(op, ReplyKind::Permission, 0, Duration::MAX);
+        if result == Admission::Accepted {
+            self.waiting.pop_back();
+        }
+        result
+    }
+    #[cfg(feature = "vt")]
+    pub(crate) fn connected(&mut self, op: OperationId) {
+        if self.sessions.get(&op).is_none_or(|s| s.stopped()) {
+            return;
+        }
+        if let Some(e) = self.entries.get_mut(&op)
+            && !e.closed
+            && e.outcome == Outcome::Pending
+        {
+            e.outcome = Outcome::Succeeded;
+            self.waiting.push_back(Notice::Result {
+                op,
+                outcome: e.outcome,
+            });
+            self.views.update(op, e.state());
+        }
     }
 
     pub(crate) fn request(
@@ -345,7 +375,7 @@ impl Ledger {
     pub(crate) fn deadline(&self) -> Option<Duration> {
         self.entries
             .values()
-            .filter(|e| e.outcome == Outcome::Pending)
+            .filter(|e| e.outcome == Outcome::Pending && e.deadline != Duration::MAX)
             .map(|e| e.deadline)
             .min()
     }
@@ -362,11 +392,16 @@ impl Ledger {
     }
 
     pub(crate) fn cancel(&mut self, op: OperationId) -> Option<OperationState> {
+        #[cfg(feature = "vt")]
+        if let Some(session) = self.sessions.get(&op) {
+            session.stop();
+            return self.state(op);
+        }
         self.close(op, Outcome::Cancelled);
         self.state(op)
     }
 
-    fn close(&mut self, op: OperationId, reason: Outcome) {
+    pub(crate) fn close(&mut self, op: OperationId, reason: Outcome) {
         let Some(e) = self.entries.get_mut(&op) else {
             return;
         };
@@ -519,6 +554,10 @@ impl Ledger {
                 .any(|n| n.owner() == op)
         {
             return false;
+        }
+        #[cfg(feature = "vt")]
+        if let Some(session) = self.sessions.remove(&op) {
+            session.stop();
         }
         self.entries.remove(&op);
         self.views.dispose(op);

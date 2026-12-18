@@ -1,0 +1,451 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One ordered terminal owner. Connection, writer and display never wait on a view.
+mod display;
+use crate::{
+    control::*,
+    identity::SessionNetworkEpoch,
+    platform::{Platform, SshAnswer, SshRequest},
+    port::{Closed, Port},
+    rules::*,
+};
+pub use display::{Display, Input, Snapshot};
+use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability, tmux_capability, tmux_plan};
+use moke_ssh::{
+    ChannelRead, ConnectOptions, ExecOutcome, Pty, ShellChannel, SshConnect, SshError, SshSession,
+    Target, runtime::SshExecutor,
+};
+use moke_vt::{Size, Terminal, engine::Mutation};
+use std::{pin::Pin, sync::Arc, time::Duration};
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub struct Text {
+    pub connecting: String,
+    pub failed: String,
+    pub disconnected: String,
+    pub normal: String,
+    pub interrupted: String,
+    pub command_exit: String,
+}
+pub struct Start {
+    pub id: String,
+    pub target: EffectiveTarget,
+    pub epoch: u64,
+    pub startup: Option<String>,
+    pub observer: Option<String>,
+    pub observe_default: bool,
+    pub suppress_login: bool,
+    pub text: Text,
+    pub size: Size,
+    pub cursor: u8,
+    pub palette: Option<moke_vt::Palette>,
+}
+
+fn pty(size: Size) -> Pty {
+    let cols = u32::from(size.cols);
+    let rows = u32::from(size.rows);
+    Pty {
+        cols,
+        rows,
+        px: cols * u32::from(size.cell_width),
+        py: rows * u32::from(size.cell_height),
+    }
+}
+type Job = Box<dyn FnOnce(&mut Display) + Send>;
+#[derive(Clone)]
+pub struct Session {
+    tx: mpsc::Sender<Job>,
+    stop: watch::Sender<bool>,
+    updates: watch::Receiver<u64>,
+}
+impl Session {
+    pub(crate) fn stopped(&self) -> bool {
+        *self.stop.borrow()
+    }
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+    pub async fn turn<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Display) -> T + Send + 'static,
+    ) -> Result<T, Closed> {
+        if *self.stop.borrow() {
+            return Err(Closed);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Box::new(move |d| {
+                let _ = tx.send(f(d));
+            }))
+            .await
+            .map_err(|_| Closed)?;
+        rx.await.map_err(|_| Closed)
+    }
+    pub async fn next(&self, after: u64) -> Result<Snapshot, Closed> {
+        let mut updates = self.updates.clone();
+        updates.wait_for(|v| *v > after).await.map_err(|_| Closed)?;
+        self.turn(move |d| d.snapshot(after)).await
+    }
+}
+
+impl Port {
+    pub async fn open_ssh(
+        &self,
+        op: OperationId,
+        executor: SshExecutor,
+        spec: Start,
+    ) -> Result<Admission, Closed> {
+        if spec.id.is_empty() || spec.id.len() > 4096 || executor.handle().id() != self.handle.id()
+        {
+            return Ok(Admission::Invalid);
+        }
+        let port = self.clone();
+        self.launch(move |l| {
+            let result = l.open_screen(op);
+            if result != Admission::Accepted {
+                return result;
+            }
+            let (tx, rx) = mpsc::channel(64);
+            let (stop, cancel) = watch::channel(false);
+            let (changed, updates) = watch::channel(0);
+            l.sessions.insert(op, Session { tx, stop, updates });
+            port.handle.clone().spawn(run_screen(
+                port,
+                op,
+                executor,
+                spec,
+                Inbox { rx, cancel },
+                changed,
+            ));
+            result
+        })
+        .await
+    }
+    pub async fn session(&self, op: OperationId) -> Result<Option<Session>, Closed> {
+        self.dispatch(move |l, _| l.sessions.get(&op).cloned())
+            .await
+    }
+}
+
+async fn run_screen(
+    port: Port,
+    op: OperationId,
+    executor: SshExecutor,
+    spec: Start,
+    mut inbox: Inbox,
+    changed: watch::Sender<u64>,
+) {
+    let Ok(mut display) = Display::new(&spec, port.clone(), changed) else {
+        let _ = port
+            .dispatch(move |l, _| l.close(op, Outcome::Denied))
+            .await;
+        return;
+    };
+    let result = operate(&mut display, &mut inbox, op, &port, executor, &spec).await;
+    let outcome = if *inbox.cancel.borrow() {
+        display.stage = Stage::Ended;
+        Outcome::Cancelled
+    } else if result.is_err() {
+        display.stage = Stage::EngineFault;
+        Outcome::Denied
+    } else if display.stage == Stage::Ended {
+        Outcome::Succeeded
+    } else {
+        Outcome::Denied
+    };
+    display.dirty();
+    let _ = port.dispatch(move |l, _| l.close(op, outcome)).await;
+    // EOF leaves a readable terminal until the application disposes it.
+    while !*inbox.cancel.borrow() {
+        tokio::select! {
+            biased;
+            _=inbox.cancel.changed()=>break,
+            job=inbox.rx.recv()=>match job{Some(job)=>job(&mut display),None=>break},
+        }
+    }
+}
+
+struct Inbox {
+    rx: mpsc::Receiver<Job>,
+    cancel: watch::Receiver<bool>,
+}
+struct Connected {
+    route: Arc<SshSession>,
+    channel: Arc<ShellChannel>,
+    login: Login,
+    command: Option<String>,
+    nonce: Option<String>,
+    capability: Option<TmuxCapability>,
+}
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.channel.close();
+        self.route.close();
+    }
+}
+
+fn address(host: &RouteHost) -> Result<Target, SshError> {
+    let e = &host.endpoint;
+    if host.telnet || !(1..=65535).contains(&e.port) {
+        return Err(SshError::Callback);
+    }
+    Ok(Target {
+        host: e.address.clone(),
+        port: e.port as u16,
+        user: e.username.clone(),
+    })
+}
+
+async fn command(route: &SshSession, command: &str) -> Option<String> {
+    let channel = route.open_exec().await.ok()?;
+    match channel
+        .run(command, Duration::from_secs(10), false)
+        .await
+        .ok()?
+    {
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        _ => None,
+    }
+}
+
+async fn connect(
+    spec: &Start,
+    platform: Arc<Platform>,
+    executor: SshExecutor,
+    size: watch::Receiver<Size>,
+) -> Result<Connected, SshError> {
+    let SshAnswer::Commands {
+        startup,
+        login,
+        trust_wait,
+    } = platform.ask(SshRequest::Prepare).await?
+    else {
+        return Err(SshError::Callback);
+    };
+    let attempt = SshConnect::with_provider(
+        address(&spec.target.host)?,
+        spec.target.jump.as_ref().map(address).transpose()?,
+        ConnectOptions {
+            keepalive: true,
+            trust_wait,
+        },
+        platform.clone(),
+    );
+    let route = Arc::new(attempt.connect(executor).await?);
+    platform.ask(SshRequest::Authenticated).await?;
+    let override_command = spec.startup.as_ref().filter(|s| !s.trim().is_empty());
+    let original = override_command.cloned().or(startup);
+    let mut launch = original.clone();
+    let mut nonce = None;
+    let mut capability = None;
+    if let Some(token) = spec
+        .observer
+        .as_ref()
+        .filter(|_| spec.observe_default || override_command.is_some())
+    {
+        let probe = command(&route, &tmux_plan::capability()).await;
+        let result = probe
+            .as_deref()
+            .map(tmux_capability)
+            .unwrap_or(TmuxCapability::Failure);
+        capability = Some(result);
+        if result == TmuxCapability::Supported
+            && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
+        {
+            launch = Some(wrapper);
+            nonce = Some(token.clone());
+        }
+    }
+    let window = pty(*size.borrow());
+    let channel = Arc::new(route.open_shell(window, launch.as_deref()).await?);
+    Ok(Connected {
+        route,
+        channel,
+        nonce,
+        capability,
+        login: Login::new(login, spec.suppress_login || spec.startup.is_some()),
+        command: original.filter(|_| spec.startup.is_none()),
+    })
+}
+
+fn advance(d: &mut Display, progress: crate::platform::Progress) -> moke_vt::Result<()> {
+    match progress {
+        crate::platform::Progress::Stage(stage) => {
+            d.stage = stage;
+            d.dirty();
+            Ok(())
+        }
+        crate::platform::Progress::Notice(line) => d.local(&line),
+    }
+}
+
+async fn operate(
+    d: &mut Display,
+    inbox: &mut Inbox,
+    op: OperationId,
+    port: &Port,
+    executor: SshExecutor,
+    spec: &Start,
+) -> moke_vt::Result<()> {
+    let (notices, mut messages) = mpsc::channel(4);
+    let (size, latest) = watch::channel(spec.size);
+    let platform = Arc::new(Platform {
+        port: port.clone(),
+        root: op,
+        target: Arc::new(spec.target.clone()),
+        epoch: SessionNetworkEpoch(spec.epoch),
+        notices,
+    });
+    let mut opening = Box::pin(connect(spec, platform, executor, latest));
+    let result = loop {
+        if *inbox.cancel.borrow() {
+            return Ok(());
+        }
+        tokio::select! {
+            _=inbox.cancel.changed()=>return Ok(()),
+            Some(job)=inbox.rx.recv()=>{job(d);size.send_replace(d.size);},
+            Some(line)=messages.recv()=>advance(d,line)?,
+            result=&mut opening=>break result,
+        }
+    };
+    while let Ok(line) = messages.try_recv() {
+        advance(d, line)?;
+    }
+    if *inbox.cancel.borrow() {
+        return Ok(());
+    }
+    let mut live = match result {
+        Ok(live) => live,
+        Err(error) => {
+            d.stage = d.stage.finish(matches!(
+                error,
+                SshError::HostKeyRejected | SshError::HostKeyChanged
+            ));
+            d.failure = Some(error);
+            d.display_code = -1;
+            d.local(&spec.text.failed)?;
+            d.apply(Mutation::Eof)?;
+            return Ok(());
+        }
+    };
+    d.nonce = live.nonce.clone();
+    d.capability = live.capability;
+    d.queue.resize(pty(d.size));
+    d.stage = Stage::Ready;
+    d.dirty();
+    port.dispatch(move |l, _| l.connected(op))
+        .await
+        .map_err(|_| moke_vt::Error::Closed)?;
+    let mut writing: Option<Pin<Box<dyn Future<Output = Result<(), SshError>> + Send>>> = None;
+    let mut broken = false;
+    loop {
+        if *inbox.cancel.borrow() {
+            d.stage = Stage::Closing;
+            break;
+        }
+        if let Some(bytes) = live.login.due(d.now())
+            && d.queue.admit(d.stage, bytes, Source::Login) != InputResult::Accepted
+        {
+            return Err(moke_vt::Error::Limit);
+        }
+        if !broken
+            && writing.is_none()
+            && let Some(item) = d.queue.take(d.context)
+        {
+            let shell = live.channel.clone();
+            writing = Some(Box::pin(async move {
+                match item {
+                    Write::Resize(size) => shell.resize(size).await,
+                    Write::Data(bytes, _) => shell.write(&bytes).await,
+                }
+            }));
+        }
+        let wait = live.login.deadline.map(|v| v.saturating_sub(d.now()));
+        tokio::select! {
+            _=inbox.cancel.changed()=>{d.stage=Stage::Closing;break;}
+            Some(job)=inbox.rx.recv()=>job(d),
+            _=async {if let Some(left)=wait {tokio::time::sleep(left).await}else{std::future::pending().await}}=>{},
+            result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{
+                writing=None;
+                // A peer may close its write window before we read the last data.
+                broken=result.is_err();
+            }
+            read=live.channel.read(32*1024)=>match read {
+                Ok(ChannelRead::Data(bytes))=>{
+                    live.login.remote(d.now());
+                    d.feed(bytes)?;
+                    tokio::task::yield_now().await;
+                }
+                Ok(ChannelRead::Eof{exit_status})=>{d.exit=exit_status;break;}
+                Err(error)=>{d.failure=Some(error);d.display_code=1;break;}
+            }
+        }
+    }
+    drop(writing);
+    let command = live.command.take();
+    drop(live);
+    if d.stage != Stage::Closing {
+        d.stage = Stage::Draining;
+        if let (Some(command), Some(code)) = (command, d.exit)
+            && code != 0
+        {
+            d.local(
+                &spec
+                    .text
+                    .command_exit
+                    .replace("{code}", &code.to_string())
+                    .replace("{command}", &command),
+            )?;
+        }
+        if d.display_code == 1 {
+            d.local(&spec.text.disconnected)?;
+            d.local(&spec.text.interrupted)?;
+        } else {
+            d.local(&spec.text.normal)?;
+        }
+        d.apply(Mutation::Eof)?;
+    }
+    d.stage = Stage::Ended;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn appearance_and_feed_replay_in_ingress_order() {
+        fn replay(reset_first: bool) -> u16 {
+            let size = Size {
+                cols: 12,
+                rows: 4,
+                cell_width: 8,
+                cell_height: 16,
+            };
+            let mut terminal = Terminal::new(size, 2000).unwrap();
+            let mut apply = |m| terminal.apply_mutation("s".into(), m).unwrap();
+            let feed = Mutation::Feed {
+                bytes: b"ordered\x1b[?1000h".to_vec(),
+                visible: false,
+                visibility_epoch: 1,
+            };
+            if reset_first {
+                apply(Mutation::Reset);
+            }
+            apply(Mutation::Palette(Box::new([[42; 3]; 259])));
+            apply(feed);
+            let mut state = apply(Mutation::CursorStyle(2));
+            if !reset_first {
+                state = apply(Mutation::Reset);
+            }
+            assert!(terminal.transcript_text().unwrap().contains("ordered"));
+            state.mouse_mode
+        }
+        assert_eq!(replay(true), 1000);
+        assert_eq!(replay(false), 0);
+    }
+}

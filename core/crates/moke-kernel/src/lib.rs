@@ -9,6 +9,8 @@ pub mod platform;
 pub mod port;
 pub mod projection;
 pub mod rules;
+#[cfg(feature = "vt")]
+pub mod session;
 pub mod store;
 
 use tokio::runtime::{Builder, Runtime};

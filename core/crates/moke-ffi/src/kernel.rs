@@ -236,7 +236,7 @@ impl From<Closed> for KernelError {
 }
 
 #[derive(uniffi::Object)]
-pub struct Kernel(Port);
+pub struct Kernel(pub(crate) Port);
 
 #[uniffi::export]
 pub async fn application_kernel() -> Arc<Kernel> {

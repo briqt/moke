@@ -380,33 +380,7 @@ impl VtSession {
         let mut term = self.lock()?;
         term.history()?;
         let u = term.apply_mutation(session_id, mutation.try_into()?)?;
-        Ok(VtEngineUpdate {
-            session_id: u.session_id,
-            text_version: u.text_version,
-            view_revision: u.view_revision,
-            input_generation: u.input_generation,
-            encoding_revision: u.encoding_revision,
-            screen_epoch: u.screen_epoch,
-            layout_epoch: u.layout_epoch,
-            alternate: u.alternate,
-            history_generation: u.history_generation,
-            shift: u.shift,
-            history: u.history,
-            anchor: u.anchor.map(point),
-            search_refresh_needed: u.search_refresh_needed,
-            eof: u.eof,
-            mouse_mode: u.mouse_mode,
-            mouse_format: u.mouse_format,
-            focus_reporting: u.focus_reporting,
-            events: u
-                .events
-                .into_iter()
-                .map(|e| VtEngineEvent {
-                    sequence: e.sequence,
-                    effect: e.effect.into(),
-                })
-                .collect(),
-        })
+        Ok(project(u))
     }
     pub fn clipboard_current(
         &self,
@@ -578,3 +552,36 @@ pub fn vt_encode_character(scalar: u32, physical: bool, modifiers: u8) -> Result
         scalar, physical, modifiers,
     )?)
 }
+
+fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
+    VtEngineUpdate {
+        session_id: u.session_id,
+        text_version: u.text_version,
+        view_revision: u.view_revision,
+        input_generation: u.input_generation,
+        encoding_revision: u.encoding_revision,
+        screen_epoch: u.screen_epoch,
+        layout_epoch: u.layout_epoch,
+        alternate: u.alternate,
+        history_generation: u.history_generation,
+        shift: u.shift,
+        history: u.history,
+        anchor: u.anchor.map(point),
+        search_refresh_needed: u.search_refresh_needed,
+        eof: u.eof,
+        mouse_mode: u.mouse_mode,
+        mouse_format: u.mouse_format,
+        focus_reporting: u.focus_reporting,
+        events: u
+            .events
+            .into_iter()
+            .map(|e| VtEngineEvent {
+                sequence: e.sequence,
+                effect: e.effect.into(),
+            })
+            .collect(),
+    }
+}
+
+#[path = "terminal.rs"]
+mod terminal;

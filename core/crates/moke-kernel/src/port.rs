@@ -18,7 +18,13 @@ type Dispatch = Box<dyn FnOnce(&mut Ledger, Duration) + Send>;
 
 #[derive(Clone)]
 pub struct Port {
-    handle: Handle,
+    pub(crate) handle: Handle,
+    #[cfg(feature = "vt")]
+    pub(crate) effects: Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "vt")]
+    pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "vt")]
+    pub(crate) clock: Arc<dyn Clock>,
     id: u64,
     ordinary: mpsc::Sender<Dispatch>,
     reserved: mpsc::Sender<Dispatch>,
@@ -37,9 +43,21 @@ impl Port {
         let (ordinary, rx) = mpsc::channel(QUEUE);
         let (reserved, urgent) = mpsc::channel(QUEUE);
         let (changed, changes) = watch::channel(());
-        handle.spawn(run(Ledger::new(id, SLOTS), rx, urgent, clock, changed));
+        handle.spawn(run(
+            Ledger::new(id, SLOTS),
+            rx,
+            urgent,
+            clock.clone(),
+            changed,
+        ));
         Self {
             handle: handle.clone(),
+            #[cfg(feature = "vt")]
+            effects: Arc::new(tokio::sync::Semaphore::new(256 << 10)),
+            #[cfg(feature = "vt")]
+            frame_budget: Arc::new(tokio::sync::Semaphore::new(128 << 20)),
+            #[cfg(feature = "vt")]
+            clock,
             id,
             ordinary,
             reserved,
@@ -51,6 +69,20 @@ impl Port {
         self.id
     }
 
+    #[cfg(feature = "vt")]
+    pub(crate) async fn launch(
+        &self,
+        action: impl FnOnce(&mut Ledger) -> Admission + Send + 'static,
+    ) -> Result<Admission, Closed> {
+        let (tx, rx) = oneshot::channel();
+        match self.ordinary.try_send(Box::new(move |ledger, _| {
+            let _ = tx.send(action(ledger));
+        })) {
+            Ok(()) => rx.await.map_err(|_| Closed),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(Admission::Busy),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Closed),
+        }
+    }
     pub async fn submit(
         &self,
         op: OperationId,
@@ -78,7 +110,7 @@ impl Port {
         }
     }
 
-    async fn dispatch<T: Send + 'static>(
+    pub(crate) async fn dispatch<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Ledger, Duration) -> T + Send + 'static,
     ) -> Result<T, Closed> {

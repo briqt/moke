@@ -24,18 +24,18 @@ pub enum Mutation {
     Eof,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VtResetKind {
     Local,
     Soft,
     Hard,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VtColorChange {
     pub index: u16,
     pub argb: i32,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEffect {
     Reply(Vec<u8>),
     Bell,
@@ -72,12 +72,12 @@ pub enum EngineEffect {
     },
     Reset(VtResetKind),
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EngineEvent {
     pub sequence: i64,
     pub effect: EngineEffect,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EngineUpdate {
     pub session_id: String,
     pub text_version: i64,

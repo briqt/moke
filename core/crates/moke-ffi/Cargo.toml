@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["vt"]
-vt = ["dep:moke-vt"]
+vt = ["dep:moke-vt", "moke-kernel/vt"]
 
 [dependencies]
 moke-kernel = { path = "../moke-kernel" }

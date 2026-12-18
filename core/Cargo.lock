@@ -1415,6 +1415,7 @@ dependencies = [
  "libc",
  "moke-domain",
  "moke-ssh",
+ "moke-vt",
  "serde_json",
  "tokio",
 ]

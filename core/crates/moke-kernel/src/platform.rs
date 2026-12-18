@@ -130,16 +130,34 @@ impl Drop for Child {
     }
 }
 
+pub enum Progress {
+    Stage(crate::rules::Stage),
+    Notice(String),
+}
 #[derive(Clone)]
 pub struct Platform {
     pub port: Port,
     pub root: OperationId,
     pub target: Arc<EffectiveTarget>,
     pub epoch: SessionNetworkEpoch,
-    pub notices: tokio::sync::mpsc::Sender<String>,
+    pub notices: tokio::sync::mpsc::Sender<Progress>,
 }
 impl Platform {
     pub async fn ask(&self, request: SshRequest) -> Result<SshAnswer, SshError> {
+        use crate::rules::Stage;
+        let stage = match &request {
+            SshRequest::Route { .. } => Some(Stage::Connecting),
+            SshRequest::Verify { .. } => Some(Stage::Trust),
+            SshRequest::Authenticate { .. } => Some(Stage::Authenticating),
+            SshRequest::Authenticated => Some(Stage::Opening),
+            _ => None,
+        };
+        if let Some(step) = stage {
+            self.notices
+                .send(Progress::Stage(step))
+                .await
+                .map_err(|_| SshError::Cancelled)?;
+        }
         self.port
             .ask(self.root, request)
             .await
@@ -248,7 +266,7 @@ impl AsyncHooks for Platform {
             }
             if let Some(line) = notice {
                 this.notices
-                    .send(line)
+                    .send(Progress::Notice(line))
                     .await
                     .map_err(|_| SshError::Cancelled)?;
             }
