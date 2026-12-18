@@ -1,0 +1,238 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Asynchronous application dispatch. Dropping an observer never cancels an operation.
+use moke_kernel::{
+    control::*,
+    executor::Phase,
+    port::{Closed, Port},
+    projection::*,
+};
+use std::sync::Arc;
+
+#[uniffi::remote(Enum)]
+pub enum Phase {
+    Open,
+    Revoked,
+    WorkersExited,
+    Reclaimed,
+}
+
+#[uniffi::remote(Record)]
+pub struct OperationId {
+    pub instance: u64,
+    pub serial: u64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ReplyKind {
+    Handle,
+    Permission,
+}
+
+#[uniffi::remote(Record)]
+pub struct RequestId {
+    pub owner: OperationId,
+    pub generation: u64,
+    pub expected: ReplyKind,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlatformReply {
+    Offer { resource: u64 },
+    Permission { granted: bool },
+    Abandoned,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Decision {
+    Accepted,
+    Rejected,
+    Invalid,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Admission {
+    Accepted,
+    Duplicate,
+    Busy,
+    Invalid,
+    Retired,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Outcome {
+    Pending,
+    Succeeded,
+    Cancelled,
+    TimedOut,
+    Abandoned,
+    Denied,
+}
+
+#[uniffi::remote(Record)]
+pub struct OperationState {
+    pub outcome: Outcome,
+    pub phase: Phase,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Notice {
+    Request {
+        id: RequestId,
+        source: u64,
+    },
+    Interrupt {
+        id: RequestId,
+    },
+    Handoff {
+        id: RequestId,
+        resource: u64,
+        accepted: bool,
+    },
+    Release {
+        id: RequestId,
+        resource: u64,
+    },
+    Result {
+        op: OperationId,
+        outcome: Outcome,
+    },
+    Terminal {
+        op: OperationId,
+        outcome: Outcome,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct ControlBatch {
+    pub instance: u64,
+    pub sequence: u64,
+    pub items: Vec<Notice>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Binding {
+    pub owner: OperationId,
+    pub view: u64,
+    pub generation: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct ViewSnapshot {
+    pub binding: Binding,
+    pub through: u64,
+    pub title: String,
+    pub state: OperationState,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Change {
+    State { state: OperationState },
+    Title { title: String },
+    Transient { message: String, expires_ms: u64 },
+}
+
+#[uniffi::remote(Enum)]
+pub enum ViewBatch {
+    Delta {
+        binding: Binding,
+        first: u64,
+        through: u64,
+        changes: Vec<Change>,
+    },
+    Gap {
+        binding: Binding,
+        first: u64,
+        through: u64,
+    },
+}
+
+#[derive(Debug, uniffi::Error)]
+pub enum KernelError {
+    Closed,
+}
+impl std::fmt::Display for KernelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("kernel unavailable")
+    }
+}
+impl std::error::Error for KernelError {}
+impl From<Closed> for KernelError {
+    fn from(_: Closed) -> Self {
+        Self::Closed
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct Kernel(Port);
+
+#[uniffi::export]
+pub async fn application_kernel() -> Arc<Kernel> {
+    Arc::new(Kernel(crate::legacy::KERNEL.port.clone()))
+}
+
+#[uniffi::export]
+impl Kernel {
+    pub async fn instance(&self) -> u64 {
+        self.0.instance()
+    }
+    pub async fn submit(
+        &self,
+        op: OperationId,
+        kind: ReplyKind,
+        source: u64,
+        timeout_ms: u64,
+    ) -> Result<Admission, KernelError> {
+        Ok(self.0.submit(op, kind, source, timeout_ms).await?)
+    }
+    pub async fn operation(&self, op: OperationId) -> Result<Option<OperationState>, KernelError> {
+        Ok(self.0.operation(op).await?)
+    }
+    pub async fn cancel(&self, op: OperationId) -> Result<Option<OperationState>, KernelError> {
+        Ok(self.0.cancel(op).await?)
+    }
+    pub async fn dispose(&self, op: OperationId) -> Result<bool, KernelError> {
+        Ok(self.0.dispose(op).await?)
+    }
+    pub async fn next_control(&self) -> Result<ControlBatch, KernelError> {
+        Ok(self.0.next_control().await?)
+    }
+    pub async fn ack(&self, instance: u64, sequence: u64) -> Result<bool, KernelError> {
+        Ok(self.0.ack(instance, sequence).await?)
+    }
+    pub async fn reply(
+        &self,
+        id: RequestId,
+        value: PlatformReply,
+    ) -> Result<Decision, KernelError> {
+        Ok(self.0.reply(id, value).await?)
+    }
+    pub async fn offer_status(
+        &self,
+        id: RequestId,
+        resource: u64,
+    ) -> Result<Option<Decision>, KernelError> {
+        Ok(self.0.offer_status(id, resource).await?)
+    }
+    pub async fn bind(
+        &self,
+        op: OperationId,
+        view: u64,
+    ) -> Result<Option<ViewSnapshot>, KernelError> {
+        Ok(self.0.bind(op, view).await?)
+    }
+    pub async fn unbind(&self, binding: Binding) -> Result<bool, KernelError> {
+        Ok(self.0.unbind(binding).await?)
+    }
+    pub async fn snapshot(&self, binding: Binding) -> Result<Option<ViewSnapshot>, KernelError> {
+        Ok(self.0.snapshot(binding).await?)
+    }
+    pub async fn read(
+        &self,
+        binding: Binding,
+        after: u64,
+    ) -> Result<Option<ViewBatch>, KernelError> {
+        Ok(self.0.read(binding, after).await?)
+    }
+}

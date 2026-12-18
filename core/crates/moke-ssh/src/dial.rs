@@ -20,7 +20,7 @@ const SOCKS_TIMEOUT: Duration = Duration::from_secs(35);
 struct Lease {
     executor: SshExecutor,
     hooks: Arc<dyn SshHooks>,
-    ticket: Option<DialTicket>,
+    ticket: Option<Arc<DialTicket>>,
 }
 
 impl Drop for Lease {
@@ -49,7 +49,7 @@ pub(crate) async fn dial(
             Ok::<_, SshError>(Lease {
                 executor: origin,
                 hooks,
-                ticket,
+                ticket: ticket.map(Arc::new),
             })
         })
         .await
@@ -57,19 +57,29 @@ pub(crate) async fn dial(
     let Some(ticket) = lease.ticket.as_ref() else {
         return timeout(connect_timeout, direct(target)).await?;
     };
-    let result = through_gateway(target, ticket, connect_timeout).await;
-    let ticket = lease.ticket.take().expect("lease has not been consumed");
-    match result {
-        Ok(stream) => Ok(stream), // The gateway now owns the lease.
+    match through_gateway(target, ticket, connect_timeout).await {
+        Ok(stream) => {
+            // From this point the gateway owns the lease.
+            lease.ticket.take();
+            Ok(stream)
+        }
         Err(error) => {
+            // Diagnostic lookups may block. Keep them off the return lane and
+            // leave the lease armed if this waiter is cancelled during lookup.
+            let hooks = lease.hooks.clone();
+            let lookup = ticket.clone();
+            let code = executor
+                .blocking(move || hooks.dial_error(&lookup))
+                .await
+                .map_err(|_| SshError::Callback)?;
+            let ticket = lease.ticket.take().expect("lease has not been consumed");
             let hooks = lease.hooks.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             executor.return_ticket(move || {
-                let code = hooks.dial_error(&ticket);
-                let _ = tx.send(hooks.cancel_dial(&ticket).and(code));
+                let _ = tx.send(hooks.cancel_dial(&ticket));
             });
-            let code = rx.await.map_err(|_| SshError::Callback)??;
-            Err(code.map_or(error, |code| SshError::Dial { code }))
+            rx.await.map_err(|_| SshError::Callback)??;
+            Err(code?.map_or(error, |code| SshError::Dial { code }))
         }
     }
 }
