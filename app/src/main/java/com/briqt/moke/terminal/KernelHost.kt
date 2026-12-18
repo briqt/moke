@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -9,6 +11,7 @@ import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -31,12 +34,14 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         running ?: applicationKernel().also { kernel ->
             running = kernel
             reader = scope.launch {
-                while (isActive) {
-                    try { consume(kernel) } catch (failure: Exception) {
-                        ensureActive()
-                        // An unacknowledged batch will be delivered again with the same IDs.
-                        delay(250)
-                    }
+                try {
+                    consume(kernel)
+                } catch (failure: Throwable) {
+                    ensureActive()
+                    // The application scope logs uncaught errors. Losing the
+                    // only control reader must instead terminate the process.
+                    val fatal = AssertionError("Terminal coordination failed", failure)
+                    Handler(Looper.getMainLooper()).post { throw fatal }
                 }
             }
         }
@@ -132,7 +137,15 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private suspend fun release(id: RequestId) {
         val item = work[id.owner] ?: return
         val ticket = item.ticket ?: return
-        withContext(cleanup) { app.networks.cancelDial(ticket).getOrThrow() }
+        withContext(cleanup) {
+            try {
+                app.networks.cancelDial(ticket).getOrThrow()
+            } catch (_: IOException) {
+                // Only retry transient cleanup, never replay an entire batch.
+                delay(250)
+                app.networks.cancelDial(ticket).getOrThrow()
+            }
+        }
         item.ticket = null
     }
 

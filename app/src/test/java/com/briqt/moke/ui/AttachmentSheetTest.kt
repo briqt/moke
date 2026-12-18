@@ -38,6 +38,8 @@ class AttachmentSheetTest {
     private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val manager = app.sessions
 
+    @org.junit.After fun finishApplication() = finishTerminalApplication()
+
     private fun sheet(content: @Composable () -> Unit, check: (List<SemanticsNode>, () -> List<SemanticsNode>) -> Unit) {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
@@ -64,7 +66,6 @@ class AttachmentSheetTest {
         } finally {
             activity.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            manager.sessions.value.forEach { manager.close(it.id) }
         }
     }
 

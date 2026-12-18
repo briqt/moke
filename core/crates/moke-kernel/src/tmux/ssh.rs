@@ -196,13 +196,13 @@ impl Native {
 impl Port {
     pub async fn tmux_cancel_approval(&self, id: OperationId) -> Result<(), Closed> {
         self.dispatch(move |l, _| {
-            if let Some(cancel) = l
+            if let Some(write) = l
                 .tmux
                 .as_ref()
                 .and_then(|t| t.lookup(id))
-                .and_then(|p| p.approval.as_ref())
+                .and_then(|p| p.write.as_ref())
             {
-                cancel.send_replace(true);
+                write.approval.send_replace(true);
             }
         })
         .await
@@ -247,20 +247,15 @@ impl Port {
             };
             let handle = port.handle.clone();
             let (cancel, rx) = watch::channel(false);
-            t.pending.get_mut(&id.serial).unwrap().approval = Some(cancel);
+            t.pending.get_mut(&id.serial).unwrap().write = Some(OwnedWrite {
+                root,
+                approval: cancel,
+            });
             let task = handle.spawn(async move { native.owned(root, script, rx).await });
             handle.spawn(async move {
                 let text = task.await.ok().flatten();
                 let _ = port
                     .tmux_answer(id, Some(execution), TmuxAnswer::Output { text })
-                    .await;
-                let _ = port
-                    .dispatch(move |l, _| {
-                        if let Some(t) = l.tmux.as_mut() {
-                            t.tick();
-                            t.resource(TmuxResource::Finished { root });
-                        }
-                    })
                     .await;
             });
             true

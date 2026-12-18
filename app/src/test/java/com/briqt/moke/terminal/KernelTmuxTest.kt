@@ -51,8 +51,16 @@ class KernelTmuxTest {
             val id = action("create") { sessions.tmux.create(source, name) }
             val attached = checkNotNull(id?.let(sessions::get)) { "Missing destination: " + source.tmuxState.value.message }
             assertEquals(2, sessions.sessions.value.size)
-            attached.session.updateSize(80, 24, 8, 16)
-            until("attachment") { attached.tmuxState.value.currentBinding?.session?.name == name }
+            // Opening the shell can precede the remote client's attachment.
+            // Keep the same observation lease as a visible terminal.
+            val visit = Any()
+            attached.tmux.visibility(visit, true)
+            try {
+                attached.session.updateSize(80, 24, 8, 16)
+                until("attachment") { attached.tmuxState.value.currentBinding?.session?.name == name }
+            } finally {
+                attached.tmux.visibility(visit, false)
+            }
             fun selected(label: String): TmuxSelection {
                 val state = attached.tmuxState.value
                 return checkNotNull(state.selectionFor(state.sessions.single { it.name == label }))

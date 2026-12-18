@@ -7,7 +7,9 @@ import com.briqt.moke.core.uniffi.TmuxScope as CoreScope
 import com.briqt.moke.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The application owns deliveries even when there are no visible terminals. */
@@ -23,7 +25,9 @@ internal class KernelTmuxBackend(
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
     private val workers = AtomicInteger()
-    private val control = Dispatchers.IO.limitedParallelism(4)
+    private val polling = Semaphore(4)
+    private val observations = Semaphore(4)
+    private val mutations = Semaphore(4)
     private lateinit var authorization: TmuxAuthorization
     internal val busy get() = workers.get() != 0 || ingress.isLocked || links.isNotEmpty()
 
@@ -195,12 +199,23 @@ internal class KernelTmuxBackend(
                             if (!transferred) host.forget(root)
                         }
                         if (create) storeMutex.withLock { submit(route(key)) } else submit(null)
-                    } else if (task.mosh && transport is MoshTransport) withContext(control) {
-                        val command = kernel.tmuxScript(id) ?: return@withContext
-                        val accepted = if (create) storeMutex.withLock { claim(route(key)) } else claim()
-                        if (!accepted) return@withContext
-                        val output = if (effect is TmuxEffect.Observe) transport.exec(command)
-                            else transport.executeClaimedMutation(command)
+                    } else if (task.mosh && transport is MoshTransport) {
+                        val read = effect is TmuxEffect.Observe
+                        // A management action also needs a fresh read. Reserve
+                        // capacity for that check separately from idle polling.
+                        val permits = when {
+                            task.backgroundRead -> polling
+                            read -> observations
+                            else -> mutations
+                        }
+                        val output = permits.withPermit {
+                            val command = kernel.tmuxScript(id) ?: return
+                            val accepted = if (create) storeMutex.withLock { claim(route(key)) } else claim()
+                            if (!accepted) return
+                            withContext(Dispatchers.IO) {
+                                if (read) transport.exec(command) else transport.executeClaimedMutation(command)
+                            }
+                        }
                         finish(TmuxAnswer.Output(output))
                     }
                 }

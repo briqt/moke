@@ -28,6 +28,7 @@ pub struct TmuxTask {
     pub id: OperationId,
     pub effect: TmuxEffect,
     pub mosh: bool,
+    pub background_read: bool,
 }
 #[derive(Clone, Debug)]
 pub enum TmuxResource {
@@ -79,12 +80,18 @@ pub enum TmuxAnswer {
     Failed,
 }
 
+#[cfg(feature = "vt")]
+struct OwnedWrite {
+    root: OperationId,
+    approval: watch::Sender<bool>,
+}
+
 struct Pending {
     step: TmuxStep,
     task: TmuxTask,
     execution: Option<u64>,
     #[cfg(feature = "vt")]
-    approval: Option<watch::Sender<bool>>,
+    write: Option<OwnedWrite>,
 }
 struct Waiter {
     source: TmuxScope,
@@ -117,6 +124,9 @@ pub(crate) struct Driver {
     last: u64,
     time: Duration,
     pending: HashMap<u64, Pending>,
+    // Preserve the original validation step: the hub has already recorded
+    // this scroll target and must never replay a failed remote attempt.
+    deferred_tracks: VecDeque<(TmuxStep, TmuxEffect)>,
     waiters: HashMap<OperationId, Waiter>,
     out: VecDeque<Packet>,
     delivered: watch::Sender<u64>,
@@ -133,6 +143,7 @@ impl Driver {
             last: 0,
             time: Duration::ZERO,
             pending: HashMap::new(),
+            deferred_tracks: VecDeque::new(),
             waiters: HashMap::new(),
             out: VecDeque::new(),
             delivered: watch::channel(0).0,
@@ -157,6 +168,9 @@ impl Driver {
     pub(crate) fn deadline(&self) -> Option<Duration> {
         if self.full() {
             return None;
+        }
+        if !self.deferred_tracks.is_empty() {
+            return Some(self.time);
         }
         self.hub
             .lock()
@@ -253,6 +267,48 @@ impl Driver {
             action: TmuxAction::Track { enabled },
         })
     }
+    fn queue(&mut self, delivery: &mut TmuxDelivery, step: TmuxStep, effect: TmuxEffect) {
+        let mosh = self
+            .links
+            .get(&step.scope.connection_id)
+            .is_some_and(|l| l.mosh);
+        self.next += 1;
+        let id = OperationId {
+            instance: self.instance,
+            serial: self.next,
+        };
+        let background_read = mosh
+            && matches!(effect, E::Observe { .. })
+            && self.hub.lock().unwrap().background_read(&step);
+        let task = TmuxTask {
+            id,
+            effect,
+            mosh,
+            background_read,
+        };
+        self.pending.insert(
+            id.serial,
+            Pending {
+                step,
+                task: task.clone(),
+                execution: None,
+                #[cfg(feature = "vt")]
+                write: None,
+            },
+        );
+        #[cfg(feature = "vt")]
+        if let E::Observe {
+            ref step, ref plan, ..
+        } = task.effect
+            && !mosh
+            && let Some(n) = self.native(&step.scope)
+        {
+            n.observe(id, step.scope.clone(), plan.clone());
+            return;
+        }
+        delivery.tasks.push(task);
+    }
+
     fn deliver(&mut self, b: TmuxBatch) {
         assert_eq!(self.last + 1, b.batch_seq);
         self.last = b.batch_seq;
@@ -304,6 +360,9 @@ impl Driver {
                     delivery.views.push(state);
                 }
                 E::Done { op_id, outcome } => {
+                    if matches!(outcome, TmuxOutcome::Tracked { .. }) {
+                        self.deferred_tracks.retain(|(step, _)| step.op_id != op_id);
+                    }
                     if self.waiters.values().any(|w| w.job == op_id) {
                         done.push((op_id, outcome))
                     }
@@ -328,7 +387,10 @@ impl Driver {
                     }
                     .clone();
                     if self.pending.len() >= REQUESTS {
-                        if let Some(source) = self.hub.lock().unwrap().source(&step).cloned() {
+                        let hub = self.hub.lock().unwrap();
+                        if hub.tracking_step(&step) {
+                            self.deferred_tracks.push_back((step, effect));
+                        } else if let Some(source) = hub.source(&step).cloned() {
                             follow.push(I::Cancelled {
                                 scope: source,
                                 op_id: step.op_id,
@@ -337,38 +399,16 @@ impl Driver {
                         }
                         continue;
                     }
-                    let mosh = self
-                        .links
-                        .get(&step.scope.connection_id)
-                        .is_some_and(|l| l.mosh);
-                    self.next += 1;
-                    let id = OperationId {
-                        instance: self.instance,
-                        serial: self.next,
-                    };
-                    let task = TmuxTask { id, effect, mosh };
-                    self.pending.insert(
-                        id.serial,
-                        Pending {
-                            step,
-                            task: task.clone(),
-                            execution: None,
-                            #[cfg(feature = "vt")]
-                            approval: None,
-                        },
-                    );
-                    #[cfg(feature = "vt")]
-                    if let E::Observe {
-                        ref step, ref plan, ..
-                    } = task.effect
-                        && !mosh
-                        && let Some(n) = self.native(&step.scope)
-                    {
-                        n.observe(id, step.scope.clone(), plan.clone());
-                        continue;
-                    }
-                    delivery.tasks.push(task);
+                    self.queue(&mut delivery, step, effect);
                 }
+            }
+        }
+        // A continuation of the operation that freed a slot takes priority.
+        while !self.full()
+            && let Some((step, effect)) = self.deferred_tracks.pop_front()
+        {
+            if self.hub.lock().unwrap().tracking_step(&step) {
+                self.queue(&mut delivery, step, effect);
             }
         }
         if !delivery.views.is_empty()
@@ -502,13 +542,19 @@ impl Driver {
                 E::Observe { .. } | E::Operate { .. },
                 TmuxAnswer::Output { .. } | TmuxAnswer::Failed,
             ) if execution.is_some() => {
-                self.pending.remove(&id.serial);
-                let Some(mut prepared) = prepared else {
-                    return false;
-                };
-                let batch = self.hub.lock().unwrap().apply(&mut prepared);
-                let accepted = batch.accepted;
-                self.deliver(batch);
+                let _pending = self.pending.remove(&id.serial).unwrap();
+                let accepted = prepared.is_some_and(|mut reply| {
+                    let batch = self.hub.lock().unwrap().apply(&mut reply);
+                    let accepted = batch.accepted;
+                    self.deliver(batch);
+                    accepted
+                });
+                // Retire the authentication owner in this same turn, even if
+                // Close already revoked the decoder and the business result.
+                #[cfg(feature = "vt")]
+                if let Some(write) = _pending.write {
+                    self.resource(TmuxResource::Finished { root: write.root });
+                }
                 return accepted;
             }
             (_, TmuxAnswer::Failed) => {

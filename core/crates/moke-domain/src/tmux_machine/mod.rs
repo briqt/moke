@@ -601,6 +601,22 @@ impl TmuxHub {
             .min()
     }
 
+    /// Automatic polling and scroll validation need not consume the capacity
+    /// reserved for a user's pre-mutation checks.
+    pub fn background_read(&self, step: &TmuxStep) -> bool {
+        self.jobs.get(&step.op_id).is_some_and(|job| {
+            job.step == *step
+                && matches!(job.stage, Stage::Read(_))
+                && (!job.host_request || matches!(job.action, Action::Track { .. }))
+        })
+    }
+
+    pub fn tracking_step(&self, step: &TmuxStep) -> bool {
+        self.jobs.get(&step.op_id).is_some_and(|job| {
+            job.step == *step && !job.claimed && matches!(job.action, Action::Track { .. })
+        })
+    }
+
     pub fn source(&self, step: &TmuxStep) -> Option<&TmuxScope> {
         self.jobs
             .get(&step.op_id)

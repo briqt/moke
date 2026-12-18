@@ -43,16 +43,32 @@ const MAX_TITLE: usize = 4096;
 
 impl Port {
     pub(crate) fn start(handle: &Handle, id: u64, clock: Arc<dyn Clock>) -> Self {
+        Self::start_supervised(handle, id, clock, || std::process::abort())
+    }
+
+    fn start_supervised(
+        handle: &Handle,
+        id: u64,
+        clock: Arc<dyn Clock>,
+        fatal: impl FnOnce() + Send + 'static,
+    ) -> Self {
         let (ordinary, rx) = mpsc::channel(QUEUE);
         let (reserved, urgent) = mpsc::channel(QUEUE);
         let (changed, changes) = watch::channel(());
-        handle.spawn(run(
+        let writer = handle.spawn(run(
             Ledger::new(id, SLOTS),
             rx,
             urgent,
             clock.clone(),
             changed,
         ));
+        // A panicked writer may have partially committed a transition. Normal
+        // channel closure and runtime shutdown do not indicate corruption.
+        handle.spawn(async move {
+            if writer.await.is_err_and(|error| error.is_panic()) {
+                fatal();
+            }
+        });
         Self {
             handle: handle.clone(),
             #[cfg(feature = "vt")]
@@ -330,6 +346,23 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
+    #[tokio::test(start_paused = true)]
+    async fn a_panicked_dispatch_reaches_the_fatal_handler() {
+        let (report, fatal) = oneshot::channel();
+        let port = Port::start_supervised(
+            &Handle::current(),
+            1,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+            move || report.send(()).unwrap(),
+        );
+        let result: Result<(), Closed> = port.dispatch(|_, _| panic!("injected failure")).await;
+        assert_eq!(result, Err(Closed));
+        tokio::time::timeout(Duration::from_secs(1), fatal)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_lost_receipt_does_not_lose_admission_or_change_deadline() {
         let p = Port::start(

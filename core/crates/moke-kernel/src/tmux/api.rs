@@ -176,6 +176,7 @@ impl Port {
         self.dispatch(move |l, _| {
             let idle = l.tmux.as_ref().is_none_or(|t| {
                 t.pending.is_empty()
+                    && t.deferred_tracks.is_empty()
                     && t.out.is_empty()
                     && t.waiters.is_empty()
                     && t.links.is_empty()

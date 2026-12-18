@@ -110,12 +110,28 @@ fn end_on_either_side_of_the_write_claim() {
             assert_eq!(claim.is_none(), before);
             assert_eq!(t.claim(write, None), None);
             if let Some(execution) = claim {
+                #[cfg(feature = "vt")]
+                {
+                    t.pending.get_mut(&write.serial).unwrap().write = Some(OwnedWrite {
+                        root: op(42),
+                        approval: watch::channel(false).0,
+                    });
+                }
                 assert!(!t.answer(write, Some(execution + 1), TmuxAnswer::Failed, None));
                 t.input(stop);
                 assert_eq!(complete(&mut t, write, execution, 20), !close);
                 assert!(!t.answer(write, Some(execution), TmuxAnswer::Failed, None));
             }
             assert!(t.pending.is_empty());
+            #[cfg(feature = "vt")]
+            assert_eq!(
+                t.out
+                    .iter()
+                    .flat_map(|p| &p.delivery.resources)
+                    .filter(|r| matches!(r,TmuxResource::Finished{root} if *root==op(42)))
+                    .count(),
+                usize::from(!before)
+            );
             let mut rx = t.waiters[&op(7)].result.subscribe();
             assert!(rx.borrow_and_update().is_none());
             while let Some(n) = t.front() {
@@ -243,4 +259,65 @@ async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
         port.ack(1, batch.sequence).await.unwrap();
     }
     assert!(port.tmux_finish().await.unwrap());
+}
+
+#[test]
+fn saturation_preserves_one_scroll_attempt_until_capacity_returns() {
+    let mut t = Driver::new(1);
+    let now = Duration::from_nanos(10);
+    t.advance(now);
+    t.tick();
+    for index in 0..REQUESTS {
+        let r = reg(&index.to_string());
+        let scope = r.scope.clone();
+        t.register(r);
+        t.input(I::Request {
+            scope,
+            action: TmuxAction::Refresh,
+        });
+    }
+    assert_eq!(t.pending.len(), REQUESTS);
+    while let Some(n) = t.front() {
+        t.ack(n);
+    }
+    t.links.insert(
+        "a".into(),
+        Link {
+            scroll: Some(true),
+            mosh: true,
+            ..Default::default()
+        },
+    );
+    let batch = t
+        .hub
+        .lock()
+        .unwrap()
+        .register_seeded(reg("a"), &frame(1, "seed"), "seed");
+    t.deliver(batch);
+    assert_eq!(t.deferred_tracks.len(), 1);
+    assert_eq!(t.pending.len(), REQUESTS);
+    assert!(t.answer(op(1), None, TmuxAnswer::Failed, None));
+    t.advance(now);
+    assert!(t.deferred_tracks.is_empty());
+    let request = |d: &Driver| {
+        d.pending
+            .values()
+            .find(|p| p.step.scope.connection_id == "a")
+            .unwrap()
+            .task
+            .id
+    };
+    let read = request(&t);
+    assert!(t.lookup(read).unwrap().task.background_read);
+    let execution = t.claim(read, None).unwrap();
+    assert!(complete(&mut t, read, execution, 6));
+    let write = request(&t);
+    assert!(!t.lookup(write).unwrap().task.background_read);
+    assert!(
+        matches!(&t.lookup(write).unwrap().task.effect,E::Operate{plan,..} if matches!(plan.mutation,TmuxMutation::Scroll{..}))
+    );
+    let execution = t.claim(write, None).unwrap();
+    assert!(complete(&mut t, write, execution, 20));
+    assert_eq!(t.pending.len(), REQUESTS - 1);
+    assert!(t.deferred_tracks.is_empty());
 }

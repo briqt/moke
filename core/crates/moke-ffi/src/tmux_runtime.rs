@@ -13,6 +13,7 @@ pub struct TmuxTask {
     pub id: OperationId,
     pub effect: TmuxEffect,
     pub mosh: bool,
+    pub background_read: bool,
 }
 #[uniffi::remote(Enum)]
 pub enum TmuxResource {
