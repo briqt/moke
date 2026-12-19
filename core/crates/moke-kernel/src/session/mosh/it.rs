@@ -581,6 +581,16 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
             let (route, hold) = opened.slot.borrow().await.unwrap();
             assert!(Arc::ptr_eq(&route, &opened.slot.current().unwrap()));
             drop(hold);
+            // A forward through the session counts against the same opens
+            // and gives its open back once the channel is open.
+            let forward = opened.session.forward("127.0.0.1".into(), 22).await.unwrap();
+            let openings = opened.slot.openings();
+            let taken = openings.clone().try_acquire_many_owned(8).unwrap();
+            assert!(matches!(forward.open().await, Err(SshError::Cancelled)));
+            drop(taken);
+            drop(forward.open().await.expect("forwarded channel"));
+            assert_eq!(openings.available_permits(), 8);
+            drop(forward);
             type_line(&opened.session, "printf 'R%sK\\n' O").await;
             screen_shows(&opened.session, "ROK").await;
             opened.session.stop();
