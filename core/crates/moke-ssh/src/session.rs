@@ -240,6 +240,7 @@ pub struct SshConnect {
     jump_stop: Stop,
     disconnected: Stop,
     started: AtomicBool,
+    cancelled: AtomicBool,
 }
 
 impl SshConnect {
@@ -276,10 +277,14 @@ impl SshConnect {
             jump_stop: Stop::new(),
             disconnected: Stop::new(),
             started: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
         }
     }
 
     pub fn cancel(&self) {
+        // A failed attempt also sets the stop when its route ends. Only this
+        // flag tells a cancellation apart, so it is set first.
+        self.cancelled.store(true, Ordering::Release);
         self.stop.cancel();
         self.jump_stop.cancel();
     }
@@ -288,11 +293,20 @@ impl SshConnect {
         if self.started.swap(true, Ordering::AcqRel) {
             return Err(SshError::protocol("connection attempt already used"));
         }
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = self.stop.cancelled() => Err(SshError::Cancelled),
             result = self.establish(executor) => result,
-        }
+        };
+        // Cancelling closes the transport, so a failure it causes, such as a
+        // reset, can arrive before the cancellation is observed above.
+        result.map_err(|error| {
+            if self.cancelled.load(Ordering::Acquire) {
+                SshError::Cancelled
+            } else {
+                error
+            }
+        })
     }
 
     async fn establish(&self, executor: SshExecutor) -> Result<SshSession, SshError> {
@@ -605,7 +619,9 @@ impl SshSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IoKind, runtime::block_on};
+    use crate::hooks::{GatewayLease, Hook};
+    use crate::{DialTicket, IoKind, runtime::block_on};
+    use std::sync::mpsc;
 
     struct Never;
 
@@ -674,6 +690,67 @@ mod tests {
         socket.read_to_end(&mut Vec::new()).unwrap();
         assert_eq!(task.join().unwrap(), Some(SshError::Cancelled));
     }
+
+    /// Runs inside a poll of the connect future, after its cancellation check:
+    /// has the attempt cancelled from another thread, then fails the way a
+    /// transport closed by that cancellation does.
+    struct ResetAfterCancel(mpsc::Sender<mpsc::Sender<()>>);
+
+    impl AsyncHooks for ResetAfterCancel {
+        fn before_dial(&self, _: Hop) -> Hook<()> {
+            let (done, cancelled) = mpsc::channel();
+            self.0.send(done).unwrap();
+            cancelled.recv_timeout(Duration::from_secs(5)).unwrap();
+            Box::pin(async {
+                Err(SshError::Io {
+                    kind: IoKind::Reset,
+                })
+            })
+        }
+        fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+            unreachable!("the attempt fails before dialing")
+        }
+        fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+            unreachable!("the attempt fails before dialing")
+        }
+        fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+            unreachable!("no handshake should take place")
+        }
+        fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+            unreachable!("no authentication should take place")
+        }
+        fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+            unreachable!("no authentication should take place")
+        }
+    }
+
+    #[test]
+    fn a_failure_after_cancellation_is_reported_as_cancelled() {
+        let (ask, asked) = mpsc::channel();
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port: 1,
+            user: "nobody".into(),
+        };
+        let connect = Arc::new(SshConnect::with_provider(
+            target,
+            None,
+            ConnectOptions::default(),
+            Arc::new(ResetAfterCancel(ask)),
+        ));
+        let canceller = connect.clone();
+        let helper = std::thread::spawn(move || {
+            let done = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+            canceller.cancel();
+            done.send(()).unwrap();
+        });
+        assert_eq!(
+            block_on(connect.connect(crate::runtime::executor())).err(),
+            Some(SshError::Cancelled)
+        );
+        helper.join().unwrap();
+    }
+
     #[test]
     fn closed_port_is_refused() {
         // Bind then drop to obtain a local port with no listener.
