@@ -130,7 +130,11 @@ impl Host {
                         Notice::Request { id, source } => {
                             let (port, counts) = (port.clone(), me.authentications.clone());
                             tokio::spawn(async move {
+                                // A request revoked before its body was read is
+                                // still answered by its ID, so it can be reclaimed.
                                 let Ok(Some((request, _))) = port.host_request(id).await else {
+                                    let _ = port.host_answer(id, HostAnswer::Failed).await;
+                                    let _ = port.dispose(id.owner).await;
                                     return;
                                 };
                                 let answer = match request {
