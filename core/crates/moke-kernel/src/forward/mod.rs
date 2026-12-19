@@ -3,9 +3,70 @@
 
 //! Local port forwards owned by one terminal session. Forwarding is granted
 //! while the session's link is ready and revoked on every exit from it.
+// Not used by the executor yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod rules;
+#[cfg_attr(not(test), allow(dead_code))]
+mod table;
+
 use crate::session::Lender;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
+
+/// A destination as the remote side resolves it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Active,
+    Failed,
+}
+
+/// One shown forward. `generation` identifies the listener behind an active
+/// entry; a failed entry keeps the one that failed, or 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub target: Target,
+    pub generation: u64,
+    pub local_port: u16,
+    pub state: State,
+}
+
+/// The forwards of a session in the order they were first requested,
+/// automatic ones first. Revisions only increase; the closed view is final.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub revision: u64,
+    pub entries: Vec<Entry>,
+    /// Remote streams shed so far for buffering too much.
+    pub evictions: u64,
+    /// The first automatic port beyond the limit, shown once granted.
+    pub auto_overflow: Option<u16>,
+    pub closed: bool,
+}
+
+/// How an admitted request ended. A started forward is only usable while a
+/// view at least as new as `revision` still shows it active with the same
+/// generation and port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conclusion {
+    Started {
+        generation: u64,
+        local_port: u16,
+        revision: u64,
+    },
+    Failed {
+        revision: u64,
+    },
+    /// The forward is gone and its port is free.
+    Removed {
+        revision: u64,
+    },
+}
 
 struct Shell {
     closed: bool,
@@ -44,11 +105,7 @@ impl Registry {
     }
 
     /// Grants forwarding through `lender` until the returned token drops.
-    pub(crate) fn grant(
-        self: &Arc<Self>,
-        _lender: &Lender,
-        _openings: Arc<Semaphore>,
-    ) -> Grant {
+    pub(crate) fn grant(self: &Arc<Self>, _lender: &Lender, _openings: Arc<Semaphore>) -> Grant {
         let mut state = self.lock();
         state.epochs += 1;
         let epoch = state.epochs;
