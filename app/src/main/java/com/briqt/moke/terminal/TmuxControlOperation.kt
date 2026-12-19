@@ -1,19 +1,5 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.core.uniffi.TmuxProbeCapability
-import com.briqt.moke.core.uniffi.tmuxProbeCapability
-import com.briqt.moke.data.ConnectionBinding
-
-/** A mutation owns its SSH connection; closing the data channel cannot discard its reply. */
-internal fun execTmuxOwned(
-    connector: SshConnector,
-    binding: ConnectionBinding,
-    command: String,
-    dialHost: String? = null,
-): String? = connector.connect(binding, dialHost = dialHost).use { connected ->
-    execTmuxChannel(connected.exec, command)
-}
-
 internal fun runTmuxCommand(exec: SshExec, command: String): SshExecOutcome =
     exec.open().use { it.run(command, timeoutSeconds = 10) }
 
@@ -25,37 +11,3 @@ internal fun SshExecOutcome.tmuxOutput(): String? = when (this) {
 
 internal fun execTmuxChannel(exec: SshExec, command: String): String? =
     runTmuxCommand(exec, command).tmuxOutput()
-
-internal fun supportsTmuxObserver(exec: SshExec): TmuxObserverCapability = runCatching {
-    val output = execTmuxChannel(exec, TmuxRemote.capabilityCommand())
-        ?: return@runCatching TmuxObserverCapability.Failure
-    parseTmuxObserverCapability(output)
-}.getOrDefault(TmuxObserverCapability.Failure)
-
-/** Truncation or conflicting records are Failure, never Unsupported. */
-internal fun parseTmuxObserverCapability(output: String): TmuxObserverCapability = when (tmuxProbeCapability(output)) {
-    TmuxProbeCapability.SUPPORTED -> TmuxObserverCapability.Supported
-    TmuxProbeCapability.UNSUPPORTED -> TmuxObserverCapability.Unsupported
-    TmuxProbeCapability.FAILURE -> TmuxObserverCapability.Failure
-}
-
-internal data class TmuxStartup(
-    val command: String?,
-    val nonce: String? = null,
-    val capability: TmuxObserverCapability? = null,
-)
-
-/** Mosh also uses the default-shell carrier. Failure must preserve the original nullable command. */
-internal fun tmuxStartup(
-    effectiveStartup: String?,
-    observerNonce: String?,
-    capability: () -> TmuxObserverCapability,
-): TmuxStartup {
-    if (observerNonce == null) return TmuxStartup(effectiveStartup)
-    return runCatching {
-        val result = capability()
-        if (result == TmuxObserverCapability.Supported)
-            TmuxStartup(TmuxRemote.launch(observerNonce, effectiveStartup), observerNonce, result)
-        else TmuxStartup(effectiveStartup, capability = result)
-    }.getOrElse { TmuxStartup(effectiveStartup, capability = TmuxObserverCapability.Failure) }
-}

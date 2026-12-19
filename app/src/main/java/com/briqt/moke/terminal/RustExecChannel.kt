@@ -9,6 +9,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
+internal interface ControlConnection : ForwardClient, AutoCloseable {
+    val exec: SshExec
+    val receivedBytes: ULong
+    fun ping(): Boolean
+}
+
 /** An owned connection can run several commands but never replays one. */
 internal class RustSshConnection(
     private val connection: SshConnection,

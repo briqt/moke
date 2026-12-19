@@ -1,5 +1,7 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.TmuxProbeCapability
+import com.briqt.moke.core.uniffi.tmuxProbeCapability
 import com.briqt.moke.core.uniffi.tmuxVerified
 import java.io.File
 import java.nio.file.Files
@@ -111,7 +113,7 @@ class TmuxDarwinShellTest {
             execute(adapt(command), socketBase = socketBase)
 
         val core = "moke_uint() { case \"\$1\" in ''|*[!0-9]*) return 1;; esac; }\n" +
-            "moke_restore_locale() { :; }\n" + tmuxScript("darwin.sh")
+            "moke_restore_locale() { :; }\n" + tmuxResource("darwin.sh")
                 .replace("/usr/bin/stat", stat.path).replace("/usr/bin/osascript", native.path)
 
         fun publish(value: String = ownerRow + "\n") {
@@ -137,7 +139,7 @@ class TmuxDarwinShellTest {
             return process.exitValue() to process.inputStream.bufferedReader().readText()
         }
         fun probe(scenario: String = "good", birth: String = "-1700000000123456", tmp: File = base) =
-            execute(tmuxScript("darwin_probe.sh"), scenario, birth, tmp, args = arrayOf(nonce)).let { (code, output) -> assertEquals(output, 0, code); output }
+            execute(tmuxResource("darwin_probe.sh"), scenario, birth, tmp, args = arrayOf(nonce)).let { (code, output) -> assertEquals(output, 0, code); output }
 
         override fun close() {
             if (Files.isSymbolicLink(alias.toPath())) Files.delete(alias.toPath())
@@ -168,12 +170,12 @@ class TmuxDarwinShellTest {
             bits(shared, "1777")
             val (safeCode, safe) = host.production(TmuxRemote.capabilityCommand(), socketBase = shared)
             assertEquals(safe, 0, safeCode)
-            assertEquals(safe, TmuxObserverCapability.Supported, parseTmuxObserverCapability(safe))
+            assertEquals(safe, TmuxProbeCapability.SUPPORTED, tmuxProbeCapability(safe))
             assertFalse(File(shared, "tmux-${host.uid}").exists())
             bits(shared, "777")
             val (unsafeCode, unsafe) = host.production(TmuxRemote.capabilityCommand(), socketBase = shared)
             assertEquals(unsafe, 0, unsafeCode)
-            assertEquals(unsafe, TmuxObserverCapability.Failure, parseTmuxObserverCapability(unsafe))
+            assertEquals(unsafe, TmuxProbeCapability.FAILURE, tmuxProbeCapability(unsafe))
             assertFalse(File(shared, "tmux-${host.uid}").exists())
         }
     }
@@ -206,12 +208,12 @@ class TmuxDarwinShellTest {
             val (code, directoryId) = host.execute(body)
             assertEquals(directoryId, 0, code)
             assertTrue(directoryId, directoryId.endsWith(":40700\n"))
-            val (_, proof) = host.execute(tmuxScript("darwin_probe.sh") + "\nprintf '%s\\n' \"\$first_record_id\"", args = arrayOf(nonce))
+            val (_, proof) = host.execute(tmuxResource("darwin_probe.sh") + "\nprintf '%s\\n' \"\$first_record_id\"", args = arrayOf(nonce))
             assertTrue(proof, proof.lineSequence().any { it.contains(":100600:") })
         }
         Host().use { host ->
             val payload = "chmod 4600 ${q(host.record.path)}; exit 7"
-            assertEquals(7, host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
+            assertEquals(7, host.execute(tmuxResource("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
             assertTrue("cleanup must not remove a record with changed special mode bits", host.record.isFile)
         }
     }
@@ -220,7 +222,7 @@ class TmuxDarwinShellTest {
         Host().use { host ->
             val (code, output) = host.production(TmuxRemote.capabilityCommand())
             assertEquals(output, 0, code)
-            assertEquals(output, TmuxObserverCapability.Supported, parseTmuxObserverCapability(output))
+            assertEquals(output, TmuxProbeCapability.SUPPORTED, tmuxProbeCapability(output))
             val incorrect = host.core.replace("JavaScript - ", "JavaScript /dev/stdin ") +
                 "\nmoke_native capability moke-native-check"
             assertEquals("fake must not silently accept the original broken contract", 97, host.execute(incorrect).first)
@@ -328,7 +330,7 @@ class TmuxDarwinShellTest {
     @Test fun `observer atomically publishes before payload preserves exit code and cleans only its record`() {
         Host().use { host ->
             val payload = "test -f ${q(host.record.path)} && printf 'PUBLISHED\\n'; exit 7"
-            val result = host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload))
+            val result = host.execute(tmuxResource("darwin_observer.sh"), args = arrayOf(nonce, "command", payload))
             assertEquals(7, result.first)
             assertEquals("PUBLISHED\n", result.second)
             assertFalse(host.recordDir.exists())
@@ -337,7 +339,7 @@ class TmuxDarwinShellTest {
             val original = host.recordDir.path + ".original"
             val payload = "mv ${q(host.recordDir.path)} ${q(original)}; mkdir -m 700 ${q(host.recordDir.path)}; " +
                 "printf 'replacement\\n' > ${q(host.record.path)}; exit 7"
-            assertEquals(7, host.execute(tmuxScript("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
+            assertEquals(7, host.execute(tmuxResource("darwin_observer.sh"), args = arrayOf(nonce, "command", payload)).first)
             assertEquals("replacement\n", host.record.readText())
             assertTrue(File(original, "record").isFile)
         }

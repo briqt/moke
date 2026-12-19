@@ -11,7 +11,7 @@ import com.briqt.moke.core.uniffi.tmuxPlanRename
 import com.briqt.moke.core.uniffi.tmuxPlanScrollSetup
 
 /** Load the same embedded shell fragments for isolated interpreter tests. */
-internal fun tmuxScript(name: String): String =
+internal fun tmuxResource(name: String): String =
     requireNotNull(TmuxRemote::class.java.getResourceAsStream("/$name")).bufferedReader().use { it.readText() }
 
 internal enum class TmuxOperationCode { OK, STALE, EXISTS, FAILED, UNKNOWN }

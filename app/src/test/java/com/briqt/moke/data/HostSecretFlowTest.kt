@@ -40,7 +40,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             Route.Ok::class.java, ConnectionBinding::class.java, com.briqt.moke.terminal.TermSession::class.java,
             com.briqt.moke.terminal.KernelTransport::class.java,
             com.briqt.moke.terminal.KernelSshTransport::class.java, com.briqt.moke.terminal.KernelTelnetTransport::class.java,
-            com.briqt.moke.terminal.MoshTransport::class.java,
+            com.briqt.moke.terminal.KernelMoshTransport::class.java,
             com.briqt.moke.terminal.sftp.SftpSession::class.java,
             com.briqt.moke.ui.FilesUiState::class.java, com.briqt.moke.ui.UploadTarget::class.java,
             Screen.Edit::class.java, Screen.KeyEdit::class.java, Screen.NetworkEdit::class.java,

@@ -1,33 +1,22 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.core.uniffi.TmuxProbeCapability
+import com.briqt.moke.core.uniffi.tmuxProbeCapability
 import org.junit.Assert.*
 import org.junit.Test
 
 class TmuxControlOperationTest {
-    private val nonce = "0123456789abcdef0123456789abcdef"
     private val supported = "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n"
 
     @Test fun `capability distinguishes unsupported from malformed truncated conflicting and failed probes`() {
-        assertEquals(TmuxObserverCapability.Supported, parseTmuxObserverCapability(supported))
-        assertEquals(TmuxObserverCapability.Supported, parseTmuxObserverCapability("login notice\r\n" + supported.replace("\n", "\r\n")))
-        assertEquals(TmuxObserverCapability.Unsupported, parseTmuxObserverCapability(supported.replace("SUPPORTED", "UNSUPPORTED")))
+        assertEquals(TmuxProbeCapability.SUPPORTED, tmuxProbeCapability(supported))
+        assertEquals(TmuxProbeCapability.SUPPORTED, tmuxProbeCapability("login notice\r\n" + supported.replace("\n", "\r\n")))
+        assertEquals(TmuxProbeCapability.UNSUPPORTED, tmuxProbeCapability(supported.replace("SUPPORTED", "UNSUPPORTED")))
         for (output in listOf(
             "", supported.trimEnd(), " $supported", supported.replace("SUPPORTED", "FAILURE"),
             supported + supported, supported + "__MOKE_TMUX_V1__|CAPABILITY|UNSUPPORTED\n",
             supported + "__MOKE_TMUX_V1__|CAPABILITY|SUPP", supported.replace("SUPPORTED", "SUPPORTED "),
-        )) assertEquals(output, TmuxObserverCapability.Failure, parseTmuxObserverCapability(output))
-    }
-
-    @Test fun `shared startup keeps the original command unless the carrier is available`() {
-        for (original in listOf(null, "custom")) {
-            assertEquals(TmuxStartup(original), tmuxStartup(original, null) { error("no nonce") })
-            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Unsupported),
-                tmuxStartup(original, nonce) { TmuxObserverCapability.Unsupported })
-            assertEquals(TmuxStartup(original, capability = TmuxObserverCapability.Failure),
-                tmuxStartup(original, "invalid") { TmuxObserverCapability.Supported })
-            assertEquals(TmuxStartup(TmuxRemote.launch(nonce, original), nonce, TmuxObserverCapability.Supported),
-                tmuxStartup(original, nonce) { TmuxObserverCapability.Supported })
-        }
+        )) assertEquals(output, TmuxProbeCapability.FAILURE, tmuxProbeCapability(output))
     }
 
     private class Command(private val result: () -> SshExecOutcome) : SshExecChannel {
@@ -56,27 +45,16 @@ class TmuxControlOperationTest {
             val success = outcome is SshExecOutcome.Closed && outcome.exitStatus == 0 && outcome.stdout != null
             val command = Command { outcome }
             assertEquals(if (success) supported else null, execTmuxChannel(command.exec, "operation"))
-            val probe = Command { outcome }
-            assertEquals(
-                if (success) TmuxObserverCapability.Supported else TmuxObserverCapability.Failure,
-                supportsTmuxObserver(probe.exec),
-            )
-            for (channel in listOf(command, probe)) {
-                assertEquals(1, channel.runs)
-                assertEquals(1, channel.closes)
-            }
+            assertEquals(1, command.runs)
+            assertEquals(1, command.closes)
         }
     }
 
-    @Test fun `command failure releases the channel and fails the probe without retry`() {
+    @Test fun `command failure releases the channel without retry`() {
         val error = InterruptedException()
         val command = Command { throw error }
         assertSame(error, assertThrows(InterruptedException::class.java) { execTmuxChannel(command.exec, "operation") })
-        val probe = Command { throw error }
-        assertEquals(TmuxObserverCapability.Failure, supportsTmuxObserver(probe.exec))
-        for (channel in listOf(command, probe)) {
-            assertEquals(1, channel.runs)
-            assertEquals(1, channel.closes)
-        }
+        assertEquals(1, command.runs)
+        assertEquals(1, command.closes)
     }
 }

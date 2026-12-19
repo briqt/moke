@@ -1393,7 +1393,6 @@ dependencies = [
  "moke-domain",
  "moke-glyph",
  "moke-kernel",
- "moke-pty",
  "moke-ssh",
  "moke-sync",
  "moke-telnet",

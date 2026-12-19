@@ -116,12 +116,7 @@ class RustSshHooksTest {
         }
     }
 
-    @Test fun missingExitStatusAndClosedConnectionsDoNotRepeatGenericDiagnostics() {
-        val failure = MoshBootstrap.classify(-1, "") as MoshBootstrap.Failure.Exited
-        val generic = context.localized(R.string.mosh_bootstrap_unparsed)
-        assertEquals(generic, context.moshStartupError(failure.diagnostics, failure.status))
-        assertEquals("$generic\ndetail", context.moshStartupError("detail", 1))
-        assertEquals("$generic\n" + context.localized(R.string.mosh_server_exit_status, 2), context.moshStartupError("", 2))
+    @Test fun closedConnectionsDoNotRepeatGenericDiagnostics() {
         val reset = hooks.translate(SshException.Io(SshIoKind.RESET))
         assertEquals(context.localized(R.string.ssh_connection_reset), context.sshDisconnectText(reset.message))
         assertEquals(context.localized(R.string.ssh_connection_lost, "detail"), context.sshDisconnectText("detail"))

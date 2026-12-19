@@ -77,14 +77,14 @@ class AuthenticationOwnerTest {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
     }
 
-    @Test fun closingMoshOwnerCancelsBothPendingChecks() {
+    @Test fun closingMoshOwnerCancelsEveryPendingCheck() {
         assertTrue(TailscaleSshAuth.pending.value.isEmpty())
-        val transport = MoshTransport(host.summary(), context)
+        val transport = KernelMoshTransport(host.summary(), context)
         try {
-            withApproval(transport.authenticationOwner) { bootstrap ->
-                bootstrap.banner("Bootstrap")
-                withApproval(transport.authenticationOwner) { control ->
-                    control.banner("Control")
+            withApproval(transport.authenticationOwner) { first ->
+                first.banner("First")
+                withApproval(transport.authenticationOwner) { second ->
+                    second.banner("Second")
                     assertEquals(2, TailscaleSshAuth.pending.value.size)
                     inst.runOnMainSync { transport.close() }
                     assertTrue(TailscaleSshAuth.pending.value.isEmpty())

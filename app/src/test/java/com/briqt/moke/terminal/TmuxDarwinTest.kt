@@ -99,7 +99,7 @@ class TmuxDarwinTest {
             "proc" -> "['proc','200']"
             else -> "['owner','200',nonce]"
         }
-        val native = tmuxScript("darwin.sh")
+        val native = tmuxResource("darwin.sh")
             .substringAfter("<<'MOKE_DARWIN_NATIVE'\n").substringBefore("\nMOKE_DARWIN_NATIVE\n")
         val program = bridge + "\n" + native +
             "\nconst result = run($args); console.log(result); console.log(targetArgvReads);"

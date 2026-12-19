@@ -23,7 +23,6 @@ class SshExecContractTest {
         }
     }
 
-    private val supported = "__MOKE_TMUX_V1__|CAPABILITY|SUPPORTED\n"
 
     @Test fun `success returns stdout once and releases the channel`() {
         val exec = FakeExec({ SshExecOutcome.Closed(0, "ACK\n", null) })
@@ -55,17 +54,5 @@ class SshExecContractTest {
         val unopened = FakeExec({ SshExecOutcome.Closed(0, "", null) }, openFails = true)
         assertNull(runCatching { execTmuxChannel(unopened, "operation") }.getOrNull())
         assertEquals(0, unopened.closed)
-    }
-
-    @Test fun `capability probe maps every non success to failure`() {
-        assertEquals(TmuxObserverCapability.Supported, supportsTmuxObserver(FakeExec({ SshExecOutcome.Closed(0, supported, null) })))
-        assertEquals(TmuxObserverCapability.Unsupported,
-            supportsTmuxObserver(FakeExec({ SshExecOutcome.Closed(0, supported.replace("SUPPORTED", "UNSUPPORTED"), null) })))
-        for (exec in listOf(
-            FakeExec({ SshExecOutcome.StillOpen }),
-            FakeExec({ SshExecOutcome.Closed(1, supported, null) }),
-            FakeExec({ error("broken") }),
-            FakeExec({ SshExecOutcome.Closed(0, supported, null) }, openFails = true),
-        )) assertEquals(TmuxObserverCapability.Failure, supportsTmuxObserver(exec))
     }
 }

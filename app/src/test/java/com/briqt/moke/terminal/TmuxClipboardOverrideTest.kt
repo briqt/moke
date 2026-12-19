@@ -47,7 +47,7 @@ class TmuxClipboardOverrideTest {
         }
         val quoted = "'" + socket.replace("'", "'\\''") + "'"
         fun apply() {
-            val (rc, output) = process("/bin/sh", "-c", "moke_socket=$quoted\n" + tmuxScript("clipboard.sh"))
+            val (rc, output) = process("/bin/sh", "-c", "moke_socket=$quoted\n" + tmuxResource("clipboard.sh"))
             assertEquals(output, 0, rc)
             assertEquals("", output)
         }
