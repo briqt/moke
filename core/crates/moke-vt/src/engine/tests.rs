@@ -1536,12 +1536,20 @@ fn search_completes_while_the_drawn_frame_lags() {
     let find = |t: &mut Terminal, id, action| t.find_bound(1, id, action);
     let mut found = find(&mut t, 1, Find::Start("A界".into())).unwrap();
     let mut pages = 1;
+    let mut update = None;
     while !found.complete {
-        t.feed(b"tick\r\n").unwrap();
+        // Each update between pages reports that matches may have moved.
+        let u = feed_event(&mut t, b"tick\r\n", false, 0);
+        assert!(u.search_refresh_needed);
+        update = Some(u);
         found = find(&mut t, 1, Find::Continue).unwrap();
         pages += 1;
     }
     assert!(pages > 20, "{pages}");
+    // The last page covers every update reported before it, so a host
+    // holding those updates can take this pass as current.
+    assert_eq!(found.text_version, update.unwrap().text_version);
+    assert!(!t.frames.overlays.refresh_needed);
     let all = t.search(t.version(), "a界").unwrap();
     let last = all[1][0];
     assert_eq!(
