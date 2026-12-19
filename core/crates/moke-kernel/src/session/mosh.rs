@@ -97,7 +97,9 @@ impl Lifecycle for Cell {
     }
 }
 
-/// Reports abandonment unless the attempt produced a ready terminal.
+/// Reports abandonment unless the attempt produced a ready terminal. It
+/// travels inside the connector and its future, so an attempt that is
+/// dropped before it ever runs is abandoned too.
 struct Attempt(Arc<Cell>, bool);
 impl Drop for Attempt {
     fn drop(&mut self) {
@@ -240,6 +242,7 @@ impl Port {
                 port.handle.clone().spawn(settle(port, guard, owner, room, cleanup, effects));
             }),
         };
+        let attempt = Attempt(cell.clone(), false);
         let start = Start {
             options,
             executor: executor.clone(),
@@ -249,7 +252,8 @@ impl Port {
             dial: session.dial,
             hooks,
         };
-        let connector: Connector = Box::new(move |opening| Box::pin(start.connect(opening)));
+        let connector: Connector =
+            Box::new(move |opening| Box::pin(start.connect(opening, attempt)));
         self.open_guarded(op, seed, Membership::Control(executor), connector, companion)
             .await
     }
@@ -327,7 +331,7 @@ enum Booted {
 }
 
 impl Start {
-    async fn connect(self, opening: Opening) -> Result<Live, Failure> {
+    async fn connect(self, opening: Opening, mut attempt: Attempt) -> Result<Live, Failure> {
         // A mosh link has no host settings to apply.
         let Opening {
             platform,
@@ -335,7 +339,6 @@ impl Start {
             stop,
             settings: _,
         } = opening;
-        let mut attempt = Attempt(self.cell.clone(), false);
         let text = &self.options.text;
         let failed = |key: &str, line: String| {
             let platform = platform.clone();

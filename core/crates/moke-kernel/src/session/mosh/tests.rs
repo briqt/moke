@@ -742,3 +742,84 @@ mod control {
         assert!(slot.borrow().await.is_none());
     }
 }
+
+mod admission {
+    use super::super::*;
+    use crate::control::Notice;
+    use crate::session::fake::{bounded, op, port, seed};
+
+    fn options() -> MoshOptions {
+        MoshOptions {
+            startup: None,
+            observer: None,
+            suppress_login: true,
+            client: None,
+            text: MoshText::default(),
+        }
+    }
+
+    /// Acknowledges batches until both owners ended; each must end once and
+    /// then be disposable, with no later terminal notice.
+    async fn both_end_once(port: &Port, owners: [OperationId; 2]) {
+        let mut ended = Vec::new();
+        while !owners.iter().all(|o| ended.contains(o)) {
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+            for item in batch.items {
+                if let Notice::Terminal { op, .. } = item {
+                    ended.push(op);
+                }
+            }
+        }
+        for owner in owners {
+            assert_eq!(ended.iter().filter(|o| **o == owner).count(), 1, "{ended:?}");
+            assert!(port.dispose(owner).await.unwrap());
+        }
+        let later = tokio::time::timeout(Duration::from_secs(60), port.next_control()).await;
+        if let Ok(Ok(batch)) = later {
+            assert!(
+                !batch.items.iter().any(|n| matches!(n, Notice::Terminal { .. })),
+                "{:?}",
+                batch.items
+            );
+        }
+    }
+
+    async fn admit(port: &Port, seed: Seed) -> Admission {
+        let executor = SshExecutor::new(tokio::runtime::Handle::current());
+        port.open_mosh_with(op(1), op(2), executor, seed, options(), None, Arc::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connector_that_never_runs_still_settles_the_guard() {
+        bounded(async {
+            let port = port();
+            // A screen that cannot start drops the connector uncalled.
+            let mut seed = seed();
+            seed.size.cols = 1;
+            assert_eq!(admit(&port, seed).await, Admission::Accepted);
+            both_end_once(&port, [op(1), op(2)]).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_stopped_before_its_first_poll_still_settles_the_guard() {
+        bounded(async {
+            let port = port();
+            // The ledger is idle, so the admission and the stop queued
+            // behind it run before the screen task is ever polled.
+            port.dispatch(|_, _| ()).await.unwrap();
+            let opening = tokio::spawn({
+                let port = port.clone();
+                async move { admit(&port, seed()).await }
+            });
+            assert!(port.cancel(op(1)).await.unwrap().is_some());
+            assert_eq!(opening.await.unwrap(), Admission::Accepted);
+            both_end_once(&port, [op(1), op(2)]).await;
+        })
+        .await;
+    }
+}
