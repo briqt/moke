@@ -50,6 +50,14 @@ public abstract class SelectionContent {
      */
     public void onHandleDragged(boolean startHandle, float x, float y, boolean scrolled) {}
 
+    /**
+     * For a selection the engine holds: handle a menu click entirely, checking the item before the selection
+     * closes. False when not handled here.
+     */
+    public boolean click(int id, boolean free) {
+        return false;
+    }
+
     public abstract boolean isCurrent();
     public abstract List<Item> actions(boolean free);
     public abstract void perform(int id, boolean free, String selectedText);

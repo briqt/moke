@@ -273,11 +273,8 @@ public class TextSelectionCursorController implements CursorController {
                     boolean free = isUserFreeSelection();
                     for (SelectionContent.Item action : mPreparedItems) {
                         if (action.id != item.getItemId() || !item.isEnabled()) continue;
-                        if (mHeld && !action.paste) {
-                            // The host reads from the engine first and ends the selection itself.
-                            selected.perform(action.id, free, "");
-                            return true;
-                        }
+                        // The host checks the item while the selection stands, then closes it as the item requires.
+                        if (mHeld && selected.click(action.id, free)) return true;
                         if (!free && !action.paste && !selected.isCurrent()) {
                             if (action.usesSelectedText) terminalView.mTermSession.onCopyTextToClipboard(null);
                             break;

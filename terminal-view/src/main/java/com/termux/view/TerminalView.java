@@ -1961,6 +1961,11 @@ public final class TerminalView extends View {
         return mTextSelectionCursorController != null ? mTextSelectionCursorController.heldContent() : null;
     }
 
+    /** The fraction of a row the viewport is scrolled past its top row. */
+    public float viewportFraction() {
+        return (float) mViewport.fraction();
+    }
+
     /** The top pixel of [row] of a frame whose first row plus fraction is [base], as the renderer draws it. */
     public int framePointY(double base, int row) {
         return (int) Math.round(mRenderer.mFontLineSpacingAndAscent + (row - base) * mRenderer.mFontLineSpacing);

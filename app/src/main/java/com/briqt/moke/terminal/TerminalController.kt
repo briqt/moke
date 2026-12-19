@@ -101,7 +101,10 @@ class TerminalController(
     var view: TerminalView? = null
         set(value) {
             if (field === value) return
+            val old = field
             field = value
+            // Selections shown by the view that went away end with it, and stop following its frames.
+            if (old != null) helds.filter { it.view === old }.forEach { end(it, release = true) }
             visibilityListener?.run()
         }
 
@@ -349,6 +352,8 @@ class TerminalController(
     private var paneAnchor: PaneAnchor? = null
     /** No anchor is taken from an observation at or before this generation; the screen or page changed since. */
     private var paneReanchorAfter = 0L
+    /** The engine sample in flight for one pane observation; republishing it waits for this one. */
+    private var paneSampling: PaneSampling? = null
     private var publishedPaneKey: String? = null
     private var publishedPaneGeneration = 0L
     private var paneInvalidations = 0L
@@ -402,8 +407,21 @@ class TerminalController(
             val alternate = emulator.isAlternateBufferActive
             val screenEpoch = emulator.screenEpoch
             val history = emulator.screen.historyGeneration
+            val mine = PaneSampling(key!!, generation, invalidation, alternate, screenEpoch, history)
+            when (paneStep(paneSampling, mine)) {
+                PaneStep.WAIT -> return
+                PaneStep.SPENT -> {
+                    // The screen changed while this observation was being sampled: only a newer one may anchor.
+                    paneSampling = null
+                    paneReanchorAfter = maxOf(paneReanchorAfter, generation)
+                    return
+                }
+                PaneStep.START -> paneSampling = mine
+            }
             emulator.gridAnchor { sample ->
                 synchronized(paneLock) {
+                    if (paneSampling !== mine) return@gridAnchor
+                    paneSampling = null
                     if (sample == null || view?.mEmulator !== emulator || paneAnchor != null ||
                         key != publishedPaneKey || generation != publishedPaneGeneration ||
                         generation <= paneReanchorAfter || invalidation != paneInvalidations
@@ -413,7 +431,7 @@ class TerminalController(
                         paneReanchorAfter = maxOf(paneReanchorAfter, generation)
                         return@gridAnchor
                     }
-                    paneAnchor = PaneAnchor(DirectoryAnchor.sampled(key!!, emulator, sample), invalidation, generation)
+                    paneAnchor = PaneAnchor(DirectoryAnchor.sampled(key, emulator, sample), invalidation, generation)
                 }
             }
         }
@@ -439,6 +457,7 @@ class TerminalController(
     internal fun forgetPaneDirectory() {
         synchronized(paneLock) {
             paneAnchor = null
+            paneSampling = null
             paneReanchorAfter = maxOf(paneReanchorAfter, publishedPaneGeneration)
         }
         evidenceCache = null
@@ -503,7 +522,7 @@ class TerminalController(
     /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
     internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
         if (choice != 0) return
-        link.held?.let { held -> return heldAction(held, action) }
+        link.held?.let { held -> return heldAction(held, action, card = true) }
         if (!current(link)) return
         val target = link.hit.linkChoices.firstOrNull()
         if (link.hit.url != null && target == null) return
@@ -827,6 +846,26 @@ class TerminalController(
                 if (held != null) drag(held, start, x, y, scrolled)
             }
 
+            private val menu = held?.let { owner ->
+                HeldMenu(
+                    allowed = { free ->
+                        if (this@TerminalController.view === view && view.currentSession === session) allowedActions(free)
+                        else emptyList()
+                    },
+                    close = { if (view.isSelectingText) view.dismissTextSelectionMode() },
+                    paste = { upload ->
+                        val token = if (upload) pasteSession?.activeToken(view.hasWindowFocus()) else null
+                        Runnable { paste(session, expectedUpload = upload, token = token) }
+                    },
+                    act = { action -> heldAction(owner, action, card = false) },
+                )
+            }
+
+            override fun click(id: Int, free: Boolean): Boolean {
+                menu?.click(id, free) ?: return false
+                return true
+            }
+
             private fun allowedActions(free: Boolean): List<TextAction> = when {
                 free || handleMoved || plain -> freeActions
                 selected == null -> emptyList()
@@ -856,7 +895,7 @@ class TerminalController(
                 }
                 val action = TextAction.entries.getOrNull(id - 1) ?: return
                 if (action !in allowed || action == TextAction.PASTE) return
-                if (held != null) return heldAction(held, action)
+                if (held != null) return heldAction(held, action, card = false)
                 when (action) {
                     TextAction.COPY -> setClipboard(selectedText)
                     TextAction.COPY_LINK -> if (selected != null) {
@@ -1032,9 +1071,11 @@ class TerminalController(
                 held.free = true
                 v.post { if (!held.ended && handles === held) v.freeHeldSelection() }
             }
-            // The viewport moved under a handle: report it again in the frame that now shows those rows.
+            // The viewport moved under a handle: report it again once a frame is drawn at the viewport it moved to.
+            val target = held.dragTarget
             val again = held.dragAgain
-            if (again != null && frame.stamp.frameId != held.dragFrame) {
+            if (target != null && again != null && dragTargetDrawn(target.first, target.second, frame.firstRow(), frame.fraction())) {
+                held.dragTarget = null
                 held.dragAgain = null
                 drag(held, again.first, again.second, again.third, scrolled = false)
             }
@@ -1065,8 +1106,9 @@ class TerminalController(
         val frame = screen.drawn ?: return
         val (r, c) = cell(v, frame, x, y)
         screen.drag(start, r, c)
-        held.dragAgain = if (scrolled) Triple(start, x, y) else null
-        held.dragFrame = frame.stamp.frameId
+        // While a scrolled viewport is still to be drawn, keep the latest touch to report there.
+        if (scrolled) held.dragTarget = v.topRow to v.viewportFraction()
+        held.dragAgain = if (held.dragTarget != null) Triple(start, x, y) else null
     }
 
     /**
@@ -1094,12 +1136,13 @@ class TerminalController(
      * still belongs to this selection and no other gesture came in between. Ranges copy their cells; hits copy
      * or act on the same hit recognized again.
      */
-    private fun heldAction(held: HeldSelection, action: TextAction) {
+    private fun heldAction(held: HeldSelection, action: TextAction, card: Boolean) {
         val v = held.view
         val screen = held.screen
         if (held.ended || held.operation != null) return
         if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding) return
-        val range = screen.drawnRecord(held.held)?.selectionKind() == 1
+        val route = heldRoute(card, action, screen.drawnRecord(held.held)?.selectionKind() ?: 0, held.free)
+        if (route == HeldRoute.NONE) return
         val known = evidence(screen)
         val copying = action == TextAction.COPY || action == TextAction.COPY_LINK
         val operation = Any()
@@ -1112,7 +1155,7 @@ class TerminalController(
             screen.release(held.held)
             end(held, release = false)
         }
-        val started = if (action == TextAction.COPY && range) {
+        val started = if (route == HeldRoute.RANGE) {
             screen.copyRange(held.held) { result, current ->
                 if (!owned(current)) return@copyRange
                 when {
@@ -1204,7 +1247,51 @@ internal class HeldSelection(
     /** The copy or action in flight. Replaced or cleared, its result is not used. */
     var operation: Any? = null
     var ended = false
-    /** A handle reported while the viewport scrolled, reported again in the next frame drawn. */
+    /** The viewport a handle scrolled to, not yet drawn, and the latest touch to report once it is. */
+    var dragTarget: Pair<Int, Float>? = null
     var dragAgain: Triple<Boolean, Float, Float>? = null
-    var dragFrame = 0L
+}
+
+/** Where a copy or action on an engine-held selection goes. */
+internal enum class HeldRoute { NONE, RANGE, HIT }
+
+/**
+ * The route for [action] from an entity or link card ([card]) or from the selection toolbar, given the selection
+ * kind drawn now (0 none, 1 range) and whether a drag made it a range ([free]). A card acts only on its own hit, so
+ * once the selection is a range it does nothing; only the toolbar copies a range.
+ */
+internal fun heldRoute(card: Boolean, action: TextAction, drawnKind: Int, free: Boolean): HeldRoute = when {
+    drawnKind == 0 -> HeldRoute.NONE
+    card -> if (free || drawnKind == 1) HeldRoute.NONE else HeldRoute.HIT
+    action == TextAction.COPY && drawnKind == 1 -> HeldRoute.RANGE
+    else -> HeldRoute.HIT
+}
+
+/** Whether a frame drawn at ([frameFirstRow], [frameFraction]) shows the viewport ([top], [fraction]) a handle moved to. */
+internal fun dragTargetDrawn(top: Int, fraction: Float, frameFirstRow: Int, frameFraction: Float): Boolean {
+    val wanted = if (top == 0) 0 else (fraction * 65536).toInt().coerceIn(0, 65535)
+    return frameFirstRow == top && Math.round(frameFraction * 65536) == wanted
+}
+
+/**
+ * The menu of an engine-held selection. A click checks its item while the selection still stands; a paste then
+ * closes the selection and runs as approved, while copies and actions close it themselves once they finish.
+ */
+internal class HeldMenu(
+    private val allowed: (free: Boolean) -> List<TextAction>,
+    private val close: () -> Unit,
+    private val paste: (upload: Boolean) -> Runnable,
+    private val act: (TextAction) -> Unit,
+) {
+    fun click(id: Int, free: Boolean) {
+        val actions = allowed(free)
+        if (id == TerminalController.ITEM_PASTE_PLAIN || id == TerminalController.ITEM_PASTE_UPLOAD) {
+            val approved = if (TextAction.PASTE in actions) paste(id == TerminalController.ITEM_PASTE_UPLOAD) else null
+            close()
+            approved?.run()
+            return
+        }
+        val action = TextAction.entries.getOrNull(id - 1) ?: return
+        if (action != TextAction.PASTE && action in actions) act(action)
+    }
 }

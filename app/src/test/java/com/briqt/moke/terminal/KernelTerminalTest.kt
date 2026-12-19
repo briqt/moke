@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import com.briqt.moke.core.uniffi.TextAction
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -168,6 +169,39 @@ class KernelTerminalTest {
             val history = screen.screen.historyGeneration
             assertTrue(DirectoryAnchor.sampleHolds(basis.alternate, basis.screenEpoch, history, sample, screen))
             assertFalse(DirectoryAnchor.sampleHolds(basis.alternate, basis.screenEpoch - 1, history, sample, screen))
+            // With the range drawn, the press's card copies nothing; only the toolbar copies the range.
+            assertEquals(HeldRoute.NONE, heldRoute(true, TextAction.COPY, record.selectionKind(), free = false))
+            assertEquals(HeldRoute.RANGE, heldRoute(false, TextAction.COPY, record.selectionKind(), free = true))
+            assertEquals(HeldRoute.HIT, heldRoute(true, TextAction.COPY, 2, free = false))
+            assertEquals(HeldRoute.NONE, heldRoute(true, TextAction.OPEN, 2, free = true))
+            // The menu checks a paste while the selection stands, then closes it and pastes as approved.
+            var closed = false
+            val pasted = mutableListOf<Boolean>()
+            val acted = mutableListOf<TextAction>()
+            fun menu() = HeldMenu(
+                allowed = { if (closed) emptyList() else listOf(TextAction.COPY, TextAction.PASTE) },
+                close = { closed = true },
+                paste = { upload -> Runnable { pasted += upload } },
+                act = { acted += it },
+            )
+            menu().click(TerminalController.ITEM_PASTE_PLAIN, false)
+            closed = false
+            menu().click(TerminalController.ITEM_PASTE_UPLOAD, false)
+            closed = false
+            menu().click(TextAction.COPY.ordinal + 1, false)
+            assertEquals(listOf(false, true), pasted)
+            assertEquals(listOf(TextAction.COPY), acted)
+            assertFalse("a copy closes the selection itself once done", closed)
+            // A handle that scrolled the view reports again only in a frame drawn at the viewport it moved to.
+            assertTrue(dragTargetDrawn(-1, 0f, -1, 0f))
+            assertFalse(dragTargetDrawn(-1, 0f, 0, 0f))
+            assertFalse(dragTargetDrawn(-3, 0.5f, -3, 0f))
+            // A pane observation is sampled once: republished it waits, after a screen change it is spent.
+            val sampling = PaneSampling("pane", 3, 1, false, 7, 2)
+            assertEquals(PaneStep.START, paneStep(null, sampling))
+            assertEquals(PaneStep.WAIT, paneStep(sampling, sampling))
+            assertEquals(PaneStep.SPENT, paneStep(sampling, sampling.copy(screenEpoch = 8)))
+            assertEquals(PaneStep.START, paneStep(sampling, sampling.copy(generation = 4)))
             screen.release(checkNotNull(screen.held))
             until("selection cleared") { draw(); screen.drawn?.selectionId() == 0L }
             assertNull("a replaced press reported", older)

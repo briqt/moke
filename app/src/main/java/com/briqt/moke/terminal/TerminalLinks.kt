@@ -239,3 +239,22 @@ internal class ContentSelection(
         return true
     }
 }
+
+/** One engine sample for a pane observation ([key], [generation], [invalidation]) requested on a screen. */
+internal data class PaneSampling(val key: String, val generation: Long, val invalidation: Long, val alternate: Boolean,
+                                 val screenEpoch: Long, val history: Long)
+
+internal enum class PaneStep { START, WAIT, SPENT }
+
+/**
+ * What republishing an observation does while [pending] is in flight: the same observation on the same screen waits
+ * for it; on another screen the observation is spent, so it is never sampled again on a new basis; any other
+ * observation starts its own sample.
+ */
+internal fun paneStep(pending: PaneSampling?, next: PaneSampling): PaneStep = when {
+    pending == null || pending.key != next.key || pending.generation != next.generation ||
+        pending.invalidation != next.invalidation -> PaneStep.START
+    pending.alternate == next.alternate && pending.screenEpoch == next.screenEpoch && pending.history == next.history ->
+        PaneStep.WAIT
+    else -> PaneStep.SPENT
+}

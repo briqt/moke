@@ -301,6 +301,11 @@ fun TerminalScreen(
     var topRow by remember(ts.id) { mutableIntStateOf(0) }
     // 链接或路径的菜单：单击链接弹出（从未触碰时一段时间后自动收起）；长按选中时随选区存在。
     var entityMenu by remember(ts.id) { mutableStateOf<EntityMenuState?>(null) }
+    // Cancelling a card ends its engine-held selection at once, even if the card never showed; disposal repeats it.
+    fun dropCard() {
+        entityMenu?.let { ts.controller.cardClosed(it.selection) }
+        entityMenu = null
+    }
     var boundSelectionOwner by remember(ts.id) { mutableStateOf<ContentSelection?>(null) }
     var searchBarHeightPx by remember(ts.id) { mutableIntStateOf(0) }
     var attachmentHeightPx by remember(ts.id) { mutableIntStateOf(0) }
@@ -310,7 +315,7 @@ fun TerminalScreen(
     // Once the user reads, scrolls or picks in the menu it stays until they close it or act.
     var entityMenuTouched by remember(ts.id) { mutableStateOf(false) }
     LaunchedEffect(entityMenu, linkTapAt, entityMenuTouched) {
-        if (entityMenu?.bound == false && !entityMenuTouched) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
+        if (entityMenu?.bound == false && !entityMenuTouched) { delay(LINK_BAR_VISIBLE_MS); dropCard() }
     }
     // An engine-held selection ends with its card, also when the page goes away, unless a drag made it a range.
     DisposableEffect(entityMenu) {
@@ -382,7 +387,7 @@ fun TerminalScreen(
         view.setMokeScrollMode(swipeMode.ordinal)
         view.mokeOnUserInput = Runnable {
             ts.noteUserInput()
-            if (entityMenu?.bound == false) entityMenu = null
+            if (entityMenu?.bound == false) dropCard()
             swipeMode = ScrollMode.SMART
             view.setMokeScrollMode(ScrollMode.SMART.ordinal)
         }
@@ -436,7 +441,7 @@ fun TerminalScreen(
             // Engine-held selections are checked after each frame is drawn instead.
             entityMenu?.takeIf { it.selection.held == null }?.let { menu ->
                 if (!controller.current(menu.selection)) {
-                    entityMenu = null
+                    dropCard()
                 } else {
                     menu.session.syncHit(menu.selection.hit)
                 }
@@ -476,7 +481,7 @@ fun TerminalScreen(
             selectingText = active
             if (!active) boundSelectionOwner = null
             // A tapped link's menu yields to a new selection; a selection's menu ends with it.
-            if (entityMenu?.bound != active) entityMenu = null
+            if (entityMenu?.bound != active) dropCard()
             if (!active && !nonSelectionInputBlocked && entityMenu == null) {
                 ts.attachmentInputTracker.setBlocked(false)
             }
@@ -671,7 +676,7 @@ fun TerminalScreen(
             view.validateSelectionContent()
             entityMenu?.let { menu ->
                 if (!controller.current(menu.selection)) {
-                    entityMenu = null
+                    dropCard()
                 } else {
                     menu.session.syncHit(menu.selection.hit)
                 }
@@ -685,7 +690,7 @@ fun TerminalScreen(
                 view.dismissTextSelectionMode()
                 selectingText = view.isSelectingText
             }
-            entityMenu != null -> entityMenu = null
+            entityMenu != null -> dropCard()
             panelOpen -> panelOpen = false
             searchOpen -> closeSearch()
         }
@@ -726,7 +731,7 @@ fun TerminalScreen(
                         controller.view === view && view.currentSession === ts.session
                     ) {
                         boundSelectionOwner = null
-                        entityMenu = null
+                        dropCard()
                         view.setTapHighlightSpans(null)
                         if (view.isSelectingText) view.dismissTextSelectionMode()
                         selectingText = view.isSelectingText
@@ -738,7 +743,7 @@ fun TerminalScreen(
                 onOpenSearch = {
                     panelOpen = false
                     showComposer = false
-                    entityMenu = null
+                    dropCard()
                     searchOpen = true
                     searchFocusToken++
                 },
@@ -896,7 +901,7 @@ fun TerminalScreen(
                             fun close() {
                                 if (entityMenu !== menu) return
                                 boundSelectionOwner = null
-                                entityMenu = null
+                                dropCard()
                                 view.setTapHighlightSpans(null)
                                 if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
                             }
