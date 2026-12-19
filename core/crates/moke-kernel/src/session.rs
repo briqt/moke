@@ -686,16 +686,20 @@ mod tests {
                 cols
             );
         }
-        let Some(Write::Resize { size: window, .. }) = d.queue.take(context) else {
-            panic!("missing size")
-        };
-        assert_eq!(window, pty(size));
+        // The size waits behind the queued replies instead of being refused.
         for _ in 0..8192 {
             assert!(matches!(
                 d.queue.take(context),
                 Some(Write::Data(_, Source::Reply))
             ));
         }
+        assert_eq!(
+            d.queue.take(context),
+            Some(Write::Resize {
+                size: pty(size),
+                forced: false
+            })
+        );
         assert!(d.queue.take(context).is_none());
         assert_eq!(
             d.input(Input::Bytes(vec![1]), Source::User),

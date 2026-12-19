@@ -12,6 +12,7 @@ pub(super) struct Fake {
     reads: tokio::sync::Mutex<mpsc::UnboundedReceiver<Result<Received, SshError>>>,
     writes: watch::Sender<Vec<Write>>,
     held: watch::Sender<bool>,
+    taken: watch::Sender<usize>,
     fail: std::sync::Mutex<Option<WriteError>>,
     closes: AtomicUsize,
 }
@@ -23,6 +24,7 @@ impl Fake {
             reads: tokio::sync::Mutex::new(reads),
             writes: watch::Sender::new(Vec::new()),
             held: watch::Sender::new(false),
+            taken: watch::Sender::new(0),
             fail: std::sync::Mutex::new(None),
             closes: AtomicUsize::new(0),
         })
@@ -62,6 +64,12 @@ impl Fake {
             .unwrap()
             .clone()
     }
+    /// The owner handles a read before it can wait again, so once `count`
+    /// reads were taken their effects on the queue are in place.
+    pub(super) async fn consumed(&self, count: usize) {
+        let mut taken = self.taken.subscribe();
+        taken.wait_for(|n| *n >= count).await.unwrap();
+    }
     pub(super) fn closes(&self) -> usize {
         self.closes.load(Ordering::Acquire)
     }
@@ -86,7 +94,10 @@ impl Link for Fake {
         Box::pin(async move {
             let mut reads = self.reads.lock().await;
             match reads.recv().await {
-                Some(item) => item,
+                Some(item) => {
+                    self.taken.send_modify(|n| *n += 1);
+                    item
+                }
                 None => std::future::pending().await,
             }
         })
@@ -659,6 +670,210 @@ async fn the_link_extension_is_available_only_while_ready() {
         settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
         assert!(session.extension().await.is_none());
         finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+fn grid(cols: u16) -> Pty {
+    pty(Size { cols, ..SIZE })
+}
+fn size(cols: u16, forced: bool) -> Write {
+    Write::Resize {
+        size: grid(cols),
+        forced,
+    }
+}
+fn typed(byte: u8) -> Write {
+    Write::Data(vec![byte], Source::User)
+}
+async fn resize(session: &Session, cols: u16) {
+    session
+        .turn(move |d| {
+            let size = Size { cols, ..d.size };
+            d.control(Mutation::Resize { size, anchor: None })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+async fn press(session: &Session, byte: u8) {
+    let sent = session
+        .turn(move |d| d.input(Input::Bytes(vec![byte]), Source::User))
+        .await
+        .unwrap();
+    assert_eq!(sent, InputResult::Accepted);
+}
+/// Opens a ready session whose first write, the ready size, is held.
+async fn held(port: &Port, serial: u64) -> (Arc<Fake>, Session) {
+    let fake = Fake::new();
+    fake.hold(true);
+    let session = open(port, op(serial), fake.connector()).await;
+    until(port, op(serial), ready(op(serial))).await;
+    assert_eq!(fake.wait_writes(1).await, [size(80, false)]);
+    (fake, session)
+}
+/// Releases the held writer, ends the link and returns every write after the first.
+async fn release(
+    port: &Port,
+    serial: u64,
+    fake: &Fake,
+    session: &Session,
+    count: usize,
+) -> Vec<Write> {
+    // The scripted end arrives only after the expected writes went out.
+    fake.hold(false);
+    let writes = fake.wait_writes(count + 1).await;
+    assert_eq!(session.turn(|d| d.queue.pending()).await.unwrap(), 0);
+    fake.end(None);
+    until(port, op(serial), terminal(op(serial))).await;
+    assert_eq!(fake.writes().len(), count + 1);
+    finish(port, op(serial), session).await;
+    writes[1..].to_vec()
+}
+
+#[tokio::test(start_paused = true)]
+async fn sizes_keep_their_place_among_writes_and_only_adjacent_ones_merge() {
+    bounded(async {
+        let port = port();
+        // A size, an input and another size while a write waits.
+        let (fake, session) = held(&port, 1).await;
+        resize(&session, 100).await;
+        press(&session, b'i').await;
+        resize(&session, 120).await;
+        assert_eq!(
+            release(&port, 1, &fake, &session, 3).await,
+            [size(100, false), typed(b'i'), size(120, false)]
+        );
+        // Adjacent sizes merge into the latest.
+        let (fake, session) = held(&port, 2).await;
+        resize(&session, 100).await;
+        resize(&session, 120).await;
+        assert_eq!(
+            release(&port, 2, &fake, &session, 1).await,
+            [size(120, false)]
+        );
+        // A reply goes out before the size the peer asked for, and a later
+        // size merges into that request without losing it.
+        let (fake, session) = held(&port, 3).await;
+        fake.chunk(b"", b"R", true);
+        fake.consumed(1).await;
+        resize(&session, 120).await;
+        assert_eq!(
+            release(&port, 3, &fake, &session, 2).await,
+            [Write::Wire(b"R".to_vec()), size(120, true)]
+        );
+        // An input between the requested size and a later one keeps both.
+        let (fake, session) = held(&port, 4).await;
+        fake.chunk(b"", b"R", true);
+        fake.consumed(1).await;
+        press(&session, b'i').await;
+        resize(&session, 120).await;
+        assert_eq!(
+            release(&port, 4, &fake, &session, 4).await,
+            [
+                Write::Wire(b"R".to_vec()),
+                size(80, true),
+                typed(b'i'),
+                size(120, false)
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_requested_size_is_reported_even_when_unchanged_and_never_ahead_of_negotiation() {
+    bounded(async {
+        let port = port();
+        // No reply and no change: the link still sees a forced report.
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        fake.chunk(b"", b"", true);
+        assert_eq!(fake.wait_writes(2).await[1], size(80, true));
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+        // An older size queued before the peer enabled reporting stays ahead
+        // of the enabling reply, where a link sends nothing for it.
+        let (fake, session) = held(&port, 2).await;
+        resize(&session, 100).await;
+        fake.chunk(b"", b"WILL", true);
+        fake.consumed(1).await;
+        let writes = release(&port, 2, &fake, &session, 3).await;
+        assert_eq!(
+            writes,
+            [
+                size(100, false),
+                Write::Wire(b"WILL".to_vec()),
+                size(100, true)
+            ]
+        );
+        assert_eq!(reports(&writes, b"WILL"), [grid(100)]);
+    })
+    .await;
+}
+
+/// What a negotiating link sends for each size, encoded at its place in the
+/// write order: nothing before `enable`, then each forced or changed size.
+fn reports(writes: &[Write], enable: &[u8]) -> Vec<Pty> {
+    let mut enabled = false;
+    let mut last = None;
+    let mut sent = Vec::new();
+    for write in writes {
+        match write {
+            Write::Wire(bytes) if bytes == enable => enabled = true,
+            Write::Resize { size, forced } if enabled && (*forced || last != Some(*size)) => {
+                last = Some(*size);
+                sent.push(*size);
+            }
+            _ => {}
+        }
+    }
+    sent
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_attachment_between_sizes_is_skipped_without_merging_them() {
+    bounded(async {
+        let port = port();
+        let (fake, session) = held(&port, 1).await;
+        let visible = |epoch| Context {
+            visible: true,
+            epoch,
+            ..Context::default()
+        };
+        session
+            .turn(move |d| d.context(visible(1), 0))
+            .await
+            .unwrap()
+            .unwrap();
+        resize(&session, 100).await;
+        let (receipt, result) = oneshot::channel();
+        session
+            .turn(move |d| {
+                d.insert(
+                    moke_vt::engine::VtInput::Paste {
+                        text: "path".into(),
+                    },
+                    visible(1),
+                    receipt,
+                )
+            })
+            .await
+            .unwrap();
+        session
+            .turn(move |d| d.context(visible(2), 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.await.unwrap(), InputResult::Stale);
+        resize(&session, 120).await;
+        assert_eq!(
+            release(&port, 1, &fake, &session, 2).await,
+            [size(100, false), size(120, false)]
+        );
     })
     .await;
 }

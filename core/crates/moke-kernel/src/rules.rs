@@ -77,11 +77,13 @@ pub enum Write {
         forced: bool,
     },
 }
+/// Sizes are markers in their place among the data and never pass it. No
+/// two markers are adjacent, so they never outnumber the data by more than one.
 #[derive(Default)]
 pub struct Writes {
     items: VecDeque<Write>,
-    // Keep only the latest geometry while a previous write is in flight.
-    pending_size: Option<(Pty, bool)>,
+    // Admission limits count data only.
+    data: usize,
     bytes: usize,
     replies: usize,
     wire: usize,
@@ -89,10 +91,8 @@ pub struct Writes {
     batches: usize,
 }
 impl Writes {
-    /// Merged sizes keep the latest value and any request to report it.
     pub fn resize(&mut self, size: Pty, forced: bool) {
-        let forced = forced || self.pending_size.is_some_and(|(_, asked)| asked);
-        self.pending_size = Some((size, forced));
+        settle(&mut self.items, Write::Resize { size, forced });
     }
     fn open(stage: Stage) -> Result<(), InputResult> {
         if stage == Stage::Ready {
@@ -120,7 +120,7 @@ impl Writes {
             return InputResult::TooLarge;
         }
         let jobs = if source == Source::Reply { 8192 } else { 4095 };
-        if n > limit - *used || self.items.len() >= jobs {
+        if n > limit - *used || self.data >= jobs {
             return InputResult::Busy;
         }
         if n == 0 {
@@ -133,6 +133,7 @@ impl Writes {
             self.batches += 1;
         }
         *used += n;
+        self.data += 1;
         self.items.push_back(Write::Data(bytes, source));
         InputResult::Accepted
     }
@@ -145,31 +146,40 @@ impl Writes {
         if n > REPLIES {
             return InputResult::TooLarge;
         }
-        if n > REPLIES - self.wire || self.items.len() >= 8192 {
+        if n > REPLIES - self.wire || self.data >= 8192 {
             return InputResult::Busy;
         }
         if n == 0 {
             return InputResult::Accepted;
         }
         self.wire += n;
+        self.data += 1;
         self.items.push_back(Write::Wire(bytes));
         InputResult::Accepted
     }
+    /// Sizes that become adjacent merge at once, keeping the later value.
     pub fn invalidate_scroll(&mut self, token: u64, mode: i64) {
-        self.items.retain(|w| match w {
-            Write::Data(data, Source::Scroll(t, m)) if (*t, *m) != (token, mode) => {
-                self.batches -= 1;
-                self.scroll -= data.len();
-                false
-            }
-            _ => true,
-        });
-    }
-    pub fn take(&mut self, context: Context) -> Option<Write> {
-        if let Some((size, forced)) = self.pending_size.take() {
-            return Some(Write::Resize { size, forced });
+        if self.batches == 0 {
+            return;
         }
+        let capacity = self.items.len();
+        for item in std::mem::replace(&mut self.items, VecDeque::with_capacity(capacity)) {
+            match item {
+                Write::Data(data, Source::Scroll(t, m)) if (t, m) != (token, mode) => {
+                    self.batches -= 1;
+                    self.scroll -= data.len();
+                    self.data -= 1;
+                }
+                item => settle(&mut self.items, item),
+            }
+        }
+    }
+    /// A size already taken is final. Merging never looks past queued data.
+    pub fn take(&mut self, context: Context) -> Option<Write> {
         while let Some(item) = self.items.pop_front() {
+            if !matches!(item, Write::Resize { .. }) {
+                self.data -= 1;
+            }
             match &item {
                 Write::Data(bytes, source) => {
                     match source {
@@ -193,6 +203,26 @@ impl Writes {
         }
         None
     }
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> usize {
+        self.items.len()
+    }
+}
+
+/// Appends an item, merging a size into a size before it. The merged size
+/// keeps any request to report it.
+fn settle(items: &mut VecDeque<Write>, item: Write) {
+    if let Write::Resize { size, forced } = item
+        && let Some(Write::Resize {
+            size: last,
+            forced: asked,
+        }) = items.back_mut()
+    {
+        *last = size;
+        *asked |= forced;
+        return;
+    }
+    items.push_back(item);
 }
 
 #[derive(Default)]
@@ -290,6 +320,58 @@ mod tests {
         assert!(q.take(Context::default()).is_none());
         assert_eq!(Stage::Opening.finish(false), Stage::Failed);
         assert_eq!(Stage::Ready.finish(false).finish(true), Stage::Ended);
+    }
+
+    #[test]
+    fn sizes_hold_their_place_merge_when_adjacent_and_stay_bounded() {
+        let size = |cols| Pty {
+            cols,
+            rows: 24,
+            px: 0,
+            py: 0,
+        };
+        let resize = |size, forced| Write::Resize { size, forced };
+        let context = Context::default();
+        let mut q = Writes::default();
+        // Every round leaves the scroll batch between two sizes stale.
+        q.resize(size(1), false);
+        for n in 2..10_000 {
+            let scroll = Source::Scroll(u64::from(n), 0);
+            assert_eq!(
+                q.admit(Stage::Ready, vec![1; 1024], scroll),
+                InputResult::Accepted
+            );
+            q.resize(size(n), n == 2);
+            q.invalidate_scroll(u64::from(n) + 1, 0);
+            assert_eq!((q.pending(), q.data, q.scroll, q.batches), (1, 0, 0, 0));
+        }
+        assert_eq!(q.take(context), Some(resize(size(9999), true)));
+        assert_eq!(q.take(context), None);
+        // Sizes never pass data, and only data counts against admission.
+        for n in 0..4095 {
+            q.resize(size(n), false);
+            assert_eq!(
+                q.admit(Stage::Ready, vec![1], Source::User),
+                InputResult::Accepted
+            );
+        }
+        q.resize(size(7), false);
+        assert_eq!(q.pending(), 8191);
+        assert_eq!(
+            q.admit(Stage::Ready, vec![1], Source::User),
+            InputResult::Busy
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, vec![2], Source::Reply),
+            InputResult::Accepted
+        );
+        for n in 0..4095 {
+            assert_eq!(q.take(context), Some(resize(size(n), false)));
+            assert_eq!(q.take(context), Some(Write::Data(vec![1], Source::User)));
+        }
+        assert_eq!(q.take(context), Some(resize(size(7), false)));
+        assert_eq!(q.take(context), Some(Write::Data(vec![2], Source::Reply)));
+        assert_eq!(q.take(context), None);
     }
 
     #[test]
