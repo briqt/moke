@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Quotas are held by the actual workers, not by the futures observing them.
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +81,11 @@ impl Owner {
     pub fn reserve_resource(&self) -> Option<Guard> {
         self.register(true)
     }
+    /// Counts a worker that holds no pool permit, such as an owner's own
+    /// task, until the guard drops. `None` once revoked.
+    pub fn enter(&self) -> Option<Guard> {
+        self.register(false)
+    }
 }
 
 #[must_use]
@@ -112,21 +118,118 @@ pub enum Rejection {
     Closed,
 }
 
+/// How long work waits for a busy pool before it is refused.
+pub const ACQUIRE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One pool and the owners of the workers that hold its permits.
+struct Pool {
+    permits: Arc<Semaphore>,
+    holders: Arc<Mutex<Holders>>,
+}
+#[derive(Default)]
+struct Holders {
+    next: u64,
+    owners: HashMap<u64, Owner>,
+}
+impl Pool {
+    fn new(size: usize) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(size)),
+            holders: Arc::default(),
+        }
+    }
+    fn hold(&self, permit: OwnedSemaphorePermit, worker: Guard) -> Permit {
+        let mut holders = self.holders.lock().unwrap();
+        holders.next += 1;
+        let id = holders.next;
+        holders.owners.insert(id, worker.owner.clone());
+        Permit {
+            _permit: permit,
+            _worker: worker,
+            holders: self.holders.clone(),
+            id,
+        }
+    }
+    /// Every permit is held by a worker whose owner has already let go:
+    /// such a worker may never return, so waiting for it is pointless.
+    fn stranded(&self) -> bool {
+        self.permits.available_permits() == 0
+            && self
+                .holders
+                .lock()
+                .unwrap()
+                .owners
+                .values()
+                .all(|owner| owner.phase() != Phase::Open)
+    }
+}
+
+/// A worker's pool permit. The owner counts the worker until it is dropped.
+#[must_use]
+pub struct Permit {
+    _permit: OwnedSemaphorePermit,
+    _worker: Guard,
+    holders: Arc<Mutex<Holders>>,
+    id: u64,
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.holders.lock().unwrap().owners.remove(&self.id);
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The reserved cleanup lane: one serial worker outside every business pool.
+/// It only closes, finishes and deletes what an owner gave up, so revocation
+/// and reclamation never wait for a full pool. A job that cannot run any more
+/// is dropped, which releases what it holds.
+#[derive(Clone)]
+pub struct Cleanup(mpsc::UnboundedSender<Job>);
+impl Cleanup {
+    fn start(handle: &Handle) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+        let runner = handle.clone();
+        handle.spawn(async move {
+            while let Some(job) = rx.recv().await {
+                let _ = runner.spawn_blocking(job).await;
+            }
+        });
+        Self(tx)
+    }
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.0.send(Box::new(job));
+    }
+}
+
 pub struct Pools {
     handle: Handle,
-    cpu: Arc<Semaphore>,
-    file: Arc<Semaphore>,
-    network: Arc<Semaphore>,
+    cpu: Pool,
+    file: Pool,
+    network: Pool,
+    cleanup: Cleanup,
 }
 
 impl Pools {
     pub fn new(handle: Handle, cpu: usize, file: usize, network: usize) -> Self {
+        let cleanup = Cleanup::start(&handle);
         Self {
             handle,
-            cpu: Arc::new(Semaphore::new(cpu)),
-            file: Arc::new(Semaphore::new(file)),
-            network: Arc::new(Semaphore::new(network)),
+            cpu: Pool::new(cpu),
+            file: Pool::new(file),
+            network: Pool::new(network),
+            cleanup,
         }
+    }
+    fn pool(&self, kind: Work) -> &Pool {
+        match kind {
+            Work::Cpu => &self.cpu,
+            Work::File => &self.file,
+            Work::Network => &self.network,
+        }
+    }
+    pub fn cleanup(&self) -> &Cleanup {
+        &self.cleanup
     }
     pub fn start<T: Send + 'static>(
         &self,
@@ -134,21 +237,39 @@ impl Pools {
         kind: Work,
         action: impl FnOnce() -> T + Send + 'static,
     ) -> Result<JoinHandle<Option<T>>, Rejection> {
-        let pool = match kind {
-            Work::Cpu => &self.cpu,
-            Work::File => &self.file,
-            Work::Network => &self.network,
-        };
+        let pool = self.pool(kind);
         let permit = pool
+            .permits
             .clone()
             .try_acquire_owned()
             .map_err(|_| Rejection::Busy)?;
         let worker = owner.register(false).ok_or(Rejection::Closed)?;
+        let slot = pool.hold(permit, worker);
         Ok(self.handle.spawn_blocking(move || {
-            let _slot = permit;
-            let _worker = worker;
-            (_worker.owner.phase() == Phase::Open).then(action)
+            let slot = slot;
+            (slot._worker.owner.phase() == Phase::Open).then(action)
         }))
+    }
+    /// Waits for a permit for one worker of `owner`. Revocation ends the
+    /// wait at once; a pool still busy after [ACQUIRE_LIMIT], or whose every
+    /// permit is held by a worker its owner already gave up, refuses.
+    pub async fn acquire(&self, kind: Work, owner: &Owner) -> Result<Permit, Rejection> {
+        let pool = self.pool(kind);
+        if owner.phase() != Phase::Open {
+            return Err(Rejection::Closed);
+        }
+        if pool.stranded() {
+            return Err(Rejection::Busy);
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = owner.cancelled() => return Err(Rejection::Closed),
+            permit = tokio::time::timeout(ACQUIRE_LIMIT, pool.permits.clone().acquire_owned()) => {
+                permit.map_err(|_| Rejection::Busy)?.map_err(|_| Rejection::Closed)?
+            }
+        };
+        let worker = owner.register(false).ok_or(Rejection::Closed)?;
+        Ok(pool.hold(permit, worker))
     }
 }
 
@@ -187,5 +308,53 @@ mod tests {
         drop(cleanup);
         assert_eq!(a.phase(), Phase::Reclaimed);
         rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_worker_yields_to_revocation_and_never_blocks_cleanup() {
+        let pools = Pools::new(Handle::current(), 1, 1, 1);
+        let holder = Owner::default();
+        let held = pools.acquire(Work::File, &holder).await.unwrap();
+        assert_eq!(holder.phase(), Phase::Open);
+        // A waiter yields at once to the revocation of its owner.
+        let waiter = Owner::default();
+        let pending = {
+            let waiter = waiter.clone();
+            let pools = &pools;
+            async move { pools.acquire(Work::File, &waiter).await.map(|_| ()) }
+        };
+        let revoke = async {
+            tokio::task::yield_now().await;
+            waiter.revoke();
+        };
+        let (result, ()) = tokio::join!(pending, revoke);
+        assert_eq!(result, Err(Rejection::Closed));
+        assert_eq!(waiter.phase(), Phase::Reclaimed);
+        // The reserved lane runs while every file permit is taken.
+        let (done, ran) = tokio::sync::oneshot::channel();
+        pools.cleanup().run(move || done.send(()).unwrap());
+        ran.await.unwrap();
+        // A pool that stays busy refuses after the bound.
+        let late = Owner::default();
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            pools.acquire(Work::File, &late).await.err(),
+            Some(Rejection::Busy)
+        );
+        assert_eq!(started.elapsed(), ACQUIRE_LIMIT);
+        // Once its only holder was given up, nobody waits for that worker.
+        holder.revoke();
+        assert_eq!(holder.phase(), Phase::Revoked);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            pools.acquire(Work::File, &late).await.err(),
+            Some(Rejection::Busy)
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        drop(held);
+        assert_eq!(holder.phase(), Phase::Reclaimed);
+        let next = pools.acquire(Work::File, &late).await.unwrap();
+        assert_eq!(late.phase(), Phase::Open);
+        drop(next);
     }
 }
