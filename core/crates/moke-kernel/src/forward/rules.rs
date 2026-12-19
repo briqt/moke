@@ -47,6 +47,8 @@ pub(crate) enum Upload {
         eof: bool,
         peer_closed_cleanly: bool,
     },
+    /// The remote side closed the channel while the client sent nothing.
+    Closed { cleanly: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,10 @@ pub(crate) fn upload(event: Upload) -> Step {
             ..
         } => Step::EarlyResponse,
         Upload::Sent { ok: false, .. } => Step::Fail,
+        // A full close after a complete response ends uploading like a
+        // refused write would; end of input alone never comes here.
+        Upload::Closed { cleanly: true } => Step::EarlyResponse,
+        Upload::Closed { cleanly: false } => Step::Fail,
     }
 }
 
@@ -132,6 +138,11 @@ mod tests {
             assert_eq!(sent(false, eof, true), Step::EarlyResponse);
             assert_eq!(sent(false, eof, false), Step::Fail);
         }
+        assert_eq!(
+            upload(Upload::Closed { cleanly: true }),
+            Step::EarlyResponse
+        );
+        assert_eq!(upload(Upload::Closed { cleanly: false }), Step::Fail);
         assert!(drain(true, true));
         assert!(!drain(true, false) && !drain(false, true) && !drain(false, false));
     }

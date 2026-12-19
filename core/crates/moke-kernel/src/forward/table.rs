@@ -253,8 +253,11 @@ impl Table {
             self.fail(vec![request]);
             return;
         }
-        // A dead active generation retires before its row starts again.
+        // A dead active generation retires before its row starts again, and
+        // its port is no longer shown as usable while the new one starts.
         if let Some(old) = row.active.take() {
+            row.shown = Some((old.generation, old.local, State::Failed));
+            self.touch();
             self.out.aborts.push(old.generation);
         }
         self.launch(index, vec![request], local);
@@ -339,15 +342,7 @@ impl Table {
             }) {
                 self.settle(generation, Settled::Failed);
             }
-            if let Some(index) = self.rows.iter().position(|r| {
-                r.active
-                    .as_ref()
-                    .is_some_and(|a| a.generation == generation)
-            }) {
-                let active = self.rows[index].active.take().unwrap();
-                self.rows[index].shown = Some((generation, active.local, State::Failed));
-                self.touch();
-            }
+            self.lost(generation);
         }
         let revision = self.revision;
         let mut removed = Vec::new();
@@ -361,6 +356,25 @@ impl Table {
         }
         for request in removed {
             self.conclude(request, Conclusion::Removed { revision });
+        }
+    }
+
+    /// The listener of `generation` accepts no more: its connection ended or
+    /// accepting failed. It is not reused from now on and its row fails in
+    /// place; the generation still reports `finished` once it has released
+    /// everything.
+    pub(crate) fn lost(&mut self, generation: u64) {
+        if self.closed {
+            return;
+        }
+        if let Some(index) = self.rows.iter().position(|r| {
+            r.active
+                .as_ref()
+                .is_some_and(|a| a.generation == generation)
+        }) {
+            let active = self.rows[index].active.take().unwrap();
+            self.rows[index].shown = Some((generation, active.local, State::Failed));
+            self.touch();
         }
     }
 
@@ -444,6 +458,16 @@ impl Table {
         }
     }
 
+    /// Requests waiting on attempts, across rows.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.rows
+            .iter()
+            .filter_map(|r| r.attempt.as_ref())
+            .map(|a| a.requests.len())
+            .sum()
+    }
+
     #[cfg(test)]
     pub(crate) fn is_closed(&self) -> bool {
         self.closed
@@ -457,8 +481,18 @@ impl Table {
         })
     }
 
+    /// Drops the outcome of `request`. A pending start leaves its shared
+    /// attempt, which goes on for the others, and a waiter rechecks and finds
+    /// nothing.
     pub(crate) fn forget(&mut self, request: u64) {
-        self.outcomes.remove(&request);
+        if let Some(Slot::Pending(_)) = self.outcomes.remove(&request) {
+            for row in &mut self.rows {
+                if let Some(attempt) = &mut row.attempt {
+                    attempt.requests.retain(|r| *r != request);
+                }
+            }
+            self.out.concluded = true;
+        }
     }
 
     pub(crate) fn view(&self) -> View {
@@ -638,6 +672,10 @@ mod tests {
         assert_eq!(started(&table, 3), Some((g, 7000)));
     }
 
+    fn active_shown(view: &View) -> bool {
+        view.entries.iter().any(|e| e.state == State::Active)
+    }
+
     #[test]
     fn a_dead_active_listener_retires_and_its_row_starts_again_in_place() {
         let mut table = granted();
@@ -650,6 +688,7 @@ mod tests {
                 alive: true,
             },
         );
+        assert!(active_shown(&table.flush().view.unwrap()));
         let admission = table.admit(2, &t("h", 1), false);
         assert_eq!(admission, Admission::Accepted);
         table.start(2, t("h", 1), None, &dead);
@@ -657,8 +696,13 @@ mod tests {
         assert_eq!(out.aborts, [g]);
         let next = generation(&out);
         assert!(next > g);
+        // The old port is no longer offered while the retry starts.
+        let view = out.view.expect("the old port fails at once");
+        assert_eq!(view.entries[0].state, State::Failed);
+        assert_eq!(view.entries[0].local_port, 5000);
         // The old one ending late does not touch the new attempt.
         table.finished(g);
+        assert!(!active_shown(&table.view()));
         assert_eq!(table.outcome(2), Some(None));
         assert!(table.settle(
             next,
@@ -720,6 +764,56 @@ mod tests {
         table.revoke(0);
         assert!(table.flush().view.is_none());
         assert_eq!(shown(&table), [("h".into(), 1, g, 5000, State::Active)]);
+    }
+
+    #[test]
+    fn a_listener_that_stops_accepting_is_not_reused_before_it_finishes() {
+        let mut table = granted();
+        start(&mut table, 1, t("h", 1), None);
+        let g = generation(&table.flush());
+        let bound = Settled::Bound {
+            local: 5000,
+            alive: true,
+        };
+        table.settle(g, bound);
+        table.flush();
+        table.lost(g);
+        let view = table.flush().view.expect("the row fails at once");
+        assert!(!active_shown(&view));
+        // Even with a working connection, the next start launches anew.
+        start(&mut table, 2, t("h", 1), None);
+        let out = table.flush();
+        assert!(generation(&out) > g);
+        assert!(out.aborts.is_empty());
+        table.finished(g);
+        assert!(table.flush().view.is_none());
+    }
+
+    #[test]
+    fn a_forgotten_start_leaves_its_attempt_and_wakes_its_waiter() {
+        let mut table = granted();
+        start(&mut table, 1, t("h", 1), None);
+        let g = generation(&table.flush());
+        for request in 2..200 {
+            start(&mut table, request, t("h", 1), None);
+            table.forget(request);
+            assert!(table.flush().concluded);
+        }
+        assert_eq!(table.rows[0].attempt.as_ref().unwrap().requests, [1]);
+        table.forget(1);
+        assert!(table.flush().concluded);
+        assert!(table.rows[0].attempt.as_ref().unwrap().requests.is_empty());
+        // The shared attempt goes on and still publishes.
+        let bound = Settled::Bound {
+            local: 9,
+            alive: true,
+        };
+        assert!(table.settle(g, bound));
+        // Forgetting a concluded outcome wakes nobody.
+        start(&mut table, 300, t("h", 1), None);
+        table.flush();
+        table.forget(300);
+        assert!(!table.flush().concluded);
     }
 
     #[test]

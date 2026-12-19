@@ -4,6 +4,7 @@
 //! The executor in virtual time with scripted connections and sockets, and
 //! once with real loopback sockets.
 use super::fake::*;
+use super::lease::Tunnel;
 use super::registry::{CONNECTIONS, Grant, Registry};
 use super::{Conclusion, State, Target};
 use crate::control::Admission;
@@ -158,7 +159,6 @@ async fn an_early_response_drains_the_request_tail_for_two_seconds_then_ends_cle
         assert_eq!(reply, b"413");
         let begun = Instant::now();
         client.stream.write_all(b"more").await.unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
         client.stream.write_all(b"still").await.unwrap();
         assert_eq!(client.ended().await, End::Fin);
         assert_eq!(begun.elapsed(), super::pipe::DRAIN);
@@ -466,11 +466,29 @@ async fn binding_checks_the_borrowed_connection_and_the_grant_once_more() {
 struct Probe {
     registry: Arc<Registry>,
     free: std::sync::Mutex<Vec<bool>>,
+    wakes: tokio::sync::watch::Sender<usize>,
+}
+impl Probe {
+    fn new(registry: &Arc<Registry>) -> Arc<Self> {
+        Arc::new(Self {
+            registry: registry.clone(),
+            free: Default::default(),
+            wakes: tokio::sync::watch::Sender::new(0),
+        })
+    }
+    async fn woken(&self, count: usize) {
+        let mut wakes = self.wakes.subscribe();
+        wakes.wait_for(|n| *n >= count).await.unwrap();
+    }
+    fn all_free(&self) -> bool {
+        self.free.lock().unwrap().iter().all(|f| *f)
+    }
 }
 impl std::task::Wake for Probe {
     fn wake(self: Arc<Self>) {
         let free = self.registry.try_lock_free();
         self.free.lock().unwrap().push(free);
+        self.wakes.send_modify(|n| *n += 1);
     }
 }
 
@@ -481,10 +499,7 @@ async fn waiters_are_woken_only_after_the_lock_is_released() {
         let b = bench(&[]);
         b.provider.open_gate(false);
         b.admit(1, 80, None);
-        let probe = Arc::new(Probe {
-            registry: b.registry.clone(),
-            free: Default::default(),
-        });
+        let probe = Probe::new(&b.registry);
         let waker = Waker::from(probe.clone());
         let mut cx = Context::from_waker(&waker);
         let mut outcome = Box::pin(b.registry.outcome(1));
@@ -492,10 +507,8 @@ async fn waiters_are_woken_only_after_the_lock_is_released() {
         assert!(outcome.as_mut().poll(&mut cx).is_pending());
         assert!(view.as_mut().poll(&mut cx).is_pending());
         b.provider.open_gate(true);
-        while probe.free.lock().unwrap().len() < 2 {
-            tokio::task::yield_now().await;
-        }
-        assert!(probe.free.lock().unwrap().iter().all(|f| *f));
+        probe.woken(2).await;
+        assert!(probe.all_free());
         assert!(matches!(
             outcome.as_mut().poll(&mut cx),
             Poll::Ready(Some(Conclusion::Started { .. }))
@@ -511,13 +524,17 @@ async fn waiters_are_woken_only_after_the_lock_is_released() {
 
         // An empty registry still delivers its closed view.
         let empty = Registry::with_binder(Handle::current(), &[], FakeBinder::new());
-        let waiting = {
-            let empty = empty.clone();
-            tokio::spawn(async move { empty.view(0).await })
-        };
-        tokio::task::yield_now().await;
+        let probe = Probe::new(&empty);
+        let waker = Waker::from(probe.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut waiting = Box::pin(empty.view(0));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
         empty.close();
-        let view = waiting.await.unwrap();
+        probe.woken(1).await;
+        assert!(probe.all_free());
+        let Poll::Ready(view) = waiting.as_mut().poll(&mut cx) else {
+            panic!("the closed view is out");
+        };
         assert!(view.closed && view.entries.is_empty() && view.revision == 1);
     })
     .await;
@@ -538,6 +555,8 @@ async fn a_launch_decided_before_a_close_is_settled_by_its_guard_and_never_borro
         tokio::task::yield_now().await;
         assert!(!closing.is_finished());
         b.registry.run(effects);
+        // Settled in place by its guard, not by an abort after spawning.
+        assert_eq!(b.registry.tasks(), 0);
         closing.await.unwrap();
         assert_eq!(b.registry.tasks(), 0);
         assert_eq!(*b.provider.borrows.borrow(), 0);
@@ -603,4 +622,117 @@ async fn real_sockets_reset_refused_opens_end_cleanly_and_fall_back_from_taken_p
     assert!(view.entries.iter().all(|e| e.state == State::Active));
     registry.close_and_wait().await;
     assert!(TcpStream::connect(("127.0.0.1", other)).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_listener_that_fails_to_accept_is_not_reused_while_it_winds_down() {
+    bounded(async {
+        let b = bench(&[]);
+        let (old, port) = match b.start(1, 80, None).await {
+            Conclusion::Started {
+                generation,
+                local_port,
+                ..
+            } => (generation, local_port),
+            other => panic!("{other:?}"),
+        };
+        let _client = b.binder.connect(port).unwrap();
+        let _remote = b.tunnel.remote().await;
+        // The old listener stays between its last accept and winding down.
+        b.registry.winding.send_replace(true);
+        b.binder.fail_accept(port);
+        b.shows(|e| e == [(80, State::Failed)]).await;
+        // Its connection still works and it still holds its port, yet it
+        // is not offered again.
+        assert!(b.tunnel.alive());
+        assert!(b.binder.bound(port));
+        match b.start(2, 80, None).await {
+            Conclusion::Started {
+                generation,
+                local_port,
+                ..
+            } => assert!(generation > old && local_port != port),
+            other => panic!("{other:?}"),
+        }
+        b.registry.winding.send_replace(false);
+        b.registry.forget(1);
+        b.registry.forget(2);
+        assert!(matches!(b.stop(3, 80).await, Conclusion::Removed { .. }));
+        assert!(!b.binder.bound(port));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_pending_starts_keeps_the_waiters_bounded_and_wakes_the_last_one() {
+    use std::task::{Context, Poll, Waker};
+    bounded(async {
+        let b = bench(&[]);
+        b.provider.open_gate(false);
+        b.admit(1, 80, None);
+        for request in 2..100 {
+            b.admit(request, 80, None);
+            b.registry.forget(request);
+        }
+        assert_eq!(b.registry.waiting(), 1);
+        let probe = Probe::new(&b.registry);
+        let waker = Waker::from(probe.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut outcome = Box::pin(b.registry.outcome(1));
+        assert!(outcome.as_mut().poll(&mut cx).is_pending());
+        b.registry.forget(1);
+        probe.woken(1).await;
+        assert!(probe.all_free());
+        assert!(matches!(outcome.as_mut().poll(&mut cx), Poll::Ready(None)));
+        assert_eq!(b.registry.waiting(), 0);
+        // The shared start goes on without anyone waiting for it.
+        b.provider.open_gate(true);
+        b.shows(|e| e == [(80, State::Active)]).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_generation_revoked_before_its_first_poll_borrows_nothing() {
+    bounded(async {
+        let b = bench(&[]);
+        // Spawned but not yet polled.
+        b.admit(1, 80, None);
+        // The stop is decided; its abort waits.
+        let (admission, effects) = b.registry.decide_stop(2, t(80));
+        assert_eq!(admission, Admission::Accepted);
+        tokio::task::yield_now().await;
+        assert_eq!(*b.provider.borrows.borrow(), 0);
+        assert_eq!(b.binder.binds.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert_eq!(b.registry.tasks(), 0);
+        b.registry.run(effects);
+        assert!(matches!(
+            b.registry.outcome(2).await,
+            Some(Conclusion::Removed { .. })
+        ));
+        assert!(failed(b.registry.outcome(1).await.unwrap()));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_remote_close_ends_a_silent_client_after_the_drain() {
+    bounded(async {
+        let b = bench(&[]);
+        let port = b.active(1, 80).await;
+        let mut client = b.binder.connect(port).unwrap();
+        let remote = b.tunnel.remote().await;
+        remote.send(b"done");
+        remote.close();
+        let mut reply = Vec::new();
+        client.stream.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, b"done");
+        // The client keeps its side open and sends nothing.
+        let begun = Instant::now();
+        assert_eq!(client.ended().await, End::Fin);
+        assert_eq!(begun.elapsed(), super::pipe::DRAIN);
+        assert_eq!(remote.ended(), (true, false));
+        assert_eq!(b.registry.free_connections(), CONNECTIONS);
+    })
+    .await;
 }

@@ -77,6 +77,9 @@ pub(crate) struct Registry {
     tasks: watch::Sender<usize>,
     listeners: Arc<Semaphore>,
     connections: Arc<Semaphore>,
+    /// Holds a listener that stopped accepting before it winds down.
+    #[cfg(test)]
+    pub(crate) winding: watch::Sender<bool>,
 }
 
 impl Registry {
@@ -101,6 +104,8 @@ impl Registry {
             tasks: watch::Sender::new(0),
             listeners: Arc::new(Semaphore::new(LISTENERS)),
             connections: Arc::new(Semaphore::new(CONNECTIONS)),
+            #[cfg(test)]
+            winding: watch::Sender::new(false),
         })
     }
 
@@ -285,7 +290,26 @@ impl Registry {
     }
 
     pub(crate) fn forget(&self, request: u64) {
-        self.lock().table.forget(request);
+        let ((), effects) = self.decide(|i| i.table.forget(request));
+        self.apply(effects);
+    }
+
+    /// Whether `generation` may still start working. Checked on its first
+    /// poll, before it borrows anything; a later revocation aborts it.
+    fn claim(&self, generation: u64) -> bool {
+        self.lock()
+            .runs
+            .get(&generation)
+            .is_some_and(|r| !r.revoked)
+    }
+
+    /// The listener of `generation` accepts no more.
+    fn lost(&self, generation: u64) {
+        let ((), effects) = self.decide(|i| {
+            i.tunnels.remove(&generation);
+            i.table.lost(generation);
+        });
+        self.apply(effects);
     }
 
     /// The first view after revision `after`, or the closed one.
@@ -378,6 +402,11 @@ impl Registry {
     }
 
     #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().table.waiting()
+    }
+
+    #[cfg(test)]
     pub(crate) fn free_connections(&self) -> usize {
         self.connections.available_permits()
     }
@@ -393,6 +422,17 @@ impl Registry {
             let admission = i.table.admit(request, &target, false);
             if admission == Admission::Accepted {
                 i.table.start(request, target, None, &|_| false);
+            }
+            admission
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decide_stop(&self, request: u64, target: Target) -> (Admission, Effects) {
+        self.decide(|i| {
+            let admission = i.table.admit(request, &target, true);
+            if admission == Admission::Accepted {
+                i.table.stop(request, &target);
             }
             admission
         })
@@ -493,6 +533,10 @@ async fn attempt(
     _permit: OwnedSemaphorePermit,
 ) {
     let generation = launch.generation;
+    // Revoked after it was queued: nothing is borrowed.
+    if !registry.claim(generation) {
+        return;
+    }
     let Some((tunnel, hold)) = provider.borrow().await else {
         registry.settle(generation, Settled::Failed);
         return;
@@ -524,7 +568,7 @@ async fn attempt(
     });
     registry.apply(effects);
     if keep {
-        serve(&registry, &launch.target, &lease, acceptor).await;
+        serve(&registry, &launch, &lease, acceptor).await;
     }
 }
 
@@ -532,10 +576,11 @@ async fn attempt(
 /// before; a refused or unaffordable connection resets alone.
 async fn serve(
     registry: &Arc<Registry>,
-    target: &Target,
+    launch: &Launch,
     lease: &Lease,
     mut acceptor: Box<dyn Acceptor>,
 ) {
+    let target = &launch.target;
     let mut pipes = JoinSet::new();
     loop {
         tokio::select! {
@@ -567,6 +612,13 @@ async fn serve(
                 pipes.spawn_on(Owned::new(work, Guard::new(registry, None)), &registry.handle);
             }
         }
+    }
+    // Not reused from here on, while its connections wind down.
+    registry.lost(launch.generation);
+    #[cfg(test)]
+    {
+        let mut held = registry.winding.subscribe();
+        let _ = held.wait_for(|held| !*held).await;
     }
     pipes.abort_all();
     while pipes.join_next().await.is_some() {}

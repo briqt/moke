@@ -33,6 +33,9 @@ pub(crate) trait Channel: Send + Sync + 'static {
     fn write<'a>(&'a self, data: &'a [u8]) -> Op<'a, Result<(), ()>>;
     fn shutdown_write(&self) -> Op<'_, Result<(), ()>>;
     fn peer_closed_cleanly(&self) -> bool;
+    /// Completes once the channel ended on the remote side, never at end of
+    /// input alone. Data received before stays readable.
+    fn closed(&self) -> Op<'_, ()>;
     fn evicted(&self) -> bool;
     /// Called once if the channel is shed for buffering too much.
     fn on_eviction(&self, notify: Box<dyn FnOnce() + Send>);
@@ -80,6 +83,9 @@ impl Channel for ByteStream {
     }
     fn peer_closed_cleanly(&self) -> bool {
         ByteStream::peer_closed_cleanly(self)
+    }
+    fn closed(&self) -> Op<'_, ()> {
+        Box::pin(ByteStream::closed(self))
     }
     fn evicted(&self) -> bool {
         ByteStream::evicted(self)

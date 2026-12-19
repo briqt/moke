@@ -21,6 +21,8 @@ pub(super) struct Seen {
     pub(super) closed: bool,
     /// Writes fail from now on; the peer closed cleanly or not.
     pub(super) refuse_writes: Option<bool>,
+    /// The remote side closed the channel.
+    pub(super) peer_closed: bool,
     pub(super) evicted: bool,
     on_eviction: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
@@ -37,6 +39,14 @@ impl Remote {
     }
     pub(super) fn eof(&self) {
         let _ = self.send.send(Ok(None));
+    }
+    /// A full close after the data sent so far.
+    pub(super) fn close(&self) {
+        self.eof();
+        self.seen.send_modify(|s| {
+            s.refuse_writes = Some(true);
+            s.peer_closed = true;
+        });
     }
     pub(super) async fn until(&self, done: impl Fn(&Seen) -> bool) {
         let mut seen = self.seen.subscribe();
@@ -111,6 +121,12 @@ impl Channel for FakeChannel {
     }
     fn peer_closed_cleanly(&self) -> bool {
         self.seen.borrow().refuse_writes == Some(true)
+    }
+    fn closed(&self) -> Op<'_, ()> {
+        let mut seen = self.seen.subscribe();
+        Box::pin(async move {
+            let _ = seen.wait_for(|s| s.peer_closed || s.evicted).await;
+        })
     }
     fn evicted(&self) -> bool {
         self.seen.borrow().evicted
@@ -317,7 +333,7 @@ impl Client {
 #[derive(Default)]
 pub(super) struct FakeBinder {
     me: Weak<FakeBinder>,
-    taken: Mutex<HashMap<u16, mpsc::UnboundedSender<FakeSocket>>>,
+    taken: Mutex<HashMap<u16, mpsc::UnboundedSender<io::Result<FakeSocket>>>>,
     /// Ports held by something else.
     pub(super) foreign: Mutex<HashSet<u16>>,
     next: AtomicUsize,
@@ -335,6 +351,12 @@ impl FakeBinder {
     pub(super) fn bound(&self, port: u16) -> bool {
         self.taken.lock().unwrap().contains_key(&port)
     }
+    /// The listener on `port` fails its next accept.
+    pub(super) fn fail_accept(&self, port: u16) {
+        let taken = self.taken.lock().unwrap();
+        let error = io::Error::from(io::ErrorKind::Other);
+        taken.get(&port).unwrap().send(Err(error)).unwrap();
+    }
     /// `None` when nothing listens on `port`.
     pub(super) fn connect(&self, port: u16) -> Option<Client> {
         let (client, server) = tokio::io::duplex(64 * 1024);
@@ -346,7 +368,7 @@ impl FakeBinder {
             end: end.clone(),
         };
         let taken = self.taken.lock().unwrap();
-        taken.get(&port)?.send(socket).ok()?;
+        taken.get(&port)?.send(Ok(socket)).ok()?;
         Some(Client {
             stream: client,
             end,
@@ -383,7 +405,7 @@ impl Binder for FakeBinder {
 
 struct FakeAcceptor {
     port: u16,
-    sockets: mpsc::UnboundedReceiver<FakeSocket>,
+    sockets: mpsc::UnboundedReceiver<io::Result<FakeSocket>>,
     binder: Weak<FakeBinder>,
 }
 impl Acceptor for FakeAcceptor {
@@ -393,7 +415,7 @@ impl Acceptor for FakeAcceptor {
     fn accept(&mut self) -> Op<'_, io::Result<Box<dyn Socket>>> {
         Box::pin(async move {
             match self.sockets.recv().await {
-                Some(socket) => Ok(Box::new(socket) as Box<dyn Socket>),
+                Some(socket) => Ok(Box::new(socket?) as Box<dyn Socket>),
                 None => std::future::pending().await,
             }
         })

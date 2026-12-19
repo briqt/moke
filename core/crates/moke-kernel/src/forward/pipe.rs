@@ -24,7 +24,19 @@ async fn upload(
 ) -> Result<bool, ()> {
     let mut buffer = vec![0; CHUNK];
     loop {
-        let count = read.read(&mut buffer).await.ok();
+        // A client that keeps its side open and silent must not hold the
+        // connection after the remote side closed.
+        let count = tokio::select! {
+            biased;
+            count = read.read(&mut buffer) => count.ok(),
+            () = channel.closed() => {
+                let cleanly = channel.peer_closed_cleanly();
+                return match rules::upload(Upload::Closed { cleanly }) {
+                    Step::EarlyResponse => Ok(true),
+                    _ => Err(()),
+                };
+            }
+        };
         let (ok, eof) = match rules::upload(Upload::Read(count)) {
             Step::Write => {
                 let count = count.unwrap_or(0);
