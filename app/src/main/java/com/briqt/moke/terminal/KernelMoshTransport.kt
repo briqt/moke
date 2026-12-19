@@ -50,7 +50,7 @@ internal class KernelMoshTransport(
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission {
         val guard = checkNotNull(guardRoot)
         val client = withContext(Dispatchers.IO) { program() }
-        return kernel.openMosh(op, guard, MoshOpen(seed.id, seed.target, seed.epoch, startupCommand, observerNonce,
+        return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
             suppressLogin, client, moshText(), seed.text, seed.size, seed.cursor, seed.colors))
     }
 
