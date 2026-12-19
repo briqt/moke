@@ -180,6 +180,8 @@ mod tests {
     printf 'bind-key -T root WheelUpPane send-keys -M\n'
 }"#;
 
+    /// A directory this test created itself, removed with it. Its path is
+    /// short, for the length limit of a socket path.
     struct Scratch(PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -187,11 +189,34 @@ mod tests {
         }
     }
     fn scratch(name: &str) -> Scratch {
-        // Short, for the length limit of a socket path.
-        let dir = PathBuf::from(format!("/tmp/moke-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("tmp")).unwrap();
-        Scratch(dir)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let id = std::process::id();
+        fresh((0..16).map(|_| {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            PathBuf::from(format!("/tmp/moke-{name}-{id}-{stamp:x}-{n}"))
+        }))
+    }
+    /// The first candidate this test could create. A name already taken is
+    /// skipped, never adopted.
+    fn fresh(candidates: impl Iterator<Item = PathBuf>) -> Scratch {
+        use std::os::unix::fs::DirBuilderExt;
+        for dir in candidates {
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    let scratch = Scratch(dir);
+                    std::fs::create_dir(scratch.0.join("tmp")).unwrap();
+                    return scratch;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
+        panic!("no fresh scratch directory");
     }
     fn probe(prelude: &str, dir: &Path) -> (bool, String) {
         let script = format!(
@@ -215,6 +240,18 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect()
+    }
+
+    #[test]
+    fn a_scratch_directory_is_always_new() {
+        let taken = scratch("taken");
+        std::fs::write(taken.0.join("keep"), "").unwrap();
+        let next = taken.0.with_extension("next");
+        let mine = fresh([taken.0.clone(), next.clone()].into_iter());
+        assert_eq!(mine.0, next);
+        drop(mine);
+        assert!(!next.exists());
+        assert!(taken.0.join("keep").exists());
     }
 
     #[test]
