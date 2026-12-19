@@ -788,6 +788,13 @@ impl ByteStream {
         self.0.peer_closed_cleanly()
     }
 
+    /// Completes once the channel has ended on the remote side: a full close,
+    /// a transport loss or an eviction, never end of input alone. Received
+    /// data stays readable; `peer_closed_cleanly` tells a full close apart.
+    pub async fn closed(&self) {
+        self.0.peer_closed.cancelled().await;
+    }
+
     pub async fn read(&self, max: u32) -> Result<ChannelRead, SshError> {
         self.0.read(max).await
     }

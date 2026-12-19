@@ -369,6 +369,31 @@ fn peer_close_during_upload_keeps_buffered_response_and_accepts_shutdown() {
 }
 
 #[test]
+fn a_full_peer_close_is_observable_without_reading_and_end_of_input_is_not() {
+    with_session(async |session| {
+        let stream = session.open_direct_tcpip("test", 80).await.unwrap();
+        stream.write(b"eof-only").await.unwrap();
+        while let ChannelRead::Data(_) = stream.read(4096).await.unwrap() {}
+        tokio::select! {
+            biased;
+            _ = stream.closed() => panic!("end of input is not a close"),
+            _ = std::future::ready(()) => {}
+        }
+        stream.write(b"still open").await.unwrap();
+        let closing = session.open_direct_tcpip("test", 80).await.unwrap();
+        closing.write(b"early-close").await.unwrap();
+        closing.closed().await;
+        assert!(closing.peer_closed_cleanly());
+        let mut response = Vec::new();
+        while let ChannelRead::Data(bytes) = closing.read(4096).await.unwrap() {
+            response.extend(bytes);
+        }
+        assert_eq!(response, vec![0x41; 64 * 1024]);
+        assert!(session.alive());
+    });
+}
+
+#[test]
 fn lost_transport_does_not_turn_a_failed_upload_into_a_peer_close() {
     with_session(async |session| {
         let stream = session.open_direct_tcpip("test", 80).await.unwrap();
