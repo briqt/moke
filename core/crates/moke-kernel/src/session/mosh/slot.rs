@@ -318,15 +318,16 @@ impl<C: Conn> Slot<C> {
                 self.0.schedule(&mut state);
             }
         }
+        // Commands and forwards share the opens; when all are taken the
+        // command is refused instead of waiting, and leaves the idle timer
+        // as it was.
+        let permit = self.openings.clone().try_acquire_owned().ok()?;
         {
             let mut state = self.state.lock().unwrap();
             state.busy += 1;
             state.timer += 1;
         }
         let _busy = Busy(self);
-        // Commands and forwards share the opens; when all are taken the
-        // command is refused instead of waiting.
-        let permit = self.openings.clone().try_acquire_owned().ok()?;
         let conn = self.connection().await?;
         let before = conn.received();
         match conn.clone().run(script, permit).await {

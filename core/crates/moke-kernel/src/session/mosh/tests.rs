@@ -894,6 +894,32 @@ mod control {
         assert_eq!(fresh.submitted.lock().unwrap().len(), 2);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn refused_commands_do_not_postpone_retiring_an_idle_connection() {
+        let (dials, _seen) = watch::channel(Vec::new());
+        let slot = slot(dials, watch::channel(true).1);
+        let conn = Arc::new(Fake::default());
+        slot.put(conn.clone());
+        let (_, hold) = slot.borrow().await.unwrap();
+        // Unanswered forward opens keep every open while nothing else runs.
+        let taken = slot.openings().try_acquire_many_owned(8).unwrap();
+        drop(hold);
+        tokio::task::yield_now().await;
+        // A visible session keeps asking every five seconds and is refused.
+        for _ in 0..8 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+            assert_eq!(slot.run("poll".into()).await, None);
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(conn.closes.load(Ordering::Acquire), 0);
+        // Retired at the deadline the last hold set.
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(conn.closes.load(Ordering::Acquire), 1);
+        assert_eq!(*conn.started.borrow(), 0);
+        drop(taken);
+    }
+
     /// Polls `future` on this thread, which has no runtime of its own.
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         struct Unpark(std::thread::Thread);
