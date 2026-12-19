@@ -182,6 +182,23 @@ impl Engine {
     }
 
     pub fn process_inbound(&self, wire: &[u8], defer_naws_to_send_queue: bool) -> InboundChunk {
+        self.inbound(wire, defer_naws_to_send_queue, false)
+    }
+
+    /// Processes inbound bytes for a link that encodes window sizes itself
+    /// (see [`NawsGate`]). `naws_requested` holds only if the option is still
+    /// enabled at the end of the bytes, so a size requested and then refused
+    /// in one read is not reported.
+    pub fn receive(&self, wire: &[u8]) -> InboundChunk {
+        self.inbound(wire, true, true)
+    }
+
+    fn inbound(
+        &self,
+        wire: &[u8],
+        defer_naws_to_send_queue: bool,
+        enabled_only: bool,
+    ) -> InboundChunk {
         let mut st = self.lock_state();
         let mut clean_data = Vec::with_capacity(wire.len());
         let mut replies = Vec::new();
@@ -266,6 +283,9 @@ impl Engine {
             }
         }
 
+        if enabled_only && st.local_opt[OPT_NAWS as usize] != OptState::Yes {
+            naws_requested = false;
+        }
         let terminal_utf8 = st.decode_clean_inbound(clean_data);
         InboundChunk {
             terminal_utf8,
@@ -290,6 +310,72 @@ impl Engine {
     fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
         // State mutations are simple arithmetic and bounded copies; recover gracefully even if poisoned.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The NAWS subnegotiation (RFC 1073) for one window size, with 255 doubled.
+pub fn naws(columns: u16, rows: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(14);
+    out.extend_from_slice(&[IAC, SB, OPT_NAWS]);
+    for b in columns.to_be_bytes().into_iter().chain(rows.to_be_bytes()) {
+        write_escaped_byte(&mut out, b);
+    }
+    out.extend_from_slice(&[IAC, SE]);
+    out
+}
+
+/// Encodes window sizes at their place in the write order. Reports start
+/// where the peer asked for the size and stop where this side declined the
+/// option, so a size never goes out before `WILL NAWS` or after `WONT NAWS`.
+#[derive(Debug, Default)]
+pub struct NawsGate {
+    on: bool,
+    sent: Option<(u16, u16)>,
+}
+
+impl NawsGate {
+    /// Notes a protocol reply from [`Engine::receive`] at its place in the
+    /// write order. `IAC WONT NAWS` stops reports; subnegotiation content is
+    /// skipped.
+    pub fn reply(&mut self, wire: &[u8]) {
+        let mut i = 0;
+        while i + 1 < wire.len() {
+            if wire[i] != IAC {
+                i += 1;
+                continue;
+            }
+            match wire[i + 1] {
+                SB => {
+                    i += 2;
+                    while i + 1 < wire.len() && !(wire[i] == IAC && wire[i + 1] == SE) {
+                        i += if wire[i] == IAC { 2 } else { 1 };
+                    }
+                    i += 2;
+                }
+                WILL | WONT | DO | DONT => {
+                    if wire[i + 1] == WONT && wire.get(i + 2) == Some(&OPT_NAWS) {
+                        self.on = false;
+                        self.sent = None;
+                    }
+                    i += 3;
+                }
+                _ => i += 2,
+            }
+        }
+    }
+
+    /// Encodes one size marker. A size the peer asked for (`due`) starts
+    /// reports and goes out even if unchanged; otherwise only a changed size
+    /// goes out while reports are on.
+    pub fn resize(&mut self, columns: u32, rows: u32, due: bool) -> Vec<u8> {
+        let size = (columns.clamp(1, 65535) as u16, rows.clamp(1, 65535) as u16);
+        if due {
+            self.on = true;
+        } else if !self.on || self.sent == Some(size) {
+            return Vec::new();
+        }
+        self.sent = Some(size);
+        naws(size.0, size.1)
     }
 }
 
@@ -364,8 +450,9 @@ impl State {
         let mut out = String::with_capacity(max_len);
         let mut src = raw_clean.as_slice();
         loop {
-            let (res, read, _had_errors) =
-                self.inbound_gb_decoder.decode_to_string(src, &mut out, false);
+            let (res, read, _had_errors) = self
+                .inbound_gb_decoder
+                .decode_to_string(src, &mut out, false);
             src = &src[read..];
             match res {
                 CoderResult::InputEmpty => break,
@@ -530,14 +617,7 @@ impl State {
     }
 
     fn encode_naws(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(14);
-        out.extend_from_slice(&[IAC, SB, OPT_NAWS]);
-        write_escaped_byte(&mut out, (self.columns >> 8) as u8);
-        write_escaped_byte(&mut out, (self.columns & 0xFF) as u8);
-        write_escaped_byte(&mut out, (self.rows >> 8) as u8);
-        write_escaped_byte(&mut out, (self.rows & 0xFF) as u8);
-        out.extend_from_slice(&[IAC, SE]);
-        out
+        naws(self.columns, self.rows)
     }
 }
 
@@ -662,5 +742,51 @@ mod tests {
         let chunk = engine.process_inbound(&huge_sb, false);
         assert!(chunk.wire_reply.is_empty());
         assert_eq!(chunk.terminal_utf8, b"after");
+    }
+
+    #[test]
+    fn naws_gate_follows_queue_position() {
+        let mut gate = NawsGate::default();
+        let will = [IAC, WILL, OPT_NAWS];
+        assert!(gate.resize(80, 24, false).is_empty());
+        gate.reply(&will);
+        assert_eq!(gate.resize(100, 30, true), naws(100, 30));
+        assert!(gate.resize(100, 30, false).is_empty());
+        assert_eq!(gate.resize(120, 40, false), naws(120, 40));
+        // Subnegotiation content that looks like a refusal is not one.
+        let mut reply = vec![
+            IAC, SB, OPT_TTYPE, TTYPE_IS, IAC, IAC, WONT, OPT_NAWS, IAC, SE,
+        ];
+        gate.reply(&reply);
+        assert_eq!(gate.resize(121, 40, false), naws(121, 40));
+        reply.extend_from_slice(&[IAC, WONT, OPT_NAWS]);
+        gate.reply(&reply);
+        assert!(gate.resize(90, 25, false).is_empty());
+        gate.reply(&will);
+        assert_eq!(gate.resize(90, 25, true), naws(90, 25));
+        assert_eq!(
+            gate.resize(255, 50, false),
+            [IAC, SB, OPT_NAWS, 0, IAC, IAC, 0, 50, IAC, SE]
+        );
+        assert_eq!(gate.resize(0, 70_000, false), naws(1, 65535));
+    }
+
+    #[test]
+    fn naws_request_survives_only_if_still_enabled() {
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+        let chunk = engine.receive(&[IAC, DO, OPT_NAWS, IAC, DONT, OPT_NAWS]);
+        assert_eq!(chunk.wire_reply, [IAC, WILL, OPT_NAWS, IAC, WONT, OPT_NAWS]);
+        assert!(!chunk.naws_requested);
+        let chunk = engine.receive(&[IAC, DO, OPT_NAWS]);
+        assert_eq!(chunk.wire_reply, [IAC, WILL, OPT_NAWS]);
+        assert!(chunk.naws_requested);
+        let chunk = engine.receive(&[IAC, DONT, OPT_NAWS, IAC, DO, OPT_NAWS]);
+        assert_eq!(chunk.wire_reply, [IAC, WONT, OPT_NAWS, IAC, WILL, OPT_NAWS]);
+        assert!(chunk.naws_requested);
+        // The greeting already offered the option: the first request needs no reply.
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+        engine.build_initial_greeting();
+        let chunk = engine.receive(&[IAC, DO, OPT_NAWS]);
+        assert!(chunk.wire_reply.is_empty() && chunk.naws_requested);
     }
 }
