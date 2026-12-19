@@ -399,6 +399,14 @@ impl Ledger {
         consumed
     }
 
+    /// Converts the open offer of `op` only if it offers `resource`.
+    pub(crate) fn adopt_offer(&mut self, op: OperationId, resource: u64) -> bool {
+        self.entries
+            .get(&op)
+            .is_some_and(|e| e.report == Some(PlatformReply::Offer { resource }))
+            && self.finish_ticket(op, true)
+    }
+
     pub(crate) fn has_delivery(&self) -> bool {
         self.outstanding.is_some()
             || !self.waiting.is_empty()

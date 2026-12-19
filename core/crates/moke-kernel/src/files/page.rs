@@ -9,7 +9,7 @@
 //! kept by serial, and the connection is aborted.
 use super::{
     fault::{Dialed, FileError},
-    local::{Create, Local, Opened},
+    local::{Create, Lane, Local, Opened},
     registry::{Claim, Retained},
     remote::{Connection, Connector, Remote, RemoteFile, connect_owned},
 };
@@ -237,6 +237,7 @@ impl Page {
         owner: Owner,
         connector: C,
         local: L,
+        lane: Lane,
         pools: &'static Pools,
         notice: Arc<Mutex<Option<String>>>,
         handle: &tokio::runtime::Handle,
@@ -249,6 +250,7 @@ impl Page {
             owner,
             connector,
             local,
+            lane,
             pools,
             link: Mutex::new(None),
             dial_host: AtomicBool::new(false),
@@ -379,6 +381,8 @@ struct Actor<C: Connector, L> {
     owner: Owner,
     connector: C,
     local: L,
+    /// Reserves each private copy's root resource and descriptor slot.
+    lane: Lane,
     pools: &'static Pools,
     link: Mutex<Option<Connection<C::Remote>>>,
     /// Whether the host failed the last dial with a reason of its own.
@@ -778,7 +782,11 @@ impl<C: Connector, L: Local> Actor<C, L> {
             .browse(&active, |r| {
                 let format = plan.format;
                 async move {
-                    let opened = self.local.create(Create::Cache { format }, read).await?;
+                    let reservation = self.lane.reserve(&self.owner)?;
+                    let opened = self
+                        .local
+                        .create(Create::Cache { format }, read, reservation)
+                        .await?;
                     let token = opened.token;
                     let written = with_file(&*r, path, |file| {
                         self.stream(file, opened, Some(plan.hard_bytes), read, size, reply)
@@ -822,7 +830,11 @@ impl<C: Connector, L: Local> Actor<C, L> {
         reply: &Reply<u64>,
     ) -> Result<u64, FileError> {
         let remote = self.client().await?;
-        let opened = self.local.create(Create::Shared { name }, read).await?;
+        let reservation = self.lane.reserve(&self.owner)?;
+        let opened = self
+            .local
+            .create(Create::Shared { name }, read, reservation)
+            .await?;
         let token = opened.token;
         let result = with_file(&*remote, path, |file| {
             self.stream(file, opened, None, read, -1, reply)
@@ -1182,7 +1194,7 @@ mod tests {
     use super::*;
     use crate::files::{
         fake::{Fs, HOME, reset},
-        local::{Descriptor, Lane},
+        local::{Descriptor, Reservation},
     };
     use moke_ssh::{
         IoKind,
@@ -1204,12 +1216,21 @@ mod tests {
         next: AtomicU64,
     }
     impl Local for Arc<TempLocal> {
-        async fn create(&self, _: Create, _: u64) -> Result<Opened, FileError> {
+        async fn create(
+            &self,
+            _: Create,
+            _: u64,
+            reservation: Reservation,
+        ) -> Result<Opened, FileError> {
             let token = self.next.fetch_add(1, Ordering::AcqRel) + 1;
             let path = self.dir.join(token.to_string());
             let file = std::fs::File::create(&path).unwrap();
             Ok(Opened {
-                descriptor: Descriptor::adopt(OwnedFd::from(file), self.lane.clone()),
+                descriptor: Descriptor::adopt(
+                    OwnedFd::from(file),
+                    reservation,
+                    self.lane.clone(),
+                ),
                 resource: token,
                 uri: path.display().to_string(),
                 token,
@@ -1253,6 +1274,7 @@ mod tests {
             owner.clone(),
             fs.connector(),
             local.clone(),
+            local.lane.clone(),
             pools,
             Arc::default(),
             &Handle::current(),

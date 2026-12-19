@@ -3,30 +3,98 @@
 
 //! Local files the host hands over as descriptors. A descriptor has exactly
 //! one owner at any time: the host until the ledger action that converts its
-//! offer, a kernel [Descriptor] from then on.
+//! offer, a kernel [Descriptor] from then on. What a descriptor holds of its
+//! root and of the descriptor budget is reserved before the request and kept
+//! until the descriptor is actually closed.
 use super::fault::FileError;
-use crate::executor::Cleanup;
+use crate::{
+    control::OperationId,
+    executor::{Cleanup, Guard, Owner},
+};
 use moke_domain::PreviewFormat;
-use std::{fs::File, future::Future, io, os::fd::OwnedFd, sync::Arc};
+use std::{
+    fs::File,
+    future::Future,
+    io,
+    os::fd::{OwnedFd, RawFd},
+    sync::Arc,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub type Close = Arc<dyn Fn(OwnedFd) -> io::Result<()> + Send + Sync>;
 
-/// How the kernel closes descriptors it owns.
+/// Handed-over descriptors one kernel keeps open at most, closing ones
+/// included.
+pub const DESCRIPTORS: usize = 64;
+
+/// How the kernel closes descriptors it owns, and how many may be open.
 #[derive(Clone)]
 pub struct Lane {
     cleanup: Cleanup,
     close: Close,
+    budget: Arc<Semaphore>,
 }
 impl Lane {
     pub fn new(cleanup: Cleanup) -> Self {
         Self {
             cleanup,
             close: Arc::new(close),
+            budget: Arc::new(Semaphore::new(DESCRIPTORS)),
         }
     }
     #[cfg(test)]
-    pub(crate) fn with_close(cleanup: Cleanup, close: Close) -> Self {
-        Self { cleanup, close }
+    pub(crate) fn with(cleanup: Cleanup, limit: usize, close: Close) -> Self {
+        Self {
+            cleanup,
+            close,
+            budget: Arc::new(Semaphore::new(limit)),
+        }
+    }
+    /// Reserves, before asking the host, what one descriptor holds until it
+    /// is closed: a resource of `owner`, so that its root is not reclaimed
+    /// first, and a slot of the budget. A full budget refuses the request.
+    pub fn reserve(&self, owner: &Owner) -> Result<Reservation, FileError> {
+        let slot = self
+            .budget
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| FileError::Busy)?;
+        let guard = owner.reserve_resource().ok_or(FileError::Gone)?;
+        Ok(Reservation {
+            _guard: guard,
+            _slot: slot,
+        })
+    }
+}
+
+/// A root's resource and a budget slot, held by one descriptor until closed.
+pub struct Reservation {
+    _guard: Guard,
+    _slot: OwnedSemaphorePermit,
+}
+
+/// One descriptor the host detached and handed over with the offer of one
+/// request. It owns nothing: only the conversion of that offer does.
+pub struct Handoff {
+    pub(crate) op: OperationId,
+    pub(crate) resource: u64,
+    pub(crate) fd: RawFd,
+}
+impl Handoff {
+    /// `None` for a descriptor or resource number no handoff can carry.
+    ///
+    /// # Safety
+    ///
+    /// `fd` must be the descriptor the host detached for its delivered answer
+    /// to `op` offering `resource`, and nothing else in this process may own
+    /// it. The host gives it up when that offer converts and closes it
+    /// otherwise.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "The local file requests construct it.")
+    )]
+    pub(crate) unsafe fn new(op: OperationId, resource: u64, fd: RawFd) -> Option<Self> {
+        (fd >= 0 && resource != 0).then_some(Self { op, resource, fd })
     }
 }
 
@@ -51,14 +119,17 @@ pub fn close(fd: OwnedFd) -> io::Result<()> {
 
 /// A local file the kernel owns. A dropped descriptor is closed exactly once
 /// on the reserved cleanup lane; a worker ends normal use with [Self::close].
+/// Its reservation is released only after the close.
 pub struct Descriptor {
     file: Option<File>,
+    reservation: Option<Reservation>,
     lane: Lane,
 }
 impl Descriptor {
-    pub(crate) fn adopt(fd: OwnedFd, lane: Lane) -> Self {
+    pub(crate) fn adopt(fd: OwnedFd, reservation: Reservation, lane: Lane) -> Self {
         Self {
             file: Some(File::from(fd)),
+            reservation: Some(reservation),
             lane,
         }
     }
@@ -71,6 +142,7 @@ impl Descriptor {
         let file = self.file.take().expect("descriptor already closed");
         let synced = if sync { file.sync_all() } else { Ok(()) };
         let closed = (self.lane.close)(OwnedFd::from(file));
+        drop(self.reservation.take());
         synced.and(closed)
     }
 }
@@ -78,8 +150,10 @@ impl Drop for Descriptor {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
             let close = self.lane.close.clone();
+            let reservation = self.reservation.take();
             self.lane.cleanup.run(move || {
                 let _ = close(OwnedFd::from(file));
+                drop(reservation);
             });
         }
     }
@@ -113,12 +187,14 @@ pub struct Opened {
 }
 
 /// Local files for one root. `read` groups the private copies of one read so
-/// that the host keeps only the one the result names.
+/// that the host keeps only the one the result names. The caller reserves
+/// what the descriptor will hold.
 pub trait Local: Send + Sync + 'static {
     fn create(
         &self,
         kind: Create,
         read: u64,
+        reservation: Reservation,
     ) -> impl Future<Output = Result<Opened, FileError>> + Send;
 }
 
@@ -126,15 +202,13 @@ pub trait Local: Send + Sync + 'static {
 mod tests {
     use super::*;
     use crate::{
-        control::{Decision, Notice, OperationId, RequestId},
-        executor::Pools,
+        control::{Decision, Notice, RequestId},
+        executor::{Phase, Pools},
+        files::registry::{Kind, Registry},
         platform::{Child, HostAnswer, HostRequest},
         port::{Port, SystemClock},
     };
-    use std::os::{
-        fd::{FromRawFd, IntoRawFd, RawFd},
-        unix::net::UnixStream,
-    };
+    use std::os::{fd::IntoRawFd, unix::net::UnixStream};
     use std::task::{Context, Waker};
     use tokio::{runtime::Handle, sync::mpsc};
 
@@ -193,9 +267,38 @@ mod tests {
         ran.await.unwrap();
     }
 
-    fn pipe() -> RawFd {
+    /// A descriptor this test owns, as the host's detached one would be.
+    fn handoff(op: OperationId, resource: u64) -> (Handoff, RawFd) {
         let (a, _) = UnixStream::pair().unwrap();
-        a.into_raw_fd()
+        let fd = a.into_raw_fd();
+        // SAFETY: `fd` was just detached here and nothing else owns it.
+        (unsafe { Handoff::new(op, resource, fd) }.unwrap(), fd)
+    }
+
+    /// Records each closed number, then really closes it.
+    fn recording(pools: &Pools, limit: usize) -> (Lane, mpsc::UnboundedReceiver<RawFd>) {
+        let (closing, closes) = mpsc::unbounded_channel::<RawFd>();
+        let lane = Lane::with(
+            pools.cleanup().clone(),
+            limit,
+            Arc::new(move |fd: OwnedFd| {
+                use std::os::fd::AsRawFd;
+                closing.send(fd.as_raw_fd()).unwrap();
+                drop(fd);
+                Ok(())
+            }),
+        );
+        (lane, closes)
+    }
+
+    #[test]
+    fn a_handoff_carries_any_open_descriptor_number() {
+        // SAFETY: none of these is adopted; no descriptor is touched.
+        unsafe {
+            assert!(Handoff::new(ROOT, 5, 0).is_some());
+            assert!(Handoff::new(ROOT, 5, -1).is_none());
+            assert!(Handoff::new(ROOT, 0, 3).is_none());
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -206,35 +309,31 @@ mod tests {
             Arc::new(SystemClock(tokio::time::Instant::now())),
         );
         let pools = Pools::new(Handle::current(), 1, 1, 1);
-        let (closing, mut closes) = mpsc::unbounded_channel::<RawFd>();
-        // Records the closed number without closing standard input.
-        let lane = Lane::with_close(
-            pools.cleanup().clone(),
-            Arc::new(move |fd: OwnedFd| {
-                closing.send(fd.into_raw_fd()).unwrap();
-                Ok(())
-            }),
-        );
+        let (lane, mut closes) = recording(&pools, 8);
+        let owner = Owner::default();
         let mut seen = Vec::new();
         let mut requests = Vec::new();
 
-        // Descriptor 0 is valid. Adoption converts the offer: no Release.
+        // Adoption converts the offer: no Release, and one close.
         let (mut child, id) = offer(&port, 5, &mut seen).await;
-        let descriptor = port.adopt(child.op, 0, lane.clone()).await.unwrap().unwrap();
+        let (handed, fd) = handoff(child.op, 5);
+        let reservation = lane.reserve(&owner).unwrap();
+        let descriptor = port.adopt(handed, reservation, lane.clone()).await.unwrap().unwrap();
         child.armed = false;
         drop(child);
         drop(descriptor);
         settle(&pools).await;
-        assert_eq!(closes.try_recv().ok(), Some(0));
+        assert_eq!(closes.try_recv().ok(), Some(fd));
         drain(&port, &mut seen).await;
         assert_eq!(released(&seen, id), 0);
         requests.push(id);
 
         // Converted, but the waiter is gone before the ledger answers it.
         let (child, id) = offer(&port, 6, &mut seen).await;
-        let fd = pipe();
+        let (handed, fd) = handoff(child.op, 6);
         {
-            let mut adopting = Box::pin(port.adopt(child.op, fd, lane.clone()));
+            let reservation = lane.reserve(&owner).unwrap();
+            let mut adopting = Box::pin(port.adopt(handed, reservation, lane.clone()));
             let polled = adopting.as_mut().poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending());
         }
@@ -248,9 +347,10 @@ mod tests {
 
         // Converted and answered, but never taken.
         let (child, id) = offer(&port, 7, &mut seen).await;
-        let fd = pipe();
+        let (handed, fd) = handoff(child.op, 7);
         {
-            let mut adopting = Box::pin(port.adopt(child.op, fd, lane.clone()));
+            let reservation = lane.reserve(&owner).unwrap();
+            let mut adopting = Box::pin(port.adopt(handed, reservation, lane.clone()));
             let polled = adopting.as_mut().poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending());
             // The ledger runs jobs in order: the answer is now in the channel.
@@ -263,11 +363,24 @@ mod tests {
         assert_eq!(released(&seen, id), 0);
         requests.push(id);
 
-        // Closed after the answer and before adoption: the host keeps it.
+        // A handoff naming another resource is not this offer's: the host keeps it.
         let (child, id) = offer(&port, 8, &mut seen).await;
+        let (handed, fd) = handoff(child.op, 9);
+        let reservation = lane.reserve(&owner).unwrap();
+        assert!(port.adopt(handed, reservation, lane.clone()).await.unwrap().is_none());
+        drop(child);
+        drain(&port, &mut seen).await;
+        assert_eq!(released(&seen, id), 1);
+        // SAFETY: the host closes what it still owns.
+        drop(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+        requests.push(id);
+
+        // Closed after the answer and before adoption: the host keeps it.
+        let (child, id) = offer(&port, 10, &mut seen).await;
         port.cancel(child.op).await.unwrap();
-        let fd = pipe();
-        assert!(port.adopt(child.op, fd, lane.clone()).await.unwrap().is_none());
+        let (handed, fd) = handoff(child.op, 10);
+        let reservation = lane.reserve(&owner).unwrap();
+        assert!(port.adopt(handed, reservation, lane.clone()).await.unwrap().is_none());
         drop(child);
         drain(&port, &mut seen).await;
         assert_eq!(released(&seen, id), 1);
@@ -281,7 +394,7 @@ mod tests {
             .collect();
         assert!(matches!(order.as_slice(), [Notice::Release { .. }, Notice::Terminal { .. }]));
         // SAFETY: the host closes what it still owns.
-        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        drop(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) });
         requests.push(id);
 
         // Refused before the answer: the handoff is refused and the kernel never adopts.
@@ -300,7 +413,7 @@ mod tests {
         let _ = asking.await;
         port.cancel(id.owner).await.unwrap();
         assert_eq!(
-            port.host_answer(id, HostAnswer::Relay { resource: 9, port: 1 })
+            port.host_answer(id, HostAnswer::Relay { resource: 11, port: 1 })
                 .await
                 .unwrap(),
             Decision::Rejected
@@ -308,35 +421,75 @@ mod tests {
         drain(&port, &mut seen).await;
         assert!(seen.contains(&Notice::Handoff {
             id,
-            resource: 9,
+            resource: 11,
             accepted: false
         }));
         requests.push(id);
 
-        // Every request returns its slot once disposed.
+        // Every request returns its slot once disposed; no reservation is left.
         settle(&pools).await;
         assert!(closes.try_recv().is_err());
         for id in requests {
             assert!(port.dispose(id.owner).await.unwrap(), "{id:?}");
             assert_eq!(port.operation(id.owner).await.unwrap(), None);
         }
+        owner.revoke();
+        assert_eq!(owner.phase(), Phase::Reclaimed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_root_keeps_its_quota_until_its_descriptor_is_closed() {
+        let pools = Pools::new(Handle::current(), 1, 1, 1);
+        let (lane, mut closes) = recording(&pools, 1);
+        let files = Registry::default();
+        let owner = files.admit(ROOT, Kind::Page).unwrap();
+        let reservation = lane.reserve(&owner).unwrap();
+        let (a, _) = UnixStream::pair().unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&a);
+        let descriptor = Descriptor::adopt(OwnedFd::from(a), reservation, lane.clone());
+        // The budget is spent until that descriptor is closed.
+        assert_eq!(lane.reserve(&Owner::default()).err(), Some(FileError::Busy));
+        // A stuck close holds the lane.
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        pools.cleanup().run(move || gate.recv().unwrap());
+        drop(descriptor);
+        files.cancel(ROOT);
+        assert_eq!(owner.phase(), Phase::WorkersExited);
+        let draining = files.drain(ROOT);
+        tokio::pin!(draining);
+        assert!(
+            draining
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        open.send(()).unwrap();
+        assert!(draining.await);
+        assert_eq!(closes.try_recv().ok(), Some(fd));
+        assert!(closes.try_recv().is_err());
+        assert!(lane.reserve(&Owner::default()).is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_close_fails_the_write() {
         let pools = Pools::new(Handle::current(), 1, 1, 1);
-        let lane = Lane::with_close(
+        let owner = Owner::default();
+        let lane = Lane::with(
             pools.cleanup().clone(),
+            2,
             Arc::new(|fd: OwnedFd| {
                 drop(fd);
                 Err(io::Error::other("injected"))
             }),
         );
         let (a, _) = UnixStream::pair().unwrap();
-        let descriptor = Descriptor::adopt(OwnedFd::from(a), lane.clone());
+        let descriptor = Descriptor::adopt(OwnedFd::from(a), lane.reserve(&owner).unwrap(), lane.clone());
         assert!(descriptor.close(false).is_err());
+        let lane = Lane::new(pools.cleanup().clone());
         let (a, _) = UnixStream::pair().unwrap();
-        let descriptor = Descriptor::adopt(OwnedFd::from(a), Lane::new(pools.cleanup().clone()));
+        let descriptor = Descriptor::adopt(OwnedFd::from(a), lane.reserve(&owner).unwrap(), lane);
         assert!(descriptor.close(false).is_ok());
+        owner.revoke();
+        assert_eq!(owner.phase(), Phase::Reclaimed);
     }
 }

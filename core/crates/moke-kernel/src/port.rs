@@ -218,26 +218,31 @@ impl Port {
         })
         .await
     }
-    /// Adopts the descriptor `fd` that the host handed over with the offer of
-    /// `op`. The ledger action that converts the offer also takes ownership,
-    /// so a waiter that is gone by then leaves the close to the dropped
-    /// descriptor. `None` when the request was already closed: its Release is
-    /// queued and `fd` stays the host's.
-    pub async fn adopt(
+    /// Adopts the descriptor of `handoff`. The ledger action that converts
+    /// the offer naming its resource also takes ownership, so a waiter that
+    /// is gone by then leaves the close to the dropped descriptor, which keeps
+    /// `reservation` until it is closed. `None` when that offer is closed or
+    /// names another resource: its Release follows and the host keeps the
+    /// descriptor.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "The local file requests adopt through it.")
+    )]
+    pub(crate) async fn adopt(
         &self,
-        op: OperationId,
-        fd: i32,
+        handoff: crate::files::local::Handoff,
+        reservation: crate::files::local::Reservation,
         lane: crate::files::local::Lane,
     ) -> Result<Option<crate::files::local::Descriptor>, Closed> {
         use std::os::fd::{FromRawFd, OwnedFd};
         self.dispatch(move |l, _| {
-            if fd < 0 || !l.finish_ticket(op, true) {
+            if !l.adopt_offer(handoff.op, handoff.resource) {
                 return None;
             }
-            // SAFETY: the host detached `fd` and handed it over with this
-            // offer; converting the offer leaves the kernel its only owner.
-            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            Some(crate::files::local::Descriptor::adopt(fd, lane))
+            // SAFETY: `Handoff::new` bound this descriptor to the delivered
+            // offer; converting that offer leaves the kernel its only owner.
+            let fd = unsafe { OwnedFd::from_raw_fd(handoff.fd) };
+            Some(crate::files::local::Descriptor::adopt(fd, reservation, lane))
         })
         .await
     }
