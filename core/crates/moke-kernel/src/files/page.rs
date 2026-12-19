@@ -486,30 +486,31 @@ impl<C: Connector, L: Local> Actor<C, L> {
         }
     }
 
-    /// A read-only precheck that may reconnect once, then `mutate` once.
-    async fn change<T, P, PF, M, MF>(&self, precheck: P, mutate: M) -> Result<T, FileError>
+    /// A read-only precheck that may reconnect once, then `mutate` once
+    /// with what the precheck saw.
+    async fn change<T, V, P, PF, M, MF>(&self, precheck: P, mutate: M) -> Result<T, FileError>
     where
         P: Fn(Arc<C::Remote>) -> PF,
-        PF: Future<Output = Result<(), FileError>>,
-        M: FnOnce(Arc<C::Remote>) -> MF,
+        PF: Future<Output = Result<V, FileError>>,
+        M: FnOnce(Arc<C::Remote>, V) -> MF,
         MF: Future<Output = Result<T, FileError>>,
     {
         let checked = async {
             let remote = self.client().await?;
-            precheck(remote.clone()).await?;
-            Ok(remote)
+            let seen = precheck(remote.clone()).await?;
+            Ok((remote, seen))
         };
-        let remote = match checked.await {
-            Ok(remote) => remote,
+        let (remote, seen) = match checked.await {
+            Ok(checked) => checked,
             Err(error) if self.retryable(&error, &|| true) => {
                 self.retire();
                 let remote = self.client().await?;
-                precheck(remote.clone()).await?;
-                remote
+                let seen = precheck(remote.clone()).await?;
+                (remote, seen)
             }
             Err(error) => return Err(error),
         };
-        mutate(remote).await
+        mutate(remote, seen).await
     }
 
     async fn serve(&self, job: Job) {
@@ -616,7 +617,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let parent = parent.clone();
                         async move { r.lstat(&parent).await.map(|_| ()).map_err(operation) }
                     },
-                    |r| async move {
+                    |r, _| async move {
                         r.mkdir(&path, None).await.map_err(operation)?;
                         Ok(Changed::Done)
                     },
@@ -633,7 +634,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let dir = dir.clone();
                         async move { r.lstat(&dir).await.map(|_| ()).map_err(operation) }
                     },
-                    |r| create(r, join_remote_path(&dir, &name)),
+                    |r, _| create(r, join_remote_path(&dir, &name)),
                 )
                 .await
             }
@@ -660,7 +661,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let old = source.clone();
                         async move { r.lstat(&old).await.map(|_| ()).map_err(operation) }
                     },
-                    |r| async move {
+                    |r, _| async move {
                         r.rename(&old, &new, false).await.map_err(operation)?;
                         Ok(Changed::Path(new))
                     },
@@ -676,12 +677,17 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 self.change(
                     move |r| {
                         let path = target.clone();
-                        async move { r.lstat(&path).await.map(|_| ()).map_err(operation) }
+                        async move { r.lstat(&path).await.map_err(operation) }
                     },
-                    |r| async move {
+                    |r, entry: SftpAttrs| async move {
                         if is_link || !is_dir {
                             r.remove(&path).await.map_err(operation)?;
                         } else {
+                            // Only the real directory the user confirmed is
+                            // traversed, never what replaced it since.
+                            if entry_kind(entry.mode) != EntryKind::Directory {
+                                return Err(replaced());
+                            }
                             delete_tree(&*r, path, 0).await?;
                         }
                         Ok(Changed::Done)
@@ -696,7 +702,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let path = path.clone();
                         async move { lstat_or_none(&*r, &path).await.map(|_| ()) }
                     },
-                    |r| async move { Ok(Changed::Saved(r.save_text(request).await)) },
+                    |r, _| async move { Ok(Changed::Saved(r.save_text(request).await)) },
                 )
                 .await
             }
@@ -1079,6 +1085,11 @@ async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Vec<Entry>, Fil
     Ok(entries)
 }
 
+/// An entry is no longer what the user confirmed.
+fn replaced() -> FileError {
+    operation(SshError::Sftp { status: FAILURE })
+}
+
 fn missing(error: &SshError) -> bool {
     matches!(error, SshError::Sftp { status } if *status == NO_SUCH_FILE)
 }
@@ -1181,6 +1192,12 @@ async fn delete_tree<R: Remote>(remote: &R, dir: String, depth: usize) -> Result
         }
         let path = join_remote_path(&dir, &child.name);
         if entry_kind(child.attrs.mode) == EntryKind::Directory {
+            // The listing may be older than the entry: enter only a directory
+            // that is still real, without following a link.
+            let now = remote.lstat(&path).await.map_err(operation)?;
+            if entry_kind(now.mode) != EntryKind::Directory {
+                return Err(replaced());
+            }
             Box::pin(delete_tree(remote, path, depth + 1)).await?;
         } else {
             remote.remove(&path).await.map_err(operation)?;
@@ -1546,6 +1563,35 @@ mod tests {
         assert_eq!(log.last().unwrap(), "rmdir /home/u/t");
         assert!(log.contains(&"remove /home/u/t/l".to_owned()));
         assert!(fs.node("/etc/passwd").is_some());
+        // A directory the user saw that is a link now is not traversed.
+        fs.dir("/home/u/v");
+        fs.link("/home/u/v", "/etc");
+        let opened = fs.calls("opendir");
+        assert!(matches!(
+            *delete(10, "/home/u/v", true, false).await,
+            Err(FileError::Operation { .. })
+        ));
+        assert_eq!(fs.calls("opendir"), opened);
+        assert!(matches!(fs.node("/home/u/v"), Some(crate::files::fake::Node::Link { .. })));
+        // Nor is a child that became a link after its directory was listed.
+        fs.dir("/home/u/w");
+        fs.dir("/home/u/w/c");
+        fs.file("/home/u/w/c/f", b"");
+        let opened = fs.calls("opendir");
+        let looked = fs.calls("lstat");
+        fs.hold("readdir");
+        let deleting = tokio::spawn(delete(11, "/home/u/w", true, false));
+        fs.entered("readdir", 1 + fs.calls("readdir")).await;
+        fs.hold("lstat");
+        fs.release("readdir");
+        // The precheck looked once; this look is the one before entering the child.
+        fs.entered("lstat", looked + 2).await;
+        fs.link("/home/u/w/c", "/etc");
+        fs.release("lstat");
+        assert!(matches!(*deleting.await.unwrap(), Err(FileError::Operation { .. })));
+        assert_eq!(fs.calls("opendir"), opened + 1);
+        assert!(fs.node("/etc/passwd").is_some());
+        assert!(!fs.log().iter().any(|l| l.contains("/etc")));
         // A link to a directory is removed itself.
         fs.link("/home/u/l", "/etc");
         assert!(matches!(*delete(2, "/home/u/l", true, true).await, Ok(Changed::Done)));
