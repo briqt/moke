@@ -186,10 +186,22 @@ pub struct VtRecognition {
     pub hit: Option<TextHit>,
 }
 
-#[derive(uniffi::Record)]
+/// The grid coordinate basis that rows in outside evidence refer to.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VtBasis {
+    pub alternate: bool,
+    pub screen_epoch: i64,
+    pub history_generation: i64,
+    pub shift: i64,
+}
+
+#[derive(uniffi::Record, Clone)]
 pub struct VtEvidence {
     pub directories: Vec<DirectoryEvidence>,
     pub pane_lines: Option<PaneLines>,
+    /// Required by gesture-held selections, which drop evidence without it.
+    #[uniffi(default = None)]
+    pub basis: Option<VtBasis>,
 }
 
 #[derive(uniffi::Enum)]
@@ -531,6 +543,9 @@ fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
     }
 }
 
+/// Gesture-held selection exports, beside the classifier they share.
+#[path = "selection.rs"]
+pub(crate) mod selection;
 #[path = "terminal.rs"]
 pub(crate) mod terminal;
 fn action_for(overlay: VtOverlay) -> Result<Overlay, VtError> {

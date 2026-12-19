@@ -37,7 +37,7 @@ fn append(rows: &mut Vec<TextRow>, y: i32, c: &Cell, wrapped: bool) -> Result<()
     row.text.push_str(text);
     Ok(())
 }
-fn evidence_bounds(e: &VtEvidence, stamp: &VtFrameStamp, history: i32) -> Result<(), VtError> {
+fn evidence_bounds(e: &VtEvidence, columns: i32, rows: i32, history: i32) -> Result<(), VtError> {
     if e.directories.len() > 65536
         || e.directories.iter().map(|d| d.path.len()).sum::<usize>() > 1 << 20
     {
@@ -50,9 +50,9 @@ fn evidence_bounds(e: &VtEvidence, stamp: &VtFrameStamp, history: i32) -> Result
         if p.lines.len() > 255 || p.lines.iter().map(String::len).sum::<usize>() > 1 << 18 {
             return Err(VtError::Limit);
         }
-        if !(-history..stamp.terminal_rows).contains(&p.top_row)
+        if !(-history..rows).contains(&p.top_row)
             || p.left_col < 0
-            || p.right_col > stamp.columns
+            || p.right_col > columns
             || p.left_col >= p.right_col
         {
             return Err(VtError::Bounds);
@@ -130,6 +130,16 @@ fn explicit_hit(
     }
 }
 
+/// What classification needs besides the window and the touch.
+pub(super) struct Context {
+    pub identity: SelectionStamp,
+    pub columns: i32,
+    pub terminal_rows: i32,
+    /// Rows beyond either window edge were left out as unproven.
+    pub cut_above: bool,
+    pub cut_below: bool,
+}
+
 pub(super) fn hit(
     window: RecognitionWindow,
     stamp: VtFrameStamp,
@@ -137,16 +147,69 @@ pub(super) fn hit(
     caps: SelectionCaps,
     evidence: VtEvidence,
 ) -> Result<VtRecognition, VtError> {
-    evidence_bounds(&evidence, &stamp, window.history)?;
-    let identity = SelectionStamp {
-        session_id: stamp.session_id,
-        binding: stamp.binding,
-        alternate: stamp.alternate,
-        screen_epoch: stamp.screen_epoch,
-        generation: stamp.history_generation,
-        shift: stamp.shift,
-        version: stamp.text_version,
+    let context = Context {
+        columns: stamp.columns,
+        terminal_rows: stamp.terminal_rows,
+        identity: SelectionStamp {
+            session_id: stamp.session_id,
+            binding: stamp.binding,
+            alternate: stamp.alternate,
+            screen_epoch: stamp.screen_epoch,
+            generation: stamp.history_generation,
+            shift: stamp.shift,
+            version: stamp.text_version,
+        },
+        cut_above: false,
+        cut_below: false,
     };
+    classify(&window, context, p, caps, evidence)
+}
+
+/// A hit touching a row next to a cut edge may continue into rows that were
+/// never shown, so it only offers copying.
+pub(super) fn classify(
+    window: &RecognitionWindow,
+    context: Context,
+    p: Point,
+    caps: SelectionCaps,
+    evidence: VtEvidence,
+) -> Result<VtRecognition, VtError> {
+    let last = window.first + window.rows.len() as i32 - 1;
+    let (above, below) = (context.cut_above, context.cut_below);
+    let edge = move |row: i32| (above && row == window.first) || (below && row == last);
+    let mut result = recognize(window, context, p, caps, evidence)?;
+    if let Some(hit) = &mut result.hit {
+        let candidates = hit.candidates.iter().flat_map(|c| &c.spans);
+        if hit.spans.iter().chain(candidates).any(|s| edge(s.row)) {
+            let copy = |a: &TextAction| {
+                !matches!(
+                    a,
+                    TextAction::Open | TextAction::ForwardOpen | TextAction::Preview
+                )
+            };
+            hit.actions.retain(copy);
+            for candidate in &mut hit.candidates {
+                candidate.actions.retain(copy);
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn recognize(
+    window: &RecognitionWindow,
+    context: Context,
+    p: Point,
+    caps: SelectionCaps,
+    evidence: VtEvidence,
+) -> Result<VtRecognition, VtError> {
+    evidence_bounds(
+        &evidence,
+        context.columns,
+        context.terminal_rows,
+        window.history,
+    )?;
+    let identity = context.identity;
     let center = (p.row - window.first) as usize;
     let mut first = center;
     while first > 0 && window.rows[first - 1].wrapped {
@@ -257,7 +320,7 @@ pub(super) fn hit(
         }
     } else if window.first != -window.history {
         TextEdge::Cut
-    } else if stamp.shift == i64::from(window.history) {
+    } else if identity.shift == i64::from(window.history) {
         TextEdge::Start
     } else {
         TextEdge::Margin
@@ -281,7 +344,7 @@ pub(super) fn hit(
     }
     let snapshot = TextSnapshot {
         stamp: identity,
-        columns: stamp.columns,
+        columns: context.columns,
         touch_row: p.row,
         touch_col: p.col.into(),
         left,
@@ -373,6 +436,7 @@ mod tests {
             VtEvidence {
                 directories: vec![],
                 pane_lines: None,
+                basis: None,
             },
         )
     }
