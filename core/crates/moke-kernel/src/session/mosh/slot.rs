@@ -1,0 +1,331 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The control connection of one mosh session: connected on demand, shared
+//! by commands and forwards, retired when idle or unresponsive.
+use crate::session::{Hold, Io, Lend};
+use moke_ssh::{ExecOutcome, SshError, SshSession};
+use std::{
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// A connection as the slot sees it.
+pub(crate) trait Conn: Send + Sync + 'static {
+    fn alive(&self) -> bool;
+    /// All bytes received so far, including forwarded traffic.
+    fn received(&self) -> u64;
+    fn ping(self: Arc<Self>) -> Io<bool>;
+    fn close(&self);
+    /// Runs one command while `permit` covers its channel, including a late
+    /// open. `Err` when the command stalled or the transport failed; a
+    /// refused channel is a reply.
+    fn run(self: Arc<Self>, script: String, permit: OwnedSemaphorePermit)
+    -> Io<Result<Option<String>, ()>>;
+}
+
+impl Conn for SshSession {
+    fn alive(&self) -> bool {
+        SshSession::alive(self)
+    }
+    fn received(&self) -> u64 {
+        self.received_bytes()
+    }
+    fn ping(self: Arc<Self>) -> Io<bool> {
+        Box::pin(async move { SshSession::ping(&self).await })
+    }
+    fn close(&self) {
+        SshSession::close(self);
+    }
+    fn run(
+        self: Arc<Self>,
+        script: String,
+        permit: OwnedSemaphorePermit,
+    ) -> Io<Result<Option<String>, ()>> {
+        Box::pin(async move {
+            let (channel, _permit) = match self.open_exec_holding(permit).await {
+                Ok(opened) => opened,
+                Err(SshError::Io { .. } | SshError::Cancelled) => return Err(()),
+                Err(_) => return Ok(None),
+            };
+            match channel.run(&script, Duration::from_secs(10), false).await {
+                Ok(ExecOutcome::Closed {
+                    exit_status: Some(0),
+                    stdout,
+                    ..
+                }) => Ok(stdout),
+                Ok(ExecOutcome::Closed { .. }) => Ok(None),
+                Ok(ExecOutcome::StillOpen) | Err(_) => Err(()),
+            }
+        })
+    }
+}
+
+pub(crate) type Dial<C> = Box<dyn Fn() -> Io<Option<Arc<C>>> + Send + Sync>;
+
+struct State<C> {
+    current: Option<Arc<C>>,
+    holds: usize,
+    busy: usize,
+    closed: bool,
+    timer: u64,
+}
+
+pub(crate) struct Slot<C: Conn> {
+    me: Weak<Self>,
+    state: Mutex<State<C>>,
+    dialing: tokio::sync::Mutex<()>,
+    dial: Dial<C>,
+    /// Shared by command channels and forwards on this connection.
+    openings: Arc<Semaphore>,
+    idle: Duration,
+    handle: tokio::runtime::Handle,
+}
+
+impl<C: Conn> Slot<C> {
+    pub(crate) fn new(
+        dial: Dial<C>,
+        openings: usize,
+        idle: Duration,
+        handle: tokio::runtime::Handle,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            state: Mutex::new(State {
+                current: None,
+                holds: 0,
+                busy: 0,
+                closed: false,
+                timer: 0,
+            }),
+            dialing: tokio::sync::Mutex::new(()),
+            dial,
+            openings: Arc::new(Semaphore::new(openings)),
+            idle,
+            handle,
+        })
+    }
+
+    /// Adopts an already authenticated connection.
+    pub(crate) fn put(&self, conn: Arc<C>) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || state.current.is_some() {
+            drop(state);
+            conn.close();
+            return;
+        }
+        state.current = Some(conn);
+        self.schedule(&mut state);
+    }
+
+    /// Removes the connection without closing it. The caller closes it.
+    pub(crate) fn take(&self) -> Option<Arc<C>> {
+        let mut state = self.state.lock().unwrap();
+        state.timer += 1;
+        state.holds = 0;
+        state.current.take()
+    }
+
+    /// Closes the slot. A connection that arrives later is closed at once.
+    pub(crate) fn close(&self) {
+        let current = {
+            let mut state = self.state.lock().unwrap();
+            state.closed = true;
+            state.timer += 1;
+            state.holds = 0;
+            state.current.take()
+        };
+        if let Some(conn) = current {
+            conn.close();
+        }
+    }
+
+    async fn connection(&self) -> Option<Arc<C>> {
+        let live = |state: &State<C>| {
+            state
+                .current
+                .as_ref()
+                .filter(|c| c.alive())
+                .cloned()
+        };
+        {
+            let state = self.state.lock().unwrap();
+            if state.closed {
+                return None;
+            }
+            if let Some(conn) = live(&state) {
+                return Some(conn);
+            }
+        }
+        let _dialing = self.dialing.lock().await;
+        let stale = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return None;
+            }
+            if let Some(conn) = live(&state) {
+                return Some(conn);
+            }
+            state.holds = 0;
+            state.current.take()
+        };
+        if let Some(conn) = stale {
+            conn.close();
+        }
+        let fresh = (self.dial)().await?;
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            drop(state);
+            fresh.close();
+            return None;
+        }
+        state.current = Some(fresh.clone());
+        Some(fresh)
+    }
+
+    /// Starts the idle timer once nothing uses the connection.
+    fn schedule(&self, state: &mut State<C>) {
+        if state.closed || state.busy > 0 || state.holds > 0 || state.current.is_none() {
+            return;
+        }
+        state.timer += 1;
+        let timer = state.timer;
+        let (Some(slot), idle) = (self.me.upgrade(), self.idle) else {
+            return;
+        };
+        // A hold may be released on any thread.
+        self.handle.spawn(async move {
+            tokio::time::sleep(idle).await;
+            let expired = {
+                let mut state = slot.state.lock().unwrap();
+                if state.timer != timer || state.busy > 0 || state.holds > 0 {
+                    return;
+                }
+                state.current.take()
+            };
+            if let Some(conn) = expired {
+                conn.close();
+            }
+        });
+    }
+
+    /// A stalled command retires its connection unless a forward still
+    /// shows it is answering. A late reply cannot pin a replacement.
+    async fn check(&self, conn: &Arc<C>, before: u64) {
+        let borrowed = {
+            let state = self.state.lock().unwrap();
+            state.holds > 0
+                && state
+                    .current
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(c, conn))
+        };
+        if borrowed && conn.alive() {
+            let responsive = conn.received() != before
+                || conn.clone().ping().await
+                || conn.received() != before;
+            if responsive && conn.alive() {
+                return;
+            }
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state
+                .current
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, conn))
+            {
+                return;
+            }
+            state.current = None;
+            state.holds = 0;
+            state.timer += 1;
+        }
+        conn.close();
+    }
+
+    pub(crate) async fn run(&self, script: String) -> Option<String> {
+        struct Busy<'a, C: Conn>(&'a Slot<C>);
+        impl<C: Conn> Drop for Busy<'_, C> {
+            fn drop(&mut self) {
+                let mut state = self.0.state.lock().unwrap();
+                state.busy -= 1;
+                self.0.schedule(&mut state);
+            }
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            state.busy += 1;
+            state.timer += 1;
+        }
+        let _busy = Busy(self);
+        let conn = self.connection().await?;
+        let before = conn.received();
+        let permit = self.openings.clone().acquire_owned().await.ok()?;
+        match conn.clone().run(script, permit).await {
+            Ok(output) => output,
+            Err(()) => {
+                self.check(&conn, before).await;
+                None
+            }
+        }
+    }
+
+    pub(crate) async fn borrow(&self) -> Option<(Arc<C>, Hold)> {
+        struct Holding<C: Conn> {
+            slot: Weak<Slot<C>>,
+            conn: Arc<C>,
+        }
+        impl<C: Conn> Drop for Holding<C> {
+            fn drop(&mut self) {
+                let Some(slot) = self.slot.upgrade() else {
+                    return;
+                };
+                let mut state = slot.state.lock().unwrap();
+                if state.holds > 0
+                    && state
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| Arc::ptr_eq(c, &self.conn))
+                {
+                    state.holds -= 1;
+                    slot.schedule(&mut state);
+                }
+            }
+        }
+        let conn = self.connection().await?;
+        let mut state = self.state.lock().unwrap();
+        if state.closed
+            || !state
+                .current
+                .as_ref()
+                .is_some_and(|c| Arc::ptr_eq(c, &conn))
+        {
+            return None;
+        }
+        state.holds += 1;
+        state.timer += 1;
+        let hold: Hold = Box::new(Holding {
+            slot: self.me.clone(),
+            conn: conn.clone(),
+        });
+        Some((conn, hold))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current(&self) -> Option<Arc<C>> {
+        self.state.lock().unwrap().current.clone()
+    }
+}
+
+impl Lend for Slot<SshSession> {
+    fn command(&self, script: String) -> Io<Option<String>> {
+        let slot = self.me.upgrade();
+        Box::pin(async move { slot?.run(script).await })
+    }
+    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+        let slot = self.me.upgrade();
+        Box::pin(async move { slot?.borrow().await })
+    }
+}

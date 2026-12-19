@@ -588,3 +588,157 @@ mod process {
         );
     }
 }
+
+mod control {
+    use super::super::slot::{Conn, Slot};
+    use crate::session::Io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::{OwnedSemaphorePermit, watch};
+
+    #[derive(Default)]
+    struct Fake {
+        dead: AtomicBool,
+        received: AtomicU64,
+        answers_ping: AtomicBool,
+        closes: AtomicUsize,
+        /// Commands wait until released, then stall unless told to answer.
+        release: watch::Sender<bool>,
+        stall: AtomicBool,
+        /// Inbound traffic that arrives while a command waits.
+        traffic: AtomicBool,
+    }
+    impl Conn for Fake {
+        fn alive(&self) -> bool {
+            !self.dead.load(Ordering::Acquire)
+        }
+        fn received(&self) -> u64 {
+            self.received.load(Ordering::Acquire)
+        }
+        fn ping(self: Arc<Self>) -> Io<bool> {
+            Box::pin(async move { self.answers_ping.load(Ordering::Acquire) })
+        }
+        fn close(&self) {
+            self.closes.fetch_add(1, Ordering::AcqRel);
+            self.dead.store(true, Ordering::Release);
+        }
+        fn run(
+            self: Arc<Self>,
+            script: String,
+            _permit: OwnedSemaphorePermit,
+        ) -> Io<Result<Option<String>, ()>> {
+            Box::pin(async move {
+                let _ = self.release.subscribe().wait_for(|v| *v).await;
+                if self.traffic.load(Ordering::Acquire) {
+                    self.received.fetch_add(1, Ordering::AcqRel);
+                }
+                if self.stall.load(Ordering::Acquire) {
+                    Err(())
+                } else {
+                    Ok(Some(script))
+                }
+            })
+        }
+    }
+
+    fn slot(dials: watch::Sender<Vec<Arc<Fake>>>, gate: watch::Receiver<bool>) -> Arc<Slot<Fake>> {
+        Slot::new(
+            Box::new(move || {
+                let dials = dials.clone();
+                let mut gate = gate.clone();
+                Box::pin(async move {
+                    let _ = gate.wait_for(|v| *v).await;
+                    let conn = Arc::new(Fake::default());
+                    conn.release.send_replace(true);
+                    dials.send_modify(|d| d.push(conn.clone()));
+                    Some(conn)
+                })
+            }),
+            8,
+            Duration::from_secs(45),
+            tokio::runtime::Handle::current(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_command_retires_a_silent_connection_but_keeps_an_answering_one() {
+        let (dials, _seen) = watch::channel(Vec::new());
+        let slot = slot(dials.clone(), watch::channel(true).1);
+        let first = Arc::new(Fake::default());
+        first.stall.store(true, Ordering::Release);
+        first.traffic.store(true, Ordering::Release);
+        first.release.send_replace(true);
+        slot.put(first.clone());
+        // Traffic during the command proves the borrowed connection still answers.
+        let (_, hold) = slot.borrow().await.unwrap();
+        assert_eq!(slot.run("a".into()).await, None);
+        assert!(Arc::ptr_eq(&slot.current().unwrap(), &first));
+        assert_eq!(first.closes.load(Ordering::Acquire), 0);
+        // Silent and unanswered: the connection is retired.
+        first.traffic.store(false, Ordering::Release);
+        assert_eq!(slot.run("b".into()).await, None);
+        assert_eq!(first.closes.load(Ordering::Acquire), 1);
+        assert!(slot.current().is_none());
+        // The next command dials a replacement; the old hold cannot release it.
+        assert_eq!(slot.run("c".into()).await.as_deref(), Some("c"));
+        let second = dials.borrow()[0].clone();
+        let (_, kept) = slot.borrow().await.unwrap();
+        drop(hold);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(second.closes.load(Ordering::Acquire), 0);
+        drop(kept);
+        // Let the idle timer start before time moves.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(46)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(second.closes.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idleness_starts_only_after_the_last_command_and_hold() {
+        let (dials, _seen) = watch::channel(Vec::new());
+        let slot = slot(dials, watch::channel(true).1);
+        let conn = Arc::new(Fake::default());
+        slot.put(conn.clone());
+        let (_, hold) = slot.borrow().await.unwrap();
+        let running = tokio::spawn({
+            let slot = slot.clone();
+            async move { slot.run("x".into()).await }
+        });
+        tokio::task::yield_now().await;
+        // The last hold ends while a command still runs.
+        drop(hold);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(conn.closes.load(Ordering::Acquire), 0);
+        conn.release.send_replace(true);
+        assert_eq!(running.await.unwrap().as_deref(), Some("x"));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(44)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(conn.closes.load(Ordering::Acquire), 0);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(conn.closes.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_arrives_after_closing_is_closed() {
+        let (dials, seen) = watch::channel(Vec::new());
+        let (open, gate) = watch::channel(false);
+        let slot = slot(dials, gate);
+        let pending = tokio::spawn({
+            let slot = slot.clone();
+            async move { slot.run("late".into()).await }
+        });
+        tokio::task::yield_now().await;
+        slot.close();
+        open.send_replace(true);
+        assert_eq!(pending.await.unwrap(), None);
+        let late = seen.borrow()[0].clone();
+        assert_eq!(late.closes.load(Ordering::Acquire), 1);
+        assert!(slot.borrow().await.is_none());
+    }
+}

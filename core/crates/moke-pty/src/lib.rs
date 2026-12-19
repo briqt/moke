@@ -343,6 +343,10 @@ mod unix {
                 libc::_exit(1);
             }
             let _ = libc::ioctl(pts, libc::TIOCSCTTY as IoctlReq, 0 as libc::c_int);
+            // Some systems ignore a size set on the master before the slave
+            // opens. Setting it here as well means the program never starts
+            // with an empty window.
+            let _ = libc::ioctl(pts, libc::TIOCSWINSZ as IoctlReq, &ws);
 
             if libc::dup2(pts, 0) < 0 || libc::dup2(pts, 1) < 0 || libc::dup2(pts, 2) < 0 {
                 libc::_exit(1);
@@ -701,6 +705,35 @@ mod tests {
         let code = wait_for(sub.pid).expect("wait_for killed child");
         close_fd(sub.master_fd);
         assert_eq!(code, -libc::SIGKILL);
+    }
+
+    #[test]
+    fn a_child_starts_with_the_requested_window_size() {
+        let sub = spawn_subprocess(
+            "/bin/sh",
+            "/tmp",
+            &["sh".into(), "-c".into(), "stty size".into()],
+            &["PATH=/usr/bin:/bin".into()],
+            30,
+            100,
+            9,
+            18,
+        )
+        .expect("spawn sh");
+        let mut file = unsafe { std::fs::File::from_raw_fd(sub.master_fd) };
+        let (mut out, mut buf) = (Vec::new(), [0u8; 256]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match read_bounded(&mut file, sub.pid, deadline, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => reap_and_fail(sub.pid, &format!("unexpected read error: {e}")),
+            }
+        }
+        drop(file);
+        assert_eq!(wait_for(sub.pid).expect("wait_for"), 0);
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "30 100");
     }
 
     #[test]

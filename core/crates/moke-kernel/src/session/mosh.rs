@@ -3,12 +3,635 @@
 
 //! The mosh link: an SSH bootstrap, a resource guard, an on-demand control
 //! connection and a replaceable local client.
-// The link is wired in by a later step; until then only tests use it.
-#![allow(dead_code)]
 mod client;
 mod guard;
+#[cfg(all(test, unix))]
+mod it;
 #[cfg(unix)]
 mod pty;
 mod remote;
+mod slot;
 #[cfg(test)]
 mod tests;
+
+use super::*;
+use crate::platform::{Child, DialApproval, Progress};
+use client::{ClientEvent, Endpoint, Launch, Launcher, Lifecycle, Reclaim};
+use guard::{Effect, Event, Guard};
+use moke_domain::{RouteNetworkConfig, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
+use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
+pub use remote::MoshText;
+use slot::Slot;
+use std::sync::Mutex;
+
+/// The packaged client: executable, working directory and environment.
+pub struct MoshClient {
+    pub program: String,
+    pub cwd: String,
+    pub env: Vec<String>,
+}
+
+/// How a mosh terminal starts, besides its seed.
+pub struct MoshOptions {
+    pub startup: Option<String>,
+    pub observer: Option<String>,
+    pub suppress_login: bool,
+    /// `None` when no client is packaged.
+    pub client: Option<MoshClient>,
+    pub text: MoshText,
+}
+
+const BOOTSTRAP: Duration = Duration::from_secs(10);
+const IDLE: Duration = Duration::from_secs(45);
+const LOGIN_DELAY: Duration = Duration::from_millis(1500);
+/// Command channels and forwards one control connection may have opening.
+const OPENINGS: usize = 8;
+
+/// Test seams: pauses at decision points and the launched instance.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Hooks {
+    pub(crate) before_commit: Option<Gate>,
+    pub(crate) after_commit: Option<Gate>,
+    pub(crate) instance: std::sync::Mutex<Option<String>>,
+    pub(crate) slot: std::sync::Mutex<Option<Arc<Slot<SshSession>>>>,
+}
+#[cfg(test)]
+pub(crate) struct Gate {
+    pub(crate) reached: watch::Sender<bool>,
+    pub(crate) release: watch::Receiver<bool>,
+}
+#[cfg(test)]
+impl Gate {
+    async fn pass(&self) {
+        self.reached.send_replace(true);
+        let mut release = self.release.clone();
+        let _ = release.wait_for(|v| *v).await;
+    }
+}
+#[cfg(not(test))]
+#[derive(Default)]
+pub(crate) struct Hooks;
+
+/// Shared by the connector, the bootstrap task, the client and the guard task.
+struct Cell {
+    guard: Mutex<Guard>,
+    work: mpsc::UnboundedSender<Effect>,
+    relay: Mutex<Option<Child>>,
+}
+impl Cell {
+    fn report(&self, event: Event) {
+        let effects = self.guard.lock().unwrap().apply(event);
+        for effect in effects {
+            let _ = self.work.send(effect);
+        }
+    }
+}
+impl Lifecycle for Cell {
+    fn spawned(&self) {}
+    fn exited(&self, status: i32) {
+        self.report(Event::Exited(status));
+    }
+    fn reclaimed(&self) {
+        self.report(Event::Reclaimed);
+    }
+}
+
+/// Reports abandonment unless the attempt produced a ready terminal.
+struct Attempt(Arc<Cell>, bool);
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.report(Event::Abandoned);
+        }
+    }
+}
+
+/// Dials the target with one authentication root. Every dial has its own
+/// progress, its own approval and its own cancellation.
+#[derive(Clone)]
+struct Dialer {
+    port: Port,
+    root: OperationId,
+    target: Arc<EffectiveTarget>,
+    epoch: u64,
+    executor: SshExecutor,
+    /// The literal target address a network resolved for this session.
+    dial: Arc<Mutex<Option<String>>>,
+}
+impl Dialer {
+    async fn connect(&self, keepalive: bool) -> Option<Arc<SshSession>> {
+        let (notices, mut progress) = mpsc::channel(4);
+        let approval = DialApproval::new(&self.port);
+        let platform = Arc::new(Platform {
+            port: self.port.clone(),
+            root: self.root,
+            target: self.target.clone(),
+            epoch: SessionNetworkEpoch(self.epoch),
+            notices,
+            approval: Some(approval.clone()),
+        });
+        let mut dismissed = approval.dismissed();
+        let mut address = ssh::address(&self.target.host).ok()?;
+        if let Some(dial) = self.dial.lock().unwrap().clone() {
+            address.host = dial;
+        }
+        let jump = self.target.jump.as_ref().map(ssh::address).transpose().ok()?;
+        let executor = self.executor.clone();
+        let dialing = platform.clone();
+        let dial = async move {
+            let HostAnswer::Commands { trust_wait, .. } =
+                dialing.ask(HostRequest::Prepare).await.ok()?
+            else {
+                return None;
+            };
+            let options = ConnectOptions {
+                keepalive,
+                trust_wait,
+            };
+            let connect = SshConnect::with_provider(address, jump, options, dialing.clone());
+            let route = connect.connect(executor).await.ok()?;
+            dialing.ask(HostRequest::Authenticated).await.ok()?;
+            Some(route)
+        };
+        tokio::pin!(dial);
+        let route = loop {
+            tokio::select! {
+                _ = dismissed.wait_for(|v| *v) => break None,
+                route = &mut dial => break route,
+                Some(_) = progress.recv() => {}
+            }
+        };
+        if route.is_none() && approval.shown() {
+            // The prompt this dial showed ends with it.
+            let close = platform.ask(HostRequest::Authenticated);
+            let drain = async { while progress.recv().await.is_some() {} };
+            tokio::select! {
+                _ = close => {}
+                _ = drain => {}
+            }
+        }
+        route.map(Arc::new)
+    }
+}
+
+impl Port {
+    /// Admits a mosh terminal and its resource guard `guard` together.
+    pub async fn open_mosh(
+        &self,
+        op: OperationId,
+        guard: OperationId,
+        executor: SshExecutor,
+        seed: Seed,
+        mut options: MoshOptions,
+    ) -> Result<Admission, Closed> {
+        let launcher = options.client.take().and_then(|client| launcher(client, &self.handle));
+        self.open_mosh_with(op, guard, executor, seed, options, launcher, Arc::default())
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn open_mosh_with(
+        &self,
+        op: OperationId,
+        guard: OperationId,
+        executor: SshExecutor,
+        seed: Seed,
+        options: MoshOptions,
+        launcher: Option<Arc<dyn Launcher>>,
+        hooks: Arc<Hooks>,
+    ) -> Result<Admission, Closed> {
+        let (work, effects) = mpsc::unbounded_channel();
+        let cell = Arc::new(Cell {
+            guard: Mutex::default(),
+            work,
+            relay: Mutex::new(None),
+        });
+        let dialer = |root| Dialer {
+            port: self.clone(),
+            root,
+            target: Arc::new(seed.target.clone()),
+            epoch: seed.epoch,
+            executor: executor.clone(),
+            dial: Arc::default(),
+        };
+        let session = dialer(op);
+        let mut cleanup = dialer(guard);
+        cleanup.dial = session.dial.clone();
+        let control = session.clone();
+        let slot: Arc<Slot<SshSession>> = Slot::new(
+            Box::new(move || {
+                let control = control.clone();
+                Box::pin(async move { control.connect(true).await })
+            }),
+            OPENINGS,
+            IDLE,
+            self.handle.clone(),
+        );
+        #[cfg(test)]
+        {
+            *hooks.slot.lock().unwrap() = Some(slot.clone());
+        }
+        let port = self.clone();
+        let (owner, room) = (cell.clone(), slot.clone());
+        let companion = Companion {
+            op: guard,
+            start: Box::new(move || {
+                port.handle.clone().spawn(settle(port, guard, owner, room, cleanup, effects));
+            }),
+        };
+        let start = Start {
+            options,
+            executor: executor.clone(),
+            cell,
+            slot,
+            launcher,
+            dial: session.dial,
+            hooks,
+        };
+        let connector: Connector = Box::new(move |opening| Box::pin(start.connect(opening)));
+        self.open_guarded(op, seed, Membership::Control(executor), connector, companion)
+            .await
+    }
+}
+
+#[cfg(unix)]
+fn launcher(client: MoshClient, handle: &tokio::runtime::Handle) -> Option<Arc<dyn Launcher>> {
+    let program = pty::Program {
+        path: client.program,
+        cwd: client.cwd,
+        env: client.env,
+    };
+    Some(Arc::new(pty::PtyLauncher::new(program, handle.clone())))
+}
+#[cfg(not(unix))]
+fn launcher(_: MoshClient, _: &tokio::runtime::Handle) -> Option<Arc<dyn Launcher>> {
+    None
+}
+
+/// The guard task. It runs from admission until every resource is back,
+/// independently of the session and of anyone waiting for it.
+async fn settle(
+    port: Port,
+    op: OperationId,
+    cell: Arc<Cell>,
+    slot: Arc<Slot<SshSession>>,
+    dialer: Dialer,
+    mut effects: mpsc::UnboundedReceiver<Effect>,
+) {
+    while let Some(effect) = effects.recv().await {
+        match effect {
+            Effect::Cleanup(identity) => {
+                let script = remote::cleanup_command(&identity);
+                // Prefer a connection that is still authenticated; otherwise
+                // this guard's own root can still authenticate after the session.
+                let held = slot.take();
+                let route = match held.filter(|r| r.alive()) {
+                    Some(route) => Some(route),
+                    None => dialer.connect(false).await,
+                };
+                if let Some(route) = route {
+                    let _ = ssh::command(&route, &script).await;
+                    route.close();
+                }
+                cell.report(Event::CleanedUp);
+            }
+            Effect::Settle => break,
+        }
+    }
+    slot.close();
+    // The relay request keeps its own slot until the host confirms closing it.
+    drop(cell.relay.lock().unwrap().take());
+    let _ = port
+        .dispatch(move |l, _| l.close(op, Outcome::Succeeded))
+        .await;
+}
+
+struct Start {
+    options: MoshOptions,
+    executor: SshExecutor,
+    cell: Arc<Cell>,
+    slot: Arc<Slot<SshSession>>,
+    launcher: Option<Arc<dyn Launcher>>,
+    dial: Arc<Mutex<Option<String>>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    hooks: Arc<Hooks>,
+}
+
+/// What a finished bootstrap hands back to the attempt.
+enum Booted {
+    Server { stdout: String, stderr: String },
+    Missing,
+    Timeout,
+    Failed { diagnostics: String, status: Option<u32> },
+}
+
+impl Start {
+    async fn connect(self, opening: Opening) -> Result<Live, Failure> {
+        // A mosh link has no host settings to apply.
+        let Opening {
+            platform,
+            size,
+            stop,
+            settings: _,
+        } = opening;
+        let mut attempt = Attempt(self.cell.clone(), false);
+        let text = &self.options.text;
+        let failed = |key: &str, line: String| {
+            let platform = platform.clone();
+            let key = key.to_string();
+            let line = text.failure(&line);
+            async move {
+                let _ = platform.notices.send(Progress::Failure(line)).await;
+                Failure {
+                    error: SshError::Callback,
+                    key,
+                    rejected: false,
+                }
+            }
+        };
+        let notice = |line: String| {
+            let platform = platform.clone();
+            async move {
+                platform
+                    .notices
+                    .send(Progress::Notice(line))
+                    .await
+                    .map_err(|_| Failure::from(SshError::Cancelled))
+            }
+        };
+        let HostAnswer::Commands {
+            startup,
+            login,
+            trust_wait,
+        } = platform.ask(HostRequest::Prepare).await?
+        else {
+            return Err(SshError::Callback.into());
+        };
+        let Some(launcher) = self.launcher.clone() else {
+            return Err(failed("MoshUnavailable", text.unavailable.clone()).await);
+        };
+        let target = platform.target.clone();
+        let mut address = ssh::address(&target.host)?;
+        // Through a network without a jump host, datagrams take a relay.
+        let mut relay = None;
+        if let (Some(network), None) = (&target.network, &target.jump) {
+            notice(text.via_network.clone()).await?;
+            let mut destination = address.host.clone();
+            if matches!(network.config, RouteNetworkConfig::Tailscale { .. }) {
+                // The server binds to the address the bootstrap reached, so
+                // the relay and every later connection use the same one.
+                let HostAnswer::Resolved { address: literal } =
+                    platform.ask(HostRequest::Resolve).await?
+                else {
+                    return Err(SshError::Callback.into());
+                };
+                address.host = literal.clone();
+                destination = literal.clone();
+                *self.dial.lock().unwrap() = Some(literal);
+            }
+            let (answer, child) = platform
+                .exchange(HostRequest::RelayOpen {
+                    target: destination,
+                })
+                .await?;
+            let HostAnswer::Relay { resource, port } = answer else {
+                return Err(SshError::Callback.into());
+            };
+            *self.cell.relay.lock().unwrap() = Some(child);
+            relay = Some((resource, port));
+        }
+        notice(text.bootstrapping.clone()).await?;
+        let connect = SshConnect::with_provider(
+            address.clone(),
+            target.jump.as_ref().map(ssh::address).transpose()?,
+            ConnectOptions {
+                keepalive: true,
+                trust_wait,
+            },
+            platform.clone(),
+        );
+        let route = Arc::new(connect.connect(self.executor.clone()).await?);
+        platform.ask(HostRequest::Authenticated).await?;
+        let override_command = self.options.startup.as_ref().filter(|s| !s.trim().is_empty());
+        let original = override_command.cloned().or(startup);
+        let mut command = original.clone();
+        let mut nonce = None;
+        let mut capability = None;
+        if let Some(token) = &self.options.observer {
+            let probe = ssh::command(&route, &tmux_plan::capability()).await;
+            let result = probe
+                .as_deref()
+                .map(tmux_capability)
+                .unwrap_or(TmuxCapability::Failure);
+            capability = Some(result);
+            if result == TmuxCapability::Supported
+                && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
+            {
+                command = Some(wrapper);
+                nonce = Some(token.clone());
+            }
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).map_err(|_| SshError::Callback)?;
+        let instance = remote::instance_nonce(bytes);
+        let script = remote::server_command(command.as_deref(), &instance).ok_or(SshError::Callback)?;
+        let channel = route.open_exec().await?;
+        #[cfg(test)]
+        {
+            *self.hooks.instance.lock().unwrap() = Some(instance.clone());
+            if let Some(gate) = &self.hooks.before_commit {
+                gate.pass().await;
+            }
+        }
+        // The stop and this decision take the same lock: a stop that already
+        // returned keeps the command from ever running.
+        let committed = {
+            let stopped = stop.borrow();
+            if !*stopped {
+                self.cell.report(Event::Committed);
+            }
+            !*stopped
+        };
+        if !committed {
+            return Err(SshError::Cancelled.into());
+        }
+        // From here the bootstrap task owns the connection, whatever becomes
+        // of this attempt.
+        let (reply, booted) = oneshot::channel();
+        let cell = self.cell.clone();
+        let slot = self.slot.clone();
+        #[cfg(test)]
+        let pause = self.hooks.after_commit.as_ref().map(|g| (g.reached.clone(), g.release.clone()));
+        tokio::spawn(async move {
+            #[cfg(test)]
+            if let Some((reached, mut release)) = pause {
+                reached.send_replace(true);
+                let _ = release.wait_for(|v| *v).await;
+            }
+            let outcome = channel.run(&script, BOOTSTRAP, true).await;
+            let (result, identity) = match outcome {
+                Ok(ExecOutcome::Closed {
+                    exit_status,
+                    stdout,
+                    stderr,
+                }) => {
+                    let stdout = stdout.unwrap_or_default();
+                    let stderr = stderr.unwrap_or_default();
+                    match remote::classify(exit_status, &stderr) {
+                        Some(remote::Bootstrap::ServerMissing) => (Booted::Missing, None),
+                        Some(remote::Bootstrap::Exited {
+                            status,
+                            diagnostics,
+                        }) => (Booted::Failed { diagnostics, status }, None),
+                        None => {
+                            let capture = remote::parse_pid(&stderr).and_then(|pid| {
+                                Some((pid, remote::capture_command(pid, &instance)?))
+                            });
+                            let identity = match capture {
+                                Some((pid, capture)) => ssh::command(&route, &capture)
+                                    .await
+                                    .and_then(|out| remote::parse_capture(&out, pid, &instance)),
+                                None => None,
+                            };
+                            (Booted::Server { stdout, stderr }, identity)
+                        }
+                    }
+                }
+                Ok(ExecOutcome::StillOpen) => (Booted::Timeout, None),
+                Err(_) => (Booted::Timeout, None),
+            };
+            // The connection becomes the first control connection; a late
+            // cleanup uses it too.
+            slot.put(route);
+            cell.report(Event::Witness(identity));
+            let _ = reply.send(result);
+            cell.report(Event::BootstrapDone);
+        });
+        let booted = booted.await.map_err(|_| SshError::Cancelled)?;
+        let (stdout, stderr) = match booted {
+            Booted::Server { stdout, stderr } => (stdout, stderr),
+            Booted::Missing => {
+                return Err(failed("MoshServerMissing", text.server_missing.clone()).await);
+            }
+            Booted::Timeout => {
+                return Err(failed("MoshTimeout", text.bootstrap_timeout.clone()).await);
+            }
+            Booted::Failed {
+                diagnostics,
+                status,
+            } => {
+                return Err(failed("MoshUnparsed", text.unparsed(&diagnostics, status)).await);
+            }
+        };
+        let Some(server) = remote::parse_connect(&stdout) else {
+            let both: Vec<&str> = [stdout.as_str(), stderr.as_str()]
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            let diagnostics = remote::diagnostics(&both.join("\n"));
+            return Err(failed("MoshUnparsed", text.unparsed(&diagnostics, None)).await);
+        };
+        if let Some((resource, _)) = relay {
+            platform
+                .ask(HostRequest::RelayStart {
+                    resource,
+                    port: server.port,
+                    key: server.key.expose().into(),
+                })
+                .await?;
+        }
+        notice(text.client_starting.replace("{port}", &server.port.to_string())).await?;
+        let endpoint = match relay {
+            Some((_, port)) => Endpoint {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            None => Endpoint {
+                host: target.host.endpoint.address.clone(),
+                port: server.port,
+            },
+        };
+        self.cell.report(Event::Launching);
+        let launch = Launch {
+            endpoint,
+            key: server.key,
+            size: pty(*size.borrow()),
+        };
+        let client = match launcher
+            .launch(launch, Reclaim::new(self.cell.clone()))
+            .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                let line = text.connect_failed.replace("{reason}", &error.0);
+                return Err(failed("MoshConnectFailed", line).await);
+            }
+        };
+        attempt.1 = true;
+        self.cell.report(Event::Ready);
+        let suppressed = self.options.suppress_login || self.options.startup.is_some();
+        Ok(Live {
+            link: Arc::new(Mosh { client }),
+            origin: Origin::Rendered,
+            login: Login::fixed(login, suppressed, LOGIN_DELAY),
+            tmux: Some(TmuxReady {
+                nonce,
+                capability,
+                require_owner: true,
+            }),
+            lend: Some(Lender::Pool(self.slot.clone())),
+            dial: self.dial.lock().unwrap().clone(),
+            exit_notice: None,
+            extension: None,
+        })
+    }
+}
+
+/// The link the session sees: drawn output, input, sizes and one exit.
+struct Mosh {
+    client: Arc<dyn client::Client>,
+}
+impl Link for Mosh {
+    fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
+        Box::pin(async move {
+            match self.client.clone().next().await {
+                Ok(ClientEvent::Output(display)) => Ok(Received::Output(Chunk {
+                    display,
+                    ..Chunk::default()
+                })),
+                Ok(ClientEvent::Exited(status)) => Ok(Received::Ended {
+                    exit: None,
+                    client: Some(status),
+                }),
+                Err(_) => {
+                    self.client.quit();
+                    Err(SshError::Io {
+                        kind: IoKind::Other,
+                    })
+                }
+            }
+        })
+    }
+    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
+        Box::pin(async move {
+            match item {
+                Write::Data(bytes, _) | Write::Wire(bytes) => {
+                    self.client.clone().send(bytes).await.map_err(|_| {
+                        WriteError::Fatal(SshError::Io {
+                            kind: IoKind::Other,
+                        })
+                    })
+                }
+                // A size the client could not apply does not stop input.
+                Write::Resize { size, .. } => self
+                    .client
+                    .resize(size)
+                    .map_err(|_| WriteError::Recoverable),
+            }
+        })
+    }
+    fn close(&self) {
+        self.client.quit();
+    }
+}

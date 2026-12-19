@@ -1,0 +1,649 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The mosh link against a real server container, with the packaged client
+//! replaced by one installed on the test machine. Ignored by default; the
+//! fixture runs them and every one requires its environment.
+use super::client::{Client, Launch, Launcher, Reclaim};
+use super::pty::{Program, PtyLauncher};
+use super::*;
+use crate::control::Notice;
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::net::UdpSocket;
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"))
+}
+
+fn target() -> EffectiveTarget {
+    use moke_domain::{RouteAuth, RouteEndpoint};
+    let addr = env("MOKE_SSH_IT");
+    let (host, port) = addr.rsplit_once(':').unwrap();
+    EffectiveTarget {
+        host: RouteHost {
+            id: "m".into(),
+            telnet: false,
+            use_mosh: true,
+            auth: RouteAuth::Password,
+            network_id: String::new(),
+            jump_id: String::new(),
+            endpoint: RouteEndpoint {
+                address: host.into(),
+                port: port.parse().unwrap(),
+                username: env("MOKE_SSH_IT_USER"),
+            },
+        },
+        jump: None,
+        network: None,
+    }
+}
+
+fn seed(id: &str) -> Seed {
+    Seed {
+        id: id.into(),
+        target: target(),
+        epoch: 0,
+        text: Text {
+            connecting: String::new(),
+            failed: "failed".into(),
+            errors: HashMap::new(),
+            disconnected: "lost".into(),
+            normal: "finished".into(),
+            interrupted: "interrupted".into(),
+            command_exit: String::new(),
+            ended_code: "ended {code}".into(),
+            ended_signal: "signal {signal}".into(),
+        },
+        size: moke_vt::Size {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        cursor: 0,
+        palette: None,
+    }
+}
+
+fn options() -> MoshOptions {
+    MoshOptions {
+        startup: None,
+        observer: None,
+        suppress_login: true,
+        client: None,
+        text: MoshText {
+            failed: "failed: {reason}".into(),
+            unavailable: "unavailable".into(),
+            server_missing: "missing".into(),
+            bootstrap_timeout: "timeout".into(),
+            unparsed: "unparsed".into(),
+            server_exit_status: "status {code}".into(),
+            connect_failed: "client failed {reason}".into(),
+            via_network: "via".into(),
+            bootstrapping: "bootstrapping".into(),
+            client_starting: "starting {port}".into(),
+        },
+    }
+}
+
+fn direct(handle: &tokio::runtime::Handle) -> Arc<dyn Launcher> {
+    Arc::new(client(handle))
+}
+
+fn client(handle: &tokio::runtime::Handle) -> PtyLauncher {
+    PtyLauncher::new(
+        Program {
+            path: env("MOKE_MOSH_CLIENT"),
+            cwd: "/".into(),
+            env: [
+                "TERM=xterm-256color",
+                "LANG=en_US.UTF-8",
+                "LC_ALL=en_US.UTF-8",
+                "PATH=/usr/bin:/bin",
+                "HOME=/tmp",
+            ]
+            .map(String::from)
+            .to_vec(),
+        },
+        handle.clone(),
+    )
+}
+
+/// A host that trusts the server, answers passwords and counts them per root.
+struct Host {
+    authentications: Arc<Mutex<HashMap<u64, usize>>>,
+    terminals: watch::Sender<Vec<OperationId>>,
+}
+impl Host {
+    fn start(port: &Port) -> Arc<Self> {
+        let host = Arc::new(Self {
+            authentications: Arc::default(),
+            terminals: watch::Sender::new(Vec::new()),
+        });
+        let (port, me) = (port.clone(), host.clone());
+        tokio::spawn(async move {
+            while let Ok(batch) = port.next_control().await {
+                for item in &batch.items {
+                    match *item {
+                        Notice::Request { id, source } => {
+                            let (port, counts) = (port.clone(), me.authentications.clone());
+                            tokio::spawn(async move {
+                                let Ok(Some((request, _))) = port.host_request(id).await else {
+                                    return;
+                                };
+                                let answer = match request {
+                                    HostRequest::Prepare => HostAnswer::Commands {
+                                        startup: None,
+                                        login: String::new(),
+                                        trust_wait: false,
+                                    },
+                                    HostRequest::Route { .. } => HostAnswer::Route {
+                                        target: target(),
+                                        epoch: 0,
+                                    },
+                                    HostRequest::Verify { .. } => HostAnswer::Verified {
+                                        trusted: true,
+                                        changed: false,
+                                        notice: None,
+                                    },
+                                    HostRequest::Authenticate { .. } => {
+                                        *counts.lock().unwrap().entry(source).or_default() += 1;
+                                        HostAnswer::Password {
+                                            value: env("MOKE_SSH_IT_PASS"),
+                                        }
+                                    }
+                                    HostRequest::Banner { .. } | HostRequest::Authenticated => {
+                                        HostAnswer::Done
+                                    }
+                                    HostRequest::Diagnostic => HostAnswer::Diagnostic { code: None },
+                                    _ => HostAnswer::Failed,
+                                };
+                                let _ = port.host_answer(id, answer).await;
+                            });
+                        }
+                        Notice::Terminal { op, .. } => {
+                            me.terminals.send_modify(|v| v.push(op));
+                        }
+                        _ => {}
+                    }
+                }
+                if port.ack(batch.instance, batch.sequence).await.is_err() {
+                    break;
+                }
+            }
+        });
+        host
+    }
+    fn authentications(&self, root: OperationId) -> usize {
+        self.authentications
+            .lock()
+            .unwrap()
+            .get(&root.serial)
+            .copied()
+            .unwrap_or(0)
+    }
+    async fn ended(&self, op: OperationId) -> usize {
+        let mut rx = self.terminals.subscribe();
+        rx.wait_for(|v| v.contains(&op)).await.unwrap();
+        rx.borrow().iter().filter(|o| **o == op).count()
+    }
+}
+
+/// Bounded real-time test body.
+/// The kernel outlives the body, so its runtime is never dropped inside it.
+fn run(test: impl FnOnce(Arc<crate::Kernel>) -> std::pin::Pin<Box<dyn Future<Output = ()>>>) {
+    let kernel = Arc::new(crate::Kernel::new());
+    let handle = kernel.handle().clone();
+    let body = test(kernel.clone());
+    handle.block_on(async {
+        tokio::time::timeout(Duration::from_secs(120), body)
+            .await
+            .expect("mosh fixture deadline")
+    });
+}
+
+fn ids(port: &Port, serial: u64) -> (OperationId, OperationId) {
+    let id = |serial| OperationId {
+        instance: port.instance(),
+        serial,
+    };
+    (id(serial), id(serial + 1))
+}
+
+async fn text(session: &Session) -> String {
+    session
+        .turn(|d| d.terminal().transcript_text().unwrap())
+        .await
+        .unwrap_or_default()
+}
+
+async fn screen_shows(session: &Session, marker: &str) {
+    let mut after = 0;
+    let wait = async {
+        loop {
+            if text(session).await.contains(marker) {
+                return true;
+            }
+            let Ok(snapshot) = session.next(after).await else {
+                return false;
+            };
+            if snapshot.update.eof {
+                return text(session).await.contains(marker);
+            }
+            after = snapshot.through;
+        }
+    };
+    let shown = tokio::time::timeout(Duration::from_secs(30), wait).await;
+    assert!(
+        shown == Ok(true),
+        "{marker} never appeared: {:?}",
+        text(session).await
+    );
+}
+
+/// The client must have drawn the remote screen before it gets input; some
+/// client versions fail on a keystroke that arrives earlier.
+async fn type_line(session: &Session, line: &str) {
+    screen_shows(session, "$").await;
+    let bytes = format!("{line}\r").into_bytes();
+    let result = session
+        .turn(move |d| d.input(Input::Bytes(bytes), Source::User))
+        .await
+        .unwrap();
+    assert_eq!(result, crate::rules::InputResult::Accepted);
+}
+
+/// A separate connection that counts processes carrying the instance marker.
+async fn instances(dialer: &Dialer, instance: &str) -> usize {
+    let route = dialer.connect(false).await.expect("inspection connection");
+    let script = format!(
+        "python3 -c \"import os,sys; m=sys.argv[1].encode(); print(sum(1 for p in os.listdir('/proc') if p.isdigit() and m in open('/proc/'+p+'/cmdline','rb').read()))\" MOKE_MOSH_INSTANCE=\"{instance}\" 2>/dev/null"
+    );
+    let output = ssh::command(&route, &script).await.unwrap_or_default();
+    route.close();
+    // The inspecting command itself carries the marker once.
+    output.trim().parse::<usize>().unwrap_or(usize::MAX).saturating_sub(1)
+}
+
+async fn gone(dialer: &Dialer, instance: &str) {
+    for _ in 0..50 {
+        if instances(dialer, instance).await == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("server instance {instance} is still running");
+}
+
+fn inspector(port: &Port, executor: &SshExecutor) -> Dialer {
+    Dialer {
+        port: port.clone(),
+        root: OperationId {
+            instance: port.instance(),
+            serial: 1000,
+        },
+        target: Arc::new(target()),
+        epoch: 0,
+        executor: executor.clone(),
+        dial: Arc::default(),
+    }
+}
+
+struct Opened {
+    session: Session,
+    slot: Arc<Slot<SshSession>>,
+    instance: String,
+}
+
+async fn open(
+    kernel: &crate::Kernel,
+    serial: u64,
+    launcher: Arc<dyn Launcher>,
+    hooks: Hooks,
+) -> (OperationId, OperationId, Arc<Hooks>) {
+    let (op, guard) = ids(&kernel.port, serial);
+    let hooks = Arc::new(hooks);
+    assert_eq!(
+        kernel
+            .port
+            .open_mosh_with(
+                op,
+                guard,
+                kernel.ssh.clone(),
+                seed(&serial.to_string()),
+                options(),
+                Some(launcher),
+                hooks.clone(),
+            )
+            .await
+            .unwrap(),
+        Admission::Accepted
+    );
+    (op, guard, hooks)
+}
+
+async fn ready(kernel: &crate::Kernel, op: OperationId, hooks: &Hooks) -> Opened {
+    let session = kernel.port.session(op).await.unwrap().unwrap();
+    let mut after = 0;
+    loop {
+        let snapshot = session.next(after).await.unwrap();
+        after = snapshot.through;
+        if snapshot.established {
+            break;
+        }
+        assert!(snapshot.stage != Stage::Failed, "{}", text(&session).await);
+    }
+    Opened {
+        session,
+        slot: hooks.slot.lock().unwrap().clone().unwrap(),
+        instance: hooks.instance.lock().unwrap().clone().unwrap(),
+    }
+}
+
+fn gate() -> (Gate, watch::Receiver<bool>, watch::Sender<bool>) {
+    let (reached, seen) = watch::channel(false);
+    let (release, released) = watch::channel(false);
+    (
+        Gate {
+            reached,
+            release: released,
+        },
+        seen,
+        release,
+    )
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            let host = Host::start(&port);
+            let launcher = direct(kernel.handle());
+            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            let opened = ready(&kernel, op, &hooks).await;
+            let reported = opened.session.turn(|d| d.ready.clone()).await.unwrap();
+            assert_eq!(
+                reported,
+                Some(TmuxReady {
+                    nonce: None,
+                    capability: None,
+                    require_owner: true
+                })
+            );
+            // The first command reuses the bootstrap connection.
+            assert_eq!(
+                opened.slot.run("printf reused".into()).await.as_deref(),
+                Some("reused")
+            );
+            assert_eq!(host.authentications(op), 1);
+            // The marker is assembled remotely, so typed input cannot show it.
+            type_line(&opened.session, "printf 'D%sNE\\n' O; exit").await;
+            assert_eq!(host.ended(op).await, 1);
+            let (stage, code, client) = opened
+                .session
+                .turn(|d| (d.stage, d.display_code, d.client))
+                .await
+                .unwrap();
+            assert_eq!(
+                (stage, code, client),
+                (Stage::Ended, 0, Some(0)),
+                "{}",
+                text(&opened.session).await
+            );
+            let shown = text(&opened.session).await;
+            let done = shown.find("DONE").expect("remote output");
+            assert!(shown[done..].contains("finished"), "{shown}");
+            assert_eq!(host.ended(guard).await, 1);
+            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            assert!(port.dispose(op).await.unwrap());
+            assert!(port.dispose(guard).await.unwrap());
+        })
+    });
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn a_parent_failure_after_the_client_started_cleans_up_the_server() {
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            let host = Host::start(&port);
+            let launcher = Arc::new(client(kernel.handle()).with(
+                Duration::from_millis(1200),
+                super::pty::Hooks {
+                    fail_after_spawn: true,
+                    ..Default::default()
+                },
+            ));
+            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            assert_eq!(host.ended(op).await, 1);
+            let session = port.session(op).await.unwrap().unwrap();
+            let stage = session.turn(|d| d.stage).await.unwrap();
+            assert_eq!(stage, Stage::Failed);
+            assert!(text(&session).await.contains("client failed"));
+            assert_eq!(host.ended(guard).await, 1);
+            // The cleanup ran on the connection that already existed.
+            assert_eq!(host.authentications(op) + host.authentications(guard), 1);
+            let instance = hooks.instance.lock().unwrap().clone().unwrap();
+            gone(&inspector(&port, &kernel.ssh), &instance).await;
+            assert!(port.dispose(op).await.unwrap());
+            assert!(port.dispose(guard).await.unwrap());
+        })
+    });
+}
+
+/// Stops the session at a gate and checks both owners end once.
+async fn stopped_at(
+    kernel: &crate::Kernel,
+    host: &Host,
+    serial: u64,
+    launcher: Arc<dyn Launcher>,
+    hooks: Hooks,
+    seen: &mut watch::Receiver<bool>,
+    release: &watch::Sender<bool>,
+) -> (OperationId, OperationId, String) {
+    let port = kernel.port.clone();
+    let (op, guard, hooks) = open(kernel, serial, launcher, hooks).await;
+    seen.wait_for(|v| *v).await.unwrap();
+    let session = port.session(op).await.unwrap().unwrap();
+    // The stop has returned before the attempt may continue.
+    session.stop();
+    release.send_replace(true);
+    assert_eq!(host.ended(op).await, 1);
+    assert_eq!(host.ended(guard).await, 1);
+
+    let instance = hooks.instance.lock().unwrap().clone().unwrap();
+    (op, guard, instance)
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn closing_before_commit_after_commit_or_after_the_client_started_leaves_no_server() {
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            // One reader of the control plane per kernel.
+            let host = Host::start(&port);
+            let inspect = inspector(&port, &kernel.ssh);
+            let launcher = direct(kernel.handle());
+            // Before the commit: the server command never runs.
+            let (gate1, mut seen, release) = gate();
+            let hooks = Hooks {
+                before_commit: Some(gate1),
+                ..Hooks::default()
+            };
+            let (op, guard, instance) =
+                stopped_at(&kernel, &host, 1, launcher.clone(), hooks, &mut seen, &release).await;
+            assert_eq!(instances(&inspect, &instance).await, 0);
+            assert_eq!(host.authentications(op), 1);
+            assert!(port.dispose(guard).await.unwrap());
+            // After the commit: the original connection proves and ends it.
+            let (gate2, mut seen, release) = gate();
+            let hooks = Hooks {
+                after_commit: Some(gate2),
+                ..Hooks::default()
+            };
+            let (op2, guard, instance) =
+                stopped_at(&kernel, &host, 3, launcher.clone(), hooks, &mut seen, &release).await;
+            gone(&inspect, &instance).await;
+            assert_eq!(host.authentications(op2) + host.authentications(guard), 1);
+            assert!(port.dispose(guard).await.unwrap());
+            // After the client started: the client is reaped, the server ended.
+            let (gate3, mut seen, release) = gate();
+            let held = Arc::new(Held {
+                inner: launcher.clone(),
+                gate: gate3,
+            });
+            let (op3, guard, instance) =
+                stopped_at(&kernel, &host, 5, held, Hooks::default(), &mut seen, &release).await;
+            gone(&inspect, &instance).await;
+            assert_eq!(host.authentications(op3) + host.authentications(guard), 1);
+            assert!(port.dispose(guard).await.unwrap());
+            for op in [op, op2, op3] {
+                assert!(port.dispose(op).await.unwrap());
+            }
+        })
+    });
+}
+
+/// Pauses once the inner client has started.
+struct Held {
+    inner: Arc<dyn Launcher>,
+    gate: Gate,
+}
+impl Launcher for Held {
+    fn launch(
+        &self,
+        launch: Launch,
+        reclaim: Reclaim,
+    ) -> Io<Result<Arc<dyn Client>, client::ClientError>> {
+        let inner = self.inner.launch(launch, reclaim);
+        let reached = self.gate.reached.clone();
+        let mut release = self.gate.release.clone();
+        Box::pin(async move {
+            let client = inner.await?;
+            reached.send_replace(true);
+            let _ = release.wait_for(|v| *v).await;
+            Ok(client)
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            let host = Host::start(&port);
+            let launcher = direct(kernel.handle());
+            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            let opened = ready(&kernel, op, &hooks).await;
+            assert_eq!(opened.slot.run("printf one".into()).await.as_deref(), Some("one"));
+            assert_eq!(host.authentications(op), 1);
+            opened.slot.current().unwrap().close();
+            assert_eq!(opened.slot.run("printf two".into()).await.as_deref(), Some("two"));
+            assert_eq!(host.authentications(op), 2);
+            // A forward hold shares the connection and keeps it.
+            let (route, hold) = opened.slot.borrow().await.unwrap();
+            assert!(Arc::ptr_eq(&route, &opened.slot.current().unwrap()));
+            drop(hold);
+            type_line(&opened.session, "printf 'R%sK\\n' O").await;
+            screen_shows(&opened.session, "ROK").await;
+            opened.session.stop();
+            assert_eq!(host.ended(op).await, 1);
+            assert_eq!(host.ended(guard).await, 1);
+            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            assert!(port.dispose(op).await.unwrap());
+            assert!(port.dispose(guard).await.unwrap());
+        })
+    });
+}
+
+/// Sends the client's datagrams through a forwarder whose upstream socket,
+/// and so its source port, can be replaced.
+struct Roaming {
+    inner: Arc<dyn Launcher>,
+    swap: watch::Receiver<u32>,
+}
+impl Launcher for Roaming {
+    fn launch(
+        &self,
+        mut launch: Launch,
+        reclaim: Reclaim,
+    ) -> Io<Result<Arc<dyn Client>, client::ClientError>> {
+        let inner = self.inner.clone();
+        let mut swap = self.swap.clone();
+        Box::pin(async move {
+            let server: std::net::SocketAddr =
+                format!("{}:{}", launch.endpoint.host, launch.endpoint.port)
+                    .parse()
+                    .unwrap();
+            let local = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            launch.endpoint = Endpoint {
+                host: "127.0.0.1".into(),
+                port: local.local_addr().unwrap().port(),
+            };
+            tokio::spawn(async move {
+                let mut client = None;
+                let mut swaps = true;
+                let (mut down, mut up) = ([0u8; 4096], [0u8; 4096]);
+                loop {
+                    let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                    upstream.connect(server).await.unwrap();
+                    loop {
+                        tokio::select! {
+                            Ok((n, from)) = local.recv_from(&mut down) => {
+                                client = Some(from);
+                                let _ = upstream.send(&down[..n]).await;
+                            }
+                            Ok(n) = upstream.recv(&mut up) => {
+                                if let Some(to) = client {
+                                    let _ = local.send_to(&up[..n], to).await;
+                                }
+                            }
+                            changed = swap.changed(), if swaps => {
+                                if changed.is_ok() { break; }
+                                swaps = false;
+                            }
+                        }
+                    }
+                }
+            });
+            inner.launch(launch, reclaim).await
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn the_client_follows_a_new_source_port_without_the_session_noticing() {
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            let host = Host::start(&port);
+            let (swap, swapped) = watch::channel(0);
+            let launcher = Arc::new(Roaming {
+                inner: Arc::new(client(kernel.handle())),
+                swap: swapped,
+            });
+            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            let opened = ready(&kernel, op, &hooks).await;
+            type_line(&opened.session, "printf 'R%sM\\n' 1").await;
+            screen_shows(&opened.session, "R1M").await;
+            swap.send_replace(1);
+            type_line(&opened.session, "printf 'R%sM\\n' 2").await;
+            screen_shows(&opened.session, "R2M").await;
+            type_line(&opened.session, "exit").await;
+            assert_eq!(host.ended(op).await, 1);
+            assert_eq!(host.authentications(op), 1);
+            assert_eq!(host.ended(guard).await, 1);
+            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            assert!(port.dispose(op).await.unwrap());
+            assert!(port.dispose(guard).await.unwrap());
+        })
+    });
+}
