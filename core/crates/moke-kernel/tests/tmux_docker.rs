@@ -85,7 +85,7 @@ fn borrowed_observation_and_independent_mutations() {
                                     login: String::new(),
                                     trust_wait: false,
                                 },
-                                HostRequest::Route { jump: false } => HostAnswer::Route {
+                                HostRequest::Route { jump: false, .. } => HostAnswer::Route {
                                     target: target(),
                                     epoch: 0,
                                 },

@@ -1585,4 +1585,144 @@ mod approval {
         })
         .await;
     }
+
+    /// The prompt on show, as the host keeps it: the request that showed it
+    /// and its latest banner.
+    type Shown = Option<(u64, String)>;
+
+    /// Applies requests to one prompt as the host does, each by the request
+    /// that showed it. Routes and banners wait while `held`, each in its own
+    /// task, as the host's pool would run them. Returns the prompt on show
+    /// and how many routes and banners it fetched and applied.
+    fn prompts(
+        port: &Port,
+        held: watch::Receiver<bool>,
+    ) -> (watch::Receiver<Shown>, watch::Receiver<(usize, usize)>) {
+        let (shown, current) = watch::channel::<Shown>(None);
+        let (count, counted) = watch::channel((0, 0));
+        let port = port.clone();
+        tokio::spawn(async move {
+            while let Ok(batch) = port.next_control().await {
+                for item in &batch.items {
+                    let Notice::Request { id, .. } = *item else {
+                        continue;
+                    };
+                    let Ok(Some((request, _))) = port.host_request(id).await else {
+                        continue;
+                    };
+                    let late = matches!(request, HostRequest::Route { .. } | HostRequest::Banner { .. });
+                    if late {
+                        count.send_modify(|c| c.0 += 1);
+                    }
+                    let (port, shown, count, mut held) =
+                        (port.clone(), shown.clone(), count.clone(), held.clone());
+                    tokio::spawn(async move {
+                        if late {
+                            let _ = held.wait_for(|h| !*h).await;
+                        }
+                        let ends = |approval: Option<u64>| {
+                            shown.send_if_modified(|s| {
+                                let ends = approval.is_some() && s.as_ref().map(|s| s.0) == approval;
+                                if ends {
+                                    *s = None;
+                                }
+                                ends
+                            });
+                        };
+                        let answer = match request {
+                            HostRequest::Authenticate { .. } => {
+                                shown.send_replace(Some((id.owner.serial, String::new())));
+                                HostAnswer::Approval
+                            }
+                            HostRequest::Route { approval, .. } => {
+                                ends(approval);
+                                HostAnswer::Failed
+                            }
+                            HostRequest::Banner { approval, text, .. } => {
+                                shown.send_if_modified(|s| match s {
+                                    Some((n, banner)) if Some(*n) == approval => {
+                                        *banner = text;
+                                        true
+                                    }
+                                    _ => false,
+                                });
+                                HostAnswer::Done
+                            }
+                            HostRequest::Authenticated { approval } => {
+                                ends(approval);
+                                HostAnswer::Done
+                            }
+                            _ => HostAnswer::Failed,
+                        };
+                        if late {
+                            count.send_modify(|c| c.1 += 1);
+                        }
+                        let _ = port.host_answer(id, answer).await;
+                    });
+                }
+                if port.ack(batch.instance, batch.sequence).await != Ok(true) {
+                    break;
+                }
+            }
+        });
+        (current, counted)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_route_or_banner_of_an_abandoned_dial_leaves_the_next_prompt() {
+        bounded(async {
+            let port = port();
+            let _session = open(&port, op(1), Fake::new().connector()).await;
+            let (hold, held) = watch::channel(false);
+            let (mut shown, mut counted) = prompts(&port, held);
+            let (notices, mut progress) = mpsc::channel(64);
+            tokio::spawn(async move { while progress.recv().await.is_some() {} });
+            let serial = |shown: &watch::Receiver<Shown>| shown.borrow().as_ref().map(|s| s.0);
+            // Within one dial, the next hop ends the earlier hop's prompt and
+            // a banner reaches the prompt on show.
+            let one = dial(&port, &notices);
+            one.credentials(Hop::Jump, Box::new(|| false)).await.unwrap();
+            assert!(serial(&shown).is_some());
+            let _ = one.before_dial(Hop::Target).await;
+            assert_eq!(*shown.borrow(), None);
+            one.credentials(Hop::Target, Box::new(|| false)).await.unwrap();
+            one.auth_banner(Hop::Target, "check".into()).await.unwrap();
+            assert_eq!(shown.borrow().as_ref().map(|s| s.1.as_str()), Some("check"));
+            one.withdraw().await;
+            assert_eq!(*shown.borrow(), None);
+            // A dial shows its prompt; its next hop's route and a banner reach
+            // the host and wait there while the dial is abandoned.
+            hold.send_replace(true);
+            let first = dial(&port, &notices);
+            first.credentials(Hop::Jump, Box::new(|| false)).await.unwrap();
+            let a = serial(&shown).unwrap();
+            let route = tokio::spawn({
+                let first = first.clone();
+                async move { first.before_dial(Hop::Target).await }
+            });
+            let banner = tokio::spawn({
+                let first = first.clone();
+                async move { first.auth_banner(Hop::Jump, "late".into()).await }
+            });
+            counted.wait_for(|c| c.0 == 2).await.unwrap();
+            route.abort();
+            banner.abort();
+            let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            drop(Withdraw {
+                platform: first,
+                turn: Some(prompts.clone().lock_owned().await),
+            });
+            drop(prompts.clone().lock_owned().await);
+            assert_eq!(*shown.borrow(), None);
+            // The next dial shows its prompt before the late requests land.
+            let next = dial(&port, &notices);
+            next.credentials(Hop::Jump, Box::new(|| false)).await.unwrap();
+            let b = serial(&shown).unwrap();
+            assert_ne!(a, b);
+            hold.send_replace(false);
+            counted.wait_for(|c| c.1 == 2).await.unwrap();
+            assert_eq!(*shown.borrow_and_update(), Some((b, String::new())));
+        })
+        .await;
+    }
 }

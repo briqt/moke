@@ -95,7 +95,7 @@ fn host_plane(
                         let (request, _) = port.host_request(id).await.unwrap().unwrap();
                         log.lock().unwrap().push(match &request {
                             HostRequest::Prepare => "prepare".to_string(),
-                            HostRequest::Route { jump } => format!("route {jump}"),
+                            HostRequest::Route { jump, .. } => format!("route {jump}"),
                             HostRequest::Gateway { jump } => format!("gateway {jump}"),
                             HostRequest::Diagnostic => "diagnostic".into(),
                             HostRequest::Verify { jump, .. } => format!("verify {jump}"),
@@ -226,7 +226,7 @@ fn direct_telnet_negotiates_size_and_gb18030() {
                     login: String::new(),
                     trust_wait: false,
                 },
-                HostRequest::Route { jump: false } => route(&expected),
+                HostRequest::Route { jump: false, .. } => route(&expected),
                 _ => panic!("a direct Telnet link asked for more than its route"),
             });
             let (membership, connector) = TelnetOptions {

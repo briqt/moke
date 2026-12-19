@@ -27,8 +27,11 @@ use tokio::sync::{oneshot, watch};
 #[derive(Clone)]
 pub enum HostRequest {
     Prepare,
+    /// A hop starts. `approval` names the prompt this dial showed on an
+    /// earlier hop, which ends with it; a late copy ends no other prompt.
     Route {
         jump: bool,
+        approval: Option<u64>,
     },
     Gateway {
         jump: bool,
@@ -43,9 +46,11 @@ pub enum HostRequest {
     Authenticate {
         jump: bool,
     },
+    /// Text for the prompt that request `approval` showed, and for no other.
     Banner {
         jump: bool,
         text: String,
+        approval: Option<u64>,
     },
     /// The hop's authentication ended. `approval` names the request whose
     /// answer showed the prompt this ends, so that a late copy cannot end the
@@ -279,10 +284,15 @@ pub struct Platform {
     pub approval: Arc<DialApproval>,
 }
 impl Platform {
+    /// The request whose answer showed the prompt on show for this dial.
+    fn shown(&self) -> Option<u64> {
+        self.approval.latest().map(|request| request.serial)
+    }
+
     /// Ends the hop's authentication and the prompt this dial showed.
     pub(crate) fn authenticated(&self) -> HostRequest {
         HostRequest::Authenticated {
-            approval: self.approval.latest().map(|request| request.serial),
+            approval: self.shown(),
         }
     }
 
@@ -348,6 +358,7 @@ impl AsyncHooks for Platform {
             if let HostAnswer::Route { target, epoch } = this
                 .ask(HostRequest::Route {
                     jump: hop == Hop::Jump,
+                    approval: this.shown(),
                 })
                 .await?
                 && current_route(
@@ -483,6 +494,7 @@ impl AsyncHooks for Platform {
             this.ask(HostRequest::Banner {
                 jump: hop == Hop::Jump,
                 text,
+                approval: this.shown(),
             })
             .await
             .map(|_| ())

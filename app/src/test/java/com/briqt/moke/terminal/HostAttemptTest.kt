@@ -39,7 +39,7 @@ class HostAttemptTest {
             HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays) { dismissed.incrementAndGet() }
         fun prompt(serial: ULong, url: String): TailscaleSshAuth.Request {
             assertEquals(HostAnswer.Approval, ask(HostRequest.Authenticate(false), serial))
-            assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Approve $url"), serial + 1u))
+            assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Approve $url", serial), serial + 1u))
             return TailscaleSshAuth.pending.value.single { it.url == url }
         }
 
@@ -47,16 +47,32 @@ class HostAttemptTest {
         val first = prompt(10u, "https://login.example/a")
         assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(10u), 13u))
         assertTrue(TailscaleSshAuth.pending.value.none { it.id == first.id })
-        // The next dial shows its prompt, then the held end arrives.
+        // The next dial shows its prompt, then the first dial's held end, route and banner arrive.
         val next = prompt(20u, "https://login.example/b")
         assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(10u), 12u))
         assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(null), 14u))
-        assertTrue(TailscaleSshAuth.pending.value.any { it.id == next.id })
+        assertTrue(ask(HostRequest.Route(false, 10u), 15u) is HostAnswer.Route)
+        assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Late https://login.example/late", 10u), 16u))
+        // A dial that has shown nothing yet starts without ending it either.
+        assertTrue(ask(HostRequest.Route(false, null), 17u) is HostAnswer.Route)
+        assertEquals(next, TailscaleSshAuth.pending.value.single { it.id == next.id })
+        assertTrue(TailscaleSshAuth.pending.value.none { it.url == "https://login.example/late" })
         // That prompt can still be dismissed, which reaches this dial.
         TailscaleSshAuth.cancel(next.id)
         assertEquals(1, cancelled.get())
         assertEquals(1, dismissed.get())
         assertTrue(TailscaleSshAuth.pending.value.none { it.id == next.id })
+
+        // A later hop of the same dial ends the prompt of its earlier hop.
+        val jump = prompt(30u, "https://login.example/c")
+        assertTrue(ask(HostRequest.Route(false, 30u), 33u) is HostAnswer.Route)
+        assertTrue(TailscaleSshAuth.pending.value.none { it.id == jump.id })
+        // A prompt whose answer the kernel did not take is closed by its own request.
+        val late = prompt(40u, "https://login.example/d")
+        attempt.withdraw(41u)
+        assertTrue(TailscaleSshAuth.pending.value.any { it.id == late.id })
+        attempt.withdraw(40u)
+        assertTrue(TailscaleSshAuth.pending.value.none { it.id == late.id })
         attempt.cancel()
     }
 }

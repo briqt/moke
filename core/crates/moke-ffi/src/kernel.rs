@@ -16,6 +16,7 @@ pub enum HostRequest {
     Prepare,
     Route {
         jump: bool,
+        approval: Option<u64>,
     },
     Gateway {
         jump: bool,
@@ -33,6 +34,7 @@ pub enum HostRequest {
     Banner {
         jump: bool,
         text: String,
+        approval: Option<u64>,
     },
     Authenticated {
         approval: Option<u64>,

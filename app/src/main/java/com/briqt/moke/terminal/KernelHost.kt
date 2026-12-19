@@ -226,7 +226,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             } catch (failure: Exception) {
                 owner?.failed(failure) ?: HostAnswer.Failed
             }
-            reclaims.answered(op, response, kernel.answerHost(item.id, response))
+            val decision = kernel.answerHost(item.id, response)
+            // A prompt whose answer came too late for the kernel is over: no dial will name it.
+            if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
+            reclaims.answered(op, response, decision)
         }
     }
 
@@ -407,6 +410,15 @@ internal class HostAttempt(
         shown.getAndSet(null)?.approval?.close()
     }
 
+    /**
+     * Closes the prompt that [request]'s answer showed, if it is still the one on show. A late request from an
+     * earlier dial names an earlier prompt and leaves the current one alone.
+     */
+    fun withdraw(request: ULong?) {
+        val current = shown.get() ?: return
+        if (request != null && current.request == request && shown.compareAndSet(current, null)) current.approval.close()
+    }
+
     fun failed(cause: Throwable): HostAnswer {
         failure = cause
         val network = cause.networkException()
@@ -452,7 +464,8 @@ internal class HostAttempt(
                     HostAnswer.Commands(commands.startup, commands.login, trust)
                 }
                 is HostRequest.Route -> {
-                    shown.getAndSet(null)?.approval?.close()
+                    // A later hop ends the prompt of an earlier hop of the same dial.
+                    withdraw(request.approval)
                     access.check(binding)
                     HostAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
                         binding.networkEpoch.toULong())
@@ -504,14 +517,11 @@ internal class HostAttempt(
                     }
                 }
                 is HostRequest.Banner -> {
-                    shown.get()?.approval?.banner(request.text)
+                    shown.get()?.takeIf { it.request == request.approval }?.approval?.banner(request.text)
                     HostAnswer.Done
                 }
                 is HostRequest.Authenticated -> {
-                    // Only the prompt this dial showed. A late copy finds another dial's prompt and leaves it.
-                    val current = shown.get()
-                    if (current != null && current.request == request.approval && shown.compareAndSet(current, null))
-                        current.approval.close()
+                    withdraw(request.approval)
                     HostAnswer.Done
                 }
                 HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)

@@ -54,7 +54,7 @@ fn cancellation_then_a_fresh_unobserved_terminal_drains_through_exit() {
                                         login: String::new(),
                                         trust_wait: false,
                                     },
-                                    HostRequest::Route { jump: false } => HostAnswer::Route {
+                                    HostRequest::Route { jump: false, .. } => HostAnswer::Route {
                                         target: target(),
                                         epoch: 0,
                                     },
