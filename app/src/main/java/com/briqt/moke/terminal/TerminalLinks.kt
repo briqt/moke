@@ -108,6 +108,18 @@ internal class DirectoryAnchor(
             emulator.isAlternateBufferActive, emulator.screenEpoch,
         )
 
+        /**
+         * Whether a sample requested on screen ([alternate], [screenEpoch], [generation]) may anchor: taken on that
+         * screen, which is still the one shown. Scrolling in between is allowed.
+         */
+        fun sampleHolds(alternate: Boolean, screenEpoch: Long, generation: Long, sample: VtGridAnchor,
+                        current: TerminalEngine): Boolean {
+            val basis = sample.basis
+            return basis.alternate == alternate && basis.screenEpoch == screenEpoch &&
+                basis.historyGeneration == generation && current.isAlternateBufferActive == alternate &&
+                current.screenEpoch == screenEpoch && current.screen.historyGeneration == generation
+        }
+
         /** An anchor whose row and basis the engine sampled together. */
         fun sampled(key: String, emulator: TerminalEngine, sample: VtGridAnchor) = DirectoryAnchor(
             key, emulator, sample.row, sample.basis.shift, sample.basis.historyGeneration, sample.basis.alternate,
@@ -178,11 +190,9 @@ internal class ContentSelection(
     initial: TextHit,
     private var caps: SelectionCaps,
     evidence: SelectionEvidence = SelectionEvidence(),
-    /** Set when the engine holds this selection: validity follows drawn frames, not new recognition. */
-    internal val held: KernelScreen.Held? = null,
 ) {
-    /** An action on an engine-held selection is in flight and will clear it itself. */
-    internal var acting = false
+    /** Set when the engine holds this selection: validity follows drawn frames, not new recognition. */
+    internal var held: HeldSelection? = null
     /** The outside evidence this selection was recognized with. */
     var evidence = evidence
         private set
@@ -199,10 +209,7 @@ internal class ContentSelection(
         currentEvidence: SelectionEvidence = SelectionEvidence(),
         recheck: (() -> SelectionEvidence?)? = null,
     ): Boolean {
-        if (held != null) {
-            val screen = emulator as KernelScreen
-            return !consumed && current === emulator && binding == held.binding && !screen.lost(held)
-        }
+        held?.let { return !consumed && current === emulator && binding == it.binding && !it.ended }
         val stamp = hit.stamp
         if (consumed || current !== emulator || session != stamp.sessionId || binding != stamp.binding ||
             emulator.screenEpoch != stamp.screenEpoch || emulator.isAlternateBufferActive != stamp.alternate ||

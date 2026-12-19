@@ -1930,8 +1930,8 @@ public final class TerminalView extends View {
         invalidate();
     }
 
-    /** Show a selection the engine holds, once a drawn frame carries it. Rows are view rows. */
-    public void startHeldSelection(SelectionContent content, int y1, int x1, int y2, int x2) {
+    /** Show a selection the engine holds, once a drawn [frame] carries it. Rows are that frame's rows. */
+    public void startHeldSelection(SelectionContent content, DrawSource frame, int y1, int x1, int y2, int x2) {
         if (isSelectingText() || !requestFocus()) return;
         mTapHighlightSpans = null;
         cancelScrollMotion();
@@ -1939,15 +1939,31 @@ public final class TerminalView extends View {
         syncViewport();
         mViewport.hold();
         refreshViewportAnchor();
-        getTextSelectionCursorController().showHeld(content, y1, x1, y2, x2);
+        getTextSelectionCursorController().showHeld(content, frame.firstRow() + frame.fraction(), y1, x1, y2, x2);
         mClient.copyModeChanged(isSelectingText());
         invalidate();
     }
 
-    /** Move the handles of an engine-held selection to the record of the frame being drawn. */
-    public void updateHeldSelection(int y1, int x1, int y2, int x2, boolean free) {
+    /** Move the handles of an engine-held selection to the record of the drawn [frame], in its rows. */
+    public void updateHeldSelection(DrawSource frame, int y1, int x1, int y2, int x2) {
         if (isSelectingText() && mTextSelectionCursorController != null)
-            mTextSelectionCursorController.updateHeld(y1, x1, y2, x2, free);
+            mTextSelectionCursorController.updateHeld(frame.firstRow() + frame.fraction(), y1, x1, y2, x2);
+    }
+
+    /** The engine turned the held selection into a plain range. */
+    public void freeHeldSelection() {
+        if (isSelectingText() && mTextSelectionCursorController != null) mTextSelectionCursorController.freeHeld();
+    }
+
+    /** The content of the engine-held selection being shown, or null. */
+    @Nullable
+    public SelectionContent heldSelectionContent() {
+        return mTextSelectionCursorController != null ? mTextSelectionCursorController.heldContent() : null;
+    }
+
+    /** The top pixel of [row] of a frame whose first row plus fraction is [base], as the renderer draws it. */
+    public int framePointY(double base, int row) {
+        return (int) Math.round(mRenderer.mFontLineSpacingAndAscent + (row - base) * mRenderer.mFontLineSpacing);
     }
 
     /** The row of [frame] drawn at view pixel [y], using that frame's own first row and fraction. */

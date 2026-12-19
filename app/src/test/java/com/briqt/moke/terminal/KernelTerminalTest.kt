@@ -122,24 +122,55 @@ class KernelTerminalTest {
             val screen = next.emulator as KernelScreen
             screen.viewport(1,0,0f)
             until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
-            // A long press on a drawn cell is held by the engine, copied by identity and drawn until cleared.
+            // A long press on a drawn cell is held by the engine; a drag shows a newer revision of it, which the
+            // toolbar's copy entry follows; the record clears with it.
             fun draw() = screen.frame(1,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
             until("drawn output") { draw(); screen.visibleText(0).lines().any { it.startsWith("xxxx") } }
             val drawn = checkNotNull(screen.drawn)
-            val line = screen.visibleText(0).lines().indexOfFirst { it.startsWith("xxxx") }
+            val row = drawn.firstRow() + screen.visibleText(0).lines().indexOfFirst { it.startsWith("xxxx") }
+            val caps = com.briqt.moke.core.uniffi.SelectionCaps(false, false, false)
+            var older: com.briqt.moke.core.uniffi.VtPress? = null
             var pressed: com.briqt.moke.core.uniffi.VtPress? = null
-            assertTrue(screen.press(drawn.firstRow() + line, 0, true, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
-                SelectionEvidence()) { pressed = it })
+            assertTrue(screen.press(row, 0, true, caps, SelectionEvidence()) { older = it })
+            assertTrue(screen.press(row, 0, true, caps, SelectionEvidence()) { pressed = it })
             until("press result") { pressed != null }
             val held = checkNotNull(screen.held) { "$pressed" }
-            until("selection drawn") { draw(); screen.drawnRecord(held) != null }
-            var copied: com.briqt.moke.core.uniffi.VtCopy? = null
-            assertTrue(screen.selectionText(held) { copied = it })
+            until("selection drawn") { draw(); screen.drawnRecord(held)?.selectionRevision() == held.revision }
+            screen.drag(false, row, 9)
+            until("drag drawn") { draw(); screen.drawnRecord(held)?.let { it.selectionRevision() > held.revision } == true }
+            val record = checkNotNull(screen.drawnRecord(held))
+            assertEquals(1, record.selectionKind())
+            assertFalse(screen.lost(held))
+            // The press's hit no longer matches what is drawn: nothing may act on it.
+            assertFalse(screen.actOn(held, caps, SelectionEvidence()) { _, _ -> fail("acted on a moved hit") })
+            var copied: Pair<com.briqt.moke.core.uniffi.VtCopy?, Boolean>? = null
+            assertTrue(screen.copyRange(held) { result, current -> copied = result to current })
             until("selection text") { copied != null }
-            val text = (copied as com.briqt.moke.core.uniffi.VtCopy.Text).text
-            assertTrue(text, text.length >= 80 && text.all { it == 'x' })
-            screen.clearSelection()
+            val expected = (row - record.selectionStartRow()) * 80 + 9 - record.selectionStartColumn() + 1
+            assertEquals("x".repeat(expected), (copied?.first as com.briqt.moke.core.uniffi.VtCopy.Text).text)
+            assertTrue(copied!!.second)
+            // Rules on drawn records: a frame may show a newer revision before its drag reports back, and frames
+            // issued before the last change an older one; a later press or a behind frame copies nothing.
+            val (b, id) = held.binding to held.id
+            val pressedFirst = KernelScreen.Held(b, id, 1, com.briqt.moke.core.uniffi.VtSelectionKind.ENTITY, 10, 5)
+            val dragged = KernelScreen.Held(b, id, 2, com.briqt.moke.core.uniffi.VtSelectionKind.RANGE, 12, 5)
+            assertFalse(KernelScreen.lostAt(pressedFirst, pressedFirst, b, 11, id, 2))
+            assertFalse(KernelScreen.lostAt(dragged, pressedFirst, b, 12, id, 1))
+            assertTrue(KernelScreen.lostAt(dragged, pressedFirst, b, 13, id, 1))
+            assertTrue(KernelScreen.lostAt(pressedFirst, pressedFirst, b, 11, 0, 0))
+            assertEquals(2L, KernelScreen.rangeRevision(dragged, pressedFirst, 5, id, 2))
+            assertNull(KernelScreen.rangeRevision(dragged, pressedFirst, 5, id, 1))
+            assertNull(KernelScreen.rangeRevision(dragged, pressedFirst, 6, id, 2))
+            assertNull(KernelScreen.hitRevision(dragged, pressedFirst, 5, id, 2))
+            // A pane sample may anchor only on the screen it was requested on; scrolling in between is fine.
+            val basis = checkNotNull(screen.projectionBasis())
+            val sample = com.briqt.moke.core.uniffi.VtGridAnchor(0, basis.copy(shift = basis.shift + 3))
+            val history = screen.screen.historyGeneration
+            assertTrue(DirectoryAnchor.sampleHolds(basis.alternate, basis.screenEpoch, history, sample, screen))
+            assertFalse(DirectoryAnchor.sampleHolds(basis.alternate, basis.screenEpoch - 1, history, sample, screen))
+            screen.release(checkNotNull(screen.held))
             until("selection cleared") { draw(); screen.drawn?.selectionId() == 0L }
+            assertNull("a replaced press reported", older)
             val current = second.transport as KernelSshTransport
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Stale() })
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Limit() })

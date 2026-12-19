@@ -225,6 +225,7 @@ fun TerminalScreen(
     val endedInBackground by ts.endedInBackground.collectAsState()
     val loginNetwork by ts.loginNetwork.collectAsState()
     val recovery by ts.recovery.collectAsState()
+    val heldPlacement by ts.controller.heldPlacement.collectAsState()
     val tmuxState by ts.tmuxState.collectAsState()
     val observeCurrent = observesCurrentTmux(ts.usesMosh, ts.host.persistence == SessionPersistence.TMUX, ts.tmuxIntent)
     val endNotice = terminalEndNotice(tmuxState, alive, connectFailed)
@@ -311,10 +312,10 @@ fun TerminalScreen(
     LaunchedEffect(entityMenu, linkTapAt, entityMenuTouched) {
         if (entityMenu?.bound == false && !entityMenuTouched) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
     }
-    // An engine-held tap highlight ends with its card, unless an action on it clears it later.
+    // An engine-held selection ends with its card, also when the page goes away, unless a drag made it a range.
     DisposableEffect(entityMenu) {
         val menu = entityMenu
-        onDispose { if (menu != null && !menu.bound) ts.controller.releaseHeld(menu.selection) }
+        onDispose { if (menu != null) ts.controller.cardClosed(menu.selection) }
     }
 
     val controller = ts.controller
@@ -429,8 +430,11 @@ fun TerminalScreen(
             if (boundSelectionOwner === selected) boundSelectionOwner = null
             if (entityMenu?.selection === selected) entityMenu = null
         }
+        controller.onHeldEnded = { selected -> if (entityMenu?.selection === selected) entityMenu = null }
+        controller.cardAnchorsTop = ::entityMenuAnchorsTop
         view.onSelectionFrame = Runnable {
-            entityMenu?.let { menu ->
+            // Engine-held selections are checked after each frame is drawn instead.
+            entityMenu?.takeIf { it.selection.held == null }?.let { menu ->
                 if (!controller.current(menu.selection)) {
                     entityMenu = null
                 } else {
@@ -502,6 +506,7 @@ fun TerminalScreen(
                 controller.onLinkTapped = null
                 controller.onEntitySelected = null
                 controller.onEntityReleased = null
+                controller.onHeldEnded = null
                 controller.onKeyboardRequest = null
                 controller.onCopyModeChanged = null
                 controller.forgetPaneDirectory()
@@ -769,13 +774,16 @@ fun TerminalScreen(
                     if (!hasAttachment) attachmentHeightPx = 0
                 }
                 val entityAnchorsTop = entityMenu?.let { menu ->
-                    // An engine-held selection is placed by the drawn frame's record and that frame's top row.
-                    val drawn = controller.drawnPlacement(menu.selection)
-                    entityMenuAnchorsTop(
-                        spans = drawn?.first ?: menu.session.activeSpans,
-                        topRow = drawn?.second ?: topRow,
-                        visibleRows = view.mEmulator?.rows ?: 0,
-                    )
+                    // An engine-held selection is placed by the record of the frame last drawn.
+                    if (menu.selection.held != null) {
+                        heldPlacement?.takeIf { it.selection === menu.selection }?.anchorsTop ?: false
+                    } else {
+                        entityMenuAnchorsTop(
+                            spans = menu.session.activeSpans,
+                            topRow = topRow,
+                            visibleRows = view.mEmulator?.rows ?: 0,
+                        )
+                    }
                 }
                 val attachmentIsAtTop = attachment?.let { status ->
                     attachmentAtTop(
@@ -911,10 +919,9 @@ fun TerminalScreen(
                                 onAction = { action, choice ->
                                     if (entityMenu === menu) {
                                         if (link.held != null) {
-                                            // Read from the engine first; the card may hide meanwhile. Until a
-                                            // drawn frame carries this selection the buttons do nothing.
+                                            // Read from the engine first; the card closes when that finishes.
+                                            // Until a drawn frame carries this selection the buttons do nothing.
                                             controller.performContentAction(action, link, choice)
-                                            if (link.acting) close()
                                         } else {
                                             close()
                                             controller.performContentAction(action, link, choice)

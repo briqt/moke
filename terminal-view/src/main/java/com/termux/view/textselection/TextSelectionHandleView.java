@@ -159,6 +159,11 @@ public class TextSelectionHandleView extends View {
         moveTo(x, y, forceOrientationCheck);
     }
 
+    /** Place the handle under column [cx] at view pixel row [y]. */
+    public void positionAtPixel(final int cx, final int y, boolean forceOrientationCheck) {
+        moveTo(terminalView.getPointX(cx), y, forceOrientationCheck);
+    }
+
     private void moveTo(int x, int y, boolean forceOrientationCheck) {
         float oldHotspotX = mHotspotX;
         checkChangedOrientation(x, forceOrientationCheck);

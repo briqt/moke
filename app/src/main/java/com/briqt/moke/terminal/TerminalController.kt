@@ -399,14 +399,20 @@ class TerminalController(
             if (!eligible || emulator !is KernelScreen) return
             // The engine samples the cursor row with its basis; until then nothing is anchored.
             val invalidation = paneInvalidations
+            val alternate = emulator.isAlternateBufferActive
+            val screenEpoch = emulator.screenEpoch
+            val history = emulator.screen.historyGeneration
             emulator.gridAnchor { sample ->
                 synchronized(paneLock) {
                     if (sample == null || view?.mEmulator !== emulator || paneAnchor != null ||
                         key != publishedPaneKey || generation != publishedPaneGeneration ||
-                        generation <= paneReanchorAfter || invalidation != paneInvalidations ||
-                        sample.basis.alternate != emulator.isAlternateBufferActive ||
-                        sample.basis.screenEpoch != emulator.screenEpoch
+                        generation <= paneReanchorAfter || invalidation != paneInvalidations
                     ) return@gridAnchor
+                    if (!DirectoryAnchor.sampleHolds(alternate, screenEpoch, history, sample, emulator)) {
+                        // The screen changed under this observation: only a newer one may anchor.
+                        paneReanchorAfter = maxOf(paneReanchorAfter, generation)
+                        return@gridAnchor
+                    }
                     paneAnchor = PaneAnchor(DirectoryAnchor.sampled(key!!, emulator, sample), invalidation, generation)
                 }
             }
@@ -497,7 +503,7 @@ class TerminalController(
     /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
     internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
         if (choice != 0) return
-        link.held?.let { held -> return heldAction(action, link.emulator as? KernelScreen ?: return, held, link) }
+        link.held?.let { held -> return heldAction(held, action) }
         if (!current(link)) return
         val target = link.hit.linkChoices.firstOrNull()
         if (link.hit.url != null && target == null) return
@@ -725,7 +731,7 @@ class TerminalController(
 
     /** The selection menu for a local selection, or for an engine-held one when [held] is set. */
     private fun selectionContent(view: TerminalView, column: Int, row: Int, selected: ContentSelection?,
-                                 held: HeldView?): SelectionContent {
+                                 held: HeldSelection?): SelectionContent {
         val plain = selected == null && view.mEmulator is KernelScreen
         val binding = view.bindingGeneration
         val hit = selected?.hit
@@ -800,7 +806,8 @@ class TerminalController(
             override fun hostShowsActions() = entityMenu
             override fun rowSpans() = entitySpans
             override fun isCurrent() = if (held != null) {
-                this@TerminalController.view === view && view.bindingGeneration == binding && !held.screen.lost(held.held)
+                !held.ended && this@TerminalController.view === view && view.bindingGeneration == binding &&
+                    !held.screen.lost(held.held)
             } else if (plain) {
                 this@TerminalController.view === view && view.currentSession === session && view.bindingGeneration == binding
             } else selected != null && current(selected)
@@ -813,20 +820,11 @@ class TerminalController(
 
             override fun onDismiss() {
                 detachFocusListener()
-                if (held == null) return
-                if (heldView === held) {
-                    heldView = null
-                    held.screen.onHeldFrame = null
-                }
-                if (selected?.acting != true) held.screen.release(held.held)
+                if (held != null) end(held, release = true)
             }
 
-            override fun onHandleDragged(start: Boolean, x: Float, y: Float) {
-                val screen = held?.screen ?: return
-                if (this@TerminalController.view !== view || view.bindingGeneration != binding) return
-                val frame = screen.drawn ?: return
-                val (r, c) = cell(view, frame, x, y)
-                screen.drag(start, r, c)
+            override fun onHandleDragged(start: Boolean, x: Float, y: Float, scrolled: Boolean) {
+                if (held != null) drag(held, start, x, y, scrolled)
             }
 
             private fun allowedActions(free: Boolean): List<TextAction> = when {
@@ -858,10 +856,7 @@ class TerminalController(
                 }
                 val action = TextAction.entries.getOrNull(id - 1) ?: return
                 if (action !in allowed || action == TextAction.PASTE) return
-                if (held != null) {
-                    heldAction(action, held.screen, held.held, selected)
-                    return
-                }
+                if (held != null) return heldAction(held, action)
                 when (action) {
                     TextAction.COPY -> setClipboard(selectedText)
                     TextAction.COPY_LINK -> if (selected != null) {
@@ -939,21 +934,24 @@ class TerminalController(
         return true
     }
 
-    /** End an engine-held selection whose card went away, unless an action on it will clear it. */
-    internal fun releaseHeld(link: ContentSelection) {
-        val held = link.held ?: return
-        if (!link.acting) (link.emulator as? KernelScreen)?.release(held)
-    }
+    /** Where a card for an engine-held selection should sit, from the frame last drawn. */
+    internal data class HeldPlacement(val selection: ContentSelection, val anchorsTop: Boolean)
+    /** Whether a card for spans drawn below a frame's first row, of so many rows, goes to the top. */
+    internal var cardAnchorsTop: (List<com.briqt.moke.core.uniffi.GridSpan>, Int, Int) -> Boolean = { _, _, _ -> false }
+    private val heldPlacementState = MutableStateFlow<HeldPlacement?>(null)
+    internal val heldPlacement: StateFlow<HeldPlacement?> = heldPlacementState.asStateFlow()
 
-    /** Where the drawn frame shows an engine-held selection: its endpoint spans and that frame's top row. */
-    internal fun drawnPlacement(link: ContentSelection): Pair<List<com.briqt.moke.core.uniffi.GridSpan>, Int>? {
-        val held = link.held ?: return null
-        val frame = (link.emulator as? KernelScreen)?.drawnRecord(held) ?: return null
-        val spans = listOf(
-            com.briqt.moke.core.uniffi.GridSpan(frame.selectionStartRow(), frame.selectionStartColumn(), frame.selectionStartColumn() + 1),
-            com.briqt.moke.core.uniffi.GridSpan(frame.selectionEndRow(), frame.selectionEndColumn(), frame.selectionEndColumn() + 1),
-        )
-        return spans to frame.firstRow()
+    /** Engine-held selections still shown by a card, handles, or about to be. */
+    private val helds = mutableListOf<HeldSelection>()
+    /** The one shown, or about to be shown, with handles. */
+    private var handles: HeldSelection? = null
+    /** Called after the selection ended, for its card to close. */
+    internal var onHeldEnded: ((ContentSelection) -> Unit)? = null
+
+    /** A card for [link] closed: the selection ends with it unless a drag made it a plain range with handles. */
+    internal fun cardClosed(link: ContentSelection) {
+        val held = link.held ?: return
+        if (!held.free) end(held, release = true)
     }
 
     /** A cell of the frame on screen, in that frame's own rows and columns. */
@@ -973,106 +971,160 @@ class TerminalController(
             if (view !== v || v.mEmulator !== screen || v.bindingGeneration != binding) return@press
             val selected = result as? VtPress.Selected
             val held = screen.held?.takeIf { selected != null && it.id == selected.held.id }
-            val link = selected?.hit?.let { hit -> held?.let { ContentSelection(screen, col, row, hit, capabilities, known, it) } }
-            when {
-                !hold -> if (link?.hit?.url != null && onLinkTapped != null) {
+            val link = selected?.hit?.takeIf { held != null }?.let { ContentSelection(screen, col, row, it, capabilities, known) }
+            val shown = held?.let { HeldSelection(v, screen, it, link, hold) }
+            if (shown != null) {
+                link?.held = shown
+                helds += shown
+                screen.onHeldFrame = ::heldFrames
+            }
+            if (!hold) {
+                if (shown != null && link?.hit?.url != null && onLinkTapped != null) {
                     onLinkTapped?.invoke(link)
                 } else {
-                    held?.let(screen::release)
+                    shown?.let { end(it, release = true) }
                     showKeyboard()
                 }
-                held != null && !v.isSelectingText -> holdSelection(v, screen, held, link)
+                return@press
             }
+            if (shown == null) return@press
+            if (v.isSelectingText) return@press end(shown, release = true)
+            handles?.let { end(it, release = false) }
+            handles = shown
+            // The entity card may appear now; its actions wait for a drawn frame with this selection.
+            val entity = link?.takeUnless { it.hit.entity == TextEntity.TEXT }
+            if (entity != null && onEntitySelected != null) onEntitySelected?.invoke(entity)
         }
     }
 
-    /** A long-press selection the engine holds, shown once a drawn frame carries it. */
-    private inner class HeldView(val view: TerminalView, val screen: KernelScreen, val held: KernelScreen.Held,
-                                 val link: ContentSelection?) {
-        var content: SelectionContent? = null
-        var freed = false
-    }
-    private var heldView: HeldView? = null
-
-    private fun holdSelection(v: TerminalView, screen: KernelScreen, held: KernelScreen.Held, link: ContentSelection?) {
-        val pending = HeldView(v, screen, held, link)
-        heldView = pending
-        val entity = link?.takeUnless { it.hit.entity == TextEntity.TEXT }
-        // The entity card may appear now; its actions wait for a drawn frame with this selection.
-        if (entity != null && onEntitySelected != null) onEntitySelected?.invoke(entity)
-        screen.onHeldFrame = { heldFrame(pending) }
-    }
-
-    /** Handles and toolbars follow the selection record of each drawn frame. */
-    private fun heldFrame(pending: HeldView) {
-        if (heldView !== pending) return
-        val v = pending.view
-        val screen = pending.screen
-        if (view !== v || v.mEmulator !== screen || screen.lost(pending.held)) {
-            heldView = null
-            screen.onHeldFrame = null
-            if (pending.content != null && v.isSelectingText) v.post { if (heldView == null) v.dismissTextSelectionMode() }
-            return
-        }
-        val frame = screen.drawnRecord(pending.held) ?: return
-        // Rows in the drawn frame, placed where that frame drew them.
-        val offset = v.topRow - frame.firstRow()
-        val ends = intArrayOf(frame.selectionStartRow() + offset, frame.selectionStartColumn(),
-            frame.selectionEndRow() + offset, frame.selectionEndColumn())
-        val free = frame.selectionKind() == 1
-        val content = pending.content
-        if (content != null) {
-            v.updateHeldSelection(ends[0], ends[1], ends[2], ends[3], false)
+    /** After each drawn frame: end what is gone, place cards, start and move handles. */
+    private fun heldFrames() {
+        for (held in helds.toList()) {
+            if (held.ended) continue
+            val v = held.view
+            val screen = held.screen
+            if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding || screen.lost(held.held)) {
+                end(held, release = true)
+                continue
+            }
+            val frame = screen.drawnRecord(held.held) ?: continue
+            held.link?.let { link ->
+                val ends = listOf(
+                    com.briqt.moke.core.uniffi.GridSpan(frame.selectionStartRow(), frame.selectionStartColumn(), frame.selectionStartColumn() + 1),
+                    com.briqt.moke.core.uniffi.GridSpan(frame.selectionEndRow(), frame.selectionEndColumn(), frame.selectionEndColumn() + 1),
+                )
+                val placement = HeldPlacement(link, cardAnchorsTop(ends, frame.firstRow(), frame.terminalRows()))
+                if (heldPlacementState.value != placement) heldPlacementState.value = placement
+            }
+            if (!held.hold || handles !== held) continue
+            val content = held.content
+            if (content == null) {
+                if (!held.starting && frame.selectionRevision() == held.held.revision) {
+                    held.starting = true
+                    v.post { startHandles(held) }
+                }
+                continue
+            }
+            v.updateHeldSelection(frame, frame.selectionStartRow(), frame.selectionStartColumn(),
+                frame.selectionEndRow(), frame.selectionEndColumn())
             // Becoming a plain range may start a toolbar and close the entity card: not during a draw.
-            if (free && !pending.freed) {
-                pending.freed = true
-                v.post { if (heldView === pending) v.updateHeldSelection(ends[0], ends[1], ends[2], ends[3], true) }
+            if (frame.selectionKind() == 1 && !held.free) {
+                held.free = true
+                v.post { if (!held.ended && handles === held) v.freeHeldSelection() }
             }
-            return
+            // The viewport moved under a handle: report it again in the frame that now shows those rows.
+            val again = held.dragAgain
+            if (again != null && frame.stamp.frameId != held.dragFrame) {
+                held.dragAgain = null
+                drag(held, again.first, again.second, again.third, scrolled = false)
+            }
         }
-        if (frame.selectionRevision() != pending.held.revision) return
-        val created = selectionContent(v, ends[1], ends[0], pending.link, pending)
-        pending.content = created
-        v.post {
-            if (heldView === pending && view === v && !v.isSelectingText) v.startHeldSelection(created, ends[0], ends[1], ends[2], ends[3])
+    }
+
+    /** Shows handles once the drawn frame carries the selection, outside the draw that found it. */
+    private fun startHandles(held: HeldSelection) {
+        held.starting = false
+        val v = held.view
+        val screen = held.screen
+        if (held.ended || handles !== held || view !== v) return
+        if (v.bindingGeneration != held.binding || screen.lost(held.held) || v.isSelectingText) {
+            return end(held, release = true)
         }
+        val frame = screen.drawnRecord(held.held)?.takeIf { it.selectionRevision() == held.held.revision } ?: return
+        val content = selectionContent(v, frame.selectionStartColumn(), frame.selectionStartRow(), held.link, held)
+        held.content = content
+        v.startHeldSelection(content, frame, frame.selectionStartRow(), frame.selectionStartColumn(),
+            frame.selectionEndRow(), frame.selectionEndColumn())
+        if (!v.isSelectingText) end(held, release = true)
+    }
+
+    private fun drag(held: HeldSelection, start: Boolean, x: Float, y: Float, scrolled: Boolean) {
+        val v = held.view
+        val screen = held.screen
+        if (held.ended || view !== v || v.bindingGeneration != held.binding) return
+        val frame = screen.drawn ?: return
+        val (r, c) = cell(v, frame, x, y)
+        screen.drag(start, r, c)
+        held.dragAgain = if (scrolled) Triple(start, x, y) else null
+        held.dragFrame = frame.stamp.frameId
     }
 
     /**
-     * Copy or act on an engine-held selection: read from the engine first, then act and clear only if no newer
-     * gesture came in between. Ranges copy their cells; entities copy the text of the same hit recognized again.
+     * Ends [held] once, from whichever path: its own action ([release] false, already cleared), the user or a lost
+     * selection. Any copy or action in flight is disowned and the parts still shown close.
      */
-    private fun heldAction(action: TextAction, screen: KernelScreen, held: KernelScreen.Held, link: ContentSelection?) {
-        val v = view ?: return
-        val drawn = screen.drawnRecord(held)
-        if (v.mEmulator !== screen || screen.lost(held) || drawn?.selectionRevision() != held.revision) return
-        val range = drawn.selectionKind() == 1
-        val known = evidence(screen)
-        val binding = v.bindingGeneration
-        val started = screen.gestures
-        val copying = action == TextAction.COPY || action == TextAction.COPY_LINK
-        fun current() = view === v && v.mEmulator === screen && v.bindingGeneration == binding && screen.gestures == started
-        fun finish() {
-            screen.clearSelection()
-            if (heldView?.held?.id == held.id && v.isSelectingText) v.dismissTextSelectionMode()
+    private fun end(held: HeldSelection, release: Boolean) {
+        if (held.ended) return
+        held.ended = true
+        held.operation = null
+        helds.remove(held)
+        if (handles === held) handles = null
+        if (helds.isEmpty() && held.screen.onHeldFrame == ::heldFrames) held.screen.onHeldFrame = null
+        if (heldPlacementState.value?.selection?.held === held) heldPlacementState.value = null
+        if (release) held.screen.release(held.held)
+        val v = held.view
+        if (held.content != null && v.isSelectingText && v.heldSelectionContent() === held.content) {
+            v.dismissTextSelectionMode()
         }
-        link?.acting = true
-        val sent = if (action == TextAction.COPY && range) {
-            screen.selectionText(held) { result ->
-                if (!current()) return@selectionText
+        held.link?.let { onHeldEnded?.invoke(it) }
+    }
+
+    /**
+     * Copy or act on an engine-held selection: read from the engine first, then act and clear only if the result
+     * still belongs to this selection and no other gesture came in between. Ranges copy their cells; hits copy
+     * or act on the same hit recognized again.
+     */
+    private fun heldAction(held: HeldSelection, action: TextAction) {
+        val v = held.view
+        val screen = held.screen
+        if (held.ended || held.operation != null) return
+        if (view !== v || v.mEmulator !== screen || v.bindingGeneration != held.binding) return
+        val range = screen.drawnRecord(held.held)?.selectionKind() == 1
+        val known = evidence(screen)
+        val copying = action == TextAction.COPY || action == TextAction.COPY_LINK
+        val operation = Any()
+        fun owned(current: Boolean): Boolean {
+            if (held.operation !== operation) return false
+            held.operation = null
+            return current && !held.ended && view === v && v.bindingGeneration == held.binding
+        }
+        fun finish() {
+            screen.release(held.held)
+            end(held, release = false)
+        }
+        val started = if (action == TextAction.COPY && range) {
+            screen.copyRange(held.held) { result, current ->
+                if (!owned(current)) return@copyRange
                 when {
                     result is VtCopy.Text -> { setClipboard(result.text); finish() }
-                    result is VtCopy.Rejected && result.reason == VtReject.SUPERSEDED -> link?.acting = false
+                    result is VtCopy.Rejected && result.reason == VtReject.SUPERSEDED -> Unit
                     else -> { setClipboard(null); finish() }
                 }
             }
         } else {
-            screen.act(held, caps(), known) { result ->
-                if (!current()) return@act
-                if (result is VtAct.Rejected && result.reason == VtReject.SUPERSEDED) {
-                    link?.acting = false
-                    return@act
-                }
+            screen.actOn(held.held, caps(), known) { result, current ->
+                if (!owned(current)) return@actOn
+                if (result is VtAct.Rejected && result.reason == VtReject.SUPERSEDED) return@actOn
                 val hit = (result as? VtAct.Hit)?.hit
                 val target = hit?.linkChoices?.firstOrNull()
                 val allowed = hit != null && (hit.url == null || target != null) &&
@@ -1081,12 +1133,12 @@ class TerminalController(
                     !allowed -> if (copying) setClipboard(null)
                     action == TextAction.COPY -> setClipboard(hit!!.copyText)
                     action == TextAction.COPY_LINK -> setClipboard(target?.url)
-                    else -> onContentAction?.invoke(action, ContentSelection(screen, 0, 0, hit!!, caps(), known, held), target)
+                    else -> onContentAction?.invoke(action, ContentSelection(screen, 0, 0, hit!!, caps(), known), target)
                 }
                 finish()
             }
         }
-        if (!sent) link?.acting = false
+        if (started) held.operation = operation
     }
     override fun readControlKey(): Boolean = ctrlActive
     override fun readAltKey(): Boolean = altActive
@@ -1131,4 +1183,28 @@ class TerminalController(
         const val MIN_FONT_SIZE_SP = 8f
         const val MAX_FONT_SIZE_SP = 24f
     }
+}
+
+/** A selection the engine holds for one press, and what shows it: a card, handles, or both. */
+internal class HeldSelection(
+    val view: TerminalView,
+    val screen: KernelScreen,
+    val held: KernelScreen.Held,
+    /** The recognized hit, for cards and for acting on it. */
+    val link: ContentSelection?,
+    /** A long press, shown with handles. */
+    val hold: Boolean,
+) {
+    val binding = view.bindingGeneration
+    /** Handles and toolbar, once a drawn frame carried the selection. */
+    var content: SelectionContent? = null
+    var starting = false
+    /** A drag made it a plain range; its entity card closed without ending it. */
+    var free = false
+    /** The copy or action in flight. Replaced or cleared, its result is not used. */
+    var operation: Any? = null
+    var ended = false
+    /** A handle reported while the viewport scrolled, reported again in the next frame drawn. */
+    var dragAgain: Triple<Boolean, Float, Float>? = null
+    var dragFrame = 0L
 }

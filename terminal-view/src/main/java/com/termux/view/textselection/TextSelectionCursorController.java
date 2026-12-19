@@ -35,6 +35,8 @@ public class TextSelectionCursorController implements CursorController {
     private String mEntitySelectedText;
     /** The engine holds this selection: endpoints come from drawn frames and actions run in the host. */
     private boolean mHeld;
+    /** For a held selection, the first row plus fraction of the frame its endpoint rows belong to. */
+    private double mHeldBase;
     private java.util.List<SelectionContent.Item> mPreparedItems = java.util.Collections.emptyList();
 
     @Nullable
@@ -109,43 +111,61 @@ public class TextSelectionCursorController implements CursorController {
             terminalView.dismissTextSelectionMode();
     }
 
-    /** Show a selection the engine holds, with endpoints from the first drawn frame that carries it. */
-    public void showHeld(SelectionContent held, int y1, int x1, int y2, int x2) {
+    /**
+     * Show a selection the engine holds, with endpoints in the rows of the drawn frame that carries it, whose first
+     * row plus fraction is [base].
+     */
+    public void showHeld(SelectionContent held, double base, int y1, int x1, int y2, int x2) {
         content = held;
         mHeld = true;
+        mHeldBase = base;
         mHandleMoved = false;
         freeSelection = held.entityText == null;
         mSelSpans = null;
         mEntitySelectedText = held.entityText;
         mSelY1 = y1; mSelX1 = x1; mSelY2 = y2; mSelX2 = x2;
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
+        mStartHandle.positionAtPixel(mSelX1, pointY(mSelY1 + 1), true);
+        mEndHandle.positionAtPixel(mSelX2 + 1, pointY(mSelY2 + 1), true);
         mIsSelectingText = true;
         if (freeSelection || !held.hostShowsActions()) setActionModeCallBacks();
         mShowStartTime = System.currentTimeMillis();
     }
 
-    /** Follow the record of a newly drawn frame. [free] once the engine turned it into a plain range. */
-    public void updateHeld(int y1, int x1, int y2, int x2, boolean free) {
+    /** Follow the record of a newly drawn frame, in that frame's rows. */
+    public void updateHeld(double base, int y1, int x1, int y2, int x2) {
         if (!isActive() || !mHeld) return;
+        mHeldBase = base;
         mSelY1 = y1; mSelX1 = x1; mSelY2 = y2; mSelX2 = x2;
-        if (free && !mHandleMoved) {
-            boolean wasEntity = !freeSelection;
-            mHandleMoved = true;
-            freeSelection = true;
-            mEntitySelectedText = null;
-            if (content != null) content.onFreeSelection();
-            if (mActionMode == null) setActionModeCallBacks();
-            else if (wasEntity) mActionMode.invalidate();
-        }
+    }
+
+    /** The engine turned the held selection into a plain range. */
+    public void freeHeld() {
+        if (!isActive() || !mHeld || mHandleMoved) return;
+        boolean wasEntity = !freeSelection;
+        mHandleMoved = true;
+        freeSelection = true;
+        mEntitySelectedText = null;
+        if (content != null) content.onFreeSelection();
+        if (mActionMode == null) setActionModeCallBacks();
+        else if (wasEntity) mActionMode.invalidate();
+    }
+
+    /** The content of a held selection being shown, or null. */
+    public SelectionContent heldContent() {
+        return isActive() && mHeld ? content : null;
+    }
+
+    /** The top pixel of [row]: in the drawn frame's rows for a held selection, else in the viewport's. */
+    private int pointY(int row) {
+        return mHeld ? terminalView.framePointY(mHeldBase, row) : terminalView.getPointY(row);
     }
 
     @Override
     public void render() {
         if (!isActive()) return;
 
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
+        mStartHandle.positionAtPixel(mSelX1, pointY(mSelY1 + 1), false);
+        mEndHandle.positionAtPixel(mSelX2 + 1, pointY(mSelY2 + 1), false);
 
         if (mActionMode != null) {
             mActionMode.invalidate();
@@ -335,8 +355,8 @@ public class TextSelectionCursorController implements CursorController {
             public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
                 int x1 = Math.round(mSelX1 * terminalView.mRenderer.getFontWidth());
                 int x2 = Math.round(mSelX2 * terminalView.mRenderer.getFontWidth());
-                int y1 = terminalView.getPointY(mSelY1 - 1);
-                int y2 = terminalView.getPointY(mSelY2 + 1);
+                int y1 = pointY(mSelY1 - 1);
+                int y2 = pointY(mSelY2 + 1);
 
                 if (x1 > x2) {
                     int tmp = x1;
@@ -358,7 +378,24 @@ public class TextSelectionCursorController implements CursorController {
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
         if (mHeld) {
-            if (content != null) content.onHandleDragged(handle == mStartHandle, x, y);
+            // At an edge the viewport moves on; the engine sees the cell once a frame shows those rows.
+            boolean scrolled = false;
+            if (!terminalView.mEmulator.isAlternateBufferActive()) {
+                int row = terminalView.getCursorY(y);
+                int topRow = terminalView.getTopRow();
+                int target = topRow;
+                if (row <= topRow) {
+                    target = Math.max(topRow - 1, -terminalView.mEmulator.getScreen().getActiveTranscriptRows());
+                } else if (row >= topRow + terminalView.mEmulator.getRows()) {
+                    target = Math.min(topRow + 1, 0);
+                }
+                if (target != topRow) {
+                    terminalView.setTopRow(target);
+                    scrolled = true;
+                }
+            }
+            if (content != null) content.onHandleDragged(handle == mStartHandle, x, y, scrolled);
+            terminalView.invalidate();
             return;
         }
         final int prevX1 = mSelX1, prevY1 = mSelY1, prevX2 = mSelX2, prevY2 = mSelY2;
