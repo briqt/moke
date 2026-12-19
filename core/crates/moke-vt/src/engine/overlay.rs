@@ -24,6 +24,9 @@ pub enum Find {
 }
 pub struct FindResult {
     pub revision: i64,
+    /// The version and basis the rows below were found in.
+    pub text_version: i64,
+    pub basis: Basis,
     pub complete: bool,
     pub count: u32,
     pub focused: Option<u32>,
@@ -372,6 +375,21 @@ impl Terminal {
     pub fn find_text(&mut self, stamp: &VtFrameStamp, id: i64, action: Find) -> Result<FindResult> {
         self.engine()?;
         self.frames.assert_current(stamp)?;
+        self.find(id, action)
+    }
+
+    /// For a view that may still draw an older frame: the binding only needs
+    /// a confirmed base frame. Pages continue across output; the result's
+    /// rows refer to its basis.
+    pub fn find_bound(&mut self, binding: i64, id: i64, action: Find) -> Result<FindResult> {
+        self.engine()?;
+        if !self.frames.bound(binding) {
+            return Err(Error::Stale);
+        }
+        self.find(id, action)
+    }
+
+    fn find(&mut self, id: i64, action: Find) -> Result<FindResult> {
         if id <= 0 || id < self.frames.overlays.query_id {
             return Err(Error::Stale);
         }
@@ -467,6 +485,8 @@ impl Terminal {
         });
         Ok(FindResult {
             revision: self.frames.view_revision,
+            text_version: self.frames.text_version,
+            basis: self.basis(),
             complete: overlay.pending.is_none(),
             count: overlay.hits.len() as u32,
             focused: overlay.focused.map(|n| n as u32),

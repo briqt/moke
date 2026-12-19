@@ -1507,3 +1507,80 @@ fn frozen_parts_survive_activity_and_old_receipts_cannot_confirm_new_rows() {
     assert_eq!(t.confirm_frame(retry.stamp()), Err(Error::Stale));
     t.confirm_frame(next.stamp()).unwrap();
 }
+
+/// Freeze and confirm a frame of binding 1 the way the kernel's view does.
+fn confirmed(t: &mut Terminal, first_row: i32) -> FrozenFrame {
+    let q = VtFrameRequest {
+        first_row,
+        ..request(0)
+    };
+    let frame = t.freeze_frame(q, 64 << 20).unwrap();
+    t.confirm_frame(frame.stamp()).unwrap();
+    frame
+}
+
+/// The view draws a confirmed frame that lags the newest version. Search
+/// still pages through thousands of rows while output arrives, and its rows
+/// map back to the frame on screen.
+#[test]
+fn search_completes_while_the_drawn_frame_lags() {
+    let mut t = Terminal::new(terminal(20, 6).size, 10_000).unwrap();
+    // A wide cluster that does not fit the last column wraps its line.
+    let wrapped = format!("{}界\r\n", "a".repeat(19));
+    t.feed(wrapped.as_bytes()).unwrap();
+    for n in 1..=3000 {
+        t.feed(format!("{n}\r\n").as_bytes()).unwrap();
+    }
+    t.feed(wrapped.as_bytes()).unwrap();
+    let shown = confirmed(&mut t, 0).stamp().clone();
+    let find = |t: &mut Terminal, id, action| t.find_bound(1, id, action);
+    let mut found = find(&mut t, 1, Find::Start("A界".into())).unwrap();
+    let mut pages = 1;
+    while !found.complete {
+        t.feed(b"tick\r\n").unwrap();
+        found = find(&mut t, 1, Find::Continue).unwrap();
+        pages += 1;
+    }
+    assert!(pages > 20, "{pages}");
+    let all = t.search(t.version(), "a界").unwrap();
+    let last = all[1][0];
+    assert_eq!(
+        all[1],
+        [
+            Span {
+                row: last.row,
+                start: 18,
+                end: 19
+            },
+            Span {
+                row: last.row + 1,
+                start: 0,
+                end: 2
+            }
+        ]
+    );
+    assert_eq!(
+        (found.count, found.focused, found.target),
+        (2, Some(1), Some(point(last.row, 18)))
+    );
+    // Shown three rows from the top before the output that moved it.
+    assert_eq!(i64::from(last.row) + found.basis.shift - shown.shift, 3);
+    assert_eq!(found.basis, t.basis());
+    let frame = confirmed(&mut t, last.row);
+    let marks = |row: usize| {
+        frame.snapshot.rows[row]
+            .marks
+            .iter()
+            .map(|m| (m.kind, m.start, m.end))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!((marks(0), marks(1)), (vec![(2, 18, 19)], vec![(2, 0, 2)]));
+    let oldest = find(&mut t, 1, Find::Step(true)).unwrap();
+    assert_eq!(oldest.target, Some(point(all[0][0].row, 18)));
+    assert_eq!(
+        t.find_bound(2, 1, Find::Step(true)).err(),
+        Some(Error::Stale)
+    );
+    t.detach_view(1).unwrap();
+    assert_eq!(find(&mut t, 2, Find::Clear).err(), Some(Error::Stale));
+}

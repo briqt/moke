@@ -306,7 +306,7 @@ impl Frames {
         s.resampled = None;
     }
     /// The binding is current and has a confirmed base frame.
-    fn bound(&self, binding: i64) -> bool {
+    pub(super) fn bound(&self, binding: i64) -> bool {
         binding > 0 && self.binding == binding && self.published.is_some()
     }
     fn admit(&mut self, serial: u64) -> bool {
@@ -363,7 +363,7 @@ impl Table {
 }
 
 impl Terminal {
-    fn basis(&self) -> Basis {
+    pub(super) fn basis(&self) -> Basis {
         let alternate = self.screen.1;
         Basis {
             alternate,
