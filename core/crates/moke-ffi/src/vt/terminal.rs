@@ -330,42 +330,6 @@ impl ForwardLease {
 
 #[uniffi::export]
 impl TerminalHandle {
-    pub async fn overlay(
-        &self,
-        stamp: VtFrameStamp,
-        overlay: VtOverlay,
-    ) -> Result<VtSelection, VtError> {
-        let action = action_for(overlay)?;
-        let selected = self
-            .0
-            .turn(move |d| d.terminal().update_overlay(&stamp, action))
-            .await
-            .map_err(|_| VtError::Closed)??;
-        selection_result(selected)
-    }
-    pub async fn copy(&self, stamp: VtFrameStamp) -> Result<String, VtError> {
-        Ok(self
-            .0
-            .turn(move |d| d.terminal().copy_selection(&stamp))
-            .await
-            .map_err(|_| VtError::Closed)??)
-    }
-    pub async fn recognize(
-        &self,
-        stamp: VtFrameStamp,
-        point: VtPoint,
-        caps: SelectionCaps,
-        evidence: VtEvidence,
-    ) -> Result<VtRecognition, VtError> {
-        let p = point.point()?;
-        let request = stamp.clone();
-        let window = self
-            .0
-            .turn(move |d| d.terminal().recognition_window(&request, p))
-            .await
-            .map_err(|_| VtError::Closed)??;
-        recognize::hit(window, stamp, p, caps, evidence)
-    }
     pub async fn search(
         &self,
         stamp: VtFrameStamp,
