@@ -101,7 +101,7 @@ fn host_plane(
                             HostRequest::Verify { jump, .. } => format!("verify {jump}"),
                             HostRequest::Authenticate { jump } => format!("authenticate {jump}"),
                             HostRequest::Banner { jump, .. } => format!("banner {jump}"),
-                            HostRequest::Authenticated => "authenticated".into(),
+                            HostRequest::Authenticated { .. } => "authenticated".into(),
                             HostRequest::Resolve => "resolve".into(),
                             HostRequest::RelayOpen { .. } => "relay open".into(),
                             HostRequest::RelayStart { .. } => "relay start".into(),
@@ -291,7 +291,7 @@ fn jump_telnet_authenticates_only_the_jump() {
                 HostRequest::Authenticate { jump: true } => HostAnswer::Password {
                     value: password.clone(),
                 },
-                HostRequest::Banner { jump: true, .. } | HostRequest::Authenticated => {
+                HostRequest::Banner { jump: true, .. } | HostRequest::Authenticated { .. } => {
                     HostAnswer::Done
                 }
                 _ => panic!("a Telnet jump route asked for the Telnet target's identity"),

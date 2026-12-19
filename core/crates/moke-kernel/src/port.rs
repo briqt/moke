@@ -16,6 +16,17 @@ use tokio::{
 
 type Dispatch = Box<dyn FnOnce(&mut Ledger, Duration) + Send>;
 
+/// Why a request got no answer from the host.
+#[derive(Debug)]
+pub(crate) enum Unanswered {
+    /// The table had no free slot.
+    Refused,
+    /// The request closed first, such as at its deadline.
+    Dropped,
+    /// The kernel stopped.
+    Closed,
+}
+
 #[derive(Clone)]
 pub struct Port {
     pub(crate) handle: Handle,
@@ -151,6 +162,21 @@ impl Port {
         request: HostRequest,
     ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
         use moke_ssh::SshError;
+        let (answer, owner) = self.try_ask(root, request).await.map_err(|e| match e {
+            Unanswered::Refused => SshError::Callback,
+            Unanswered::Dropped | Unanswered::Closed => SshError::Cancelled,
+        })?;
+        if matches!(answer, HostAnswer::Failed) {
+            return Err(SshError::Callback);
+        }
+        Ok((answer, owner))
+    }
+    /// The host's answer, or why there was none.
+    pub(crate) async fn try_ask(
+        &self,
+        root: OperationId,
+        request: HostRequest,
+    ) -> Result<(HostAnswer, Child), Unanswered> {
         let (sink, rx) = oneshot::channel();
         let port = self.clone();
         let owner = self
@@ -171,12 +197,9 @@ impl Port {
                 })
             })
             .await
-            .map_err(|_| SshError::Cancelled)?
-            .ok_or(SshError::Callback)?;
-        let answer = rx.await.map_err(|_| SshError::Cancelled)?;
-        if matches!(answer, HostAnswer::Failed) {
-            return Err(SshError::Callback);
-        }
+            .map_err(|_| Unanswered::Closed)?
+            .ok_or(Unanswered::Refused)?;
+        let answer = rx.await.map_err(|_| Unanswered::Dropped)?;
         Ok((answer, owner))
     }
     pub async fn host_request(&self, id: RequestId) -> Result<Option<(HostRequest, u64)>, Closed> {
@@ -501,7 +524,7 @@ mod bridge_tests {
             }),
             epoch: crate::identity::SessionNetworkEpoch(0),
             notices,
-            approval: Some(dial.clone()),
+            approval: dial.clone(),
         };
         let asking = tokio::spawn(async move {
             platform

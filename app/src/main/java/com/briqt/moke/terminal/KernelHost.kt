@@ -13,6 +13,7 @@ import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -396,12 +397,14 @@ internal class HostAttempt(
     private val route = binding.route
     val owner = TailscaleSshAuth.Owner()
     @Volatile var failure: Throwable? = null
-    @Volatile private var approval: TailscaleSshAuth.Approval? = null
+    /** The prompt on show and the request whose answer showed it. */
+    private class Shown(val request: ULong, val approval: TailscaleSshAuth.Approval)
+    private val shown = AtomicReference<Shown?>()
     @Volatile private var ticket: DialTicket? = null
 
     override fun cancel() {
         owner.cancel()
-        approval?.close()
+        shown.getAndSet(null)?.approval?.close()
     }
 
     fun failed(cause: Throwable): HostAnswer {
@@ -418,7 +421,10 @@ internal class HostAttempt(
 
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
 
-    /** [dismissed] tells the kernel which request's approval prompt the user dismissed. */
+    /**
+     * [resource] is this request's serial, which names what its answer hands over, a prompt included. [dismissed] tells
+     * the kernel which request's approval prompt the user dismissed.
+     */
     fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
                relays: RelayBook, dismissed: () -> Unit = {}): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
@@ -446,8 +452,7 @@ internal class HostAttempt(
                     HostAnswer.Commands(commands.startup, commands.login, trust)
                 }
                 is HostRequest.Route -> {
-                    approval?.close()
-                    approval = null
+                    shown.getAndSet(null)?.approval?.close()
                     access.check(binding)
                     HostAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
                         binding.networkEpoch.toULong())
@@ -492,19 +497,21 @@ internal class HostAttempt(
                                 cancelApproval()
                                 dismissed()
                             }
-                            approval = pending
+                            shown.getAndSet(Shown(resource, pending))?.approval?.close()
                             if (!live()) pending.close()
                             HostAnswer.Approval
                         }
                     }
                 }
                 is HostRequest.Banner -> {
-                    approval?.banner(request.text)
+                    shown.get()?.approval?.banner(request.text)
                     HostAnswer.Done
                 }
-                HostRequest.Authenticated -> {
-                    approval?.close()
-                    approval = null
+                is HostRequest.Authenticated -> {
+                    // Only the prompt this dial showed. A late copy finds another dial's prompt and leaves it.
+                    val current = shown.get()
+                    if (current != null && current.request == request.approval && shown.compareAndSet(current, null))
+                        current.approval.close()
                     HostAnswer.Done
                 }
                 HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)

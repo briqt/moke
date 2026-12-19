@@ -1363,12 +1363,17 @@ mod admission {
 mod approval {
     use super::super::*;
     use crate::control::Notice;
+    use crate::platform::{Pending, RETRY};
     use crate::session::fake::{Fake, bounded, op, open, port, seed};
     use moke_ssh::hooks::{AsyncHooks, Hop};
 
+    /// What the host saw: an authentication with the serial of its request,
+    /// or an end of authentication with the prompt it names.
+    type Seen = (&'static str, Option<u64>);
+
     /// Answers authentication with an approval prompt and records requests.
-    /// The answer that takes a prompt back waits while `held`.
-    fn host(port: &Port, held: watch::Receiver<bool>) -> watch::Receiver<Vec<&'static str>> {
+    /// The answer that ends authentication waits while `held`.
+    fn host(port: &Port, held: watch::Receiver<bool>) -> watch::Receiver<Vec<Seen>> {
         let (seen, record) = watch::channel(Vec::new());
         let port = port.clone();
         tokio::spawn(async move {
@@ -1380,14 +1385,18 @@ mod approval {
                     let Ok(Some((request, _))) = port.host_request(id).await else {
                         continue;
                     };
-                    let (name, answer) = match request {
-                        HostRequest::Authenticate { .. } => ("authenticate", HostAnswer::Approval),
-                        HostRequest::Authenticated => ("authenticated", HostAnswer::Done),
-                        _ => ("other", HostAnswer::Failed),
+                    let (seen_as, answer) = match request {
+                        HostRequest::Authenticate { .. } => {
+                            (("authenticate", Some(id.owner.serial)), HostAnswer::Approval)
+                        }
+                        HostRequest::Authenticated { approval } => {
+                            (("authenticated", approval), HostAnswer::Done)
+                        }
+                        _ => (("other", None), HostAnswer::Failed),
                     };
                     // Recorded before the answer can release anyone.
-                    seen.send_modify(|v| v.push(name));
-                    if name == "authenticated" {
+                    seen.send_modify(|v| v.push(seen_as));
+                    if seen_as.0 == "authenticated" {
                         let _ = held.clone().wait_for(|h| !*h).await;
                     }
                     let _ = port.host_answer(id, answer).await;
@@ -1400,70 +1409,179 @@ mod approval {
         record
     }
 
+    fn dial(port: &Port, notices: &mpsc::Sender<Progress>) -> Arc<Platform> {
+        Arc::new(Platform {
+            port: port.clone(),
+            root: op(1),
+            target: Arc::new(seed().target),
+            epoch: SessionNetworkEpoch(0),
+            notices: notices.clone(),
+            approval: DialApproval::new(port),
+        })
+    }
+
+    /// The serial of the request that showed the dial's prompt.
+    async fn prompt(platform: &Platform, record: &mut watch::Receiver<Vec<Seen>>) -> u64 {
+        let none = platform.credentials(Hop::Target, Box::new(|| false)).await;
+        assert!(matches!(none, Ok(moke_ssh::Credential::None)));
+        let seen = record.borrow_and_update().clone();
+        let Some(&("authenticate", Some(serial))) = seen.last() else {
+            panic!("{seen:?}")
+        };
+        serial
+    }
+
+    /// Takes every free slot with a request the host answers at once.
+    async fn fill(port: &Port, record: &mut watch::Receiver<Vec<Seen>>) -> Vec<OperationId> {
+        let before = record.borrow().iter().filter(|s| s.0 == "other").count();
+        let mut taken = Vec::new();
+        while let Some(op) = port
+            .dispatch(|l, now| {
+                let filler = Pending {
+                    request: HostRequest::Prepare,
+                    sink: None,
+                };
+                l.request(op(1), filler, now)
+            })
+            .await
+            .unwrap()
+        {
+            taken.push(op);
+        }
+        let all = before + taken.len();
+        record
+            .wait_for(|r| r.iter().filter(|s| s.0 == "other").count() == all)
+            .await
+            .unwrap();
+        taken
+    }
+
+    fn quiet_timeout() -> Duration {
+        HostRequest::Authenticated { approval: None }.timeout()
+    }
+
+    fn ended(record: &watch::Receiver<Vec<Seen>>) -> Vec<Option<u64>> {
+        let seen = record.borrow();
+        seen.iter().filter(|s| s.0 == "authenticated").map(|s| s.1).collect()
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn an_abandoned_dial_takes_back_its_prompt_before_the_next_dial_of_its_root() {
+    async fn an_abandoned_dial_takes_back_its_own_prompt_before_the_next_dial_of_its_root() {
         bounded(async {
             let port = port();
             let _session = open(&port, op(1), Fake::new().connector()).await;
             let (hold, held) = watch::channel(true);
             let mut record = host(&port, held);
             let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
-            let (notices, _progress) = mpsc::channel(4);
-            let dial = |approval: &Arc<DialApproval>| {
-                Arc::new(Platform {
-                    port: port.clone(),
-                    root: op(1),
-                    target: Arc::new(seed().target),
-                    epoch: SessionNetworkEpoch(0),
-                    notices: notices.clone(),
-                    approval: Some(approval.clone()),
-                })
-            };
+            let (notices, _progress) = mpsc::channel(16);
             // A dial that showed a prompt is abandoned.
-            let approval = DialApproval::new(&port);
-            let platform = dial(&approval);
-            let none = platform.credentials(Hop::Target, Box::new(|| false)).await;
-            assert!(matches!(none, Ok(moke_ssh::Credential::None)));
-            assert!(approval.shown());
+            let first = dial(&port, &notices);
+            let a = prompt(&first, &mut record).await;
+            assert!(first.approval.shown());
             let turn = prompts.clone().lock_owned().await;
             drop(Withdraw {
-                platform,
-                approval,
+                platform: first,
                 turn: Some(turn),
             });
-            // The next dial gets its turn only once the host took the prompt back.
+            // The next dial gets its turn only once the host took that prompt back.
             record.wait_for(|r| r.len() == 2).await.unwrap();
-            assert_eq!(*record.borrow(), ["authenticate", "authenticated"]);
+            assert_eq!(ended(&record), [Some(a)]);
             assert!(prompts.try_lock().is_err());
             hold.send_replace(false);
             drop(prompts.clone().lock_owned().await);
-            // A dial without a prompt, or one that settled it itself, sends nothing.
-            for shown in [false, true] {
-                let approval = DialApproval::new(&port);
-                let platform = dial(&approval);
-                if shown {
-                    platform
-                        .credentials(Hop::Target, Box::new(|| false))
-                        .await
-                        .unwrap();
-                }
-                let withdraw = Withdraw {
-                    platform,
-                    approval,
-                    turn: Some(prompts.clone().lock_owned().await),
-                };
-                if shown {
-                    withdraw.finish();
-                } else {
-                    drop(withdraw);
-                }
-                drop(prompts.clone().lock_owned().await);
+            // The next dial's prompt has its own name, which a late end of
+            // the first dial does not carry.
+            let next = dial(&port, &notices);
+            let b = prompt(&next, &mut record).await;
+            assert_ne!(a, b);
+            assert!(matches!(
+                next.authenticated(),
+                HostRequest::Authenticated { approval: Some(n) } if n == b
+            ));
+            // A dial without a prompt names none and takes nothing back; one
+            // that settled its prompt itself sends nothing more.
+            let quiet = dial(&port, &notices);
+            assert!(matches!(
+                quiet.authenticated(),
+                HostRequest::Authenticated { approval: None }
+            ));
+            drop(Withdraw {
+                platform: quiet,
+                turn: Some(prompts.clone().lock_owned().await),
+            });
+            Withdraw {
+                platform: next,
+                turn: Some(prompts.clone().lock_owned().await),
             }
+            .finish();
+            drop(prompts.clone().lock_owned().await);
             tokio::task::yield_now().await;
-            assert_eq!(
-                *record.borrow(),
-                ["authenticate", "authenticated", "authenticate"]
-            );
+            assert_eq!(record.borrow().len(), 3);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_withdrawal_the_host_did_not_answer_goes_again() {
+        bounded(async {
+            let port = port();
+            let _session = open(&port, op(1), Fake::new().connector()).await;
+            let (hold, held) = watch::channel(false);
+            let mut record = host(&port, held);
+            let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            let (notices, _progress) = mpsc::channel(16);
+            let first = dial(&port, &notices);
+            let a = prompt(&first, &mut record).await;
+            // Every free slot is taken.
+            let mut taken = fill(&port, &mut record).await;
+            drop(Withdraw {
+                platform: first,
+                turn: Some(prompts.clone().lock_owned().await),
+            });
+            // A refused withdrawal keeps the turn and goes once a slot is free.
+            tokio::time::sleep(RETRY * 5).await;
+            assert!(ended(&record).is_empty());
+            assert!(prompts.try_lock().is_err());
+            let free = |op| {
+                let port = port.clone();
+                async move { while !port.dispose(op).await.unwrap() {
+                    tokio::task::yield_now().await;
+                } }
+            };
+            free(taken.pop().unwrap()).await;
+            drop(prompts.clone().lock_owned().await);
+            assert_eq!(ended(&record), [Some(a)]);
+            // One the host held past its deadline goes again too.
+            for _ in 0..3 {
+                free(taken.pop().unwrap()).await;
+            }
+            let second = dial(&port, &notices);
+            let b = prompt(&second, &mut record).await;
+            hold.send_replace(true);
+            drop(Withdraw {
+                platform: second,
+                turn: Some(prompts.clone().lock_owned().await),
+            });
+            // Past the first copy's deadline, before the second copy's.
+            tokio::time::sleep(quiet_timeout() * 3 / 2).await;
+            assert_eq!(ended(&record), [Some(a), Some(b)]);
+            assert!(prompts.try_lock().is_err());
+            hold.send_replace(false);
+            drop(prompts.clone().lock_owned().await);
+            assert_eq!(ended(&record), [Some(a), Some(b), Some(b)]);
+            // A refused withdrawal stops once its root ended, whose host
+            // closes its prompts itself.
+            free(taken.pop().unwrap()).await;
+            let third = dial(&port, &notices);
+            prompt(&third, &mut record).await;
+            fill(&port, &mut record).await;
+            port.cancel(op(1)).await.unwrap();
+            drop(Withdraw {
+                platform: third,
+                turn: Some(prompts.clone().lock_owned().await),
+            });
+            drop(prompts.clone().lock_owned().await);
+            assert_eq!(ended(&record).len(), 3);
         })
         .await;
     }

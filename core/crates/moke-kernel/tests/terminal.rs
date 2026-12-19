@@ -72,7 +72,7 @@ fn cancellation_then_a_fresh_unobserved_terminal_drains_through_exit() {
                                             value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                                         }
                                     }
-                                    HostRequest::Authenticated => HostAnswer::Done,
+                                    HostRequest::Authenticated { .. } => HostAnswer::Done,
                                     _ => panic!("unexpected platform request"),
                                 };
                                 assert_eq!(

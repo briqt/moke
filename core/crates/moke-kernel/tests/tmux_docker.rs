@@ -100,7 +100,7 @@ fn borrowed_observation_and_independent_mutations() {
                                         value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                                     }
                                 }
-                                HostRequest::Authenticated => HostAnswer::Done,
+                                HostRequest::Authenticated { .. } => HostAnswer::Done,
                                 _ => panic!("unexpected request"),
                             };
                             assert_eq!(

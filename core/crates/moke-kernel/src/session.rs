@@ -14,7 +14,7 @@ mod telnet;
 use crate::{
     control::*,
     identity::SessionNetworkEpoch,
-    platform::{HostAnswer, HostRequest, Platform},
+    platform::{DialApproval, HostAnswer, HostRequest, Platform},
     port::{Closed, Port},
     rules::*,
 };
@@ -457,7 +457,7 @@ async fn establish(
         target: Arc::new(seed.target.clone()),
         epoch: SessionNetworkEpoch(seed.epoch),
         notices,
-        approval: None,
+        approval: DialApproval::new(port),
     });
     let mut opening = connector(Opening {
         platform,

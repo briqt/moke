@@ -69,7 +69,7 @@ fn answer(port: Port) -> tokio::sync::watch::Receiver<Vec<OperationId>> {
                             HostRequest::Authenticate { .. } => HostAnswer::Password {
                                 value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                             },
-                            HostRequest::Banner { .. } | HostRequest::Authenticated => {
+                            HostRequest::Banner { .. } | HostRequest::Authenticated { .. } => {
                                 HostAnswer::Done
                             }
                             _ => HostAnswer::Failed,

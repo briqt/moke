@@ -34,7 +34,9 @@ pub enum HostRequest {
         jump: bool,
         text: String,
     },
-    Authenticated,
+    Authenticated {
+        approval: Option<u64>,
+    },
     Resolve,
     RelayOpen {
         target: String,

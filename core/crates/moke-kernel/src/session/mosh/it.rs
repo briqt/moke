@@ -163,7 +163,7 @@ impl Host {
                                             value: env("MOKE_SSH_IT_PASS"),
                                         }
                                     }
-                                    HostRequest::Banner { .. } | HostRequest::Authenticated => {
+                                    HostRequest::Banner { .. } | HostRequest::Authenticated { .. } => {
                                         HostAnswer::Done
                                     }
                                     HostRequest::Diagnostic => HostAnswer::Diagnostic { code: None },

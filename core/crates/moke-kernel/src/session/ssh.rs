@@ -167,7 +167,7 @@ async fn connect_shell(
         platform.clone(),
     );
     let route = Arc::new(attempt.connect(executor).await?);
-    platform.ask(HostRequest::Authenticated).await?;
+    platform.ask(platform.authenticated()).await?;
     let override_command = options.startup.as_ref().filter(|s| !s.trim().is_empty());
     let original = override_command.cloned().or(startup);
     let mut launch = original.clone();

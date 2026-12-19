@@ -6,7 +6,7 @@
 use crate::{
     control::*,
     identity::{SessionNetworkEpoch, current_route},
-    port::Port,
+    port::{Port, Unanswered},
 };
 use moke_domain::EffectiveTarget;
 use moke_ssh::{
@@ -47,7 +47,12 @@ pub enum HostRequest {
         jump: bool,
         text: String,
     },
-    Authenticated,
+    /// The hop's authentication ended. `approval` names the request whose
+    /// answer showed the prompt this ends, so that a late copy cannot end the
+    /// prompt of another dial.
+    Authenticated {
+        approval: Option<u64>,
+    },
     /// The target's literal address inside its network, so that every
     /// connection of one link reaches the same address.
     Resolve,
@@ -133,7 +138,7 @@ impl HostRequest {
                     A::Key { .. } | A::Password { .. } | A::Approval
                 )
                 | (
-                    Self::Banner { .. } | Self::Authenticated | Self::RelayStart { .. },
+                    Self::Banner { .. } | Self::Authenticated { .. } | Self::RelayStart { .. },
                     A::Done
                 )
                 | (Self::Resolve, A::Resolved { .. })
@@ -198,6 +203,8 @@ impl Drop for Child {
 }
 
 pub(crate) type Approvals = Arc<Mutex<HashMap<OperationId, Weak<DialApproval>>>>;
+/// How long a withdrawal the table refused waits before it tries again.
+pub(crate) const RETRY: Duration = Duration::from_secs(1);
 
 /// Lets the host's dismissal of an approval prompt reach exactly the dial
 /// whose request showed it. A dismissal that arrives after the dial ended
@@ -229,6 +236,11 @@ impl DialApproval {
     /// Whether this dial showed a prompt.
     pub fn shown(&self) -> bool {
         !self.requests.lock().unwrap().is_empty()
+    }
+    /// The request whose answer showed the prompt on show. A later hop's
+    /// route ends an earlier hop's prompt.
+    fn latest(&self) -> Option<OperationId> {
+        self.requests.lock().unwrap().last().copied()
     }
 }
 impl Drop for DialApproval {
@@ -262,10 +274,36 @@ pub struct Platform {
     pub target: Arc<EffectiveTarget>,
     pub epoch: SessionNetworkEpoch,
     pub notices: tokio::sync::mpsc::Sender<Progress>,
-    /// Routes a dismissed approval prompt to this dial alone.
-    pub approval: Option<Arc<DialApproval>>,
+    /// Routes a dismissed approval prompt to this dial alone and names the
+    /// prompt its authentication ends.
+    pub approval: Arc<DialApproval>,
 }
 impl Platform {
+    /// Ends the hop's authentication and the prompt this dial showed.
+    pub(crate) fn authenticated(&self) -> HostRequest {
+        HostRequest::Authenticated {
+            approval: self.approval.latest().map(|request| request.serial),
+        }
+    }
+
+    /// Takes back the prompt this dial showed. A copy the host never answered,
+    /// because no slot was free or it timed out, goes again while the root is
+    /// open. The host closes an ended root's prompts itself.
+    pub(crate) async fn withdraw(&self) {
+        let request = self.authenticated();
+        loop {
+            match self.port.try_ask(self.root, request.clone()).await {
+                Ok(_) | Err(Unanswered::Closed) => return,
+                Err(Unanswered::Refused) => tokio::time::sleep(RETRY).await,
+                Err(Unanswered::Dropped) => {}
+            }
+            match self.port.operation(self.root).await {
+                Ok(Some(state)) if state.phase == crate::executor::Phase::Open => {}
+                _ => return,
+            }
+        }
+    }
+
     pub async fn ask(&self, request: HostRequest) -> Result<HostAnswer, SshError> {
         self.ask_owned(request).await.map(|(answer, _)| answer)
     }
@@ -275,7 +313,7 @@ impl Platform {
             HostRequest::Route { .. } => Some(Stage::Connecting),
             HostRequest::Verify { .. } => Some(Stage::Trust),
             HostRequest::Authenticate { .. } => Some(Stage::Authenticating),
-            HostRequest::Authenticated => Some(Stage::Opening),
+            HostRequest::Authenticated { .. } => Some(Stage::Opening),
             _ => None,
         };
         if let Some(step) = stage {
@@ -425,8 +463,8 @@ impl AsyncHooks for Platform {
                     jump: hop == Hop::Jump,
                 })
                 .await?;
-            if let (HostAnswer::Approval, Some(dial)) = (&answer, &this.approval) {
-                dial.watch(child.op);
+            if let HostAnswer::Approval = answer {
+                this.approval.watch(child.op);
             }
             match answer {
                 HostAnswer::Password { value } => Ok(Credential::Password(value)),

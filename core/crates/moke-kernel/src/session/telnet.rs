@@ -90,7 +90,7 @@ async fn connect(
             let route = Arc::new(attempt.connect(executor).await?);
             platform.before_dial(Hop::Target).await?;
             let stream = route.open_direct_tcpip(&host, port).await?;
-            platform.ask(HostRequest::Authenticated).await?;
+            platform.ask(platform.authenticated()).await?;
             Transport::Jump { stream, route }
         }
     };
