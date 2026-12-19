@@ -1,12 +1,20 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.SelectionCaps
+import com.briqt.moke.core.uniffi.TextEntity
+import com.briqt.moke.core.uniffi.VtEvidence
+import com.briqt.moke.core.uniffi.VtFrameRequest
+import com.briqt.moke.core.uniffi.VtOverlay
+import com.briqt.moke.core.uniffi.VtPoint
+import com.briqt.moke.core.uniffi.VtSession
+import com.briqt.moke.core.uniffi.VtSize
 import com.termux.terminal.TerminalOutput
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,6 +30,40 @@ class TerminalLinksTest {
         val col = emulator(text.length * 2 + 2, 3, text.take(index)).cursorCol
         val emu = emulator(text.length * 2 + 2, 3, text)
         return urlAt(emu, col, 0)
+    }
+
+    @Test
+    fun `a selected word follows scrolling and is lost when overwritten or the screen changes`() {
+        VtSession(VtSize(20, 5, 8, 16), 100).use { vt ->
+            val reader = VtFrameReader()
+            fun frame(top: Int) = reader.read(VtFrameRequest("owner", 1, 1, top, 0u, 0, 0, 0u), null, vt::framePart)
+                .also { vt.publishFrame(it.stamp) }
+            fun word(frame: VtFrame, row: Int) = checkNotNull(vt.recognizeAt(frame.stamp, VtPoint(row, 5),
+                SelectionCaps(false, false, false), VtEvidence(emptyList(), null)).hit)
+            vt.feed("one\r\ntwo words\r\nthree\r\nfour\r\n".encodeToByteArray(), true)
+            val first = frame(0)
+            val selected = word(first, 1)
+            assertEquals(TextEntity.TEXT, selected.entity)
+            // The overlay repaints the word on later frames; only its cells and their neighbors count.
+            vt.updateOverlay(first.stamp, VtOverlay.Select(VtPoint(1, 4), VtPoint(1, 8)))
+            vt.feed("five\r\nsix".encodeToByteArray(), true)
+            val scrolled = frame(-1)
+            val delta = scrolled.stamp.shift - first.stamp.shift
+            assertEquals(1L, delta)
+            val moved = (followHit(selected, first, scrolled) as HitFollow.Same).hit
+            val fresh = word(scrolled, 0)
+            assertTrue(selected.sameTarget(fresh, delta))
+            assertEquals(fresh.spans, moved.spans)
+            assertEquals(fresh.stamp, moved.stamp)
+
+            vt.feed("\u001b[1;5HWORDS".encodeToByteArray(), true)
+            val overwritten = frame(-1)
+            assertEquals(0L, (followHit(moved, scrolled, overwritten) as HitFollow.Recheck).delta)
+            assertFalse(moved.sameTarget(word(overwritten, 0), 0))
+
+            vt.feed("\u001b[?1049h".encodeToByteArray(), true)
+            assertSame(HitFollow.Lost, followHit(moved, scrolled, frame(0)))
+        }
     }
 
     // ---------- 文本层 ----------

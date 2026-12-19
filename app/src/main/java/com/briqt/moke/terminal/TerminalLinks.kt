@@ -6,6 +6,7 @@ import com.briqt.moke.core.uniffi.GridSpan
 import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
+import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.VtEvidence
 import com.briqt.moke.core.uniffi.VtLink
@@ -197,23 +198,73 @@ internal class ContentSelection(
         val shifted = row.toLong() - delta
         if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.rows) return false
         val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence, recheck) ?: return false
-        fun spansShifted(oldSpans: List<GridSpan>, newSpans: List<GridSpan>): Boolean =
-            oldSpans.size == newSpans.size && oldSpans.zip(newSpans).all { (old, new) ->
-                old.row.toLong() - delta == new.row.toLong() && old.startCol == new.startCol && old.endCol == new.endCol
-            }
-        if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
-            next.actions != hit.actions ||
-            next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut || next.needsConfirm != hit.needsConfirm ||
-            next.joins != hit.joins ||
-            next.candidates.size != hit.candidates.size ||
-            hit.candidates.zip(next.candidates).any { (old, new) ->
-                old.url != new.url || old.forward != new.forward || old.actions != new.actions || !spansShifted(old.spans, new.spans)
-            } ||
-            !spansShifted(hit.spans, next.spans)) return false
+        if (!hit.sameTarget(next, delta)) return false
         row = shifted.toInt()
         caps = capabilities
         evidence = currentEvidence
         hit = next
         return true
     }
+}
+
+/** Whether [next], recognized [delta] rows of scrolling later, names the same target at the same cells. */
+internal fun TextHit.sameTarget(next: TextHit, delta: Long): Boolean {
+    fun shifted(old: List<GridSpan>, new: List<GridSpan>): Boolean =
+        old.size == new.size && old.zip(new).all { (a, b) ->
+            a.row.toLong() - delta == b.row.toLong() && a.startCol == b.startCol && a.endCol == b.endCol
+        }
+    return next.entity == entity && next.path == path && next.url == url && next.copyText == copyText &&
+        next.forward == forward && next.actions == actions && next.inferred == inferred &&
+        next.mayBeCut == mayBeCut && next.needsConfirm == needsConfirm && next.joins == joins &&
+        next.candidates.size == candidates.size &&
+        candidates.zip(next.candidates).all { (a, b) ->
+            a.url == b.url && a.forward == b.forward && a.actions == b.actions && shifted(a.spans, b.spans)
+        } &&
+        shifted(spans, next.spans)
+}
+
+private fun Int.up(delta: Long): Int =
+    if (this == Int.MAX_VALUE || this == Int.MIN_VALUE) this else (this - delta).toInt()
+
+/** The same hit described [delta] rows of scrolling later. */
+internal fun TextHit.translated(delta: Long, version: Long = stamp.version): TextHit {
+    if (delta == 0L && version == stamp.version) return this
+    fun List<GridSpan>.up() = map { it.copy(row = it.row.up(delta)) }
+    return copy(
+        stamp = stamp.copy(shift = stamp.shift + delta, version = version),
+        spans = spans.up(),
+        candidates = candidates.map { it.copy(spans = it.spans.up()) },
+    )
+}
+
+/** The same evidence described [delta] rows of scrolling later. Open bounds stay open. */
+internal fun SelectionEvidence.translated(delta: Long): SelectionEvidence =
+    if (delta == 0L) this else copy(
+        directories = directories.map { it.copy(fromRow = it.fromRow.up(delta), untilRow = it.untilRow.up(delta)) },
+        paneLines = paneLines?.let { it.copy(topRow = it.topRow.up(delta)) },
+    )
+
+/** How a hit recognized on one confirmed frame carries over to a later one. */
+internal sealed interface HitFollow {
+    /** Proven unchanged on the later frame, described in its coordinates. */
+    class Same(val hit: TextHit) : HitFollow
+    /** The text around it may have changed. Only a new recognition [delta] rows further on can tell. */
+    class Recheck(val delta: Long) : HitFollow
+    /** Not the same object: another screen or layout, or its cells have left the history. */
+    data object Lost : HitFollow
+}
+
+/**
+ * Carries [hit], recognized on [from], over to the later frame [to]. Coordinates follow the scroll
+ * offset only within one screen, layout and history generation, where rows already in the history no
+ * longer change. A plain word is proven unchanged when its rows and the row on either side, which
+ * decide where it starts and ends, hold the same cells and links; any other target, and a word whose
+ * surroundings changed or are out of either frame, needs a new recognition.
+ */
+internal fun followHit(hit: TextHit, from: VtFrame, to: VtFrame): HitFollow {
+    val delta = to.scrolledSince(from) ?: return HitFollow.Lost
+    if (hit.spans.isEmpty() || hit.spans.any { !to.hasRow(it.row - delta) }) return HitFollow.Lost
+    val same = from.stamp.textVersion == to.stamp.textVersion || hit.entity == TextEntity.TEXT &&
+        to.keeps(from, hit.spans.minOf { it.row } - 1L..hit.spans.maxOf { it.row } + 1L, delta)
+    return if (same) HitFollow.Same(hit.translated(delta, to.stamp.textVersion)) else HitFollow.Recheck(delta)
 }

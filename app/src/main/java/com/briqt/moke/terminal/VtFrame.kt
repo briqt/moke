@@ -13,6 +13,7 @@ internal const val SYMBOL_FLAG = 4
 internal const val FLAG_START = 8
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
+private const val OVERLAY_BYTES = 9
 
 internal fun ByteArray.u8(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.u16(i: Int) = u8(i) or (u8(i + 1) shl 8)
@@ -27,6 +28,23 @@ internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGra
     val padded = bytes.u8(0) and 2 != 0
 
     fun end(cluster: Int): Int = if (padded && cluster + CLUSTER_BYTES == runs) units + 1 else bytes.i32(cluster + 8)
+
+    /** The same cells, wrap state and link table. Paint and overlay marks, which a selection changes, do not count. */
+    fun sameText(other: VtLine): Boolean {
+        val a = bytes
+        val b = other.bytes
+        if ((a[0].toInt() xor b[0].toInt()) and 3 != 0 || runs != other.runs || a.i32(17) != b.i32(17)) return false
+        // Unit and cluster counts, then the text and clusters themselves.
+        for (i in 1 until 9) if (a[i] != b[i]) return false
+        for (i in ROW_HEADER until runs) if (a[i] != b[i]) return false
+        val start = links()
+        val otherStart = other.links()
+        if (a.size - start != b.size - otherStart) return false
+        for (i in 0 until a.size - start) if (a[start + i] != b[otherStart + i]) return false
+        return true
+    }
+
+    private fun links() = runs + RUN_BYTES * bytes.i32(9) + OVERLAY_BYTES * bytes.i32(13)
 }
 
 internal class VtFrame(
@@ -60,6 +78,7 @@ internal class VtFrame(
     override fun cursorColumn() = cx
     override fun cursorVisible() = cursorEnabled() && phase
     fun cursorAt(row: Int) = if (cursorEnabled() && row == cy) cx else -1
+    fun line(row: Long): VtLine? = lines.getOrNull((row - firstRow()).coerceIn(-1L, lines.size.toLong()).toInt())
     override fun row(externalRow: Int): DrawSource.Row =
         scratch.bind(lines[externalRow - firstRow()], cursorAt(externalRow), cursorShape() == DrawSource.BLOCK)
     override fun close() = scratch.release()
@@ -72,6 +91,35 @@ internal class VtFrame(
             historyShift() >= old.historyShift() && rowCount() == old.rowCount() &&
             columns() == old.columns() && terminalRows() == old.terminalRows() &&
             paletteVersion == old.paletteVersion && reverse() == old.reverse() && colors.contentEquals(old.colors)
+
+    /** Rows of scrolling since [old], when both show the same screen, layout and history generation. */
+    fun scrolledSince(old: VtFrame): Long? {
+        val a = old.stamp
+        val b = stamp
+        if (a.sessionId != b.sessionId || a.binding != b.binding || a.alternate != b.alternate ||
+            a.screenEpoch != b.screenEpoch || a.layoutEpoch != b.layoutEpoch ||
+            a.historyGeneration != b.historyGeneration || a.columns != b.columns ||
+            a.terminalRows != b.terminalRows || b.shift < a.shift) return null
+        return b.shift - a.shift
+    }
+
+    fun hasRow(row: Long) = row >= -history && row < terminalRows()
+
+    /**
+     * Whether [rows] of [old] hold the same cells here, [delta] rows of scrolling later. Rows already in
+     * the history of [old] no longer change within one history generation; the others must be in both frames.
+     */
+    fun keeps(old: VtFrame, rows: LongRange, delta: Long): Boolean {
+        for (y in rows) {
+            val before = old.hasRow(y)
+            if (before != hasRow(y - delta)) return false
+            if (!before || y < 0) continue
+            val was = old.line(y) ?: return false
+            val now = line(y - delta) ?: return false
+            if (!was.sameText(now)) return false
+        }
+        return true
+    }
 
     fun reuse(old: VtFrame, source: Int): VtLine {
         require(source in old.lines.indices)
