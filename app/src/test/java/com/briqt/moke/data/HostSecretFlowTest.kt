@@ -39,6 +39,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
         val types = listOf(HostSummary::class.java, KeySummary::class.java, NetworkSummary::class.java,
             Route.Ok::class.java, ConnectionBinding::class.java, com.briqt.moke.terminal.TermSession::class.java,
             com.briqt.moke.terminal.KernelTerminal::class.java, com.briqt.moke.terminal.KernelTransport::class.java,
+            com.briqt.moke.terminal.PreviewTransport::class.java,
             com.briqt.moke.terminal.KernelSshTransport::class.java, com.briqt.moke.terminal.KernelTelnetTransport::class.java,
             com.briqt.moke.terminal.KernelMoshTransport::class.java,
             com.briqt.moke.terminal.sftp.SftpSession::class.java,
