@@ -533,6 +533,42 @@ mod process {
         assert!(stopped(&lives), "{lives:?}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn output_that_never_stops_cannot_hold_the_exit_past_its_drain_deadline() {
+        use tokio::time::Instant;
+        let drained = Instant::now() + Duration::from_secs(2);
+        let status = watch::Sender::new(Some(Exit { code: 3, drained }));
+        let always = || std::future::ready(Ok(Some(vec![b'x'])));
+        let mut outputs = 0;
+        loop {
+            match output(status.subscribe(), always()).await.unwrap() {
+                ClientEvent::Output(_) => {
+                    outputs += 1;
+                    assert!(outputs <= 8, "the exit never came");
+                    tokio::time::advance(Duration::from_millis(500)).await;
+                }
+                ClientEvent::Exited(code) => {
+                    assert_eq!(code, 3);
+                    break;
+                }
+            }
+        }
+        assert!(Instant::now() >= drained);
+        // Before the deadline output still comes first, and an exit that
+        // arrives while nothing is readable waits out the rest of its bound.
+        let status = watch::Sender::new(None);
+        let pending = || std::future::pending::<Result<Option<Vec<u8>>, ClientError>>();
+        let start = Instant::now();
+        let waiting = tokio::spawn(output(status.subscribe(), pending()));
+        tokio::task::yield_now().await;
+        status.send_replace(Some(Exit {
+            code: -9,
+            drained: start + Duration::from_secs(2),
+        }));
+        assert!(matches!(waiting.await.unwrap(), Ok(ClientEvent::Exited(-9))));
+        assert_eq!(Instant::now(), start + Duration::from_secs(2));
+    }
+
     #[tokio::test]
     async fn every_byte_arrives_before_the_exit_it_preceded() {
         let record = Arc::new(Record::default());

@@ -9,9 +9,10 @@ use crate::session::Io;
 use moke_ssh::Pty;
 use std::{
     fs::File,
+    future::Future,
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::AtomicBool, atomic::Ordering},
     time::Duration,
 };
 use tokio::{
@@ -69,12 +70,20 @@ impl PtyLauncher {
     }
 }
 
+/// An exit status and the one point after which output no longer holds it
+/// back. Negative codes are signals.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Exit {
+    pub(crate) code: i32,
+    pub(crate) drained: Instant,
+}
+
 /// The reaper marks the exit before it reaps, and a signal is only sent
 /// before that mark, so it can never reach a reused process ID.
 struct Process {
     pid: i32,
     exiting: Mutex<bool>,
-    status: watch::Sender<Option<i32>>,
+    status: watch::Sender<Option<Exit>>,
 }
 impl Process {
     fn kill(&self) {
@@ -116,6 +125,7 @@ struct Master {
     _released: std::sync::mpsc::Sender<()>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reap(
     program: Arc<Program>,
     args: Vec<String>,
@@ -123,6 +133,7 @@ fn reap(
     size: Pty,
     reply: oneshot::Sender<Result<Spawned, ClientError>>,
     reclaim: Reclaim,
+    (handle, drain): (tokio::runtime::Handle, Duration),
     #[cfg(test)] hooks: Arc<Hooks>,
 ) {
     let cell = |total: u32, count: u32| (total / count.max(1)) as i32;
@@ -172,7 +183,16 @@ fn reap(
         }
     };
     reclaim.exited(status);
-    process.status.send_replace(Some(status));
+    // The drain bound starts once, when the status is published, on the
+    // runtime's clock.
+    let drained = {
+        let _runtime = handle.enter();
+        Instant::now() + drain
+    };
+    process.status.send_replace(Some(Exit {
+        code: status,
+        drained,
+    }));
     // Every descriptor owner has let go once all senders are gone.
     let _ = owners.recv();
     drop(reclaim);
@@ -206,6 +226,7 @@ impl Launcher for PtyLauncher {
         drop(key);
         let (reply, spawned) = oneshot::channel();
         let program = self.program.clone();
+        let clock = (self.handle.clone(), self.drain);
         #[cfg(test)]
         let hooks = self.hooks.clone();
         // The thread starts now, so a positive process ID always has its reaper.
@@ -219,12 +240,13 @@ impl Launcher for PtyLauncher {
                     size,
                     reply,
                     reclaim,
+                    clock,
                     #[cfg(test)]
                     hooks,
                 )
             });
         let handle = self.handle.clone();
-        let (grace, drain) = (self.grace, self.drain);
+        let grace = self.grace;
         #[cfg(test)]
         let hooks = self.hooks.clone();
         Box::pin(async move {
@@ -256,8 +278,6 @@ impl Launcher for PtyLauncher {
                 process,
                 handle,
                 grace,
-                drain,
-                drained: OnceLock::new(),
                 quitting: AtomicBool::new(false),
                 #[cfg(test)]
                 hooks,
@@ -272,8 +292,6 @@ struct PtyClient {
     process: Arc<Process>,
     handle: tokio::runtime::Handle,
     grace: Duration,
-    drain: Duration,
-    drained: OnceLock<Instant>,
     quitting: AtomicBool,
     #[cfg(test)]
     hooks: Arc<Hooks>,
@@ -320,35 +338,51 @@ async fn write(master: &Master, bytes: &[u8]) -> Result<(), ClientError> {
     Ok(())
 }
 
+/// The next event. A known exit's deadline is checked first, so output that
+/// a surviving descendant keeps writing cannot hold the exit back past it;
+/// before that, output wins over the remaining time.
+pub(crate) async fn output(
+    mut status: watch::Receiver<Option<Exit>>,
+    read: impl Future<Output = Result<Option<Vec<u8>>, ClientError>>,
+) -> Result<ClientEvent, ClientError> {
+    let known = *status.borrow_and_update();
+    if let Some(exit) = known
+        && Instant::now() >= exit.drained
+    {
+        return Ok(ClientEvent::Exited(exit.code));
+    }
+    let mut waiting = status.clone();
+    let expired = async move {
+        let exit = match known {
+            Some(exit) => Some(exit),
+            None => waiting.wait_for(Option::is_some).await.ok().and_then(|v| *v),
+        };
+        match exit {
+            Some(exit) => tokio::time::sleep_until(exit.drained).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        read = read => {
+            if let Some(bytes) = read? {
+                return Ok(ClientEvent::Output(bytes));
+            }
+        }
+        _ = expired => {}
+    }
+    let code = status
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|v| *v)
+        .map_or(1, |exit| exit.code);
+    Ok(ClientEvent::Exited(code))
+}
+
 impl Client for PtyClient {
     fn next(self: Arc<Self>) -> Io<Result<ClientEvent, ClientError>> {
-        Box::pin(async move {
-            let mut status = self.process.status.subscribe();
-            // Output that a surviving descendant keeps writing cannot hold
-            // the exit back for longer than the fixed drain bound.
-            let drained = async {
-                let _ = status.wait_for(Option::is_some).await;
-                let at = *self.drained.get_or_init(|| Instant::now() + self.drain);
-                tokio::time::sleep_until(at).await;
-            };
-            tokio::select! {
-                biased;
-                read = read(&self.master) => {
-                    if let Some(bytes) = read? {
-                        return Ok(ClientEvent::Output(bytes));
-                    }
-                }
-                _ = drained => {}
-            }
-            let mut status = self.process.status.subscribe();
-            let code = status
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|v| *v)
-                .unwrap_or(1);
-            Ok(ClientEvent::Exited(code))
-        })
+        Box::pin(async move { output(self.process.status.subscribe(), read(&self.master)).await })
     }
     fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>> {
         Box::pin(async move { write(&self.master, &bytes).await })
