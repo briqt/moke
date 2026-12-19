@@ -137,20 +137,21 @@ impl Writes {
         self.items.push_back(Write::Data(bytes, source));
         InputResult::Accepted
     }
-    /// Link replies have their own budget, like terminal replies.
+    /// Link replies have their own budget, like terminal replies. No reply
+    /// needs no room, even in a full queue.
     pub fn wire(&mut self, stage: Stage, bytes: Vec<u8>) -> InputResult {
         if let Err(result) = Self::open(stage) {
             return result;
         }
         let n = bytes.len();
+        if n == 0 {
+            return InputResult::Accepted;
+        }
         if n > REPLIES {
             return InputResult::TooLarge;
         }
         if n > REPLIES - self.wire || self.data >= 8192 {
             return InputResult::Busy;
-        }
-        if n == 0 {
-            return InputResult::Accepted;
         }
         self.wire += n;
         self.data += 1;

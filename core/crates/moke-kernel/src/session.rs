@@ -160,6 +160,12 @@ impl Port {
         if seed.id.is_empty() || seed.id.len() > 4096 {
             return Ok(Admission::Invalid);
         }
+        // A data connection runs on the runtime of the kernel that owns this port.
+        if let Membership::Data(executor) = &membership
+            && executor.handle().id() != self.handle.id()
+        {
+            return Ok(Admission::Invalid);
+        }
         let port = self.clone();
         self.launch(move |l| {
             if let Some(t) = &l.tmux {
@@ -409,6 +415,35 @@ async fn establish(
     }
 }
 
+/// Applies one chunk in order. `false` ends the link, as the peer can no
+/// longer be answered.
+fn absorb(
+    d: &mut Display,
+    origin: Origin,
+    login: &mut Login,
+    chunk: Chunk,
+) -> moke_vt::Result<bool> {
+    // Replies keep their order; the size the peer asked for follows them.
+    if d.queue.wire(d.stage, chunk.wire) != InputResult::Accepted {
+        d.failure = Some(SshError::Protocol {
+            reason: "link replies exceed their budget".into(),
+        });
+        d.display_code = 1;
+        return Ok(false);
+    }
+    if chunk.size_due {
+        d.queue.resize(pty(d.size), true);
+    }
+    // Negotiation alone neither reaches the screen nor starts the login timer.
+    if !chunk.display.is_empty() {
+        if origin == Origin::Remote {
+            login.remote(d.now());
+        }
+        d.feed(chunk.display)?;
+    }
+    Ok(true)
+}
+
 /// Ready loop. Returns the exit notice command once the link has ended.
 async fn serve(
     d: &mut Display,
@@ -512,18 +547,7 @@ async fn serve(
                 reading=None;
                 match result {
                     Ok(Received::Output(chunk))=>{
-                        // Replies keep their order; the size the peer asked for follows them.
-                        if d.queue.wire(d.stage,chunk.wire)!=InputResult::Accepted {
-                            d.failure=Some(SshError::Protocol{reason:"link replies exceed their budget".into()});
-                            d.display_code=1;
-                            break;
-                        }
-                        if chunk.size_due {d.queue.resize(pty(d.size),true);}
-                        // Negotiation alone neither reaches the screen nor starts the login timer.
-                        if !chunk.display.is_empty() {
-                            if live.origin==Origin::Remote {live.login.remote(d.now());}
-                            d.feed(chunk.display)?;
-                        }
+                        if !absorb(d,live.origin,&mut live.login,chunk)? {break;}
                         tokio::task::yield_now().await;
                     }
                     Ok(Received::Ended{exit})=>{d.exit=exit;break;}
@@ -672,6 +696,17 @@ mod tests {
         d.generated(vec![3], Source::Login);
         assert_eq!(d.rejected_writes, 2);
         assert!(!d.snapshot(0).gap);
+        // A chunk without replies still reaches the screen and queues the
+        // size the peer asked for. A real reply is still refused.
+        let chunk = Chunk {
+            display: b"shown".to_vec(),
+            size_due: true,
+            ..Chunk::default()
+        };
+        assert!(absorb(&mut d, Origin::Remote, &mut Login::default(), chunk).unwrap());
+        assert_eq!((d.queue.pending(), d.failure.clone()), (8193, None));
+        assert!(d.terminal.transcript_text().unwrap().contains("shown"));
+        assert_eq!(d.queue.wire(d.stage, vec![4]), InputResult::Busy);
         let mut size = d.size;
         for cols in [100, 120] {
             size.cols = cols;
@@ -697,7 +732,7 @@ mod tests {
             d.queue.take(context),
             Some(Write::Resize {
                 size: pty(size),
-                forced: false
+                forced: true
             })
         );
         assert!(d.queue.take(context).is_none());

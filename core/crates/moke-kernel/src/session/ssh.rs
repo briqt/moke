@@ -71,9 +71,6 @@ impl Port {
         executor: SshExecutor,
         spec: Start,
     ) -> Result<Admission, Closed> {
-        if executor.handle().id() != self.handle.id() {
-            return Ok(Admission::Invalid);
-        }
         let (seed, options) = spec.split();
         let (membership, connector) = options.link(executor);
         self.open_session(op, seed, membership, connector).await
