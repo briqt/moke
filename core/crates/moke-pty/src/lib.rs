@@ -630,18 +630,28 @@ mod tests {
         deadline: Instant,
         buf: &mut [u8],
     ) -> io::Result<usize> {
-        let left = deadline.saturating_duration_since(Instant::now());
         let mut pfd = libc::pollfd {
             fd: file.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
-        // SAFETY: one valid pollfd for the duration of the call.
-        if unsafe { libc::poll(&mut pfd, 1, timeout) } <= 0 {
-            reap_and_fail(pid, "timed out waiting for pty output");
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: one valid pollfd for the duration of the call.
+            let ready = unsafe { libc::poll(&mut pfd, 1, timeout) };
+            // A signal may interrupt the wait; only the deadline ends it.
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if ready <= 0 {
+                reap_and_fail(pid, "timed out waiting for pty output");
+            }
+            match file.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                read => return read,
+            }
         }
-        file.read(buf)
     }
 
     #[test]
