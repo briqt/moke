@@ -88,8 +88,13 @@ pub struct Probe {
     layout_epoch: i64,
     serial: u64,
     digests: Vec<u64>,
+    grid: (u16, u16),
 }
 impl Probe {
+    /// Columns and rows of the sampled grid.
+    pub fn grid(&self) -> (u16, u16) {
+        self.grid
+    }
     pub fn session(&self) -> &str {
         &self.session
     }
@@ -118,8 +123,13 @@ pub struct Origin {
     pub window: RecognitionWindow,
     session: String,
     version: i64,
+    grid: (u16, u16),
 }
 impl Origin {
+    /// Columns and rows of the sampled grid.
+    pub fn grid(&self) -> (u16, u16) {
+        self.grid
+    }
     pub fn session(&self) -> &str {
         &self.session
     }
@@ -529,6 +539,7 @@ impl Terminal {
             layout_epoch: f.layout_epoch,
             serial,
             digests,
+            grid: (self.size.cols, self.size.rows),
         }))
     }
 
@@ -873,6 +884,7 @@ impl Terminal {
             },
             session: self.frames.session.clone().unwrap_or_default(),
             version: self.frames.text_version,
+            grid: (self.size.cols, self.size.rows),
         }))
     }
 }
