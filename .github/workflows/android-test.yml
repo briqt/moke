@@ -112,8 +112,5 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            if ! ./gradlew connectedDebugAndroidTest --stacktrace; then
-              adb logcat -d -t 200 || true
-              exit 1
-            fi
+          # The runner executes each script line on its own, so the command stays on one line.
+          script: ./gradlew connectedDebugAndroidTest --stacktrace || { adb logcat -d -t 200; exit 1; }
