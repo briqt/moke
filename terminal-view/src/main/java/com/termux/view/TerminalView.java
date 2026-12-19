@@ -683,8 +683,14 @@ public final class TerminalView extends View {
         invalidate();
     }
 
+    /** The engine has a newer search result or a pass to run: pick it up shortly. */
+    public void onSearchUpdated() {
+        if (!mDetached && mEmulator != null) scheduleMokeSearchRefresh();
+    }
+
     private void scheduleMokeSearchRefresh() {
-        if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted || !mEmulator.needsSearchRefresh()) return;
+        if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted
+            || (!mSearchScrollPending && !mEmulator.needsSearchRefresh())) return;
         mMokeSearchRefreshPosted = true;
         postDelayed(mMokeSearchRefreshRunnable, 60L);
     }
@@ -723,6 +729,10 @@ public final class TerminalView extends View {
     private void scrollMokeMatchIntoView(TerminalEngine.Search match, int index) {
         if (mEmulator == null || mRenderer == null || match == null) return;
         syncViewport();
+        int placement = match.placement(index);
+        // A match ahead of the shown screen is placed at a later refresh; one from a replaced screen never is.
+        mSearchScrollPending = placement == TerminalEngine.Search.WAIT;
+        if (placement != TerminalEngine.Search.PLACE) return;
         float density = getResources() != null ? getResources().getDisplayMetrics().density : 2.75f;
         int overlayPx = Math.round(62f * density);
         int topReservedRows = Math.min(

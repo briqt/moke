@@ -30,6 +30,13 @@ public interface TerminalEngine {
         int step(boolean forward);
         int firstRow(int match);
         int lastRow(int match);
+        /** {@link #firstRow} is on the screen shown now. */
+        int PLACE = 0;
+        /** Found on a screen not shown yet: place it once that screen is. */
+        int WAIT = 1;
+        /** Found on a screen since replaced or scrolled out: never place it. */
+        int GONE = 2;
+        default int placement(int match) { return PLACE; }
     }
 
     int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32, MOUSE_WHEELUP_BUTTON = 64, MOUSE_WHEELDOWN_BUTTON = 65;
