@@ -205,6 +205,8 @@ pub struct VtFindResult {
     pub count: u32,
     pub focused: Option<u32>,
     pub target: Option<VtPoint>,
+    /// What `target` refers to.
+    pub basis: VtBasis,
 }
 
 use moke_vt::engine::{VtExtraKey, VtInput, VtKeyStep, VtScrollRoute};
@@ -403,17 +405,18 @@ fn find_action(action: VtFind) -> Find {
 }
 fn find_result(
     found: moke_vt::engine::FindResult,
-    stamp: VtFrameStamp,
+    binding: i64,
     query_id: i64,
 ) -> Result<VtFindResult, VtError> {
     Ok(VtFindResult {
         query_id,
-        binding: stamp.binding,
-        text_version: stamp.text_version,
+        binding,
+        text_version: found.text_version,
         view_revision: found.revision,
         complete: found.complete,
         count: found.count,
         focused: found.focused,
         target: found.target.map(point),
+        basis: selection::basis(found.basis),
     })
 }

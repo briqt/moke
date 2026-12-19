@@ -104,7 +104,7 @@ class VtFrameReaderTest {
             val first = FRAME_HEADER + request.sessionId.length + 4 + frame.lines.first().clusters
             frame.close()
             handle.confirm(frame.stamp)
-            val search = handle.search(frame.stamp, 1, VtFind.Start("🇨"))
+            val search = handle.search(frame.stamp.binding, 1, VtFind.Start("🇨"))
             assertEquals(1, search.count.toInt())
             val hit = reader.read(request, null) { handle.framePart(it) }
             val line = hit.lines[0]

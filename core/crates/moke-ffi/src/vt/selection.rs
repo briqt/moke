@@ -128,7 +128,7 @@ fn held(h: Held) -> VtHeld {
         after_frame: h.after_frame,
     }
 }
-fn basis(b: Basis) -> VtBasis {
+pub(super) fn basis(b: Basis) -> VtBasis {
     VtBasis {
         alternate: b.alternate,
         screen_epoch: b.screen_epoch,

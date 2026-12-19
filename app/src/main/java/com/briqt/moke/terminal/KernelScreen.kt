@@ -83,7 +83,7 @@ internal class KernelScreen(
         state = update
         routes = next.routes
         if (previous?.textVersion != update.textVersion || previous.screenEpoch != update.screenEpoch) {
-            if (update.searchRefreshNeeded) search = null
+            if (update.searchRefreshNeeded) search?.outdated = true
         }
         if (next.gap) {
             full = true
@@ -309,11 +309,6 @@ internal class KernelScreen(
         }
     }
 
-    private fun displayedStamp(): VtFrameStamp? = shown?.stamp?.takeIf {
-        it.binding == binding && it.textVersion == contentVersion && it.screenEpoch == screenEpoch &&
-            it.firstRow == top && it.fractionQ16 == fraction && it.columns == columns && it.terminalRows == rows
-    }
-
     /**
      * A selection this screen holds in the engine, as the newest accepted result reported it: [afterFrame] is the
      * last frame issued before that state, [press] the press that created it.
@@ -512,16 +507,30 @@ internal class KernelScreen(
 
     private var queryId = 0L
     private var search: Results? = null
+
+    /** [row] under [basis] in the rows the view scrolls by now; as found if the screen itself changed since. */
+    private fun rowNow(basis: VtBasis, row: Int): Int {
+        val now = state ?: return row
+        if (basis.alternate != now.alternate || basis.screenEpoch != now.screenEpoch ||
+            basis.historyGeneration != now.historyGeneration) return row
+        return (row + basis.shift - now.shift).toInt()
+    }
+
+    /**
+     * One pass over the active screen. It needs no current frame, so pages keep going while output arrives or the
+     * view draws an older frame; a pass the engine reported changes during runs again once it completes.
+     */
     private inner class Results(val query: String, val serial: Long) : Search {
         private val grid = getScreen()
         var result: VtFindResult? = null
         var pending = false
-        var next: VtFind = VtFind.Start(query)
+        var outdated = false
+        private var next: VtFind = VtFind.Start(query)
         override fun screen() = grid
         override fun shift() = grid.historyShift
         override fun generation() = grid.historyGeneration
         override fun count() = result?.count?.toInt() ?: 0
-        override fun firstRow(match: Int) = result?.target?.row ?: 0
+        override fun firstRow(match: Int) = result?.let { r -> r.target?.let { rowNow(r.basis, it.row) } } ?: 0
         override fun lastRow(match: Int) = firstRow(match)
         override fun complete() = !pending && result?.complete == true
         override fun focus() = result?.focused?.toInt() ?: -1
@@ -532,37 +541,39 @@ internal class KernelScreen(
             return -1
         }
         fun advance() {
-            if (pending) return
-            val stamp = displayedStamp() ?: return
+            if (pending || dead || binding <= 0) return
             val native = handle ?: return
+            val owner = binding
             val step = next
             pending = true
             scope.launch {
-                val value = runCatching { native.search(stamp,serial,step) }.getOrNull()
+                val value = runCatching { native.search(owner,serial,step) }.getOrNull()
                 pending = false
-                if (search !== this@Results || binding != stamp.binding) return@launch
+                if (search !== this@Results || binding != owner) return@launch
+                // No confirmed frame yet, a newer query, or a screen change dropped the pages: start over.
+                if (value == null) { search = null; return@launch }
                 result = value
-                next = if (value == null) VtFind.Start(query) else VtFind.Continue
-                if (value != null) {
-                    request()
-                    if (step is VtFind.Step) (client as? TerminalController)?.view?.onSearchStep(this@Results)
-                }
+                next = VtFind.Continue
+                request()
+                if (step is VtFind.Step) (client as? TerminalController)?.view?.onSearchStep(this@Results)
             }
         }
     }
-    override fun needsSearchRefresh() = search?.complete() != true
+    override fun needsSearchRefresh() = search.let { it == null || !it.complete() || it.outdated }
     override fun search(query: String): Search {
-        val active = search?.takeIf { it.query == query } ?: Results(query,++queryId).also { search = it }
+        val active = search?.takeIf { it.query == query && !(it.outdated && it.complete()) }
+            ?: Results(query,++queryId).also { search = it }
         if (!active.complete()) active.advance()
         return active
     }
     override fun clearSearch() {
         search = null
-        val stamp = displayedStamp() ?: return
         val native = handle ?: return
+        val owner = binding
+        if (dead || owner <= 0) return
         val serial = ++queryId
         scope.launch {
-            if (runCatching { native.search(stamp,serial,VtFind.Clear) }.isSuccess) request()
+            if (runCatching { native.search(owner,serial,VtFind.Clear) }.isSuccess) request()
         }
     }
 

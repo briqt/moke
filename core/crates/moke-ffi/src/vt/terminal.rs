@@ -335,22 +335,22 @@ impl ForwardLease {
 
 #[uniffi::export]
 impl TerminalHandle {
+    /// Needs no current frame, only a confirmed one of `binding`.
     pub async fn search(
         &self,
-        stamp: VtFrameStamp,
+        binding: i64,
         query_id: i64,
         action: VtFind,
     ) -> Result<VtFindResult, VtError> {
-        let request = stamp.clone();
         let found = self
             .0
             .turn(move |d| {
                 d.terminal()
-                    .find_text(&request, query_id, find_action(action))
+                    .find_bound(binding, query_id, find_action(action))
             })
             .await
             .map_err(|_| VtError::Closed)??;
-        find_result(found, stamp, query_id)
+        find_result(found, binding, query_id)
     }
     pub async fn clipboard_current(&self, session: String, epoch: i64) -> bool {
         self.0
