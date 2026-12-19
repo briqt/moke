@@ -142,6 +142,17 @@ pub(crate) fn classify(status: Option<u32>, stderr: &str) -> Option<Bootstrap> {
     }
 }
 
+/// Whether a line may carry a session key: `MOSH` then `CONNECT` in any
+/// case, with only spaces or tabs between them, anywhere in the line.
+fn may_carry_key(line: &str) -> bool {
+    let upper = line.to_ascii_uppercase();
+    upper.match_indices("MOSH").any(|(at, mark)| {
+        let rest = &upper[at + mark.len()..];
+        let gap = rest.trim_start_matches([' ', '\t']);
+        gap.len() < rest.len() && gap.starts_with("CONNECT")
+    })
+}
+
 /// The last nonblank lines, bounded. Login scripts may print a lot before the
 /// cause. A line that may carry the session key never appears, whichever
 /// stream it came on and however malformed it is.
@@ -151,7 +162,7 @@ pub(crate) fn diagnostics(text: &str) -> String {
     let kept: Vec<&str> = lines(text)
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
-        .filter(|l| !l.to_ascii_uppercase().contains("MOSH CONNECT"))
+        .filter(|l| !may_carry_key(l))
         .collect();
     let joined = kept[kept.len().saturating_sub(LINES)..].join("\n");
     let count = joined.chars().count();
@@ -161,6 +172,15 @@ pub(crate) fn diagnostics(text: &str) -> String {
         let tail: String = joined.chars().skip(count - CHARS).collect();
         format!("…{tail}")
     }
+}
+
+/// What a bootstrap printed when its reply did not parse: both streams.
+pub(crate) fn unparsed(stdout: &str, stderr: &str) -> String {
+    let both: Vec<&str> = [stdout, stderr]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    diagnostics(&both.join("\n"))
 }
 
 /// A process ID alone never authorizes a cleanup.

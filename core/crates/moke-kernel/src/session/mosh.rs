@@ -560,11 +560,7 @@ impl Start {
             }
         };
         let Some(server) = remote::parse_connect(&stdout) else {
-            let both: Vec<&str> = [stdout.as_str(), stderr.as_str()]
-                .into_iter()
-                .filter(|s| !s.trim().is_empty())
-                .collect();
-            let diagnostics = remote::diagnostics(&both.join("\n"));
+            let diagnostics = remote::unparsed(&stdout, &stderr);
             return Err(failed("MoshUnparsed", text.unparsed(&diagnostics, None)).await);
         };
         if let Some((resource, _)) = relay {

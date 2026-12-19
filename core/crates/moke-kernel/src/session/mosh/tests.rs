@@ -123,11 +123,25 @@ fn a_line_that_may_carry_the_session_key_never_reaches_a_diagnostic() {
         format!("MOSH CONNECT 0 {KEY}"),
         format!("prefix mosh connect 60001 {KEY}x"),
         format!("MOSH CONNECT 60001 {}", &KEY[..10]),
+        format!("MOSH  CONNECT 60001 {KEY}"),
+        format!("MOSH\tCONNECT 60001 {KEY}"),
+        format!("server: Mosh \t Connect 60001 {KEY}"),
     ] {
         assert!(parse_connect(&line).is_none());
-        let shown = super::remote::diagnostics(&format!("{line}\r\nstderr text"));
-        assert_eq!(shown, "stderr text");
+        // The reply on standard output did not parse.
+        let shown = super::remote::unparsed(&format!("{line}\r\n"), "stderr text");
+        assert_eq!(shown, "stderr text", "{line:?}");
+        // The same line on standard error of a failing start.
+        let Some(Bootstrap::Exited { diagnostics, .. }) =
+            classify(Some(1), &format!("motd\n{line}\nwrapper failed"))
+        else {
+            panic!()
+        };
+        assert_eq!(diagnostics, "motd\nwrapper failed", "{line:?}");
     }
+    // Marks not separated by blanks alone stay.
+    let kept = super::remote::diagnostics("MOSH: CONNECT failed\nmosh-connect");
+    assert_eq!(kept, "MOSH: CONNECT failed\nmosh-connect");
 }
 
 #[test]
