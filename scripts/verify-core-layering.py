@@ -56,7 +56,8 @@ def main():
         manifest = Path(__file__).resolve().parents[1] / "core/Cargo.toml"
         out = subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", "--manifest-path", str(manifest)],
-            check=True, capture_output=True, text=True,
+            # The project toolchain is selected by the working directory.
+            check=True, capture_output=True, text=True, cwd=manifest.parent,
         ).stdout
         metadata = json.loads(out)
     errors, count = check(metadata)
