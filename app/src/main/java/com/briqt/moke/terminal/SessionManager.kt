@@ -265,8 +265,6 @@ class SessionManager internal constructor(
         controller.engineId = id
         val factory = if (transport is KernelTransport) transport else VtEngine
         val session = TerminalSession(transport, 2000, controller, factory)
-        // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
-        if (mosh) session.setMokeIgnoreAltScreen(true)
         val ts = TermSession(
             id = id, host = host, controller = controller, session = session, transport = transport,
             jumpHost = jumpHost, network = network,
@@ -337,9 +335,9 @@ class SessionManager internal constructor(
 
     /** Builds mosh terminals; a test may replace it before opening one. */
     internal var moshFactory: (MoshOpen) -> TerminalTransport = { m ->
-        MoshTransport(
-            m.host, appContext, m.jumpHost, m.command, m.network, m.onRecovery,
-            expectedEpoch = m.epoch, access = connectionAccess, suppressLogin = m.suppressLogin, observerNonce = m.observer,
+        KernelMoshTransport(
+            m.host, appContext, m.jumpHost, m.network, m.onRecovery, m.command, m.observer,
+            m.suppressLogin, connectionAccess, m.epoch,
         )
     }
 
