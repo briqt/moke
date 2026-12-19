@@ -228,10 +228,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             val pane = from?.let { refreshTerminalPane(it, config.targetStamp, config.networkEpoch) }
             operation(ticket, { connection ->
                 val ops = object : InitialDirectoryOps<RemoteEntry> {
-                    override fun ensureConnected() = connection.ensureConnected()
-                    override fun canonicalize(path: String): String = connection.canonicalize(path)
-                    override fun list(path: String): List<RemoteEntry> = connection.list(path)
-                    override fun homePath(): String = connection.homePath()
+                    override suspend fun ensureConnected() = connection.ensureConnected()
+                    override suspend fun canonicalize(path: String): String = connection.canonicalize(path)
+                    override suspend fun list(path: String): List<RemoteEntry> = connection.list(path)
+                    override suspend fun homePath(): String = connection.homePath()
                 }
                 resolveInitialDirectory(
                     ops = ops,
@@ -348,7 +348,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    private suspend fun mutateAndRefreshDir(dir: String, mutate: (SftpSession) -> Unit): Boolean {
+    private suspend fun mutateAndRefreshDir(dir: String, mutate: suspend (SftpSession) -> Unit): Boolean {
         val ticket = beginOperation() ?: return false
         return try {
             val listing = withContext(Dispatchers.IO) {
@@ -901,7 +901,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     private suspend fun <T> operation(
-        ticket: FilesWork.Ticket<SftpSession>, action: (SftpSession) -> T,
+        ticket: FilesWork.Ticket<SftpSession>, action: suspend (SftpSession) -> T,
         success: (FilesUiState, T) -> FilesUiState,
     ): Boolean = try {
         val result = withContext(Dispatchers.IO) { work.execute(ticket, action) }
@@ -1031,7 +1031,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
      * Resolves a session-scoped CWD hint across 3 tiers (verified tmux pane -> witnessed observer shell ->
      * connection-local OSC 7 hint). Caller falls back to Tier 4 (`homePath()`) when null or invalid.
      */
-    private fun resolveSessionCwdHint(
+    private suspend fun resolveSessionCwdHint(
         from: TermSession,
         connection: SftpSession,
         config: Configuration,
@@ -1089,10 +1089,10 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 }
 
 internal interface InitialDirectoryOps<E> {
-    fun ensureConnected()
-    fun canonicalize(path: String): String
-    fun list(path: String): List<E>
-    fun homePath(): String
+    suspend fun ensureConnected()
+    suspend fun canonicalize(path: String): String
+    suspend fun list(path: String): List<E>
+    suspend fun homePath(): String
 }
 
 internal data class InitialDirectoryResult<E>(
@@ -1106,11 +1106,11 @@ internal data class InitialDirectoryResult<E>(
  * then tries any candidate CWD hint and falls back to `homePath()` ONLY on live server SFTP status
  * failures (deleted directory, regular file, permission denied, nested container path) or invalidated hint.
  */
-internal fun <E> resolveInitialDirectory(
+internal suspend fun <E> resolveInitialDirectory(
     ops: InitialDirectoryOps<E>,
     previousPath: String,
     previousTerminalPath: String,
-    resolveHint: () -> Pair<String, () -> Boolean>?,
+    resolveHint: suspend () -> Pair<String, () -> Boolean>?,
 ): InitialDirectoryResult<E> {
     ops.ensureConnected()
     if (previousPath.isNotBlank()) {

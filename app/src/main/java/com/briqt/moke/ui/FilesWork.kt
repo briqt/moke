@@ -45,7 +45,7 @@ internal class FilesWork<C : Closeable> {
     private fun owns(ticket: Ticket<C>): Boolean = synchronized(lock) { page === ticket.page }
 
     /** null is no authorization; an empty list is returned only after a complete successful check. */
-    suspend fun <T : Any> inspectEntries(ticket: Ticket<C>, names: List<String>, lookup: (C, String) -> T?): Map<String, T>? {
+    suspend fun <T : Any> inspectEntries(ticket: Ticket<C>, names: List<String>, lookup: suspend (C, String) -> T?): Map<String, T>? {
         if (!current(ticket)) return null
         val captured = names.toList()
         if (captured.isEmpty() || captured.any { !validUploadName(it) }) throw InvalidUploadNames()
@@ -61,7 +61,7 @@ internal class FilesWork<C : Closeable> {
     }
 
     /** Serialize page operations and check the ticket again after waiting for the lock. */
-    suspend fun <T> execute(ticket: Ticket<C>, action: (C) -> T): T = ticket.page.io.withLock {
+    suspend fun <T> execute(ticket: Ticket<C>, action: suspend (C) -> T): T = ticket.page.io.withLock {
         currentCoroutineContext().ensureActive()
         if (!current(ticket)) throw ObsoleteFilesOperation()
         try {

@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
 class FilesCwdResolutionTest {
@@ -178,35 +179,36 @@ class FilesCwdResolutionTest {
     }
 
     @Test
-    fun `resolveInitialDirectory propagates handshake errors once and falls back only on live SFTP status`() {
+    fun `resolveInitialDirectory propagates handshake errors once and falls back only on live SFTP status`(): Unit = runBlocking {
         // 1. Handshake/auth error must propagate immediately without second connect attempt.
         var connectCalls = 0
         val failingHandshake = object : InitialDirectoryOps<String> {
-            override fun ensureConnected() {
+            override suspend fun ensureConnected() {
                 connectCalls++
                 throw IOException("Auth fail")
             }
-            override fun canonicalize(path: String): String = error("unreachable")
-            override fun list(path: String): List<String> = error("unreachable")
-            override fun homePath(): String = error("unreachable")
+            override suspend fun canonicalize(path: String): String = error("unreachable")
+            override suspend fun list(path: String): List<String> = error("unreachable")
+            override suspend fun homePath(): String = error("unreachable")
         }
-        val authErr = assertThrows(IOException::class.java) {
+        val authErr = runCatching {
             resolveInitialDirectory(failingHandshake, "", "") { "/srv/work" to { true } }
-        }
-        assertEquals("Auth fail", authErr.message)
+        }.exceptionOrNull()
+        assertTrue(authErr is IOException)
+        assertEquals("Auth fail", authErr!!.message)
         assertEquals(1, connectCalls)
 
         // 2. Deleted/non-directory/container SFTP status falls back to homePath() and clears terminalPath.
         for (code in listOf(SftpStatus.NO_SUCH_FILE, SftpStatus.PERMISSION_DENIED, SftpStatus.FAILURE)) {
             var connects = 0
             val ops = object : InitialDirectoryOps<String> {
-                override fun ensureConnected() { connects++ }
-                override fun canonicalize(path: String): String = path
-                override fun list(path: String): List<String> {
+                override suspend fun ensureConnected() { connects++ }
+                override suspend fun canonicalize(path: String): String = path
+                override suspend fun list(path: String): List<String> {
                     if (path == "/container/missing") throw SftpStatusException(code, "status failure")
                     return listOf("home-item")
                 }
-                override fun homePath(): String = "/home/deploy"
+                override suspend fun homePath(): String = "/home/deploy"
             }
             val res = resolveInitialDirectory(ops, "", "") { "/container/missing" to { true } }
             assertEquals(1, connects)
@@ -217,23 +219,24 @@ class FilesCwdResolutionTest {
 
         // 3. Broken connection during list propagates instead of pretending homePath succeeded.
         val droppedConn = object : InitialDirectoryOps<String> {
-            override fun ensureConnected() {}
-            override fun canonicalize(path: String): String = path
-            override fun list(path: String): List<String> {
+            override suspend fun ensureConnected() {}
+            override suspend fun canonicalize(path: String): String = path
+            override suspend fun list(path: String): List<String> {
                 throw SftpStatusException(SftpStatus.NO_CONNECTION, "connection lost")
             }
-            override fun homePath(): String = "/home/deploy"
+            override suspend fun homePath(): String = "/home/deploy"
         }
-        assertThrows(SftpStatusException::class.java) {
+        val dropped = runCatching {
             resolveInitialDirectory(droppedConn, "", "") { "/srv/app" to { true } }
-        }
+        }.exceptionOrNull()
+        assertTrue(dropped is SftpStatusException)
 
         // 4. Stale hint invalidated during canonicalize falls back to homePath() with empty terminalPath.
         val staleHintOps = object : InitialDirectoryOps<String> {
-            override fun ensureConnected() {}
-            override fun canonicalize(path: String): String = "/srv/old"
-            override fun list(path: String): List<String> = listOf("in-$path")
-            override fun homePath(): String = "/home/deploy"
+            override suspend fun ensureConnected() {}
+            override suspend fun canonicalize(path: String): String = "/srv/old"
+            override suspend fun list(path: String): List<String> = listOf("in-$path")
+            override suspend fun homePath(): String = "/home/deploy"
         }
         val staleRes = resolveInitialDirectory(staleHintOps, "", "") { "/srv/old" to { false } }
         assertEquals("/home/deploy", staleRes.path)
