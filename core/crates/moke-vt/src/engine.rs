@@ -79,6 +79,7 @@ struct Snapshot {
     cursor: Cursor,
     flags: u8,
     palette: [u32; 259],
+    selection: Option<anchor::Record>,
     rows: Vec<FrameRow>,
 }
 /// No native references. Serialization may run on another worker.
@@ -316,6 +317,7 @@ impl Terminal {
             cursor,
             flags,
             palette,
+            selection: if new_binding { None } else { f.record() },
             rows: Vec::with_capacity(count as usize),
             input_generation: input as i64,
             encoding_revision: encoding as i64,

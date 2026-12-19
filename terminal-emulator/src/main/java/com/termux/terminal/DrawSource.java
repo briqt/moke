@@ -13,6 +13,17 @@ public interface DrawSource extends AutoCloseable {
 
     /** A stale selection or tap was discarded while preparing this draw. */
     default boolean overlayDiscarded() { return false; }
+
+    /** The engine-held selection this window shows, zero when none. */
+    default long selectionId() { return 0; }
+    default long selectionRevision() { return 0; }
+    /** 0 none, 1 range, 2 entity, 3 tap. */
+    default int selectionKind() { return 0; }
+    /** Inclusive endpoints in this window's grid coordinates, possibly outside the window. */
+    default int selectionStartRow() { return 0; }
+    default int selectionStartColumn() { return 0; }
+    default int selectionEndRow() { return 0; }
+    default int selectionEndColumn() { return 0; }
     long binding();
     long textVersion();
     long screenEpoch();

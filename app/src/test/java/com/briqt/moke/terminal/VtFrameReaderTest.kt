@@ -30,7 +30,7 @@ class VtFrameReaderTest {
             reject(1) { it.apply { this[16] = 1 } }
             reject(1) { it.apply { this[200] = 0x55 } }
             // First row after VTF1 header and its length. Corrupt counts and a UTF-16 unit.
-            val row = 1209 + request.sessionId.length + 4
+            val row = FRAME_HEADER + request.sessionId.length + 4
             reject(0) { it.apply { this[row + 4] = 0x7f } }
             reject(0) { it.apply { this[row + 22] = 0xd8.toByte() } }
             vt.publishFrame(first.stamp)
@@ -72,7 +72,7 @@ class VtFrameReaderTest {
                 assertEquals(listOf(0x250c to 1, 0x2500 to 1, 0x2510 to 1, 0x2588 to 2, 0x1fb00 to 1), runs)
                 assertEquals(listOf(6), pairs)
             }
-            val first = 1209 + request.sessionId.length + 4 + frame.lines.first().clusters
+            val first = FRAME_HEADER + request.sessionId.length + 4 + frame.lines.first().clusters
             frame.close()
             vt.publishFrame(frame.stamp)
             val search = vt.findText(frame.stamp, 1, VtFind.Start("🇨"))
@@ -84,6 +84,14 @@ class VtFrameReaderTest {
             fun reject(index: Int, field: Int, value: Int) {
                 val corrupt = parts.single().clone()
                 corrupt[first + index * CLUSTER_BYTES + field] = value.toByte()
+                assertThrows(IllegalArgumentException::class.java) { reader.read(request, null) { corrupt } }
+            }
+            // Without a gesture-held selection the record is all zero, and nothing else is accepted.
+            assertEquals(0L, frame.selectionId())
+            val record = FRAME_HEADER - SELECTION_RECORD + request.sessionId.length
+            for (offset in listOf(0, 8, 16, 17, 29)) {
+                val corrupt = parts.single().clone()
+                corrupt[record + offset] = 1
                 assertThrows(IllegalArgumentException::class.java) { reader.read(request, null) { corrupt } }
             }
             reject(0, 13, SYMBOL_FLAG)

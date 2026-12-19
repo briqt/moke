@@ -219,6 +219,25 @@ impl Shown {
     }
 }
 
+/// The selection record of one frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Record {
+    pub id: i64,
+    pub revision: i64,
+    pub kind: Kind,
+    pub start: Point,
+    pub end: Point,
+}
+impl Record {
+    pub(super) fn kind_code(kind: Kind) -> u8 {
+        match kind {
+            Kind::Range => 1,
+            Kind::Entity => 2,
+            Kind::Tap => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Anchor {
     pub id: i64,
@@ -285,6 +304,18 @@ impl Frames {
             self.overlays.drop_selection();
             self.redraw();
         }
+    }
+    /// The held selection a frame carries, with inclusive endpoints.
+    pub(super) fn record(&self) -> Option<Record> {
+        let anchor = self.overlays.anchor?;
+        let (start, end) = self.overlays.ends()?;
+        Some(Record {
+            id: anchor.id,
+            revision: anchor.revision,
+            kind: anchor.kind,
+            start,
+            end,
+        })
     }
 }
 

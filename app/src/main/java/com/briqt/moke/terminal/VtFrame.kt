@@ -13,6 +13,10 @@ internal const val SYMBOL_FLAG = 4
 internal const val FLAG_START = 8
 internal const val RUN_BYTES = 38
 internal const val ROW_HEADER = 21
+/** Header bytes before the rows, excluding the session ID text. */
+internal const val FRAME_HEADER = 1242
+/** Bytes of the selection record that ends the header. */
+internal const val SELECTION_RECORD = 33
 
 internal fun ByteArray.u8(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.u16(i: Int) = u8(i) or (u8(i + 1) shl 8)
@@ -33,8 +37,18 @@ internal class VtFrame(
     val stamp: VtFrameStamp, val sequence: Long, val paletteVersion: Long,
     private val input: Long, val encoding: Long, private val history: Int,
     private val cy: Int, private val cx: Int, val shape: Int, val flags: Int, val colors: IntArray,
+    private val selection: Selection,
     private val scratch: VtRowCursor,
 ) : DrawSource {
+    /** The engine-held selection this frame shows, with inclusive cells; all zero when none. */
+    class Selection(val id: Long, val revision: Long, val kind: Int, val cells: IntArray)
+    override fun selectionId() = selection.id
+    override fun selectionRevision() = selection.revision
+    override fun selectionKind() = selection.kind
+    override fun selectionStartRow() = selection.cells[0]
+    override fun selectionStartColumn() = selection.cells[1]
+    override fun selectionEndRow() = selection.cells[2]
+    override fun selectionEndColumn() = selection.cells[3]
     val lines = ArrayList<VtLine>(stamp.rowCount)
     var phase = true
     var discarded = false
@@ -139,6 +153,8 @@ internal class VtFrameReader {
         val x = int()
         val shape = byte()
         val flags = byte()
+        val colors = IntArray(259) { int() }
+        val selection = VtFrame.Selection(id(), id(), byte(), IntArray(4) { int() })
         require(stamp.windowId == request.windowId && stamp.firstRow == request.firstRow &&
             stamp.fractionQ16 == request.fractionQ16 && stamp.columns in 2..65535 &&
             stamp.terminalRows in 2..50000 && history in 0..(50000 - stamp.terminalRows) &&
@@ -147,7 +163,17 @@ internal class VtFrameReader {
             stamp.rowCount == stamp.terminalRows + (if (stamp.fractionQ16.toInt() != 0) 1 else 0) &&
             stamp.columns.toLong() * stamp.rowCount <= 1_048_576 &&
             y in 0 until stamp.terminalRows && x in 0 until stamp.columns && shape <= 2 && flags in 16..31)
-        return VtFrame(stamp, sequence, palette, input, encoding, history, y, x, shape, flags, IntArray(259) { int() }, scratch)
+        val cells = selection.cells
+        val rows = -history until stamp.terminalRows
+        val columns = 0 until stamp.columns
+        require(if (selection.id == 0L) {
+            selection.revision == 0L && selection.kind == 0 && cells.all { it == 0 }
+        } else {
+            selection.revision > 0 && selection.kind in 1..3 && cells[0] in rows && cells[2] in rows &&
+                cells[1] in columns && cells[3] in columns &&
+                (cells[0] < cells[2] || (cells[0] == cells[2] && cells[1] <= cells[3]))
+        })
+        return VtFrame(stamp, sequence, palette, input, encoding, history, y, x, shape, flags, colors, selection, scratch)
     }
 
     inline fun read(request: VtFrameRequest, base: VtFrame?, fetch: (VtFrameRequest) -> ByteArray): VtFrame {

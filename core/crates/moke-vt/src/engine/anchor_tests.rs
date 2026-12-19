@@ -3,7 +3,10 @@
 
 //! Rule tables for drawn-frame selections. Each case feeds bytes, freezes
 //! and confirms frames and sends gestures to a real terminal.
-use super::super::{reference::request, tests::terminal};
+use super::super::{
+    reference::{decode, request},
+    tests::terminal,
+};
 use super::*;
 use crate::Size;
 
@@ -70,6 +73,11 @@ fn span(row: i32, start: u16, end: u16) -> Span {
 }
 fn shift(t: &Terminal) -> i64 {
     t.basis().shift
+}
+fn parts(frame: &FrozenFrame) -> Vec<Vec<u8>> {
+    (0..frame.parts.len() as u32)
+        .map(|i| frame.part(i).unwrap())
+        .collect()
 }
 
 #[test]
@@ -534,9 +542,22 @@ fn identities_watermarks_and_origins() {
             .unwrap(),
     );
     assert_eq!(h.after_frame, a.frame_id);
-    let next = t.freeze_frame(request(a.frame_id), 64 << 20).unwrap();
+    let next = t.freeze_frame(request(0), 64 << 20).unwrap();
     assert!(next.stamp().frame_id > h.after_frame);
     assert!(!next.snapshot.rows[0].marks.is_empty());
+    // The frame carries the record; damage to it is rejected.
+    let mut bytes = parts(&next);
+    assert_eq!(
+        decode(&bytes, None).unwrap().meta.selection,
+        (h.id, h.revision, 2, [0, 0, 0, 2])
+    );
+    for (offset, value) in [(16, 4), (16, 0), (8, 0)] {
+        let at = super::super::wire::HEADER - 33 + next.stamp().session_id.len() + offset;
+        let saved = bytes[0][at];
+        bytes[0][at] = value;
+        assert!(decode(&bytes, None).is_err());
+        bytes[0][at] = saved;
+    }
     t.confirm_frame(next.stamp()).unwrap();
 
     // A drag advances the revision; the old pair no longer names it.
@@ -548,6 +569,9 @@ fn identities_watermarks_and_origins() {
     t.feed(b"\r\n1\r\n2\r\n3").unwrap();
     assert!(shift(&t) > 0);
     assert_eq!(done(text(&mut t, moved)), "abc de");
+    let frame = t.freeze_frame(request(0), 64 << 20).unwrap();
+    let record = decode(&parts(&frame), None).unwrap().meta.selection;
+    assert_eq!(record, (moved.id, moved.revision, 1, [-1, 0, -1, 5]));
 
     // The touch follows history and the mark survives; ranges carry none.
     let mut t = terminal(20, 4);

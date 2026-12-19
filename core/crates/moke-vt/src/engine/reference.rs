@@ -33,6 +33,8 @@ pub(super) struct Metadata {
     pub cursor: (i32, i32, u8),
     pub flags: u8,
     pub palette: Vec<u32>,
+    /// ID, revision, kind and inclusive start and end cells, zero when none.
+    pub selection: (i64, i64, u8, [i32; 4]),
 }
 #[derive(Debug)]
 pub(super) struct Image {
@@ -105,7 +107,27 @@ impl<'a> Reader<'a> {
             palette: (0..259)
                 .map(|_| self.array().map(u32::from_le_bytes))
                 .collect::<Result<_>>()?,
+            selection: (
+                self.id()?,
+                self.id()?,
+                self.byte()?,
+                [self.int()?, self.int()?, self.int()?, self.int()?],
+            ),
         };
+        let (id, revision, kind, [top, left, bottom, right]) = meta.selection;
+        let row = -meta.history..stamp.terminal_rows;
+        let col = 0..stamp.columns;
+        check(if id == 0 {
+            meta.selection == (0, 0, 0, [0; 4])
+        } else {
+            revision > 0
+                && (1..=3).contains(&kind)
+                && row.contains(&top)
+                && row.contains(&bottom)
+                && col.contains(&left)
+                && col.contains(&right)
+                && (top, left) <= (bottom, right)
+        })?;
         check(
             (2..=65535).contains(&stamp.columns)
                 && (2..=50000).contains(&stamp.terminal_rows)
@@ -316,6 +338,7 @@ pub(super) fn decode(parts: &[Vec<u8>], base: Option<&Image>) -> Result<Image> {
         let (first, count, id) = (r.n()?, r.n()?, r.id()?);
         check(id == *base_id.get_or_insert(id))?;
         let (stamp, meta) = r.header()?;
+        check(bytes.len() - r.0.len() == super::wire::HEADER + stamp.session_id.len())?;
         let cols = stamp.columns as usize;
         check((1..=256).contains(&count) && count * cols <= 65536)?;
         if id != 0 {

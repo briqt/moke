@@ -1392,7 +1392,7 @@ fn graphics_and_indicator_pairs_round_trip_and_reject_damage() {
         [5, 7]
     );
     assert!(cells[5..10].iter().all(|c| c.borrow == 0));
-    let row = 1209 + request(0).session_id.len() + 4;
+    let row = super::wire::HEADER + request(0).session_id.len() + 4;
     let units = u32::from_le_bytes(parts[0][row + 1..row + 5].try_into().unwrap());
     let first = row + 21 + 2 * units as usize;
     for (i, field, value) in [

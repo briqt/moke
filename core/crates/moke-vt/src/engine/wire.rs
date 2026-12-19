@@ -9,6 +9,8 @@ use crate::Width;
 use crate::native::{Links, Native};
 
 pub(super) const MAX_PART: usize = 8 << 20;
+/// Header bytes before the rows, excluding the session ID text.
+pub(super) const HEADER: usize = 1242;
 const MAX_TOTAL: usize = 64 << 20;
 
 fn number(bytes: &mut Vec<u8>, value: usize) {
@@ -22,7 +24,7 @@ fn string(bytes: &mut Vec<u8>, value: &[u8]) {
 impl Snapshot {
     fn header(&self) -> Vec<u8> {
         let stamp = &self.stamp;
-        let mut b = Vec::with_capacity(1240 + stamp.session_id.len());
+        let mut b = Vec::with_capacity(HEADER + stamp.session_id.len());
         b.extend_from_slice(b"VTF1");
         b.resize(24, 0);
         b.extend_from_slice(&self.base_id.to_le_bytes());
@@ -66,6 +68,22 @@ impl Snapshot {
         for color in self.palette {
             b.extend_from_slice(&color.to_le_bytes());
         }
+        let (id, revision, kind, start, end) = self.selection.map_or_else(Default::default, |s| {
+            (
+                s.id,
+                s.revision,
+                super::anchor::Record::kind_code(s.kind),
+                (s.start.row, i32::from(s.start.col)),
+                (s.end.row, i32::from(s.end.col)),
+            )
+        });
+        b.extend_from_slice(&id.to_le_bytes());
+        b.extend_from_slice(&revision.to_le_bytes());
+        b.push(kind);
+        for n in [start.0, start.1, end.0, end.1] {
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        debug_assert_eq!(b.len(), HEADER + stamp.session_id.len());
         b
     }
     pub(super) fn split(&self) -> Result<Vec<std::ops::Range<usize>>> {
