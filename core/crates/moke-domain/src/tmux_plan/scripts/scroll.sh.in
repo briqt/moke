@@ -52,32 +52,7 @@ __MOKE_TMUX_V1__|SCROLL_EXIT|1!' ]; then
 ' ] || { @@uncertain@@; }
                 moke_verify || { @@uncertain@@; }
             }
-            # A private server without any config: never the user's server, socket or files.
-            moke_probe() {
-                moke_probe_table=$1; moke_probe_key=$2; shift 2
-                if [ "$#" -gt 0 ]; then set -- "$@" \; list-keys -T "$moke_probe_table" "$moke_probe_key"
-                else set -- list-keys -T "$moke_probe_table" "$moke_probe_key"; fi
-                moke_probe_out=$(
-                    { tmux -u -f /dev/null -L "moke-probe-$$" start-server \; "$@" 2>&1
-                      printf '\n__MOKE_TMUX_V1__|PROBE_EXIT|%s!' "$?"; } | head -c 4097
-                )
-                tmux -N -L "moke-probe-$$" kill-server >/dev/null 2>&1
-                case "$moke_probe_out" in
-                    "unknown key: $moke_probe_key"'
-
-__MOKE_TMUX_V1__|PROBE_EXIT|1!') moke_probe_out=; return 0;;
-                    *'
-
-__MOKE_TMUX_V1__|PROBE_EXIT|0!') moke_probe_out=${moke_probe_out%'
-__MOKE_TMUX_V1__|PROBE_EXIT|0!'};;
-                    *) return 1;;
-                esac
-                case "$moke_probe_out" in
-                    "bind-key -T $moke_probe_table $moke_probe_key "?*@@nl@@) :;;
-                    *) return 1;;
-                esac
-                case "${moke_probe_out%@@nl@@}" in *@@nl@@*) return 1;; esac
-            }
+            @@probe@@
             moke_scroll_call 'display-message -p '\''#{version}'\'''
             case "$moke_scroll_out" in
                 *@@nl@@) moke_scroll_version=${moke_scroll_out%@@nl@@};;

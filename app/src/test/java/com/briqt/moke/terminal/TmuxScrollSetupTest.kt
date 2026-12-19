@@ -77,10 +77,12 @@ class TmuxScrollSetupTest {
                     [ "${'$'}moke_verify_count" -ne $failVerify ] || return $verifyCode
                 }
                 tmux() {
-                    if [ "${'$'}1" = -N ] && [ "${'$'}2" = -L ] && [ "${'$'}4" = kill-server ]; then return 0; fi
-                    if [ "${'$'}1" = -u ] && [ "${'$'}2" = -f ] && [ "${'$'}3" = /dev/null ] && [ "${'$'}4" = -L ]; then
+                    if [ "${'$'}1" = -N ] && [ "${'$'}2" = -S ] && [ "${'$'}4" = kill-server ]; then return 0; fi
+                    if [ "${'$'}1" = -u ] && [ "${'$'}2" = -f ] && [ "${'$'}3" = /dev/null ] && [ "${'$'}4" = -S ]; then
                         # Never -N here: a private server must actually start to report its defaults.
-                        case "${'$'}5" in moke-probe-*) :;; *) return 9;; esac
+                        case "${'$'}5" in ${q(File(dir, "tmp").path)}/moke-probe.*/socket) :;; *) return 9;; esac
+                        # Like a server, which leaves its socket behind.
+                        : > "${'$'}5"
                         [ "${'$'}6" = start-server ] && [ "${'$'}7" = ';' ] || return 9
                         shift 7
                         ${if (probeFails) "printf 'server exited unexpectedly\\n'; return 1" else ":"}
@@ -137,10 +139,14 @@ class TmuxScrollSetupTest {
             val body = command.removePrefix("sh -c '").removeSuffix("' moke-tmux").replace("'\\''", "'")
             val script = File(dir, "run.sh")
             script.writeText(body.replace("unset TMUX TMUX_PANE", "unset TMUX TMUX_PANE\n$stub"))
-            val process = ProcessBuilder("/bin/sh", script.path).redirectErrorStream(true).start()
+            val temp = File(dir, "tmp").apply { mkdir() }
+            val builder = ProcessBuilder("/bin/sh", script.path).redirectErrorStream(true)
+            builder.environment()["TMUX_TMPDIR"] = temp.path
+            val process = builder.start()
             assertTrue("script timeout", process.waitFor(10, TimeUnit.SECONDS))
             val output = process.inputStream.bufferedReader().readText()
             assertEquals(output, 0, process.exitValue())
+            assertEquals("A probe left its socket behind", emptyList<String>(), temp.list()!!.toList())
             fun lines(name: String) = File(dir, name).takeIf { it.exists() }?.readLines().orEmpty()
             val commands = lines("commands")
             val writes = lines("writes")

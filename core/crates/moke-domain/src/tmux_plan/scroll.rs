@@ -103,12 +103,22 @@ fn copy_mode(table: &str, key: &str, arrow: &str) -> String {
         + "\nfi"
 }
 
+/// Defines `moke_probe`, which asks a private, config-free server and
+/// leaves nothing of it behind.
+fn probe_defaults() -> String {
+    render(
+        include_str!("scripts/probe_defaults.sh.in"),
+        &[("nl", "'\n'")],
+    )
+}
+
 pub fn scroll_setup(t: &TmuxSessionRef) -> Option<String> {
     let frozen = frozen(t)?;
     let id = quote(&t.id);
     let setup = render(
         include_str!("scripts/scroll.sh.in"),
         &[
+            ("probe", &probe_defaults()),
             ("id", &id),
             ("guard", &quote(&condition(t))),
             ("stale", &quote(STALE)),
@@ -141,4 +151,103 @@ pub fn scroll_setup(t: &TmuxSessionRef) -> Option<String> {
     }
     body.push_str("moke_scroll_confirm_mouse\nmoke_result OK");
     Some(shell(&body, &[]))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::probe_defaults;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// Stands in for tmux the way its sockets behave: `-S` names the socket,
+    /// `-L` puts it in tmux's own directory, and a server that ends leaves its
+    /// socket behind. Every call is logged.
+    const STUB: &str = r#"tmux() {
+    printf '%s\n' "$*" >> "$MOKE_LOG"
+    moke_stub_socket=; moke_stub_start=1
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -N) moke_stub_start=;;
+            -S) moke_stub_socket=$2; shift;;
+            -L) mkdir -p "${TMUX_TMPDIR:-/tmp}/tmux-stub"; moke_stub_socket=${TMUX_TMPDIR:-/tmp}/tmux-stub/$2; shift;;
+            -f) shift;;
+            start-server) break;;
+        esac
+        shift
+    done
+    [ -n "$moke_stub_start" ] || return 1
+    : > "$moke_stub_socket"
+    printf 'bind-key -T root WheelUpPane send-keys -M\n'
+}"#;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn scratch(name: &str) -> Scratch {
+        // Short, for the length limit of a socket path.
+        let dir = PathBuf::from(format!("/tmp/moke-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        Scratch(dir)
+    }
+    fn probe(prelude: &str, dir: &Path) -> (bool, String) {
+        let script = format!(
+            "{prelude}\n{}\nmoke_probe root WheelUpPane || exit 3\nprintf '%s' \"$moke_probe_out\"",
+            probe_defaults()
+        );
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env_remove("TMUX")
+            .env_remove("TMPDIR")
+            .env("TMUX_TMPDIR", dir.join("tmp"))
+            .env("HOME", dir)
+            .env("MOKE_LOG", dir.join("log"))
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    }
+    fn left(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir.join("tmp"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect()
+    }
+
+    #[test]
+    fn a_defaults_probe_leaves_no_socket_behind() {
+        let dir = scratch("probe");
+        let (ok, out) = probe(STUB, &dir.0);
+        assert!(ok, "{out}");
+        assert_eq!(out, "bind-key -T root WheelUpPane send-keys -M\n");
+        assert_eq!(left(&dir.0), Vec::<PathBuf>::new());
+        // Only a config-free server on its own socket in its own directory.
+        let log = std::fs::read_to_string(dir.0.join("log")).unwrap();
+        let private = format!("-S {}/moke-probe.", dir.0.join("tmp").display());
+        assert_eq!(log.lines().count(), 2, "{log}");
+        for line in log.lines() {
+            assert!(line.contains(&private) && !line.contains("-L"), "{line}");
+        }
+        assert!(
+            log.lines()
+                .next()
+                .unwrap()
+                .starts_with("-u -f /dev/null -S ")
+        );
+        // The real tmux, when the test machine has one.
+        if Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let dir = scratch("tmux");
+            let (ok, out) = probe("", &dir.0);
+            assert!(ok, "{out}");
+            assert!(out.starts_with("bind-key -T root WheelUpPane "), "{out}");
+            assert_eq!(left(&dir.0), Vec::<PathBuf>::new());
+        }
+    }
 }
