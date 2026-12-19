@@ -39,7 +39,8 @@ pub enum PlatformReply {
 pub enum Decision {
     /// The operation owns the offered resource. Wait for Release before closing.
     Accepted,
-    /// The original attempt was revoked. Close before acknowledging Handoff.
+    /// The original attempt was revoked. Close the resource, then dispose the
+    /// request.
     Rejected,
     /// Unrecognized identity or conflicting response. No new transfer took place.
     Invalid,
@@ -575,8 +576,10 @@ impl Ledger {
         self.outstanding.clone()
     }
 
-    /// Confirm handoffs with the batch. Rejecting a resource requires the host
-    /// to close it before acknowledgement; Release has the same requirement.
+    /// Confirms delivery of the batch, handoffs and releases included. A
+    /// refused or released resource is the host's to close: the request keeps
+    /// its slot until the host disposes it, which the host does only after
+    /// closing, so acknowledging never waits for a close.
     pub(crate) fn ack(&mut self, instance: u64, sequence: u64) -> bool {
         if self.instance != instance || sequence == 0 || sequence > self.sequence {
             return false;
