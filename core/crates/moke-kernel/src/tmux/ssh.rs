@@ -146,6 +146,7 @@ impl Native {
             target: self.target.clone(),
             epoch: SessionNetworkEpoch(self.scope.network_epoch as u64),
             notices,
+            approval: None,
         });
         let dial = async {
             let HostAnswer::Commands { trust_wait, .. } =

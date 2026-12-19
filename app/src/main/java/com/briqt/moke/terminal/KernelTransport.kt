@@ -88,6 +88,9 @@ internal abstract class KernelTransport(
     /** Maps a native connection failure to the exception used for recovery advice. A failure the host caught itself takes precedence. */
     protected open fun translate(failure: Throwable): Throwable =
         if (failure is SshException) RustSshHooks(app, access, binding, app.knownHosts) {}.translate(failure) else failure
+    /** Runs the admission. A link whose resources outlive the session admits their guard with it. */
+    protected open suspend fun <T> admit(attempt: HostAttempt, block: suspend (Kernel, OperationId) -> T): T =
+        bridge.submit(attempt, block)
     /** Recovery advice once the session ends, from its final projection and failure. Runs on the main thread. */
     protected open fun recovery(snapshot: TerminalProjection, failure: Throwable?): NetworkRecovery? = failure?.networkRecovery()
 
@@ -118,7 +121,7 @@ internal abstract class KernelTransport(
                     check(!it.isCancelled)
                     if (closed.get()) return@launch
                 }
-                val terminal = bridge.submit(attempt) { kernel, op ->
+                val terminal = admit(attempt) { kernel, op ->
                     val decision = open(kernel, op, seed)
                     check(decision == Admission.ACCEPTED)
                     admitted = true

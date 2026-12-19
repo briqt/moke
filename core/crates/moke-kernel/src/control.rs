@@ -270,6 +270,38 @@ impl Ledger {
         }
         result
     }
+    fn admissible(&self, op: OperationId) -> Admission {
+        if op.instance != self.instance || op.serial == 0 || op.serial >= 1 << 63 {
+            Admission::Invalid
+        } else if self.entries.contains_key(&op) {
+            Admission::Duplicate
+        } else if op.serial <= self.high {
+            Admission::Retired
+        } else {
+            Admission::Accepted
+        }
+    }
+    /// Admits a terminal and the guard of its resources together or not at
+    /// all: both identities are checked and two slots found in one transition.
+    #[cfg(feature = "vt")]
+    pub(crate) fn open_pair(&mut self, op: OperationId, guard: OperationId) -> Admission {
+        if guard.instance != op.instance || guard.serial <= op.serial {
+            return Admission::Invalid;
+        }
+        for id in [op, guard] {
+            let admission = self.admissible(id);
+            if admission != Admission::Accepted {
+                return admission;
+            }
+        }
+        if self.entries.len() + 2 > self.slots {
+            return Admission::Busy;
+        }
+        let first = self.open_screen(op);
+        let second = self.open_screen(guard);
+        debug_assert_eq!((first, second), (Admission::Accepted, Admission::Accepted));
+        Admission::Accepted
+    }
     #[cfg(feature = "vt")]
     pub(crate) fn connected(&mut self, op: OperationId) {
         if self.sessions.get(&op).is_none_or(|s| s.stopped()) {
@@ -720,6 +752,28 @@ mod tests {
         assert!(!l.dispose(OP));
         assert!(l.ack(7, last.sequence));
         assert!(l.dispose(OP));
+    }
+    #[cfg(feature = "vt")]
+    #[test]
+    fn a_terminal_and_its_guard_are_admitted_together_or_not_at_all() {
+        let id = |serial| OperationId { instance: 7, serial };
+        let mut l = Ledger::new(7, 3);
+        assert_eq!(l.open_pair(id(2), id(1)), Admission::Invalid);
+        assert_eq!(l.open_pair(id(1), id(2)), Admission::Accepted);
+        // One slot left: neither of the next pair is admitted.
+        assert_eq!(l.open_pair(id(3), id(4)), Admission::Busy);
+        assert_eq!(l.state(id(3)), None);
+        assert_eq!(l.open_pair(id(3), id(1 << 63)), Admission::Invalid);
+        assert_eq!(l.open_pair(id(2), id(5)), Admission::Duplicate);
+        assert_eq!(l.state(id(5)), None);
+        assert!(l.next().is_none());
+        l.close(id(2), Outcome::Succeeded);
+        let batch = l.next().unwrap();
+        assert!(l.ack(7, batch.sequence));
+        assert!(l.dispose(id(2)));
+        assert_eq!(l.open_pair(id(3), id(4)), Admission::Accepted);
+        assert_eq!(l.open_pair(id(4), id(6)), Admission::Duplicate);
+        assert_eq!(l.open_pair(id(5), id(6)), Admission::Busy);
     }
     #[test]
     fn a_delivered_request_holds_capacity_until_reported() {

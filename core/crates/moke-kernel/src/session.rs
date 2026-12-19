@@ -162,6 +162,12 @@ impl Session {
     }
 }
 
+/// An owner admitted together with a session, started once both are admitted.
+pub struct Companion {
+    pub op: OperationId,
+    pub start: Box<dyn FnOnce() + Send>,
+}
+
 impl Port {
     /// Admits one terminal session whose link comes from `connector`.
     pub async fn open_session(
@@ -170,6 +176,28 @@ impl Port {
         seed: Seed,
         membership: Membership,
         connector: Connector,
+    ) -> Result<Admission, Closed> {
+        self.admit(op, seed, membership, connector, None).await
+    }
+    /// Admits a session and its companion in one transition, or neither.
+    pub async fn open_guarded(
+        &self,
+        op: OperationId,
+        seed: Seed,
+        membership: Membership,
+        connector: Connector,
+        companion: Companion,
+    ) -> Result<Admission, Closed> {
+        self.admit(op, seed, membership, connector, Some(companion))
+            .await
+    }
+    async fn admit(
+        &self,
+        op: OperationId,
+        seed: Seed,
+        membership: Membership,
+        connector: Connector,
+        companion: Option<Companion>,
     ) -> Result<Admission, Closed> {
         if seed.id.is_empty() || seed.id.len() > 4096 {
             return Ok(Admission::Invalid);
@@ -192,9 +220,15 @@ impl Port {
                     return Admission::Invalid;
                 }
             }
-            let result = l.open_screen(op);
+            let result = match &companion {
+                None => l.open_screen(op),
+                Some(c) => l.open_pair(op, c.op),
+            };
             if result != Admission::Accepted {
                 return result;
+            }
+            if let Some(c) = companion {
+                (c.start)();
             }
             let (tx, rx) = mpsc::channel(64);
             let (stop, cancel) = watch::channel(false);
@@ -408,6 +442,7 @@ async fn establish(
         target: Arc::new(seed.target.clone()),
         epoch: SessionNetworkEpoch(seed.epoch),
         notices,
+        approval: None,
     });
     let mut opening = connector(Opening {
         platform,

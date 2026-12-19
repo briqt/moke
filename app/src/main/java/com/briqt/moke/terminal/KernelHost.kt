@@ -112,6 +112,45 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
+    /**
+     * Admits an owner together with the guard of its resources. The kernel
+     * admits both or neither; a guard it admitted ends itself and is always
+     * settled, never cancelled.
+     */
+    suspend fun <T> submitGuarded(owner: HostAttempt, guard: HostAttempt, block: suspend (Kernel, OperationId, OperationId) -> T): T {
+        val kernel = start()
+        return producer.withLock {
+            val op = OperationId(kernel.instance(), ++serial)
+            val paired = OperationId(kernel.instance(), ++serial)
+            owners[op.serial] = owner
+            owners[paired.serial] = guard
+            val result = try {
+                block(kernel, op, paired)
+            } catch (failure: Throwable) {
+                // A lost admission receipt does not prove that neither was admitted.
+                withContext(NonCancellable) {
+                    try {
+                        if (kernel.operation(op) != null) dispose(op)
+                    } finally {
+                        forget(op)
+                        if (kernel.operation(paired) != null) scope.launch { settle(paired) } else forget(paired)
+                    }
+                }
+                throw failure
+            }
+            scope.launch { settle(paired) }
+            result
+        }
+    }
+
+    /** Waits until a guard has ended by itself, then releases it. */
+    private suspend fun settle(root: OperationId) {
+        val kernel = start()
+        val attempt = owners[root.serial] ?: return
+        attempt.terminalAck.await()
+        if (kernel.dispose(root)) forget(root)
+    }
+
     fun forget(root: OperationId) { owners.remove(root.serial)?.cancel() }
 
     suspend fun dispose(root: OperationId) {
@@ -164,7 +203,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     else -> storage
                 }
                 withContext(pool) {
-                    checkNotNull(owner).answer(job, task.waiter, op.serial) { task.ticket = it }
+                    checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }) {
+                        scope.launch { runCatching { kernel.dismissApproval(op) } }
+                    }
                 }
             } catch (failure: Exception) {
                 owner?.failed(failure) ?: HostAnswer.Failed
@@ -240,7 +281,9 @@ internal class HostAttempt(
 
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
 
-    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit): HostAnswer {
+    /** [dismissed] tells the kernel which request's approval prompt the user dismissed. */
+    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
+               dismissed: () -> Unit = {}): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
         fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
         try {
@@ -308,7 +351,10 @@ internal class HostAttempt(
                         is AuthenticationMaterial.Key -> HostAnswer.Key(material.pem, material.passphrase)
                         is AuthenticationMaterial.Password -> HostAnswer.Password(material.value)
                         AuthenticationMaterial.None -> {
-                            val pending = TailscaleSshAuth.approval(host(request.jump).displayName, cancelApproval)
+                            val pending = TailscaleSshAuth.approval(host(request.jump).displayName) {
+                                cancelApproval()
+                                dismissed()
+                            }
                             approval = pending
                             if (!live()) pending.close()
                             HostAnswer.Approval

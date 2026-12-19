@@ -350,6 +350,53 @@ async fn a_local_client_exit_chooses_its_own_end_line_and_never_a_failure_code()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_companion_starts_only_when_admitted_with_its_session() {
+    bounded(async {
+        let port = port();
+        let started = Arc::new(AtomicUsize::new(0));
+        let companion = |serial| {
+            let started = started.clone();
+            Companion {
+                op: op(serial),
+                start: Box::new(move || {
+                    started.fetch_add(1, Ordering::AcqRel);
+                }),
+            }
+        };
+        let open = |serial, guard| {
+            let port = port.clone();
+            let companion = companion(guard);
+            async move {
+                port.open_guarded(op(serial), seed(), Membership::Absent, Fake::new().connector(), companion)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(open(1, 2).await, Admission::Accepted);
+        assert_eq!(started.load(Ordering::Acquire), 1);
+        assert_eq!(open(3, 2).await, Admission::Invalid);
+        assert_eq!(open(2, 4).await, Admission::Duplicate);
+        assert_eq!(started.load(Ordering::Acquire), 1);
+        assert!(port.session(op(3)).await.unwrap().is_none());
+        assert_eq!(
+            port.operation(op(2)).await.unwrap().unwrap().phase,
+            crate::executor::Phase::Open
+        );
+        let session = port.session(op(1)).await.unwrap().unwrap();
+        until(&port, op(1), ready(op(1))).await;
+        port.dispatch(|l, _| l.close(op(2), Outcome::Succeeded))
+            .await
+            .unwrap();
+        until(&port, op(2), terminal(op(2))).await;
+        assert!(port.dispose(op(2)).await.unwrap());
+        session.stop();
+        until(&port, op(1), terminal(op(1))).await;
+        assert!(port.dispose(op(1)).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn connection_failures_choose_one_line_and_one_terminal_state() {
     bounded(async {
         let port = port();

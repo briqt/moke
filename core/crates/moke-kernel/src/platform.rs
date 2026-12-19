@@ -13,8 +13,12 @@ use moke_ssh::{
     Credential, DialTicket, Hop, HostKeyInfo, HostKeyVerdict, SshError,
     hooks::{AsyncHooks, GatewayLease, Hook},
 };
-use std::{sync::Arc, time::Duration};
-use tokio::sync::oneshot;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::sync::{oneshot, watch};
 
 /// One request to the host platform. Connection requests (`Prepare`, `Route`,
 /// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
@@ -193,6 +197,59 @@ impl Drop for Child {
     }
 }
 
+pub(crate) type Approvals = Arc<Mutex<HashMap<OperationId, Weak<DialApproval>>>>;
+
+/// Lets the host's dismissal of an approval prompt reach exactly the dial
+/// whose request showed it. A dismissal that arrives after the dial ended
+/// finds nothing.
+pub struct DialApproval {
+    dismissed: watch::Sender<bool>,
+    requests: Mutex<Vec<OperationId>>,
+    registry: Approvals,
+}
+impl DialApproval {
+    pub fn new(port: &Port) -> Arc<Self> {
+        Arc::new(Self {
+            dismissed: watch::Sender::new(false),
+            requests: Mutex::default(),
+            registry: port.approvals.clone(),
+        })
+    }
+    fn watch(self: &Arc<Self>, request: OperationId) {
+        self.registry
+            .lock()
+            .unwrap()
+            .insert(request, Arc::downgrade(self));
+        self.requests.lock().unwrap().push(request);
+    }
+    /// Becomes true once the prompt is dismissed.
+    pub fn dismissed(&self) -> watch::Receiver<bool> {
+        self.dismissed.subscribe()
+    }
+    /// Whether this dial showed a prompt.
+    pub fn shown(&self) -> bool {
+        !self.requests.lock().unwrap().is_empty()
+    }
+}
+impl Drop for DialApproval {
+    fn drop(&mut self) {
+        let mut registry = self.registry.lock().unwrap();
+        for request in self.requests.get_mut().unwrap().drain(..) {
+            registry.remove(&request);
+        }
+    }
+}
+impl Port {
+    /// The host dismissed the approval prompt that `request` showed.
+    pub fn dismiss_approval(&self, request: OperationId) -> bool {
+        let dial = self.approvals.lock().unwrap().get(&request).and_then(Weak::upgrade);
+        dial.is_some_and(|d| {
+            d.dismissed.send_replace(true);
+            true
+        })
+    }
+}
+
 pub enum Progress {
     Stage(crate::rules::Stage),
     Notice(String),
@@ -205,9 +262,14 @@ pub struct Platform {
     pub target: Arc<EffectiveTarget>,
     pub epoch: SessionNetworkEpoch,
     pub notices: tokio::sync::mpsc::Sender<Progress>,
+    /// Routes a dismissed approval prompt to this dial alone.
+    pub approval: Option<Arc<DialApproval>>,
 }
 impl Platform {
     pub async fn ask(&self, request: HostRequest) -> Result<HostAnswer, SshError> {
+        self.ask_owned(request).await.map(|(answer, _)| answer)
+    }
+    async fn ask_owned(&self, request: HostRequest) -> Result<(HostAnswer, Child), SshError> {
         use crate::rules::Stage;
         let stage = match &request {
             HostRequest::Route { .. } => Some(Stage::Connecting),
@@ -222,7 +284,7 @@ impl Platform {
                 .await
                 .map_err(|_| SshError::Cancelled)?;
         }
-        self.exchange(request).await.map(|(answer, _)| answer)
+        self.exchange(request).await
     }
 
     /// The answer and the request that owns any resource it handed over.
@@ -358,12 +420,15 @@ impl AsyncHooks for Platform {
             if cancelled() {
                 return Err(SshError::Cancelled);
             }
-            match this
-                .ask(HostRequest::Authenticate {
+            let (answer, child) = this
+                .ask_owned(HostRequest::Authenticate {
                     jump: hop == Hop::Jump,
                 })
-                .await?
-            {
+                .await?;
+            if let (HostAnswer::Approval, Some(dial)) = (&answer, &this.approval) {
+                dial.watch(child.op);
+            }
+            match answer {
                 HostAnswer::Password { value } => Ok(Credential::Password(value)),
                 HostAnswer::Key { pem, passphrase } => Ok(Credential::Key { pem, passphrase }),
                 HostAnswer::Approval => Ok(Credential::None),

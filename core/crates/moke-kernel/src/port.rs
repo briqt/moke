@@ -25,6 +25,7 @@ pub struct Port {
     pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "vt")]
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) approvals: crate::platform::Approvals,
     id: u64,
     ordinary: mpsc::Sender<Dispatch>,
     reserved: mpsc::Sender<Dispatch>,
@@ -77,6 +78,7 @@ impl Port {
             frame_budget: Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET)),
             #[cfg(feature = "vt")]
             clock,
+            approvals: Default::default(),
             id,
             ordinary,
             reserved,
@@ -461,6 +463,71 @@ mod tests {
 #[cfg(test)]
 mod bridge_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dismissed_prompt_reaches_only_the_dial_that_showed_it() {
+        use crate::platform::{DialApproval, Platform};
+        use moke_ssh::hooks::AsyncHooks;
+        let port = Port::start(
+            &Handle::current(),
+            10,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let root = OperationId {
+            instance: 10,
+            serial: 1,
+        };
+        let dial = DialApproval::new(&port);
+        let (notices, mut progress) = mpsc::channel(4);
+        let platform = Platform {
+            port: port.clone(),
+            root,
+            target: Arc::new(moke_domain::EffectiveTarget {
+                host: moke_domain::RouteHost {
+                    id: "s".into(),
+                    telnet: false,
+                    use_mosh: true,
+                    auth: moke_domain::RouteAuth::Password,
+                    network_id: String::new(),
+                    jump_id: String::new(),
+                    endpoint: moke_domain::RouteEndpoint {
+                        address: "h".into(),
+                        port: 22,
+                        username: "u".into(),
+                    },
+                },
+                jump: None,
+                network: None,
+            }),
+            epoch: crate::identity::SessionNetworkEpoch(0),
+            notices,
+            approval: Some(dial.clone()),
+        };
+        let asking = tokio::spawn(async move {
+            platform
+                .credentials(moke_ssh::Hop::Target, Box::new(|| false))
+                .await
+                .map(|_| ())
+        });
+        let _ = progress.recv().await;
+        let batch = port.next_control().await.unwrap();
+        let Notice::Request { id, .. } = batch.items[0] else {
+            panic!()
+        };
+        assert!(port.ack(10, batch.sequence).await.unwrap());
+        assert!(!port.dismiss_approval(id.owner));
+        assert_eq!(
+            port.host_answer(id, HostAnswer::Approval).await.unwrap(),
+            Decision::Accepted
+        );
+        asking.await.unwrap().unwrap();
+        assert!(dial.shown() && !*dial.dismissed().borrow());
+        assert!(port.dismiss_approval(id.owner));
+        assert!(*dial.dismissed().borrow());
+        drop(dial);
+        // A late dismissal cannot reach a later dial.
+        assert!(!port.dismiss_approval(id.owner));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_relay_is_a_resource_held_until_its_release_is_confirmed() {

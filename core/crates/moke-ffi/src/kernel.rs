@@ -272,6 +272,10 @@ impl Kernel {
     pub async fn report_resume(&self) -> Result<(), KernelError> {
         Ok(self.0.resume().await?)
     }
+    /// The host dismissed the approval prompt shown for `request`.
+    pub async fn dismiss_approval(&self, request: OperationId) -> bool {
+        self.0.dismiss_approval(request)
+    }
     pub async fn host_work(&self, id: RequestId) -> Result<Option<HostWork>, KernelError> {
         Ok(self
             .0
