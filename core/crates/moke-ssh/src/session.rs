@@ -499,6 +499,29 @@ impl SshSession {
             .map_err(|_| SshError::protocol("command channel task failed"))?
     }
 
+    /// Opens a command channel. `hold` stays with the pending open, also after
+    /// the caller stopped waiting, until the open completes or the route
+    /// ends; the caller keeps it while using the channel.
+    pub async fn open_exec_holding<T: Send + 'static>(
+        &self,
+        hold: T,
+    ) -> Result<(ExecChannel, T), SshError> {
+        let stop = self.route.target.clone();
+        let handle = self.target.handle.clone();
+        let executor = self.executor.clone();
+        let task = self.executor.spawn(async move {
+            let channel = tokio::select! {
+                biased;
+                _ = stop.cancelled() => Err(SshError::Cancelled),
+                channel = handle.channel_open_session() => channel.map_err(SshError::from),
+            };
+            Ok((ExecChannel::new(executor, channel?, stop), hold))
+        });
+        timeout(HANDSHAKE_TIMEOUT, task)
+            .await?
+            .map_err(|_| SshError::protocol("command channel task failed"))?
+    }
+
     pub async fn open_shell(
         &self,
         pty: crate::Pty,
