@@ -4,6 +4,7 @@
 pub mod clock;
 pub mod control;
 pub mod executor;
+pub mod files;
 #[cfg(feature = "vt")]
 pub mod forward;
 pub mod identity;
@@ -32,6 +33,7 @@ pub struct Kernel {
     pub port: port::Port,
     pub pools: executor::Pools,
     pub ssh: moke_ssh::runtime::SshExecutor,
+    pub files: files::Registry,
     runtime: Runtime,
 }
 impl Kernel {
@@ -51,6 +53,7 @@ impl Kernel {
             runtime,
             pools,
             ssh,
+            files: files::Registry::default(),
         }
     }
     pub fn handle(&self) -> &tokio::runtime::Handle {
