@@ -463,6 +463,77 @@ mod bridge_tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    async fn a_relay_is_a_resource_held_until_its_release_is_confirmed() {
+        let port = Port::start(
+            &Handle::current(),
+            9,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let root = OperationId {
+            instance: 9,
+            serial: 1,
+        };
+        let caller = port.clone();
+        let task = tokio::spawn(async move {
+            caller
+                .ask(
+                    root,
+                    HostRequest::RelayOpen {
+                        target: "100.64.0.1".into(),
+                    },
+                )
+                .await
+        });
+        let batch = port.next_control().await.unwrap();
+        let Notice::Request { id, .. } = batch.items[0] else {
+            panic!()
+        };
+        assert_eq!(id.expected, ReplyKind::Handle);
+        assert!(port.ack(9, batch.sequence).await.unwrap());
+        assert_eq!(
+            port.host_answer(id, HostAnswer::Relay { resource: 0, port: 1 })
+                .await
+                .unwrap(),
+            Decision::Invalid
+        );
+        assert_eq!(
+            port.host_answer(
+                id,
+                HostAnswer::Relay {
+                    resource: 5,
+                    port: 40000
+                }
+            )
+            .await
+            .unwrap(),
+            Decision::Accepted
+        );
+        let (answer, child) = task.await.unwrap().unwrap();
+        assert!(matches!(answer, HostAnswer::Relay { port: 40000, .. }));
+        let handoff = port.next_control().await.unwrap();
+        assert!(handoff.items.iter().any(|n| matches!(
+            n,
+            Notice::Handoff {
+                resource: 5,
+                accepted: true,
+                ..
+            }
+        )));
+        assert!(port.ack(9, handoff.sequence).await.unwrap());
+        drop(child);
+        let release = port.next_control().await.unwrap();
+        assert!(release.items.contains(&Notice::Release { id, resource: 5 }));
+        // Until the host confirms closing it, the relay keeps its slot.
+        assert_eq!(
+            port.operation(id.owner).await.unwrap().unwrap().phase,
+            crate::executor::Phase::WorkersExited
+        );
+        assert!(!port.dispose(id.owner).await.unwrap());
+        assert!(port.ack(9, release.sequence).await.unwrap());
+        assert!(port.dispose(id.owner).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn credentials_are_delivered_once_and_children_do_not_retire_the_next_root() {
         let port = Port::start(
             &Handle::current(),

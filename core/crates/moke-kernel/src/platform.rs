@@ -18,7 +18,8 @@ use tokio::sync::oneshot;
 
 /// One request to the host platform. Connection requests (`Prepare`, `Route`,
 /// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
-/// `Banner` and `Authenticated` serve one secure shell hop.
+/// `Banner` and `Authenticated` serve one secure shell hop. `Resolve`,
+/// `RelayOpen` and `RelayStart` serve a datagram link through a network.
 #[derive(Clone)]
 pub enum HostRequest {
     Prepare,
@@ -43,6 +44,20 @@ pub enum HostRequest {
         text: String,
     },
     Authenticated,
+    /// The target's literal address inside its network, so that every
+    /// connection of one link reaches the same address.
+    Resolve,
+    /// Opens a datagram relay through the network to `target`. The relay is
+    /// a resource released with its request.
+    RelayOpen {
+        target: String,
+    },
+    /// Starts relaying to the server's port. `key` authenticates its packets.
+    RelayStart {
+        resource: u64,
+        port: u16,
+        key: String,
+    },
 }
 
 #[allow(
@@ -82,6 +97,14 @@ pub enum HostAnswer {
         passphrase: Option<String>,
     },
     Approval,
+    Resolved {
+        address: String,
+    },
+    /// An open relay and its local port.
+    Relay {
+        resource: u64,
+        port: u16,
+    },
     Done,
     Failed,
     Failure {
@@ -105,19 +128,24 @@ impl HostRequest {
                     Self::Authenticate { .. },
                     A::Key { .. } | A::Password { .. } | A::Approval
                 )
-                | (Self::Banner { .. } | Self::Authenticated, A::Done)
+                | (
+                    Self::Banner { .. } | Self::Authenticated | Self::RelayStart { .. },
+                    A::Done
+                )
+                | (Self::Resolve, A::Resolved { .. })
+                | (Self::RelayOpen { .. }, A::Relay { .. })
         )
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
             Self::Verify { .. } => 150,
-            Self::Gateway { .. } => 60,
+            Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
             _ => 30,
         })
     }
-    /// Only a gateway hands over a resource.
+    /// A gateway and a relay hand over a resource.
     pub(crate) fn kind(&self) -> ReplyKind {
-        if matches!(self, Self::Gateway { .. }) {
+        if matches!(self, Self::Gateway { .. } | Self::RelayOpen { .. }) {
             ReplyKind::Handle
         } else {
             ReplyKind::Permission
@@ -126,13 +154,15 @@ impl HostRequest {
 }
 
 impl HostAnswer {
-    /// How the control plane records this answer. A ticket needs a resource.
+    /// How the control plane records this answer. A ticket or relay needs a resource.
     pub(crate) fn report(&self) -> Option<PlatformReply> {
         Some(match self {
-            Self::Ticket { resource, .. } if *resource != 0 => PlatformReply::Offer {
-                resource: *resource,
-            },
-            Self::Ticket { .. } => return None,
+            Self::Ticket { resource, .. } | Self::Relay { resource, .. } if *resource != 0 => {
+                PlatformReply::Offer {
+                    resource: *resource,
+                }
+            }
+            Self::Ticket { .. } | Self::Relay { .. } => return None,
             Self::Failed | Self::Failure { .. } => PlatformReply::Abandoned,
             _ => PlatformReply::Permission { granted: true },
         })
@@ -195,7 +225,11 @@ impl Platform {
         self.exchange(request).await.map(|(answer, _)| answer)
     }
 
-    async fn exchange(&self, request: HostRequest) -> Result<(HostAnswer, Child), SshError> {
+    /// The answer and the request that owns any resource it handed over.
+    pub(crate) async fn exchange(
+        &self,
+        request: HostRequest,
+    ) -> Result<(HostAnswer, Child), SshError> {
         let (answer, child) = self.port.ask(self.root, request).await?;
         if let HostAnswer::Failure { message, code } = answer {
             self.notices

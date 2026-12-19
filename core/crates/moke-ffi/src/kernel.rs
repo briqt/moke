@@ -35,6 +35,15 @@ pub enum HostRequest {
         text: String,
     },
     Authenticated,
+    Resolve,
+    RelayOpen {
+        target: String,
+    },
+    RelayStart {
+        resource: u64,
+        port: u16,
+        key: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -71,6 +80,13 @@ pub enum HostAnswer {
         passphrase: Option<String>,
     },
     Approval,
+    Resolved {
+        address: String,
+    },
+    Relay {
+        resource: u64,
+        port: u16,
+    },
     Done,
     Failed,
     Failure {

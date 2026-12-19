@@ -99,6 +99,9 @@ fn host_plane(
                             HostRequest::Authenticate { jump } => format!("authenticate {jump}"),
                             HostRequest::Banner { jump, .. } => format!("banner {jump}"),
                             HostRequest::Authenticated => "authenticated".into(),
+                            HostRequest::Resolve => "resolve".into(),
+                            HostRequest::RelayOpen { .. } => "relay open".into(),
+                            HostRequest::RelayStart { .. } => "relay start".into(),
                         });
                         let answer = answer(&request);
                         assert_eq!(

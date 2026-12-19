@@ -159,7 +159,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 val job = checkNotNull(kernel.hostWork(item.id))
                 val pool = when (job.request) {
                     is HostRequest.Verify -> Dispatchers.IO
-                    is HostRequest.Gateway, HostRequest.Diagnostic -> network
+                    is HostRequest.Gateway, HostRequest.Diagnostic, HostRequest.Resolve,
+                    is HostRequest.RelayOpen, is HostRequest.RelayStart -> network
                     else -> storage
                 }
                 withContext(pool) {
@@ -323,6 +324,8 @@ internal class HostAttempt(
                     approval = null
                     HostAnswer.Done
                 }
+                // No link asks for these yet.
+                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> HostAnswer.Failed
             }
         } finally { release() }
     }
