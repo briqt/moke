@@ -147,12 +147,20 @@ import kotlinx.coroutines.withContext
 internal fun TerminalCanvas(view: TerminalView, controller: TerminalController, modifier: Modifier) {
     androidx.compose.runtime.key(view) {
         val failed by controller.engineFailed.collectAsState()
+        val notice by controller.staticNotice.collectAsState()
         if (failed) {
             Box(
                 modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 InfoNote(stringResource(R.string.terminal_engine_error), error = true)
+            }
+        } else if (notice != null) {
+            Box(
+                modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                InfoNote(notice.orEmpty(), error = true)
             }
         } else {
             AndroidView(factory = { view }, modifier = modifier)

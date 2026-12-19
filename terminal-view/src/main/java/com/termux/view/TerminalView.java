@@ -1496,6 +1496,16 @@ public final class TerminalView extends View {
         return mTermSession;
     }
 
+    /** Whether an accessibility service reads this view's content. */
+    public boolean describesContent() {
+        return mAccessibilityEnabled;
+    }
+
+    /** Describes what is drawn now, without waiting for the engine. */
+    public void describeContent() {
+        if (mAccessibilityEnabled && mEmulator != null) setContentDescription(getText());
+    }
+
     private CharSequence getText() {
         return mEmulator.visibleText(mTopRow);
     }

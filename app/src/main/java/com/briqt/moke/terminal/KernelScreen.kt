@@ -218,9 +218,28 @@ internal class KernelScreen(
     }
     override fun publishFrame(frame: DrawSource) = Unit
     override fun displayed(frame: DrawSource) {
-        if (frame !== base) return
-        shown = base
+        val image = base?.takeIf { it === frame } ?: return
+        val previous = shown
+        shown = image
         onHeldFrame?.invoke()
+        describe(previous, image)
+    }
+
+    /** Spoken content follows the drawn frame: the first one on a binding, a text change or a scroll. */
+    private fun describe(previous: VtFrame?, image: VtFrame) {
+        val view = (client as? TerminalController)?.view ?: return
+        if (!view.describesContent()) return
+        if (previous != null && previous.stamp.textVersion == image.stamp.textVersion &&
+            previous.firstRow() == image.firstRow()) return
+        val owner = binding
+        view.post {
+            if (!dead && owner == binding && (client as? TerminalController)?.view === view) view.describeContent()
+        }
+    }
+
+    /** Shows [text] in place of the screen, for a terminal that never had one. */
+    fun staticNotice(text: String) {
+        (client as? TerminalController)?.showStaticNotice(text)
     }
     override fun detachView(binding: Long) {
         if (binding != this.binding || binding <= 0) return

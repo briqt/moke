@@ -256,15 +256,14 @@ class SessionManager internal constructor(
             }
         }
         val observer = nonce.takeIf { !host.isTelnet && (mosh || actualIntent != TmuxIntent.None || observeTmux) }
-        val transport = when {
-            refusal != null -> RefusedTransport(refusal)
+        val transport: KernelTerminal = when {
+            refusal != null -> RefusedTransport(appContext, refusal)
             host.isTelnet -> telnetTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery)
             mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer)
             else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux)
         }
         controller.engineId = id
-        val factory = if (transport is KernelTerminal) transport else VtEngine
-        val session = TerminalSession(transport, 2000, controller, factory)
+        val session = TerminalSession(transport, 2000, controller, transport)
         val ts = TermSession(
             id = id, host = host, controller = controller, session = session, transport = transport,
             jumpHost = jumpHost, network = network,
@@ -294,7 +293,7 @@ class SessionManager internal constructor(
                 autoPorts.forEach { ts.forwards?.start(it) }
             }
         }
-        if (transport is KernelTerminal) transport.onEstablished = onUp
+        transport.onEstablished = onUp
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
         controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }
@@ -319,7 +318,7 @@ class SessionManager internal constructor(
     private fun telnetTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit,
-    ): TerminalTransport = KernelTelnetTransport(
+    ): KernelTransport = KernelTelnetTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network,
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
     )
@@ -327,7 +326,7 @@ class SessionManager internal constructor(
     private fun moshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?,
-    ): TerminalTransport = KernelMoshTransport(
+    ): KernelTransport = KernelMoshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network, onRecovery = onRecovery,
         startupCommand = command, observerNonce = observer, suppressLogin = suppressLogin,
         access = connectionAccess, expectedEpoch = epoch,
@@ -336,7 +335,7 @@ class SessionManager internal constructor(
     private fun sshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, observeTmux: Boolean,
-    ): TerminalTransport = KernelSshTransport(
+    ): KernelTransport = KernelSshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network,
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
         observerNonce = observer, observeDefaultShell = observeTmux,

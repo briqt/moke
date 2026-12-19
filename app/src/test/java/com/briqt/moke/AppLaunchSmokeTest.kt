@@ -12,7 +12,19 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.core.uniffi.Admission
+import com.briqt.moke.core.uniffi.Kernel
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.KernelScreen
+import com.briqt.moke.terminal.KernelSeed
+import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.SessionManager
+import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.ui.finishTerminalApplication
+import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.yield
+import org.junit.After
 import com.briqt.moke.terminal.TmuxPresence
 import com.briqt.moke.ui.canCreateTmuxFromEndNotice
 import com.briqt.moke.data.summary
@@ -199,8 +211,19 @@ class AppLaunchSmokeTest {
         kotlinx.coroutines.withTimeout(5_000) { app.settingsStore.downloadTreeUri.first { it.isEmpty() } }
     }
 
-    @Test
-    fun `a refused terminal cannot create a session after route recovery or close`(): Unit = runBlocking {
+    private suspend fun until(label: String, condition: () -> Boolean) {
+        val limit = System.nanoTime() + 20_000_000_000L
+        while (!condition()) {
+            check(System.nanoTime() < limit) { label }
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            yield()
+        }
+    }
+
+    @After fun finishApplication() = finishTerminalApplication()
+
+    @Test(timeout = 60_000)
+    fun `a refused terminal shows its reason with the way out and cannot create a session after route recovery or close`(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(id = "retired", host = "host.example")
         val file = File(app.cacheDir, "refused.preferences_pb")
@@ -209,9 +232,22 @@ class AppLaunchSmokeTest {
         val sessions = SessionManager(app, store, app.networkStore, app.keyStore, app.settingsStore, app.storeMutex)
         val source = sessions.open(host.summary(), refusal = "unavailable", ephemeral = true)
         try {
-            source.session.updateSize(80, 24, 0, 0)
-            Shadows.shadowOf(app.mainLooper).idle()
+            source.session.updateSize(80, 24, 8, 16)
+            val screen = source.session.emulator as KernelScreen
+            screen.viewport(1, 0, 0f)
+            val line = TerminalSession.statusText.connectFailed("unavailable")
+            // The leading line break leaves the first row empty; nothing else is written.
+            until("failure line drawn") {
+                screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
+                screen.visibleText(0).lines().withIndex().filter { it.value.isNotEmpty() }
+                    .map { it.index to it.value } == listOf(1 to line)
+            }
+            until("session ended") { !source.alive.value }
             assertTrue(source.connectFailed.value)
+            assertEquals(RecoveryKind.EDIT_HOST, source.recovery.value?.kind)
+            assertEquals(-1, source.session.exitStatus)
+            assertFalse(source.controller.engineFailed.value)
+            assertNull(source.controller.staticNotice.value)
             assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
             assertTrue(store.save(listOf(host)))
             assertTrue(sessions.routeMatches(source, sessions.storedRouteOf(host.id)))
@@ -222,8 +258,41 @@ class AppLaunchSmokeTest {
             assertNull(sessions.tmux.create(source, "work"))
         } finally {
             sessions.close(source.id)
+            until("refused terminal reclaimed") { app.kernelHost.idle }
             io.cancel()
             file.delete()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `a refused terminal the kernel does not admit shows the same reason and ends once`(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val busy = object : RefusedTransport(app, "unavailable") {
+            override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed) = Admission.BUSY
+        }
+        var finished = 0
+        var failures = 0
+        val controller = TerminalController(app, onFinished = { finished++ })
+        val session = TerminalSession(busy, 2000, controller, busy)
+        // As the session manager installs it: this is where the page learns of the failure.
+        session.sessionStatusText = object : TerminalSession.StatusText {
+            override fun connectFailed(reason: String): String {
+                failures++
+                return TerminalSession.statusText.connectFailed(reason)
+            }
+            override fun sessionEnded(exitCode: Int): String = TerminalSession.statusText.sessionEnded(exitCode)
+        }
+        try {
+            session.updateSize(80, 24, 8, 16)
+            until("session ended") { finished > 0 }
+            until("admission released") { app.kernelHost.idle }
+            assertEquals(TerminalSession.statusText.connectFailed("unavailable"), controller.staticNotice.value)
+            assertEquals(1, failures)
+            assertEquals(1, finished)
+            assertEquals(-1, session.exitStatus)
+            assertFalse(controller.engineFailed.value)
+        } finally {
+            session.dispose()
         }
     }
 
