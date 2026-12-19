@@ -495,13 +495,17 @@ class TerminalOverflowPasteMenuTest {
                         .apply { isAccessible = true }
                         .invoke(terminalView) as TextSelectionCursorController
 
-                fun windowFocusListenerCount(view: View): Int {
-                    val vto = view.viewTreeObserver
+                /**
+                 * The window focus listeners on the view's tree, or null where the platform hides that list from
+                 * apps. Focus loss revoking consent is checked by behavior below either way.
+                 */
+                fun windowFocusListenerCount(view: View): Int? = try {
                     val field = ViewTreeObserver::class.java.getDeclaredField("mOnWindowFocusListeners").apply {
                         isAccessible = true
                     }
-                    val list = field.get(vto) as? Collection<*>
-                    return list?.size ?: 0
+                    (field.get(view.viewTreeObserver) as? Collection<*>)?.size ?: 0
+                } catch (_: ReflectiveOperationException) {
+                    null
                 }
 
                 fun startSelectionOnWord() {
@@ -524,13 +528,13 @@ class TerminalOverflowPasteMenuTest {
                 repeat(3) {
                     startSelectionOnWord()
                     window.onActivity {
-                        assertEquals(baselineListeners + 1, windowFocusListenerCount(terminalView))
+                        baselineListeners?.let { assertEquals(it + 1, windowFocusListenerCount(terminalView)) }
                         val am = checkNotNull(cursorController().actionMode)
                         assertNotNull(am.menu.findItem(TerminalController.ITEM_PASTE_UPLOAD))
                         terminalView.dismissTextSelectionMode()
                     }
                     await("selection dismissed") { window.onActivity { !terminalView.isSelectingText } }
-                    assertEquals(baselineListeners, window.onActivity { windowFocusListenerCount(terminalView) })
+                    baselineListeners?.let { assertEquals(it, window.onActivity { windowFocusListenerCount(terminalView) }) }
                 }
 
                 // Cycle 2 (MF-R2-5 + SF-R2-3): Real AlertDialog focus theft while ActionMode is open revokes upload
@@ -569,7 +573,7 @@ class TerminalOverflowPasteMenuTest {
                 assertEquals(0, uploaderRuns.get())
                 assertTrue(pastes.isEmpty() && inserted.isEmpty())
                 await("ActionMode dismissed after click") { window.onActivity { !terminalView.isSelectingText } }
-                assertEquals(baselineListeners, window.onActivity { windowFocusListenerCount(terminalView) })
+                baselineListeners?.let { assertEquals(it, window.onActivity { windowFocusListenerCount(terminalView) }) }
 
                 window.onActivity { attachmentUploads.confirm(termSession) }
                 await("confirmed ActionMode upload inserts path") {
