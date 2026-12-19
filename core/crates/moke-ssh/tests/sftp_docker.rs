@@ -7,6 +7,7 @@
 mod common;
 use common::block_on;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -57,12 +58,15 @@ async fn connect_at(addr: &str) -> (SshSession, SftpClient) {
 }
 
 fn unique_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
-        "file-test-{}",
+        "file-test-{}-{}-{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
 
