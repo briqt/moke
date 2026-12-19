@@ -481,7 +481,9 @@ class TerminalScrollGestureTest {
                 step(40, MotionEvent.ACTION_MOVE, point(0.60f)),
                 step(60, MotionEvent.ACTION_UP, point(0.75f)),
             )
-            val start = SystemClock.uptimeMillis() - 70L
+            // The second part is timed back by its own length from a later clock reading, so this one starts that much
+            // earlier too and its release stays at least 10 ms before the next press.
+            val start = SystemClock.uptimeMillis() - 70L - next.last().delayMs
             // Only drag frames are pumped; the fling queued by the release waits for the next press to stop it.
             first.forEach { dispatchTouch(it, start, start + it.delayMs, pumpRemoteFrames = it.action == MotionEvent.ACTION_MOVE) }
             assertTrue("The first gesture must leave an active fling", motion().isRunning)

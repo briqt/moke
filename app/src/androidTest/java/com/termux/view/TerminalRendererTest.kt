@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.MokeApplication
@@ -19,8 +21,9 @@ import com.termux.terminal.DrawSource
 import com.termux.terminal.TerminalColors
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.coroutines.resume
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,6 +45,7 @@ class TerminalRendererTest {
     private val app = context as MokeApplication
     private val fonts = FontRepository(context)
     private val images = mutableListOf<Bitmap>()
+    private val main = Handler(Looper.getMainLooper())
 
     @After
     fun recycleImages() {
@@ -49,9 +53,11 @@ class TerminalRendererTest {
         images.clear()
     }
 
-    private suspend fun settle() {
-        instrumentation.waitForIdleSync()
-        yield()
+    /** Lets queued main-thread work run, suspending rather than blocking so a timed-out wait can be cancelled. */
+    private suspend fun settle() = suspendCancellableCoroutine { done ->
+        val ran = Runnable { done.resume(Unit) }
+        main.post(ran)
+        done.invokeOnCancellation { main.removeCallbacks(ran) }
     }
 
     /**
