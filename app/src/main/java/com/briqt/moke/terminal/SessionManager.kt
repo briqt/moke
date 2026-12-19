@@ -118,7 +118,7 @@ class TermSession internal constructor(
     private val telnetBackspaceState = MutableStateFlow(host.telnetBackspace)
     val telnetCharset: StateFlow<TelnetCharset> = telnetCharsetState.asStateFlow()
     val telnetBackspace: StateFlow<TelnetBackspace> = telnetBackspaceState.asStateFlow()
-    val forwards: PortForwards? = (transport as? ForwardCapable)?.let { PortForwards(it) }
+    val forwards: PortForwards? = (transport as? KernelForwardSource)?.let { PortForwards(KernelForwardBackend(it)) }
     internal val tmux = bindTmux(this)
     val tmuxState: StateFlow<TmuxUiState> = tmux.state
 
@@ -256,11 +256,12 @@ class SessionManager internal constructor(
             }
         }
         val observer = nonce.takeIf { !host.isTelnet && (mosh || actualIntent != TmuxIntent.None || observeTmux) }
+        val autoPorts = if (host.isTelnet) emptyList() else PortForwards.parsePorts(host.forwardPorts).ports
         val transport: KernelTerminal = when {
             refusal != null -> RefusedTransport(appContext, refusal)
             host.isTelnet -> telnetTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery)
-            mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer)
-            else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux)
+            mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, autoPorts)
+            else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux, autoPorts)
         }
         controller.engineId = id
         val session = TerminalSession(transport, 2000, controller, transport)
@@ -284,14 +285,10 @@ class SessionManager internal constructor(
             }
             override fun sessionEnded(exitCode: Int): String = TerminalSession.statusText.sessionEnded(exitCode)
         }
-        val autoPorts = if (host.isTelnet) emptyList() else PortForwards.parsePorts(host.forwardPorts).ports
         val onUp: () -> Unit = {
             ts.dataReadyAtElapsedMs = SystemClock.elapsedRealtime()
             ts.dataReady.value = true
             tmux.ready(ts)
-            if (autoPorts.isNotEmpty()) scope.launch(Dispatchers.IO) {
-                autoPorts.forEach { ts.forwards?.start(it) }
-            }
         }
         transport.onEstablished = onUp
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
@@ -325,20 +322,21 @@ class SessionManager internal constructor(
 
     private fun moshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
-        onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?,
+        onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, autoForward: List<Int>,
     ): KernelTransport = KernelMoshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network, onRecovery = onRecovery,
         startupCommand = command, observerNonce = observer, suppressLogin = suppressLogin,
-        access = connectionAccess, expectedEpoch = epoch,
+        access = connectionAccess, expectedEpoch = epoch, autoForward = autoForward,
     )
 
     private fun sshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, observeTmux: Boolean,
+        autoForward: List<Int>,
     ): KernelTransport = KernelSshTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network,
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
-        observerNonce = observer, observeDefaultShell = observeTmux,
+        observerNonce = observer, observeDefaultShell = observeTmux, autoForward = autoForward,
     )
 
     internal fun routeMatches(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.matches(

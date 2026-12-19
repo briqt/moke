@@ -84,6 +84,7 @@ internal class KernelSshTransport(
 
     override suspend fun forwardSession(): TerminalHandle? = awaitForwardSession()
     override val forwardScope: CoroutineScope get() = bridge.scope
+    override fun overflowed(port: Int) = forwardOverflowed(port)
 
     override fun acquireForwardClient(): ForwardClient? =
         usableHandle()?.let { KernelForward(it, bridge.scope) { usable } }

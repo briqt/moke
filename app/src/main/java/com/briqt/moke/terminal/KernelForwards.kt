@@ -27,17 +27,15 @@ internal interface KernelForwardSource {
     suspend fun forwardSession(): TerminalHandle?
     /** Where calls run, so that a caller's cancellation does not cut one short. */
     val forwardScope: CoroutineScope
+    /** The first automatic port that found no room, shown once. */
+    fun overflowed(port: Int)
 }
 
 /**
  * Forwards the kernel serves for one session. The panel shows the kernel's projection; a start returns a port only
  * once the projection shows that same forward active, so a later stop or replacement is never answered as success.
  */
-internal class KernelForwardBackend(
-    private val source: KernelForwardSource,
-    /** The first automatic port that found no room. */
-    private val overflow: (Int) -> Unit = {},
-) : ForwardBackend {
+internal class KernelForwardBackend(private val source: KernelForwardSource) : ForwardBackend {
     private class Applied(val revision: ULong, val entries: List<ForwardEntry>, val closed: Boolean)
 
     private val lock = Any()
@@ -84,7 +82,7 @@ internal class KernelForwardBackend(
                 }
                 view.autoOverflow?.takeIf { !warned }?.let {
                     warned = true
-                    overflow(it.toInt())
+                    source.overflowed(it.toInt())
                 }
                 publish(Applied(view.revision, view.entries, false))
             }

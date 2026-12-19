@@ -47,37 +47,43 @@ class KernelForwardTest {
     }
 
     @Test(timeout = 90_000)
-    fun kernelBackendServesHttpUntilTheSessionCloses(): Unit = runBlocking {
+    fun sessionForwardsAreServedByTheKernel(): Unit = runBlocking {
         val server = System.getenv("MOKE_SSH_IT")
         val tunnel = System.getenv("MOKE_SSH_IT_TUNNEL")
         assumeTrue(server != null && tunnel != null)
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val remote = tunnel!!.substringAfterLast(':').toInt()
         val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
-            username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
+            username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
+            forwardPorts = "$remote")
         assertTrue(app.hostStore.save(listOf(host)))
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
         val ts = app.sessions.open(host.summary(), ephemeral = true)
         try {
             ts.session.updateSize(80, 24, 8, 16)
-            until("ready") { ts.dataReady.value }
-            val forwards = PortForwards(KernelForwardBackend(ts.transport as KernelForwardSource))
-            val target = PortForwards.Target(tunnel!!.substringAfterLast(':').toInt(),
-                tunnel.substringBeforeLast(':').removeSurrounding("[", "]"))
-            val port = checkNotNull(forwards.start(target))
-            val entry = forwards.entries.value.single()
-            assertEquals(PortForwards.Entry(target, port, PortForwards.State.ACTIVE, entry.gen), entry)
+            val forwards = checkNotNull(ts.forwards)
+            // The automatic forward comes with the session.
+            until("automatic forward") { forwards.entries.value.singleOrNull()?.state == PortForwards.State.ACTIVE }
+            val automatic = forwards.entries.value.single()
+            assertEquals(PortForwards.Target(remote), automatic.target)
+            get(automatic.localPort)
+            // A forward to an explicit address is its own listener.
+            val manual = PortForwards.Target(remote, "127.0.0.1")
+            val port = checkNotNull(forwards.start(manual))
+            assertNotEquals(automatic.localPort, port)
+            assertEquals(listOf(automatic.target, manual), forwards.entries.value.map { it.target })
             get(port)
-            get(port)
-            assertEquals(port, forwards.start(target))
-            assertEquals(entry, forwards.entries.value.single())
-            forwards.stop(target)
-            assertTrue(forwards.entries.value.isEmpty())
+            // Stopping one leaves the other serving.
+            forwards.stop(manual)
             refused(port)
-            assertEquals(port, forwards.start(target, port))
+            assertEquals(listOf(automatic), forwards.entries.value)
+            get(automatic.localPort)
             app.sessions.close(ts.id)
             until("forwards closed with the session") { forwards.entries.value.isEmpty() }
-            until("listener closed with the session") { runCatching { Socket("127.0.0.1", port).close() }.isFailure }
+            until("listener closed with the session") {
+                runCatching { Socket("127.0.0.1", automatic.localPort).close() }.isFailure
+            }
         } finally {
             app.sessions.close(ts.id)
             HostKeyPrompt.autoTrust = old

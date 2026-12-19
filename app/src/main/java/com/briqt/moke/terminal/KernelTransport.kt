@@ -10,8 +10,12 @@ import com.briqt.moke.data.routeSpec
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.TerminalSession
+import android.widget.Toast
+import com.briqt.moke.R
+import com.briqt.moke.localized
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /** Whether the kernel, rather than this host, reports the session's multiplexer Ready and EOF. */
@@ -67,6 +71,13 @@ internal abstract class KernelTransport(
 
     /** The admitted session for its forwards, or `null` once the terminal was released first. */
     protected suspend fun awaitForwardSession(): TerminalHandle? = forwarding.await()?.takeIf { it === currentHandle }
+
+    /** Tells the user which automatic forward found no room. */
+    protected fun forwardOverflowed(port: Int) {
+        bridge.scope.launch(Dispatchers.Main) {
+            Toast.makeText(app, app.localized(R.string.fwd_open_failed, port), Toast.LENGTH_LONG).show()
+        }
+    }
 
     override suspend fun failureOf(snapshot: TerminalProjection, terminal: TerminalHandle): Throwable? =
         attempt.failure ?: runCatching { terminal.failure() }.exceptionOrNull()?.let(::translate)

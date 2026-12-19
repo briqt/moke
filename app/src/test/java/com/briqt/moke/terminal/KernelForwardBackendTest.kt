@@ -54,6 +54,7 @@ class KernelForwardBackendTest {
 
     private class Source(private val session: TerminalHandle?, override val forwardScope: CoroutineScope) : KernelForwardSource {
         override suspend fun forwardSession() = session
+        override fun overflowed(port: Int) {}
     }
 
     private fun view(revision: ULong, vararg entries: ForwardEntry, closed: Boolean = false) =
