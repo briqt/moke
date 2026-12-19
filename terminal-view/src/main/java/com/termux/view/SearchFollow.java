@@ -33,7 +33,7 @@ final class SearchFollow {
         return first || aim != null;
     }
 
-    /** Applies [search] as it is now; shows it only once complete, and returns whether it is. */
+    /** Applies [search] as it is now; shows it once complete unless its focus is gone, and returns whether complete. */
     boolean refresh(Search search, Sink sink) {
         if (aim != null) aim = place(search, aim, sink);
         if (!search.complete()) return false;
@@ -44,11 +44,13 @@ final class SearchFollow {
             return true;
         }
         int focus = search.focus();
+        Object target = search.target(focus);
         if (first) {
             first = false;
-            aim = place(search, search.target(focus), sink);
+            aim = place(search, target, sink);
         }
-        sink.show(focus + 1, total);
+        // A focus scrolled out since would show a stale position: keep what is shown until a newer result.
+        if (search.placement(target) != Search.GONE) sink.show(focus + 1, total);
         return true;
     }
 

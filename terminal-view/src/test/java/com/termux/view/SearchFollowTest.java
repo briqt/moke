@@ -79,6 +79,15 @@ public class SearchFollowTest {
         follow.step(result, sink);
         assertEquals(List.of("3/3", "2/3", "1/1"), shown);
         assertEquals(List.of(-1), revealed);
+        // Kept on the same screen but its focus scrolled out: a refresh does not bring that position back, and
+        // the next result is shown as usual.
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of("3/3", "2/3", "1/1"), shown);
+        result.found(3, 2, "rescanned");
+        result.place("rescanned", PLACE, -2);
+        assertTrue(follow.refresh(result, sink));
+        assertEquals(List.of("3/3", "2/3", "1/1", "3/3"), shown);
+        assertEquals(List.of(-1), revealed);
     }
 
     @Test public void aWaitingTargetIsRevealedOnceWhenItsScreenArrives() {
