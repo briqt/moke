@@ -318,6 +318,7 @@ fn inspector(port: &Port, executor: &SshExecutor) -> Dialer {
         epoch: 0,
         executor: executor.clone(),
         dial: Arc::default(),
+        prompts: Arc::default(),
     }
 }
 
@@ -713,7 +714,8 @@ fn forwards_through_the_control_connection_and_dial_again_after_loss() {
             let mut after = 0;
             loop {
                 let view = session.forwards(after).await;
-                let lost = |e: &crate::forward::Entry| e.target == target && e.state == State::Failed;
+                let lost =
+                    |e: &crate::forward::Entry| e.target == target && e.state == State::Failed;
                 if view.entries.iter().any(lost) {
                     break;
                 }
@@ -722,10 +724,17 @@ fn forwards_through_the_control_connection_and_dial_again_after_loss() {
             let local = start(2).await;
             assert_eq!(host.authentications(op), 2);
             assert!(banner(local).await);
+            // The listener opens channels from the opens its connection
+            // shares with commands: with all eight taken, a connection is
+            // refused alone, and served again once they are back.
+            let taken = opened.slot.openings().try_acquire_many_owned(8).unwrap();
+            assert!(!banner(local).await);
+            drop(taken);
+            assert!(banner(local).await);
             // An active listener ends with the session itself.
             session.stop();
             session.forwards_idle().await;
-            assert!(!banner(local).await);
+            assert!(tokio::net::TcpStream::connect(("127.0.0.1", local)).await.is_err());
             assert_eq!(host.ended(op).await, 1);
             assert_eq!(host.ended(guard).await, 1);
             gone(&inspector(&port, &kernel.ssh), &opened.instance).await;

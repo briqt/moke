@@ -1359,3 +1359,112 @@ mod admission {
         .await;
     }
 }
+
+mod approval {
+    use super::super::*;
+    use crate::control::Notice;
+    use crate::session::fake::{Fake, bounded, op, open, port, seed};
+    use moke_ssh::hooks::{AsyncHooks, Hop};
+
+    /// Answers authentication with an approval prompt and records requests.
+    /// The answer that takes a prompt back waits while `held`.
+    fn host(port: &Port, held: watch::Receiver<bool>) -> watch::Receiver<Vec<&'static str>> {
+        let (seen, record) = watch::channel(Vec::new());
+        let port = port.clone();
+        tokio::spawn(async move {
+            while let Ok(batch) = port.next_control().await {
+                for item in &batch.items {
+                    let Notice::Request { id, .. } = *item else {
+                        continue;
+                    };
+                    let Ok(Some((request, _))) = port.host_request(id).await else {
+                        continue;
+                    };
+                    let (name, answer) = match request {
+                        HostRequest::Authenticate { .. } => ("authenticate", HostAnswer::Approval),
+                        HostRequest::Authenticated => ("authenticated", HostAnswer::Done),
+                        _ => ("other", HostAnswer::Failed),
+                    };
+                    // Recorded before the answer can release anyone.
+                    seen.send_modify(|v| v.push(name));
+                    if name == "authenticated" {
+                        let _ = held.clone().wait_for(|h| !*h).await;
+                    }
+                    let _ = port.host_answer(id, answer).await;
+                }
+                if port.ack(batch.instance, batch.sequence).await != Ok(true) {
+                    break;
+                }
+            }
+        });
+        record
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_dial_takes_back_its_prompt_before_the_next_dial_of_its_root() {
+        bounded(async {
+            let port = port();
+            let _session = open(&port, op(1), Fake::new().connector()).await;
+            let (hold, held) = watch::channel(true);
+            let mut record = host(&port, held);
+            let prompts: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            let (notices, _progress) = mpsc::channel(4);
+            let dial = |approval: &Arc<DialApproval>| {
+                Arc::new(Platform {
+                    port: port.clone(),
+                    root: op(1),
+                    target: Arc::new(seed().target),
+                    epoch: SessionNetworkEpoch(0),
+                    notices: notices.clone(),
+                    approval: Some(approval.clone()),
+                })
+            };
+            // A dial that showed a prompt is abandoned.
+            let approval = DialApproval::new(&port);
+            let platform = dial(&approval);
+            let none = platform.credentials(Hop::Target, Box::new(|| false)).await;
+            assert!(matches!(none, Ok(moke_ssh::Credential::None)));
+            assert!(approval.shown());
+            let turn = prompts.clone().lock_owned().await;
+            drop(Withdraw {
+                platform,
+                approval,
+                turn: Some(turn),
+            });
+            // The next dial gets its turn only once the host took the prompt back.
+            record.wait_for(|r| r.len() == 2).await.unwrap();
+            assert_eq!(*record.borrow(), ["authenticate", "authenticated"]);
+            assert!(prompts.try_lock().is_err());
+            hold.send_replace(false);
+            drop(prompts.clone().lock_owned().await);
+            // A dial without a prompt, or one that settled it itself, sends nothing.
+            for shown in [false, true] {
+                let approval = DialApproval::new(&port);
+                let platform = dial(&approval);
+                if shown {
+                    platform
+                        .credentials(Hop::Target, Box::new(|| false))
+                        .await
+                        .unwrap();
+                }
+                let withdraw = Withdraw {
+                    platform,
+                    approval,
+                    turn: Some(prompts.clone().lock_owned().await),
+                };
+                if shown {
+                    withdraw.finish();
+                } else {
+                    drop(withdraw);
+                }
+                drop(prompts.clone().lock_owned().await);
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(
+                *record.borrow(),
+                ["authenticate", "authenticated", "authenticate"]
+            );
+        })
+        .await;
+    }
+}

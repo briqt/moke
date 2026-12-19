@@ -144,9 +144,46 @@ struct Dialer {
     executor: SshExecutor,
     /// The literal target address a network resolved for this session.
     dial: Arc<Mutex<Option<String>>>,
+    /// One dial of this root at a time may show a prompt.
+    prompts: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// Takes back the prompt of a dial abandoned before it ended, such as a
+/// stopped forward's. It keeps the root's turn until the host answered, so
+/// that the next dial cannot show a prompt this withdrawal would close.
+struct Withdraw {
+    platform: Arc<Platform>,
+    approval: Arc<DialApproval>,
+    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+impl Withdraw {
+    /// The dial ended on its own path, which settles its prompt itself.
+    fn finish(mut self) {
+        self.turn.take();
+    }
+}
+impl Drop for Withdraw {
+    fn drop(&mut self) {
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        if !self.approval.shown() {
+            return;
+        }
+        let platform = self.platform.clone();
+        let approval = self.approval.clone();
+        self.platform.port.handle.spawn(async move {
+            let _turn = turn;
+            let _approval = approval;
+            // The dial's progress went with it, so no stage is reported.
+            let _ = platform.exchange(HostRequest::Authenticated).await;
+        });
+    }
+}
+
 impl Dialer {
     async fn connect(&self, keepalive: bool) -> Option<Arc<SshSession>> {
+        let turn = self.prompts.clone().lock_owned().await;
         let (notices, mut progress) = mpsc::channel(4);
         let approval = DialApproval::new(&self.port);
         let platform = Arc::new(Platform {
@@ -157,6 +194,11 @@ impl Dialer {
             notices,
             approval: Some(approval.clone()),
         });
+        let withdraw = Withdraw {
+            platform: platform.clone(),
+            approval: approval.clone(),
+            turn: Some(turn),
+        };
         let mut dismissed = approval.dismissed();
         let mut address = ssh::address(&self.target.host).ok()?;
         if let Some(dial) = self.dial.lock().unwrap().clone() {
@@ -197,6 +239,7 @@ impl Dialer {
                 _ = drain => {}
             }
         }
+        withdraw.finish();
         route.map(Arc::new)
     }
 }
@@ -241,6 +284,7 @@ impl Port {
             epoch: seed.epoch,
             executor: executor.clone(),
             dial: Arc::default(),
+            prompts: Arc::default(),
         };
         let session = dialer(op);
         let mut cleanup = dialer(guard);
