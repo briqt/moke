@@ -77,6 +77,8 @@ impl Kernel {
             size: spec.size,
             cursor: spec.cursor,
             colors: spec.colors,
+            // A local link lends nothing, so it never forwards.
+            forwards: Vec::new(),
         };
         open_session(self, op, seed, membership, connector).await
     }

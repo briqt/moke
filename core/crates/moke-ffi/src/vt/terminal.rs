@@ -71,6 +71,8 @@ pub struct TerminalOpen {
     pub size: VtSize,
     pub cursor: u8,
     pub colors: Vec<i32>,
+    /// Remote ports forwarded as `localhost:port` once the terminal is ready.
+    pub forwards: Vec<u16>,
 }
 
 #[derive(uniffi::Record)]
@@ -101,6 +103,7 @@ pub(crate) struct TerminalSeed {
     pub(crate) size: VtSize,
     pub(crate) cursor: u8,
     pub(crate) colors: Vec<i32>,
+    pub(crate) forwards: Vec<u16>,
 }
 impl TerminalSeed {
     /// The kernel seed, or `None` for an invalid size or palette.
@@ -119,6 +122,7 @@ impl TerminalSeed {
             size,
             cursor: self.cursor,
             palette: Some(*colors),
+            forwards: self.forwards,
         })
     }
 }
@@ -163,6 +167,7 @@ impl Kernel {
             size: spec.size,
             cursor: spec.cursor,
             colors: spec.colors,
+            forwards: spec.forwards,
         };
         open_session(self, op, seed, membership, connector).await
     }

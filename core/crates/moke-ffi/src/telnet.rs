@@ -91,6 +91,7 @@ mod open {
                 size: spec.size,
                 cursor: spec.cursor,
                 colors: spec.colors,
+                forwards: Vec::new(),
             };
             open_session(self, op, seed, membership, connector).await
         }

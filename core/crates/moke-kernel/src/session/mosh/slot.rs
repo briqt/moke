@@ -411,6 +411,10 @@ impl Lend for Slot<SshSession> {
         let slot = self.me.upgrade();
         Box::pin(async move { slot?.borrow().await })
     }
+    fn hold_here(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+        let slot = self.me.upgrade();
+        Box::pin(async move { slot?.borrow_here().await })
+    }
     fn openings(&self) -> Option<Arc<Semaphore>> {
         Some(Slot::openings(self))
     }

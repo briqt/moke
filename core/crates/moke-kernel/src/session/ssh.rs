@@ -22,6 +22,7 @@ pub struct Start {
     pub size: Size,
     pub cursor: u8,
     pub palette: Option<moke_vt::Palette>,
+    pub forwards: Vec<u16>,
 }
 
 /// How a secure shell terminal starts, besides its seed.
@@ -53,6 +54,7 @@ impl Start {
                 size: self.size,
                 cursor: self.cursor,
                 palette: self.palette,
+                forwards: self.forwards,
             },
             SshOptions {
                 startup: self.startup,

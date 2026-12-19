@@ -29,6 +29,8 @@ internal class KernelMoshTransport(
     private val suppressLogin: Boolean = false,
     access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
+    /** Validated remote ports the kernel forwards once the terminal is ready. */
+    private val autoForward: List<Int> = emptyList(),
 ) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection {
     @Volatile override var tmuxNonce: String? = null
         private set
@@ -51,7 +53,8 @@ internal class KernelMoshTransport(
         val guard = checkNotNull(guardRoot)
         val client = withContext(Dispatchers.IO) { program() }
         return kernel.openMosh(op, guard, MoshOpen(seed.id, target, epoch, startupCommand, observerNonce,
-            suppressLogin, client, moshText(), seed.text, seed.size, seed.cursor, seed.colors))
+            suppressLogin, client, moshText(), seed.text, seed.size, seed.cursor, seed.colors,
+            autoForward.map { it.toUShort() }))
     }
 
     private fun template(id: Int, placeholder: String): String =

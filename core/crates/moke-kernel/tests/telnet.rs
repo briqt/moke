@@ -65,6 +65,7 @@ fn seed(target: &EffectiveTarget) -> Seed {
         size: SIZE,
         cursor: 0,
         palette: None,
+        forwards: Vec::new(),
     }
 }
 

@@ -47,6 +47,8 @@ pub struct MoshOpen {
     pub size: VtSize,
     pub cursor: u8,
     pub colors: Vec<i32>,
+    /// Remote ports forwarded as `localhost:port` once the terminal is ready.
+    pub forwards: Vec<u16>,
 }
 
 #[uniffi::export]
@@ -67,6 +69,7 @@ impl Kernel {
             size: spec.size,
             cursor: spec.cursor,
             colors: spec.colors,
+            forwards: spec.forwards,
         };
         let Some(seed) = seed.seed() else {
             return Ok(Admission::Invalid);

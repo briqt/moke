@@ -7,6 +7,8 @@ use moke_ssh::ByteStream;
 use tokio::sync::Semaphore;
 
 pub(super) struct Access {
+    /// Revokes forwarding when the access ends.
+    pub(super) _grant: crate::forward::Grant,
     pub(super) lender: Lender,
     pub(super) scope: TmuxScope,
     pub(super) openings: Arc<Semaphore>,

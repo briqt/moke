@@ -162,6 +162,7 @@ pub(super) fn seed() -> Seed {
         size: SIZE,
         cursor: 0,
         palette: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -1038,4 +1039,58 @@ fn a_data_or_control_session_needs_the_executor_of_its_own_kernel() {
             own.port.session(id(serial)).await.unwrap().unwrap().stop();
         }
     });
+}
+
+/// A pooled provider that counts borrows and never lends a connection.
+#[derive(Default)]
+pub(super) struct Lending {
+    pub(super) holds: AtomicUsize,
+}
+impl Lend for Lending {
+    fn command(&self, _: String) -> Io<Option<String>> {
+        Box::pin(async { None })
+    }
+    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+        self.holds.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async { None })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forwarding_is_granted_while_ready_and_revoked_on_every_exit() {
+    bounded(async {
+        let port = port();
+        let lend = Arc::new(Lending::default());
+        let lent = |fake: &Arc<Fake>| {
+            let mut live = fake.live();
+            live.lend = Some(Lender::Pool(lend.clone()));
+            connector(async move { Ok(live) })
+        };
+        // A natural end revokes forwarding and keeps the session admitted.
+        let fake = Fake::new();
+        let session = open(&port, op(1), lent(&fake)).await;
+        until(&port, op(1), ready(op(1))).await;
+        assert!(session.forwards.granted());
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert!(!session.forwards.granted() && !session.forwards.closed());
+        finish(&port, op(1), &session).await;
+        assert!(session.forwards.closed());
+        // So does a screen fault.
+        let fake = Fake::new();
+        let session = open(&port, op(2), lent(&fake)).await;
+        until(&port, op(2), ready(op(2))).await;
+        assert!(session.forwards.granted());
+        session
+            .turn(|d| d.apply(Mutation::Eof))
+            .await
+            .unwrap()
+            .unwrap();
+        fake.output(b"late");
+        until(&port, op(2), terminal(op(2))).await;
+        assert!(!session.forwards.granted());
+        finish(&port, op(2), &session).await;
+        assert!(session.forwards.closed());
+    })
+    .await;
 }

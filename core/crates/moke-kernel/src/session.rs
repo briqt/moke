@@ -59,6 +59,8 @@ pub struct Seed {
     pub size: Size,
     pub cursor: u8,
     pub palette: Option<moke_vt::Palette>,
+    /// Remote ports forwarded as `localhost:port` once the link is ready.
+    pub forwards: Vec<u16>,
 }
 impl Seed {
     pub(crate) fn scope(&self) -> moke_domain::TmuxScope {
@@ -93,6 +95,7 @@ pub struct Session {
     updates: watch::Receiver<u64>,
     resume: watch::Sender<(u64, Option<bool>)>,
     settings: watch::Sender<Option<Setting>>,
+    pub(crate) forwards: Arc<crate::forward::Registry>,
 }
 impl Session {
     pub async fn cancel_approval(&self) -> Result<(), Closed> {
@@ -132,6 +135,8 @@ impl Session {
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
+        // Forwards lose admission with the session, whoever stops it.
+        self.forwards.close();
     }
     pub async fn turn<T: Send + 'static>(
         &self,
@@ -197,7 +202,7 @@ impl Port {
     async fn admit(
         &self,
         op: OperationId,
-        seed: Seed,
+        mut seed: Seed,
         membership: Membership,
         connector: Connector,
         companion: Option<Companion>,
@@ -240,6 +245,9 @@ impl Port {
             let (resume, review) = watch::channel((0, Some(true)));
             let (settings, configured) = watch::channel(None);
             let pane = Arc::new(AtomicU64::new(0));
+            // Ready may follow at once, so the automatic forwards are in place first.
+            let forwards =
+                crate::forward::Registry::new(port.handle.clone(), std::mem::take(&mut seed.forwards));
             l.sessions.insert(
                 op,
                 Session {
@@ -249,6 +257,7 @@ impl Port {
                     updates,
                     resume,
                     settings,
+                    forwards: forwards.clone(),
                 },
             );
             if let Some(t) = &mut l.tmux {
@@ -272,6 +281,7 @@ impl Port {
                     review,
                     pane,
                     settings: configured,
+                    forwards,
                 },
                 changed,
             ));
@@ -342,6 +352,7 @@ struct Inbox {
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
     settings: watch::Receiver<Option<Setting>>,
+    forwards: Arc<crate::forward::Registry>,
 }
 
 fn advance(
@@ -546,10 +557,14 @@ async fn serve(
     d.ready = ready.clone();
     let dial = live.dial.take();
     d.queue.resize(pty(d.size), false);
-    d.access = live.lend.take().map(|lender| borrow::Access {
-        lender,
-        scope: seed.scope(),
-        openings: Arc::new(tokio::sync::Semaphore::new(64)),
+    d.access = live.lend.take().map(|lender| {
+        let openings = Arc::new(tokio::sync::Semaphore::new(64));
+        borrow::Access {
+            _grant: inbox.forwards.grant(&lender, openings.clone()),
+            lender,
+            scope: seed.scope(),
+            openings,
+        }
     });
     d.extension = live.extension.take();
     d.established = true;
@@ -688,6 +703,7 @@ mod tests {
             observe_default: false,
             cursor: 0,
             palette: None,
+            forwards: Vec::new(),
             size: Size {
                 cols: 80,
                 rows: 24,

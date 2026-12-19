@@ -72,6 +72,11 @@ pub trait Lend: Send + Sync + 'static {
     fn command(&self, script: String) -> Io<Option<String>>;
     /// A connection to forward through, kept until the token drops.
     fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>>;
+    /// Like `hold`, for a caller already running on the provider's runtime:
+    /// the borrow then runs within the caller's own task.
+    fn hold_here(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
+        self.hold()
+    }
     /// Channel opens shared by this provider's commands and forwards.
     /// `None` gives forwards the session's own budget.
     fn openings(&self) -> Option<Arc<tokio::sync::Semaphore>> {

@@ -29,6 +29,8 @@ internal class KernelSshTransport(
     private val suppressLogin: Boolean = false,
     access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
+    /** Validated remote ports the kernel forwards once the terminal is ready. */
+    private val autoForward: List<Int> = emptyList(),
 ) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection {
     @Volatile override var tmuxNonce: String? = null
         private set
@@ -39,7 +41,8 @@ internal class KernelSshTransport(
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openTerminal(op, TerminalOpen(seed.id, target, epoch, startupCommand, observerNonce,
-            observeDefaultShell, suppressLogin, seed.text, seed.size, seed.cursor, seed.colors))
+            observeDefaultShell, suppressLogin, seed.text, seed.size, seed.cursor, seed.colors,
+            autoForward.map { it.toUShort() }))
 
     override fun text(): TerminalText {
         val target = buildString {
