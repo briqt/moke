@@ -21,8 +21,8 @@ pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
 use link::Closer;
 pub use link::{
-    Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Origin, Received, Setting,
-    WriteError,
+    Chunk, Connector, Failure, Hold, Io, Lend, Lender, Link, Live, Membership, Opening, Origin,
+    Received, Setting, WriteError,
 };
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
 use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
@@ -42,6 +42,10 @@ pub struct Text {
     pub normal: String,
     pub interrupted: String,
     pub command_exit: String,
+    /// After a local client's nonzero exit; holds `{code}`.
+    pub ended_code: String,
+    /// After a local client ended by a signal; holds `{signal}`.
+    pub ended_signal: String,
 }
 /// What every terminal session needs, independent of its link.
 pub struct Seed {
@@ -181,7 +185,8 @@ impl Port {
             if let Some(t) = &l.tmux {
                 let admitted = match &membership {
                     Membership::Absent => !t.listed(&seed),
-                    Membership::Data(_) => t.registered(&seed),
+                    Membership::Data(_) => t.registered(&seed, false),
+                    Membership::Control(_) => t.registered(&seed, true),
                 };
                 if !admitted {
                     return Admission::Invalid;
@@ -208,8 +213,15 @@ impl Port {
                     settings,
                 },
             );
-            if let (Some(t), Membership::Data(executor)) = (&mut l.tmux, membership) {
-                t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor);
+            if let Some(t) = &mut l.tmux {
+                let joined = match membership {
+                    Membership::Absent => None,
+                    Membership::Data(executor) => Some((executor, false)),
+                    Membership::Control(executor) => Some((executor, true)),
+                };
+                if let Some((executor, mosh)) = joined {
+                    t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor, mosh);
+                }
             }
             let task = port.handle.spawn(run_screen(
                 port.clone(),
@@ -351,11 +363,26 @@ async fn operate(
                     .replace("{command}", &command),
             )?;
         }
-        if d.display_code == 1 {
-            d.local(&seed.text.disconnected)?;
-            d.local(&seed.text.interrupted)?;
-        } else {
-            d.local(&seed.text.normal)?;
+        match d.client {
+            // A local client's status ends the session whatever it means remotely.
+            Some(0) => d.local(&seed.text.normal)?,
+            Some(code) if code > 0 => d.local(
+                &seed
+                    .text
+                    .ended_code
+                    .replace("{code}", &code.to_string()),
+            )?,
+            Some(signal) => d.local(
+                &seed
+                    .text
+                    .ended_signal
+                    .replace("{signal}", &signal.unsigned_abs().to_string()),
+            )?,
+            None if d.display_code == 1 => {
+                d.local(&seed.text.disconnected)?;
+                d.local(&seed.text.interrupted)?;
+            }
+            None => d.local(&seed.text.normal)?,
         }
         d.apply(Mutation::Eof)?;
     }
@@ -386,6 +413,7 @@ async fn establish(
         platform,
         size: latest,
         settings: inbox.settings.clone(),
+        stop: inbox.cancel.clone(),
     });
     let mut reason = None;
     let result = loop {
@@ -417,6 +445,7 @@ async fn establish(
         Err(failure) => {
             d.stage = d.stage.finish(failure.rejected);
             d.failure = Some(failure.error);
+            d.failure_key = failure.key.clone();
             d.display_code = -1;
             d.local(
                 reason
@@ -475,9 +504,11 @@ async fn serve(
     }
     d.nonce = ready.as_ref().and_then(|r| r.nonce.clone());
     d.capability = ready.as_ref().and_then(|r| r.capability);
+    d.ready = ready.clone();
+    let dial = live.dial.take();
     d.queue.resize(pty(d.size), false);
-    d.access = live.lend.take().map(|route| borrow::Access {
-        route,
+    d.access = live.lend.take().map(|lender| borrow::Access {
+        lender,
         scope: seed.scope(),
         openings: Arc::new(tokio::sync::Semaphore::new(64)),
     });
@@ -489,7 +520,7 @@ async fn serve(
     port.dispatch(move |l, _| {
         l.connected(op);
         if let (Some(t), Some(ready)) = (&mut l.tmux, ready) {
-            t.lifecycle(op, Some(ready));
+            t.lifecycle(op, Some((ready, dial)));
         }
     })
     .await
@@ -565,7 +596,13 @@ async fn serve(
                         if !absorb(d,live.origin,&mut live.login,chunk)? {break;}
                         tokio::task::yield_now().await;
                     }
-                    Ok(Received::Ended{exit})=>{d.exit=exit;break;}
+                    Ok(Received::Ended{exit,client})=>{
+                        d.exit=exit;
+                        d.client=client;
+                        // A signal is still an ended session, never a failed connection.
+                        if let Some(code)=client {d.display_code=if code>=0 {code} else {1};}
+                        break;
+                    }
                     Err(error)=>{d.failure=Some(error);d.display_code=1;break;}
                 }
             }
@@ -626,6 +663,8 @@ mod tests {
                 normal: String::new(),
                 interrupted: String::new(),
                 command_exit: String::new(),
+                ended_code: String::new(),
+                ended_signal: String::new(),
             },
         }
     }

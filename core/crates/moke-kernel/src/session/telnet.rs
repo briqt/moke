@@ -127,6 +127,7 @@ async fn start(
         login,
         tmux: None,
         lend: None,
+        dial: None,
         exit_notice: None,
         extension: None,
     })
@@ -268,7 +269,10 @@ impl Link for Telnet {
             loop {
                 let Some(bytes) = self.transport.receive().await? else {
                     // Telnet has no remote exit status.
-                    return Ok(Received::Ended { exit: None });
+                    return Ok(Received::Ended {
+                        exit: None,
+                        client: None,
+                    });
                 };
                 if let Some(coding) = chosen(&mut side.settings) {
                     side.inbound.set_charset(coding.charset);

@@ -313,11 +313,11 @@ impl Driver {
                 write: None,
             },
         );
+        // Every connection the kernel serves is observed by the kernel.
         #[cfg(feature = "vt")]
         if let E::Observe {
             ref step, ref plan, ..
         } = task.effect
-            && !mosh
             && let Some(n) = self.native(&step.scope)
         {
             n.observe(id, step.scope.clone(), plan.clone());

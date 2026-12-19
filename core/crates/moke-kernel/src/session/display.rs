@@ -50,6 +50,8 @@ pub struct Snapshot {
     pub nonce: Option<String>,
     pub capability: Option<TmuxCapability>,
     pub failure: Option<SshError>,
+    /// The localized failure line's key, empty unless the connection failed.
+    pub failure_key: String,
 }
 
 struct Queued {
@@ -162,6 +164,9 @@ pub struct Display {
     pub(crate) nonce: Option<String>,
     pub(crate) capability: Option<TmuxCapability>,
     pub(crate) failure: Option<SshError>,
+    pub(crate) failure_key: String,
+    pub(crate) ready: Option<moke_domain::tmux_machine::TmuxReady>,
+    pub(crate) client: Option<i32>,
     pub(crate) exit: Option<u32>,
     pub(crate) display_code: i32,
     pub(crate) changed: watch::Sender<u64>,
@@ -207,6 +212,9 @@ impl Display {
             nonce: None,
             capability: None,
             failure: None,
+            failure_key: String::new(),
+            ready: None,
+            client: None,
             display_code: 0,
             exit: None,
             title: String::new(),
@@ -257,6 +265,7 @@ impl Display {
             nonce: self.nonce.clone(),
             capability: self.capability,
             failure: self.failure.clone(),
+            failure_key: self.failure_key.clone(),
         }
     }
     pub(super) fn generated(&mut self, bytes: Vec<u8>, source: Source) {

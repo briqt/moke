@@ -54,6 +54,8 @@ pub struct TerminalText {
     pub normal: String,
     pub interrupted: String,
     pub command_exit: String,
+    pub ended_code: String,
+    pub ended_signal: String,
 }
 
 #[derive(uniffi::Record)]
@@ -84,6 +86,7 @@ pub struct TerminalProjection {
     pub display_code: i32,
     pub nonce: Option<String>,
     pub capability: Option<TmuxCapability>,
+    pub failure_key: String,
 }
 
 #[derive(uniffi::Object)]
@@ -190,6 +193,7 @@ impl TerminalHandle {
             display_code: s.display_code,
             nonce: s.nonce,
             capability: s.capability,
+            failure_key: s.failure_key,
         })
     }
     pub async fn cancel_approval(&self) -> Result<(), KernelError> {

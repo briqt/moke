@@ -31,9 +31,11 @@ pub struct Chunk {
 }
 pub enum Received {
     Output(Chunk),
-    /// `exit` is the exit status of the remote command.
+    /// `exit` is the exit status of the remote command. `client` is the exit
+    /// status of a local client that drew the output, negative for a signal.
     Ended {
         exit: Option<u32>,
+        client: Option<i32>,
     },
 }
 
@@ -61,6 +63,24 @@ pub trait Link: Send + Sync + 'static {
     fn close(&self);
 }
 
+/// Keeps a borrowed connection from being retired while held.
+pub type Hold = Box<dyn Any + Send + Sync>;
+
+/// A provider of secure shell connections that connects on demand.
+pub trait Lend: Send + Sync + 'static {
+    /// Runs one command on a connection the provider owns. `None` on any failure.
+    fn command(&self, script: String) -> Io<Option<String>>;
+    /// A connection to forward through, kept until the token drops.
+    fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>>;
+}
+
+/// What multiplexer observation and forwarding may borrow.
+pub enum Lender {
+    /// The link's own connection.
+    Route(Arc<SshSession>),
+    Pool(Arc<dyn Lend>),
+}
+
 /// What an established link offers the owner.
 pub struct Live {
     pub link: Arc<dyn Link>,
@@ -68,8 +88,11 @@ pub struct Live {
     pub login: Login,
     /// Multiplexer facts reported once the terminal is ready. `None` reports none.
     pub tmux: Option<TmuxReady>,
-    /// A secure shell connection that observation and forwarding may borrow.
-    pub lend: Option<Arc<SshSession>>,
+    /// Secure shell access that observation and forwarding may borrow.
+    pub lend: Option<Lender>,
+    /// The address actually dialed for the target when it differs from its
+    /// name, so that later connections reach the same address.
+    pub dial: Option<String>,
     /// Command name for the notice after a nonzero remote exit. `None` shows no notice.
     pub exit_notice: Option<String>,
     /// The link's private control. The owner only keeps it while ready.
@@ -114,6 +137,10 @@ pub struct Opening {
     /// The setting the host chose last, from admission until the session
     /// ends. The link applies it where it reads and writes.
     pub settings: watch::Receiver<Option<Setting>>,
+    /// Becomes true once the session is stopped. A link that must decide
+    /// whether to start remote work reads it under its lock, which orders
+    /// that decision against the stop.
+    pub stop: watch::Receiver<bool>,
 }
 /// Dropping the returned future abandons the attempt.
 pub type Connector = Box<dyn FnOnce(Opening) -> Io<Result<Live, Failure>> + Send>;
@@ -124,6 +151,9 @@ pub enum Membership {
     Absent,
     /// Its secure shell data connection is registered with the multiplexer.
     Data(SshExecutor),
+    /// Its secure shell control connection, beside a data path of its own,
+    /// is registered with the multiplexer.
+    Control(SshExecutor),
 }
 
 /// Closes an established link on every exit path, including cancellation

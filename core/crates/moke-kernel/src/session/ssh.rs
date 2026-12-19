@@ -89,7 +89,10 @@ impl Link for Shell {
                     display,
                     ..Chunk::default()
                 }),
-                ChannelRead::Eof { exit_status } => Received::Ended { exit: exit_status },
+                ChannelRead::Eof { exit_status } => Received::Ended {
+                    exit: exit_status,
+                    client: None,
+                },
             })
         })
     }
@@ -200,7 +203,8 @@ async fn connect_shell(
             capability,
             require_owner: false,
         }),
-        lend: Some(route),
+        lend: Some(Lender::Route(route)),
+        dial: None,
         exit_notice: original.filter(|_| options.startup.is_none()),
         extension: None,
     })

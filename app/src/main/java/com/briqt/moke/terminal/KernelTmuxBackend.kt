@@ -192,7 +192,7 @@ internal class KernelTmuxBackend(
                         else (effect as TmuxEffect.Operate).step.scope
                     val transport = links[key]?.session?.transport ?: return
                     val create = effect is TmuxEffect.Operate && effect.plan.mutation is TmuxMutation.Create
-                    if (!task.mosh && transport is KernelSshTransport && effect is TmuxEffect.Operate) {
+                    if (transport is KernelTransport && effect is TmuxEffect.Operate) {
                         val owner = transport.operationAttempt { scope.launch { kernel.tmuxCancelApproval(id) } }
                         suspend fun submit(saved: Route.Ok?) = host.submit(owner) { _, root ->
                             transferred = kernel.tmuxWrite(id, root, saved?.checkedRoute())

@@ -7,25 +7,33 @@ use moke_ssh::ByteStream;
 use tokio::sync::Semaphore;
 
 pub(super) struct Access {
-    pub(super) route: Arc<SshSession>,
+    pub(super) lender: Lender,
     pub(super) scope: TmuxScope,
     pub(super) openings: Arc<Semaphore>,
 }
 impl Session {
     pub(crate) async fn observe(&self, scope: TmuxScope, plan: TmuxReadPlan) -> Option<String> {
         let script = plan.command()?;
-        let route = self
+        let lender = self
             .turn(move |d| {
                 let access = d.access.as_ref()?;
                 (d.stage == Stage::Ready
                     && access.scope == scope
-                    && !plan.ready.require_owner
-                    && plan.ready.nonce == d.nonce
-                    && plan.ready.capability == d.capability)
-                    .then(|| access.route.clone())
+                    && d.ready.as_ref() == Some(&plan.ready))
+                .then(|| match &access.lender {
+                    Lender::Route(route) => Lender::Route(route.clone()),
+                    Lender::Pool(pool) => Lender::Pool(pool.clone()),
+                })
             })
             .await
             .ok()??;
+        let route = match lender {
+            Lender::Route(route) => route,
+            Lender::Pool(pool) => {
+                let result = pool.command(script).await;
+                return result.filter(|_| !*self.stop.borrow());
+            }
+        };
         let exec = route.clone();
         // Keep ownership of a pending channel OPEN even when the caller leaves.
         let result = route
@@ -44,17 +52,28 @@ impl Session {
         if host.is_empty() || host.len() > 255 || port == 0 {
             return None;
         }
-        let (route, openings) = self
+        let (lender, openings) = self
             .turn(|d| {
-                d.access
-                    .as_ref()
-                    .filter(|_| d.stage == Stage::Ready)
-                    .map(|a| (a.route.clone(), a.openings.clone()))
+                d.access.as_ref().filter(|_| d.stage == Stage::Ready).map(|a| {
+                    let lender = match &a.lender {
+                        Lender::Route(route) => Lender::Route(route.clone()),
+                        Lender::Pool(pool) => Lender::Pool(pool.clone()),
+                    };
+                    (lender, a.openings.clone())
+                })
             })
             .await
             .ok()??;
+        let (route, hold) = match lender {
+            Lender::Route(route) => (route, None),
+            Lender::Pool(pool) => {
+                let (route, hold) = pool.hold().await?;
+                (route, Some(hold))
+            }
+        };
         Some(Forward {
             route,
+            _hold: hold,
             host,
             port,
             openings,
@@ -67,6 +86,8 @@ impl Session {
 /// One fixed destination. A listener cannot issue commands or close its route.
 pub struct Forward {
     route: Arc<SshSession>,
+    /// Keeps a pooled connection from being retired while listening.
+    _hold: Option<Hold>,
     host: String,
     port: u16,
     openings: Arc<Semaphore>,

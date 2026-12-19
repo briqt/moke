@@ -329,13 +329,24 @@ class SessionManager internal constructor(
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
     )
 
+    /** What opening a mosh terminal needs. */
+    internal class MoshOpen(
+        val host: HostSummary, val jumpHost: HostSummary?, val network: NetworkSummary?, val epoch: Long,
+        val suppressLogin: Boolean, val onRecovery: (NetworkRecovery) -> Unit, val command: String?, val observer: String?,
+    )
+
+    /** Builds mosh terminals; a test may replace it before opening one. */
+    internal var moshFactory: (MoshOpen) -> TerminalTransport = { m ->
+        MoshTransport(
+            m.host, appContext, m.jumpHost, m.command, m.network, m.onRecovery,
+            expectedEpoch = m.epoch, access = connectionAccess, suppressLogin = m.suppressLogin, observerNonce = m.observer,
+        )
+    }
+
     private fun moshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?,
-    ): TerminalTransport = MoshTransport(
-        host, appContext, jumpHost, command, network, onRecovery,
-        expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer,
-    )
+    ): TerminalTransport = moshFactory(MoshOpen(host, jumpHost, network, epoch, suppressLogin, onRecovery, command, observer))
 
     private fun sshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,

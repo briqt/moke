@@ -27,6 +27,6 @@ fn spec(serial: u64) -> Start {
     Start{id:serial.to_string(),target:target(),epoch:0,startup:Some(
         r#"head -c 3145728 /dev/zero | tr '\000' x; printf '\r\n'; read value; printf 'answer=%s\r\nTAIL\r\n' "$value"; exit 23"#.into()),
         observer:None,observe_default:false,suppress_login:false,
-        text:Text{connecting:"connecting".into(),failed:"failed".into(),errors:Default::default(),normal:"finished".into(),interrupted:"interrupted".into(),disconnected:"lost".into(),command_exit:String::new()},
+        text:Text{connecting:"connecting".into(),failed:"failed".into(),errors:Default::default(),normal:"finished".into(),interrupted:"interrupted".into(),disconnected:"lost".into(),command_exit:String::new(),ended_code:String::new(),ended_signal:String::new()},
         size:Size{cols:80,rows:24,cell_width:8,cell_height:16},cursor:0,palette:None}
 }

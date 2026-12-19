@@ -19,6 +19,8 @@ pub(super) struct Native {
     port: Port,
     target: Arc<EffectiveTarget>,
     executor: SshExecutor,
+    /// The address the link dialed for the target, reused by owned writes.
+    dial: Option<String>,
     ended: bool,
 }
 
@@ -26,10 +28,12 @@ impl Driver {
     pub(crate) fn listed(&self, seed: &Seed) -> bool {
         self.links.contains_key(&seed.id)
     }
-    pub(crate) fn registered(&self, seed: &Seed) -> bool {
+    /// A data connection joins only as a secure shell link, a control
+    /// connection only as a mosh link.
+    pub(crate) fn registered(&self, seed: &Seed, mosh: bool) -> bool {
         self.links
             .get(&seed.id)
-            .is_some_and(|l| !l.mosh && l.native.is_none())
+            .is_some_and(|l| l.mosh == mosh && l.native.is_none())
             && self.hub.lock().unwrap().assigned(&seed.scope()).is_some()
     }
 
@@ -40,13 +44,14 @@ impl Driver {
         session: Session,
         port: Port,
         executor: SshExecutor,
+        mosh: bool,
     ) {
         let scope = seed.scope();
         if self.hub.lock().unwrap().assigned(&scope).is_none() {
             return;
         }
         if let Some(link) = self.links.get_mut(&seed.id)
-            && !link.mosh
+            && link.mosh == mosh
             && link.native.is_none()
         {
             link.native = Some(Native {
@@ -56,11 +61,12 @@ impl Driver {
                 port,
                 executor,
                 target: Arc::new(seed.target.clone()),
+                dial: None,
                 ended: false,
             });
         }
     }
-    pub(crate) fn lifecycle(&mut self, op: OperationId, ready: Option<TmuxReady>) {
+    pub(crate) fn lifecycle(&mut self, op: OperationId, ready: Option<(TmuxReady, Option<String>)>) {
         let Some(native) = self
             .links
             .values_mut()
@@ -70,6 +76,10 @@ impl Driver {
             return;
         };
         native.ended = ready.is_none();
+        let ready = ready.map(|(ready, dial)| {
+            native.dial = dial;
+            ready
+        });
         let scope = native.scope.clone();
         self.tick();
         self.input(match ready {
@@ -143,8 +153,12 @@ impl Native {
             else {
                 return None;
             };
+            let mut target = session::address(&self.target.host).ok()?;
+            if let Some(dial) = &self.dial {
+                target.host = dial.clone();
+            }
             let connect = SshConnect::with_provider(
-                session::address(&self.target.host).ok()?,
+                target,
                 self.target
                     .jump
                     .as_ref()

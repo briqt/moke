@@ -51,7 +51,7 @@ impl Fake {
         *self.fail.lock().unwrap() = Some(error);
     }
     pub(super) fn end(&self, exit: Option<u32>) {
-        self.push(Ok(Received::Ended { exit }));
+        self.push(Ok(Received::Ended { exit, client: None }));
     }
     pub(super) fn writes(&self) -> Vec<Write> {
         self.writes.borrow().clone()
@@ -80,6 +80,7 @@ impl Fake {
             login: Login::default(),
             tmux: None,
             lend: None,
+            dial: None,
             exit_notice: None,
             extension: None,
         }
@@ -155,6 +156,8 @@ pub(super) fn seed() -> Seed {
             normal: "finished".into(),
             interrupted: "interrupted".into(),
             command_exit: "{command} exited {code}".into(),
+            ended_code: "ended with {code}".into(),
+            ended_signal: "ended by signal {signal}".into(),
         },
         size: SIZE,
         cursor: 0,
@@ -289,6 +292,59 @@ async fn link_events_reach_the_screen_in_order_and_settle_once() {
         );
         assert_eq!(fake.closes(), 1);
         finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_client_exit_chooses_its_own_end_line_and_never_a_failure_code() {
+    bounded(async {
+        let port = port();
+        for (serial, status, line, code) in [
+            (1, 0, "finished", 0),
+            (2, 7, "ended with 7", 7),
+            (3, -9, "ended by signal 9", 1),
+        ] {
+            let fake = Fake::new();
+            let mut live = fake.live();
+            live.origin = Origin::Rendered;
+            // A drawn screen has no remote command to report.
+            live.exit_notice = Some("job".into());
+            let session = open(&port, op(serial), connector(async move { Ok(live) })).await;
+            until(&port, op(serial), ready(op(serial))).await;
+            fake.push(Ok(Received::Ended {
+                exit: None,
+                client: Some(status),
+            }));
+            until(&port, op(serial), terminal(op(serial))).await;
+            let state = session
+                .turn(|d| (d.stage, d.exit, d.display_code, d.failure_key.clone()))
+                .await
+                .unwrap();
+            assert_eq!(state, (Stage::Ended, None, code, String::new()));
+            let shown = text(&session).await;
+            ordered(&shown, &["connecting", line]);
+            assert!(!shown.contains("job exited") && !shown.contains("interrupted"));
+            finish(&port, op(serial), &session).await;
+        }
+        let session = open(
+            &port,
+            op(4),
+            connector(async {
+                Err(Failure {
+                    error: SshError::Callback,
+                    key: "MoshServerMissing".into(),
+                    rejected: false,
+                })
+            }),
+        )
+        .await;
+        until(&port, op(4), terminal(op(4))).await;
+        assert_eq!(
+            session.turn(|d| d.snapshot(0).failure_key).await.unwrap(),
+            "MoshServerMissing"
+        );
+        finish(&port, op(4), &session).await;
     })
     .await;
 }
