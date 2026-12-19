@@ -1,0 +1,402 @@
+{
+ "comment": "Whether a failed file browse reconnects once. host: what the host recorded for the last dial.",
+ "rows": [
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "Timeout"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "Refused"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "Unreachable"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "UnknownHost"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "Reset"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Io",
+    "io": "Other"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "HostKeyRejected"
+   },
+   "host": "identity",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "HostKeyChanged"
+   },
+   "host": "identity",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "AuthFailed"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "TailscaleAuth",
+    "approval": "Cancelled"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "TailscaleAuth",
+    "approval": "TimedOut"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "TailscaleAuth",
+    "approval": "Rejected"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "NEEDS_LOGIN"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "LOGIN_EXPIRED"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "NEEDS_MACHINE_AUTH"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "PROXY_AUTH"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "PROXY_TLS"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "PROXY_NO_UDP"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "PROXY_REFUSED"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "INVALID_ARGUMENT"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "CONTROL_CHANGED"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "NOT_IN_TAILNET"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "NAME_NOT_FOUND"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "CANCELLED"
+   },
+   "host": "network",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "TIMEOUT"
+   },
+   "host": "network",
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "DIAL_FAILED"
+   },
+   "host": "network",
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Dial",
+    "code": "UNKNOWN"
+   },
+   "host": "network",
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Callback"
+   },
+   "host": "route",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Callback"
+   },
+   "host": "approval",
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Callback"
+   },
+   "host": "other",
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Callback"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Cancelled"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "connect",
+   "error": {
+    "kind": "Protocol"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 2
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 3
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 4
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 8
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 11
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 6
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Sftp",
+    "status": 7
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Io",
+    "io": "Reset"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Io",
+    "io": "Timeout"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Protocol"
+   },
+   "host": null,
+   "retry": true
+  },
+  {
+   "stage": "operation",
+   "error": {
+    "kind": "Cancelled"
+   },
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "directory",
+   "error": null,
+   "host": null,
+   "retry": false
+  },
+  {
+   "stage": "local",
+   "error": null,
+   "host": null,
+   "retry": true
+  }
+ ]
+}

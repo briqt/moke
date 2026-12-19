@@ -1,0 +1,616 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One SFTP connection per file owner, dialed through the kernel's platform.
+//! Every dial has its own approval, progress and failure record.
+use super::fault::Dialed;
+use crate::{
+    control::OperationId,
+    executor::{Owner, Phase},
+    identity::SessionNetworkEpoch,
+    platform::{DialApproval, HostAnswer, HostRequest, Platform, Progress},
+    port::Port,
+};
+use moke_domain::{EffectiveTarget, RouteHost};
+use moke_ssh::{
+    ConnectOptions, ExecOutcome, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect, SshError,
+    SshSession, Target, TailscaleAuthKind,
+    runtime::SshExecutor,
+    save::{SaveEvidence, SaveRequest, SaveResult},
+};
+use std::{
+    future::Future,
+    ops::Deref,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+
+/// The remote file system of one connection.
+pub trait Remote: Send + Sync + 'static {
+    type File: RemoteFile;
+    fn lstat(&self, path: &str) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
+    fn stat(&self, path: &str) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
+    /// Closes the directory handle on its own path even after a failed read.
+    fn list(&self, path: &str) -> impl Future<Output = Result<Vec<SftpEntry>, SshError>> + Send;
+    fn canonicalize(&self, path: &str) -> impl Future<Output = Result<String, SshError>> + Send;
+    fn open(
+        &self,
+        path: &str,
+        flags: u32,
+        mode: Option<u32>,
+    ) -> impl Future<Output = Result<Self::File, SshError>> + Send;
+    fn mkdir(&self, path: &str, mode: Option<u32>)
+    -> impl Future<Output = Result<(), SshError>> + Send;
+    fn rmdir(&self, path: &str) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn remove(&self, path: &str) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn chmod(&self, path: &str, mode: u32) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn rename(
+        &self,
+        old: &str,
+        new: &str,
+        overwrite: bool,
+    ) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn save_evidence(&self, path: &str)
+    -> impl Future<Output = Result<SaveEvidence, SshError>> + Send;
+    fn save_text(&self, request: SaveRequest) -> impl Future<Output = SaveResult> + Send;
+    /// Standard output of a command that exits with status zero.
+    fn exec(&self, command: &str) -> impl Future<Output = Option<String>> + Send;
+    fn alive(&self) -> bool;
+    /// Signals the route to end without waiting for it.
+    fn abort(&self);
+}
+
+/// An open remote file. Its handle closes on its own path when dropped.
+pub trait RemoteFile: Send + Sync + 'static {
+    /// An empty result is the end of the file.
+    fn read_at(&self, offset: u64, len: u32)
+    -> impl Future<Output = Result<Vec<u8>, SshError>> + Send;
+    fn write_at(&self, offset: u64, data: &[u8])
+    -> impl Future<Output = Result<(), SshError>> + Send;
+    fn set_len(&self, len: u64) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn stat(&self) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
+    /// Waits for the server to confirm the close.
+    fn close(&self) -> impl Future<Output = Result<(), SshError>> + Send;
+}
+
+/// An established connection, aborted exactly once when dropped.
+pub struct Connection<R: Remote>(Arc<R>);
+impl<R: Remote> Connection<R> {
+    pub fn new(remote: R) -> Self {
+        Self(Arc::new(remote))
+    }
+    pub fn remote(&self) -> Arc<R> {
+        self.0.clone()
+    }
+}
+impl<R: Remote> Deref for Connection<R> {
+    type Target = R;
+    fn deref(&self) -> &R {
+        &self.0
+    }
+}
+impl<R: Remote> Drop for Connection<R> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Dials one connection. Revoking `owner` asks the dial to stop; it still
+/// returns, possibly with a connection that was already established.
+pub trait Connector: Send + Sync + 'static {
+    type Remote: Remote;
+    fn connect(&self, owner: Owner) -> impl Future<Output = Result<Self::Remote, Dialed>> + Send;
+}
+
+/// Dials as a worker of `owner`. A connection that arrives after `owner` was
+/// revoked is closed once here, and its owner reclaims only afterwards.
+pub async fn connect_owned<C: Connector>(
+    owner: &Owner,
+    connector: &C,
+) -> Result<Connection<C::Remote>, Dialed> {
+    let cancelled = || Dialed {
+        error: SshError::Cancelled,
+        host: false,
+    };
+    let Some(_worker) = owner.enter() else {
+        return Err(cancelled());
+    };
+    let connection = Connection::new(connector.connect(owner.clone()).await?);
+    if owner.phase() != Phase::Open {
+        drop(connection);
+        return Err(cancelled());
+    }
+    Ok(connection)
+}
+
+/// The secure shell part of a dial, between the host's preparation and its
+/// confirmation that authentication finished.
+pub trait Handshake: Send + Sync + 'static {
+    type Route: Send;
+    type Remote: Remote;
+    /// Stops promptly once `halt` turns true.
+    fn connect(
+        &self,
+        platform: Arc<Platform>,
+        trust_wait: bool,
+        halt: watch::Receiver<bool>,
+    ) -> impl Future<Output = Result<Self::Route, SshError>> + Send;
+    fn open(
+        &self,
+        route: Self::Route,
+        halt: watch::Receiver<bool>,
+    ) -> impl Future<Output = Result<Self::Remote, SshError>> + Send;
+}
+
+/// Dials through the platform requests of one root.
+pub struct Dialer<H> {
+    pub port: Port,
+    pub root: OperationId,
+    pub target: Arc<EffectiveTarget>,
+    pub epoch: u64,
+    pub handshake: H,
+    /// The latest notice a trusted host key produced, taken by the host.
+    pub notice: Arc<Mutex<Option<String>>>,
+}
+
+async fn halted(mut halt: watch::Receiver<bool>) {
+    let _ = halt.wait_for(|v| *v).await;
+}
+
+impl<H: Handshake> Dialer<H> {
+    async fn dial(&self, owner: Owner) -> Result<H::Remote, Dialed> {
+        let (notices, mut progress) = mpsc::channel(4);
+        let approval = DialApproval::new(&self.port);
+        let platform = Arc::new(Platform {
+            port: self.port.clone(),
+            root: self.root,
+            target: self.target.clone(),
+            epoch: SessionNetworkEpoch(self.epoch),
+            notices,
+            approval: approval.clone(),
+        });
+        let mut dismissed = approval.dismissed();
+        let (halt, halting) = watch::channel(false);
+        let work = {
+            let platform = platform.clone();
+            async move {
+                // A question to the host holds nothing: halting drops it.
+                let ask = |request| {
+                    let platform = platform.clone();
+                    let halting = halting.clone();
+                    async move {
+                        tokio::select! {
+                            answer = platform.ask(request) => answer,
+                            _ = halted(halting) => Err(SshError::Cancelled),
+                        }
+                    }
+                };
+                let HostAnswer::Commands { trust_wait, .. } = ask(HostRequest::Prepare).await? else {
+                    return Err(SshError::Callback);
+                };
+                let route = self
+                    .handshake
+                    .connect(platform.clone(), trust_wait, halting.clone())
+                    .await?;
+                ask(platform.authenticated()).await?;
+                self.handshake.open(route, halting).await
+            }
+        };
+        tokio::pin!(work);
+        let mut host = false;
+        let mut declined = false;
+        let record = |line: Progress, host: &mut bool| match line {
+            Progress::Failure(_) => *host = true,
+            Progress::Notice(text) => *self.notice.lock().unwrap() = Some(text),
+            Progress::Stage(_) => {}
+        };
+        let result = loop {
+            tokio::select! {
+                result = &mut work => break result,
+                Some(line) = progress.recv() => record(line, &mut host),
+                _ = dismissed.wait_for(|v| *v), if !*halt.borrow() => {
+                    declined = true;
+                    halt.send_replace(true);
+                }
+                _ = owner.cancelled(), if !*halt.borrow() => {
+                    halt.send_replace(true);
+                }
+            }
+        };
+        while let Ok(line) = progress.try_recv() {
+            record(line, &mut host);
+        }
+        if result.is_err() && approval.shown() {
+            // The prompt this dial showed ends with it.
+            let close = platform.ask(platform.authenticated());
+            let drain = async { while progress.recv().await.is_some() {} };
+            tokio::select! {
+                _ = close => {}
+                _ = drain => {}
+            }
+        }
+        result.map_err(|error| Dialed {
+            error: match error {
+                SshError::Cancelled if declined => SshError::TailscaleAuth {
+                    kind: TailscaleAuthKind::Cancelled,
+                    detail: String::new(),
+                },
+                error => error,
+            },
+            host,
+        })
+    }
+}
+
+impl<H: Handshake> Connector for Dialer<H> {
+    type Remote = H::Remote;
+    async fn connect(&self, owner: Owner) -> Result<H::Remote, Dialed> {
+        self.dial(owner).await
+    }
+}
+
+pub(crate) fn address(host: &RouteHost) -> Result<Target, SshError> {
+    let e = &host.endpoint;
+    if host.telnet || !(1..=65535).contains(&e.port) {
+        return Err(SshError::Callback);
+    }
+    Ok(Target {
+        host: e.address.clone(),
+        port: e.port as u16,
+        user: e.username.clone(),
+    })
+}
+
+/// The production handshake: a secure shell route with keepalive and its
+/// SFTP subsystem.
+pub struct SshHandshake {
+    pub target: Arc<EffectiveTarget>,
+    pub executor: SshExecutor,
+}
+impl Handshake for SshHandshake {
+    type Route = Arc<SshSession>;
+    type Remote = Sftp;
+    async fn connect(
+        &self,
+        platform: Arc<Platform>,
+        trust_wait: bool,
+        halt: watch::Receiver<bool>,
+    ) -> Result<Arc<SshSession>, SshError> {
+        let target = address(&self.target.host)?;
+        let jump = self.target.jump.as_ref().map(address).transpose()?;
+        let options = ConnectOptions {
+            keepalive: true,
+            trust_wait,
+        };
+        let connect = SshConnect::with_provider(target, jump, options, platform);
+        let dial = connect.connect(self.executor.clone());
+        tokio::pin!(dial);
+        let route = tokio::select! {
+            route = &mut dial => route,
+            _ = halted(halt) => {
+                connect.cancel();
+                dial.await
+            }
+        };
+        route.map(Arc::new)
+    }
+    async fn open(
+        &self,
+        route: Arc<SshSession>,
+        halt: watch::Receiver<bool>,
+    ) -> Result<Sftp, SshError> {
+        let opened = tokio::select! {
+            client = route.open_sftp() => client,
+            _ = halted(halt) => Err(SshError::Cancelled),
+        };
+        match opened {
+            Ok(client) => Ok(Sftp { client, route }),
+            Err(error) => {
+                route.close();
+                Err(error)
+            }
+        }
+    }
+}
+
+/// SFTP on its own secure shell route.
+pub struct Sftp {
+    client: SftpClient,
+    route: Arc<SshSession>,
+}
+impl Remote for Sftp {
+    type File = SftpFile;
+    async fn lstat(&self, path: &str) -> Result<SftpAttrs, SshError> {
+        self.client.lstat(path).await
+    }
+    async fn stat(&self, path: &str) -> Result<SftpAttrs, SshError> {
+        self.client.stat(path).await
+    }
+    async fn list(&self, path: &str) -> Result<Vec<SftpEntry>, SshError> {
+        self.client.list(path).await
+    }
+    async fn canonicalize(&self, path: &str) -> Result<String, SshError> {
+        self.client.canonicalize(path).await
+    }
+    async fn open(&self, path: &str, flags: u32, mode: Option<u32>) -> Result<SftpFile, SshError> {
+        self.client.open(path, flags, mode).await
+    }
+    async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
+        self.client.mkdir(path, mode).await
+    }
+    async fn rmdir(&self, path: &str) -> Result<(), SshError> {
+        self.client.rmdir(path).await
+    }
+    async fn remove(&self, path: &str) -> Result<(), SshError> {
+        self.client.remove(path).await
+    }
+    async fn chmod(&self, path: &str, mode: u32) -> Result<(), SshError> {
+        self.client.chmod(path, mode).await
+    }
+    async fn rename(&self, old: &str, new: &str, overwrite: bool) -> Result<(), SshError> {
+        self.client.rename(old, new, overwrite).await
+    }
+    async fn save_evidence(&self, path: &str) -> Result<SaveEvidence, SshError> {
+        self.client.save_evidence(path).await
+    }
+    async fn save_text(&self, request: SaveRequest) -> SaveResult {
+        self.client.save_text(request).await
+    }
+    async fn exec(&self, command: &str) -> Option<String> {
+        let channel = self.route.open_exec().await.ok()?;
+        match channel
+            .run(command, Duration::from_secs(10), false)
+            .await
+            .ok()?
+        {
+            ExecOutcome::Closed {
+                exit_status: Some(0),
+                stdout,
+                ..
+            } => stdout,
+            _ => None,
+        }
+    }
+    fn alive(&self) -> bool {
+        self.route.alive()
+    }
+    fn abort(&self) {
+        self.client.abort();
+        self.route.close();
+    }
+}
+
+impl RemoteFile for SftpFile {
+    async fn read_at(&self, offset: u64, len: u32) -> Result<Vec<u8>, SshError> {
+        SftpFile::read_at(self, offset, len).await
+    }
+    async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
+        SftpFile::write_at(self, offset, data).await
+    }
+    async fn set_len(&self, len: u64) -> Result<(), SshError> {
+        SftpFile::set_len(self, len).await
+    }
+    async fn stat(&self) -> Result<SftpAttrs, SshError> {
+        SftpFile::stat(self).await
+    }
+    async fn close(&self) -> Result<(), SshError> {
+        SftpFile::close(self).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Notice, RequestId};
+    use crate::files::fake::{FakeRemote, Fs};
+    use crate::port::SystemClock;
+    use moke_ssh::{Hop, hooks::AsyncHooks};
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_during_connect_closes_a_late_connection_once() {
+        let fs = Fs::new();
+        fs.hold("connect");
+        let owner = Owner::default();
+        let dialing = tokio::spawn({
+            let owner = owner.clone();
+            let connector = fs.connector();
+            async move { connect_owned(&owner, &connector).await.map(|_| ()) }
+        });
+        fs.entered("connect", 1).await;
+        owner.revoke();
+        // The dial still runs as a worker of its owner.
+        assert_eq!(owner.phase(), Phase::Revoked);
+        fs.release("connect");
+        let failure = dialing.await.unwrap().unwrap_err();
+        assert_eq!(failure.error, SshError::Cancelled);
+        assert_eq!((fs.connections(), fs.aborts()), (1, 1));
+        assert_eq!(owner.phase(), Phase::Reclaimed);
+        // A connection that arrives in time closes once, when dropped.
+        let owner = Owner::default();
+        let connection = connect_owned(&owner, &fs.connector()).await.unwrap();
+        assert_eq!(fs.aborts(), 1);
+        drop(connection);
+        assert_eq!((fs.connections(), fs.aborts()), (2, 2));
+    }
+
+    /// Shows an approval prompt, then waits for a halt or fails.
+    struct Prompting {
+        wait: bool,
+        fs: Arc<Fs>,
+    }
+    impl Handshake for Prompting {
+        type Route = ();
+        type Remote = FakeRemote;
+        async fn connect(
+            &self,
+            platform: Arc<Platform>,
+            _: bool,
+            mut halt: watch::Receiver<bool>,
+        ) -> Result<(), SshError> {
+            platform
+                .credentials(Hop::Target, Box::new(|| false))
+                .await?;
+            if self.wait {
+                let _ = halt.wait_for(|v| *v).await;
+                return Err(SshError::Cancelled);
+            }
+            Err(SshError::AuthFailed)
+        }
+        async fn open(&self, _: (), _: watch::Receiver<bool>) -> Result<FakeRemote, SshError> {
+            self.fs.connector().connect(Owner::default()).await.map_err(|d| d.error)
+        }
+    }
+
+    #[derive(Default)]
+    struct Host {
+        asked: Vec<&'static str>,
+        prompts: Vec<RequestId>,
+    }
+
+    /// Answers every platform request; a failing preparation carries a reason.
+    async fn serve(port: Port, host: Arc<Mutex<Host>>, fail_prepare: bool) {
+        loop {
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+            for item in batch.items {
+                let Notice::Request { id, .. } = item else {
+                    continue;
+                };
+                let Some((request, _)) = port.host_request(id).await.unwrap() else {
+                    continue;
+                };
+                let (name, answer) = match request {
+                    HostRequest::Prepare if fail_prepare => (
+                        "prepare",
+                        HostAnswer::Failure {
+                            message: "refused".into(),
+                            code: None,
+                        },
+                    ),
+                    HostRequest::Prepare => (
+                        "prepare",
+                        HostAnswer::Commands {
+                            startup: None,
+                            login: String::new(),
+                            trust_wait: false,
+                        },
+                    ),
+                    HostRequest::Authenticate { .. } => {
+                        host.lock().unwrap().prompts.push(id);
+                        ("prompt", HostAnswer::Approval)
+                    }
+                    HostRequest::Authenticated { .. } => ("authenticated", HostAnswer::Done),
+                    _ => ("other", HostAnswer::Failed),
+                };
+                host.lock().unwrap().asked.push(name);
+                port.host_answer(id, answer).await.unwrap();
+            }
+        }
+    }
+
+    fn target() -> Arc<EffectiveTarget> {
+        Arc::new(EffectiveTarget {
+            host: RouteHost {
+                id: "s".into(),
+                telnet: false,
+                use_mosh: false,
+                auth: moke_domain::RouteAuth::TailscaleSsh,
+                network_id: String::new(),
+                jump_id: String::new(),
+                endpoint: moke_domain::RouteEndpoint {
+                    address: "h".into(),
+                    port: 22,
+                    username: "u".into(),
+                },
+            },
+            jump: None,
+            network: None,
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_dial_settles_its_own_approval() {
+        let port = Port::start(
+            &tokio::runtime::Handle::current(),
+            11,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let fs = Fs::new();
+        let dialer = |wait| Dialer {
+            port: port.clone(),
+            root: OperationId {
+                instance: 11,
+                serial: 1,
+            },
+            target: target(),
+            epoch: 0,
+            handshake: Prompting {
+                wait,
+                fs: fs.clone(),
+            },
+            notice: Arc::default(),
+        };
+        let host = Arc::new(Mutex::new(Host::default()));
+        let server = tokio::spawn(serve(port.clone(), host.clone(), false));
+
+        // A dial that showed a prompt and failed dismisses that prompt.
+        let failed = dialer(false).connect(Owner::default()).await.err().unwrap();
+        assert_eq!(
+            failed,
+            Dialed {
+                error: SshError::AuthFailed,
+                host: false
+            }
+        );
+        assert_eq!(
+            host.lock().unwrap().asked,
+            ["prepare", "prompt", "authenticated"]
+        );
+        let first = host.lock().unwrap().prompts[0];
+        // Its prompt cannot reach the next dial.
+        assert!(!port.dismiss_approval(first.owner));
+
+        // A dismissal halts only the dial whose prompt it answers.
+        let waiting = tokio::spawn({
+            let dialer = dialer(true);
+            async move { dialer.connect(Owner::default()).await.err() }
+        });
+        let second = loop {
+            if let Some(id) = host.lock().unwrap().prompts.get(1).copied() {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(!port.dismiss_approval(first.owner));
+        assert!(!waiting.is_finished());
+        assert!(port.dismiss_approval(second.owner));
+        let declined = waiting.await.unwrap().unwrap();
+        assert!(matches!(
+            declined.error,
+            SshError::TailscaleAuth {
+                kind: TailscaleAuthKind::Cancelled,
+                ..
+            }
+        ));
+        assert_eq!(
+            host.lock().unwrap().asked[3..],
+            ["prepare", "prompt", "authenticated"]
+        );
+        server.abort();
+
+        // A host failure is recorded with the dial it belongs to.
+        let host = Arc::new(Mutex::new(Host::default()));
+        let server = tokio::spawn(serve(port.clone(), host.clone(), true));
+        let refused = dialer(false).connect(Owner::default()).await.err().unwrap();
+        assert_eq!(
+            refused,
+            Dialed {
+                error: SshError::Callback,
+                host: true
+            }
+        );
+        assert_eq!(host.lock().unwrap().asked, ["prepare"]);
+        server.abort();
+    }
+}

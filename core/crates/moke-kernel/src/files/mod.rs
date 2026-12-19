@@ -3,6 +3,11 @@
 
 //! File pages, transfers and attachments. Each owner opens its own SFTP
 //! connections and never borrows a terminal's.
+#[cfg(test)]
+mod fake;
+pub mod fault;
 pub mod registry;
+pub mod remote;
 
+pub use fault::{Dialed, FileError, LocalKind};
 pub use registry::Registry;

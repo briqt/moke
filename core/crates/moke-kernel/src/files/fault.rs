@@ -1,0 +1,159 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What a file owner reports, and which failures a browse may retry once on
+//! a new connection.
+use moke_ssh::SshError;
+
+/// Why the host refused to hand over a local file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalKind {
+    Denied,
+    Missing,
+    Unreadable,
+    Busy,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileError {
+    /// The connection could not be established. The host renders the last
+    /// dial's own failure when it recorded one, otherwise this error.
+    Connect { error: SshError },
+    Operation { error: SshError },
+    Local { kind: LocalKind },
+    /// A directory where a file was expected.
+    Directory,
+    /// The owner reached a quota or its retained results are full.
+    Busy,
+    /// The owner is closed or unknown.
+    Gone,
+    Cancelled,
+}
+
+/// One failed dial: its error and whether the host reported its own failure
+/// during that dial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dialed {
+    pub error: SshError,
+    pub host: bool,
+}
+
+const NO_CONNECTION: u32 = 6;
+const CONNECTION_LOST: u32 = 7;
+
+/// Whether a failed browse may reconnect once. A rejected identity or
+/// approval, a refused route, a network that needs the user, a cancellation
+/// and a status a live server sent all need explicit recovery instead.
+/// `host_reported` says the host failed the dial with a reason of its own:
+/// a refused route, a rejected identity or approval.
+pub fn browse_retry(error: &SshError, host_reported: bool) -> bool {
+    match error {
+        SshError::Cancelled
+        | SshError::HostKeyRejected
+        | SshError::HostKeyChanged
+        | SshError::AuthFailed
+        | SshError::TailscaleAuth { .. } => false,
+        SshError::Dial { code } => moke_domain::dial_retryable(code),
+        SshError::Callback => !host_reported,
+        SshError::Sftp { status } => matches!(*status, NO_CONNECTION | CONNECTION_LOST),
+        SshError::Io { .. } | SshError::Protocol { .. } => true,
+    }
+}
+
+impl FileError {
+    /// See [browse_retry]. A local failure inside a pass restarts that pass.
+    pub fn browse_retry(&self, host_reported: bool) -> bool {
+        match self {
+            Self::Connect { error } => browse_retry(error, host_reported),
+            Self::Operation { error } => browse_retry(error, false),
+            Self::Local { .. } => true,
+            Self::Directory | Self::Busy | Self::Gone | Self::Cancelled => false,
+        }
+    }
+    pub fn operation(error: SshError) -> Self {
+        match error {
+            SshError::Cancelled => Self::Cancelled,
+            error => Self::Operation { error },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moke_ssh::{IoKind, TailscaleAuthKind};
+
+    fn error(value: &serde_json::Value) -> SshError {
+        let kind = value["kind"].as_str().unwrap();
+        match kind {
+            "Dial" => SshError::Dial {
+                code: value["code"].as_str().unwrap().into(),
+            },
+            "Io" => SshError::Io {
+                kind: match value["io"].as_str().unwrap() {
+                    "Timeout" => IoKind::Timeout,
+                    "Refused" => IoKind::Refused,
+                    "Unreachable" => IoKind::Unreachable,
+                    "UnknownHost" => IoKind::UnknownHost,
+                    "Reset" => IoKind::Reset,
+                    _ => IoKind::Other,
+                },
+            },
+            "HostKeyRejected" => SshError::HostKeyRejected,
+            "HostKeyChanged" => SshError::HostKeyChanged,
+            "AuthFailed" => SshError::AuthFailed,
+            "TailscaleAuth" => SshError::TailscaleAuth {
+                kind: match value["approval"].as_str().unwrap() {
+                    "Cancelled" => TailscaleAuthKind::Cancelled,
+                    "TimedOut" => TailscaleAuthKind::TimedOut,
+                    _ => TailscaleAuthKind::Rejected,
+                },
+                detail: String::new(),
+            },
+            "Sftp" => SshError::Sftp {
+                status: value["status"].as_u64().unwrap() as u32,
+            },
+            "Cancelled" => SshError::Cancelled,
+            "Callback" => SshError::Callback,
+            "Protocol" => SshError::Protocol {
+                reason: "x".into(),
+            },
+            other => panic!("unknown error {other}"),
+        }
+    }
+
+    #[test]
+    fn browse_retry_matches_the_shared_golden_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/files_retry_golden.json"
+        ))
+        .unwrap();
+        let rows = table["rows"].as_array().unwrap();
+        assert!(rows.len() >= 30);
+        for row in rows {
+            // The host fails a dial with a reason of its own only for these
+            // records; a network failure carries its code instead.
+            let host = matches!(
+                row["host"].as_str(),
+                Some("route" | "identity" | "approval" | "network")
+            );
+            let failure = match row["stage"].as_str().unwrap() {
+                "connect" => FileError::Connect {
+                    error: error(&row["error"]),
+                },
+                "operation" => FileError::operation(error(&row["error"])),
+                "directory" => FileError::Directory,
+                "local" => FileError::Local {
+                    kind: LocalKind::Other,
+                },
+                stage => panic!("unknown stage {stage}"),
+            };
+            assert_eq!(
+                failure.browse_retry(host),
+                row["retry"].as_bool().unwrap(),
+                "{row}"
+            );
+        }
+    }
+}

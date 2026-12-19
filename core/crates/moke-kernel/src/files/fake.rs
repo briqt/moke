@@ -1,0 +1,569 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! An in-memory remote file system for file owners in virtual time. Any
+//! operation can be held at a barrier or fail once; handles, dials and
+//! aborts are counted.
+#![allow(dead_code, reason = "Each file owner's tests use a part of it.")]
+use super::fault::Dialed;
+use super::remote::{Connector, Remote, RemoteFile};
+use crate::executor::Owner;
+use moke_ssh::{
+    IoKind, SftpAttrs, SftpEntry, SshError,
+    save::{SaveEvidence, SaveLink, SaveReason, SaveRequest, SaveResult, SaveStage},
+};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::watch;
+
+pub(crate) const HOME: &str = "/home/u";
+pub(crate) const UID: u32 = 1000;
+pub(crate) const NO_SUCH_FILE: u32 = 2;
+pub(crate) const FAILURE: u32 = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Node {
+    Dir { mode: u32 },
+    File { bytes: Vec<u8>, mode: u32, mtime: u32 },
+    Link { target: String },
+}
+
+#[derive(Default)]
+struct State {
+    nodes: BTreeMap<String, Node>,
+    opened: usize,
+    closed: usize,
+    connections: usize,
+    aborts: usize,
+    failures: VecDeque<(&'static str, SshError)>,
+    dials: VecDeque<Result<(), Dialed>>,
+    saves: VecDeque<SaveResult>,
+    aborted_save: VecDeque<SaveResult>,
+    exec: Option<String>,
+    log: Vec<String>,
+}
+
+pub(crate) struct Fs {
+    state: Mutex<State>,
+    held: watch::Sender<HashSet<&'static str>>,
+    entered: watch::Sender<HashMap<&'static str, usize>>,
+}
+
+pub(crate) fn reset() -> SshError {
+    SshError::Io {
+        kind: IoKind::Reset,
+    }
+}
+fn status(status: u32) -> SshError {
+    SshError::Sftp { status }
+}
+
+impl Fs {
+    pub(crate) fn new() -> Arc<Self> {
+        let fs = Arc::new(Self {
+            state: Mutex::default(),
+            held: watch::Sender::new(HashSet::new()),
+            entered: watch::Sender::new(HashMap::new()),
+        });
+        fs.dir("/");
+        fs.dir("/home");
+        fs.dir(HOME);
+        fs
+    }
+    pub(crate) fn dir(&self, path: &str) {
+        self.put(path, Node::Dir { mode: 0o755 });
+    }
+    pub(crate) fn file(&self, path: &str, bytes: &[u8]) {
+        self.put(
+            path,
+            Node::File {
+                bytes: bytes.to_vec(),
+                mode: 0o644,
+                mtime: 100,
+            },
+        );
+    }
+    pub(crate) fn link(&self, path: &str, target: &str) {
+        self.put(
+            path,
+            Node::Link {
+                target: target.into(),
+            },
+        );
+    }
+    pub(crate) fn put(&self, path: &str, node: Node) {
+        self.state.lock().unwrap().nodes.insert(path.into(), node);
+    }
+    pub(crate) fn node(&self, path: &str) -> Option<Node> {
+        self.state.lock().unwrap().nodes.get(path).cloned()
+    }
+    pub(crate) fn paths(&self) -> Vec<String> {
+        self.state.lock().unwrap().nodes.keys().cloned().collect()
+    }
+    /// Mutating requests in the order the server executed them.
+    pub(crate) fn log(&self) -> Vec<String> {
+        self.state.lock().unwrap().log.clone()
+    }
+    /// Handles opened and closed, directories included.
+    pub(crate) fn handles(&self) -> (usize, usize) {
+        let s = self.state.lock().unwrap();
+        (s.opened, s.closed)
+    }
+    pub(crate) fn connections(&self) -> usize {
+        self.state.lock().unwrap().connections
+    }
+    pub(crate) fn aborts(&self) -> usize {
+        self.state.lock().unwrap().aborts
+    }
+    /// Operations entered so far, held ones included.
+    pub(crate) fn calls(&self, op: &'static str) -> usize {
+        self.entered.borrow().get(op).copied().unwrap_or(0)
+    }
+    /// The next `op` fails with `error`.
+    pub(crate) fn fail(&self, op: &'static str, error: SshError) {
+        self.state
+            .lock()
+            .unwrap()
+            .failures
+            .push_back((op, error));
+    }
+    /// The next dial fails with `failure`.
+    pub(crate) fn fail_dial(&self, failure: Dialed) {
+        self.state.lock().unwrap().dials.push_back(Err(failure));
+    }
+    pub(crate) fn save_result(&self, result: SaveResult) {
+        self.state.lock().unwrap().saves.push_back(result);
+    }
+    /// What a save reports when its connection ends while it is held.
+    pub(crate) fn aborted_save(&self, result: SaveResult) {
+        self.state.lock().unwrap().aborted_save.push_back(result);
+    }
+    pub(crate) fn exec_output(&self, output: Option<&str>) {
+        self.state.lock().unwrap().exec = output.map(Into::into);
+    }
+    /// Operations named `op` wait at a barrier until released.
+    pub(crate) fn hold(&self, op: &'static str) {
+        self.held.send_modify(|h| {
+            h.insert(op);
+        });
+    }
+    pub(crate) fn release(&self, op: &'static str) {
+        self.held.send_modify(|h| {
+            h.remove(op);
+        });
+    }
+    /// Waits until `op` was entered `count` times.
+    pub(crate) async fn entered(&self, op: &'static str, count: usize) {
+        let mut entered = self.entered.subscribe();
+        let _ = entered
+            .wait_for(|e| e.get(op).copied().unwrap_or(0) >= count)
+            .await;
+    }
+    pub(crate) fn connector(self: &Arc<Self>) -> FakeConnector {
+        FakeConnector(self.clone())
+    }
+    fn take_failure(&self, op: &'static str) -> Option<SshError> {
+        let mut s = self.state.lock().unwrap();
+        let index = s.failures.iter().position(|(name, _)| *name == op)?;
+        s.failures.remove(index).map(|(_, error)| error)
+    }
+    async fn barrier(&self, op: &'static str, dead: Option<&watch::Sender<bool>>) -> bool {
+        self.entered.send_modify(|e| *e.entry(op).or_default() += 1);
+        let mut held = self.held.subscribe();
+        let release = held.wait_for(|h| !h.contains(op));
+        match dead {
+            Some(dead) => {
+                let mut dead = dead.subscribe();
+                tokio::select! {
+                    _ = release => true,
+                    _ = dead.wait_for(|d| *d) => false,
+                }
+            }
+            None => {
+                let _ = release.await;
+                true
+            }
+        }
+    }
+    fn attrs(node: &Node) -> SftpAttrs {
+        let (size, mode, mtime) = match node {
+            Node::Dir { mode } => (4096, 0o040000 | mode, 1),
+            Node::File { bytes, mode, mtime } => (bytes.len() as u64, 0o100000 | mode, *mtime),
+            Node::Link { target } => (target.len() as u64, 0o120777, 1),
+        };
+        SftpAttrs {
+            size: Some(size),
+            mtime: Some(mtime),
+            uid: Some(UID),
+            gid: Some(UID),
+            mode: Some(mode),
+        }
+    }
+    fn resolve(&self, path: &str) -> Result<(String, Node), SshError> {
+        let s = self.state.lock().unwrap();
+        let mut path = path.to_owned();
+        for _ in 0..8 {
+            match s.nodes.get(&path) {
+                Some(Node::Link { target }) => path = target.clone(),
+                Some(node) => return Ok((path, node.clone())),
+                None => return Err(status(NO_SUCH_FILE)),
+            }
+        }
+        Err(status(FAILURE))
+    }
+    fn record(&self, entry: String) {
+        self.state.lock().unwrap().log.push(entry);
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) => "/",
+        Some(i) => &path[..i],
+        None => ".",
+    }
+}
+
+pub(crate) struct FakeConnector(Arc<Fs>);
+impl Connector for FakeConnector {
+    type Remote = FakeRemote;
+    /// Completes whether or not the owner was revoked meanwhile.
+    async fn connect(&self, _: Owner) -> Result<FakeRemote, Dialed> {
+        self.0.barrier("connect", None).await;
+        let scripted = self.0.state.lock().unwrap().dials.pop_front();
+        if let Some(Err(failure)) = scripted {
+            return Err(failure);
+        }
+        self.0.state.lock().unwrap().connections += 1;
+        Ok(FakeRemote {
+            fs: self.0.clone(),
+            dead: Arc::new(watch::Sender::new(false)),
+            aborted: AtomicBool::new(false),
+        })
+    }
+}
+
+pub(crate) struct FakeRemote {
+    fs: Arc<Fs>,
+    dead: Arc<watch::Sender<bool>>,
+    aborted: AtomicBool,
+}
+impl FakeRemote {
+    async fn step(&self, op: &'static str) -> Result<(), SshError> {
+        if !self.fs.barrier(op, Some(&self.dead)).await || *self.dead.borrow() {
+            return Err(reset());
+        }
+        match self.fs.take_failure(op) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+impl Remote for FakeRemote {
+    type File = FakeFile;
+    async fn lstat(&self, path: &str) -> Result<SftpAttrs, SshError> {
+        self.step("lstat").await?;
+        self.fs
+            .node(path)
+            .map(|n| Fs::attrs(&n))
+            .ok_or(status(NO_SUCH_FILE))
+    }
+    async fn stat(&self, path: &str) -> Result<SftpAttrs, SshError> {
+        self.step("stat").await?;
+        self.fs.resolve(path).map(|(_, n)| Fs::attrs(&n))
+    }
+    async fn list(&self, path: &str) -> Result<Vec<SftpEntry>, SshError> {
+        self.step("opendir").await?;
+        let (dir, node) = self.fs.resolve(path)?;
+        if !matches!(node, Node::Dir { .. }) {
+            return Err(status(FAILURE));
+        }
+        self.fs.state.lock().unwrap().opened += 1;
+        let result = self.step("readdir").await;
+        // The handle closes on its own path even when a page failed.
+        self.fs.state.lock().unwrap().closed += 1;
+        result?;
+        let prefix = if dir == "/" { "/".into() } else { format!("{dir}/") };
+        let s = self.fs.state.lock().unwrap();
+        Ok(s.nodes
+            .iter()
+            .filter_map(|(p, n)| {
+                let name = p.strip_prefix(&prefix)?;
+                (!name.is_empty() && !name.contains('/')).then(|| SftpEntry {
+                    name: name.into(),
+                    attrs: Fs::attrs(n),
+                })
+            })
+            .collect())
+    }
+    async fn canonicalize(&self, path: &str) -> Result<String, SshError> {
+        self.step("canonicalize").await?;
+        let absolute = if path == "." {
+            HOME.to_owned()
+        } else if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("{HOME}/{path}")
+        };
+        self.fs.resolve(&absolute).map(|(p, _)| p)
+    }
+    async fn open(&self, path: &str, flags: u32, mode: Option<u32>) -> Result<FakeFile, SshError> {
+        self.step("open").await?;
+        const WRITE: u32 = 2;
+        const CREAT: u32 = 8;
+        const TRUNC: u32 = 16;
+        const EXCL: u32 = 32;
+        let existing = self.fs.node(path);
+        if flags & CREAT != 0 {
+            if existing.is_some() && flags & EXCL != 0 {
+                return Err(status(FAILURE));
+            }
+            if existing.is_none() {
+                self.fs.node(parent(path)).ok_or(status(NO_SUCH_FILE))?;
+                self.fs.record(format!("create {path}"));
+                self.fs.put(
+                    path,
+                    Node::File {
+                        bytes: Vec::new(),
+                        mode: mode.unwrap_or(0o644),
+                        mtime: 200,
+                    },
+                );
+            }
+        }
+        let (resolved, node) = self.fs.resolve(path)?;
+        if !matches!(node, Node::File { .. }) {
+            return Err(status(FAILURE));
+        }
+        if flags & TRUNC != 0 && flags & WRITE != 0 {
+            self.fs.record(format!("truncate {resolved}"));
+            if let Some(Node::File { bytes, .. }) =
+                self.fs.state.lock().unwrap().nodes.get_mut(&resolved)
+            {
+                bytes.clear();
+            }
+        }
+        self.fs.state.lock().unwrap().opened += 1;
+        Ok(FakeFile {
+            fs: self.fs.clone(),
+            dead: self.dead.clone(),
+            path: resolved,
+            closed: AtomicBool::new(false),
+        })
+    }
+    async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
+        self.step("mkdir").await?;
+        if self.fs.node(path).is_some() {
+            return Err(status(FAILURE));
+        }
+        self.fs.node(parent(path)).ok_or(status(NO_SUCH_FILE))?;
+        self.fs.record(format!("mkdir {path}"));
+        self.fs.put(
+            path,
+            Node::Dir {
+                mode: mode.unwrap_or(0o755),
+            },
+        );
+        Ok(())
+    }
+    async fn rmdir(&self, path: &str) -> Result<(), SshError> {
+        self.step("rmdir").await?;
+        match self.fs.node(path) {
+            Some(Node::Dir { .. }) => {}
+            Some(_) => return Err(status(FAILURE)),
+            None => return Err(status(NO_SUCH_FILE)),
+        }
+        let prefix = format!("{path}/");
+        if self.fs.paths().iter().any(|p| p.starts_with(&prefix)) {
+            return Err(status(FAILURE));
+        }
+        self.fs.record(format!("rmdir {path}"));
+        self.fs.state.lock().unwrap().nodes.remove(path);
+        Ok(())
+    }
+    async fn remove(&self, path: &str) -> Result<(), SshError> {
+        self.step("remove").await?;
+        match self.fs.node(path) {
+            Some(Node::Dir { .. }) => return Err(status(FAILURE)),
+            Some(_) => {}
+            None => return Err(status(NO_SUCH_FILE)),
+        }
+        self.fs.record(format!("remove {path}"));
+        self.fs.state.lock().unwrap().nodes.remove(path);
+        Ok(())
+    }
+    async fn chmod(&self, path: &str, mode: u32) -> Result<(), SshError> {
+        self.step("chmod").await?;
+        self.fs.record(format!("chmod {path} {mode:o}"));
+        let mut s = self.fs.state.lock().unwrap();
+        match s.nodes.get_mut(path) {
+            Some(Node::File { mode: m, .. } | Node::Dir { mode: m }) => *m = mode & 0o7777,
+            _ => return Err(status(NO_SUCH_FILE)),
+        }
+        Ok(())
+    }
+    async fn rename(&self, old: &str, new: &str, overwrite: bool) -> Result<(), SshError> {
+        self.step("rename").await?;
+        let node = self.fs.node(old).ok_or(status(NO_SUCH_FILE))?;
+        if self.fs.node(new).is_some() && !overwrite {
+            return Err(status(FAILURE));
+        }
+        self.fs.record(format!("rename {old} {new}"));
+        let mut s = self.fs.state.lock().unwrap();
+        s.nodes.remove(old);
+        s.nodes.insert(new.into(), node);
+        Ok(())
+    }
+    async fn save_evidence(&self, path: &str) -> Result<SaveEvidence, SshError> {
+        self.step("evidence").await?;
+        let link = match self.fs.node(path) {
+            Some(Node::Link { target }) => Some(SaveLink {
+                raw: target.clone(),
+                resolved: target,
+            }),
+            _ => None,
+        };
+        let attrs = match self.fs.resolve(path) {
+            Ok((_, node)) => Some(Fs::attrs(&node)),
+            Err(SshError::Sftp { status: NO_SUCH_FILE }) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(SaveEvidence {
+            path: path.into(),
+            attrs,
+            link,
+            recreate_mask: None,
+        })
+    }
+    async fn save_text(&self, request: SaveRequest) -> SaveResult {
+        let aborted = || {
+            self.fs
+                .state
+                .lock()
+                .unwrap()
+                .aborted_save
+                .pop_front()
+                .unwrap_or(SaveResult::NotWritten {
+                    stage: SaveStage::Write,
+                    reason: SaveReason::Failed,
+                    temporary_left: false,
+                })
+        };
+        if self.step("save").await.is_err() {
+            return aborted();
+        }
+        let scripted = self.fs.state.lock().unwrap().saves.pop_front();
+        if let Some(result) = scripted {
+            return result;
+        }
+        self.fs.record(format!("save {}", request.path));
+        if let Some(Node::File { bytes, mtime, .. }) =
+            self.fs.state.lock().unwrap().nodes.get_mut(&request.path)
+        {
+            *bytes = request.bytes.clone();
+            *mtime += 1;
+        }
+        SaveResult::Committed {
+            snapshot: request.expected,
+        }
+    }
+    async fn exec(&self, _: &str) -> Option<String> {
+        self.step("exec").await.ok()?;
+        self.fs.state.lock().unwrap().exec.clone()
+    }
+    fn alive(&self) -> bool {
+        !*self.dead.borrow()
+    }
+    fn abort(&self) {
+        if !self.aborted.swap(true, Ordering::AcqRel) {
+            self.fs.state.lock().unwrap().aborts += 1;
+        }
+        self.dead.send_replace(true);
+    }
+}
+
+pub(crate) struct FakeFile {
+    fs: Arc<Fs>,
+    dead: Arc<watch::Sender<bool>>,
+    path: String,
+    closed: AtomicBool,
+}
+impl FakeFile {
+    async fn step(&self, op: &'static str) -> Result<(), SshError> {
+        if !self.fs.barrier(op, Some(&self.dead)).await
+            || *self.dead.borrow()
+            || self.closed.load(Ordering::Acquire)
+        {
+            return Err(reset());
+        }
+        match self.fs.take_failure(op) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+    fn finish(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.fs.state.lock().unwrap().closed += 1;
+        }
+    }
+}
+impl RemoteFile for FakeFile {
+    async fn read_at(&self, offset: u64, len: u32) -> Result<Vec<u8>, SshError> {
+        self.step("read").await?;
+        match self.fs.node(&self.path) {
+            Some(Node::File { bytes, .. }) => {
+                let start = (offset as usize).min(bytes.len());
+                let end = (start + len as usize).min(bytes.len());
+                Ok(bytes[start..end].to_vec())
+            }
+            _ => Err(status(NO_SUCH_FILE)),
+        }
+    }
+    async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
+        self.step("write").await?;
+        self.fs.record(format!("write {} {offset}+{}", self.path, data.len()));
+        let mut s = self.fs.state.lock().unwrap();
+        let Some(Node::File { bytes, .. }) = s.nodes.get_mut(&self.path) else {
+            return Err(status(NO_SUCH_FILE));
+        };
+        let end = offset as usize + data.len();
+        if bytes.len() < end {
+            bytes.resize(end, 0);
+        }
+        bytes[offset as usize..end].copy_from_slice(data);
+        Ok(())
+    }
+    async fn set_len(&self, len: u64) -> Result<(), SshError> {
+        self.step("set_len").await?;
+        self.fs.record(format!("set_len {} {len}", self.path));
+        if let Some(Node::File { bytes, .. }) =
+            self.fs.state.lock().unwrap().nodes.get_mut(&self.path)
+        {
+            bytes.resize(len as usize, 0);
+        }
+        Ok(())
+    }
+    async fn stat(&self) -> Result<SftpAttrs, SshError> {
+        self.step("fstat").await?;
+        self.fs
+            .node(&self.path)
+            .map(|n| Fs::attrs(&n))
+            .ok_or(status(NO_SUCH_FILE))
+    }
+    async fn close(&self) -> Result<(), SshError> {
+        let result = self.step("close").await;
+        self.finish();
+        result
+    }
+}
+impl Drop for FakeFile {
+    fn drop(&mut self) {
+        // As the real handle does, a dropped file still sends its close.
+        self.finish();
+    }
+}
