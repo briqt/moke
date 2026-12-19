@@ -142,6 +142,10 @@ class TerminalController(
 
     private val _engineFailed = MutableStateFlow(false)
     internal val engineFailed = _engineFailed.asStateFlow()
+    private val _staticNotice = MutableStateFlow<String?>(null)
+    /** A line shown in place of the screen when the terminal never had one. */
+    internal val staticNotice = _staticNotice.asStateFlow()
+    internal fun showStaticNotice(text: String) { _staticNotice.value = text }
 
     override fun onEngineFailure(session: TerminalSession) {
         _engineFailed.value = true
