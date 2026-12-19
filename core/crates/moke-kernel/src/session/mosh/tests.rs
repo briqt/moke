@@ -481,6 +481,106 @@ fn the_guard_cleans_up_at_most_once_and_settles_once_after_everything_is_back() 
 }
 
 #[cfg(unix)]
+/// A committed bootstrap followed past the attempt's patience.
+mod bootstrap {
+    use super::super::{BOOTSTRAP, Booted, LATE, conclude};
+    use super::*;
+    use moke_ssh::{ExecOutcome, SshError};
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    use tokio::time::{Instant, sleep, timeout};
+
+    const PID: i32 = 4321;
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+
+    /// A channel whose login shell detaches the server `after` the exec,
+    /// unless the channel's own limit closes it first.
+    async fn channel(after: Duration, limit: Duration) -> Result<ExecOutcome, SshError> {
+        if timeout(limit, sleep(after)).await.is_err() {
+            return Ok(ExecOutcome::StillOpen);
+        }
+        Ok(ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout: Some(format!("MOSH CONNECT 60001 {KEY}\n")),
+            stderr: Some(format!("[mosh-server detached, pid = {PID}]\n")),
+        })
+    }
+
+    struct Followed {
+        /// What the attempt heard before the bootstrap ended, and when.
+        heard: Option<(Booted, Duration)>,
+        result: Booted,
+        identity: Option<Identity>,
+        ended: Duration,
+    }
+
+    async fn follow(after: Duration) -> Followed {
+        let start = Instant::now();
+        let (reply, attempt) = oneshot::channel();
+        let attempt = tokio::spawn(async move { attempt.await.ok().map(|b| (b, start.elapsed())) });
+        let mut waiting = Some(reply);
+        let capture = |script: String| async move {
+            assert!(script.contains("pidfd_open") && script.contains(&PID.to_string()));
+            Some(format!(
+                "__MOKE_MOSH_INSTANCE_V1__|{PID}|1000|{BOOT}|4567|{NONCE}\n"
+            ))
+        };
+        let (result, identity) =
+            conclude(|limit| channel(after, limit), capture, NONCE, &mut waiting).await;
+        let ended = start.elapsed();
+        // A reply left to the caller goes after the proof; here nobody sends it.
+        drop(waiting);
+        Followed {
+            heard: attempt.await.unwrap(),
+            result,
+            identity,
+            ended,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_a_slow_shell_starts_after_the_attempt_gave_up_is_still_proven() {
+        let proven = Identity::new(PID, 1000, BOOT, 4567, NONCE).unwrap();
+        // The attempt times out on time; the channel is followed to the server.
+        let late = follow(Duration::from_secs(20)).await;
+        assert_eq!(late.identity, Some(proven.clone()));
+        assert!(
+            matches!(late.result, Booted::Server { .. }),
+            "{:?}",
+            late.result
+        );
+        assert_eq!(late.ended, Duration::from_secs(20));
+        assert_eq!(late.heard, Some((Booted::Timeout, BOOTSTRAP)));
+        // So the guard of the abandoned attempt ends that server.
+        let mut guard = Guard::default();
+        let mut effects = Vec::new();
+        for event in [
+            Event::Committed,
+            Event::Abandoned,
+            Event::Witness(late.identity),
+            Event::BootstrapDone,
+        ] {
+            effects.extend(guard.apply(event));
+        }
+        assert_eq!(effects, vec![Effect::Cleanup(proven.clone())]);
+        // Past the bound, the channel is closed and nothing can be proven.
+        let lost = follow(LATE + Duration::from_secs(1)).await;
+        assert_eq!(lost.heard, Some((Booted::Timeout, BOOTSTRAP)));
+        assert_eq!(
+            (lost.result, lost.identity, lost.ended),
+            (Booted::Timeout, None, LATE)
+        );
+        // On time, the reply is left to the caller, which sends it after the proof.
+        let prompt = follow(Duration::from_secs(1)).await;
+        assert_eq!(prompt.heard, None);
+        assert!(matches!(prompt.result, Booted::Server { .. }));
+        assert_eq!(
+            (prompt.identity, prompt.ended),
+            (Some(proven), Duration::from_secs(1))
+        );
+    }
+}
+
 mod process {
     use super::super::client::*;
     use super::super::pty::*;

@@ -563,7 +563,36 @@ fn closing_before_commit_after_commit_or_after_the_client_started_leaves_no_serv
             assert_eq!(host.authentications(op3) + host.authentications(guard), 1);
             assert_eq!(counts(&hooks), (1, 1, 1));
             assert!(port.dispose(guard).await.unwrap());
-            for op in [op, op2, op3] {
+            // After the commit, with a login shell that starts the server only
+            // after the attempt would have timed out: the bootstrap connection
+            // follows it there, then proves and ends it.
+            let slow = BOOTSTRAP + Duration::from_secs(2);
+            let (gate4, mut seen, release) = gate();
+            let hooks = Hooks {
+                after_commit: Some(gate4),
+                prelude: Some(format!("sleep {}; ", slow.as_secs())),
+                ..Hooks::default()
+            };
+            let started = std::time::Instant::now();
+            let (op4, guard, instance, hooks) = stopped_at(
+                &kernel,
+                &host,
+                7,
+                launcher.clone(),
+                hooks,
+                &mut seen,
+                &release,
+            )
+            .await;
+            assert!(
+                started.elapsed() >= slow,
+                "the guard ended before the server started"
+            );
+            gone(&inspect, &instance).await;
+            assert_eq!(host.authentications(op4) + host.authentications(guard), 1);
+            assert_eq!(counts(&hooks), (1, 1, 1));
+            assert!(port.dispose(guard).await.unwrap());
+            for op in [op, op2, op3, op4] {
                 assert!(port.dispose(op).await.unwrap());
             }
         })

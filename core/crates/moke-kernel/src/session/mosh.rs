@@ -43,6 +43,10 @@ pub struct MoshOptions {
 }
 
 const BOOTSTRAP: Duration = Duration::from_secs(10);
+/// How long a committed bootstrap is followed in all. A login shell may start
+/// the server after the attempt stopped waiting; a server started even later
+/// exits on its own once no client came.
+const LATE: Duration = Duration::from_secs(60);
 const RESOLVE: Duration = Duration::from_secs(15);
 const IDLE: Duration = Duration::from_secs(45);
 const LOGIN_DELAY: Duration = Duration::from_millis(1500);
@@ -55,6 +59,8 @@ const OPENINGS: usize = 8;
 pub(crate) struct Hooks {
     pub(crate) before_commit: Option<Gate>,
     pub(crate) after_commit: Option<Gate>,
+    /// Runs before the bootstrap command, like a slow login shell.
+    pub(crate) prelude: Option<String>,
     pub(crate) instance: std::sync::Mutex<Option<String>>,
     pub(crate) slot: std::sync::Mutex<Option<Arc<Slot<SshSession>>>>,
     /// Bootstrap commits, captures on the bootstrap connection and cleanups.
@@ -365,6 +371,53 @@ fn finished(
     (result, pid)
 }
 
+/// Follows a committed bootstrap to its end and proves the server it
+/// detached. The attempt hears a timeout after `BOOTSTRAP` and the channel
+/// stays open up to `LATE`, so a server a slow login shell starts late is
+/// still proven on this connection and its guard can end it. `waiting` is
+/// left to the caller unless the attempt already heard the timeout.
+async fn conclude<R, C>(
+    run: impl FnOnce(Duration) -> R,
+    capture: impl FnOnce(String) -> C,
+    instance: &str,
+    waiting: &mut Option<oneshot::Sender<Booted>>,
+) -> (Booted, Option<remote::Identity>)
+where
+    R: Future<Output = Result<ExecOutcome, SshError>>,
+    C: Future<Output = Option<String>>,
+{
+    let run = run(LATE);
+    tokio::pin!(run);
+    let outcome = tokio::select! {
+        biased;
+        outcome = &mut run => outcome,
+        () = tokio::time::sleep(BOOTSTRAP) => {
+            if let Some(reply) = waiting.take() {
+                let _ = reply.send(Booted::Timeout);
+            }
+            run.await
+        }
+    };
+    let Ok(ExecOutcome::Closed {
+        exit_status,
+        stdout,
+        stderr,
+    }) = outcome
+    else {
+        return (Booted::Timeout, None);
+    };
+    let (result, pid) = finished(exit_status, stdout, stderr);
+    // The identity is proven on this connection even when the bootstrap
+    // failed; a failure still never starts a client.
+    let identity = match pid.and_then(|pid| Some((pid, remote::capture_command(pid, instance)?))) {
+        Some((pid, script)) => capture(script)
+            .await
+            .and_then(|out| remote::parse_capture(&out, pid, instance)),
+        None => None,
+    };
+    (result, identity)
+}
+
 impl Start {
     async fn connect(self, opening: Opening, mut attempt: Attempt) -> Result<Live, Failure> {
         // A mosh link has no host settings to apply.
@@ -482,6 +535,11 @@ impl Start {
         getrandom::getrandom(&mut bytes).map_err(|_| SshError::Callback)?;
         let instance = remote::instance_nonce(bytes);
         let script = remote::server_command(command.as_deref(), &instance).ok_or(SshError::Callback)?;
+        #[cfg(test)]
+        let script = format!(
+            "{}{script}",
+            self.hooks.prelude.as_deref().unwrap_or_default()
+        );
         let channel = route.open_exec().await?;
         #[cfg(test)]
         {
@@ -519,38 +577,26 @@ impl Start {
                 reached.send_replace(true);
                 let _ = release.wait_for(|v| *v).await;
             }
-            let outcome = channel.run(&script, BOOTSTRAP, true).await;
-            let (result, identity) = match outcome {
-                Ok(ExecOutcome::Closed {
-                    exit_status,
-                    stdout,
-                    stderr,
-                }) => {
-                    let (result, pid) = finished(exit_status, stdout, stderr);
-                    // The identity is proven on this connection even when the
-                    // bootstrap failed; a failure still never starts a client.
-                    let capture = pid
-                        .and_then(|pid| Some((pid, remote::capture_command(pid, &instance)?)));
-                    let identity = match capture {
-                        Some((pid, capture)) => {
-                            #[cfg(test)]
-                            Hooks::count(&hooks.captures);
-                            ssh::command(&route, &capture)
-                                .await
-                                .and_then(|out| remote::parse_capture(&out, pid, &instance))
-                        }
-                        None => None,
-                    };
-                    (result, identity)
-                }
-                Ok(ExecOutcome::StillOpen) => (Booted::Timeout, None),
-                Err(_) => (Booted::Timeout, None),
-            };
+            let mut waiting = Some(reply);
+            let on = &route;
+            let (result, identity) = conclude(
+                |limit| channel.run(&script, limit, true),
+                move |capture| async move {
+                    #[cfg(test)]
+                    Hooks::count(&hooks.captures);
+                    ssh::command(on, &capture).await
+                },
+                &instance,
+                &mut waiting,
+            )
+            .await;
             // The connection becomes the first control connection; a late
             // cleanup uses it too.
             slot.put(route);
             cell.report(Event::Witness(identity));
-            let _ = reply.send(result);
+            if let Some(reply) = waiting {
+                let _ = reply.send(result);
+            }
             cell.report(Event::BootstrapDone);
         });
         let booted = booted.await.map_err(|_| SshError::Cancelled)?;
