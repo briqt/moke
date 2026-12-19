@@ -661,6 +661,21 @@ fn closing_a_channel_does_not_end_the_connection_but_closing_the_session_wakes_a
     });
 }
 
+#[test]
+fn a_route_names_its_peer_only_when_it_dialed_the_target_itself() {
+    with_session(async |session| {
+        let peer = session
+            .direct_peer()
+            .expect("a direct route names its peer");
+        assert_eq!(peer.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert_ne!(peer.port(), 0);
+    });
+    // The first socket reached the jump host, not the target.
+    block_on(with_jump(false, None, async |session, _, _| {
+        assert_eq!(session.direct_peer(), None);
+    }));
+}
+
 // Run the target SSH endpoint inside the jump server's direct channel. Either
 // remote can now disconnect an otherwise idle route on demand.
 struct Jump {

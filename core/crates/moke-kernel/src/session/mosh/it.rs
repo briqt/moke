@@ -114,12 +114,15 @@ fn client(handle: &tokio::runtime::Handle) -> PtyLauncher {
 struct Host {
     authentications: Arc<Mutex<HashMap<u64, usize>>>,
     terminals: watch::Sender<Vec<OperationId>>,
+    /// Routes other than the default target, per root.
+    routes: Arc<Mutex<HashMap<u64, EffectiveTarget>>>,
 }
 impl Host {
     fn start(port: &Port) -> Arc<Self> {
         let host = Arc::new(Self {
             authentications: Arc::default(),
             terminals: watch::Sender::new(Vec::new()),
+            routes: Arc::default(),
         });
         let (port, me) = (port.clone(), host.clone());
         tokio::spawn(async move {
@@ -129,6 +132,7 @@ impl Host {
                     match *item {
                         Notice::Request { id, source } => {
                             let (port, counts) = (port.clone(), me.authentications.clone());
+                            let route = me.routes.lock().unwrap().get(&source).cloned();
                             tokio::spawn(async move {
                                 // A request revoked before its body was read is
                                 // still answered by its ID, so it can be reclaimed.
@@ -144,7 +148,7 @@ impl Host {
                                         trust_wait: false,
                                     },
                                     HostRequest::Route { .. } => HostAnswer::Route {
-                                        target: target(),
+                                        target: route.unwrap_or_else(target),
                                         epoch: 0,
                                     },
                                     HostRequest::Verify { .. } => HostAnswer::Verified {
@@ -193,6 +197,13 @@ impl Host {
             }
         });
         host
+    }
+    /// Both roots of a session route to `target`.
+    fn route(&self, roots: [OperationId; 2], target: &EffectiveTarget) {
+        let mut routes = self.routes.lock().unwrap();
+        for root in roots {
+            routes.insert(root.serial, target.clone());
+        }
     }
     fn authentications(&self, root: OperationId) -> usize {
         self.authentications
@@ -321,6 +332,16 @@ async fn open(
     launcher: Arc<dyn Launcher>,
     hooks: Hooks,
 ) -> (OperationId, OperationId, Arc<Hooks>) {
+    open_seeded(kernel, serial, seed(&serial.to_string()), launcher, hooks).await
+}
+
+async fn open_seeded(
+    kernel: &crate::Kernel,
+    serial: u64,
+    seed: Seed,
+    launcher: Arc<dyn Launcher>,
+    hooks: Hooks,
+) -> (OperationId, OperationId, Arc<Hooks>) {
     let (op, guard) = ids(&kernel.port, serial);
     let hooks = Arc::new(hooks);
     assert_eq!(
@@ -330,7 +351,7 @@ async fn open(
                 op,
                 guard,
                 kernel.ssh.clone(),
-                seed(&serial.to_string()),
+                seed,
                 options(),
                 Some(launcher),
                 hooks.clone(),
@@ -381,7 +402,13 @@ fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
             let port = kernel.port.clone();
             let host = Host::start(&port);
             let launcher = direct(kernel.handle());
-            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            // By name: the client takes only the address the bootstrap reached.
+            let mut named = seed("1");
+            named.target.host.endpoint.address = "localhost".into();
+            let (op, guard) = ids(&port, 1);
+            host.route([op, guard], &named.target);
+            let (op, guard, hooks) =
+                open_seeded(&kernel, 1, named, launcher, Hooks::default()).await;
             let opened = ready(&kernel, op, &hooks).await;
             let reported = opened.session.turn(|d| d.ready.clone()).await.unwrap();
             assert_eq!(

@@ -22,6 +22,7 @@ use moke_domain::{RouteNetworkConfig, tmux_capability, tmux_machine::TmuxReady, 
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
 pub use remote::MoshText;
 use slot::Slot;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 
 /// The packaged client: executable, working directory and environment.
@@ -42,6 +43,7 @@ pub struct MoshOptions {
 }
 
 const BOOTSTRAP: Duration = Duration::from_secs(10);
+const RESOLVE: Duration = Duration::from_secs(15);
 const IDLE: Duration = Duration::from_secs(45);
 const LOGIN_DELAY: Duration = Duration::from_millis(1500);
 /// Command channels and forwards one control connection may have opening.
@@ -449,6 +451,14 @@ impl Start {
         );
         let route = Arc::new(connect.connect(self.executor.clone()).await?);
         platform.ask(HostRequest::Authenticated).await?;
+        // The client takes only a numeric address. Directly, it is the one
+        // this connection reached, which the server binds to; through a jump
+        // host, the target as this device resolves it, before anything runs.
+        let datagrams = match (&relay, route.direct_peer()) {
+            (Some(_), _) => None,
+            (None, Some(peer)) => Some(numeric(peer)),
+            (None, None) => Some(resolve(&address.host, address.port).await?),
+        };
         let override_command = self.options.startup.as_ref().filter(|s| !s.trim().is_empty());
         let original = override_command.cloned().or(startup);
         let mut command = original.clone();
@@ -579,7 +589,7 @@ impl Start {
                 port,
             },
             None => Endpoint {
-                host: target.host.endpoint.address.clone(),
+                host: datagrams.ok_or(SshError::Callback)?,
                 port: server.port,
             },
         };
@@ -617,6 +627,34 @@ impl Start {
             extension: None,
         })
     }
+}
+
+/// An address as the client's numeric host: a mapped IPv4 address in its
+/// own form, a scoped IPv6 address with its zone.
+fn numeric(addr: SocketAddr) -> String {
+    match addr {
+        SocketAddr::V4(v4) => v4.ip().to_string(),
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None if v6.scope_id() != 0 => format!("{}%{}", v6.ip(), v6.scope_id()),
+            None => v6.ip().to_string(),
+        },
+    }
+}
+
+/// An address this device resolves `host` to, as the client takes it. IPv4
+/// comes first, as mosh itself prefers by default.
+async fn resolve(host: &str, port: u16) -> Result<String, SshError> {
+    let unknown = SshError::Io {
+        kind: IoKind::UnknownHost,
+    };
+    let lookup = tokio::time::timeout(RESOLVE, tokio::net::lookup_host((host, port)));
+    let Ok(Ok(addrs)) = lookup.await else {
+        return Err(unknown);
+    };
+    let addrs: Vec<SocketAddr> = addrs.collect();
+    let first = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first());
+    first.copied().map(numeric).ok_or(unknown)
 }
 
 /// The link the session sees: drawn output, input, sizes and one exit.

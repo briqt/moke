@@ -163,6 +163,27 @@ fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
 }
 
 #[test]
+fn the_client_gets_a_numeric_address_it_accepts() {
+    use super::numeric;
+    use std::net::{SocketAddr, SocketAddrV6};
+    let parsed = |text: &str| numeric(text.parse::<SocketAddr>().unwrap());
+    assert_eq!(parsed("192.0.2.7:22"), "192.0.2.7");
+    assert_eq!(parsed("[2001:db8::1]:22"), "2001:db8::1");
+    assert_eq!(parsed("[::ffff:192.0.2.7]:22"), "192.0.2.7");
+    let scoped = SocketAddrV6::new("fe80::1".parse().unwrap(), 22, 0, 3);
+    assert_eq!(numeric(SocketAddr::V6(scoped)), "fe80::1%3");
+}
+
+#[tokio::test]
+async fn a_target_behind_a_jump_host_resolves_on_this_device() {
+    use super::resolve;
+    assert_eq!(resolve("192.0.2.7", 22).await.unwrap(), "192.0.2.7");
+    assert_eq!(resolve("2001:db8::1", 22).await.unwrap(), "2001:db8::1");
+    // IPv4, also where the system lists IPv6 first.
+    assert_eq!(resolve("localhost", 22).await.unwrap(), "127.0.0.1");
+}
+
+#[test]
 fn a_capture_names_one_valid_identity_for_the_requested_process() {
     let record = format!("__MOKE_MOSH_INSTANCE_V1__|123|1000|{BOOT}|4567|{NONCE}\n");
     assert_eq!(parse_capture(&record, 123, NONCE), Some(identity()));

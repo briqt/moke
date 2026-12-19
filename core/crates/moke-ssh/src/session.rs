@@ -4,6 +4,7 @@
 //! A single-use connection attempt and its authenticated route.
 
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -322,7 +323,8 @@ impl SshConnect {
             Provider::Sync(h) => Arc::new(Legacy(executor.clone(), h.clone())),
             Provider::Async(h) => h.clone(),
         };
-        let stream = dial::first_hop(&*provider, hop, &first.host, first.port, false).await?;
+        let (stream, peer) =
+            dial::first_hop_peer(&*provider, hop, &first.host, first.port, false).await?;
         let mut auth = auth::Authentication::new(
             executor.clone(),
             self.stop.clone(),
@@ -366,6 +368,8 @@ impl SshConnect {
             disconnected: self.disconnected.clone(),
             route,
             target,
+            // Through a jump host the first socket reaches the jump host.
+            peer: if jump.is_none() { peer } else { None },
             jump,
         })
     }
@@ -446,6 +450,7 @@ pub struct SshSession {
     disconnected: Stop,
     route: Route,
     target: Link,
+    peer: Option<SocketAddr>,
     jump: Option<Link>,
 }
 
@@ -488,6 +493,12 @@ impl SshSession {
                 matches!(reply, Ok(Ok(()))) && self.alive()
             }
         }
+    }
+
+    /// The address this route reached its target at, when it dialed the
+    /// target itself: not through a jump host and not through a gateway.
+    pub fn direct_peer(&self) -> Option<SocketAddr> {
+        self.peer
     }
 
     /// Name of the initial key exchange negotiated with the final endpoint.
