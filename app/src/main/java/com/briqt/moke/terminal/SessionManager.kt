@@ -72,7 +72,7 @@ class TermSession internal constructor(
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
     internal val attachmentInputTracker = AttachmentInputTracker { revision ->
-        if (transport is KernelSshTransport) transport.paneChanged(revision)
+        if (transport is KernelTransport) transport.paneChanged(revision)
     }
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
@@ -258,22 +258,12 @@ class SessionManager internal constructor(
         val observer = nonce.takeIf { !host.isTelnet && (mosh || actualIntent != TmuxIntent.None || observeTmux) }
         val transport = when {
             refusal != null -> RefusedTransport(refusal)
-            host.isTelnet -> TelnetTransport(
-                host = host, context = appContext, jumpHost = jumpHost, network = network,
-                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
-            )
-            mosh -> MoshTransport(
-                host, appContext, jumpHost, command, network, onRecovery,
-                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer,
-            )
-            else -> KernelSshTransport(
-                host = host, context = appContext, jumpHost = jumpHost, network = network,
-                expectedEpoch = scopeKey.networkEpoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
-                observerNonce = observer, observeDefaultShell = observeTmux,
-            )
+            host.isTelnet -> telnetTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery)
+            mosh -> moshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer)
+            else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux)
         }
         controller.engineId = id
-        val factory = if (transport is KernelSshTransport) transport else VtEngine
+        val factory = if (transport is KernelTransport) transport else VtEngine
         val session = TerminalSession(transport, 2000, controller, factory)
         // mosh 只同步屏幕：留在主屏，让画过的内容沉进本地历史，滑动才看得到（见 setMokeIgnoreAltScreen）。
         if (mosh) session.setMokeIgnoreAltScreen(true)
@@ -307,7 +297,7 @@ class SessionManager internal constructor(
             }
         }
         when (transport) {
-            is KernelSshTransport -> transport.onEstablished = onUp
+            is KernelTransport -> transport.onEstablished = onUp
             is MoshTransport -> transport.onEstablished = onUp
             is TelnetTransport -> transport.onEstablished = onUp
         }
@@ -331,6 +321,31 @@ class SessionManager internal constructor(
         refreshDisplayTitles()
         return ts
     }
+
+    private fun telnetTransport(
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
+        onRecovery: (NetworkRecovery) -> Unit,
+    ): TerminalTransport = TelnetTransport(
+        host = host, context = appContext, jumpHost = jumpHost, network = network,
+        expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
+    )
+
+    private fun moshTransport(
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
+        onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?,
+    ): TerminalTransport = MoshTransport(
+        host, appContext, jumpHost, command, network, onRecovery,
+        expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, observerNonce = observer,
+    )
+
+    private fun sshTransport(
+        host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
+        onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?, observeTmux: Boolean,
+    ): TerminalTransport = KernelSshTransport(
+        host = host, context = appContext, jumpHost = jumpHost, network = network,
+        expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery, startupCommand = command,
+        observerNonce = observer, observeDefaultShell = observeTmux,
+    )
 
     internal fun routeMatches(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.matches(
         ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),

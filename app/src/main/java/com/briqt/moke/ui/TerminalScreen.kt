@@ -1011,7 +1011,7 @@ fun TerminalScreen(
                         showComposer = false
                         controller.showKeyboard()
                         if (text.isNotEmpty() || appendEnter) view.mokePrepareForUserInput()
-                        val terminal = ts.transport as? com.briqt.moke.terminal.KernelSshTransport
+                        val terminal = ts.transport as? com.briqt.moke.terminal.KernelTransport
                         if (terminal != null) {
                             terminal.submit(text, appendEnter)
                         } else scope.launch {
@@ -1191,7 +1191,7 @@ private fun KeyboardPanelOverlay(
 private fun sendKey(ts: TermSession, controller: TerminalController, mods: Modifiers, key: KeyId): Modifiers {
     val engine = ts.session.emulator as? VtEngine
     val input = ExtraInput(key, mods)
-    val terminal = ts.transport as? com.briqt.moke.terminal.KernelSshTransport
+    val terminal = ts.transport as? com.briqt.moke.terminal.KernelTransport
     if (terminal != null) {
         controller.view?.mokePrepareForUserInput()
         terminal.send(input.input())

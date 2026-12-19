@@ -63,7 +63,7 @@ internal abstract class TmuxBackend(
         val link = ts.tmux
         links[link.key] = link
         val registration = post(TmuxInput.Register(link.registration()))
-        if (ts.transport is KernelSshTransport) ts.transport.registration = registration
+        if (ts.transport is KernelTransport) ts.transport.registration = registration
     }
 
     fun registered(ts: TermSession) {
@@ -101,7 +101,7 @@ internal abstract class TmuxBackend(
     }
 
     fun ready(session: TermSession) {
-        if (session.usesMosh) links[session.scopeKey.core()]?.ready()
+        if (!session.tmuxReportedByKernel) links[session.scopeKey.core()]?.ready()
     }
 
     fun close(session: TermSession) {

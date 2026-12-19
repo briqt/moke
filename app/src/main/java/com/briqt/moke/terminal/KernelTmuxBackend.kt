@@ -86,7 +86,7 @@ internal class KernelTmuxBackend(
             item {
                 val ts = links[view.scope]?.session ?: return@item
                 ts.notePaneSample(view.pane?.sample())
-                if (packet.samples[i] > 0uL && ts.transport is KernelSshTransport) {
+                if (packet.samples[i] > 0uL && ts.transport is KernelTransport) {
                     withContext(Dispatchers.Main.immediate) { ts.transport.projectedSample(packet.samples[i]) }
                 }
             }

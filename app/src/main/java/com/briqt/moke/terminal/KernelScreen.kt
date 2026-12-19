@@ -10,7 +10,7 @@ import kotlinx.coroutines.*
 
 /** Main-thread projection. Native mutation, input encoding and replies belong to the session. */
 internal class KernelScreen(
-    private val transport: KernelSshTransport,
+    private val transport: KernelTransport,
     private val session: TerminalSession,
     private var client: TerminalSessionClient,
     var size: VtSize,

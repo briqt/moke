@@ -53,7 +53,7 @@ internal class RustTmuxSession(
         if (session.isClosedByUser) return
         if (session.transport is RefusedTransport) {
             view.update { it.copy(phase = TmuxPhase.ERROR, presence = TmuxPresence.Ended()) }
-        } else if (supported && ((session.transport as? KernelSshTransport)?.admitted != true)) {
+        } else if (supported && !session.tmuxReportedByKernel) {
             commands.post(TmuxInput.Eof(key))
         }
     }
