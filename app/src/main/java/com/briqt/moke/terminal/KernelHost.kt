@@ -165,6 +165,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private class Work(val owner: HostAttempt?) {
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
+        @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
     }
     private val work = ConcurrentHashMap<OperationId, Work>()
 
@@ -175,6 +176,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     private suspend fun release(id: RequestId) {
         val item = work[id.owner] ?: return
+        item.relay?.let { relay ->
+            withContext(cleanup) { app.networks.closeRelay(relay) }
+            item.relay = null
+        }
         val ticket = item.ticket ?: return
         withContext(cleanup) {
             try {
@@ -203,7 +208,11 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     else -> storage
                 }
                 withContext(pool) {
-                    checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }) {
+                    val relays = object : RelayBook {
+                        override fun keep(relay: com.briqt.moke.net.UdpRelay) { task.relay = relay }
+                        override fun find(resource: ULong) = work[OperationId(op.instance, resource)]?.relay
+                    }
+                    checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }, relays) {
                         scope.launch { runCatching { kernel.dismissApproval(op) } }
                     }
                 }
@@ -249,8 +258,14 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     }
 }
 
+/** Relays held by the requests that opened them. */
+internal interface RelayBook {
+    fun keep(relay: com.briqt.moke.net.UdpRelay)
+    fun find(resource: ULong): com.briqt.moke.net.UdpRelay?
+}
+
 internal class HostAttempt(
-    private val app: MokeApplication,
+    internal val app: MokeApplication,
     private val access: ConnectionAccess,
     val binding: ConnectionBinding,
     private val cancelApproval: () -> Unit,
@@ -283,7 +298,7 @@ internal class HostAttempt(
 
     /** [dismissed] tells the kernel which request's approval prompt the user dismissed. */
     fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
-               dismissed: () -> Unit = {}): HostAnswer {
+               relays: RelayBook, dismissed: () -> Unit = {}): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
         fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
         try {
@@ -370,9 +385,33 @@ internal class HostAttempt(
                     approval = null
                     HostAnswer.Done
                 }
-                // No link asks for these yet.
-                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> HostAnswer.Failed
+                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)
             }
         } finally { release() }
+    }
+}
+
+/** Platform answers for a datagram link through a network. */
+private fun HostAttempt.answerMosh(request: HostRequest, resource: ULong, relays: RelayBook): HostAnswer {
+    val network = requireNotNull(binding.route.network)
+    return when (request) {
+        HostRequest.Resolve -> {
+            revalidate()
+            check(network.kind == NetworkKind.TAILSCALE)
+            val target = binding.route.host
+            HostAnswer.Resolved(app.networks.resolveTarget(network, target.host, target.port))
+        }
+        is HostRequest.RelayOpen -> {
+            revalidate()
+            val relay = app.networks.openRelay(network, request.target)
+            relays.keep(relay)
+            HostAnswer.Relay(resource, relay.localPort.toUShort())
+        }
+        is HostRequest.RelayStart -> {
+            val relay = checkNotNull(relays.find(request.resource))
+            app.networks.startRelay(relay, network, request.port.toInt(), request.key)
+            HostAnswer.Done
+        }
+        else -> HostAnswer.Failed
     }
 }
