@@ -289,15 +289,7 @@ async fn settle(
                 let script = remote::cleanup_command(&identity);
                 // Prefer a connection that is still authenticated; otherwise
                 // this guard's own root can still authenticate after the session.
-                let held = slot.take();
-                let route = match held.filter(|r| r.alive()) {
-                    Some(route) => Some(route),
-                    None => dialer.connect(false).await,
-                };
-                if let Some(route) = route {
-                    let _ = ssh::command(&route, &script).await;
-                    route.close();
-                }
+                slot::clean(slot.take(), || dialer.connect(false), script).await;
                 cell.report(Event::CleanedUp);
             }
             Effect::Settle => break,

@@ -628,6 +628,9 @@ mod control {
         traffic: AtomicBool,
         /// Commands that started, each holding its open.
         started: watch::Sender<usize>,
+        /// Refuses to open a channel for a script.
+        refuse: AtomicBool,
+        submitted: std::sync::Mutex<Vec<String>>,
     }
     impl Conn for Fake {
         fn alive(&self) -> bool {
@@ -660,6 +663,16 @@ mod control {
                 } else {
                     Ok(Some(script))
                 }
+            })
+        }
+        fn submit(self: Arc<Self>, script: String) -> Io<bool> {
+            Box::pin(async move {
+                if self.refuse.load(Ordering::Acquire) {
+                    return false;
+                }
+                // Sent, and with a stall its result stays unknown.
+                self.submitted.lock().unwrap().push(script);
+                true
             })
         }
     }
@@ -785,6 +798,39 @@ mod control {
         tokio::time::advance(Duration::from_secs(46)).await;
         tokio::task::yield_now().await;
         assert_eq!(fresh.closes.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cleanup_tries_a_fresh_connection_only_when_its_channel_never_opened() {
+        use super::super::slot::clean;
+        let script = || "cleanup".to_string();
+        let fresh = Arc::new(Fake::default());
+        let dials = AtomicUsize::new(0);
+        let dial = || {
+            dials.fetch_add(1, Ordering::AcqRel);
+            std::future::ready(Some(fresh.clone()))
+        };
+        // Refused: the script never left, so the fresh connection sends it.
+        let held = Arc::new(Fake::default());
+        held.refuse.store(true, Ordering::Release);
+        clean(Some(held.clone()), dial, script()).await;
+        assert_eq!(dials.load(Ordering::Acquire), 1);
+        assert_eq!(*fresh.submitted.lock().unwrap(), ["cleanup"]);
+        assert_eq!(held.closes.load(Ordering::Acquire), 1);
+        assert_eq!(fresh.closes.load(Ordering::Acquire), 1);
+        // Sent with an unknown result: never replayed.
+        let held = Arc::new(Fake::default());
+        held.stall.store(true, Ordering::Release);
+        clean(Some(held.clone()), dial, script()).await;
+        assert_eq!(dials.load(Ordering::Acquire), 1);
+        assert_eq!(*held.submitted.lock().unwrap(), ["cleanup"]);
+        // A dead connection is not tried at all.
+        let held = Arc::new(Fake::default());
+        held.dead.store(true, Ordering::Release);
+        clean(Some(held.clone()), dial, script()).await;
+        assert_eq!(dials.load(Ordering::Acquire), 2);
+        assert!(held.submitted.lock().unwrap().is_empty());
+        assert_eq!(fresh.submitted.lock().unwrap().len(), 2);
     }
 
     /// Polls `future` on this thread, which has no runtime of its own.

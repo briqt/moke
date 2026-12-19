@@ -24,6 +24,9 @@ pub(crate) trait Conn: Send + Sync + 'static {
     /// refused channel is a reply.
     fn run(self: Arc<Self>, script: String, permit: OwnedSemaphorePermit)
     -> Io<Result<Option<String>, ()>>;
+    /// Runs a script whose output nobody needs. `false` only when it
+    /// certainly never reached the server: its channel did not open.
+    fn submit(self: Arc<Self>, script: String) -> Io<bool>;
 }
 
 impl Conn for SshSession {
@@ -60,6 +63,36 @@ impl Conn for SshSession {
                 Ok(ExecOutcome::StillOpen) | Err(_) => Err(()),
             }
         })
+    }
+    fn submit(self: Arc<Self>, script: String) -> Io<bool> {
+        Box::pin(async move {
+            let Ok(channel) = self.open_exec().await else {
+                return false;
+            };
+            let _ = channel.run(&script, Duration::from_secs(10), false).await;
+            true
+        })
+    }
+}
+
+/// Runs a cleanup script at most once. Only a channel that certainly never
+/// opened on the held connection lets one fresh connection try again; a
+/// script that may have run is never sent twice.
+pub(crate) async fn clean<C: Conn, D: Future<Output = Option<Arc<C>>>>(
+    held: Option<Arc<C>>,
+    dial: impl FnOnce() -> D,
+    script: String,
+) {
+    if let Some(conn) = held {
+        let sent = conn.alive() && conn.clone().submit(script.clone()).await;
+        conn.close();
+        if sent {
+            return;
+        }
+    }
+    if let Some(conn) = dial().await {
+        conn.clone().submit(script).await;
+        conn.close();
     }
 }
 
