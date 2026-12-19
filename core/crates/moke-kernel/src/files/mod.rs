@@ -11,5 +11,5 @@ pub mod page;
 pub mod registry;
 pub mod remote;
 
-pub use fault::{Dialed, FileError, LocalKind};
+pub use fault::{Dialed, FileError, LocalRefusal};
 pub use registry::Registry;

@@ -5,6 +5,10 @@
 //! the replayable control batch.
 use crate::{
     control::*,
+    files::{
+        LocalRefusal,
+        local::{CreateKind, OpenMode},
+    },
     identity::{SessionNetworkEpoch, current_route},
     port::{Port, Unanswered},
 };
@@ -24,6 +28,7 @@ use tokio::sync::{oneshot, watch};
 /// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
 /// `Banner` and `Authenticated` serve one secure shell hop. `Resolve`,
 /// `RelayOpen` and `RelayStart` serve a datagram link through a network.
+/// File requests serve the local files of a file owner.
 #[derive(Clone)]
 pub enum HostRequest {
     Prepare,
@@ -72,6 +77,25 @@ pub enum HostRequest {
         port: u16,
         key: String,
     },
+    /// Opens a local file the user chose. Its descriptor is handed over.
+    FileOpen {
+        uri: String,
+        mode: OpenMode,
+    },
+    /// Creates a local file for the read `read` of the requesting root. Its
+    /// descriptor is handed over.
+    FileCreate {
+        kind: CreateKind,
+        read: u64,
+    },
+    /// The size, modification time and length of a local file now.
+    FileStat {
+        uri: String,
+    },
+    /// The result of the copy behind an adapted descriptor, once it ended.
+    FileFinish {
+        resource: u64,
+    },
 }
 
 #[allow(
@@ -119,6 +143,30 @@ pub enum HostAnswer {
         resource: u64,
         port: u16,
     },
+    /// A local file whose descriptor `fd` the host detached for this answer.
+    File {
+        resource: u64,
+        fd: i32,
+        /// Where the file actually is, which the provider may have chosen.
+        uri: String,
+        /// Names a private copy the host deletes unless it is received.
+        token: u64,
+        seekable: bool,
+        syncable: bool,
+        /// A pipe the host copies through; its result comes with a finish.
+        adapted: bool,
+        size: Option<u64>,
+        modified: Option<i64>,
+    },
+    Stat {
+        size: Option<u64>,
+        modified: Option<i64>,
+        length: Option<u64>,
+    },
+    /// The host refused a file request; nothing was handed over.
+    Refused {
+        reason: LocalRefusal,
+    },
     Done,
     Failed,
     Failure {
@@ -148,18 +196,32 @@ impl HostRequest {
                 )
                 | (Self::Resolve, A::Resolved { .. })
                 | (Self::RelayOpen { .. }, A::Relay { .. })
+                | (
+                    Self::FileOpen { .. } | Self::FileCreate { .. },
+                    A::File { .. } | A::Refused { .. }
+                )
+                | (Self::FileStat { .. }, A::Stat { .. } | A::Refused { .. })
+                | (Self::FileFinish { .. }, A::Done | A::Refused { .. })
         )
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
             Self::Verify { .. } => 150,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
+            // A provider may need the user or a slow network.
+            Self::FileOpen { .. } | Self::FileCreate { .. } | Self::FileStat { .. } => 300,
             _ => 30,
         })
     }
-    /// A gateway and a relay hand over a resource.
+    /// A gateway, a relay and an opened or created file hand over a resource.
     pub(crate) fn kind(&self) -> ReplyKind {
-        if matches!(self, Self::Gateway { .. } | Self::RelayOpen { .. }) {
+        if matches!(
+            self,
+            Self::Gateway { .. }
+                | Self::RelayOpen { .. }
+                | Self::FileOpen { .. }
+                | Self::FileCreate { .. }
+        ) {
             ReplyKind::Handle
         } else {
             ReplyKind::Permission
@@ -168,16 +230,21 @@ impl HostRequest {
 }
 
 impl HostAnswer {
-    /// How the control plane records this answer. A ticket or relay needs a resource.
+    /// How the control plane records this answer. A ticket, relay or file
+    /// needs a resource.
     pub(crate) fn report(&self) -> Option<PlatformReply> {
         Some(match self {
-            Self::Ticket { resource, .. } | Self::Relay { resource, .. } if *resource != 0 => {
+            Self::Ticket { resource, .. }
+            | Self::Relay { resource, .. }
+            | Self::File { resource, .. }
+                if *resource != 0 =>
+            {
                 PlatformReply::Offer {
                     resource: *resource,
                 }
             }
-            Self::Ticket { .. } | Self::Relay { .. } => return None,
-            Self::Failed | Self::Failure { .. } => PlatformReply::Abandoned,
+            Self::Ticket { .. } | Self::Relay { .. } | Self::File { .. } => return None,
+            Self::Failed | Self::Failure { .. } | Self::Refused { .. } => PlatformReply::Abandoned,
             _ => PlatformReply::Permission { granted: true },
         })
     }

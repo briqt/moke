@@ -9,7 +9,7 @@
 //! kept by serial, and the connection is aborted.
 use super::{
     fault::{Dialed, FileError},
-    local::{Create, Lane, Local, Opened},
+    local::{CreateKind, Lane, Local, Opened},
     registry::{Claim, Retained},
     remote::{Connection, Connector, Remote, RemoteFile, Stop, connect_owned},
 };
@@ -868,7 +868,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                     let reservation = self.lane.reserve(&self.owner)?;
                     let opened = self
                         .local
-                        .create(Create::Cache { format }, read, reservation)
+                        .create(CreateKind::Cache { format }, read, reservation)
                         .await?;
                     let token = opened.token;
                     let written = with_file(&*r, path, |file| {
@@ -918,7 +918,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
         let reservation = self.lane.reserve(&self.owner)?;
         let opened = self
             .local
-            .create(Create::Shared { name }, read, reservation)
+            .create(CreateKind::Shared { name }, read, reservation)
             .await?;
         let token = opened.token;
         let result = with_file(&*remote, path, |file| {
@@ -1006,7 +1006,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
             .map_err(|_| FileError::Cancelled)?;
             descriptor = back;
             written.map_err(|_| FileError::Local {
-                kind: super::fault::LocalKind::Other,
+                kind: super::fault::LocalRefusal::Other,
             })?;
             self.report(read, position as i64, total);
         }
@@ -1014,7 +1014,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
             .await
             .map_err(|_| FileError::Cancelled)?
             .map_err(|_| FileError::Local {
-                kind: super::fault::LocalKind::Other,
+                kind: super::fault::LocalRefusal::Other,
             })?;
         Ok(Some(position))
     }
@@ -1359,7 +1359,7 @@ mod tests {
     impl Local for Arc<TempLocal> {
         async fn create(
             &self,
-            _: Create,
+            _: CreateKind,
             _: u64,
             reservation: Reservation,
         ) -> Result<Opened, FileError> {

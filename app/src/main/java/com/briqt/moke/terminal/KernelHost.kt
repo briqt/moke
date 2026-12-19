@@ -29,6 +29,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private val network = Dispatchers.IO.limitedParallelism(4)
     private val storage = Dispatchers.IO.limitedParallelism(4)
     private val cleanup = Dispatchers.IO.limitedParallelism(2)
+    private val local = Dispatchers.IO.limitedParallelism(4)
+    /** Answers the file requests of file owners; without it they fail. */
+    @Volatile var fileRequests: FileRequests? = null
 
     suspend fun start(): Kernel = startup.withLock {
         running ?: applicationKernel().also { kernel ->
@@ -166,6 +169,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
+        /** A local descriptor an answer handed over, until the kernel takes it. */
+        @Volatile var handed: AutoCloseable? = null
     }
     private val work = ConcurrentHashMap<OperationId, Work>()
     private val reclaims = Reclaims(
@@ -182,6 +187,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     }
 
     private suspend fun release(item: Work) {
+        item.handed?.let { handed ->
+            item.handed = null
+            withContext(cleanup) { runCatching { handed.close() } }
+        }
         item.relay?.let { relay ->
             item.relay = null
             withContext(cleanup) { app.networks.closeRelay(relay) }
@@ -205,15 +214,19 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         if (work.putIfAbsent(op, task) != null) return
         scope.launch {
             val owner = task.owner
+            var file = false
             val response = try {
                 val job = checkNotNull(kernel.hostWork(item.id))
-                val pool = when (job.request) {
+                file = job.request.isFile()
+                if (file) withContext(local) {
+                    val files = fileRequests ?: return@withContext HostAnswer.Failed
+                    files.answer(item.source, op.serial, job) { task.handed = it }
+                } else withContext(when (job.request) {
                     is HostRequest.Verify -> Dispatchers.IO
                     is HostRequest.Gateway, HostRequest.Diagnostic, HostRequest.Resolve,
                     is HostRequest.RelayOpen, is HostRequest.RelayStart -> network
                     else -> storage
-                }
-                withContext(pool) {
+                }) {
                     val relays = object : RelayBook {
                         override fun keep(relay: com.briqt.moke.net.UdpRelay) { task.relay = relay }
                         override fun find(resource: ULong) = work[OperationId(op.instance, resource)]?.relay
@@ -223,11 +236,13 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     }
                 }
             } catch (failure: Exception) {
-                owner?.failed(failure) ?: HostAnswer.Failed
+                if (file) HostAnswer.Failed else owner?.failed(failure) ?: HostAnswer.Failed
             }
             val decision = kernel.answerHost(item.id, response)
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
             if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
+            // Only an accepted or refused offer leads to a handoff notice.
+            if (task.handed != null && (response !is HostAnswer.File || decision == Decision.INVALID)) release(item.id)
             reclaims.answered(op, response, decision)
         }
     }
@@ -330,7 +345,7 @@ internal class Reclaims(
      * reader registers the close. Any other answer tries once.
      */
     suspend fun answered(op: OperationId, answer: HostAnswer, decision: Decision) {
-        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket
+        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket || answer is HostAnswer.File
         if (!handedOver || decision == Decision.INVALID) attempt(op)
     }
 
@@ -376,6 +391,18 @@ private fun Notice.owner(): OperationId? = when (this) {
     is Notice.Result -> op
     is Notice.Terminal -> op
     is Notice.Tmux -> null
+}
+
+private fun HostRequest.isFile() = this is HostRequest.FileOpen || this is HostRequest.FileCreate ||
+    this is HostRequest.FileStat || this is HostRequest.FileFinish
+
+/** Answers the file requests of file owners. */
+internal interface FileRequests {
+    /**
+     * Answers [job] of the root [source]. An answer that hands over a descriptor names [resource] and registers
+     * the descriptor with [hand] as its last step; the host closes it unless the kernel takes it over.
+     */
+    suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer
 }
 
 /** Relays held by the requests that opened them. */
@@ -560,6 +587,9 @@ internal class HostAttempt(
                     HostAnswer.Done
                 }
                 HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)
+                // The file owner's host answers these.
+                is HostRequest.FileOpen, is HostRequest.FileCreate, is HostRequest.FileStat,
+                is HostRequest.FileFinish -> HostAnswer.Failed
             }
         } finally { release() }
     }

@@ -105,6 +105,7 @@ fn host_plane(
                             HostRequest::Resolve => "resolve".into(),
                             HostRequest::RelayOpen { .. } => "relay open".into(),
                             HostRequest::RelayStart { .. } => "relay start".into(),
+                            _ => "file".into(),
                         });
                         let answer = answer(&request);
                         assert_eq!(

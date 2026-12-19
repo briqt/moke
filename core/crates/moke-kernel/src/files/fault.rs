@@ -7,7 +7,7 @@ use moke_ssh::SshError;
 
 /// Why the host refused to hand over a local file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalKind {
+pub enum LocalRefusal {
     Denied,
     Missing,
     Unreadable,
@@ -21,7 +21,7 @@ pub enum FileError {
     /// dial's own failure when it recorded one, otherwise this error.
     Connect { error: SshError },
     Operation { error: SshError },
-    Local { kind: LocalKind },
+    Local { kind: LocalRefusal },
     /// A directory where a file was expected.
     Directory,
     /// The owner reached a quota or its retained results are full.
@@ -145,7 +145,7 @@ mod tests {
                 "operation" => FileError::operation(error(&row["error"])),
                 "directory" => FileError::Directory,
                 "local" => FileError::Local {
-                    kind: LocalKind::Other,
+                    kind: LocalRefusal::Other,
                 },
                 stage => panic!("unknown stage {stage}"),
             };

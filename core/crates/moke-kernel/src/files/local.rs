@@ -185,9 +185,16 @@ impl Drop for Descriptor {
     }
 }
 
+/// How the host opens a local file the user chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    Read,
+    ReadWrite,
+}
+
 /// A local file the kernel asks the host to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Create {
+pub enum CreateKind {
     /// A new download in the user's chosen tree, or the default directory.
     Download { name: String, tree: Option<String> },
     /// A private preview copy, received by its token.
@@ -218,7 +225,7 @@ pub struct Opened {
 pub trait Local: Send + Sync + 'static {
     fn create(
         &self,
-        kind: Create,
+        kind: CreateKind,
         read: u64,
         reservation: Reservation,
     ) -> impl Future<Output = Result<Opened, FileError>> + Send;

@@ -3,6 +3,10 @@
 
 //! Asynchronous application dispatch. Dropping an observer never cancels an operation.
 use moke_domain::EffectiveTarget;
+use moke_kernel::files::{
+    LocalRefusal,
+    local::{CreateKind, OpenMode},
+};
 use moke_kernel::platform::{HostAnswer, HostRequest};
 use moke_kernel::{
     control::*,
@@ -48,6 +52,42 @@ pub enum HostRequest {
         port: u16,
         key: String,
     },
+    FileOpen {
+        uri: String,
+        mode: OpenMode,
+    },
+    FileCreate {
+        kind: CreateKind,
+        read: u64,
+    },
+    FileStat {
+        uri: String,
+    },
+    FileFinish {
+        resource: u64,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum OpenMode {
+    Read,
+    ReadWrite,
+}
+
+#[uniffi::remote(Enum)]
+pub enum CreateKind {
+    Download { name: String, tree: Option<String> },
+    Cache { format: moke_domain::PreviewFormat },
+    Shared { name: String },
+}
+
+#[uniffi::remote(Enum)]
+pub enum LocalRefusal {
+    Denied,
+    Missing,
+    Unreadable,
+    Busy,
+    Other,
 }
 
 #[uniffi::remote(Enum)]
@@ -90,6 +130,25 @@ pub enum HostAnswer {
     Relay {
         resource: u64,
         port: u16,
+    },
+    File {
+        resource: u64,
+        fd: i32,
+        uri: String,
+        token: u64,
+        seekable: bool,
+        syncable: bool,
+        adapted: bool,
+        size: Option<u64>,
+        modified: Option<i64>,
+    },
+    Stat {
+        size: Option<u64>,
+        modified: Option<i64>,
+        length: Option<u64>,
+    },
+    Refused {
+        reason: LocalRefusal,
     },
     Done,
     Failed,
@@ -357,5 +416,19 @@ impl Kernel {
         after: u64,
     ) -> Result<Option<ViewBatch>, KernelError> {
         Ok(self.0.read(binding, after).await?)
+    }
+    /// The phase of the file owner admitted under `root`, if any. Taking
+    /// over after a lost admission receipt starts here.
+    pub async fn files_lookup(&self, root: OperationId) -> Option<Phase> {
+        crate::legacy::kernel().files.lookup(root)
+    }
+    /// Revokes the file owner of `root`.
+    pub async fn files_cancel(&self, root: OperationId) -> Option<Phase> {
+        crate::legacy::kernel().files.cancel(root)
+    }
+    /// Waits until the file owner of `root` reclaimed everything, then
+    /// forgets it. False when no owner was admitted under `root`.
+    pub async fn files_drain(&self, root: OperationId) -> bool {
+        crate::legacy::kernel().files.drain(root).await
     }
 }
