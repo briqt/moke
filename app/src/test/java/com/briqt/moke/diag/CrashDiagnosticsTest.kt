@@ -14,6 +14,7 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.system.measureTimeMillis
 
 class CrashDiagnosticsTest {
 
@@ -97,21 +98,21 @@ class CrashDiagnosticsTest {
         assertTrue(clean.contains("com.briqt.moke.ui.MokeViewModel.init(MokeViewModel.kt:120)"))
     }
 
-    @Test
+    // 线性实现处理每项输入只需毫秒级；灾难性回溯在 64 KiB 上慢出数量级：单个二次回溯模式即需十秒上下，
+    // 指数回溯不会结束。逐项 5 秒上限对两侧都留足余量，慢机不误报；用例超时让卡死直接失败而非无限等待。
+    @Test(timeout = 30_000)
     fun `sanitizer is immune to ReDoS on 64 KiB adversarial inputs`() {
-        val advPem = "-----BEGIN ".repeat(4000) + "A".repeat(20_000)
-        val advUnclosedPem = "-----BEGIN A-----".repeat(3800)
-        val advIpv6 = "[::%".repeat(8000)
-        val advDots = "a.".repeat(32_000) + "x"
-        val advHostSpaces = "host" + " ".repeat(60_000) + "!"
-        val startMs = System.currentTimeMillis()
-        CrashSanitizer.sanitize(advPem, maxChars = 32 * 1024)
-        CrashSanitizer.sanitize(advUnclosedPem, maxChars = 32 * 1024)
-        CrashSanitizer.sanitize(advIpv6, maxChars = 32 * 1024)
-        CrashSanitizer.sanitize(advDots, maxChars = 32 * 1024)
-        CrashSanitizer.sanitize(advHostSpaces, maxChars = 32 * 1024)
-        val elapsedMs = System.currentTimeMillis() - startMs
-        assertTrue("Sanitizer took too long (${elapsedMs}ms)", elapsedMs < 500L)
+        val inputs = mapOf(
+            "advPem" to "-----BEGIN ".repeat(4000) + "A".repeat(20_000),
+            "advUnclosedPem" to "-----BEGIN A-----".repeat(3800),
+            "advIpv6" to "[::%".repeat(8000),
+            "advDots" to "a.".repeat(32_000) + "x",
+            "advHostSpaces" to "host" + " ".repeat(60_000) + "!",
+        )
+        for ((name, input) in inputs) {
+            val elapsedMs = measureTimeMillis { CrashSanitizer.sanitize(input, maxChars = 32 * 1024) }
+            assertTrue("Sanitizer took ${elapsedMs}ms on $name", elapsedMs < 5_000L)
+        }
     }
 
     @Test
