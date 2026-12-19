@@ -14,7 +14,7 @@ use crate::{
 use moke_domain::{EffectiveTarget, RouteHost};
 use moke_ssh::{
     ConnectOptions, ExecOutcome, SftpAttrs, SftpClient, SftpEntry, SftpFile, SshConnect, SshError,
-    SshSession, Target, TailscaleAuthKind,
+    SshSession, TailscaleAuthKind, Target,
     runtime::SshExecutor,
     save::{SaveEvidence, SaveRequest, SaveResult},
 };
@@ -40,8 +40,11 @@ pub trait Remote: Send + Sync + 'static {
         flags: u32,
         mode: Option<u32>,
     ) -> impl Future<Output = Result<Self::File, SshError>> + Send;
-    fn mkdir(&self, path: &str, mode: Option<u32>)
-    -> impl Future<Output = Result<(), SshError>> + Send;
+    fn mkdir(
+        &self,
+        path: &str,
+        mode: Option<u32>,
+    ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn rmdir(&self, path: &str) -> impl Future<Output = Result<(), SshError>> + Send;
     fn remove(&self, path: &str) -> impl Future<Output = Result<(), SshError>> + Send;
     fn chmod(&self, path: &str, mode: u32) -> impl Future<Output = Result<(), SshError>> + Send;
@@ -51,8 +54,10 @@ pub trait Remote: Send + Sync + 'static {
         new: &str,
         overwrite: bool,
     ) -> impl Future<Output = Result<(), SshError>> + Send;
-    fn save_evidence(&self, path: &str)
-    -> impl Future<Output = Result<SaveEvidence, SshError>> + Send;
+    fn save_evidence(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = Result<SaveEvidence, SshError>> + Send;
     fn save_text(&self, request: SaveRequest) -> impl Future<Output = SaveResult> + Send;
     /// Standard output of a command that exits with status zero.
     fn exec(&self, command: &str) -> impl Future<Output = Option<String>> + Send;
@@ -64,10 +69,16 @@ pub trait Remote: Send + Sync + 'static {
 /// An open remote file. Its handle closes on its own path when dropped.
 pub trait RemoteFile: Send + Sync + 'static {
     /// An empty result is the end of the file.
-    fn read_at(&self, offset: u64, len: u32)
-    -> impl Future<Output = Result<Vec<u8>, SshError>> + Send;
-    fn write_at(&self, offset: u64, data: &[u8])
-    -> impl Future<Output = Result<(), SshError>> + Send;
+    fn read_at(
+        &self,
+        offset: u64,
+        len: u32,
+    ) -> impl Future<Output = Result<Vec<u8>, SshError>> + Send;
+    fn write_at(
+        &self,
+        offset: u64,
+        data: &[u8],
+    ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn set_len(&self, len: u64) -> impl Future<Output = Result<(), SshError>> + Send;
     fn stat(&self) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
     /// Waits for the server to confirm the close.
@@ -96,18 +107,46 @@ impl<R: Remote> Drop for Connection<R> {
     }
 }
 
-/// Dials one connection. Revoking `owner` asks the dial to stop; it still
-/// returns, possibly with a connection that was already established.
+/// Asks one dial to stop early, for a requester that left. Without a signal
+/// it never asks; a signal whose sender is gone does not ask either.
+#[derive(Clone, Default)]
+pub struct Stop(Option<watch::Receiver<bool>>);
+impl Stop {
+    pub fn on(signal: watch::Receiver<bool>) -> Self {
+        Self(Some(signal))
+    }
+    pub fn requested(&self) -> bool {
+        self.0.as_ref().is_some_and(|signal| *signal.borrow())
+    }
+    pub async fn wait(&self) {
+        if let Some(signal) = &self.0
+            && signal.clone().wait_for(|v| *v).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
+    }
+}
+
+/// Dials one connection. Revoking `owner` or `stop` asks the dial to stop;
+/// it still returns, possibly with a connection that was already
+/// established.
 pub trait Connector: Send + Sync + 'static {
     type Remote: Remote;
-    fn connect(&self, owner: Owner) -> impl Future<Output = Result<Self::Remote, Dialed>> + Send;
+    fn connect(
+        &self,
+        owner: Owner,
+        stop: Stop,
+    ) -> impl Future<Output = Result<Self::Remote, Dialed>> + Send;
 }
 
 /// Dials as a worker of `owner`. A connection that arrives after `owner` was
-/// revoked is closed once here, and its owner reclaims only afterwards.
+/// revoked or `stop` asked is closed once here, before any use, and its owner
+/// reclaims only afterwards.
 pub async fn connect_owned<C: Connector>(
     owner: &Owner,
     connector: &C,
+    stop: &Stop,
 ) -> Result<Connection<C::Remote>, Dialed> {
     let cancelled = || Dialed {
         error: SshError::Cancelled,
@@ -116,8 +155,8 @@ pub async fn connect_owned<C: Connector>(
     let Some(_worker) = owner.enter() else {
         return Err(cancelled());
     };
-    let connection = Connection::new(connector.connect(owner.clone()).await?);
-    if owner.phase() != Phase::Open {
+    let connection = Connection::new(connector.connect(owner.clone(), stop.clone()).await?);
+    if owner.phase() != Phase::Open || stop.requested() {
         drop(connection);
         return Err(cancelled());
     }
@@ -159,7 +198,7 @@ async fn halted(mut halt: watch::Receiver<bool>) {
 }
 
 impl<H: Handshake> Dialer<H> {
-    async fn dial(&self, owner: Owner) -> Result<H::Remote, Dialed> {
+    async fn dial(&self, owner: Owner, stop: Stop) -> Result<H::Remote, Dialed> {
         let (notices, mut progress) = mpsc::channel(4);
         let approval = DialApproval::new(&self.port);
         let platform = Arc::new(Platform {
@@ -186,7 +225,8 @@ impl<H: Handshake> Dialer<H> {
                         }
                     }
                 };
-                let HostAnswer::Commands { trust_wait, .. } = ask(HostRequest::Prepare).await? else {
+                let HostAnswer::Commands { trust_wait, .. } = ask(HostRequest::Prepare).await?
+                else {
                     return Err(SshError::Callback);
                 };
                 let route = self
@@ -214,6 +254,9 @@ impl<H: Handshake> Dialer<H> {
                     halt.send_replace(true);
                 }
                 _ = owner.cancelled(), if !*halt.borrow() => {
+                    halt.send_replace(true);
+                }
+                _ = stop.wait(), if !*halt.borrow() => {
                     halt.send_replace(true);
                 }
             }
@@ -245,8 +288,8 @@ impl<H: Handshake> Dialer<H> {
 
 impl<H: Handshake> Connector for Dialer<H> {
     type Remote = H::Remote;
-    async fn connect(&self, owner: Owner) -> Result<H::Remote, Dialed> {
-        self.dial(owner).await
+    async fn connect(&self, owner: Owner, stop: Stop) -> Result<H::Remote, Dialed> {
+        self.dial(owner, stop).await
     }
 }
 
@@ -415,7 +458,11 @@ mod tests {
         let dialing = tokio::spawn({
             let owner = owner.clone();
             let connector = fs.connector();
-            async move { connect_owned(&owner, &connector).await.map(|_| ()) }
+            async move {
+                connect_owned(&owner, &connector, &Stop::default())
+                    .await
+                    .map(|_| ())
+            }
         });
         fs.entered("connect", 1).await;
         owner.revoke();
@@ -428,10 +475,31 @@ mod tests {
         assert_eq!(owner.phase(), Phase::Reclaimed);
         // A connection that arrives in time closes once, when dropped.
         let owner = Owner::default();
-        let connection = connect_owned(&owner, &fs.connector()).await.unwrap();
+        let connection = connect_owned(&owner, &fs.connector(), &Stop::default())
+            .await
+            .unwrap();
         assert_eq!(fs.aborts(), 1);
         drop(connection);
         assert_eq!((fs.connections(), fs.aborts()), (2, 2));
+        // So does one that arrives after its requester asked the dial to stop.
+        let (leave, left) = watch::channel(false);
+        fs.hold("connect");
+        let dialing = tokio::spawn({
+            let owner = owner.clone();
+            let connector = fs.connector();
+            async move {
+                connect_owned(&owner, &connector, &Stop::on(left))
+                    .await
+                    .map(|_| ())
+            }
+        });
+        fs.entered("connect", 3).await;
+        leave.send_replace(true);
+        fs.release("connect");
+        let failure = dialing.await.unwrap().unwrap_err();
+        assert_eq!(failure.error, SshError::Cancelled);
+        assert_eq!((fs.connections(), fs.aborts()), (3, 3));
+        assert_eq!(owner.phase(), Phase::Open);
     }
 
     /// Shows an approval prompt, then waits for a halt or fails.
@@ -458,7 +526,11 @@ mod tests {
             Err(SshError::AuthFailed)
         }
         async fn open(&self, _: (), _: watch::Receiver<bool>) -> Result<FakeRemote, SshError> {
-            self.fs.connector().connect(Owner::default()).await.map_err(|d| d.error)
+            self.fs
+                .connector()
+                .connect(Owner::default(), Stop::default())
+                .await
+                .map_err(|d| d.error)
         }
     }
 
@@ -555,7 +627,11 @@ mod tests {
         let server = tokio::spawn(serve(port.clone(), host.clone(), false));
 
         // A dial that showed a prompt and failed dismisses that prompt.
-        let failed = dialer(false).connect(Owner::default()).await.err().unwrap();
+        let failed = dialer(false)
+            .connect(Owner::default(), Stop::default())
+            .await
+            .err()
+            .unwrap();
         assert_eq!(
             failed,
             Dialed {
@@ -574,7 +650,12 @@ mod tests {
         // A dismissal halts only the dial whose prompt it answers.
         let waiting = tokio::spawn({
             let dialer = dialer(true);
-            async move { dialer.connect(Owner::default()).await.err() }
+            async move {
+                dialer
+                    .connect(Owner::default(), Stop::default())
+                    .await
+                    .err()
+            }
         });
         let second = loop {
             if let Some(id) = host.lock().unwrap().prompts.get(1).copied() {
@@ -597,12 +678,37 @@ mod tests {
             host.lock().unwrap().asked[3..],
             ["prepare", "prompt", "authenticated"]
         );
+
+        // A requester that leaves stops its dial, which still settles its prompt.
+        let (leave, left) = watch::channel(false);
+        let leaving = tokio::spawn({
+            let dialer = dialer(true);
+            async move { dialer.connect(Owner::default(), Stop::on(left)).await.err() }
+        });
+        while host.lock().unwrap().prompts.len() < 3 {
+            tokio::task::yield_now().await;
+        }
+        leave.send_replace(true);
+        let stopped = tokio::time::timeout(Duration::from_secs(60), leaving)
+            .await
+            .expect("leaving halts the dial")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.error, SshError::Cancelled);
+        assert_eq!(
+            host.lock().unwrap().asked[6..],
+            ["prepare", "prompt", "authenticated"]
+        );
         server.abort();
 
         // A host failure is recorded with the dial it belongs to.
         let host = Arc::new(Mutex::new(Host::default()));
         let server = tokio::spawn(serve(port.clone(), host.clone(), true));
-        let refused = dialer(false).connect(Owner::default()).await.err().unwrap();
+        let refused = dialer(false)
+            .connect(Owner::default(), Stop::default())
+            .await
+            .err()
+            .unwrap();
         assert_eq!(
             refused,
             Dialed {

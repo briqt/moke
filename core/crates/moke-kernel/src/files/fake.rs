@@ -6,7 +6,7 @@
 //! aborts are counted.
 #![allow(dead_code, reason = "Each file owner's tests use a part of it.")]
 use super::fault::Dialed;
-use super::remote::{Connector, Remote, RemoteFile};
+use super::remote::{Connector, Remote, RemoteFile, Stop};
 use crate::executor::Owner;
 use moke_ssh::{
     IoKind, SftpAttrs, SftpEntry, SshError,
@@ -28,9 +28,17 @@ pub(crate) const FAILURE: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Node {
-    Dir { mode: u32 },
-    File { bytes: Vec<u8>, mode: u32, mtime: u32 },
-    Link { target: String },
+    Dir {
+        mode: u32,
+    },
+    File {
+        bytes: Vec<u8>,
+        mode: u32,
+        mtime: u32,
+    },
+    Link {
+        target: String,
+    },
 }
 
 #[derive(Default)]
@@ -126,11 +134,7 @@ impl Fs {
     }
     /// The next `op` fails with `error`.
     pub(crate) fn fail(&self, op: &'static str, error: SshError) {
-        self.state
-            .lock()
-            .unwrap()
-            .failures
-            .push_back((op, error));
+        self.state.lock().unwrap().failures.push_back((op, error));
     }
     /// The next dial fails with `failure`.
     pub(crate) fn fail_dial(&self, failure: Dialed) {
@@ -233,7 +237,7 @@ pub(crate) struct FakeConnector(Arc<Fs>);
 impl Connector for FakeConnector {
     type Remote = FakeRemote;
     /// Completes whether or not the owner was revoked meanwhile.
-    async fn connect(&self, _: Owner) -> Result<FakeRemote, Dialed> {
+    async fn connect(&self, _: Owner, _: Stop) -> Result<FakeRemote, Dialed> {
         self.0.barrier("connect", None).await;
         let scripted = self.0.state.lock().unwrap().dials.pop_front();
         if let Some(Err(failure)) = scripted {
@@ -288,7 +292,11 @@ impl Remote for FakeRemote {
         // The handle closes on its own path even when a page failed.
         self.fs.state.lock().unwrap().closed += 1;
         result?;
-        let prefix = if dir == "/" { "/".into() } else { format!("{dir}/") };
+        let prefix = if dir == "/" {
+            "/".into()
+        } else {
+            format!("{dir}/")
+        };
         let s = self.fs.state.lock().unwrap();
         Ok(s.nodes
             .iter()
@@ -430,7 +438,9 @@ impl Remote for FakeRemote {
         };
         let attrs = match self.fs.resolve(path) {
             Ok((_, node)) => Some(Fs::attrs(&node)),
-            Err(SshError::Sftp { status: NO_SUCH_FILE }) => None,
+            Err(SshError::Sftp {
+                status: NO_SUCH_FILE,
+            }) => None,
             Err(error) => return Err(error),
         };
         Ok(SaveEvidence {
@@ -526,7 +536,8 @@ impl RemoteFile for FakeFile {
     }
     async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
         self.step("write").await?;
-        self.fs.record(format!("write {} {offset}+{}", self.path, data.len()));
+        self.fs
+            .record(format!("write {} {offset}+{}", self.path, data.len()));
         let mut s = self.fs.state.lock().unwrap();
         let Some(Node::File { bytes, .. }) = s.nodes.get_mut(&self.path) else {
             return Err(status(NO_SUCH_FILE));

@@ -11,13 +11,12 @@ use super::{
     fault::{Dialed, FileError},
     local::{Create, Lane, Local, Opened},
     registry::{Claim, Retained},
-    remote::{Connection, Connector, Remote, RemoteFile, connect_owned},
+    remote::{Connection, Connector, Remote, RemoteFile, Stop, connect_owned},
 };
 use crate::executor::{Owner, Phase, Pools, Rejection, Work};
 use moke_domain::{
-    EntryKind, PreviewFormat, PreviewRead, entry_kind,
-    join_remote_path, permissions_text, plan_preview, remote_name, remote_parent,
-    safe_entry_name, trim_entry_name, valid_entry_name,
+    EntryKind, PreviewFormat, PreviewRead, entry_kind, join_remote_path, permissions_text,
+    plan_preview, remote_name, remote_parent, safe_entry_name, trim_entry_name, valid_entry_name,
 };
 use moke_ssh::{
     SftpAttrs, SshError,
@@ -219,6 +218,39 @@ impl Job {
             Self::Export { reply, .. } => reply.is_closed(),
             Self::Change { .. } => false,
         }
+    }
+}
+
+/// The requester of one streaming job. [Actor::streaming] marks it left;
+/// its signal also stops a dial the job started.
+struct Leave<'a> {
+    signal: watch::Sender<bool>,
+    /// Whether the requester is gone, before the mark.
+    gone: &'a (dyn Fn() -> bool + Sync),
+}
+impl<'a> Leave<'a> {
+    fn new(gone: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            signal: watch::Sender::new(false),
+            gone,
+        }
+    }
+    /// Checked between steps of the job.
+    fn left(&self) -> bool {
+        *self.signal.borrow()
+    }
+    /// Checked before a connection is used and before a retry.
+    fn active(&self) -> bool {
+        !self.left() && !(self.gone)()
+    }
+    fn mark(&self) {
+        self.signal.send_replace(true);
+    }
+    fn stop(&self) -> Stop {
+        Stop::on(self.signal.subscribe())
+    }
+    async fn wait(&self) {
+        self.stop().wait().await
     }
 }
 
@@ -457,14 +489,18 @@ impl<C: Connector, L: Local> Actor<C, L> {
         self.kept.lock().unwrap().finish(serial, Arc::new(result));
     }
 
-    async fn client(&self) -> Result<Arc<C::Remote>, FileError> {
+    /// The page's connection, dialing one if needed. A dial that `stop`
+    /// asked to end is cancelled, and a connection it made is closed before
+    /// it is installed.
+    async fn client(&self, stop: &Stop) -> Result<Arc<C::Remote>, FileError> {
         if !self.open() {
             return Err(FileError::Gone);
         }
         if let Some(link) = self.link.lock().unwrap().as_ref() {
             return Ok(link.remote());
         }
-        match connect_owned(&self.owner, &self.connector).await {
+        match connect_owned(&self.owner, &self.connector, stop).await {
+            Err(_) if stop.requested() => Err(FileError::Cancelled),
             Ok(connection) => {
                 self.dial_host.store(false, Ordering::Release);
                 let remote = connection.remote();
@@ -483,22 +519,31 @@ impl<C: Connector, L: Local> Actor<C, L> {
     }
 
     /// Runs `work`, reconnecting once for a failure a new connection may fix.
-    async fn browse<T, F, Fut>(&self, active: &(dyn Fn() -> bool + Sync), work: F) -> Result<T, FileError>
+    /// Work starts on a connection only while `active` holds.
+    async fn browse<T, F, Fut>(
+        &self,
+        active: &(dyn Fn() -> bool + Sync),
+        stop: &Stop,
+        work: F,
+    ) -> Result<T, FileError>
     where
         F: Fn(Arc<C::Remote>) -> Fut,
         Fut: Future<Output = Result<T, FileError>>,
     {
-        if !active() {
-            return Err(FileError::Cancelled);
-        }
-        let first = match self.client().await {
-            Ok(remote) => work(remote).await,
-            Err(error) => Err(error),
+        let attempt = async || {
+            if !active() {
+                return Err(FileError::Cancelled);
+            }
+            let remote = self.client(stop).await?;
+            if !active() {
+                return Err(FileError::Cancelled);
+            }
+            work(remote).await
         };
-        match first {
+        match attempt().await {
             Err(error) if self.retryable(&error, active) => {
                 self.retire();
-                work(self.client().await?).await
+                attempt().await
             }
             result => result,
         }
@@ -514,7 +559,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
         MF: Future<Output = Result<T, FileError>>,
     {
         let checked = async {
-            let remote = self.client().await?;
+            let remote = self.client(&Stop::default()).await?;
             let seen = precheck(remote.clone()).await?;
             Ok((remote, seen))
         };
@@ -522,7 +567,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
             Ok(checked) => checked,
             Err(error) if self.retryable(&error, &|| true) => {
                 self.retire();
-                let remote = self.client().await?;
+                let remote = self.client(&Stop::default()).await?;
                 let seen = precheck(remote.clone()).await?;
                 (remote, seen)
             }
@@ -534,12 +579,12 @@ impl<C: Connector, L: Local> Actor<C, L> {
     async fn serve(&self, job: Job) {
         match job {
             Job::Connect(reply) => {
-                let _ = reply.send(self.client().await.map(|_| ()));
+                let _ = reply.send(self.client(&Stop::default()).await.map(|_| ()));
             }
             Job::Home(reply) => {
                 let active = || !reply.is_closed();
                 let result = self
-                    .browse(&active, |r| async move {
+                    .browse(&active, &Stop::default(), |r| async move {
                         r.canonicalize(".").await.map_err(operation)
                     })
                     .await;
@@ -548,7 +593,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
             Job::Canonicalize(path, reply) => {
                 let active = || !reply.is_closed();
                 let result = self
-                    .browse(&active, |r| {
+                    .browse(&active, &Stop::default(), |r| {
                         let path = path.clone();
                         async move { r.canonicalize(&path).await.map_err(operation) }
                     })
@@ -557,18 +602,22 @@ impl<C: Connector, L: Local> Actor<C, L> {
             }
             Job::List(path, reply) => {
                 let active = || !reply.is_closed();
-                let result = self.browse(&active, |r| list(r, path.clone())).await;
+                let result = self
+                    .browse(&active, &Stop::default(), |r| list(r, path.clone()))
+                    .await;
                 let _ = reply.send(result);
             }
             Job::Stat(path, reply) => {
                 let active = || !reply.is_closed();
-                let result = self.browse(&active, |r| stat(r, path.clone())).await;
+                let result = self
+                    .browse(&active, &Stop::default(), |r| stat(r, path.clone()))
+                    .await;
                 let _ = reply.send(result);
             }
             Job::Inspect(path, reply) => {
                 let active = || !reply.is_closed();
                 let result = self
-                    .browse(&active, |r| {
+                    .browse(&active, &Stop::default(), |r| {
                         let path = path.clone();
                         async move { lstat_or_none(&*r, &path).await }
                     })
@@ -577,40 +626,49 @@ impl<C: Connector, L: Local> Actor<C, L> {
             }
             Job::Snapshot(path, reply) => {
                 let active = || !reply.is_closed();
-                let result = self.browse(&active, |r| snapshot(r, path.clone())).await;
+                let result = self
+                    .browse(&active, &Stop::default(), |r| snapshot(r, path.clone()))
+                    .await;
                 let _ = reply.send(result);
             }
             Job::Preview {
                 path,
                 confirmed,
                 read,
-                mut reply,
+                reply,
             } => {
-                let left = AtomicBool::new(false);
-                let work = self.preview(&path, confirmed, read, &left);
-                let result = self.streaming(&mut reply, &left, work).await;
-                let _ = reply.send(result);
+                let reply = Mutex::new(reply);
+                let gone = || reply.lock().unwrap().is_closed();
+                let leave = Leave::new(&gone);
+                let work = self.preview(&path, confirmed, read, &leave);
+                let result = self.streaming(&reply, &leave, work).await;
+                self.deliver(reply, result);
             }
-            Job::Tail(path, mut reply) => {
-                let left = AtomicBool::new(false);
-                let active = || !left.load(Ordering::Acquire);
-                let work = self.browse(&active, |r| tail(r, path.clone(), &left));
-                let result = self.streaming(&mut reply, &left, work).await;
-                let _ = reply.send(result);
+            Job::Tail(path, reply) => {
+                let reply = Mutex::new(reply);
+                let gone = || reply.lock().unwrap().is_closed();
+                let leave = Leave::new(&gone);
+                let active = || leave.active();
+                let stop = leave.stop();
+                let work = self.browse(&active, &stop, |r| tail(r, path.clone(), &leave));
+                let result = self.streaming(&reply, &leave, work).await;
+                self.deliver(reply, result);
             }
             Job::Export {
                 path,
                 name,
                 read,
-                mut reply,
+                reply,
             } => {
-                let left = AtomicBool::new(false);
-                let work = self.export(&path, name, read, &left);
-                let result = self.streaming(&mut reply, &left, work).await;
-                let _ = reply.send(result);
+                let reply = Mutex::new(reply);
+                let gone = || reply.lock().unwrap().is_closed();
+                let leave = Leave::new(&gone);
+                let work = self.export(&path, name, read, &leave);
+                let result = self.streaming(&reply, &leave, work).await;
+                self.deliver(reply, result);
             }
             Job::Probe(command, reply) => {
-                let result = match self.client().await {
+                let result = match self.client(&Stop::default()).await {
                     Ok(remote) => Ok(remote.exec(&command).await),
                     Err(error) => Err(error),
                 };
@@ -741,14 +799,12 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         confirmed: bool,
         read: u64,
-        left: &AtomicBool,
+        leave: &Leave<'_>,
     ) -> Result<Preview, FileError> {
-        let active = || !left.load(Ordering::Acquire);
-        if !active() {
-            return Err(FileError::Cancelled);
-        }
+        let active = || leave.active();
+        let stop = leave.stop();
         let snapshot = self
-            .browse(&active, |r| snapshot(r, path.to_owned()))
+            .browse(&active, &stop, |r| snapshot(r, path.to_owned()))
             .await?;
         if snapshot.is_dir() {
             return Err(FileError::Directory);
@@ -775,12 +831,12 @@ impl<C: Connector, L: Local> Actor<C, L> {
             PreviewRead::StreamMedia => false,
             PreviewRead::Probe => {
                 let probed = self
-                    .browse(&active, |r| {
+                    .browse(&active, &stop, |r| {
                         let snapshot = snapshot.clone();
                         let name = name.clone();
                         async move {
                             with_file(&*r, path, |file| {
-                                probe_text(file, snapshot, name, confirmed, read, self, left)
+                                probe_text(file, snapshot, name, confirmed, read, self, leave)
                             })
                             .await
                         }
@@ -797,14 +853,16 @@ impl<C: Connector, L: Local> Actor<C, L> {
                     }
                 }
             }
-            _ => return Err(operation(SshError::Protocol {
-                reason: "unexpected preview plan".into(),
-            })),
+            _ => {
+                return Err(operation(SshError::Protocol {
+                    reason: "unexpected preview plan".into(),
+                }));
+            }
         };
         // Each pass writes a new private copy; a failed pass's copy is
         // closed here and never named to the host.
         let stored = self
-            .browse(&active, |r| {
+            .browse(&active, &stop, |r| {
                 let format = plan.format;
                 async move {
                     let reservation = self.lane.reserve(&self.owner)?;
@@ -814,7 +872,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         .await?;
                     let token = opened.token;
                     let written = with_file(&*r, path, |file| {
-                        self.stream(file, opened, Some(plan.hard_bytes), read, size, left)
+                        self.stream(file, opened, Some(plan.hard_bytes), read, size, leave)
                     })
                     .await?;
                     Ok(written.map(|w| (w, token)))
@@ -847,13 +905,16 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         name: String,
         read: u64,
-        left: &AtomicBool,
+        leave: &Leave<'_>,
     ) -> Result<u64, FileError> {
-        // A requester that left never makes a connection.
-        if left.load(Ordering::Acquire) {
+        // A requester that left never makes a connection, nor uses one.
+        if !leave.active() {
             return Err(FileError::Cancelled);
         }
-        let remote = self.client().await?;
+        let remote = self.client(&leave.stop()).await?;
+        if !leave.active() {
+            return Err(FileError::Cancelled);
+        }
         let reservation = self.lane.reserve(&self.owner)?;
         let opened = self
             .local
@@ -861,30 +922,41 @@ impl<C: Connector, L: Local> Actor<C, L> {
             .await?;
         let token = opened.token;
         let result = with_file(&*remote, path, |file| {
-            self.stream(file, opened, None, read, -1, left)
+            self.stream(file, opened, None, read, -1, leave)
         })
         .await;
         result.map(|_| token)
     }
 
-    /// Runs a streaming job. A requester that leaves retires the connection
-    /// at once, waking a read blocked on it; the job still runs to its end,
-    /// local work included, and never dials again.
+    /// Runs a streaming job. A requester that leaves is seen before the job
+    /// steps again: the connection retires at once, waking a read blocked on
+    /// it, and a dial in flight is asked to stop. The job still runs to its
+    /// end, local work included, and never dials again.
     async fn streaming<T, U>(
         &self,
-        reply: &mut Reply<U>,
-        left: &AtomicBool,
+        reply: &Mutex<Reply<U>>,
+        leave: &Leave<'_>,
         work: impl Future<Output = T>,
     ) -> T {
         tokio::pin!(work);
+        let mut closed = std::future::poll_fn(|cx| reply.lock().unwrap().poll_closed(cx));
         loop {
             tokio::select! {
-                result = &mut work => return result,
-                _ = reply.closed(), if !left.load(Ordering::Acquire) => {
-                    left.store(true, Ordering::Release);
+                biased;
+                _ = &mut closed, if !leave.left() => {
+                    leave.mark();
                     self.retire();
                 }
+                result = &mut work => return result,
             }
+        }
+    }
+
+    /// A result the requester can no longer take retires the connection,
+    /// which may still be busy with what it left.
+    fn deliver<U>(&self, reply: Mutex<Reply<U>>, result: Result<U, FileError>) {
+        if reply.into_inner().unwrap().send(result).is_err() {
+            self.retire();
         }
     }
 
@@ -897,22 +969,24 @@ impl<C: Connector, L: Local> Actor<C, L> {
         limit: Option<i64>,
         read: u64,
         total: i64,
-        left: &AtomicBool,
+        leave: &Leave<'_>,
     ) -> Result<Option<u64>, FileError> {
-        let _permit = self
-            .pools
-            .acquire(Work::File, &self.owner)
-            .await
-            .map_err(|e| match e {
-                Rejection::Busy => FileError::Busy,
-                Rejection::Closed => FileError::Cancelled,
-            })?;
+        // A requester that leaves withdraws the wait for a permit.
+        let _permit = tokio::select! {
+            biased;
+            _ = leave.wait() => return Err(FileError::Cancelled),
+            permit = self.pools.acquire(Work::File, &self.owner) => permit,
+        }
+        .map_err(|e| match e {
+            Rejection::Busy => FileError::Busy,
+            Rejection::Closed => FileError::Cancelled,
+        })?;
         let syncable = opened.syncable;
         let mut descriptor = opened.descriptor;
         let mut position: u64 = 0;
         self.report(read, 0, total);
         loop {
-            if left.load(Ordering::Acquire) {
+            if leave.left() {
                 return Err(FileError::Cancelled);
             }
             let bytes = file.read_at(position, BUFFER).await.map_err(operation)?;
@@ -970,14 +1044,14 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     confirmed: bool,
     read: u64,
     actor: &Actor<C, L>,
-    left: &AtomicBool,
+    leave: &Leave<'_>,
 ) -> Result<Option<Preview>, FileError> {
     let size = snapshot.size();
     let first = plan_preview(&name, size, confirmed, None);
     let probe_bytes = first.probe_bytes as usize;
     let mut bytes = Vec::with_capacity(probe_bytes);
     while bytes.len() < probe_bytes {
-        if left.load(Ordering::Acquire) {
+        if leave.left() {
             return Err(FileError::Cancelled);
         }
         let chunk = file
@@ -989,7 +1063,7 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
         }
         bytes.extend_from_slice(&chunk);
     }
-    if left.load(Ordering::Acquire) {
+    if leave.left() {
         return Err(FileError::Cancelled);
     }
     let plan = plan_preview(&name, size, confirmed, Some(&bytes));
@@ -1020,7 +1094,7 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     let mut position = bytes.len() as i64;
     actor.report(read, position, size);
     loop {
-        if left.load(Ordering::Acquire) {
+        if leave.left() {
             return Err(FileError::Cancelled);
         }
         let chunk = file
@@ -1048,9 +1122,9 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
 async fn tail<R: Remote>(
     remote: Arc<R>,
     path: String,
-    left: &AtomicBool,
+    leave: &Leave<'_>,
 ) -> Result<Tail, FileError> {
-    if left.load(Ordering::Acquire) {
+    if leave.left() {
         return Err(FileError::Cancelled);
     }
     let snapshot = snapshot(remote.clone(), path.clone()).await?;
@@ -1064,11 +1138,14 @@ async fn tail<R: Remote>(
         let mut bytes = Vec::new();
         let mut remaining = limit;
         while remaining > 0 {
-            if left.load(Ordering::Acquire) {
+            if leave.left() {
                 return Err(FileError::Cancelled);
             }
             let chunk = file
-                .read_at(offset as u64 + bytes.len() as u64, remaining.min(BUFFER as i64) as u32)
+                .read_at(
+                    offset as u64 + bytes.len() as u64,
+                    remaining.min(BUFFER as i64) as u32,
+                )
                 .await
                 .map_err(operation)?;
             if chunk.is_empty() {
@@ -1077,7 +1154,7 @@ async fn tail<R: Remote>(
             remaining -= chunk.len() as i64;
             bytes.extend_from_slice(&chunk);
         }
-        if left.load(Ordering::Acquire) {
+        if leave.left() {
             return Err(FileError::Cancelled);
         }
         Ok(bytes)
@@ -1203,7 +1280,12 @@ async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, File
         }
         // SFTP v3 servers report an existing name as a generic failure.
         Err(SshError::Sftp { status }) if status == FAILURE => {
-            if lstat_or_none(&*remote, &path).await.ok().flatten().is_some() {
+            if lstat_or_none(&*remote, &path)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 return Ok(Changed::Exists);
             }
             return Err(operation(SshError::Sftp { status }));
@@ -1264,6 +1346,7 @@ mod tests {
         path::PathBuf,
         sync::atomic::AtomicU64,
         task::{Context, Waker},
+        time::Duration,
     };
     use tokio::runtime::Handle;
 
@@ -1284,11 +1367,7 @@ mod tests {
             let path = self.dir.join(token.to_string());
             let file = std::fs::File::create(&path).unwrap();
             Ok(Opened {
-                descriptor: Descriptor::adopt(
-                    OwnedFd::from(file),
-                    reservation,
-                    self.lane.clone(),
-                ),
+                descriptor: Descriptor::adopt(OwnedFd::from(file), reservation, self.lane.clone()),
                 resource: token,
                 uri: path.display().to_string(),
                 token,
@@ -1311,6 +1390,7 @@ mod tests {
         owner: Owner,
         page: Arc<Page>,
         local: Arc<TempLocal>,
+        pools: &'static Pools,
     }
     fn harness() -> Harness {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1343,6 +1423,7 @@ mod tests {
             owner,
             page: Arc::new(page),
             local,
+            pools,
         }
     }
     fn timeout() -> SshError {
@@ -1366,7 +1447,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn each_page_job_keeps_its_previous_retry_rule() {
-        let Harness { fs, page, local, .. } = harness();
+        let Harness {
+            fs, page, local, ..
+        } = harness();
         // A first connect is tried once.
         fs.fail_dial(Dialed {
             error: timeout(),
@@ -1412,29 +1495,54 @@ mod tests {
         // An export is tried once.
         fs.file("/home/u/f", b"abc");
         fs.fail("read", reset());
-        assert!(page.export("/home/u/f".into(), "f".into(), 1).await.is_err());
+        assert!(
+            page.export("/home/u/f".into(), "f".into(), 1)
+                .await
+                .is_err()
+        );
         let connections = fs.connections();
-        let token = page.export("/home/u/f".into(), "f".into(), 2).await.unwrap();
-        assert_eq!(std::fs::read(local.dir.join(token.to_string())).unwrap(), b"abc");
+        let token = page
+            .export("/home/u/f".into(), "f".into(), 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(local.dir.join(token.to_string())).unwrap(),
+            b"abc"
+        );
         // A change may reconnect for its precheck, but runs once.
         fs.fail("lstat", reset());
         fs.fail("mkdir", reset());
         let kept = page
-            .change(1, Change::Mkdir { path: "/home/u/d".into() })
+            .change(
+                1,
+                Change::Mkdir {
+                    path: "/home/u/d".into(),
+                },
+            )
             .await
             .unwrap();
         assert!(matches!(*kept, Err(FileError::Operation { .. })));
         assert_eq!((fs.calls("mkdir"), fs.connections()), (1, connections + 1));
         // The same serial returns the kept result and never runs again.
         let again = page
-            .change(1, Change::Mkdir { path: "/home/u/d".into() })
+            .change(
+                1,
+                Change::Mkdir {
+                    path: "/home/u/d".into(),
+                },
+            )
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&kept, &again));
         assert_eq!(fs.calls("mkdir"), 1);
         assert!(page.ack(1));
         let kept = page
-            .change(2, Change::Mkdir { path: "/home/u/d".into() })
+            .change(
+                2,
+                Change::Mkdir {
+                    path: "/home/u/d".into(),
+                },
+            )
             .await
             .unwrap();
         assert!(matches!(*kept, Ok(Changed::Done)));
@@ -1442,7 +1550,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn leaving_a_read_never_leaks_a_handle() {
-        let Harness { fs, page, local, .. } = harness();
+        let Harness {
+            fs, page, local, ..
+        } = harness();
         page.connect().await.unwrap();
         // A queued read whose requester left is skipped.
         fs.hold("canonicalize");
@@ -1481,17 +1591,22 @@ mod tests {
         let _ = preview.await;
         // The read is never released: leaving alone aborts the connection
         // under it, and the next job runs on a new one.
-        tokio::time::timeout(std::time::Duration::from_secs(60), page.stat(HOME.into()))
+        tokio::time::timeout(Duration::from_secs(60), page.stat(HOME.into()))
             .await
             .expect("leaving wakes the blocked read")
             .unwrap();
         let (opened, closed) = fs.handles();
-        assert_eq!((opened, closed, fs.aborts(), fs.connections()), (2, 2, 1, 2));
+        assert_eq!(
+            (opened, closed, fs.aborts(), fs.connections()),
+            (2, 2, 1, 2)
+        );
         fs.release("read");
         // The abandoned copy was closed and never named.
         assert_eq!(local.next.load(Ordering::Acquire), 1);
         // A completed preview names the copy it wrote.
-        let Preview::Stored { token, size, text, .. } = page
+        let Preview::Stored {
+            token, size, text, ..
+        } = page
             .preview("/home/u/a.png".into(), false, 4)
             .await
             .unwrap()
@@ -1522,7 +1637,9 @@ mod tests {
             },
         ];
         for (index, stage) in stages.into_iter().enumerate() {
-            let Harness { fs, owner, page, .. } = harness();
+            let Harness {
+                fs, owner, page, ..
+            } = harness();
             fs.file("/home/u/t.txt", b"old");
             page.connect().await.unwrap();
             let expected = format!("{stage:?}");
@@ -1547,15 +1664,20 @@ mod tests {
             let queued = tokio::spawn({
                 let page = page.clone();
                 async move {
-                    page.change(2, Change::Mkdir { path: "/home/u/q".into() })
-                        .await
+                    page.change(
+                        2,
+                        Change::Mkdir {
+                            path: "/home/u/q".into(),
+                        },
+                    )
+                    .await
                 }
             });
             tokio::task::yield_now().await;
             // Closing aborts the connection under the running save.
             owner.revoke();
             // Bounded: a save left on a live connection would wait forever.
-            let kept = tokio::time::timeout(std::time::Duration::from_secs(60), saving)
+            let kept = tokio::time::timeout(Duration::from_secs(60), saving)
                 .await
                 .expect("the save ends once its connection is aborted")
                 .unwrap()
@@ -1602,7 +1724,10 @@ mod tests {
                 .unwrap()
             }
         };
-        assert!(matches!(*delete(1, "/home/u/t", true, false).await, Ok(Changed::Done)));
+        assert!(matches!(
+            *delete(1, "/home/u/t", true, false).await,
+            Ok(Changed::Done)
+        ));
         let log = fs.log();
         let at = |entry: &str| log.iter().position(|l| l == entry).unwrap();
         assert!(at("remove /home/u/t/a/f") < at("rmdir /home/u/t/a"));
@@ -1618,7 +1743,10 @@ mod tests {
             Err(FileError::Operation { .. })
         ));
         assert_eq!(fs.calls("opendir"), opened);
-        assert!(matches!(fs.node("/home/u/v"), Some(crate::files::fake::Node::Link { .. })));
+        assert!(matches!(
+            fs.node("/home/u/v"),
+            Some(crate::files::fake::Node::Link { .. })
+        ));
         // Nor is a child that became a link after its directory was listed.
         fs.dir("/home/u/w");
         fs.dir("/home/u/w/c");
@@ -1631,16 +1759,24 @@ mod tests {
         fs.hold("lstat");
         fs.release("readdir");
         // The precheck looked once; this look is the one before entering the child.
-        fs.entered("lstat", looked + 2).await;
+        tokio::time::timeout(Duration::from_secs(60), fs.entered("lstat", looked + 2))
+            .await
+            .expect("the child is looked at again before it is entered");
         fs.link("/home/u/w/c", "/etc");
         fs.release("lstat");
-        assert!(matches!(*deleting.await.unwrap(), Err(FileError::Operation { .. })));
+        assert!(matches!(
+            *deleting.await.unwrap(),
+            Err(FileError::Operation { .. })
+        ));
         assert_eq!(fs.calls("opendir"), opened + 1);
         assert!(fs.node("/etc/passwd").is_some());
         assert!(!fs.log().iter().any(|l| l.contains("/etc")));
         // A link to a directory is removed itself.
         fs.link("/home/u/l", "/etc");
-        assert!(matches!(*delete(2, "/home/u/l", true, true).await, Ok(Changed::Done)));
+        assert!(matches!(
+            *delete(2, "/home/u/l", true, true).await,
+            Ok(Changed::Done)
+        ));
         assert_eq!(fs.log().last().unwrap(), "remove /home/u/l");
         assert!(fs.node("/etc").is_some());
         // 64 nested directories are deleted; 65 are refused before any removal.
@@ -1654,7 +1790,10 @@ mod tests {
             }
         };
         nest("/home/u/ok", 64);
-        assert!(matches!(*delete(3, "/home/u/ok", true, false).await, Ok(Changed::Done)));
+        assert!(matches!(
+            *delete(3, "/home/u/ok", true, false).await,
+            Ok(Changed::Done)
+        ));
         nest("/home/u/deep", 65);
         let before = fs.log().len();
         assert!(matches!(
@@ -1672,9 +1811,15 @@ mod tests {
             let page = page.clone();
             let name = name.to_owned();
             async move {
-                page.change(serial, Change::Create { dir: HOME.into(), name })
-                    .await
-                    .unwrap()
+                page.change(
+                    serial,
+                    Change::Create {
+                        dir: HOME.into(),
+                        name,
+                    },
+                )
+                .await
+                .unwrap()
             }
         };
         assert!(matches!(*create(6, "a/b").await, Ok(Changed::Invalid)));
@@ -1702,10 +1847,17 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_closed_page_finishes_every_accepted_change() {
-        let Harness { fs, owner, page, .. } = harness();
+        let Harness {
+            fs, owner, page, ..
+        } = harness();
         page.connect().await.unwrap();
         let kept = page
-            .change(1, Change::Mkdir { path: "/home/u/a".into() })
+            .change(
+                1,
+                Change::Mkdir {
+                    path: "/home/u/a".into(),
+                },
+            )
             .await
             .unwrap();
         // A sender holds a slot across the close, as an interrupted caller would.
@@ -1714,7 +1866,13 @@ mod tests {
         owner.revoke();
         // The entry refuses new work at once, even before the page drains.
         assert!(matches!(
-            page.change(3, Change::Mkdir { path: "/home/u/c".into() }).await,
+            page.change(
+                3,
+                Change::Mkdir {
+                    path: "/home/u/c".into()
+                }
+            )
+            .await,
             Err(FileError::Gone)
         ));
         assert_eq!(page.home().await, Err(FileError::Gone));
@@ -1725,9 +1883,11 @@ mod tests {
         assert_eq!(owner.phase(), Phase::Revoked);
         slot.send(Job::Change {
             serial: 2,
-            change: Change::Mkdir { path: "/home/u/b".into() },
+            change: Change::Mkdir {
+                path: "/home/u/b".into(),
+            },
         });
-        let late = tokio::time::timeout(std::time::Duration::from_secs(60), page.outcome(2))
+        let late = tokio::time::timeout(Duration::from_secs(60), page.outcome(2))
             .await
             .expect("an accepted change always ends")
             .unwrap();
@@ -1736,10 +1896,84 @@ mod tests {
         assert_eq!(fs.calls("mkdir"), 1);
         // Kept results stay readable after the close.
         let again = page
-            .change(1, Change::Mkdir { path: "/home/u/a".into() })
+            .change(
+                1,
+                Change::Mkdir {
+                    path: "/home/u/a".into(),
+                },
+            )
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&kept, &again));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_leaves_lets_go_of_its_dial_and_its_permit_wait() {
+        let Harness {
+            fs,
+            page,
+            local,
+            pools,
+            ..
+        } = harness();
+        fs.file("/home/u/f", b"abc");
+        // A content read that leaves during the dial stops it: the late
+        // connection is closed once, before any use.
+        fs.hold("connect");
+        let export = tokio::spawn({
+            let page = page.clone();
+            async move { page.export("/home/u/f".into(), "f".into(), 1).await }
+        });
+        fs.entered("connect", 1).await;
+        export.abort();
+        let _ = export.await;
+        fs.release("connect");
+        tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
+            .await
+            .expect("the next job runs")
+            .unwrap();
+        assert_eq!((fs.connections(), fs.aborts()), (2, 1));
+        assert_eq!(
+            (fs.calls("open"), local.next.load(Ordering::Acquire)),
+            (0, 0)
+        );
+        // Leaving while every file permit is busy elsewhere: the wait is
+        // withdrawn well before its limit, and the permits stay where they are.
+        let other = Owner::default();
+        let busy = [
+            pools.acquire(Work::File, &other).await.unwrap(),
+            pools.acquire(Work::File, &other).await.unwrap(),
+        ];
+        let export = tokio::spawn({
+            let page = page.clone();
+            async move { page.export("/home/u/f".into(), "f".into(), 2).await }
+        });
+        fs.entered("open", 1).await;
+        assert_eq!(local.next.load(Ordering::Acquire), 1);
+        export.abort();
+        let _ = export.await;
+        tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
+            .await
+            .expect("leaving withdraws the permit wait")
+            .unwrap();
+        let (opened, closed) = fs.handles();
+        assert_eq!((opened, closed, fs.calls("read")), (1, 1, 0));
+        drop(busy);
+
+        // A listing whose requester left during the dial keeps the
+        // connection for the next job but never starts on it.
+        let Harness { fs, page, .. } = harness();
+        fs.hold("connect");
+        let listing = tokio::spawn({
+            let page = page.clone();
+            async move { page.list(HOME.into()).await }
+        });
+        fs.entered("connect", 1).await;
+        listing.abort();
+        let _ = listing.await;
+        fs.release("connect");
+        page.stat(HOME.into()).await.unwrap();
+        assert_eq!((fs.calls("opendir"), fs.connections()), (0, 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1756,13 +1990,19 @@ mod tests {
         let entries = page.list("/home/u/big".into()).await.unwrap();
         assert_eq!(entries.len(), 5);
         // The listing itself is ready at once; each pending poll is one yield.
-        let remote = Arc::new(fs.connector().connect(Owner::default()).await.unwrap());
+        let remote = Arc::new(
+            fs.connector()
+                .connect(Owner::default(), Stop::default())
+                .await
+                .unwrap(),
+        );
         let mut listing = Box::pin(list(remote, "/home/u/big".into()));
         let mut polls = 0;
         let entries = loop {
             polls += 1;
-            if let std::task::Poll::Ready(result) =
-                listing.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            if let std::task::Poll::Ready(result) = listing
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
             {
                 break result.unwrap();
             }
