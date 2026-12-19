@@ -15,6 +15,8 @@ pub const PREVIEW_LIMIT: usize = 64 << 10;
 
 pub enum Local {
     /// Draws the sample once ready and again after every size marker.
+    /// Built through [`Local::preview`], which bounds the sample.
+    #[non_exhaustive]
     Preview(Vec<u8>),
     /// Fails at once with the generic failure line.
     Refused,
@@ -91,7 +93,9 @@ impl Link for Sample {
 mod tests {
     use super::super::fake::{bounded, op, port, ready, terminal, until};
     use super::*;
+    use moke_ssh::Pty;
     use moke_vt::{Point, Width};
+    use std::task::Poll;
 
     const E: &str = "\x1b";
 
@@ -307,6 +311,40 @@ mod tests {
             session.stop();
             until(&port, op(1), terminal(op(1))).await;
             assert!(port.dispose(op(1)).await.unwrap());
+
+            // On the link itself, input, replies and wire replies leave one
+            // pending read waiting; only a size marker draws the sample.
+            let link = Arc::new(Sample {
+                bytes: b"sample".to_vec(),
+                due: Notify::new(),
+            });
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut read = Arc::clone(&link).read();
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            let size = Pty {
+                cols: 80,
+                rows: 24,
+                px: 0,
+                py: 0,
+            };
+            for item in [
+                Write::Data(b"typed\r".to_vec(), Source::User),
+                Write::Data(format!("{E}[1;1R").into_bytes(), Source::Reply),
+                Write::Wire(b"wire".to_vec()),
+            ] {
+                let mut write = Arc::clone(&link).write(item);
+                assert!(matches!(write.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+                assert!(read.as_mut().poll(&mut cx).is_pending());
+            }
+            let mut write = Arc::clone(&link).write(Write::Resize {
+                size,
+                forced: false,
+            });
+            assert!(matches!(write.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+            match read.as_mut().poll(&mut cx) {
+                Poll::Ready(Ok(Received::Output(chunk))) => assert_eq!(chunk.display, b"sample"),
+                _ => panic!("the size marker drew nothing"),
+            }
         })
         .await;
     }
