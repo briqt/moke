@@ -545,6 +545,18 @@ impl SshSession {
         host: &str,
         port: u16,
     ) -> Result<crate::ByteStream, SshError> {
+        self.open_direct_tcpip_holding(host, port, ()).await
+    }
+
+    /// Opens a forwarding channel. `hold` stays with the pending open, also
+    /// after the caller stopped waiting, until the open completes or the
+    /// route ends.
+    pub async fn open_direct_tcpip_holding<T: Send + 'static>(
+        &self,
+        host: &str,
+        port: u16,
+        hold: T,
+    ) -> Result<crate::ByteStream, SshError> {
         // Keep receiving an outstanding OPEN after the caller times out. A late
         // confirmation then drops its ByteStream and sends CLOSE on this shared route.
         let handle = self.target.handle.clone();
@@ -552,6 +564,7 @@ impl SshSession {
         let host = host.to_owned();
         let executor = self.executor.clone();
         let open = self.executor.spawn(async move {
+            let _hold = hold;
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => Err(SshError::Cancelled),

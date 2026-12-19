@@ -73,6 +73,8 @@ impl SshHooks for Peer {
 struct Server {
     echo: Option<ChannelId>,
     controls: Option<Arc<Credits>>,
+    /// Forwarding opens to `unanswered` that never get a reply.
+    unanswered: Vec<server::ChannelOpenHandle>,
 }
 
 impl server::Handler for Server {
@@ -95,13 +97,17 @@ impl server::Handler for Server {
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: Channel<server::Msg>,
-        _: &str,
+        host: &str,
         _: u32,
         _: &str,
         _: u32,
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if host == "unanswered" {
+            self.unanswered.push(reply);
+            return Ok(());
+        }
         if let Some(controls) = &self.controls {
             controls.streams.lock().unwrap().push(channel.id());
         }
@@ -408,6 +414,35 @@ fn completed_forward_waits_for_peer_close_after_drop_but_eventually_closes() {
             ChannelRead::Data(b"pong".to_vec())
         );
         assert!(session.alive());
+    });
+}
+
+/// Reports when the holder lets go.
+struct Released(Option<tokio::sync::oneshot::Sender<()>>);
+impl Drop for Released {
+    fn drop(&mut self) {
+        let _ = self.0.take().map(|tx| tx.send(()));
+    }
+}
+
+#[test]
+fn a_pending_forward_open_keeps_its_hold_after_the_caller_leaves_until_the_route_ends() {
+    with_session(async |session| {
+        let (tx, mut released) = tokio::sync::oneshot::channel();
+        let mut opening =
+            Box::pin(session.open_direct_tcpip_holding("unanswered", 80, Released(Some(tx))));
+        // The caller starts the open and stops waiting before any reply.
+        tokio::select! {
+            biased;
+            _ = &mut opening => panic!("the open was never answered"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(opening);
+        let answered = session.open_direct_tcpip("test", 80).await.unwrap();
+        drop(answered);
+        assert!(released.try_recv().is_err());
+        session.close();
+        timeout(Duration::from_secs(5), released).await.unwrap().unwrap();
     });
 }
 
