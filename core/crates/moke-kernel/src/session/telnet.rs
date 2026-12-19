@@ -21,13 +21,7 @@ const READ: usize = 32 * 1024;
 pub struct TelnetControls(Engine);
 impl TelnetControls {
     pub fn new(charset: Charset, backspace: Backspace) -> Arc<Self> {
-        Arc::new(Self(Engine::new(
-            charset,
-            backspace,
-            80,
-            24,
-            "xterm-256color",
-        )))
+        Arc::new(Self(Engine::new(charset, backspace, "xterm-256color")))
     }
     pub fn set_charset(&self, charset: Charset) {
         self.0.set_charset(charset);
@@ -351,10 +345,10 @@ mod tests {
         assert_eq!(sent, InputResult::Accepted);
     }
     fn greeting() -> Vec<u8> {
-        Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "").build_initial_greeting()
+        Engine::new(Charset::Utf8, Backspace::Del, "").build_initial_greeting()
     }
     fn gb18030(text: &str) -> Vec<u8> {
-        Engine::new(Charset::Gb18030, Backspace::Del, 80, 24, "").encode_outbound(text.as_bytes())
+        Engine::new(Charset::Gb18030, Backspace::Del, "").encode_outbound(text.as_bytes())
     }
 
     #[tokio::test(start_paused = true)]

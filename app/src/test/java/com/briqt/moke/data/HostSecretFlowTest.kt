@@ -41,10 +41,10 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             com.briqt.moke.terminal.KernelTransport::class.java,
             com.briqt.moke.terminal.KernelSshTransport::class.java, com.briqt.moke.terminal.KernelTelnetTransport::class.java,
             com.briqt.moke.terminal.MoshTransport::class.java,
-            com.briqt.moke.terminal.TelnetTransport::class.java, com.briqt.moke.terminal.sftp.SftpSession::class.java,
+            com.briqt.moke.terminal.sftp.SftpSession::class.java,
             com.briqt.moke.ui.FilesUiState::class.java, com.briqt.moke.ui.UploadTarget::class.java,
             Screen.Edit::class.java, Screen.KeyEdit::class.java, Screen.NetworkEdit::class.java,
-            com.briqt.moke.net.NetworkSocket::class.java, TransferTask::class.java)
+            TransferTask::class.java)
         val forbidden = setOf(Host::class.java, KeyEntry::class.java, NetworkEntry::class.java)
         for (type in types) assertFalse(type.simpleName, type.declaredFields.any { it.type in forbidden })
         assertEquals(setOf("hostId", "directory", "destination", "operation"),

@@ -40,48 +40,6 @@ class SshConnector internal constructor(
         return RustSshHooks(appContext, access, binding, knownHosts, onNotice)
             .connect(dialHost.takeIf { direct != null }, trustWait, authOwner, heartbeat)
     }
-
-    internal class DirectTunnel(
-        val channel: RustDirectStream,
-        private val jump: RustSshConnection,
-    ) : AutoCloseable {
-        override fun close() {
-            try {
-                channel.close()
-            } finally {
-                jump.close()
-            }
-        }
-    }
-
-    /** Authenticate only the SSH hop, keeping the original Telnet binding for every route check. */
-    internal fun openDirectTunnel(
-        binding: ConnectionBinding,
-        authOwner: TailscaleSshAuth.Owner,
-    ): DirectTunnel {
-        val (target, jump, network) = binding.route
-        require(target.isTelnet && jump != null && !jump.isTelnet)
-        if (!validTailscaleSshRoute(jump, null, network)) {
-            throw SshIdentityException(appContext.localized(R.string.tailscale_ssh_auth_invalid_route))
-        }
-        val connection = RustSshHooks(appContext, access, binding, knownHosts, onNotice)
-            .connect(null, knownHosts.awaitsTrust(jump, network), authOwner, heartbeat = true)
-        // Cover the interval between authentication and publishing the open tunnel.
-        val release = authOwner.onCancel(connection::close)
-        try {
-            access.check(binding)
-            return DirectTunnel(connection.openDirectTcpip(target.host, target.port), connection)
-        } catch (failure: Throwable) {
-            connection.close()
-            throw failure
-        } finally {
-            release()
-        }
-    }
-
-    companion object {
-        const val CONNECT_TIMEOUT_MS = 15_000
-    }
 }
 
 internal fun KnownHosts.awaitsTrust(host: HostSummary, network: NetworkSummary?): Boolean =

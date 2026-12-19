@@ -72,9 +72,6 @@ struct State {
     sb_len: usize,
     sb_overflowed: bool,
 
-    columns: u16,
-    rows: u16,
-
     charset: Charset,
     backspace: Backspace,
 
@@ -93,8 +90,6 @@ impl Engine {
     pub fn new(
         initial_charset: Charset,
         initial_backspace: Backspace,
-        initial_columns: i32,
-        initial_rows: i32,
         terminal_type: &str,
     ) -> Self {
         let ascii_ttype: Vec<u8> = terminal_type
@@ -111,8 +106,6 @@ impl Engine {
                 sb_buf: [0u8; MAX_SB_BYTES],
                 sb_len: 0,
                 sb_overflowed: false,
-                columns: clamp_dim(initial_columns),
-                rows: clamp_dim(initial_rows),
                 charset: initial_charset,
                 backspace: initial_backspace,
                 inbound_gb_decoder: GB18030.new_decoder_without_bom_handling(),
@@ -159,46 +152,11 @@ impl Engine {
         st.backspace = next;
     }
 
-    pub fn encode_current_naws_if_enabled(&self) -> Vec<u8> {
-        let st = self.lock_state();
-        if st.local_opt[OPT_NAWS as usize] == OptState::Yes {
-            st.encode_naws()
-        } else {
-            Vec::new()
-        }
-    }
-
-    pub fn update_window_size(&self, new_columns: i32, new_rows: i32) -> Vec<u8> {
-        let mut st = self.lock_state();
-        let clamped_cols = clamp_dim(new_columns);
-        let clamped_rows = clamp_dim(new_rows);
-        let changed = clamped_cols != st.columns || clamped_rows != st.rows;
-        st.columns = clamped_cols;
-        st.rows = clamped_rows;
-        if !changed || st.local_opt[OPT_NAWS as usize] != OptState::Yes {
-            return Vec::new();
-        }
-        st.encode_naws()
-    }
-
-    pub fn process_inbound(&self, wire: &[u8], defer_naws_to_send_queue: bool) -> InboundChunk {
-        self.inbound(wire, defer_naws_to_send_queue, false)
-    }
-
-    /// Processes inbound bytes for a link that encodes window sizes itself
-    /// (see [`NawsGate`]). `naws_requested` holds only if the option is still
-    /// enabled at the end of the bytes, so a size requested and then refused
-    /// in one read is not reported.
+    /// Processes inbound bytes. Window sizes are encoded where they are
+    /// written (see [`NawsGate`]). `naws_requested` holds only if the option
+    /// is still enabled at the end of the bytes, so a size requested and then
+    /// refused in one read is not reported.
     pub fn receive(&self, wire: &[u8]) -> InboundChunk {
-        self.inbound(wire, true, true)
-    }
-
-    fn inbound(
-        &self,
-        wire: &[u8],
-        defer_naws_to_send_queue: bool,
-        enabled_only: bool,
-    ) -> InboundChunk {
         let mut st = self.lock_state();
         let mut clean_data = Vec::with_capacity(wire.len());
         let mut replies = Vec::new();
@@ -232,7 +190,7 @@ impl Engine {
                     };
                 }
                 ParseState::Do => {
-                    if st.handle_do(b, &mut replies, defer_naws_to_send_queue) {
+                    if st.handle_do(b, &mut replies) {
                         naws_requested = true;
                     }
                     st.parse_state = ParseState::Data;
@@ -283,7 +241,7 @@ impl Engine {
             }
         }
 
-        if enabled_only && st.local_opt[OPT_NAWS as usize] != OptState::Yes {
+        if st.local_opt[OPT_NAWS as usize] != OptState::Yes {
             naws_requested = false;
         }
         let terminal_utf8 = st.decode_clean_inbound(clean_data);
@@ -397,10 +355,6 @@ pub fn escape_raw_iac(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn clamp_dim(v: i32) -> u16 {
-    v.clamp(1, 65535) as u16
-}
-
 impl State {
     fn normalize_input_controls(&mut self, src: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(src.len() + 8);
@@ -512,7 +466,8 @@ impl State {
         out
     }
 
-    fn handle_do(&mut self, opt: u8, replies: &mut Vec<u8>, defer_naws: bool) -> bool {
+    /// Returns whether the peer asked for the window size.
+    fn handle_do(&mut self, opt: u8, replies: &mut Vec<u8>) -> bool {
         let supported = matches!(opt, OPT_SGA | OPT_TTYPE | OPT_NAWS | OPT_BINARY);
         let idx = opt as usize;
         if !supported {
@@ -524,29 +479,11 @@ impl State {
             OptState::No => {
                 self.local_opt[idx] = OptState::Yes;
                 write_cmd(replies, WILL, opt);
-                if opt == OPT_NAWS {
-                    if defer_naws {
-                        true
-                    } else {
-                        replies.extend_from_slice(&self.encode_naws());
-                        false
-                    }
-                } else {
-                    false
-                }
+                opt == OPT_NAWS
             }
             OptState::WantYes => {
                 self.local_opt[idx] = OptState::Yes;
-                if opt == OPT_NAWS {
-                    if defer_naws {
-                        true
-                    } else {
-                        replies.extend_from_slice(&self.encode_naws());
-                        false
-                    }
-                } else {
-                    false
-                }
+                opt == OPT_NAWS
             }
             OptState::Yes => false,
         }
@@ -615,10 +552,6 @@ impl State {
             replies.extend_from_slice(&[IAC, SE]);
         }
     }
-
-    fn encode_naws(&self) -> Vec<u8> {
-        naws(self.columns, self.rows)
-    }
 }
 
 fn write_escaped_byte(out: &mut Vec<u8>, b: u8) {
@@ -638,7 +571,7 @@ mod tests {
 
     #[test]
     fn proactive_greeting_and_rfc1143_never_loop() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, 120, 40, "xterm-256color");
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
         let greeting = engine.build_initial_greeting();
         assert_eq!(greeting.len(), 15);
 
@@ -650,50 +583,33 @@ mod tests {
             IAC, DO, OPT_ECHO, //
             IAC, WILL, 99,
         ];
-        let c1 = engine.process_inbound(&server_handshake, false);
+        let c1 = engine.receive(&server_handshake);
         assert!(c1.terminal_utf8.is_empty());
-        assert_eq!(
-            c1.wire_reply,
-            vec![
-                IAC, SB, OPT_NAWS, 0x00, 120, 0x00, 40, IAC, SE, //
-                IAC, WONT, OPT_ECHO, //
-                IAC, DONT, 99,
-            ]
-        );
+        assert_eq!(c1.wire_reply, [IAC, WONT, OPT_ECHO, IAC, DONT, 99]);
+        assert!(c1.naws_requested);
 
-        let duplicate = [IAC, DO, OPT_TTYPE, IAC, WILL, OPT_ECHO];
-        let c2 = engine.process_inbound(&duplicate, false);
-        assert!(c2.wire_reply.is_empty());
+        let duplicate = [IAC, DO, OPT_TTYPE, IAC, DO, OPT_NAWS, IAC, WILL, OPT_ECHO];
+        let c2 = engine.receive(&duplicate);
+        assert!(c2.wire_reply.is_empty() && !c2.naws_requested);
     }
 
     #[test]
-    fn ttype_subnegotiation_and_naws_255_escaping() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+    fn ttype_subnegotiation_answers_across_reads() {
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
         engine.build_initial_greeting();
-        engine.process_inbound(&[IAC, DO, OPT_TTYPE, IAC, DO, OPT_NAWS], false);
+        engine.receive(&[IAC, DO, OPT_TTYPE]);
 
-        assert!(
-            engine
-                .process_inbound(&[IAC, SB, OPT_TTYPE], false)
-                .wire_reply
-                .is_empty()
-        );
-        let reply = engine.process_inbound(&[1, IAC, SE], false).wire_reply;
+        assert!(engine.receive(&[IAC, SB, OPT_TTYPE]).wire_reply.is_empty());
+        let reply = engine.receive(&[1, IAC, SE]).wire_reply;
         let mut expected = vec![IAC, SB, OPT_TTYPE, 0];
         expected.extend_from_slice(b"xterm-256color");
         expected.extend_from_slice(&[IAC, SE]);
         assert_eq!(reply, expected);
-
-        let naws_255 = engine.update_window_size(255, 50);
-        assert_eq!(
-            naws_255,
-            vec![IAC, SB, OPT_NAWS, 0x00, 0xFF, 0xFF, 0x00, 50, IAC, SE]
-        );
     }
 
     #[test]
     fn gb18030_streaming_2byte_and_4byte_splits_preserve_text() {
-        let engine = Engine::new(Charset::Gb18030, Backspace::Del, 80, 24, "xterm-256color");
+        let engine = Engine::new(Charset::Gb18030, Backspace::Del, "xterm-256color");
         // Includes both 2-byte GBK Chinese and 4-byte GB18030 non-BMP emoji!
         let banner = "<SW-Core> 核心交换机端口状态：正常 🚀 (Uplink 10GE)\r\n";
         let (encoded_cow, _, had_errors) = GB18030.encode(banner);
@@ -701,10 +617,10 @@ mod tests {
 
         let mut decoded = Vec::new();
         for (idx, &b) in encoded_cow.iter().enumerate() {
-            let chunk = engine.process_inbound(&[b], false);
+            let chunk = engine.receive(&[b]);
             decoded.extend_from_slice(&chunk.terminal_utf8);
             if idx == 11 {
-                let nop = engine.process_inbound(&[0xFF, 0xF1], false);
+                let nop = engine.receive(&[0xFF, 0xF1]);
                 decoded.extend_from_slice(&nop.terminal_utf8);
             }
         }
@@ -713,7 +629,7 @@ mod tests {
 
     #[test]
     fn outbound_split_utf8_crlf_and_gb18030_roundtrip() {
-        let engine = Engine::new(Charset::Gb18030, Backspace::CtrlH, 80, 24, "xterm-256color");
+        let engine = Engine::new(Charset::Gb18030, Backspace::CtrlH, "xterm-256color");
         let input = "description 汇聚上联\u{007f}\rdisplay cur\r\n".as_bytes();
         // Feed 1 byte at a time across multi-byte UTF-8 and \r\n boundaries!
         let mut wire = Vec::new();
@@ -730,16 +646,16 @@ mod tests {
 
     #[test]
     fn subnegotiation_overflow_is_discarded_safely() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
         engine.build_initial_greeting();
-        engine.process_inbound(&[IAC, DO, OPT_TTYPE], false);
+        engine.receive(&[IAC, DO, OPT_TTYPE]);
 
         let mut huge_sb = vec![IAC, SB, OPT_TTYPE, TTYPE_SEND];
         huge_sb.extend(std::iter::repeat_n(b'A', MAX_SB_BYTES + 32));
         huge_sb.extend_from_slice(&[IAC, SE]);
         huge_sb.extend_from_slice(b"after");
 
-        let chunk = engine.process_inbound(&huge_sb, false);
+        let chunk = engine.receive(&huge_sb);
         assert!(chunk.wire_reply.is_empty());
         assert_eq!(chunk.terminal_utf8, b"after");
     }
@@ -773,7 +689,7 @@ mod tests {
 
     #[test]
     fn naws_request_survives_only_if_still_enabled() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
         let chunk = engine.receive(&[IAC, DO, OPT_NAWS, IAC, DONT, OPT_NAWS]);
         assert_eq!(chunk.wire_reply, [IAC, WILL, OPT_NAWS, IAC, WONT, OPT_NAWS]);
         assert!(!chunk.naws_requested);
@@ -784,7 +700,7 @@ mod tests {
         assert_eq!(chunk.wire_reply, [IAC, WONT, OPT_NAWS, IAC, WILL, OPT_NAWS]);
         assert!(chunk.naws_requested);
         // The greeting already offered the option: the first request needs no reply.
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, 80, 24, "xterm-256color");
+        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
         engine.build_initial_greeting();
         let chunk = engine.receive(&[IAC, DO, OPT_NAWS]);
         assert!(chunk.wire_reply.is_empty() && chunk.naws_requested);
