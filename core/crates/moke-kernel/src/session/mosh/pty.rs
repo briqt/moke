@@ -328,10 +328,15 @@ async fn write(master: &Master, bytes: &[u8]) -> Result<(), ClientError> {
             .writable()
             .await
             .map_err(|e| ClientError(e.to_string()))?;
+        let closed = ready.ready().is_write_closed();
         match ready.try_io(|fd| fd.get_ref().write(rest)) {
             Ok(Ok(n)) => rest = &rest[n..],
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Ok(Err(e)) => return Err(ClientError(e.to_string())),
+            // Once the other side is gone some systems refuse the bytes for
+            // good while the closed readiness never clears, so retrying would
+            // spin without ever yielding.
+            Err(_) if closed => return Err(ClientError("terminal closed".into())),
             Err(_) => {}
         }
     }

@@ -640,14 +640,50 @@ mod process {
         );
     }
 
-    #[tokio::test]
-    async fn quitting_a_client_that_ignores_it_kills_it_without_waiting_on_writes() {
+    /// A pending write that never yields would starve its own runtime, and
+    /// with it every bound inside the body, so the body runs on its own
+    /// thread and this waits for it with a bound of its own.
+    #[test]
+    fn quitting_a_client_that_ignores_it_kills_it_without_waiting_on_writes() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let body = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(quit_while_writing());
+            let _ = done.send(());
+        });
+        match finished.recv_timeout(Duration::from_secs(60)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the client's owner stopped making progress")
+            }
+            _ => {
+                if let Err(panic) = body.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        }
+    }
+
+    async fn quit_while_writing() {
         let record = Arc::new(Record::default());
-        let launcher = launcher("exec sleep 30", Duration::from_millis(200), Hooks::default());
+        // Like the packaged client, the child keeps its terminal raw and reads nothing.
+        let script = "stty raw -echo; printf R; exec sleep 30";
+        let launcher = launcher(script, Duration::from_millis(200), Hooks::default());
         let client = launcher
             .launch(launch(), Reclaim::new(record.clone()))
             .await
             .unwrap();
+        // Raw first: a canonical Linux terminal discards input past a full
+        // line, so a write there completes instead of staying pending.
+        let mut shown = Vec::new();
+        while !shown.contains(&b'R') {
+            match client.clone().next().await.unwrap() {
+                ClientEvent::Output(bytes) => shown.extend(bytes),
+                ClientEvent::Exited(code) => panic!("the child exited with {code}"),
+            }
+        }
         // A write that cannot drain stays pending while the client quits. Some
         // systems block a full master even when it is nonblocking, so only
         // Linux, where the product runs, holds one.
@@ -670,8 +706,15 @@ mod process {
         );
         // The descriptor stays open while the client is held.
         assert!(!record.0.borrow().contains(&Life::Reclaimed));
+        // Killing the child closed the only slave, which fails the pending
+        // write rather than leaving it to hang.
         #[cfg(target_os = "linux")]
-        assert!(writing.await.unwrap().is_err());
+        {
+            let written = tokio::time::timeout(Duration::from_secs(20), writing)
+                .await
+                .expect("the pending write still hangs");
+            assert!(written.unwrap().is_err());
+        }
         drop(client);
         assert_eq!(
             record.until(Life::Reclaimed).await,
