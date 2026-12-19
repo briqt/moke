@@ -1,0 +1,149 @@
+package com.briqt.moke.terminal
+
+import com.briqt.moke.core.uniffi.Admission
+import com.briqt.moke.core.uniffi.ControlBatch
+import com.briqt.moke.core.uniffi.Decision
+import com.briqt.moke.core.uniffi.Kernel
+import com.briqt.moke.core.uniffi.Notice
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.PlatformReply
+import com.briqt.moke.core.uniffi.ReplyKind
+import com.briqt.moke.core.uniffi.RequestId
+import com.briqt.moke.core.uniffi.applicationKernel
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Request disposal against the real kernel, with each interleaving fixed by barriers. */
+class ReclaimsTest {
+    private class Fixture(val kernel: Kernel, val instance: ULong, scope: CoroutineScope) {
+        private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
+        val disposed = ConcurrentHashMap<OperationId, AtomicInteger>()
+        val reclaimed = ConcurrentHashMap<OperationId, CompletableDeferred<Int>>()
+        private val counts = ConcurrentHashMap<OperationId, AtomicInteger>()
+        val reclaims = Reclaims(
+            scope,
+            owns = { true },
+            dispose = { op ->
+                kernel.dispose(op).also { if (it) disposed.getOrPut(op) { AtomicInteger() }.incrementAndGet() }
+            },
+            reclaimed = { op ->
+                val count = counts.getOrPut(op) { AtomicInteger() }.incrementAndGet()
+                reclaimed.getOrPut(op) { CompletableDeferred() }.complete(count)
+            },
+        )
+
+        fun returnedOnce(op: OperationId) =
+            disposed[op]?.get() == 1 && counts[op]?.get() == 1
+
+        suspend fun submit(kind: ReplyKind): OperationId {
+            val op = OperationId(instance, ++serial)
+            assertEquals(Admission.ACCEPTED, kernel.submit(op, kind, 1uL, 60_000uL))
+            return op
+        }
+
+        /** The control reader's order: count, handle, acknowledge, then dispose what became ready. */
+        suspend fun serve(handle: suspend (Notice) -> Unit = {}): ControlBatch {
+            val batch = kernel.nextControl()
+            val requests = reclaims.received(batch)
+            for (item in batch.items) handle(item)
+            assertTrue(kernel.ack(instance, batch.sequence))
+            reclaims.acknowledged(requests)
+            return batch
+        }
+
+        suspend fun request(op: OperationId): RequestId {
+            var id: RequestId? = null
+            serve { if (it is Notice.Request && it.id.owner == op) id = it.id }
+            return checkNotNull(id)
+        }
+
+        suspend fun alive(op: OperationId) = kernel.operation(op) != null
+    }
+
+    private fun withKernel(test: suspend Fixture.() -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            applicationKernel().use { Fixture(it, it.instance(), scope).test() }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun aSlowCloseKeepsTheRequestUntilItEndsWhileOtherRequestsAreServed() = withKernel {
+        val held = submit(ReplyKind.HANDLE)
+        val id = request(held)
+        assertEquals(Decision.ACCEPTED, kernel.reply(id, PlatformReply.Offer(42uL)))
+        serve()
+        // Release and Terminal come in one batch; the close hangs on a handshake.
+        assertNotNull(kernel.cancel(held))
+        val handshake = CompletableDeferred<Unit>()
+        val closes = AtomicInteger()
+        var closing: Job? = null
+        val batch = serve { item ->
+            if (item is Notice.Release && item.id.owner == held) {
+                closing = reclaims.close(held) {
+                    closes.incrementAndGet()
+                    handshake.await()
+                }
+                // A repeated notice reuses the close under way.
+                assertNull(reclaims.close(held) { closes.incrementAndGet() })
+            }
+        }
+        assertTrue(batch.items.any { it is Notice.Terminal && it.op == held })
+        assertNotNull(closing)
+        assertTrue("disposed before its close ended", alive(held))
+        assertFalse(reclaims.idle)
+        // Another request is answered and disposed meanwhile.
+        val other = submit(ReplyKind.PERMISSION)
+        serve { item ->
+            if (item is Notice.Request && item.id.owner == other) {
+                assertEquals(Decision.ACCEPTED, kernel.reply(item.id, PlatformReply.Permission(true)))
+                reclaims.attempt(other)
+            }
+        }
+        serve()
+        assertEquals(1, reclaimed.getValue(other).await())
+        assertFalse(alive(other))
+        assertTrue(alive(held))
+        handshake.complete(Unit)
+        assertEquals(1, reclaimed.getOrPut(held) { CompletableDeferred() }.await())
+        checkNotNull(closing).join()
+        assertFalse(alive(held))
+        assertEquals(1, closes.get())
+        assertTrue(returnedOnce(held) && returnedOnce(other))
+        assertTrue(reclaims.idle)
+    }
+
+    @Test(timeout = 30_000)
+    fun aFastCloseOfALateRejectedHandoffWaitsForItsBatchAndDisposesOnce() = withKernel {
+        val late = submit(ReplyKind.HANDLE)
+        val id = request(late)
+        // Revoked first: its Terminal batch is acknowledged while the answer is still out.
+        assertNotNull(kernel.cancel(late))
+        serve()
+        assertTrue(alive(late))
+        // The resource comes back afterwards and is refused in a later batch.
+        assertEquals(Decision.REJECTED, kernel.reply(id, PlatformReply.Offer(43uL)))
+        val batch = kernel.nextControl()
+        val requests = reclaims.received(batch)
+        val handoff = batch.items.filterIsInstance<Notice.Handoff>().single { it.id.owner == late }
+        assertFalse(handoff.accepted)
+        val closes = AtomicInteger()
+        // The close and the answer's attempt both finish before the batch is acknowledged.
+        checkNotNull(reclaims.close(late) { closes.incrementAndGet() }).join()
+        reclaims.attempt(late)
+        assertTrue("disposed before its batch was acknowledged", alive(late))
+        assertNull(reclaimed[late])
+        assertTrue(kernel.ack(instance, batch.sequence))
+        reclaims.acknowledged(requests)
+        assertEquals(1, reclaimed.getValue(late).await())
+        assertFalse(alive(late))
+        assertEquals(1, closes.get())
+        assertTrue(returnedOnce(late))
+        assertTrue(reclaims.idle)
+    }
+}

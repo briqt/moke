@@ -13,7 +13,6 @@ import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,7 +63,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
-    internal val idle get() = owners.isEmpty() && work.isEmpty() && multiplexer?.busy != true
+    internal val idle get() = owners.isEmpty() && work.isEmpty() && reclaims.idle && multiplexer?.busy != true
 
     suspend fun <T> admission(block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
@@ -167,26 +166,19 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
-        /** Set once what this request holds is being returned. */
-        val returning = AtomicBoolean()
     }
     private val work = ConcurrentHashMap<OperationId, Work>()
-    private val returns = Returns(scope)
+    private val reclaims = Reclaims(
+        scope,
+        owns = { it.serial shr 63 != 0uL },
+        dispose = { op -> checkNotNull(running).dispose(op) },
+        reclaimed = { op -> work.remove(op) },
+    )
 
-    private suspend fun retire(kernel: Kernel, op: OperationId) {
-        // Terminal may be acknowledged before a late offer and its rejected handoff.
-        if (kernel.dispose(op)) work.remove(op)
-    }
-
-    /**
-     * Returns what a request holds without holding up the control reader, then
-     * confirms the request once that is closed. `false` when the request has
-     * no work here.
-     */
-    private fun release(kernel: Kernel, id: RequestId): Boolean {
-        val item = work[id.owner] ?: return false
-        returns.launch(item.returning, close = { release(item) }, confirm = { retire(kernel, id.owner) })
-        return true
+    /** Returns what a request holds off the control reader; its disposal waits for that. */
+    private fun release(id: RequestId) {
+        val item = work[id.owner] ?: return
+        reclaims.close(id.owner) { release(item) }
     }
 
     private suspend fun release(item: Work) {
@@ -234,7 +226,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 owner?.failed(failure) ?: HostAnswer.Failed
             }
             kernel.answerHost(item.id, response)
-            retire(kernel, op)
+            reclaims.attempt(op)
         }
     }
 
@@ -242,16 +234,16 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private suspend fun consume(kernel: Kernel) {
         while (currentCoroutineContext().isActive) {
             val batch = kernel.nextControl()
-            val touched = mutableSetOf<OperationId>()
+            // Counted before anything in the batch can try to dispose them.
+            val requests = reclaims.received(batch)
             val ended = mutableSetOf<OperationId>()
             for (item in batch.items) {
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
                     is Notice.Interrupt -> work[item.id.owner]?.waiter?.cancel()
-                    is Notice.Handoff ->
-                        if (item.accepted || !release(kernel, item.id)) touched.add(item.id.owner)
-                    is Notice.Release -> if (!release(kernel, item.id)) touched.add(item.id.owner)
-                    is Notice.Terminal -> { touched.add(item.op); ended.add(item.op) }
+                    is Notice.Handoff -> if (!item.accepted) release(item.id)
+                    is Notice.Release -> release(item.id)
+                    is Notice.Terminal -> ended.add(item.op)
                     is Notice.Result -> Unit
                     is Notice.Tmux -> if (item.sequence > delivered) {
                         val delivery = checkNotNull(kernel.tmuxDelivery(item.sequence))
@@ -260,29 +252,117 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     }
                 }
             }
+            // The acknowledgement confirms delivery only; disposal waits for closes.
             check(kernel.ack(batch.instance, batch.sequence))
             for (op in ended) owners[op.serial]?.terminalAck?.complete(Unit)
-            for (op in touched) if (op.serial shr 63 != 0uL) retire(kernel, op)
+            reclaims.acknowledged(requests)
         }
     }
 }
 
 /**
- * Returns what control requests hold without stalling the one control reader.
- * Each request is returned at most once and confirmed only after its close
- * has finished.
+ * Disposes control requests, whichever path ends one: an acknowledged batch,
+ * a finished close or an answer. A request is disposed once, only after
+ * every batch that carried its notices was acknowledged and every close of
+ * what it held has finished. A refused disposal keeps the duty for the next
+ * of those events. Closes run off the control reader, and a repeated notice
+ * reuses the close already under way.
  */
-internal class Returns(private val scope: CoroutineScope) {
-    fun launch(claim: AtomicBoolean, close: suspend () -> Unit, confirm: suspend () -> Unit) {
-        if (!claim.compareAndSet(false, true)) return
-        scope.launch {
+internal class Reclaims(
+    private val scope: CoroutineScope,
+    private val owns: (OperationId) -> Boolean,
+    private val dispose: suspend (OperationId) -> Boolean,
+    private val reclaimed: (OperationId) -> Unit,
+) {
+    private class Duty {
+        var unacknowledged = 0
+        var closeStarted = false
+        var closing = false
+        var disposing = false
+        var again = false
+        var done = false
+    }
+    private val duties = ConcurrentHashMap<OperationId, Duty>()
+
+    val idle get() = duties.isEmpty()
+
+    /** The requests [batch] carries, counted until [acknowledged]. */
+    fun received(batch: ControlBatch): List<OperationId> =
+        batch.items.mapNotNull { it.owner() }.filter(owns).distinct().onEach { op ->
+            val duty = duties.computeIfAbsent(op) { Duty() }
+            synchronized(duty) { duty.unacknowledged++ }
+        }
+
+    /** After the batch of [requests] was acknowledged. */
+    suspend fun acknowledged(requests: List<OperationId>) {
+        for (op in requests) {
+            duties[op]?.let { synchronized(it) { it.unacknowledged-- } }
+            attempt(op)
+        }
+    }
+
+    /** Closes what [op] holds at most once, off the caller. `null` when nothing new started. */
+    fun close(op: OperationId, close: suspend () -> Unit): Job? {
+        val duty = duties[op] ?: return null
+        synchronized(duty) {
+            if (duty.closeStarted) return null
+            duty.closeStarted = true
+            duty.closing = true
+        }
+        return scope.launch {
             try {
                 close()
             } finally {
-                withContext(NonCancellable) { confirm() }
+                withContext(NonCancellable) {
+                    synchronized(duty) { duty.closing = false }
+                    attempt(op)
+                }
             }
         }
     }
+
+    /** Disposes [op] unless a batch or a close still holds it back. */
+    suspend fun attempt(op: OperationId) {
+        val duty = duties[op] ?: return
+        while (true) {
+            synchronized(duty) {
+                if (duty.disposing) {
+                    duty.again = true
+                    return
+                }
+                if (duty.done || duty.unacknowledged > 0 || duty.closing) return
+                duty.disposing = true
+                duty.again = false
+            }
+            val disposed = try {
+                dispose(op)
+            } catch (failure: Throwable) {
+                synchronized(duty) { duty.disposing = false }
+                throw failure
+            }
+            val retry = synchronized(duty) {
+                duty.disposing = false
+                duty.done = disposed
+                !disposed && duty.again
+            }
+            if (disposed) {
+                duties.remove(op, duty)
+                reclaimed(op)
+                return
+            }
+            if (!retry) return
+        }
+    }
+}
+
+private fun Notice.owner(): OperationId? = when (this) {
+    is Notice.Request -> id.owner
+    is Notice.Interrupt -> id.owner
+    is Notice.Handoff -> id.owner
+    is Notice.Release -> id.owner
+    is Notice.Result -> op
+    is Notice.Terminal -> op
+    is Notice.Tmux -> null
 }
 
 /** Relays held by the requests that opened them. */
