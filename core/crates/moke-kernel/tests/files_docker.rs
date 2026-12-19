@@ -1,0 +1,397 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! File pages against a disposable server. A scripted host answers the
+//! platform requests, hands over local files as descriptors and closes the
+//! ones the kernel did not take.
+use moke_domain::{EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost};
+use moke_kernel::{
+    Kernel,
+    control::*,
+    files::{
+        local::{CreateKind, HostFiles},
+        page::{Change, Changed, Kept, Page, Preview},
+        registry::Kind,
+        remote::{Dialer, SshHandshake},
+    },
+    platform::{HostAnswer, HostRequest},
+};
+use moke_ssh::save::{SaveRequest, SaveResult};
+use std::{
+    collections::HashMap,
+    env,
+    os::fd::IntoRawFd,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn target() -> EffectiveTarget {
+    let addr = env::var("MOKE_SSH_IT").unwrap();
+    let (host, port) = addr.rsplit_once(':').unwrap();
+    EffectiveTarget {
+        host: RouteHost {
+            id: "a".into(),
+            endpoint: RouteEndpoint {
+                address: host.into(),
+                port: port.parse().unwrap(),
+                username: env::var("MOKE_SSH_IT_USER").unwrap(),
+            },
+            telnet: false,
+            use_mosh: false,
+            auth: RouteAuth::Password,
+            jump_id: String::new(),
+            network_id: String::new(),
+        },
+        jump: None,
+        network: None,
+    }
+}
+
+/// Private copies the scripted host created, by token.
+type Copies = Arc<Mutex<HashMap<u64, PathBuf>>>;
+
+/// Answers every request of the kernel until the test ends.
+async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
+    let port = &kernel.port;
+    let mut next = 0u64;
+    loop {
+        let batch = port.next_control().await.unwrap();
+        for item in batch.items {
+            match item {
+                Notice::Request { id, .. } => {
+                    let Some((request, _)) = port.host_request(id).await.unwrap() else {
+                        continue;
+                    };
+                    let answer = match request {
+                        HostRequest::Prepare => HostAnswer::Commands {
+                            startup: None,
+                            login: String::new(),
+                            trust_wait: false,
+                        },
+                        HostRequest::Route {
+                            jump: false,
+                            approval: None,
+                        } => HostAnswer::Route {
+                            target: target(),
+                            epoch: 0,
+                        },
+                        HostRequest::Verify { jump: false, .. } => HostAnswer::Verified {
+                            trusted: true,
+                            changed: false,
+                            notice: None,
+                        },
+                        HostRequest::Authenticate { jump: false } => HostAnswer::Password {
+                            value: env::var("MOKE_SSH_IT_PASS").unwrap(),
+                        },
+                        HostRequest::Authenticated { approval: None } => HostAnswer::Done,
+                        HostRequest::FileCreate {
+                            kind: CreateKind::Cache { .. } | CreateKind::Shared { .. },
+                            ..
+                        } => {
+                            next += 1;
+                            let path = dir.join(next.to_string());
+                            let file = std::fs::File::create(&path).unwrap();
+                            copies.lock().unwrap().insert(next, path.clone());
+                            HostAnswer::File {
+                                resource: id.owner.serial,
+                                fd: file.into_raw_fd(),
+                                uri: path.display().to_string(),
+                                token: next,
+                                seekable: true,
+                                syncable: true,
+                                adapted: false,
+                                size: None,
+                                modified: None,
+                            }
+                        }
+                        _ => panic!("unexpected request"),
+                    };
+                    // Accepted: a descriptor is the kernel's unless a release follows.
+                    let decision = port.host_answer(id, answer).await.unwrap();
+                    assert_eq!(decision, Decision::Accepted);
+                }
+                Notice::Handoff {
+                    id,
+                    accepted: false,
+                    ..
+                }
+                | Notice::Release { id, .. } => {
+                    panic!("a handed-over file came back: {id:?}");
+                }
+                _ => {}
+            }
+        }
+        assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+    }
+}
+
+struct Fixture {
+    kernel: &'static Kernel,
+    root: OperationId,
+    page: Page,
+    copies: Copies,
+    dir: PathBuf,
+}
+impl Fixture {
+    fn open(serial: u64) -> Self {
+        let kernel: &'static Kernel = Box::leak(Box::new(Kernel::new()));
+        let dir =
+            env::temp_dir().join(format!("moke-files-it-{}-{serial}", kernel.port.instance()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copies = Copies::default();
+        kernel
+            .handle()
+            .spawn(host(kernel, dir.clone(), copies.clone()));
+        let root = OperationId {
+            instance: kernel.port.instance(),
+            serial,
+        };
+        let owner = kernel.files.admit(root, Kind::Page).unwrap();
+        let target = Arc::new(target());
+        let notice = Arc::new(Mutex::new(None));
+        let connector = Dialer {
+            port: kernel.port.clone(),
+            root,
+            target: target.clone(),
+            epoch: 0,
+            handshake: SshHandshake {
+                target,
+                executor: kernel.ssh.clone(),
+            },
+            notice: notice.clone(),
+        };
+        let local = HostFiles {
+            port: kernel.port.clone(),
+            root,
+            lane: kernel.lane.clone(),
+        };
+        let page = Page::open(
+            owner,
+            connector,
+            local,
+            kernel.lane.clone(),
+            &kernel.pools,
+            notice,
+            kernel.handle(),
+        )
+        .unwrap();
+        Self {
+            kernel,
+            root,
+            page,
+            copies,
+            dir,
+        }
+    }
+    fn run<T>(&self, work: impl Future<Output = T>) -> T {
+        self.kernel.handle().block_on(async {
+            tokio::time::timeout(Duration::from_secs(90), work)
+                .await
+                .expect("the page answers in time")
+        })
+    }
+    /// Closes the page and waits until its root reclaimed everything.
+    fn close(self) {
+        self.kernel.files.cancel(self.root);
+        let drained = self.run(self.kernel.files.drain(self.root));
+        assert!(drained);
+        assert!(self.kernel.files.is_empty());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn done(kept: &Kept) -> &Changed {
+    kept.as_ref().as_ref().expect("the change succeeds")
+}
+
+async fn remote(page: &Page, command: String) -> String {
+    page.probe(command)
+        .await
+        .unwrap()
+        .expect("the command succeeds")
+}
+
+#[test]
+#[ignore = "requires a local secure shell fixture"]
+fn page_lists_previews_renames_and_deletes() {
+    let fixture = Fixture::open(1);
+    let page = &fixture.page;
+    fixture.run(async {
+        let home = page.home().await.unwrap();
+        let dir = format!("{home}/files-{}", fixture.root.instance);
+        let kept = page
+            .change(1, Change::Mkdir { path: dir.clone() })
+            .await
+            .unwrap();
+        assert!(matches!(done(&kept), Changed::Done));
+        let kept = page
+            .change(
+                2,
+                Change::Create {
+                    dir: dir.clone(),
+                    name: "a.txt".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let Changed::Created(created) = done(&kept) else {
+            panic!("not created")
+        };
+        let path = created.path.clone();
+        let kept = page
+            .change(
+                3,
+                Change::Save {
+                    request: SaveRequest {
+                        path: path.clone(),
+                        expected: created.evidence.clone().unwrap(),
+                        bytes: b"hello\n".to_vec(),
+                        review_only: false,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            done(&kept),
+            Changed::Saved(SaveResult::Committed { .. })
+        ));
+        assert_eq!(
+            remote(page, format!("sha256sum {path} | cut -c1-12"))
+                .await
+                .trim(),
+            "5891b5b522d5"
+        );
+        let entries = page.list(dir.clone()).await.unwrap();
+        let entry = entries.iter().find(|e| e.name == "a.txt").unwrap();
+        assert_eq!((entry.size, entry.is_dir), (6, false));
+
+        // Small text is read into memory; media goes through a handed-over copy.
+        let Preview::Text { bytes, .. } = page.preview(path.clone(), false, 1).await.unwrap()
+        else {
+            panic!("not text")
+        };
+        assert_eq!(bytes, b"hello\n");
+        let media = format!("{dir}/b.png");
+        remote(
+            page,
+            format!("yes 0123456789 | head -c 70000 > {media} && echo ok"),
+        )
+        .await;
+        let Preview::Stored { token, size, .. } =
+            page.preview(media.clone(), false, 2).await.unwrap()
+        else {
+            panic!("not stored")
+        };
+        assert_eq!(size, 70000);
+        let copy = fixture.copies.lock().unwrap()[&token].clone();
+        let expected: Vec<u8> = b"0123456789\n"
+            .iter()
+            .copied()
+            .cycle()
+            .take(70000)
+            .collect();
+        assert!(std::fs::read(copy).unwrap() == expected);
+
+        // Rename keeps the content; deleting the directory takes everything.
+        let kept = page
+            .change(
+                4,
+                Change::Rename {
+                    parent: dir.clone(),
+                    current: "a.txt".into(),
+                    name: "c.txt".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let Changed::Path(renamed) = done(&kept) else {
+            panic!("not renamed")
+        };
+        assert_eq!(remote(page, format!("cat {renamed}")).await, "hello\n");
+        assert_eq!(
+            remote(page, format!("stat -c %a {renamed}"))
+                .await
+                .trim()
+                .len(),
+            3
+        );
+        let kept = page
+            .change(
+                5,
+                Change::Delete {
+                    path: dir.clone(),
+                    is_dir: true,
+                    is_link: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(done(&kept), Changed::Done));
+        assert_eq!(page.stat(dir).await.unwrap(), None);
+    });
+    fixture.close();
+}
+
+#[test]
+#[ignore = "requires a local secure shell fixture"]
+fn a_conflicting_save_is_not_written() {
+    let fixture = Fixture::open(2);
+    let page = &fixture.page;
+    fixture.run(async {
+        let home = page.home().await.unwrap();
+        let kept = page
+            .change(
+                1,
+                Change::Create {
+                    dir: home,
+                    name: format!("conflict-{}.txt", fixture.root.instance),
+                },
+            )
+            .await
+            .unwrap();
+        let Changed::Created(created) = done(&kept) else {
+            panic!("not created")
+        };
+        let path = created.path.clone();
+        let stale = created.evidence.clone().unwrap();
+        let save = |serial, bytes: &[u8]| {
+            page.change(
+                serial,
+                Change::Save {
+                    request: SaveRequest {
+                        path: path.clone(),
+                        expected: stale.clone(),
+                        bytes: bytes.to_vec(),
+                        review_only: false,
+                    },
+                },
+            )
+        };
+        let first = save(2, b"first").await.unwrap();
+        assert!(matches!(
+            done(&first),
+            Changed::Saved(SaveResult::Committed { .. })
+        ));
+        let second = save(3, b"second version").await.unwrap();
+        assert!(matches!(
+            done(&second),
+            Changed::Saved(SaveResult::Conflict { .. })
+        ));
+        assert_eq!(remote(page, format!("cat {path}")).await, "first");
+        let kept = page
+            .change(
+                4,
+                Change::Delete {
+                    path,
+                    is_dir: false,
+                    is_link: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(done(&kept), Changed::Done));
+    });
+    fixture.close();
+}
