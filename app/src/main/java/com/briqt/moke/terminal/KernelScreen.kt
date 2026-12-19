@@ -261,9 +261,6 @@ internal class KernelScreen(
         shown = null
         transport.close()
     }
-    override fun append(bytes: ByteArray, length: Int) = error("Session owns output")
-    override fun endOfInput() = Unit
-    override fun setMokeIgnoreAltScreen(ignore: Boolean) = Unit
     override fun getColumns() = size.columns
     override fun getRows() = size.rows
     override fun getTitle() = title
@@ -607,6 +604,5 @@ internal class KernelScreen(
     override fun encodeMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean): ByteArray? = null
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))
-    override fun formatPaste(text: String): String? = null
     override fun paste(text: String) = transport.send(VtInput.Paste(text))
 }

@@ -1,12 +1,7 @@
 package com.termux.terminal;
 
-import android.annotation.SuppressLint;
-import android.os.Handler;
-import android.os.Message;
-
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 传输无关的终端会话：把 {@link TerminalEngine}（解析/渲染状态）与一个 {@link TerminalTransport}
@@ -16,8 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 原类通过 JNI {@code forkpty} 绑定本地 PTY；moke 移除了本地 PTY / JNI 逻辑，改为面向
  * {@link TerminalTransport} 的网络会话。引擎由会话创建者注入，首次确定尺寸后构造，在传输启动前就绪。</p>
  *
- * <p>远端输出经 {@link ByteQueue} + 主线程 {@link Handler} 交给 emulator（沿用 termux 的线程模型：
- * 所有 emulator 操作都在主线程进行）。
+ * <p>远端输出由传输的所有者投影给引擎；会话只转发用户输入、尺寸与结束状态，所有回调都在主线程进行。
  */
 public class TerminalSession extends TerminalOutput {
 
@@ -60,21 +54,10 @@ public class TerminalSession extends TerminalOutput {
         }
     };
 
-    private static final int MSG_NEW_INPUT = 1;
-    private static final int MSG_TRANSPORT_FINISHED = 4;
-    /** {@link #MSG_TRANSPORT_FINISHED} 的 obj：连接建立前就失败（已写过失败说明，不再写结束行）。 */
-    private static final Object CONNECT_FAILED = new Object();
-
     public final String mHandle = UUID.randomUUID().toString();
 
     private final TerminalEngine.Factory engineFactory;
     TerminalEngine mEmulator;
-
-    /** 远端输出队列：传输读线程写入，主线程读出后喂给 {@link TerminalEngine#append}. */
-    // One wakeup drains the entire byte queue. Extra queued messages can otherwise
-    // monopolize the main thread well after a burst of terminal output.
-    private final AtomicBoolean mInputPending = new AtomicBoolean();
-    final ByteQueue mProcessToTerminalIOQueue = new ByteQueue(64 * 1024);
 
     /** 用于把 code point 编码为 UTF-8 再发送。 */
     private final byte[] mUtf8InputBuffer = new byte[5];
@@ -84,8 +67,6 @@ public class TerminalSession extends TerminalOutput {
 
     /** 应用为用户标识设置的会话名（连接名），非终端标题。 */
     public String mSessionName;
-
-    final Handler mMainThreadHandler = new MainThreadHandler();
 
     private final TerminalTransport mTransport;
     private final Integer mTranscriptRows;
@@ -102,9 +83,6 @@ public class TerminalSession extends TerminalOutput {
 
     private static final String LOG_TAG = "TerminalSession";
 
-    /** [moke] 见 {@link TerminalEngine#setMokeIgnoreAltScreen(boolean)}；emulator 惰性创建，先存在会话上。 */
-    private boolean mMokeIgnoreAltScreen = false;
-
     /**
      * [moke] 触摸滑过多少个行高发一格滚轮（远端程序收滚轮时用）。与 Termux、触控板一致：每滑过一行发一格。
      * 每格滚 1 行的程序正好跟手；vim 每格 3 行会偏快；tmux 翻历史每格 5 行会更快。
@@ -117,12 +95,6 @@ public class TerminalSession extends TerminalOutput {
         this.mTransport = transport;
         this.mTranscriptRows = transcriptRows;
         this.mClient = client;
-    }
-
-    /** [moke] mosh 会话专用：忽略备用屏切换。emulator 创建前后调用都生效。 */
-    public void setMokeIgnoreAltScreen(boolean ignore) {
-        mMokeIgnoreAltScreen = ignore;
-        if (mEmulator != null) mEmulator.setMokeIgnoreAltScreen(ignore);
     }
 
     public double getMokeWheelLineHeights() { return DEFAULT_WHEEL_LINE_HEIGHTS; }
@@ -163,49 +135,15 @@ public class TerminalSession extends TerminalOutput {
             onEngineFailure();
             return;
         }
-        mEmulator.setMokeIgnoreAltScreen(mMokeIgnoreAltScreen);
-        if (mEngineFailed) return;
         mEmulator.transportStarted();
         if (mEngineFailed) return;
         try {
             mTransport.start(this, columns, rows, cellWidthPixels, cellHeightPixels);
         } catch (Exception e) {
+            // Transports report their own failures; one that throws ends the session once.
             Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport start failed", e);
-            onTransportConnectFailed(String.valueOf(e.getMessage()));
+            onEngineFailure();
         }
-    }
-
-    /**
-     * [moke] 传输在**连接建立之前**失败时调用（任意线程）：写一行连接失败文案并结束会话。
-     *
-     * <p>与连上之后才断开（{@link #onTransportFinished}）分开上报：产品层据此区分"连不上"
-     * 和"会话结束"，前者要给出改配置的出路。异步建连的传输（SSH / mosh 引导都在后台线程里连）
-     * 失败时也必须走这里，而不是自己写一句再按普通结束上报。
-     *
-     * @param reason 失败原因；传 null 表示传输已自行写出更具体的说明，这里只上报、不再追加一行。
-     */
-    public void onTransportConnectFailed(String reason) {
-        StatusText text = sessionStatusText != null ? sessionStatusText : statusText;
-        String line = text.connectFailed(reason == null ? "" : reason);
-        if (reason != null) {
-            byte[] b = ("\r\n" + line + "\r\n").getBytes(StandardCharsets.UTF_8);
-            processToEmulator(b, b.length);
-        }
-        // 连不上不是「会话结束」：不再追加一行「会话结束，退出码 1」（那个退出码不属于任何远端进程）。
-        mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_TRANSPORT_FINISHED, CONNECT_FAILED));
-    }
-
-    /** 传输层收到远端字节后调用（任意线程）：入队并通知主线程喂给 emulator。 */
-    public void processToEmulator(byte[] buffer, int length) {
-        if (length <= 0) return;
-        if (mProcessToTerminalIOQueue.write(buffer, 0, length) && mInputPending.compareAndSet(false, true)) {
-            mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
-        }
-    }
-
-    /** 传输层在远端关闭/进程退出时调用（任意线程）。exitCode>0 视为退出码，<0 视为信号。 */
-    public void onTransportFinished(int exitCode) {
-        mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_TRANSPORT_FINISHED, exitCode));
     }
 
     /** 用户输入字节 -> 传输层（发往远端）。 */
@@ -216,17 +154,6 @@ public class TerminalSession extends TerminalOutput {
             mTransport.write(data, offset, count);
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport write error", e);
-        }
-    }
-
-    /** True once the input queue accepts this entire paste, without waiting for remote I/O. */
-    public boolean tryPaste(String text) {
-        if (mFinished || mEmulator == null) return false;
-        try {
-            String paste = mEmulator.formatPaste(text);
-            return paste != null && !mFinished && mTransport.tryWrite(paste.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            return false;
         }
     }
 
@@ -247,20 +174,10 @@ public class TerminalSession extends TerminalOutput {
         writeScroll(bytes, 0, bytes.length, token);
     }
 
-    /** Input events may arrive between attaching a session and its first size. */
+    /** Input events may arrive between attaching a session and its first size; those are dropped. */
     public void writeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown) {
-        if (mDisposed || mFinished) return;
-        int count;
-        if (mEmulator == null) {
-            try {
-                count = engineFactory.encodeBeforeSize(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
-            } catch (Exception | LinkageError error) {
-                onEngineFailure();
-                return;
-            }
-        } else {
-            count = mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
-        }
+        if (mDisposed || mFinished || mEmulator == null) return;
+        int count = mEmulator.encodeCharacter(codePoint, physical, controlDown, altDown, mUtf8InputBuffer);
         if (count > 0) write(mUtf8InputBuffer, 0, count);
     }
 
@@ -281,7 +198,7 @@ public class TerminalSession extends TerminalOutput {
         }
     }
 
-    /** 结束会话：关闭底层传输（幂等）。真正的 finished 状态由 transport 回调 onTransportFinished 置位。 */
+    /** 结束会话：关闭底层传输（幂等）。真正的结束状态由传输的所有者经 {@link #onProjectedEnd} 置位。 */
     public void finishIfRunning() {
         if (!mFinished) {
             try {
@@ -358,7 +275,6 @@ public class TerminalSession extends TerminalOutput {
         mEngineFailed = true;
         mFinished = true;
         mExitStatus = -1;
-        mProcessToTerminalIOQueue.close();
         try {
             mTransport.close();
         } catch (Exception e) {
@@ -376,7 +292,6 @@ public class TerminalSession extends TerminalOutput {
         mFinished = true;
         mExitStatus = code;
         if (code < 0 && sessionStatusText != null) sessionStatusText.connectFailed("");
-        mProcessToTerminalIOQueue.close();
         notifyFinished();
     }
 
@@ -389,52 +304,5 @@ public class TerminalSession extends TerminalOutput {
     @Override
     public void onColorsChanged() {
         if (mClient != null) mClient.onColorsChanged(this);
-    }
-
-    @SuppressLint("HandlerLeak")
-    class MainThreadHandler extends Handler {
-
-        final byte[] mReceiveBuffer = new byte[64 * 1024];
-
-        @Override
-        public void handleMessage(Message msg) {
-            if (mEngineFailed) return;
-            // Clear before reading so concurrent input can always schedule another drain.
-            if (msg.what == MSG_NEW_INPUT) mInputPending.set(false);
-            int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
-            if (bytesRead > 0 && mEmulator != null) {
-                mEmulator.append(mReceiveBuffer, bytesRead);
-                if (mEngineFailed) return;
-                notifyScreenUpdate();
-            }
-
-            if (msg.what == MSG_TRANSPORT_FINISHED) {
-                if (mFinished) return;
-                mFinished = true;
-
-                // 刷出队列里剩余的远端字节
-                int extra;
-                while ((extra = mProcessToTerminalIOQueue.read(mReceiveBuffer, false)) > 0 && mEmulator != null) {
-                    mEmulator.append(mReceiveBuffer, extra);
-                    if (mEngineFailed) return;
-                }
-
-                int exitCode = (msg.obj instanceof Integer) ? (Integer) msg.obj : 0;
-                mExitStatus = (msg.obj == CONNECT_FAILED) ? -1 : exitCode;
-                StatusText text = sessionStatusText != null ? sessionStatusText : statusText;
-                String desc = msg.obj == CONNECT_FAILED ? "" : "\r\n" + text.sessionEnded(exitCode) + "\r\n";
-                byte[] b = desc.getBytes(StandardCharsets.UTF_8);
-                if (mEmulator != null) {
-                    if (b.length > 0) mEmulator.append(b, b.length);
-                    if (mEngineFailed) return;
-                    mEmulator.endOfInput();
-                    if (mEngineFailed) return;
-                    notifyScreenUpdate();
-                }
-
-                mProcessToTerminalIOQueue.close();
-                notifyFinished();
-            }
-        }
     }
 }

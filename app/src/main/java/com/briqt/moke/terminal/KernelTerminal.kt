@@ -97,9 +97,6 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
         return engine
     }
 
-    override fun encodeBeforeSize(codePoint: Int, physical: Boolean, control: Boolean, alt: Boolean,
-                                  destination: ByteArray): Int = 0
-
     override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         if (closed.get() || !started.compareAndSet(false, true)) return
         val seed = KernelSeed(engine.id, text(), engine.size, engine.cursor(), TerminalColors.COLOR_SCHEME.mDefaultColors.toList())
