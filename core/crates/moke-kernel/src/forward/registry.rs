@@ -386,6 +386,22 @@ impl Registry {
         self.detach(effects);
     }
 
+    /// A lease for crate tests, borrowed under the current grant.
+    #[cfg(test)]
+    pub(crate) async fn lease(&self) -> Option<Lease> {
+        let (provider, openings) = {
+            let inner = self.lock();
+            let source = inner.source.as_ref()?;
+            (source.provider.clone(), source.openings.clone())
+        };
+        let (tunnel, hold) = provider.borrow().await?;
+        Some(Lease {
+            tunnel,
+            openings,
+            _hold: hold,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn granted(&self) -> bool {
         self.lock().source.is_some()

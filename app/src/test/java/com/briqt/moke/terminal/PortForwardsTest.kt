@@ -3,20 +3,8 @@ package com.briqt.moke.terminal
 import com.briqt.moke.data.Host
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import java.net.ServerSocket
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.CyclicBarrier
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.runBlocking
 
 class PortForwardsTest {
 
@@ -60,122 +48,6 @@ class PortForwardsTest {
     }
 
     @Test
-    fun `same port on different addresses keeps distinct listeners and stop is isolated`(): Unit = runBlocking {
-        val transport = RecordingForwardClient()
-        val forwards = PortForwards(transport)
-        val v4 = PortForwards.Target(8000, "127.0.0.1")
-        val v6 = PortForwards.Target(8000, "::1")
-        val default = PortForwards.Target(8000)
-        try {
-            val local4 = forwards.start(v4)
-            val local6 = forwards.start(v6)
-            val localDefault = forwards.start(default.port)
-            assertNotNull(local4)
-            assertNotNull(local6)
-            assertNotNull(localDefault)
-            assertEquals(3, setOf(local4, local6, localDefault).size)
-            assertEquals(local4, forwards.start(v4))
-            assertEquals(local6, forwards.start(v6))
-            assertEquals(localDefault, forwards.start(default))
-            assertEquals(listOf(v4, v6, default), transport.opened.toList())
-            assertEquals(listOf(v4, v6, default), forwards.entries.value.map { it.target })
-
-            forwards.stop(v4)
-            assertEquals(listOf(v6, default), forwards.entries.value.map { it.target })
-            assertEquals(local6, forwards.start(v6))
-            assertEquals(localDefault, forwards.start(default))
-            assertEquals(2, transport.leases.get())
-        } finally {
-            forwards.stopAll()
-        }
-        assertEquals(0, transport.leases.get())
-    }
-
-    @Test
-    fun `failed target and retry do not replace another target on the same port`(): Unit = runBlocking {
-        val v4 = PortForwards.Target(8000, "127.0.0.1")
-        val v6 = PortForwards.Target(8000, "::1")
-        var failV4 = true
-        val transport = RecordingForwardClient { if (failV4 && it == v4) throw IOException() }
-        val forwards = PortForwards(transport)
-        try {
-            val local6 = forwards.start(v6)
-            assertNotNull(local6)
-            assertNull(forwards.start(v4))
-            assertEquals(listOf(PortForwards.State.ACTIVE, PortForwards.State.FAILED), forwards.entries.value.map { it.state })
-            assertEquals(local6, forwards.start(v6))
-
-            failV4 = false
-            val retry4 = forwards.start(v4)
-            assertNotNull(retry4)
-            assertNotEquals(local6, retry4)
-            assertEquals(listOf(v6, v4), forwards.entries.value.map { it.target })
-            assertEquals(listOf(v6, v4), transport.opened.toList())
-        } finally {
-            forwards.stopAll()
-        }
-        assertEquals(0, transport.leases.get())
-    }
-
-    @Test
-    fun `concurrent starts of one target return the same live listener`(): Unit = runBlocking {
-        val gate = CyclicBarrier(2)
-        val transport = RecordingForwardClient { gate.await(5, TimeUnit.SECONDS) }
-        val forwards = PortForwards(transport)
-        val target = PortForwards.Target(8000, "::1")
-        val workers = Executors.newFixedThreadPool(2)
-        try {
-            val a = workers.submit<Int?> { runBlocking { forwards.start(target) } }
-            val b = workers.submit<Int?> { runBlocking { forwards.start(target) } }
-            val local = a.get(10, TimeUnit.SECONDS)
-            assertNotNull(local)
-            assertEquals(local, b.get(10, TimeUnit.SECONDS))
-            assertEquals(local, forwards.entries.value.single().localPort)
-            assertEquals(1, transport.leases.get())
-        } finally {
-            workers.shutdownNow()
-            forwards.stopAll()
-        }
-        assertEquals(0, transport.leases.get())
-    }
-
-    @Test
-    fun `lost SSH connection cannot leave a reusable listener`(): Unit = runBlocking {
-        val entered = CountDownLatch(1)
-        val resume = CountDownLatch(1)
-        val transport = RecordingForwardClient {
-            entered.countDown()
-            check(resume.await(5, TimeUnit.SECONDS))
-        }
-        val forwards = PortForwards(transport)
-        val target = PortForwards.Target(8000, "::1")
-        val worker = Executors.newSingleThreadExecutor()
-        try {
-            val stale = worker.submit<Int?> { runBlocking { forwards.start(target) } }
-            assertTrue(entered.await(5, TimeUnit.SECONDS))
-            transport.replaceConnection()
-            resume.countDown()
-            assertNull(stale.get(5, TimeUnit.SECONDS))
-            assertEquals(PortForwards.State.FAILED, forwards.entries.value.single().state)
-            assertEquals(0, transport.leases.get())
-
-            val local = forwards.start(target)
-            assertNotNull(local)
-            transport.replaceConnection()
-            val replacement = forwards.start(target)
-            assertNotNull(replacement)
-            assertNotEquals(local, replacement)
-            assertEquals(replacement, forwards.entries.value.single().localPort)
-            assertEquals(1, transport.leases.get())
-        } finally {
-            resume.countDown()
-            worker.shutdownNow()
-            forwards.stopAll()
-        }
-        assertEquals(0, transport.leases.get())
-    }
-
-    @Test
     fun `rewrite keeps scheme, path, query and fragment`() {
         assertEquals("http://127.0.0.1:41234/app?x=1#top", PortForwards.rewriteToLocal("http://localhost:5173/app?x=1#top", 41234))
         assertEquals("http://127.0.0.1:41234", PortForwards.rewriteToLocal("http://localhost:5173", 41234))
@@ -189,32 +61,5 @@ class PortForwardsTest {
         assertEquals("5173, 8080", Host.fromJson(h.toJson()).forwardPorts)
         val old = JSONObject().put("id", "x").put("host", "a").put("username", "u")
         assertEquals("", Host.fromJson(old).forwardPorts)
-    }
-
-    private class RecordingForwardClient(private val beforeOpen: (PortForwards.Target) -> Unit = {}) : ForwardCapable {
-        val opened = CopyOnWriteArrayList<PortForwards.Target>()
-        val leases = AtomicInteger()
-        @Volatile private var client = TestClient()
-
-        fun replaceConnection() {
-            client.alive = false
-            client = TestClient()
-        }
-
-        private inner class TestClient : ForwardClient {
-            @Volatile override var alive = true
-
-            override fun listener(socket: ServerSocket, target: PortForwards.Target): ForwardListener {
-                beforeOpen(target)
-                opened += target
-                return object : ForwardListener {
-                    override fun listen() { socket.accept().close() }
-                    override fun close() { socket.close() }
-                }
-            }
-        }
-
-        override fun acquireForwardClient(): ForwardClient = client.also { leases.incrementAndGet() }
-        override fun releaseForwardClient(client: ForwardClient) { leases.decrementAndGet() }
     }
 }

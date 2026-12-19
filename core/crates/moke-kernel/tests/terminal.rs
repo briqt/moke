@@ -7,12 +7,15 @@ use moke_domain::{EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost};
 use moke_kernel::{
     Kernel,
     control::*,
+    forward::{Conclusion, Target},
     platform::{HostAnswer, HostRequest},
     rules::{InputResult, Source, Stage},
     session::{Input, Start, Text},
 };
 use moke_vt::Size;
 use std::{env, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 include!("support/ssh.rs");
 
@@ -94,24 +97,29 @@ fn cancellation_then_a_fresh_unobserved_terminal_drains_through_exit() {
                                 ready = true;
                                 let endpoint = env::var("MOKE_SSH_IT_TUNNEL").unwrap();
                                 let (host, port) = endpoint.rsplit_once(':').unwrap();
-                                let lease = session
-                                    .forward(host.to_owned(), port.parse().unwrap())
-                                    .await
-                                    .unwrap();
-                                let stream = lease.open().await.unwrap();
-                                stream.write(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
-                                stream.shutdown_write().await.unwrap();
+                                let target = Target {
+                                    host: host.into(),
+                                    port: port.parse().unwrap(),
+                                };
+                                assert_eq!(
+                                    session.forward_start(1, target, None),
+                                    Admission::Accepted
+                                );
+                                let Some(Conclusion::Started { local_port, .. }) =
+                                    session.forward_outcome(1).await
+                                else {
+                                    panic!("forward not started");
+                                };
+                                session.forward_forget(1);
+                                let local = ("127.0.0.1", local_port);
+                                let mut stream = TcpStream::connect(local).await.unwrap();
+                                stream.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+                                stream.shutdown().await.unwrap();
                                 let mut reply = Vec::new();
-                                while let moke_ssh::ChannelRead::Data(data) =
-                                    stream.read(32768).await.unwrap()
-                                {
-                                    reply.extend(data);
-                                }
+                                stream.read_to_end(&mut reply).await.unwrap();
                                 assert!(reply.starts_with(b"HTTP/"));
-                                stream.finish();
-                                lease.stop();
-                                lease.ended().await;
-                                assert!(lease.open().await.is_err());
+                                session.forward_close().await;
+                                assert!(TcpStream::connect(local).await.is_err());
                                 let sent = session
                                     .turn(|d| {
                                         d.input(Input::Bytes(b"hello\r".to_vec()), Source::User)

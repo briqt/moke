@@ -495,7 +495,10 @@ async fn an_established_link_closes_once_when_cancelled_at_once_or_after_a_scree
             .await
             .unwrap();
         assert_eq!(state, (Stage::EngineFault, true));
-        assert!(session.forward("localhost".into(), 80).await.is_none());
+        // Forwards were revoked with the access.
+        assert_eq!(session.forward_start(1, web(), None), Admission::Accepted);
+        let outcome = session.forward_outcome(1).await;
+        assert!(matches!(outcome, Some(crate::forward::Conclusion::Failed { .. })));
         assert_eq!(fake.closes(), 1);
         finish(&port, op(2), &session).await;
     })

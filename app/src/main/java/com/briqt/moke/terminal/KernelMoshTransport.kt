@@ -32,7 +32,7 @@ internal class KernelMoshTransport(
     expectedEpoch: Long? = null,
     /** Validated remote ports the kernel forwards once the terminal is ready. */
     private val autoForward: List<Int> = emptyList(),
-) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection, KernelForwardSource {
+) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), TmuxConnection, KernelForwardSource {
     @Volatile override var tmuxNonce: String? = null
         private set
     @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
@@ -109,10 +109,6 @@ internal class KernelMoshTransport(
     override suspend fun forwardSession(): TerminalHandle? = awaitForwardSession()
     override val forwardScope: CoroutineScope get() = bridge.scope
     override fun overflowed(port: Int) = forwardOverflowed(port)
-
-    override fun acquireForwardClient(): ForwardClient? =
-        usableHandle()?.let { KernelForward(it, bridge.scope) { usable } }
-    override fun releaseForwardClient(client: ForwardClient) { (client as KernelForward).release() }
 
     /** The packaged client, or `null` when this install has none. */
     private fun program(): MoshProgram? {

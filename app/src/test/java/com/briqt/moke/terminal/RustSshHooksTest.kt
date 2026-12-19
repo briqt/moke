@@ -32,7 +32,9 @@ import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import com.briqt.moke.terminal.sftp.shouldRetrySftpBrowse
 import java.io.IOException
 import java.net.ConnectException
+import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -40,10 +42,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -186,15 +185,9 @@ class RustSshHooksTest {
         HostKeyPrompt.autoTrust = true
         try {
             SshConnector(context, access).connect(access.bind(route)).use { connection ->
-                val transport = object : ForwardCapable {
-                    override fun acquireForwardClient() = connection
-                    override fun releaseForwardClient(client: ForwardClient) {}
-                }
-                val forwards = PortForwards(transport)
                 val endpoint = PortForwards.Target(target!!.substringAfterLast(':').toInt(),
                     target.substringBeforeLast(':').removeSurrounding("[", "]"))
-                try {
-                    val port = checkNotNull(runBlocking { forwards.start(endpoint) })
+                listening(connection, endpoint) { port, stop ->
                     repeat(2) {
                         val before = connection.receivedBytes
                         Socket("127.0.0.1", port).use { local ->
@@ -205,20 +198,13 @@ class RustSshHooksTest {
                         }
                         assertTrue(connection.receivedBytes > before)
                     }
-                    runBlocking { forwards.stop(endpoint) }
-                    assertTrue(connection.alive)
-                    assertEquals("ok", execTmuxChannel(connection.exec, "printf ok"))
-                    assertNotNull(runBlocking { forwards.start(endpoint) })
-                    connection.close()
-                    runBlocking {
-                        withTimeout(5000) {
-                            forwards.entries.first { it.singleOrNull()?.state == PortForwards.State.FAILED }
-                        }
-                    }
-                    assertEquals(1, reads)
-                } finally {
-                    runBlocking { forwards.stopAll() }
+                    stop()
                 }
+                assertTrue(connection.alive)
+                assertEquals("ok", execTmuxChannel(connection.exec, "printf ok"))
+                // A listener ends once its connection is gone.
+                listening(connection, endpoint) { _, _ -> connection.close() }
+                assertEquals(1, reads)
             }
         } finally {
             HostKeyPrompt.autoTrust = savedTrust
@@ -273,18 +259,30 @@ class RustSshHooksTest {
             override fun openDirectTcpip(host: String, port: UShort): SshStream = open()
         }
         RustSshConnection(native, hooks).use { connection ->
-            val forwards = PortForwards(object : ForwardCapable {
-                override fun acquireForwardClient() = connection
-                override fun releaseForwardClient(client: ForwardClient) {}
-            })
-            try {
-                val port = checkNotNull(runBlocking { forwards.start(PortForwards.Target(80)) })
+            listening(connection, PortForwards.Target(80)) { port, stop ->
                 Socket("127.0.0.1", port).use { client ->
                     client.soTimeout = 5000
                     checkClient(client)
                 }
+                stop()
+            }
+        }
+    }
+
+    /** Serves [target] from a loopback listener until [use] stops it or the connection ends. */
+    private fun listening(connection: ForwardClient, target: PortForwards.Target, use: (Int, () -> Unit) -> Unit) {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress("127.0.0.1", 0))
+            val listener = connection.listener(socket, target)
+            // A listener ends by throwing once its socket or connection closes.
+            val thread = Thread({ runCatching { listener.listen() } }, "test-forward").apply { isDaemon = true; start() }
+            try {
+                use(socket.localPort) { listener.close() }
+                thread.join(5000)
+                assertFalse(thread.isAlive)
             } finally {
-                runBlocking { forwards.stopAll() }
+                listener.close()
             }
         }
     }

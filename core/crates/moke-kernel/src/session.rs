@@ -18,7 +18,6 @@ use crate::{
     port::{Closed, Port},
     rules::*,
 };
-pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
 use link::Closer;
 pub use link::{
@@ -560,10 +559,9 @@ async fn serve(
     d.access = live.lend.take().map(|lender| {
         let openings = Arc::new(tokio::sync::Semaphore::new(64));
         borrow::Access {
-            _grant: inbox.forwards.grant(&lender, openings.clone()),
+            _grant: inbox.forwards.grant(&lender, openings),
             lender,
             scope: seed.scope(),
-            openings,
         }
     });
     d.extension = live.extension.take();

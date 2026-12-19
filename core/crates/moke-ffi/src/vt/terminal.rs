@@ -312,32 +312,6 @@ impl TerminalHandle {
     }
 }
 
-#[derive(uniffi::Object)]
-pub struct ForwardLease(moke_kernel::session::Forward);
-
-#[uniffi::export]
-impl TerminalHandle {
-    pub async fn borrow_forward(&self, host: String, port: u16) -> Option<Arc<ForwardLease>> {
-        self.0
-            .forward(host, port)
-            .await
-            .map(|v| Arc::new(ForwardLease(v)))
-    }
-}
-
-#[uniffi::export]
-impl ForwardLease {
-    pub async fn ended(&self) {
-        self.0.ended().await;
-    }
-    pub async fn release(&self) {
-        self.0.stop();
-    }
-    pub async fn open(&self) -> Result<Arc<crate::SshStream>, SshError> {
-        Ok(Arc::new(crate::SshStream(self.0.open().await?)))
-    }
-}
-
 #[uniffi::export]
 impl TerminalHandle {
     /// Needs no current frame, only a confirmed one of `binding`.
