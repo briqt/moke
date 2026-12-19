@@ -72,7 +72,6 @@ import com.briqt.moke.terminal.TerminalGlyphs
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.FontInstallState
 import com.briqt.moke.terminal.PreviewTransport
-import com.briqt.moke.terminal.VtEngine
 import com.briqt.moke.terminal.TermColorScheme
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.terminal.TerminalThemes
@@ -446,7 +445,7 @@ private fun SchemeSwatches(s: TermColorScheme) {
 
 /**
  * 实时预览：真 TerminalView 渲染紧凑样张（Latin+中文+符号+0-15 色带），随外观设置即时变化。
- * 配色即时换：重新 applyToTerminal + 对预览 emulator `resetPalette()` + 重绘（不清屏）。
+ * 配色即时换：重新 applyToTerminal + 对预览屏 `resetPalette()`，内核按新调色板出新帧。
  */
 @Composable
 private fun AppearancePreview(
@@ -464,7 +463,8 @@ private fun AppearancePreview(
     val context = LocalContext.current
     val controller = remember { TerminalController(context) }
     val view = remember { TerminalView(context, null).apply { setGlyphPainter(TerminalGlyphs()) } }
-    val session = remember { TerminalSession(PreviewTransport(), 200, controller, VtEngine) }
+    val preview = remember { PreviewTransport(context) }
+    val session = remember { TerminalSession(preview, 200, controller, preview) }
     val density = LocalDensity.current.density
 
     DisposableEffect(Unit) {
@@ -485,20 +485,17 @@ private fun AppearancePreview(
         }
     }
 
-    // 字号/字距/字体改列数 → 内核 reflow 会丢弃色带这类"全空格"行 → 每次重绘样张兜住（内容顶格、色带常在）。
+    // 字号/字距/字体改列数时，样张由内核本地链路在新尺寸下重画（内容顶格、色带常在）；列数不变时按新度量重画已确认的帧。
     LaunchedEffect(primaryFontId, fallbackFontId) {
         view.setTypeface(resolveTypeface(primaryFontId, fallbackFontId))
-        PreviewTransport.redraw(session)
         view.onScreenUpdated()
     }
     LaunchedEffect(fontSizeSp) {
         view.setTextSize(Math.round(fontSizeSp * density))
-        PreviewTransport.redraw(session)
         view.onScreenUpdated()
     }
     LaunchedEffect(lineSpacing, letterSpacing) {
         view.setFontSpacing(lineSpacing, letterSpacingEm(letterSpacing))
-        PreviewTransport.redraw(session)
         view.onScreenUpdated()
     }
     LaunchedEffect(cursorStyle) {

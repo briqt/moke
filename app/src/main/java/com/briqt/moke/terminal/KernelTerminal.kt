@@ -1,0 +1,301 @@
+package com.briqt.moke.terminal
+
+import android.content.Context
+import android.os.SystemClock
+import android.widget.Toast
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.localized
+import com.termux.terminal.*
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+
+/** Pending kinds of screen and link commands; a newer command of a kind replaces an older one under pressure. */
+internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR, LINK }
+private typealias TerminalCommand = suspend (TerminalHandle) -> Unit
+
+/** What every kernel terminal needs, independent of its link. */
+internal class KernelSeed(
+    val id: String,
+    val text: TerminalText,
+    val size: VtSize,
+    val cursor: UByte,
+    val colors: List<Int>,
+)
+
+/** The kernel answered an admission with [decision] instead of accepting it. */
+internal class NotAdmitted(val decision: Admission) : IllegalStateException("terminal not admitted: $decision")
+
+/**
+ * A terminal the kernel serves: its screen projection, command pump and input, whatever its link. Only the
+ * application owns this adapter. The view can detach at any time.
+ */
+internal abstract class KernelTerminal(context: Context) : TerminalTransport, TerminalEngine.Factory {
+    private val appContext = context.applicationContext
+    protected val app: MokeApplication by lazy { appContext as MokeApplication }
+    protected val bridge: KernelHost by lazy { app.kernelHost }
+    private val closed = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    @Volatile private var handle: TerminalHandle? = null
+    @Volatile private var admittedRoot: OperationId? = null
+    @Volatile private var ready = false
+    var registration: Job? = null
+    @Volatile var admitted = false
+        private set
+    internal fun projectedSample(value: ULong) {
+        if (!closed.get() && ::engine.isInitialized) engine.sampleChanged(value)
+    }
+    var onEstablished: (() -> Unit)? = null
+    private lateinit var engine: KernelScreen
+    protected val screen: KernelScreen get() = engine
+    private val commands = Channel<TerminalCommand>(256)
+    // A bounded tail for control state under pressure. Later input must not
+    // overtake a pending change, even if the consumer just freed a slot.
+    private val pendingControl = linkedMapOf<ScreenCommand, TerminalCommand>()
+    private val pendingBytes = AtomicInteger()
+    private val done = CompletableDeferred<Unit>()
+    private val nextWarning = AtomicLong()
+
+    /** The host owner registered with the admission. */
+    protected abstract val owner: KernelOwner
+    /** Localized lines the kernel shows without asking the view. */
+    protected abstract fun text(): TerminalText
+    /** Admits the session in the kernel, inside the admission block. */
+    protected abstract suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission
+
+    /** Runs the admission, after any registration completed. */
+    protected open suspend fun <T> admit(block: suspend (Kernel, OperationId) -> T): T = bridge.submit(owner, block)
+    /** The handle and root are published and the terminal is still open; the command pump has not started. */
+    protected open suspend fun published(terminal: TerminalHandle) = Unit
+    /** Runs on the main thread when the session first reports Ready, before it accepts input. */
+    protected open fun onReady(snapshot: TerminalProjection) = Unit
+    /** The failure behind a negative display code, read before the end is reported. */
+    protected open suspend fun failureOf(snapshot: TerminalProjection, terminal: TerminalHandle): Throwable? = null
+    /** Runs on the main thread once the session ends, after the owner is cancelled and before the session hears of it. */
+    protected open fun ended(snapshot: TerminalProjection, failure: Throwable?) = Unit
+    /** Runs on the main thread when starting failed before the terminal was closed, including a refused admission. */
+    protected open fun failed(session: TerminalSession, failure: Throwable) = session.onEngineFailure()
+    /** Runs when the terminal closes and again once its handle is released; it must tolerate both. */
+    protected open fun released() = Unit
+
+    /** The admitted root while the terminal is open. */
+    internal val root: OperationId? get() = admittedRoot?.takeIf { !closed.get() }
+    /** The live handle, until it is released. */
+    protected val currentHandle: TerminalHandle? get() = handle
+    /** The live handle while the session accepts work. */
+    protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
+    protected val usable: Boolean get() = ready && !closed.get()
+
+    override fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
+                        transcriptRows: Int?, client: TerminalSessionClient): TerminalEngine {
+        val session = events as TerminalSession
+        engine = KernelScreen(this, session, client, VtSize(columns, rows, cellWidth, cellHeight))
+        return engine
+    }
+
+    override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
+        if (closed.get() || !started.compareAndSet(false, true)) return
+        val seed = KernelSeed(engine.id, text(), engine.size, engine.cursor(), TerminalColors.COLOR_SCHEME.mDefaultColors.toList())
+        bridge.scope.launch {
+            var root: OperationId? = null
+            var commandPump: Job? = null
+            try {
+                registration?.let {
+                    it.join()
+                    check(!it.isCancelled)
+                    if (closed.get()) return@launch
+                }
+                val terminal = admit { kernel, op ->
+                    val decision = open(kernel, op, seed)
+                    if (decision != Admission.ACCEPTED) throw NotAdmitted(decision)
+                    admitted = true
+                    checkNotNull(kernel.terminal(op)).also {
+                        root = op
+                        admittedRoot = op
+                    }
+                }
+                handle = terminal
+                if (closed.get()) return@launch
+                published(terminal)
+                commandPump = launch { runPump(terminal) }
+                var after = 0uL
+                var over = false
+                while (!closed.get()) {
+                    val snapshot = terminal.next(after)
+                    after = snapshot.through
+                    val failure = if (snapshot.displayCode < 0) failureOf(snapshot, terminal) else null
+                    withContext(Dispatchers.Main.immediate) {
+                        if (closed.get()) return@withContext
+                        if (!over && !ready && snapshot.established) {
+                            onReady(snapshot)
+                            ready = true
+                            onEstablished?.invoke()
+                        }
+                        engine.project(terminal, snapshot)
+                        if (!over && (snapshot.update.eof || snapshot.stage == Stage.ENGINE_FAULT)) {
+                            over = true
+                            ready = false
+                            owner.cancel()
+                            ended(snapshot, failure)
+                            if (snapshot.stage == Stage.ENGINE_FAULT) session.onEngineFailure()
+                            else session.onProjectedEnd(snapshot.displayCode)
+                        }
+                    }
+                    // A retained screen can still be resized and recolored.
+                    if (snapshot.stage == Stage.ENGINE_FAULT) break
+                }
+                done.await()
+            } catch (failure: Exception) {
+                if (!closed.get()) withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (!closed.get()) failed(session, failure)
+                }
+            } finally {
+                ready = false
+                commandPump?.cancel()
+                withContext(NonCancellable) {
+                    root?.let { bridge.dispose(it) }
+                    handle?.close()
+                    handle = null
+                    admittedRoot = null
+                }
+                released()
+            }
+        }
+    }
+
+    private suspend fun runPump(terminal: TerminalHandle) {
+        try {
+            for (action in commands) {
+                if (closed.get()) break
+                refill()
+                try {
+                    action(terminal)
+                } catch (_: Exception) {
+                    // Only input admission results warrant an input warning.
+                    currentCoroutineContext().ensureActive()
+                }
+            }
+        } finally {
+            // The pump ends with its terminal.
+        }
+    }
+
+    fun dispatch(action: TerminalCommand): Boolean = synchronized(pendingControl) {
+        !closed.get() && pendingControl.isEmpty() && commands.trySend(action).isSuccess
+    }
+
+    fun control(kind: ScreenCommand, action: TerminalCommand) = synchronized(pendingControl) {
+        if (closed.get()) return@synchronized
+        if (pendingControl.isEmpty() && commands.trySend(action).isSuccess) return@synchronized
+        // Move the newest value to the end to preserve order across different changes.
+        pendingControl.remove(kind)
+        pendingControl[kind] = action
+    }
+
+    private fun refill() = synchronized(pendingControl) {
+        if (pendingControl.isEmpty()) return@synchronized
+        val iterator = pendingControl.values.iterator()
+        while (iterator.hasNext() && commands.trySend(iterator.next()).isSuccess) iterator.remove()
+    }
+
+    fun frameTooLarge() {
+        if (!closed.get()) Toast.makeText(app, app.localized(R.string.terminal_frame_too_large), Toast.LENGTH_SHORT).show()
+    }
+
+    fun paneChanged(revision: Long) {
+        bridge.scope.launch(Dispatchers.Main.immediate) {
+            if (!closed.get() && ::engine.isInitialized) engine.paneChanged(revision)
+        }
+    }
+
+    private fun rejected() {
+        if (closed.get() || !ready) return
+        val now = SystemClock.elapsedRealtime()
+        val next = nextWarning.get()
+        if (now < next || !nextWarning.compareAndSet(next, now + 2000)) return
+        bridge.scope.launch(Dispatchers.Main) {
+            if (ready && !closed.get())
+                Toast.makeText(app, app.localized(R.string.terminal_input_rejected), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun enqueue(cost: Int, action: suspend (TerminalHandle) -> InputResult) {
+        if (!ready || closed.get()) return
+        if (cost > LIMIT) return rejected()
+        if (pendingBytes.addAndGet(cost) > LIMIT || !dispatch {
+                try {
+                    when (action(it)) {
+                        InputResult.BUSY, InputResult.TOO_LARGE -> rejected()
+                        else -> Unit
+                    }
+                } finally { pendingBytes.addAndGet(-cost) }
+            }) {
+            pendingBytes.addAndGet(-cost)
+            rejected()
+        }
+    }
+
+    internal open fun send(input: VtInput, count: Int = 1, token: ULong? = null, mode: Long = 0) {
+        val cost = if (input is VtInput.Paste) input.text.toByteArray().size else 1
+        enqueue(cost) { it.send(input, count.toUInt(), token, mode, null) }
+    }
+    override fun write(data: ByteArray, offset: Int, count: Int) {
+        if (!ready) return
+        if (count > LIMIT) return rejected()
+        val copy = data.copyOfRange(offset, offset + count)
+        enqueue(count) { it.literal(copy, false) }
+    }
+    internal open fun submit(text: String, enter: Boolean) {
+        val bytes = text.encodeToByteArray()
+        enqueue(bytes.size + if (enter) 1 else 0) { it.literal(bytes, enter) }
+    }
+
+    internal open suspend fun insert(text: String, expected: TerminalContext?): Boolean = coroutineScope {
+        if (!ready) return@coroutineScope false
+        val result = CompletableDeferred<Boolean>()
+        if (!dispatch { terminal ->
+                // The receipt belongs to the upload. Cancellation drops the native
+                // receiver so the writer can reject an insertion still in its FIFO.
+                if (isActive && result.isActive) launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                    val accepted = runCatching {
+                        terminal.send(VtInput.Paste(text), 1u, null, 0, expected) == InputResult.ACCEPTED
+                    }.getOrDefault(false)
+                    result.complete(accepted)
+                }
+            }) return@coroutineScope false
+        try {
+            kotlinx.coroutines.selects.select {
+                result.onAwait { it }
+                done.onAwait { false }
+            }
+        } finally {
+            result.cancel()
+            coroutineContext.cancelChildren()
+        }
+    }
+
+    override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
+    final override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        ready = false
+        owner.cancel()
+        synchronized(pendingControl) {
+            pendingControl.clear()
+            commands.close()
+        }
+        done.complete(Unit)
+        handle?.let { terminal ->
+            bridge.scope.launch {
+                try { terminal.stop() } catch (_: IllegalStateException) { /* Already disposed. */ }
+            }
+        }
+        admittedRoot = null
+        released()
+    }
+
+    private companion object { const val LIMIT = 1 shl 20 }
+}

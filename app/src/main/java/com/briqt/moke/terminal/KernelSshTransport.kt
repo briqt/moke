@@ -38,7 +38,7 @@ internal class KernelSshTransport(
     override val reportsTmux = true
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
-        kernel.openTerminal(op, TerminalOpen(seed.id, seed.target, seed.epoch, startupCommand, observerNonce,
+        kernel.openTerminal(op, TerminalOpen(seed.id, target, epoch, startupCommand, observerNonce,
             observeDefaultShell, suppressLogin, seed.text, seed.size, seed.cursor, seed.colors))
 
     override fun text(): TerminalText {

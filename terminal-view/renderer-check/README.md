@@ -12,4 +12,4 @@ bash terminal-view/renderer-check/run.sh freeze
 bash terminal-view/renderer-check/run.sh compare
 ```
 
-Both runs load the native engine, generated bindings and application glyph painter. The host substitutes deterministic text metrics and records drawing commands at the origin. Comparison is byte-for-byte. Pixel coverage and frame timing require separate tests.
+Both runs load the native engine, generated bindings and application glyph painter. A run builds the engine's frame example with the locked Rust toolchain; the example draws each terminal and the host renders its frames. The host substitutes deterministic text metrics and records drawing commands at the origin. Comparison is byte-for-byte. Pixel coverage and frame timing require separate tests.

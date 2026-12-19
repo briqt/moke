@@ -1,6 +1,8 @@
 package com.briqt.moke.terminal
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -9,16 +11,15 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalTransport
 import com.termux.view.ScrollMotion
 import com.termux.view.TerminalView
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,9 +31,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Real Android gesture detectors and production session/controller callbacks, without an Activity.
- * The view is laid out but not window-attached. Remote-scroll tests explicitly pump its pending
- * production frame; these tests do not claim to exercise window lifecycle, rendering or system IME.
+ * Real Android gesture detectors and production session/controller callbacks, without an Activity, over a kernel
+ * Telnet session to a loopback peer. The view is laid out but not window-attached. Remote-scroll tests explicitly
+ * pump its pending production frame; input is read on the wire up to a marker sent after it. These tests do not
+ * claim to exercise window lifecycle or system IME.
  */
 @RunWith(AndroidJUnit4::class)
 class TerminalScrollGestureTest {
@@ -40,25 +42,25 @@ class TerminalScrollGestureTest {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var fixture: Fixture
 
+    private lateinit var telnet: LoopbackTelnet
+
     @Before
     fun setUp() {
-        onMain { fixture = Fixture(instrumentation.targetContext) }
+        telnet = LoopbackTelnet.open()
+        onMain { fixture = Fixture(instrumentation.targetContext, telnet.ts) }
+        telnet.take()
     }
 
     @After
     fun tearDown() {
-        if (!::fixture.isInitialized) return
-        onMain {
+        if (::fixture.isInitialized) onMain {
             fixture.view.mokeCancelScroll()
             fixture.view.setTerminalCursorBlinkerState(false, false)
-            fixture.controller.onActivity = null
             fixture.controller.onKeyboardRequest = null
             fixture.controller.onFontSizeSp = null
             fixture.controller.view = null
-            fixture.session.finishIfRunning()
         }
-        await(fixture.finished, "Session did not finish after transport cleanup")
-        onMain { assertFalse(fixture.session.isRunning) }
+        if (::telnet.isInitialized) telnet.close()
     }
 
     @Test
@@ -66,10 +68,10 @@ class TerminalScrollGestureTest {
         output("\u001b[?1000h\u001b[?1006h")
 
         touches(*tap().toTypedArray())
-        onMain { assertClickCount(1) }
+        assertClickCount(1)
         awaitTapConfirmation()
 
-        onMain { assertClickCount(1) }
+        assertClickCount(0, keyboard = 1)
     }
 
     @Test
@@ -78,34 +80,45 @@ class TerminalScrollGestureTest {
         val steps = tap() + tap(startMs = 110)
 
         touches(*steps.toTypedArray())
-        onMain { assertClickCount(2) }
+        assertClickCount(2)
         awaitTapConfirmation()
 
-        onMain { assertClickCount(2) }
+        assertClickCount(0, keyboard = 2)
     }
 
     @Test
     fun normalShellTapRequestsKeyboardWithoutSendingInput() {
         touches(*tap().toTypedArray())
         awaitTapConfirmation()
-        onMain {
-            assertEquals(1, fixture.keyboardRequests)
-            assertEquals("Showing the keyboard must not type into the shell", "", fixture.transport.text())
-        }
+        assertEquals("Showing the keyboard must not type into the shell", "", telnet.take())
+        onMain { assertEquals(1, fixture.keyboardRequests) }
     }
 
     @Test
     fun mouseTrackingTapDoesNotAlsoOpenALink() {
-        val row = "\r\n".repeat(4) + "https://example.test/path"
-        output(row + "\u001b[?1000h\u001b[?1006h")
-        var links = 0
-        onMain { fixture.controller.onLinkTapped = { links++ } }
+        val url = "https://example.com/path"
+        val links = CopyOnWriteArrayList<String?>()
+        onMain {
+            fixture.controller.onContentAction = { _, _, _ -> }
+            fixture.controller.onLinkTapped = { links += it.hit.url }
+        }
+        // tap() targets zero-based row 4 and column 3, inside the link.
+        output("\u001b[5;1H$url\u001b[?1000h\u001b[?1006h")
+        drawnRow(4, url)
         touches(*tap().toTypedArray())
         awaitTapConfirmation()
-        onMain {
-            assertClickCount(1)
-            assertEquals("The program owns its mouse click even over URL-shaped text", 0, links)
-        }
+        assertClickCount(1)
+        onMain { assertEquals("The program owns its mouse click even over URL-shaped text", 0, links.size) }
+
+        // Without mouse tracking the same tap opens the link, sends nothing and leaves the keyboard alone.
+        output("\u001b[?1000l\u001b[?1006l")
+        drawnRow(4, url)
+        touches(*tap().toTypedArray())
+        telnet.await("link tapped") { links.isNotEmpty() }
+        awaitTapConfirmation()
+        assertEquals(listOf<String?>(url), links.toList())
+        assertEquals("A link tap sends no input", "", telnet.take())
+        onMain { assertEquals("A link tap does not raise the keyboard", 1, fixture.keyboardRequests) }
     }
 
     @Test
@@ -127,7 +140,9 @@ class TerminalScrollGestureTest {
                     1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
                 try { assertTrue(fixture.view.onTouchEvent(event)) } finally { event.recycle() }
             }
-            assertEquals("\u001b[<0;4;5M\u001b[<0;4;5m", fixture.transport.text())
+        }
+        assertEquals("\u001b[<0;4;5M\u001b[<0;4;5m", telnet.take())
+        onMain {
             assertEquals(0, fixture.keyboardRequests)
         }
         awaitTapConfirmation()
@@ -145,7 +160,7 @@ class TerminalScrollGestureTest {
             pumpRemoteFrames = true,
         )
         awaitTapConfirmation()
-        onMain { assertClickCount(0) }
+        assertClickCount(0)
     }
 
     @Test
@@ -162,7 +177,7 @@ class TerminalScrollGestureTest {
         )
         touches(*steps.toTypedArray(), pumpRemoteFrames = true)
         awaitTapConfirmation()
-        onMain { assertClickCount(1) }
+        assertClickCount(1)
     }
 
     @Test
@@ -185,11 +200,9 @@ class TerminalScrollGestureTest {
 
         touches(*steps.toTypedArray(), pumpRemoteFrames = true)
 
-        onMain {
-            assertEquals("Six line heights must send six wheel notches at the starting cell",
-                "\u001b[<64;4;5M".repeat(6), fixture.transport.text())
-            assertEquals(0, fixture.keyboardRequests)
-        }
+        assertEquals("Six line heights must send six wheel notches at the starting cell",
+            "\u001b[<64;4;5M".repeat(6), telnet.take())
+        onMain { assertEquals(0, fixture.keyboardRequests) }
     }
 
     @Test
@@ -204,11 +217,11 @@ class TerminalScrollGestureTest {
 
         touchAfterFling(*tap().toTypedArray())
         awaitTapConfirmation()
-        onMain { assertClickCount(0) }
+        assertClickCount(0)
 
         touches(*tap().toTypedArray())
         awaitTapConfirmation()
-        onMain { assertClickCount(1) }
+        assertClickCount(1)
     }
 
     @Test
@@ -218,10 +231,8 @@ class TerminalScrollGestureTest {
 
         touchAfterFling(*(tap() + tap(startMs = 110)).toTypedArray())
         awaitTapConfirmation()
-        onMain {
-            assertEquals("Only the tap after braking should request the keyboard", 1, fixture.keyboardRequests)
-            assertEquals("Scrolling the local history must not send input", "", fixture.transport.text())
-        }
+        assertEquals("Scrolling the local history must not send input", "", telnet.take())
+        onMain { assertEquals("Only the tap after braking should request the keyboard", 1, fixture.keyboardRequests) }
     }
 
     @Test
@@ -229,19 +240,18 @@ class TerminalScrollGestureTest {
         output("\u001b[?1000h\u001b[?1006h")
 
         touches(*dragAndCancel().toTypedArray(), pumpRemoteFrames = true)
-        onMain {
-            assertTrue("The cancelled sequence must have actually scrolled", fixture.transport.text().contains("\u001b[<64;"))
-            fixture.transport.clear()
-        }
+        assertTrue("The cancelled sequence must have actually scrolled", telnet.take().contains("\u001b[<64;"))
         touches(*tap().toTypedArray())
         awaitTapConfirmation()
 
-        onMain { assertClickCount(1) }
+        assertClickCount(1)
     }
 
     @Test
     fun longPressDoesNotBecomeAMouseClickOrKeyboardRequest() {
-        output("\r\n".repeat(4) + "selectable content\u001b[?1000h\u001b[?1006h")
+        output("\u001b[5;1Hselectable content\u001b[?1000h\u001b[?1006h")
+        // The press lands on drawn content: zero-based row 4, column 3.
+        drawnRow(4, "selectable content")
         val point = onMain {
             fixture.view.mRenderer.fontWidth * 3.5f to
                 (fixture.view.getPointY(4) + fixture.view.mRenderer.fontLineSpacing / 2f)
@@ -249,10 +259,8 @@ class TerminalScrollGestureTest {
         touches(step(0, MotionEvent.ACTION_DOWN, point),
             step(ViewConfiguration.getLongPressTimeout().toLong() + 150, MotionEvent.ACTION_UP, point))
         awaitTapConfirmation()
-        onMain {
-            assertEquals("", fixture.transport.text())
-            assertEquals(0, fixture.keyboardRequests)
-        }
+        assertEquals("", telnet.take())
+        onMain { assertEquals(0, fixture.keyboardRequests) }
     }
 
     @Test
@@ -281,10 +289,10 @@ class TerminalScrollGestureTest {
         )
         awaitTapConfirmation()
 
+        assertEquals("A pinch must not also scroll the remote program", "", telnet.take())
         onMain {
             assertTrue("Pinching must continue across the first font resize", fontSizes.size >= 2)
             assertTrue(fixture.controller.fontSizeSp > initialFontSize)
-            assertEquals("A pinch must not also scroll the remote program", "", fixture.transport.text())
             assertEquals(0, fixture.keyboardRequests)
         }
     }
@@ -294,22 +302,22 @@ class TerminalScrollGestureTest {
         val rows = onMain { fixture.view.mEmulator.rows }
         output((0 until rows + 60).joinToString(separator = "", transform = { "line-${it.toString().padStart(3, '0')}\r\n" }))
         touches(*dragAndCancel().toTypedArray())
-        val before = onMain {
-            assertTrue("The gesture must leave the viewport in history", fixture.view.topRow < 0)
-            fixture.view.topRow to visibleText()
-        }
+        val top = onMain { fixture.view.topRow }
+        assertTrue("The gesture must leave the viewport in history", top < 0)
+        val before = drawnRows()
 
-        // Use processToEmulator -> session Handler -> TerminalController.onTextChanged, not a
-        // direct emulator append or the skip-scrolling overload of onScreenUpdated.
+        // Remote output through the kernel projection and TerminalController.onTextChanged, not a
+        // direct screen update or the skip-scrolling overload of onScreenUpdated.
         output("\r\nnew-output-byte")
 
+        assertEquals("One new history row must shift the reading anchor", top - 1, onMain { fixture.view.topRow })
+        assertEquals("New output must not replace the content being read", before, drawnRows())
+        assertEquals("Reading history must not generate remote input", "", telnet.take())
         onMain {
-            assertEquals("One new history row must shift the reading anchor", before.first - 1, fixture.view.topRow)
-            assertEquals("New output must not replace the content being read", before.second, visibleText())
-            assertTrue(fixture.view.mEmulator.screen.transcriptText.contains("new-output-byte"))
-            assertEquals("Reading history must not generate remote input", "", fixture.transport.text())
             assertEquals(0, fixture.keyboardRequests)
+            fixture.view.setTopRow(0)
         }
+        assertTrue("Back at the bottom the new row is drawn", drawnRows().contains("new-output-byte"))
     }
 
     @Test
@@ -323,14 +331,11 @@ class TerminalScrollGestureTest {
         for (request in listOf("\u001b[?1007l", "\u001b[?1007h")) {
             output(request)
             touches(*dragAndCancel().toTypedArray(), pumpRemoteFrames = true)
-            onMain {
-                val actual = fixture.transport.text()
-                val up = "\u001b[A"
-                assertTrue("An untracked alternate screen must receive input", actual.isNotEmpty())
-                assertEquals("The entire batch must consist only of Up keys", up.repeat(actual.length / up.length), actual)
-                assertEquals(0, fixture.keyboardRequests)
-                fixture.transport.clear()
-            }
+            val actual = telnet.take()
+            val up = "\u001b[A"
+            assertTrue("An untracked alternate screen must receive input", actual.isNotEmpty())
+            assertEquals("The entire batch must consist only of Up keys", up.repeat(actual.length / up.length), actual)
+            onMain { assertEquals(0, fixture.keyboardRequests) }
         }
     }
 
@@ -343,17 +348,16 @@ class TerminalScrollGestureTest {
         onMain { assertTrue(fixture.view.topRow < 0) }
 
         touches(*tap().toTypedArray())
+        assertTrue(telnet.take().contains("\u001b[<0;"))
         onMain {
             assertEquals(0, fixture.view.topRow)
-            assertTrue(fixture.transport.text().contains("\u001b[<0;"))
             assertEquals(1, fixture.keyboardRequests)
-            fixture.transport.clear()
             fixture.view.setTopRow(-8)
         }
         touches(*dragAndCancel().toTypedArray(), pumpRemoteFrames = true)
+        assertTrue(telnet.take().contains("\u001b[<64;"))
         onMain {
             assertEquals(0, fixture.view.topRow)
-            assertTrue(fixture.transport.text().contains("\u001b[<64;"))
             assertEquals("Dragging after a tap must not request the keyboard again", 1, fixture.keyboardRequests)
         }
     }
@@ -362,37 +366,58 @@ class TerminalScrollGestureTest {
     fun bracketedPasteChangeDoesNotInterruptAnExistingWheelGesture() {
         output("\u001b[?1000;1006;2004h")
         val generation = onMain { fixture.view.mEmulator.inputModeGeneration }
-        var firstFrameBytes = 0
-        touches(
-            *dragAndCancel().toTypedArray(),
-            pumpRemoteFrames = true,
-            afterStep = { index ->
-                if (index == 1) {
-                    firstFrameBytes = fixture.transport.text().length
-                    val bytes = "\u001b[?2004l".toByteArray(Charsets.UTF_8)
-                    fixture.session.processToEmulator(bytes, bytes.size)
-                }
-            },
-        )
+        val (down, firstMove, lastMove, cancel) = dragAndCancel()
+        // The gesture stays open while the program turns bracketed paste off.
+        val downTime = touches(down, firstMove, pumpRemoteFrames = true)
+        assertTrue("The first drag frames must scroll the program", telnet.take().contains("\u001b[<64;"))
+        output("\u001b[?2004l")
         onMain {
-            assertTrue(firstFrameBytes > 0)
-            assertTrue("Later drag frames must still reach the same scroll owner", fixture.transport.text().length > firstFrameBytes)
             assertEquals(generation, fixture.view.mEmulator.inputModeGeneration)
             assertFalse(fixture.view.mEmulator.isBracketedPasteMode)
         }
+        touches(lastMove.copy(delayMs = 0), cancel.copy(delayMs = cancel.delayMs - lastMove.delayMs),
+            pumpRemoteFrames = true, downTime = downTime)
+        assertTrue("Later drag frames must still reach the same scroll owner", telnet.take().contains("\u001b[<64;"))
     }
 
-    private fun assertClickCount(count: Int) {
+    /** [count] new clicks since the last read, and [keyboard] keyboard requests in all. */
+    private fun assertClickCount(count: Int, keyboard: Int = count) {
         // tap() targets zero-based column 3, row 4, hence SGR coordinates 4;5.
         val click = "\u001b[<0;4;5M\u001b[<0;4;5m"
-        assertEquals(click.repeat(count), fixture.transport.text())
-        assertEquals("Each touch tap must request IME without duplicating its remote click", count, fixture.keyboardRequests)
+        assertEquals(click.repeat(count), telnet.take())
+        assertEquals("Each touch tap must request IME without duplicating its remote click", keyboard,
+            onMain { fixture.keyboardRequests })
     }
 
-    private fun visibleText(): String {
-        val view = fixture.view
-        val emulator = view.mEmulator
-        return emulator.getSelectedText(0, view.topRow, emulator.columns - 1, view.topRow + emulator.rows - 1)
+    /** The rows drawn at the current viewport, once a frame for it is drawn, without trailing blank rows. */
+    private fun drawnRows(): String {
+        val canvas = onMain { Canvas(Bitmap.createBitmap(fixture.view.width, fixture.view.height, Bitmap.Config.ARGB_8888)) }
+        var rows = ""
+        telnet.await("frame drawn at the viewport") {
+            onMain {
+                val view = fixture.view
+                val screen = view.mEmulator as KernelScreen
+                view.draw(canvas)
+                val frame = screen.drawn
+                rows = screen.visibleText(view.topRow).trimEnd()
+                frame != null && frame.firstRow() == view.topRow && rows.isNotEmpty()
+            }
+        }
+        return rows
+    }
+
+    /** Draws the view until the frame at its viewport starts zero-based [row] with [text]. */
+    private fun drawnRow(row: Int, text: String) {
+        val canvas = onMain { Canvas(Bitmap.createBitmap(fixture.view.width, fixture.view.height, Bitmap.Config.ARGB_8888)) }
+        telnet.await("row $row drawn with $text") {
+            onMain {
+                val view = fixture.view
+                val screen = view.mEmulator as KernelScreen
+                view.draw(canvas)
+                screen.drawn?.firstRow() == view.topRow &&
+                    screen.visibleText(view.topRow).lines().getOrNull(row)?.startsWith(text) == true
+            }
+        }
     }
 
     private fun tap(startMs: Long = 0): List<TouchStep> = onMain {
@@ -431,67 +456,77 @@ class TerminalScrollGestureTest {
             step(80, MotionEvent.ACTION_CANCEL, end),
         )
         awaitTapConfirmation()
-        onMain {
-            val actual = fixture.transport.text()
-            val direction = if (reverse) 65 else 64
-            val wheel = Regex("\u001b\\[<$direction;[0-9]+;[0-9]+M")
-            assertTrue("The drag must scroll even when its press stopped a fling", actual.isNotEmpty())
-            assertEquals("Dispatch only wheel events in the new drag direction", "", actual.replace(wheel, ""))
-            assertEquals(0, fixture.keyboardRequests)
-        }
+        val actual = telnet.take()
+        val direction = if (reverse) 65 else 64
+        val wheel = Regex("\u001b\\[<$direction;[0-9]+;[0-9]+M")
+        assertTrue("The drag must scroll even when its press stopped a fling", actual.isNotEmpty())
+        assertEquals("Dispatch only wheel events in the new drag direction", "", actual.replace(wheel, ""))
+        onMain { assertEquals(0, fixture.keyboardRequests) }
     }
 
-    /** 在同一轮主线程回调中注入相邻手势，避免惯性先于测试手势结束。 */
-    private fun touchAfterFling(vararg next: TouchStep) = onMain {
-        val view = fixture.view
-        fun point(fraction: Float) = view.width * 0.5f to view.height * fraction
-        val first = listOf(
-            step(0, MotionEvent.ACTION_DOWN, point(0.25f)),
-            step(20, MotionEvent.ACTION_MOVE, point(0.40f)),
-            step(40, MotionEvent.ACTION_MOVE, point(0.60f)),
-            step(60, MotionEvent.ACTION_UP, point(0.75f)),
-        )
-        val start = SystemClock.uptimeMillis() - 70L - next.last().delayMs
-        // 只推进拖动帧，把抬手排入的惯性帧留给下一次按下取消。
-        first.forEach { dispatchTouch(it, start, start + it.delayMs, pumpRemoteFrames = it.action == MotionEvent.ACTION_MOVE) }
-        val motion = TerminalView::class.java.getDeclaredField("mMotion").apply { isAccessible = true }
-            .get(view) as ScrollMotion
-        assertTrue("The first gesture must leave an active fling", motion.isRunning)
-        if (view.mEmulator.isMouseTrackingActive) {
-            assertTrue("The first drag must have sent wheel events", fixture.transport.text().contains("\u001b[<64;"))
-        } else {
-            assertTrue("The first drag must have moved into local history", view.topRow < 0)
-            assertEquals("", fixture.transport.text())
+    private fun motion(): ScrollMotion = TerminalView::class.java.getDeclaredField("mMotion")
+        .apply { isAccessible = true }.get(fixture.view) as ScrollMotion
+
+    /**
+     * A drag that ends in a fling, then [next] while the fling still runs. The view has no window, so the fling
+     * waits for frames nobody pumps while the input of the first drag is read off the main thread.
+     */
+    private fun touchAfterFling(vararg next: TouchStep) {
+        val tracking = onMain {
+            val view = fixture.view
+            fun point(fraction: Float) = view.width * 0.5f to view.height * fraction
+            val first = listOf(
+                step(0, MotionEvent.ACTION_DOWN, point(0.25f)),
+                step(20, MotionEvent.ACTION_MOVE, point(0.40f)),
+                step(40, MotionEvent.ACTION_MOVE, point(0.60f)),
+                step(60, MotionEvent.ACTION_UP, point(0.75f)),
+            )
+            val start = SystemClock.uptimeMillis() - 70L
+            // Only drag frames are pumped; the fling queued by the release waits for the next press to stop it.
+            first.forEach { dispatchTouch(it, start, start + it.delayMs, pumpRemoteFrames = it.action == MotionEvent.ACTION_MOVE) }
+            assertTrue("The first gesture must leave an active fling", motion().isRunning)
+            if (!view.mEmulator.isMouseTrackingActive) {
+                assertTrue("The first drag must have moved into local history", view.topRow < 0)
+            }
+            view.mEmulator.isMouseTrackingActive
         }
-        fixture.transport.clear()
-        val nextStart = start + 70L
-        var down = nextStart
-        next.forEach {
-            val eventTime = nextStart + it.delayMs
-            if (it.action == MotionEvent.ACTION_DOWN) down = eventTime
-            dispatchTouch(it, down, eventTime, pumpRemoteFrames = true)
-            if (it.action == MotionEvent.ACTION_DOWN) {
-                assertFalse("The second press must stop the old fling", motion.isRunning)
+        val first = telnet.take()
+        if (tracking) assertTrue("The first drag must have sent wheel events", first.contains("\u001b[<64;"))
+        else assertEquals("", first)
+        onMain {
+            assertTrue("The fling must still run when the next press arrives", motion().isRunning)
+            val nextStart = SystemClock.uptimeMillis() - next.last().delayMs
+            var down = nextStart
+            next.forEach {
+                val eventTime = nextStart + it.delayMs
+                if (it.action == MotionEvent.ACTION_DOWN) down = eventTime
+                dispatchTouch(it, down, eventTime, pumpRemoteFrames = true)
+                if (it.action == MotionEvent.ACTION_DOWN) {
+                    assertFalse("The second press must stop the old fling", motion().isRunning)
+                }
             }
         }
     }
 
-    /** Schedule real-time events on the main looper; never sleep or wait on that thread. */
-    private fun touches(vararg steps: TouchStep, pumpRemoteFrames: Boolean = false, afterStep: ((Int) -> Unit)? = null) {
+    /**
+     * Schedule real-time events on the main looper; never sleep or wait on that thread. [downTime] continues a
+     * gesture whose press an earlier call sent. Returns the press time of the last gesture.
+     */
+    private fun touches(vararg steps: TouchStep, pumpRemoteFrames: Boolean = false, downTime: Long? = null): Long {
         val completed = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()
+        val pressed = AtomicLong()
         val token = Any()
         onMain {
             val start = SystemClock.uptimeMillis()
-            var downTime = start
+            pressed.set(downTime ?: start)
             steps.forEachIndexed { index, touch ->
                 mainHandler.postAtTime({
                     if (failure.get() == null) {
                         try {
                             val now = SystemClock.uptimeMillis()
-                            if (touch.action == MotionEvent.ACTION_DOWN) downTime = now
-                            dispatchTouch(touch, downTime, now, pumpRemoteFrames)
-                            afterStep?.invoke(index)
+                            if (touch.action == MotionEvent.ACTION_DOWN) pressed.set(now)
+                            dispatchTouch(touch, pressed.get(), now, pumpRemoteFrames)
                         } catch (error: Throwable) {
                             failure.set(error)
                             completed.countDown()
@@ -507,6 +542,7 @@ class TerminalScrollGestureTest {
             onMain { mainHandler.removeCallbacksAndMessages(token) }
         }
         failure.get()?.let { throw it }
+        return pressed.get()
     }
 
     private fun dispatchTouch(touch: TouchStep, downTime: Long, eventTime: Long, pumpRemoteFrames: Boolean) {
@@ -547,19 +583,10 @@ class TerminalScrollGestureTest {
         frame.run()
     }
 
+    /** Remote output, applied by the terminal and shown to the view before this returns. */
     private fun output(text: String) {
-        val changed = CountDownLatch(1)
-        onMain {
-            fixture.controller.onActivity = { changed.countDown() }
-            val bytes = text.toByteArray(Charsets.UTF_8)
-            fixture.session.processToEmulator(bytes, bytes.size)
-        }
-        try {
-            await(changed, "Normal session text-change callback did not arrive")
-        } finally {
-            // Also a barrier: onActivity runs before the controller updates the view.
-            onMain { fixture.controller.onActivity = null }
-        }
+        telnet.output(text)
+        instrumentation.waitForIdleSync()
     }
 
     private fun awaitTapConfirmation() {
@@ -587,12 +614,10 @@ class TerminalScrollGestureTest {
         }
     }
 
-    private class Fixture(context: Context) {
+    private class Fixture(context: Context, ts: TermSession) {
         private val density = context.resources.displayMetrics.density
-        val finished = CountDownLatch(1)
-        val transport = MemoryTransport()
-        val controller = TerminalController(context, onFinished = { finished.countDown() })
-        val session = TerminalSession(transport, 2_000, controller, VtEngine)
+        val controller = ts.controller
+        val session = ts.session
         val view = TerminalView(context, null)
         var keyboardRequests = 0
 
@@ -610,30 +635,5 @@ class TerminalScrollGestureTest {
         }
 
         fun dp(value: Int): Float = value * density
-    }
-
-    /** Synchronous in-memory transport: no sockets, threads, credentials or shared state. */
-    private class MemoryTransport : TerminalTransport {
-        private var session: TerminalSession? = null
-        private val writes = ByteArrayOutputStream()
-
-        override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
-            this.session = session
-        }
-
-        override fun write(data: ByteArray, offset: Int, count: Int) {
-            writes.write(data, offset, count)
-        }
-
-        override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
-
-        override fun close() {
-            val current = session ?: return
-            session = null
-            current.onTransportFinished(0)
-        }
-
-        fun text(): String = writes.toByteArray().toString(Charsets.UTF_8)
-        fun clear() = writes.reset()
     }
 }

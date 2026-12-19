@@ -7,13 +7,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.KeyboardMode
 import com.briqt.moke.terminal.TerminalController
-import com.briqt.moke.terminal.VtEngine
+import com.briqt.moke.terminal.RecordingTerminal
 import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalTransport
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -128,15 +126,14 @@ class TerminalInputConnectionContractTest {
                 f.controller.keyboardMode = mode
                 val info = EditorInfo(); val c = checkNotNull(f.view.onCreateInputConnection(info))
                 assertEquals(0, info.initialSelStart)
-                val before = f.bytes.size()
-                val beforeCharacters = f.bytes.toString("UTF-8").length
+                val beforeCharacters = f.typed.length
                 for (s in listOf("h", "he", "hel", "hell", "hello")) c.setComposingText(s, 1)
-                assertEquals(before, f.bytes.size())
+                assertEquals(beforeCharacters, f.typed.length)
                 c.commitText("hello", 1)
                 c.setComposingText("中文🚀", 1); c.finishComposingText()
                 c.setComposingText("l", 1); c.finishComposingText()
                 c.setComposingText("l", 1); c.finishComposingText()
-                assertEquals("hello中文🚀ll", f.bytes.toString("UTF-8").substring(beforeCharacters))
+                assertEquals("hello中文🚀ll", f.typed.substring(beforeCharacters))
             }
         } finally { f.close() }
     }
@@ -147,7 +144,7 @@ class TerminalInputConnectionContractTest {
             val c = checkNotNull(f.view.onCreateInputConnection(EditorInfo()))
             for (s in listOf("h", "he", "hel", "hell")) { c.setComposingText(s, 1); c.finishComposingText() }
             c.commitText("hello", 1)
-            assertEquals("hhehelhellhello", f.bytes.toString("UTF-8"))
+            assertEquals("hhehelhellhello", f.typed)
         } finally { f.close() }
     }
 
@@ -160,21 +157,17 @@ class TerminalInputConnectionContractTest {
     }
 }
 
+/** A view on a terminal that records what typing sends instead of reaching the kernel. */
 private class MemoryView {
-    val bytes = ByteArrayOutputStream()
     val controller = TerminalController(InstrumentationRegistry.getInstrumentation().targetContext).apply { keyboardMode = KeyboardMode.IME; cursorBlink = false }
-    private val transport = object : TerminalTransport {
-        override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
-        override fun write(data: ByteArray, offset: Int, count: Int) { bytes.write(data, offset, count) }
-        override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
-        override fun close() { session.onTransportFinished(0) }
-    }
-    private val session: TerminalSession = TerminalSession(transport, 200, controller, VtEngine).apply { updateSize(80, 24, 8, 16) }
+    private val terminal = RecordingTerminal(InstrumentationRegistry.getInstrumentation().targetContext)
+    val typed: String get() = terminal.typed
+    private val session: TerminalSession = TerminalSession(terminal, 200, controller, terminal).apply { updateSize(80, 24, 8, 16) }
     val view = TerminalView(InstrumentationRegistry.getInstrumentation().targetContext, null).apply {
         setTerminalViewClient(controller); setTextSize(24); setTypeface(Typeface.MONOSPACE); layout(0, 0, 800, 500); attachSession(session)
     }
     init { controller.view = view }
-    fun close() { session.finishIfRunning(); controller.view = null }
+    fun close() { session.dispose(); controller.view = null }
 }
 
 private fun main(action: () -> Unit) {

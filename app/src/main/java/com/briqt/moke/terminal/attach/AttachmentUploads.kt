@@ -13,7 +13,7 @@ import com.briqt.moke.core.uniffi.attachmentName
 import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.terminal.KernelScreen
-import com.briqt.moke.terminal.KernelTransport
+import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
@@ -169,11 +169,9 @@ class AttachmentUploads(
             result.onSuccess { (directory, paths) ->
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
                     TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
-                    input != null && ts.attachmentInput() == input &&
-                    if (ts.transport is KernelTransport) {
-                        context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
-                            canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
-                    } else tryInsert(ts, paths)
+                    input != null && ts.attachmentInput() == input && ts.transport is KernelTerminal &&
+                    context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
+                    canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
                 if (!batches.remove(ts.id, batch) || !isCurrent(ts)) return@launch
                 receipts.remove(ts.id)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
@@ -211,28 +209,21 @@ class AttachmentUploads(
         ts.attachments.value = receipts.remove(ts.id)
     }
 
-    private fun tryInsert(ts: TermSession, paths: List<String>): Boolean =
-        canTake(ts) && ts.dataReady.value && ts.controller.tryPasteText(ts.session, attachmentInsertion(paths))
-
     /** The user asked for the paths, so they go into whatever the session shows now. */
     private val inserting = ConcurrentHashMap.newKeySet<String>()
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
-        if (ts.transport is KernelTransport) {
-            if (!inserting.add(ts.id)) return
-            scope.launch {
-                try {
-                    if (canTake(ts) && ts.transport.insert(attachmentInsertion(done.paths), null)) {
-                        ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
-                        ts.controller.view?.mokePrepareForUserInput()
-                    } else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
-                } finally { inserting.remove(ts.id) }
-            }
-            return
+        val terminal = ts.transport as? KernelTerminal ?: return
+        if (!inserting.add(ts.id)) return
+        scope.launch {
+            try {
+                if (canTake(ts) && terminal.insert(attachmentInsertion(done.paths), null)) {
+                    ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
+                    ts.controller.view?.mokePrepareForUserInput()
+                } else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
+            } finally { inserting.remove(ts.id) }
         }
-        if (tryInsert(ts, done.paths)) ts.attachments.compareAndSet(done, done.copy(inserted = true, copyFailed = false))
-        else toast(if (canTake(ts)) R.string.attach_insert_failed else R.string.attach_session_gone)
     }
 
     fun copy(ts: TermSession) = copy(ts) { text ->

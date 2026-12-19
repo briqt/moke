@@ -9,18 +9,18 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.briqt.moke.core.uniffi.VtFrameRequest
-import com.briqt.moke.core.uniffi.VtSession
-import com.briqt.moke.core.uniffi.VtSize
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.VtMutation
 import com.briqt.moke.terminal.FontRepository
+import com.briqt.moke.terminal.LocalFrames
 import com.briqt.moke.terminal.TerminalGlyphs
-import com.briqt.moke.terminal.VtFrameReader
-import com.briqt.moke.terminal.VtEngine
+import com.briqt.moke.terminal.VtFrame
 import com.termux.terminal.DrawSource
 import com.termux.terminal.TerminalColors
-import com.termux.terminal.TerminalOutput
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,23 +31,43 @@ import org.junit.runner.RunWith
 
 /**
  * Software Canvas pixels and real application fonts, not screenshots or a layout-helper oracle.
- * No Activity, transport, font download or filesystem mutation is involved. These tests do not
- * substitute for window-attached preview/session, hardware rendering or visual acceptance tests.
+ * Frames come from local kernel terminals that draw all input given before each draw. No Activity,
+ * network, font download or filesystem mutation is involved. These tests do not substitute for
+ * window-attached preview/session, hardware rendering or visual acceptance tests.
  */
 @RunWith(AndroidJUnit4::class)
 class TerminalRendererTest {
-    private val context: Context =
-        InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext.applicationContext
+    private val app = context as MokeApplication
     private val fonts = FontRepository(context)
-    private val engines = mutableListOf<VtEngine>()
     private val images = mutableListOf<Bitmap>()
 
     @After
     fun recycleImages() {
-        engines.forEach { it.close() }
-        engines.clear()
         images.forEach { it.recycle() }
         images.clear()
+    }
+
+    private suspend fun settle() {
+        instrumentation.waitForIdleSync()
+        yield()
+    }
+
+    /**
+     * A frame of a new local terminal that drew [input] in [colors], from row [top] scrolled by [fraction] of a row.
+     * The title set after the input marks it drawn; the terminal is closed before this returns.
+     */
+    private fun frameOf(input: String, columns: Int, rows: Int, colors: List<Int>? = null,
+                        top: Int = 0, fraction: Float = 0f): VtFrame = runBlocking {
+        val frames = LocalFrames.open(app, (input + "\u001b]2;$DRAWN\u0007").encodeToByteArray(), columns, rows, ::settle)
+        try {
+            frames.titled(DRAWN)
+            colors?.let { frames.handle.control(VtMutation.Palette(it)) }
+            frames.read(top = top, fraction = fraction)
+        } finally {
+            frames.close()
+        }
     }
 
     @Test
@@ -56,13 +76,10 @@ class TerminalRendererTest {
         val painter = TerminalGlyphs()
         val width = renderer.fontWidth
         val height = renderer.fontLineSpacing
-        VtSession(VtSize(12, 3, 8, 16), 100).use { vt ->
-            // Reuse the same paths under two different foreground/background pairs.
-            val input = "\u001b[?25l\u001b[38;2;255;0;0;48;2;0;0;255m██▒⠀╭╳" +
-                "\r\n\u001b[38;2;0;0;255;48;2;255;0;0m██▒⠀╭╳"
-            vt.feed(input.encodeToByteArray(), true)
-            val frame = VtFrameReader().read(VtFrameRequest("pixels", 1, 1, 0, 0u, 0, 0, 0u), null, vt::framePart)
-            vt.publishFrame(frame.stamp)
+        // Reuse the same paths under two different foreground/background pairs.
+        val input = "\u001b[?25l\u001b[38;2;255;0;0;48;2;0;0;255m██▒⠀╭╳" +
+            "\r\n\u001b[38;2;0;0;255;48;2;255;0;0m██▒⠀╭╳"
+        frameOf(input, 12, 3).use { frame ->
             for (offset in listOf(0f, 0.5f)) {
                 val image = bitmap(ceil(width * 12).toInt() + 2, height * 4)
                 val canvas = Canvas(image)
@@ -340,7 +357,7 @@ class TerminalRendererTest {
                         assertEquals("$description left bar join", cap, image.getPixel(left.right, y))
                         assertEquals("$description right bar join", cap, image.getPixel(right.left - 1, y))
                     }
-                    assertEquals("The two caps and body do not change logical columns", 6, f.emulator.cursorCol)
+                    assertEquals("The two caps and body do not change logical columns", 6, f.cursorCol)
                 }
             }
         }
@@ -418,7 +435,7 @@ class TerminalRendererTest {
         for ((name, face) in faces(null)) {
             val f = Fixture(face, size = 43, line = 1.3f, letter = 0.1375f)
             f.put(0, 0, "  中A界B")
-            assertEquals("$name logical columns", 8, f.emulator.cursorCol)
+            assertEquals("$name logical columns", 8, f.cursorCol)
             val image = f.draw()
             for ((column, text) in listOf(2 to "中", 5 to "界")) {
                 val native = nativeInk(face, f.size, text)
@@ -439,19 +456,21 @@ class TerminalRendererTest {
     }
 
     @Test
-    fun longAsciiKeepsColumnsAcrossEquivalentStyleAndSelectionRunSplits() {
+    fun longAsciiKeepsColumnsAcrossEquivalentStyleAndInverseRunSplits() {
         for ((name, face) in faces(null)) {
             val text = "HMi.xW".repeat(10)
             val f = Fixture(face, size = 29, letter = 0.0375f, columns = text.length + 2)
             f.put(0, 0, text)
-            assertEquals(text.length, f.emulator.cursorCol)
+            assertEquals(text.length, f.cursorCol)
             val plain = f.draw()
             val styled = Fixture(face, size = 29, letter = 0.0375f, columns = f.columns)
             styled.put(0, 0, text.take(13) + "\u001b[38;2;236;132;220m" +
                 text.substring(13, 37) + "\u001b[0m" + text.substring(37))
             assertSameArea("$name style split must not reposition a run", plain, styled.draw(),
                 f.area(0, 0, f.columns))
-            val selected = f.draw(Selection(0, 0, 13, 36))
+            val split = Fixture(face, size = 29, letter = 0.0375f, columns = f.columns)
+            split.put(0, 0, text.take(13) + "\u001b[7m" + text.substring(13, 37) + "\u001b[0m" + text.substring(37))
+            val selected = split.draw()
             val inverse = Fixture(face, size = 29, letter = 0.0375f, columns = f.columns)
             inverse.palette(BG, FG)
             inverse.put(0, 0, text)
@@ -460,8 +479,8 @@ class TerminalRendererTest {
                 val cell = f.area(0, column)
                 cell.inset(1, 1)
                 // Compare identical ink/background colours: contrast-dependent text AA is
-                // not a position change. The inverse control has no selection/run split.
-                assertSameArea("$name selection changed glyph position at column $column",
+                // not a position change. The inverse control has no run split.
+                assertSameArea("$name inverse run changed glyph position at column $column",
                     if (column in 13..36) inverseReference else plain, selected, cell)
             }
         }
@@ -472,7 +491,7 @@ class TerminalRendererTest {
         val (face, icon) = wideIcon()
         val f = iconFixture(face)
         f.put(0, 0, icon + " ")
-        assertEquals("The icon and space still occupy two logical columns", 2, f.emulator.cursorCol)
+        assertEquals("The icon and space still occupy two logical columns", 2, f.cursorCol)
         val image = f.draw()
         val borrowed = inkBounds(image, f.area(0, 0, 2))
         val native = nativeInk(face, f.size, icon)
@@ -502,7 +521,7 @@ class TerminalRendererTest {
     }
 
     @Test
-    fun puaCannotBorrowAcrossContentBackgroundDecorationCursorOrSelectionConflicts() {
+    fun puaCannotBorrowAcrossContentBackgroundDecorationOrCursorConflicts() {
         val (face, icon) = wideIcon()
         val end = iconFixture(face)
         end.put(0, end.columns - 1, icon)
@@ -514,14 +533,12 @@ class TerminalRendererTest {
             Conflict("strikethrough", "\u001b[9m \u001b[0m"),
             Conflict("cursor on right", " ", cursorColumn = 1),
             Conflict("cursor on icon", " ", cursorColumn = 0, inverseIcon = true),
-            Conflict("selection on right", " ", selection = Selection(0, 0, 1, 1)),
-            Conflict("selection on icon", " ", selection = Selection(0, 0, 0, 0), inverseIcon = true),
         )
         for (case in cases) {
             val f = iconFixture(face)
             f.put(0, 0, icon + case.neighbor)
             case.cursorColumn?.let { f.put(0, it, "\u001b[?25h") }
-            val image = f.draw(case.selection)
+            val image = f.draw()
             val bounds = inkBounds(image, f.area(0, 0),
                 if (case.inverseIcon) BG else FG, if (case.inverseIcon) FG else BG)
             near("${case.name} must confine the icon", confinedHeight.toDouble(), bounds.height().toDouble(), 1.0)
@@ -595,7 +612,7 @@ class TerminalRendererTest {
     }
 
     @Test
-    fun roundedGraphicsKeepTheirGeometryAcrossStylesSelectionAndAdjacentSpaces() {
+    fun roundedGraphicsKeepTheirGeometryAcrossStylesAndAdjacentSpaces() {
         val face = faces(null).first().second
         val dim = Color.rgb(Color.red(FG) * 2 / 3, Color.green(FG) * 2 / 3, Color.blue(FG) * 2 / 3)
         val trueColour = Color.rgb(33, 177, 211)
@@ -621,11 +638,6 @@ class TerminalRendererTest {
             val hidden = Fixture(face, size = 43, line = 1.3f, columns = 4)
             hidden.put(1, 1, "\u001b[8m$glyph\u001b[0m ")
             assertSolid("Hidden rounded graphic", hidden.draw(), hidden.area(1, 1), BG)
-            val inverse = Fixture(face, size = 43, line = 1.3f, columns = 4)
-            inverse.palette(BG, FG)
-            inverse.put(1, 1, glyph)
-            assertSameArea("Local selection inverts colour, not rounded geometry", inverse.draw(),
-                plain.draw(Selection(1, 1, 1, 1)), plain.area(1, 1))
             assertSolid("Baseline rounded separator stays in its logical span", baseline, plain.area(1, 2), BG)
         }
     }
@@ -641,7 +653,7 @@ class TerminalRendererTest {
         canvas.drawColor(BG)
         f.feed("\r\n")
         val fraction = 0.375f
-        f.render(canvas, fraction, null)
+        f.render(canvas, fraction)
         val boundary = (f.renderer.mFontLineSpacingAndAscent + (1 - fraction) * f.renderer.mFontLineSpacing).toInt()
         assertSolid("fractional background row boundary", image, Rect(1, boundary - 2, image.width - 1, boundary + 3), color)
     }
@@ -667,7 +679,7 @@ class TerminalRendererTest {
         val f = Fixture(face, size = 37, columns = 40)
         val text = "é -> == != ffi"
         f.put(0, 2, text)
-        assertEquals("The combining mark must not consume a column", 16, f.emulator.cursorCol)
+        assertEquals("The combining mark must not consume a column", 16, f.cursorCol)
         val actual = f.draw()
         val reference = bitmap(actual.width, actual.height)
         val canvas = Canvas(reference)
@@ -700,7 +712,7 @@ class TerminalRendererTest {
                 if (bounds.width() > f.renderer.mFontWidth + 5 && bounds.height() > 18) {
                     f.put(0, 0, icon)
                     assertEquals("The PUA fixture must occupy exactly one logical column", 1,
-                        f.emulator.cursorCol)
+                        f.cursorCol)
                     return face to icon
                 }
             }
@@ -717,55 +729,52 @@ class TerminalRendererTest {
         val rows: Int = 3,
     ) {
         val renderer = TerminalRenderer(size, face, line, letter)
-        val emulator = VtEngine.open(NoOutput, columns, rows, ceil(renderer.mFontWidth).toInt(),
-            renderer.mFontLineSpacing, 100, null)
         private val painter = TerminalGlyphs()
+        private val input = StringBuilder("\u001b[?25l")
         private var paper = BG
+        private var colors = emptyList<Int>()
 
         init {
-            engines += emulator
-            emulator.viewport(1, 0, 0f)
             palette(FG, BG)
-            feed("\u001b[?25l")
         }
 
         fun palette(foreground: Int, background: Int) {
             paper = background
-            emulator.setPalette(TerminalColors.COLOR_SCHEME.mDefaultColors.clone().apply {
+            colors = TerminalColors.COLOR_SCHEME.mDefaultColors.clone().apply {
                 this[256] = foreground
                 this[257] = background
                 this[258] = FG
-            })
+            }.toList()
         }
 
         fun feed(text: String) {
-            val bytes = text.toByteArray(Charsets.UTF_8)
-            emulator.append(bytes, bytes.size)
+            input.append(text)
         }
 
         fun put(row: Int, column: Int, text: String) = feed("\u001b[${row + 1};${column + 1}H$text")
 
-        fun draw(selection: Selection? = null, target: Bitmap? = null): Bitmap {
+        /** The cursor column once all input so far is drawn. */
+        val cursorCol: Int get() = frame().use { it.cursorColumn() }
+
+        fun draw(target: Bitmap? = null): Bitmap {
             val image = target ?: bitmap(ceil(columns * renderer.mFontWidth).toInt(),
                 renderer.mFontLineSpacingAndAscent + rows * renderer.mFontLineSpacing)
             val canvas = Canvas(image)
             // TerminalView owns clearing the default background on EVERY frame. In particular,
             // rendering twice on a dirty bitmap without this clear is not a valid ghosting test.
             canvas.drawColor(paper)
-            render(canvas, 0f, selection)
+            render(canvas, 0f)
             return image
         }
 
-        fun frame(fraction: Float = 0f, selection: Selection? = null): DrawSource {
-            val frame = checkNotNull(emulator.frame(1, if (fraction == 0f) 0 else -1, fraction,
-                selection?.y1 ?: -1, selection?.y2 ?: -1, selection?.x1 ?: -1, selection?.x2 ?: -1, null, null))
-            emulator.publishFrame(frame)
+        fun frame(fraction: Float = 0f): VtFrame {
+            val frame = frameOf(input.toString(), columns, rows, colors, if (fraction == 0f) 0 else -1, fraction)
             assertEquals(fraction, frame.fraction(), 0.0001f)
             return frame
         }
 
-        fun render(canvas: Canvas, fraction: Float, selection: Selection?) {
-            renderer.render(frame(fraction, selection), canvas, painter)
+        fun render(canvas: Canvas, fraction: Float) {
+            frame(fraction).use { renderer.render(it, canvas, painter) }
         }
 
         fun area(row: Int, column: Int, span: Int = 1) = Rect(
@@ -776,9 +785,8 @@ class TerminalRendererTest {
         )
     }
 
-    private data class Selection(val y1: Int, val y2: Int, val x1: Int, val x2: Int)
     private data class Conflict(val name: String, val neighbor: String,
-        val cursorColumn: Int? = null, val selection: Selection? = null, val inverseIcon: Boolean = false)
+        val cursorColumn: Int? = null, val inverseIcon: Boolean = false)
 
     private fun bitmap(width: Int, height: Int): Bitmap =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { images += it }
@@ -866,16 +874,8 @@ class TerminalRendererTest {
     private fun near(label: String, expected: Double, actual: Double, tolerance: Double) =
         assertEquals(label, expected, actual, tolerance)
 
-    private object NoOutput : TerminalOutput() {
-        override fun write(data: ByteArray, offset: Int, count: Int) = Unit
-        override fun titleChanged(oldTitle: String?, newTitle: String?) = Unit
-        override fun onCopyTextToClipboard(text: String?) = Unit
-        override fun onPasteTextFromClipboard() = Unit
-        override fun onBell() = Unit
-        override fun onColorsChanged() = Unit
-    }
-
     private companion object {
+        const val DRAWN = "drawn"
         val FG: Int = Color.rgb(236, 132, 220)
         val BG: Int = Color.rgb(10, 20, 30)
     }

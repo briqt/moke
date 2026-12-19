@@ -7,6 +7,7 @@ mod display;
 #[cfg(test)]
 mod fake;
 mod link;
+mod local;
 mod mosh;
 mod ssh;
 mod telnet;
@@ -24,6 +25,7 @@ pub use link::{
     Chunk, Connector, Failure, Hold, Io, Lend, Lender, Link, Live, Membership, Opening, Origin,
     Received, Setting, WriteError,
 };
+pub use local::{Local, PREVIEW_LIMIT};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
 use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
 use moke_vt::{Size, Terminal, engine::Mutation};

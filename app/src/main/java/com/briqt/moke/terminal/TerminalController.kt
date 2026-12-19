@@ -142,6 +142,10 @@ class TerminalController(
 
     private val _engineFailed = MutableStateFlow(false)
     internal val engineFailed = _engineFailed.asStateFlow()
+    private val _staticNotice = MutableStateFlow<String?>(null)
+    /** A line shown in place of the screen when the terminal never had one. */
+    internal val staticNotice = _staticNotice.asStateFlow()
+    internal fun showStaticNotice(text: String) { _staticNotice.value = text }
 
     override fun onEngineFailure(session: TerminalSession) {
         _engineFailed.value = true
@@ -292,12 +296,6 @@ class TerminalController(
         emulator.paste(text)
     }
 
-    internal fun tryPasteText(session: TerminalSession, text: String): Boolean {
-        if (!session.tryPaste(text)) return false
-        view?.mokePrepareForUserInput()
-        return true
-    }
-
     private fun toast(text: Int) {
         android.widget.Toast.makeText(appContext, appContext.localized(text), android.widget.Toast.LENGTH_SHORT).show()
     }
@@ -396,11 +394,7 @@ class TerminalController(
             if (held != null && ready && key == held.anchor.key) return
             val eligible = key != null && ready && emulator != null &&
                 key == publishedPaneKey && generation == publishedPaneGeneration && generation > paneReanchorAfter
-            paneAnchor = if (eligible && emulator !is KernelScreen) {
-                PaneAnchor(DirectoryAnchor.at(key, emulator!!), paneInvalidations, generation)
-            } else {
-                null
-            }
+            paneAnchor = null
             if (!eligible || emulator !is KernelScreen) return
             // The engine samples the cursor row with its basis; until then nothing is anchored.
             val invalidation = paneInvalidations
@@ -499,24 +493,9 @@ class TerminalController(
     }
     private fun sessionId(v: TerminalView) = selectionSessionId ?: engineId ?: v.currentSession?.mHandle
 
-    private fun recheck(v: TerminalView, engine: TerminalEngine?, binding: Long): () -> SelectionEvidence? = {
-        if (view !== v || v.bindingGeneration != binding || v.mEmulator !== engine) null else evidence(engine)
-    }
-
-    private fun selection(v: TerminalView, col: Int, row: Int): ContentSelection? {
-        val emulator = v.mEmulator ?: return null
-        val id = sessionId(v) ?: return null
-        val capabilities = caps()
-        val known = evidence(emulator)
-        val hit = TerminalLinks.hit(emulator, col, row, id, v.bindingGeneration, capabilities, known,
-            recheck(v, emulator, v.bindingGeneration)) ?: return null
-        return ContentSelection(emulator, col, row, hit, capabilities, known)
-    }
-
     internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
-        return link.refresh(v.mEmulator, sessionId(v), v.bindingGeneration, caps(), evidence(v.mEmulator),
-            recheck(v, v.mEmulator, v.bindingGeneration))
+        return link.refresh(v.mEmulator, v.bindingGeneration)
     }
 
     /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
@@ -730,23 +709,16 @@ class TerminalController(
 
     override fun onSingleTapUp(e: MotionEvent?) {
         val v = view ?: return
-        val link = if (e != null && v.isGridTouch(e)) {
-            val point = v.getColumnAndRow(e, true)
-            val screen = v.mEmulator as? KernelScreen
-            if (screen != null) {
-                if (!press(v, screen, e, hold = false)) showKeyboard()
-                return
-            }
-            selection(v, point[0], point[1])
-        } else null
+        val screen = v.mEmulator as? KernelScreen
         // A tap on a link only ever shows its menu; it never raises the keyboard.
-        if (link?.hit?.url != null) onLinkTapped?.invoke(link) else showKeyboard()
+        if (e != null && v.isGridTouch(e) && screen != null && press(v, screen, e, hold = false)) return
+        showKeyboard()
     }
 
     override fun onMouseTap(e: MotionEvent?) { showKeyboard() }
 
     override fun selectText(view: TerminalView, column: Int, row: Int): SelectionContent =
-        selectionContent(view, column, row, selection(view, column, row), null)
+        selectionContent(view, column, row, null, null)
 
     /** The selection menu for a local selection, or for an engine-held one when [held] is set. */
     private fun selectionContent(view: TerminalView, column: Int, row: Int, selected: ContentSelection?,
@@ -1010,7 +982,7 @@ class TerminalController(
             if (view !== v || v.mEmulator !== screen || v.bindingGeneration != binding) return@press
             val selected = result as? VtPress.Selected
             val held = screen.held?.takeIf { selected != null && it.id == selected.held.id }
-            val link = selected?.hit?.takeIf { held != null }?.let { ContentSelection(screen, col, row, it, capabilities, known) }
+            val link = selected?.hit?.takeIf { held != null }?.let { ContentSelection(screen, it, known) }
             val shown = held?.let { HeldSelection(v, screen, it, link, hold) }
             if (shown != null) {
                 link?.held = shown
@@ -1176,7 +1148,7 @@ class TerminalController(
                     !allowed -> if (copying) setClipboard(null)
                     action == TextAction.COPY -> setClipboard(hit!!.copyText)
                     action == TextAction.COPY_LINK -> setClipboard(target?.url)
-                    else -> onContentAction?.invoke(action, ContentSelection(screen, 0, 0, hit!!, caps(), known), target)
+                    else -> onContentAction?.invoke(action, ContentSelection(screen, hit!!, known), target)
                 }
                 finish()
             }

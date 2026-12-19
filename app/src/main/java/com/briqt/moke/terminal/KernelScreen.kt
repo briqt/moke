@@ -11,7 +11,7 @@ import kotlinx.coroutines.*
 
 /** Main-thread projection. Native mutation, input encoding and replies belong to the session. */
 internal class KernelScreen(
-    private val transport: KernelTransport,
+    private val transport: KernelTerminal,
     private val session: TerminalSession,
     private var client: TerminalSessionClient,
     var size: VtSize,
@@ -218,9 +218,28 @@ internal class KernelScreen(
     }
     override fun publishFrame(frame: DrawSource) = Unit
     override fun displayed(frame: DrawSource) {
-        if (frame !== base) return
-        shown = base
+        val image = base?.takeIf { it === frame } ?: return
+        val previous = shown
+        shown = image
         onHeldFrame?.invoke()
+        describe(previous, image)
+    }
+
+    /** Spoken content follows the drawn frame: the first one on a binding, a text change or a scroll. */
+    private fun describe(previous: VtFrame?, image: VtFrame) {
+        val view = (client as? TerminalController)?.view ?: return
+        if (!view.describesContent()) return
+        if (previous != null && previous.stamp.textVersion == image.stamp.textVersion &&
+            previous.firstRow() == image.firstRow()) return
+        val owner = binding
+        view.post {
+            if (!dead && owner == binding && (client as? TerminalController)?.view === view) view.describeContent()
+        }
+    }
+
+    /** Shows [text] in place of the screen, for a terminal that never had one. */
+    fun staticNotice(text: String) {
+        (client as? TerminalController)?.showStaticNotice(text)
     }
     override fun detachView(binding: Long) {
         if (binding != this.binding || binding <= 0) return
@@ -242,9 +261,6 @@ internal class KernelScreen(
         shown = null
         transport.close()
     }
-    override fun append(bytes: ByteArray, length: Int) = error("Session owns output")
-    override fun endOfInput() = Unit
-    override fun setMokeIgnoreAltScreen(ignore: Boolean) = Unit
     override fun getColumns() = size.columns
     override fun getRows() = size.rows
     override fun getTitle() = title
@@ -588,6 +604,5 @@ internal class KernelScreen(
     override fun encodeMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean): ByteArray? = null
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))
-    override fun formatPaste(text: String): String? = null
     override fun paste(text: String) = transport.send(VtInput.Paste(text))
 }

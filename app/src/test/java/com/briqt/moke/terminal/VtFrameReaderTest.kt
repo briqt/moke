@@ -1,21 +1,50 @@
 package com.briqt.moke.terminal
 
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.VtFind
-import com.briqt.moke.core.uniffi.VtFrameRequest
-import com.briqt.moke.core.uniffi.VtSession
-import com.briqt.moke.core.uniffi.VtSize
+import com.briqt.moke.ui.finishTerminalApplication
 import com.termux.terminal.DrawSource
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
+/** Frame parts come from a preview terminal that no view binds, so this test owns every request. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class)
 class VtFrameReaderTest {
     private val reader = VtFrameReader()
-    private val request = VtFrameRequest("owner", 1, 1, 0, 0u, 0, 0, 0u)
+    private val app = ApplicationProvider.getApplicationContext<MokeApplication>()
 
-    @Test fun validatesWholeWindowBeforePublication() {
-        VtSession(VtSize(16, 260, 8, 16), 512).use { vt ->
+    @After fun finishApplication() = finishTerminalApplication()
+
+    private suspend fun settle() {
+        shadowOf(Looper.getMainLooper()).idle()
+        yield()
+    }
+
+    private fun frames(sample: String, columns: Int, rows: Int, test: suspend LocalFrames.() -> Unit) = runBlocking {
+        val frames = LocalFrames.open(app, sample.encodeToByteArray(), columns, rows, ::settle)
+        try {
+            frames.test()
+        } finally {
+            frames.close()
+        }
+    }
+
+    @Test(timeout = 60_000) fun validatesWholeWindowBeforePublication() = frames("", 16, 260) {
+        until { true }.close()
+        val request = request()
+        run {
             val parts = mutableListOf<ByteArray>()
-            val first = reader.read(request, null) { vt.framePart(it).also(parts::add) }
+            val first = reader.read(request, null) { handle.framePart(it).also(parts::add) }
             assertEquals(2, parts.size)
             fun reject(index: Int, damage: (ByteArray) -> ByteArray) {
                 assertThrows(IllegalArgumentException::class.java) {
@@ -33,26 +62,26 @@ class VtFrameReaderTest {
             val row = FRAME_HEADER + request.sessionId.length + 4
             reject(0) { it.apply { this[row + 4] = 0x7f } }
             reject(0) { it.apply { this[row + 22] = 0xd8.toByte() } }
-            vt.publishFrame(first.stamp)
+            handle.confirm(first.stamp)
             val delta = request.copy(baseId = first.stamp.frameId)
-            val next = reader.read(delta, first, vt::framePart)
+            val next = reader.read(delta, first) { handle.framePart(it) }
             assertSame(first.lines[1], next.lines[1])
-            vt.publishFrame(next.stamp)
+            handle.confirm(next.stamp)
             val third = request.copy(baseId = next.stamp.frameId)
-            assertThrows(IllegalArgumentException::class.java) {
-                reader.read(third, next) { q -> vt.framePart(q).apply { this[row] = 1 } }
-            }
-            val full = reader.read(request, next, vt::framePart)
+            val damaged = runCatching { reader.read(third, next) { q -> handle.framePart(q).apply { this[row] = 1 } } }
+            assertTrue(damaged.exceptionOrNull() is IllegalArgumentException)
+            val full = reader.read(request, next) { handle.framePart(it) }
             assertNotSame(next.lines[0], full.lines[0])
-            vt.publishFrame(full.stamp)
+            handle.confirm(full.stamp)
         }
     }
 
-    @Test fun graphicsSplitByScalarAndFlagsKeepTheirTwoLogicalCells() {
-        VtSession(VtSize(16, 4, 8, 16), 100).use { vt ->
-            vt.feed("┌─┐██🬀🇨🇳🇯 ".encodeToByteArray(), true)
+    @Test(timeout = 60_000) fun graphicsSplitByScalarAndFlagsKeepTheirTwoLogicalCells() = frames("┌─┐██🬀🇨🇳🇯 ", 16, 4) {
+        until { LocalFrames.text(it, 0).isNotEmpty() }.close()
+        val request = request()
+        run {
             val parts = mutableListOf<ByteArray>()
-            val frame = reader.read(request, null) { vt.framePart(it).also(parts::add) }
+            val frame = reader.read(request, null) { handle.framePart(it).also(parts::add) }
             val row = frame.row(0)
             for (phase in listOf(true, false)) {
                 val runs = mutableListOf<Pair<Int, Int>>()
@@ -74,10 +103,10 @@ class VtFrameReaderTest {
             }
             val first = FRAME_HEADER + request.sessionId.length + 4 + frame.lines.first().clusters
             frame.close()
-            vt.publishFrame(frame.stamp)
-            val search = vt.findText(frame.stamp, 1, VtFind.Start("🇨"))
+            handle.confirm(frame.stamp)
+            val search = handle.search(frame.stamp, 1, VtFind.Start("🇨"))
             assertEquals(1, search.count.toInt())
-            val hit = reader.read(request, null, vt::framePart)
+            val hit = reader.read(request, null) { handle.framePart(it) }
             val line = hit.lines[0]
             assertEquals(0, line.bytes.u8(line.clusters + 6 * CLUSTER_BYTES + 13) and FLAG_START)
             hit.close()
@@ -104,10 +133,9 @@ class VtFrameReaderTest {
         }
     }
 
-    @Test fun preclusteredFlagsStaySingleClusters() {
-        VtSession(VtSize(12, 3, 8, 16), 100).use { vt ->
-            vt.feed("\u001b[?2027h🇨🇳🇯🇵".encodeToByteArray(), true)
-            val frame = reader.read(request, null, vt::framePart)
+    @Test(timeout = 60_000) fun preclusteredFlagsStaySingleClusters() = frames("\u001b[?2027h🇨🇳🇯🇵", 12, 3) {
+        run {
+            val frame = until { LocalFrames.text(it, 0).isNotEmpty() }
             val row = frame.row(0)
             for (start in listOf(0, 4)) {
                 assertEquals(2, row.clusterWidth(start))
@@ -117,10 +145,9 @@ class VtFrameReaderTest {
         }
     }
 
-    @Test fun privateSymbolsCanBorrowOnlyForSingleScalars() {
-        VtSession(VtSize(16, 4, 8, 16), 100).use { vt ->
-            vt.feed("─\u0301 \ue0d2 \ue0d4 \ue0d2X\ue0d4\u0301 ".encodeToByteArray(), true)
-            val frame = reader.read(request, null, vt::framePart)
+    @Test(timeout = 60_000) fun privateSymbolsCanBorrowOnlyForSingleScalars() = frames("─\u0301 \ue0d2 \ue0d4 \ue0d2X\ue0d4\u0301 ", 16, 4) {
+        run {
+            val frame = until { LocalFrames.text(it, 0).isNotEmpty() }
             val candidates = mutableListOf<Pair<Int, Int>>()
             frame.row(0).visitRuns(false, true, object : DrawSource.Sink {
                 override fun gridAligned(t: CharArray, start: Int, count: Int, cols: Int, flags: Int) = true

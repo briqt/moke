@@ -264,8 +264,13 @@ fn primitives_styles_and_borrowing() {
         .unwrap();
     let s = draw(&mut t, Some(&b));
     assert_eq!(s.rows[0].cells[0].borrow, 0);
+    // Selecting the icon itself forbids borrowing as well.
+    t.update_overlay(&s.stamp, Overlay::Select(point(0, 0), point(0, 0)))
+        .unwrap();
+    let own = draw(&mut t, Some(&s));
+    assert_eq!(own.rows[0].cells[0].borrow, 0);
     t.feed(b"\x1b[2;1H\x1b[3;4;5;8;9;31mX\x1b[0;7mY").unwrap();
-    let painted = draw(&mut t, Some(&s));
+    let painted = draw(&mut t, Some(&own));
     let cell = &painted.rows[1].cells[0];
     assert_eq!((cell.flags, cell.line), (31, 1));
     assert_eq!(cell.colors[0], painted.meta.palette[9]);

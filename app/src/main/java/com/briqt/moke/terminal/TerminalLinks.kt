@@ -103,11 +103,6 @@ internal class DirectoryAnchor(
     fun barrier() = DirectoryAnchor(null, emulator, row, shift, generation, alternate, screenEpoch)
 
     companion object {
-        fun at(key: String?, emulator: TerminalEngine) = DirectoryAnchor(
-            key, emulator, emulator.cursorRow, emulator.screen.historyShift, emulator.screen.historyGeneration,
-            emulator.isAlternateBufferActive, emulator.screenEpoch,
-        )
-
         /**
          * Whether a sample requested on screen ([alternate], [screenEpoch], [generation]) may anchor: taken on that
          * screen, which is still the one shown. Scrolling in between is allowed.
@@ -159,85 +154,22 @@ internal val TextHit.linkChoices: List<LinkChoice>
             candidates.map { LinkChoice(it.url, it.forward, it.actions, it.spans) }
     }
 
-object TerminalLinks {
-    /** 取触点周围的屏幕快照，识别该格的选区和可用动作。 */
-    internal fun hit(
-        emulator: TerminalEngine, col: Int, row: Int, session: String, binding: Long, caps: SelectionCaps,
-        evidence: SelectionEvidence = SelectionEvidence(),
-        recheck: (() -> SelectionEvidence?)? = null,
-    ): TextHit? {
-        if (emulator !is VtEngine) return null
-        return emulator.recognizeAt(col, row) { native, stamp, point ->
-            if (session != stamp.sessionId || binding != stamp.binding) return@recognizeAt null
-            val current = if (recheck == null) evidence else recheck() ?: return@recognizeAt null
-            if (current != evidence) return@recognizeAt null
-            val result = native.recognizeAt(stamp, point, caps, VtEvidence(current.directories, current.paneLines))
-            val hit = result.hit ?: return@recognizeAt null
-            when (val link = result.link) {
-                VtLink.None -> hit
-                VtLink.Unavailable -> hit.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
-                is VtLink.Complete -> hit.takeIf { it.url == link.target }
-            }
-        }
-    }
-}
-
-/** 执行动作前按滚屏位移复核选区位置、目标和当前会话能力。 */
+/** A recognized selection the engine holds; actions run only while it stays held on the same view binding. */
 internal class ContentSelection(
     internal val emulator: TerminalEngine,
-    private val col: Int,
-    private var row: Int,
-    initial: TextHit,
-    private var caps: SelectionCaps,
-    evidence: SelectionEvidence = SelectionEvidence(),
+    val hit: TextHit,
+    /** The outside evidence this selection was recognized with. */
+    val evidence: SelectionEvidence = SelectionEvidence(),
 ) {
     /** Set when the engine holds this selection: validity follows drawn frames, not new recognition. */
     internal var held: HeldSelection? = null
-    /** The outside evidence this selection was recognized with. */
-    var evidence = evidence
-        private set
-
-    var hit = initial
-        private set
 
     private var consumed = false
 
     fun consume() { consumed = true }
 
-    fun refresh(
-        current: TerminalEngine?, session: String?, binding: Long, capabilities: SelectionCaps,
-        currentEvidence: SelectionEvidence = SelectionEvidence(),
-        recheck: (() -> SelectionEvidence?)? = null,
-    ): Boolean {
-        held?.let { return !consumed && current === emulator && binding == it.binding && !it.ended }
-        val stamp = hit.stamp
-        if (consumed || current !== emulator || session != stamp.sessionId || binding != stamp.binding ||
-            emulator.screenEpoch != stamp.screenEpoch || emulator.isAlternateBufferActive != stamp.alternate ||
-            emulator.screen.historyGeneration != stamp.generation) return false
-        val delta = emulator.screen.historyShift - stamp.shift
-        if (delta < 0 || delta > Int.MAX_VALUE) return false
-        val shifted = row.toLong() - delta
-        if (shifted < -emulator.screen.activeTranscriptRows || shifted >= emulator.rows) return false
-        val next = TerminalLinks.hit(emulator, col, shifted.toInt(), session, binding, capabilities, currentEvidence, recheck) ?: return false
-        fun spansShifted(oldSpans: List<GridSpan>, newSpans: List<GridSpan>): Boolean =
-            oldSpans.size == newSpans.size && oldSpans.zip(newSpans).all { (old, new) ->
-                old.row.toLong() - delta == new.row.toLong() && old.startCol == new.startCol && old.endCol == new.endCol
-            }
-        if (next.entity != hit.entity || next.path != hit.path || next.url != hit.url || next.copyText != hit.copyText || next.forward != hit.forward ||
-            next.actions != hit.actions ||
-            next.inferred != hit.inferred || next.mayBeCut != hit.mayBeCut || next.needsConfirm != hit.needsConfirm ||
-            next.joins != hit.joins ||
-            next.candidates.size != hit.candidates.size ||
-            hit.candidates.zip(next.candidates).any { (old, new) ->
-                old.url != new.url || old.forward != new.forward || old.actions != new.actions || !spansShifted(old.spans, new.spans)
-            } ||
-            !spansShifted(hit.spans, next.spans)) return false
-        row = shifted.toInt()
-        caps = capabilities
-        evidence = currentEvidence
-        hit = next
-        return true
-    }
+    fun refresh(current: TerminalEngine?, binding: Long): Boolean =
+        held?.let { !consumed && current === emulator && binding == it.binding && !it.ended } ?: false
 }
 
 /** One engine sample for a pane observation ([key], [generation], [invalidation]) requested on a screen. */

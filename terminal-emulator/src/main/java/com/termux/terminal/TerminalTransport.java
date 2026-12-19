@@ -1,17 +1,16 @@
 package com.termux.terminal;
 
 /**
- * Session lifecycle adapter. A projected session owns its input and output in the core.
- * Stream adapters feed the terminal queue and report completion after draining.
- * Writes and cancellation must return without waiting on remote I/O.
+ * Session lifecycle adapter: starts, sizes, writes to and closes a transport. Its owner projects
+ * remote output to the engine and reports the end to the session. Writes and cancellation must
+ * return without waiting on remote I/O.
  */
 public interface TerminalTransport {
 
     /**
      * 会话就绪、emulator 已按初始尺寸创建后调用一次。实现应在此建立连接并启动 I/O。
      *
-     * @param session           回调目标：远端输出 -> {@link TerminalSession#processToEmulator},
-     *                          结束 -> {@link TerminalSession#onTransportFinished}
+     * @param session           所属会话：结束时由传输的所有者调用 {@link TerminalSession#onProjectedEnd}
      * @param columns           初始列数
      * @param rows              初始行数
      * @param cellWidthPixels   单元格像素宽
@@ -21,9 +20,6 @@ public interface TerminalTransport {
 
     /** 用户输入字节 -> 远端。 */
     void write(byte[] data, int offset, int count);
-
-    /** Accept a complete input frame only when ready. Unsupported transports decline without writing. */
-    default boolean tryWrite(byte[] data) { return false; }
 
     /**
      * One complete encoded scroll batch, separate from reliable keyboard/paste/protocol input.
