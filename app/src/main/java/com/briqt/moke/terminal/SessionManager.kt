@@ -294,10 +294,7 @@ class SessionManager internal constructor(
                 autoPorts.forEach { ts.forwards?.start(it) }
             }
         }
-        when (transport) {
-            is KernelTransport -> transport.onEstablished = onUp
-            is MoshTransport -> transport.onEstablished = onUp
-        }
+        if (transport is KernelTransport) transport.onEstablished = onUp
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
         controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }
@@ -327,24 +324,14 @@ class SessionManager internal constructor(
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
     )
 
-    /** What opening a mosh terminal needs. */
-    internal class MoshOpen(
-        val host: HostSummary, val jumpHost: HostSummary?, val network: NetworkSummary?, val epoch: Long,
-        val suppressLogin: Boolean, val onRecovery: (NetworkRecovery) -> Unit, val command: String?, val observer: String?,
-    )
-
-    /** Builds mosh terminals; a test may replace it before opening one. */
-    internal var moshFactory: (MoshOpen) -> TerminalTransport = { m ->
-        KernelMoshTransport(
-            m.host, appContext, m.jumpHost, m.network, m.onRecovery, m.command, m.observer,
-            m.suppressLogin, connectionAccess, m.epoch,
-        )
-    }
-
     private fun moshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit, command: String?, observer: String?,
-    ): TerminalTransport = moshFactory(MoshOpen(host, jumpHost, network, epoch, suppressLogin, onRecovery, command, observer))
+    ): TerminalTransport = KernelMoshTransport(
+        host = host, context = appContext, jumpHost = jumpHost, network = network, onRecovery = onRecovery,
+        startupCommand = command, observerNonce = observer, suppressLogin = suppressLogin,
+        access = connectionAccess, expectedEpoch = epoch,
+    )
 
     private fun sshTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
