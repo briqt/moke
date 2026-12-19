@@ -59,6 +59,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     private val pendingBytes = AtomicInteger()
     private val done = CompletableDeferred<Unit>()
     private val nextWarning = AtomicLong()
+    private val barriers = java.util.concurrent.ConcurrentHashMap.newKeySet<CompletableDeferred<Boolean>>()
 
     /** The host owner registered with the admission. */
     protected abstract val owner: KernelOwner
@@ -156,6 +157,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
             } finally {
                 ready = false
                 commandPump?.cancel()
+                failBarriers()
                 withContext(NonCancellable) {
                     root?.let { bridge.dispose(it) }
                     handle?.close()
@@ -180,7 +182,31 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
                 }
             }
         } finally {
-            // The pump ends with its terminal.
+            // The pump ends with its terminal, and so does every barrier it did not reach.
+            failBarriers()
+        }
+    }
+
+    /**
+     * Queues a barrier behind every command queued so far, under the rules of [dispatch]. It resolves true
+     * once the pump reached it and false when the pump or the terminal ends first. Null when it cannot be
+     * queued.
+     */
+    internal fun barrier(): Deferred<Boolean>? {
+        val gate = CompletableDeferred<Boolean>()
+        barriers.add(gate)
+        if (!dispatch { barriers.remove(gate); gate.complete(true) }) {
+            barriers.remove(gate)
+            return null
+        }
+        if (closed.get()) failBarriers()
+        return gate
+    }
+
+    private fun failBarriers() {
+        for (gate in barriers) {
+            barriers.remove(gate)
+            gate.complete(false)
         }
     }
 
@@ -288,6 +314,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
             commands.close()
         }
         done.complete(Unit)
+        failBarriers()
         handle?.let { terminal ->
             bridge.scope.launch {
                 try { terminal.stop() } catch (_: IllegalStateException) { /* Already disposed. */ }
