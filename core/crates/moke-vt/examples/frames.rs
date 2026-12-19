@@ -10,7 +10,7 @@
 //! - `data <hex>` remote output
 //! - `resize <columns> <rows> <column> <row>` keeps that cell anchored when it is shown
 //! - `reset`
-//! - `find <hex>` searches to the end and focuses the first match
+//! - `find <hex>` clears any earlier search, searches to the end and focuses the first match
 //! - `view <first row> <fraction of a row in 1/65536>`
 //! - `select <first row> <last row> <first column> <last column>`
 //! - `tap <row> <first column> <last column>...` highlights the spans as a tap
@@ -176,7 +176,9 @@ fn main() {
             "resize" => o.resize(n(1) as u16, n(2) as u16, n(3), n(4)),
             "reset" => o.apply(Mutation::Reset),
             "find" => {
+                // An unchanged query would keep its focus; each find starts afresh.
                 o.query += 1;
+                o.find(Find::Clear);
                 let query = String::from_utf8(hex(p.get(1).copied().unwrap_or(""))).unwrap();
                 let mut found = o.find(Find::Start(query));
                 while !found.complete {
