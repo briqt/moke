@@ -81,15 +81,12 @@ internal class KernelScreen(
         val update = next.update
         state = update
         routes = next.routes
-        // A hit and copied text belong to a confirmed frame and are carried to later frames only with proof.
+        // A hit and a selection belong to confirmed frames and are carried to later frames only with proof.
         if ((previous?.textVersion != update.textVersion || previous.screenEpoch != update.screenEpoch) &&
             update.searchRefreshNeeded) search = null
         if (next.gap) {
             full = true
             hit = null
-            copied = null
-            selection = null
-            applied = null
             search = null
             (client as? TerminalController)?.invalidateDirectoryEvidence()
         }
@@ -168,23 +165,21 @@ internal class KernelScreen(
                         native.confirm(image.stamp)
                         if (owner != binding || dead) continue
                         val target = hit
-                        val carried = if (target == null) Carry(null) else carry(native, target, image)
+                        var kept = target?.let { carry(native, it, image) }
                         if (owner != binding || dead) continue
-                        if (carried.retry || hit !== target) {
-                            // Not drawable yet: the hit in use is undecided on this frame. A later one decides it.
-                            dirty = true
-                            continue
-                        }
+                        // Recognized on the old base meanwhile: only unchanged text carries it over.
+                        if (hit !== target) kept = hit?.let { found -> base?.let { follow(found, it, image) } }
+                        // Never withheld: what this frame cannot prove is dropped, and the frame is drawn.
+                        val selected = selections.publish(base, image)
                         retryMillis = 16L
                         oversized = false
-                        val from = base
-                        hit = carried.hit
+                        hit = kept
                         base = image
-                        val selected = selection
-                        if (selected != null && selected.spans == null && applied === selected) {
+                        if (!selected) (client as? TerminalController)?.view?.takeIf { it.isSelectingText }
+                            ?.dismissTextSelectionMode()
+                        selections.needsText(image)?.let { range ->
                             val text = runCatching { native.copy(image.stamp) }.getOrNull()
-                            if (selected === selection && owner == binding && applied === selected)
-                                copied = if (text != null) Copy(selected, image.stamp, text) else copied?.carried(from, image)
+                            if (text != null && owner == binding) selections.read(range, text, image)
                         }
                         if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) {
                             (client as? TerminalController)?.view?.invalidate()
@@ -224,14 +219,20 @@ internal class KernelScreen(
         val at = basis() ?: return null
         val ranges = spans ?: tap?.takeIf { x1 < 0 }
         val region = if (x1 < 0 && ranges == null) null else Region(y1,y2,x1,x2,ranges?.toList(),spans == null && x1 < 0,at)
-        // The view moves its selection with the scroll offset, as the session moves the applied overlay.
-        if (!same(region, selection)) changeSelection(region)
+        // The view moves its selection with the scroll offset, as the session moves the overlay it holds.
+        val before = selections.wanted
+        if (!selections.want(region, shown, base) && region?.tap == false)
+            (client as? TerminalController)?.view?.dismissTextSelectionMode()
+        if (selections.wanted !== before) request()
+        sync()
         image.phase = !blink || blinkOn
         return image
     }
     override fun publishFrame(frame: DrawSource) = Unit
     override fun displayed(frame: DrawSource) {
-        if (frame === base) shown = base
+        if (frame !== base || frame === shown) return
+        shown = base
+        sync()
     }
     override fun detachView(binding: Long) {
         if (binding != this.binding || binding <= 0) return
@@ -243,9 +244,7 @@ internal class KernelScreen(
         base = null
         full = true
         search = null
-        selection = null
-        applied = null
-        copied = null
+        selections.detached()
         hit = null
     }
     override fun close() {
@@ -312,11 +311,12 @@ internal class KernelScreen(
             it.firstRow == top && it.fractionQ16 == fraction && it.columns == columns && it.terminalRows == rows
     }
     private fun displayedStamp() = stampOf(shown)
-    /** The newest confirmed frame, which the view draws next, while the view's coordinates still describe it. */
-    private fun currentStamp() = stampOf(base)
+    /**
+     * The drawn frame, while it is also the frame the session confirmed last and the view's coordinates
+     * describe it. Only then may a gesture or overlay act on what the user sees.
+     */
+    private fun actionable() = shown?.takeIf { it === base }?.let(::stampOf)
 
-    /** Where the view's coordinates stand. A scroll offset relates two of them only within one screen and layout. */
-    private data class Basis(val shift: Long, val generation: Long, val screen: Long, val layout: Long, val alternate: Boolean)
     private fun basis() = state?.let { Basis(it.shift, it.historyGeneration, it.screenEpoch, it.layoutEpoch, it.alternate) }
 
     /** Rows of scrolling from [stamp] to the view's coordinates, or null when they describe different screens. */
@@ -331,9 +331,8 @@ internal class KernelScreen(
     /** A recognition, verified on the confirmed frame [stamp] and in its coordinates. */
     private data class Hit(val stamp: VtFrameStamp, val col: Int, val row: Int, val caps: SelectionCaps,
                            val evidence: SelectionEvidence, val result: TextHit)
-    /** Verified on [base] whenever set. Each newly confirmed frame decides it again before it is drawn. */
+    /** Verified on [base] and every frame since its recognition. Each newly confirmed frame decides it again. */
     private var hit: Hit? = null
-    private class Carry(val hit: Hit?, val retry: Boolean = false)
 
     private fun accepted(result: VtRecognition?): TextHit? = when (val link = result?.link) {
         null -> null
@@ -342,45 +341,44 @@ internal class KernelScreen(
         is VtLink.Complete -> result.hit?.takeIf { it.url == link.target }
     }
 
+    /** [found] on [image] when unchanged text carries it over from [from]. */
+    private fun follow(found: Hit, from: VtFrame, image: VtFrame): Hit? {
+        if (from.stamp != found.stamp) return null
+        val step = followHit(found.result, from, image) as? HitFollow.Same ?: return null
+        val moved = image.stamp.shift - from.stamp.shift
+        return Hit(image.stamp, found.col, (found.row - moved).toInt(), found.caps, found.evidence.translated(moved), step.hit)
+    }
+
     /**
-     * Decides [found], verified on [base], on the newly confirmed [image]. Unchanged text carries it over;
-     * otherwise a selection or highlight that uses it asks for a new recognition on [image], and a target
-     * that is no longer the same is dropped. When [image] cannot decide a hit in use, because it is already
-     * behind the session or shows a viewport the view has since left, the caller waits for a later frame.
+     * Decides [found], verified on [base], on the newly confirmed [image]. Unchanged text carries it over.
+     * Otherwise a selection or highlight that uses it asks for a new recognition on [image]; a target that
+     * is no longer the same, or that [image] cannot decide, is dropped.
      */
-    private suspend fun carry(native: TerminalHandle, found: Hit, image: VtFrame): Carry {
-        val from = base?.takeIf { it.stamp == found.stamp } ?: return Carry(null)
+    private suspend fun carry(native: TerminalHandle, found: Hit, image: VtFrame): Hit? {
+        val from = base?.takeIf { it.stamp == found.stamp } ?: return null
         val delta = when (val step = followHit(found.result, from, image)) {
-            is HitFollow.Same -> {
-                val moved = image.stamp.shift - from.stamp.shift
-                return Carry(Hit(image.stamp, found.col, (found.row - moved).toInt(), found.caps,
-                    found.evidence.translated(moved), step.hit))
-            }
-            HitFollow.Lost -> return Carry(null)
+            is HitFollow.Same -> return follow(found, from, image)
+            HitFollow.Lost -> return null
             is HitFollow.Recheck -> step.delta
         }
-        if (selection == null && (client as? TerminalController)?.view?.isSelectingText != true) return Carry(null)
+        if (selections.wanted == null && (client as? TerminalController)?.view?.isSelectingText != true) return null
         val row = (found.row - delta).toInt()
-        if (row !in image.firstRow() until image.firstRow() + image.rowCount()) {
-            // Off this frame. Out of the view's viewport it cannot be checked; otherwise a frame for it follows.
-            return if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) Carry(null) else Carry(found, retry = true)
-        }
+        if (row !in image.firstRow() until image.firstRow() + image.rowCount()) return null
         val evidence = found.evidence.translated(delta)
         val result = try {
             native.recognize(image.stamp, VtPoint(row, found.col), found.caps,
                 VtEvidence(evidence.directories, evidence.paneLines))
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: VtException.Stale) { return Carry(found, retry = true) }
-        catch (_: Exception) { return Carry(null) }
-        val next = accepted(result)?.takeIf { found.result.sameTarget(it, delta) } ?: return Carry(null)
-        return Carry(Hit(image.stamp, found.col, row, found.caps, evidence, next))
+        catch (_: Exception) { return null }
+        val next = accepted(result)?.takeIf { found.result.sameTarget(it, delta) } ?: return null
+        return Hit(image.stamp, found.col, row, found.caps, evidence, next)
     }
 
     /** False delegates the gesture immediately. An accepted request always
      * completes in the same binding, including stale or failed recognition. */
     fun recognize(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence, done: (Boolean) -> Unit): Boolean {
         hit = null
-        val stamp = currentStamp() ?: return false
+        val stamp = actionable() ?: return false
         val native = handle ?: return false
         if (dead) return false
         scope.launch {
@@ -388,7 +386,7 @@ internal class KernelScreen(
                 native.recognize(stamp, VtPoint(row, col), caps, VtEvidence(evidence.directories, evidence.paneLines))
             }.getOrNull()
             if (dead || binding != stamp.binding) return@launch
-            val matched = if (stamp != currentStamp()) null else accepted(result)
+            val matched = if (stamp != actionable()) null else accepted(result)
             hit = matched?.let { Hit(stamp, col, row, caps, evidence, it) }
             done(matched != null)
         }
@@ -406,75 +404,58 @@ internal class KernelScreen(
         return found.result.translated(delta)
     }
 
-    private data class Region(val y1: Int, val y2: Int, val x1: Int, val x2: Int, val spans: List<Int>?, val tap: Boolean,
-                              val at: Basis) {
-        /** The same cells in the coordinates [to], or null when no scroll offset relates the two. */
-        fun moved(to: Basis): Region? {
-            val d = to.shift - at.shift
-            if (to.copy(shift = at.shift) != at || d !in 0..Int.MAX_VALUE.toLong()) return null
-            if (d == 0L) return this
-            val n = d.toInt()
-            return Region(y1 - n, y2 - n, x1, x2, spans?.mapIndexed { i, v -> if (i % 3 == 0) v - n else v }, tap, to)
-        }
-    }
-    private fun same(a: Region?, b: Region?) = if (a == null || b == null) a === b else b.moved(a.at) == a
-    private var selection: Region? = null
-    /** The text of [region], read on the confirmed frame [stamp]. */
-    private data class Copy(val region: Region, val stamp: VtFrameStamp, val text: String) {
-        /** The same text on [to], when the selected rows of [from], where it was read, are unchanged there. */
-        fun carried(from: VtFrame?, to: VtFrame): Copy? {
-            val read = from?.stamp?.takeIf { it == stamp } ?: return null
-            val at = region.at
-            val delta = to.scrolledSince(from) ?: return null
-            val d = read.shift - at.shift
-            if (read.historyGeneration != at.generation || read.screenEpoch != at.screen ||
-                read.layoutEpoch != at.layout || read.alternate != at.alternate || d < 0) return null
-            return if (to.keeps(from, region.y1 - d..region.y2 - d, delta)) copy(stamp = to.stamp) else null
-        }
-    }
-    private var copied: Copy? = null
-    private var applied: Region? = null
-    private fun changeSelection(next: Region?) {
-        val stamp = currentStamp() ?: return
+    private val selections = SelectionTrack()
+
+    /** Brings the session's overlay to the proven region the view asks for, on a frame the user sees. */
+    private fun sync() {
+        if (dead || !selections.due()) return
+        val stamp = actionable() ?: return
         val native = handle ?: return
+        val next = selections.desired()
+        // In the coordinates of the drawn frame, which are the view's own here.
+        val cells = if (next == null) null else next.moved(basis() ?: return) ?: return
         val command = when {
-            next == null -> VtOverlay.Clear
-            next.spans != null -> VtOverlay.Entity(next.spans.chunked(3).map {
-                GridSpan(it[0], it[1], it[2] + 1)
-            }, next.tap)
-            else -> VtOverlay.Select(VtPoint(next.y1,next.x1), VtPoint(next.y2,next.x2))
+            cells == null -> VtOverlay.Clear
+            cells.spans != null -> VtOverlay.Entity(cells.spans.chunked(3).map { GridSpan(it[0], it[1], it[2] + 1) }, cells.tap)
+            else -> VtOverlay.Select(VtPoint(cells.y1,cells.x1), VtPoint(cells.y2,cells.x2))
         }
-        val previous = selection
-        selection = next
-        applied = null
-        copied = null
+        selections.sending = true
         scope.launch {
-            if (binding != stamp.binding || selection !== next) return@launch
-            val failure = runCatching { native.overlay(stamp, command) }.exceptionOrNull()
-            if (binding != stamp.binding || selection !== next) return@launch
-            if (failure == null) {
-                applied = next
-            } else {
-                // Behind the session: the next draw asks again, in the view's coordinates at that point.
-                // Whether those are still the same cells is decided by the view and the hit, not here.
-                val stale = failure is VtException.Stale
-                selection = if (stale && next == null) previous else null
-                if (!stale) (client as? TerminalController)?.view?.dismissTextSelectionMode()
+            val failure = try { native.overlay(stamp, command); null }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (failure: Exception) { failure }
+            if (binding != stamp.binding || dead) return@launch
+            selections.sending = false
+            when {
+                failure == null -> {
+                    selections.applied(next)
+                    val frame = base?.takeIf { it.stamp == stamp }
+                    val range = selections.needsText(frame)
+                    if (frame != null && range != null) runCatching { native.copy(stamp) }.getOrNull()
+                        ?.let { if (binding == stamp.binding) selections.read(range, it, frame) }
+                }
+                // Behind the session, which still holds what it held. The next drawn frame asks again.
+                failure is VtException.Stale -> Unit
+                next != null -> {
+                    selections.refuse()
+                    if (!next.tap) (client as? TerminalController)?.view?.dismissTextSelectionMode()
+                }
+                else -> selections.applied(null)
             }
             request()
+            sync()
         }
     }
     override fun dragSelection(startHandle: Boolean, row: Int, column: Int, y1: Int, y2: Int, x1: Int, x2: Int,
                                spans: IntArray?): IntArray? {
-        if (currentStamp() == null) return null
+        if (displayedStamp() == null) return null
         val end = if (startHandle) intArrayOf(row,column,y2,x2) else intArrayOf(y1,x1,row,column)
         if (end[0] > end[2] || (end[0] == end[2] && end[1] > end[3])) return null
         return end
     }
     override fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int): String {
         val at = basis() ?: return ""
-        val copy = copied?.takeIf { it.stamp == base?.stamp } ?: return ""
-        return if (same(Region(y1, y2, x1, x2, null, false, at), copy.region)) copy.text else ""
+        return selections.text(Region(y1, y2, x1, x2, null, false, at))
     }
 
     private var queryId = 0L

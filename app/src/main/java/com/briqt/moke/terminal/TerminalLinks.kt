@@ -6,7 +6,6 @@ import com.briqt.moke.core.uniffi.GridSpan
 import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
-import com.briqt.moke.core.uniffi.TextEntity
 import com.briqt.moke.core.uniffi.TextHit
 import com.briqt.moke.core.uniffi.VtEvidence
 import com.briqt.moke.core.uniffi.VtLink
@@ -257,14 +256,15 @@ internal sealed interface HitFollow {
 /**
  * Carries [hit], recognized on [from], over to the later frame [to]. Coordinates follow the scroll
  * offset only within one screen, layout and history generation, where rows already in the history no
- * longer change. A plain word is proven unchanged when its rows and the row on either side, which
- * decide where it starts and ends, hold the same cells and links; any other target, and a word whose
- * surroundings changed or are out of either frame, needs a new recognition.
+ * longer change. A target is proven unchanged when its rows and the row on either side, which decide
+ * where it starts and ends, hold the same cells and links. An address that continues by inference or
+ * may be cut at its end depends on rows further away and always needs a new recognition, as does any
+ * target whose surroundings changed or are out of either frame.
  */
 internal fun followHit(hit: TextHit, from: VtFrame, to: VtFrame): HitFollow {
     val delta = to.scrolledSince(from) ?: return HitFollow.Lost
     if (hit.spans.isEmpty() || hit.spans.any { !to.hasRow(it.row - delta) }) return HitFollow.Lost
-    val same = from.stamp.textVersion == to.stamp.textVersion || hit.entity == TextEntity.TEXT &&
+    val same = from.stamp.textVersion == to.stamp.textVersion || !hit.inferred && !hit.mayBeCut &&
         to.keeps(from, hit.spans.minOf { it.row } - 1L..hit.spans.maxOf { it.row } + 1L, delta)
     return if (same) HitFollow.Same(hit.translated(delta, to.stamp.textVersion)) else HitFollow.Recheck(delta)
 }

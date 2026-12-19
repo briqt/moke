@@ -29,23 +29,59 @@ internal class VtLine(val bytes: ByteArray, val overlays: ByteArray?, val hasGra
 
     fun end(cluster: Int): Int = if (padded && cluster + CLUSTER_BYTES == runs) units + 1 else bytes.i32(cluster + 8)
 
-    /** The same cells, wrap state and link table. Paint and overlay marks, which a selection changes, do not count. */
-    fun sameText(other: VtLine): Boolean {
-        val a = bytes
-        val b = other.bytes
-        if ((a[0].toInt() xor b[0].toInt()) and 3 != 0 || runs != other.runs || a.i32(17) != b.i32(17)) return false
-        // Unit and cluster counts, then the text and clusters themselves.
-        for (i in 1 until 9) if (a[i] != b[i]) return false
-        for (i in ROW_HEADER until runs) if (a[i] != b[i]) return false
-        val start = links()
-        val otherStart = other.links()
-        if (a.size - start != b.size - otherStart) return false
-        for (i in 0 until a.size - start) if (a[start + i] != b[otherStart + i]) return false
-        return true
+    /**
+     * Whether columns [first]..[last] hold the same clusters, text and link targets, with the same wrap state.
+     * Paint, cursor and overlay marks, which a selection itself changes, do not count.
+     */
+    fun sameCells(other: VtLine, first: Int, last: Int): Boolean =
+        (bytes[0].toInt() xor other.bytes[0].toInt()) and 3 == 0 && cells(first, last) == other.cells(first, last)
+
+    private fun cells(first: Int, last: Int): String {
+        val out = StringBuilder()
+        for (i in 0 until bytes.i32(5)) {
+            val at = clusters + i * CLUSTER_BYTES
+            val col = bytes.i32(at)
+            if (col + bytes.u8(at + 12) <= first || col > last) continue
+            out.append(col).append(',').append(bytes.u8(at + 12)).append(':')
+            for (unit in bytes.i32(at + 4) until bytes.i32(at + 8)) out.append(bytes.u16(ROW_HEADER + 2 * unit).toChar())
+            out.append('\u0000')
+        }
+        // Runs split wherever paint changes, so only the columns each link target covers count.
+        val targets = linkTargets()
+        var link = -1
+        var from = 0
+        fun flush(end: Int) {
+            val a = maxOf(from, first)
+            val b = minOf(end - 1, last)
+            if (link >= 0 && a <= b) out.append('\u0001').append(a).append('-').append(b).append('=').append(targets[link])
+        }
+        for (i in 0 until bytes.i32(9)) {
+            val at = runs + i * RUN_BYTES
+            val next = bytes.i32(at + 34)
+            if (next != link) {
+                flush(bytes.i32(at))
+                link = next
+                from = bytes.i32(at)
+            }
+            if (i == bytes.i32(9) - 1) flush(bytes.i32(at + 4))
+        }
+        return out.toString()
     }
 
-    private fun links() = runs + RUN_BYTES * bytes.i32(9) + OVERLAY_BYTES * bytes.i32(13)
+    private fun linkTargets(): List<String?> {
+        var at = runs + RUN_BYTES * bytes.i32(9) + OVERLAY_BYTES * bytes.i32(13)
+        return List(bytes.i32(17)) {
+            if (bytes[at++].toInt() == 0) null else {
+                val size = bytes.i32(at)
+                at += 4 + size
+                bytes.decodeToString(at - size, at)
+            }
+        }
+    }
 }
+
+/** Columns [first]..[last] of [row], in the coordinates of some frame. */
+internal class Cells(val row: Long, val first: Int, val last: Int)
 
 internal class VtFrame(
     val stamp: VtFrameStamp, val sequence: Long, val paletteVersion: Long,
@@ -106,19 +142,24 @@ internal class VtFrame(
     fun hasRow(row: Long) = row >= -history && row < terminalRows()
 
     /**
-     * Whether [rows] of [old] hold the same cells here, [delta] rows of scrolling later. Rows already in
-     * the history of [old] no longer change within one history generation; the others must be in both frames.
+     * Whether [rows] of [old] hold the same cells here, [delta] rows of scrolling later. A row may be missing
+     * from both. Rows already in the history of [old] no longer change within one history generation; the
+     * others must be in both frames.
      */
-    fun keeps(old: VtFrame, rows: LongRange, delta: Long): Boolean {
-        for (y in rows) {
-            val before = old.hasRow(y)
-            if (before != hasRow(y - delta)) return false
-            if (!before || y < 0) continue
-            val was = old.line(y) ?: return false
-            val now = line(y - delta) ?: return false
-            if (!was.sameText(now)) return false
-        }
-        return true
+    fun keeps(old: VtFrame, rows: LongRange, delta: Long): Boolean = rows.all { y ->
+        val before = old.hasRow(y)
+        before == hasRow(y - delta) && (!before || same(old, Cells(y, 0, Int.MAX_VALUE), delta))
+    }
+
+    /** Whether [cells] of [old], all of which exist there, are unchanged here [delta] rows of scrolling later. */
+    fun keeps(old: VtFrame, cells: List<Cells>, delta: Long): Boolean =
+        cells.all { old.hasRow(it.row) && hasRow(it.row - delta) && same(old, it, delta) }
+
+    private fun same(old: VtFrame, cells: Cells, delta: Long): Boolean {
+        if (cells.row < 0) return true
+        val was = old.line(cells.row) ?: return false
+        val now = line(cells.row - delta) ?: return false
+        return was.sameCells(now, cells.first, cells.last)
     }
 
     fun reuse(old: VtFrame, source: Int): VtLine {
