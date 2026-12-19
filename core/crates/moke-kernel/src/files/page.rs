@@ -488,6 +488,9 @@ impl<C: Connector, L: Local> Actor<C, L> {
         F: Fn(Arc<C::Remote>) -> Fut,
         Fut: Future<Output = Result<T, FileError>>,
     {
+        if !active() {
+            return Err(FileError::Cancelled);
+        }
         let first = match self.client().await {
             Ok(remote) => work(remote).await,
             Err(error) => Err(error),
@@ -581,28 +584,29 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 path,
                 confirmed,
                 read,
-                reply,
+                mut reply,
             } => {
-                let result = self.preview(&path, confirmed, read, &reply).await;
+                let left = AtomicBool::new(false);
+                let work = self.preview(&path, confirmed, read, &left);
+                let result = self.streaming(&mut reply, &left, work).await;
                 let _ = reply.send(result);
             }
-            Job::Tail(path, reply) => {
-                let active = || !reply.is_closed();
-                let result = self
-                    .browse(&active, |r| tail(r, path.clone(), &reply))
-                    .await;
-                if matches!(result, Err(FileError::Cancelled)) {
-                    self.retire();
-                }
+            Job::Tail(path, mut reply) => {
+                let left = AtomicBool::new(false);
+                let active = || !left.load(Ordering::Acquire);
+                let work = self.browse(&active, |r| tail(r, path.clone(), &left));
+                let result = self.streaming(&mut reply, &left, work).await;
                 let _ = reply.send(result);
             }
             Job::Export {
                 path,
                 name,
                 read,
-                reply,
+                mut reply,
             } => {
-                let result = self.export(&path, name, read, &reply).await;
+                let left = AtomicBool::new(false);
+                let work = self.export(&path, name, read, &left);
+                let result = self.streaming(&mut reply, &left, work).await;
                 let _ = reply.send(result);
             }
             Job::Probe(command, reply) => {
@@ -737,9 +741,9 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         confirmed: bool,
         read: u64,
-        reply: &Reply<Preview>,
+        left: &AtomicBool,
     ) -> Result<Preview, FileError> {
-        let active = || !reply.is_closed();
+        let active = || !left.load(Ordering::Acquire);
         if !active() {
             return Err(FileError::Cancelled);
         }
@@ -776,7 +780,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         let name = name.clone();
                         async move {
                             with_file(&*r, path, |file| {
-                                probe_text(file, snapshot, name, confirmed, read, self, reply)
+                                probe_text(file, snapshot, name, confirmed, read, self, left)
                             })
                             .await
                         }
@@ -810,7 +814,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                         .await?;
                     let token = opened.token;
                     let written = with_file(&*r, path, |file| {
-                        self.stream(file, opened, Some(plan.hard_bytes), read, size, reply)
+                        self.stream(file, opened, Some(plan.hard_bytes), read, size, left)
                     })
                     .await?;
                     Ok(written.map(|w| (w, token)))
@@ -834,12 +838,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 token,
                 text,
             }),
-            Err(error) => {
-                if matches!(error, FileError::Cancelled) {
-                    self.retire();
-                }
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -848,8 +847,12 @@ impl<C: Connector, L: Local> Actor<C, L> {
         path: &str,
         name: String,
         read: u64,
-        reply: &Reply<u64>,
+        left: &AtomicBool,
     ) -> Result<u64, FileError> {
+        // A requester that left never makes a connection.
+        if left.load(Ordering::Acquire) {
+            return Err(FileError::Cancelled);
+        }
         let remote = self.client().await?;
         let reservation = self.lane.reserve(&self.owner)?;
         let opened = self
@@ -858,30 +861,43 @@ impl<C: Connector, L: Local> Actor<C, L> {
             .await?;
         let token = opened.token;
         let result = with_file(&*remote, path, |file| {
-            self.stream(file, opened, None, read, -1, reply)
+            self.stream(file, opened, None, read, -1, left)
         })
         .await;
-        match result {
-            Ok(_) => Ok(token),
-            Err(error) => {
-                if matches!(error, FileError::Cancelled) {
+        result.map(|_| token)
+    }
+
+    /// Runs a streaming job. A requester that leaves retires the connection
+    /// at once, waking a read blocked on it; the job still runs to its end,
+    /// local work included, and never dials again.
+    async fn streaming<T, U>(
+        &self,
+        reply: &mut Reply<U>,
+        left: &AtomicBool,
+        work: impl Future<Output = T>,
+    ) -> T {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                _ = reply.closed(), if !left.load(Ordering::Acquire) => {
+                    left.store(true, Ordering::Release);
                     self.retire();
                 }
-                Err(error)
             }
         }
     }
 
     /// Copies a remote file into `opened` under a file pool permit. `None`
     /// when it grows beyond `limit`. A requester that leaves ends the copy.
-    async fn stream<F: RemoteFile, T>(
+    async fn stream<F: RemoteFile>(
         &self,
         file: Arc<F>,
         opened: Opened,
         limit: Option<i64>,
         read: u64,
         total: i64,
-        reply: &Reply<T>,
+        left: &AtomicBool,
     ) -> Result<Option<u64>, FileError> {
         let _permit = self
             .pools
@@ -896,7 +912,7 @@ impl<C: Connector, L: Local> Actor<C, L> {
         let mut position: u64 = 0;
         self.report(read, 0, total);
         loop {
-            if reply.is_closed() {
+            if left.load(Ordering::Acquire) {
                 return Err(FileError::Cancelled);
             }
             let bytes = file.read_at(position, BUFFER).await.map_err(operation)?;
@@ -954,14 +970,14 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     confirmed: bool,
     read: u64,
     actor: &Actor<C, L>,
-    reply: &Reply<Preview>,
+    left: &AtomicBool,
 ) -> Result<Option<Preview>, FileError> {
     let size = snapshot.size();
     let first = plan_preview(&name, size, confirmed, None);
     let probe_bytes = first.probe_bytes as usize;
     let mut bytes = Vec::with_capacity(probe_bytes);
     while bytes.len() < probe_bytes {
-        if reply.is_closed() {
+        if left.load(Ordering::Acquire) {
             return Err(FileError::Cancelled);
         }
         let chunk = file
@@ -973,7 +989,7 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
         }
         bytes.extend_from_slice(&chunk);
     }
-    if reply.is_closed() {
+    if left.load(Ordering::Acquire) {
         return Err(FileError::Cancelled);
     }
     let plan = plan_preview(&name, size, confirmed, Some(&bytes));
@@ -1004,7 +1020,7 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
     let mut position = bytes.len() as i64;
     actor.report(read, position, size);
     loop {
-        if reply.is_closed() {
+        if left.load(Ordering::Acquire) {
             return Err(FileError::Cancelled);
         }
         let chunk = file
@@ -1032,9 +1048,9 @@ async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
 async fn tail<R: Remote>(
     remote: Arc<R>,
     path: String,
-    reply: &Reply<Tail>,
+    left: &AtomicBool,
 ) -> Result<Tail, FileError> {
-    if reply.is_closed() {
+    if left.load(Ordering::Acquire) {
         return Err(FileError::Cancelled);
     }
     let snapshot = snapshot(remote.clone(), path.clone()).await?;
@@ -1048,7 +1064,7 @@ async fn tail<R: Remote>(
         let mut bytes = Vec::new();
         let mut remaining = limit;
         while remaining > 0 {
-            if reply.is_closed() {
+            if left.load(Ordering::Acquire) {
                 return Err(FileError::Cancelled);
             }
             let chunk = file
@@ -1061,7 +1077,7 @@ async fn tail<R: Remote>(
             remaining -= chunk.len() as i64;
             bytes.extend_from_slice(&chunk);
         }
-        if reply.is_closed() {
+        if left.load(Ordering::Acquire) {
             return Err(FileError::Cancelled);
         }
         Ok(bytes)
@@ -1453,10 +1469,15 @@ mod tests {
         fs.entered("read", 1).await;
         preview.abort();
         let _ = preview.await;
-        fs.release("read");
-        page.stat(HOME.into()).await.unwrap();
+        // The read is never released: leaving alone aborts the connection
+        // under it, and the next job runs on a new one.
+        tokio::time::timeout(std::time::Duration::from_secs(60), page.stat(HOME.into()))
+            .await
+            .expect("leaving wakes the blocked read")
+            .unwrap();
         let (opened, closed) = fs.handles();
         assert_eq!((opened, closed, fs.aborts(), fs.connections()), (2, 2, 1, 2));
+        fs.release("read");
         // The abandoned copy was closed and never named.
         assert_eq!(local.next.load(Ordering::Acquire), 1);
         // A completed preview names the copy it wrote.
