@@ -55,6 +55,16 @@ pub(crate) struct Hooks {
     pub(crate) after_commit: Option<Gate>,
     pub(crate) instance: std::sync::Mutex<Option<String>>,
     pub(crate) slot: std::sync::Mutex<Option<Arc<Slot<SshSession>>>>,
+    /// Bootstrap commits, captures on the bootstrap connection and cleanups.
+    pub(crate) commits: std::sync::atomic::AtomicUsize,
+    pub(crate) captures: std::sync::atomic::AtomicUsize,
+    pub(crate) cleanups: std::sync::atomic::AtomicUsize,
+}
+#[cfg(test)]
+impl Hooks {
+    fn count(counter: &std::sync::atomic::AtomicUsize) {
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 #[cfg(test)]
 pub(crate) struct Gate {
@@ -236,10 +246,12 @@ impl Port {
         }
         let port = self.clone();
         let (owner, room) = (cell.clone(), slot.clone());
+        let counted = hooks.clone();
         let companion = Companion {
             op: guard,
             start: Box::new(move || {
-                port.handle.clone().spawn(settle(port, guard, owner, room, cleanup, effects));
+                let settling = settle(port.clone(), guard, owner, room, cleanup, effects, counted);
+                port.handle.spawn(settling);
             }),
         };
         let attempt = Attempt(cell.clone(), false);
@@ -282,10 +294,13 @@ async fn settle(
     slot: Arc<Slot<SshSession>>,
     dialer: Dialer,
     mut effects: mpsc::UnboundedReceiver<Effect>,
+    #[cfg_attr(not(test), allow(unused_variables))] hooks: Arc<Hooks>,
 ) {
     while let Some(effect) = effects.recv().await {
         match effect {
             Effect::Cleanup(identity) => {
+                #[cfg(test)]
+                Hooks::count(&hooks.cleanups);
                 let script = remote::cleanup_command(&identity);
                 // Prefer a connection that is still authenticated; otherwise
                 // this guard's own root can still authenticate after the session.
@@ -471,6 +486,8 @@ impl Start {
             let stopped = stop.borrow();
             if !*stopped {
                 self.cell.report(Event::Committed);
+                #[cfg(test)]
+                Hooks::count(&self.hooks.commits);
             }
             !*stopped
         };
@@ -484,6 +501,8 @@ impl Start {
         let slot = self.slot.clone();
         #[cfg(test)]
         let pause = self.hooks.after_commit.as_ref().map(|g| (g.reached.clone(), g.release.clone()));
+        #[cfg(test)]
+        let hooks = self.hooks.clone();
         tokio::spawn(async move {
             #[cfg(test)]
             if let Some((reached, mut release)) = pause {
@@ -503,9 +522,13 @@ impl Start {
                     let capture = pid
                         .and_then(|pid| Some((pid, remote::capture_command(pid, &instance)?)));
                     let identity = match capture {
-                        Some((pid, capture)) => ssh::command(&route, &capture)
-                            .await
-                            .and_then(|out| remote::parse_capture(&out, pid, &instance)),
+                        Some((pid, capture)) => {
+                            #[cfg(test)]
+                            Hooks::count(&hooks.captures);
+                            ssh::command(&route, &capture)
+                                .await
+                                .and_then(|out| remote::parse_capture(&out, pid, &instance))
+                        }
                         None => None,
                     };
                     (result, identity)

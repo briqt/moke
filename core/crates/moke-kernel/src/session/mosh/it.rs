@@ -124,6 +124,7 @@ impl Host {
         let (port, me) = (port.clone(), host.clone());
         tokio::spawn(async move {
             while let Ok(batch) = port.next_control().await {
+                let (mut ended, mut finished) = (Vec::new(), Vec::new());
                 for item in &batch.items {
                     match *item {
                         Notice::Request { id, source } => {
@@ -160,16 +161,30 @@ impl Host {
                                     _ => HostAnswer::Failed,
                                 };
                                 let _ = port.host_answer(id, answer).await;
+                                // A request that holds nothing ends with its answer.
+                                let _ = port.dispose(id.owner).await;
                             });
                         }
                         Notice::Terminal { op, .. } => {
-                            me.terminals.send_modify(|v| v.push(op));
+                            ended.push(op);
+                            if op.serial >> 63 != 0 {
+                                finished.push(op);
+                            }
+                        }
+                        Notice::Handoff { id, .. } | Notice::Release { id, .. } => {
+                            finished.push(id.owner);
                         }
                         _ => {}
                     }
                 }
-                if port.ack(batch.instance, batch.sequence).await.is_err() {
+                // An end counts once its batch is acknowledged, so the owner
+                // can be disposed right away.
+                if port.ack(batch.instance, batch.sequence).await != Ok(true) {
                     break;
+                }
+                me.terminals.send_modify(|v| v.extend(ended));
+                for op in finished {
+                    let _ = port.dispose(op).await;
                 }
             }
         });
@@ -398,10 +413,18 @@ fn a_ready_client_shows_remote_output_and_ends_with_the_server() {
             assert!(shown[done..].contains("finished"), "{shown}");
             assert_eq!(host.ended(guard).await, 1);
             gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            // The server ended with its client; the guard had nothing to do.
+            assert_eq!(counts(&hooks), (1, 1, 0));
             assert!(port.dispose(op).await.unwrap());
             assert!(port.dispose(guard).await.unwrap());
         })
     });
+}
+
+/// Bootstrap commits, captures on the bootstrap connection and cleanups.
+fn counts(hooks: &Hooks) -> (usize, usize, usize) {
+    let get = |c: &std::sync::atomic::AtomicUsize| c.load(std::sync::atomic::Ordering::Acquire);
+    (get(&hooks.commits), get(&hooks.captures), get(&hooks.cleanups))
 }
 
 #[test]
@@ -427,6 +450,7 @@ fn a_parent_failure_after_the_client_started_cleans_up_the_server() {
             assert_eq!(host.ended(guard).await, 1);
             // The cleanup ran on the connection that already existed.
             assert_eq!(host.authentications(op) + host.authentications(guard), 1);
+            assert_eq!(counts(&hooks), (1, 1, 1));
             let instance = hooks.instance.lock().unwrap().clone().unwrap();
             gone(&inspector(&port, &kernel.ssh), &instance).await;
             assert!(port.dispose(op).await.unwrap());
@@ -444,7 +468,7 @@ async fn stopped_at(
     hooks: Hooks,
     seen: &mut watch::Receiver<bool>,
     release: &watch::Sender<bool>,
-) -> (OperationId, OperationId, String) {
+) -> (OperationId, OperationId, String, Arc<Hooks>) {
     let port = kernel.port.clone();
     let (op, guard, hooks) = open(kernel, serial, launcher, hooks).await;
     seen.wait_for(|v| *v).await.unwrap();
@@ -456,7 +480,7 @@ async fn stopped_at(
     assert_eq!(host.ended(guard).await, 1);
 
     let instance = hooks.instance.lock().unwrap().clone().unwrap();
-    (op, guard, instance)
+    (op, guard, instance, hooks)
 }
 
 #[test]
@@ -475,10 +499,11 @@ fn closing_before_commit_after_commit_or_after_the_client_started_leaves_no_serv
                 before_commit: Some(gate1),
                 ..Hooks::default()
             };
-            let (op, guard, instance) =
+            let (op, guard, instance, hooks) =
                 stopped_at(&kernel, &host, 1, launcher.clone(), hooks, &mut seen, &release).await;
             assert_eq!(instances(&inspect, &instance).await, 0);
             assert_eq!(host.authentications(op), 1);
+            assert_eq!(counts(&hooks), (0, 0, 0));
             assert!(port.dispose(guard).await.unwrap());
             // After the commit: the original connection proves and ends it.
             let (gate2, mut seen, release) = gate();
@@ -486,21 +511,26 @@ fn closing_before_commit_after_commit_or_after_the_client_started_leaves_no_serv
                 after_commit: Some(gate2),
                 ..Hooks::default()
             };
-            let (op2, guard, instance) =
+            let (op2, guard, instance, hooks) =
                 stopped_at(&kernel, &host, 3, launcher.clone(), hooks, &mut seen, &release).await;
             gone(&inspect, &instance).await;
             assert_eq!(host.authentications(op2) + host.authentications(guard), 1);
+            assert_eq!(counts(&hooks), (1, 1, 1));
             assert!(port.dispose(guard).await.unwrap());
             // After the client started: the client is reaped, the server ended.
-            let (gate3, mut seen, release) = gate();
+            // The launch stays held, so the stop rather than a ready client
+            // ends the attempt.
+            let (gate3, mut seen, _held) = gate();
             let held = Arc::new(Held {
                 inner: launcher.clone(),
                 gate: gate3,
             });
-            let (op3, guard, instance) =
-                stopped_at(&kernel, &host, 5, held, Hooks::default(), &mut seen, &release).await;
+            let unrelated = watch::channel(false).0;
+            let (op3, guard, instance, hooks) =
+                stopped_at(&kernel, &host, 5, held, Hooks::default(), &mut seen, &unrelated).await;
             gone(&inspect, &instance).await;
             assert_eq!(host.authentications(op3) + host.authentications(guard), 1);
+            assert_eq!(counts(&hooks), (1, 1, 1));
             assert!(port.dispose(guard).await.unwrap());
             for op in [op, op2, op3] {
                 assert!(port.dispose(op).await.unwrap());
@@ -564,10 +594,15 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
 }
 
 /// Sends the client's datagrams through a forwarder whose upstream socket,
-/// and so its source port, can be replaced.
+/// and so its source port, can be replaced. It reports each switch and the
+/// bytes each upstream socket carried in both directions.
 struct Roaming {
     inner: Arc<dyn Launcher>,
     swap: watch::Receiver<u32>,
+    /// The source ports before and after each switch.
+    switched: watch::Sender<Vec<(u16, u16)>>,
+    /// Bytes sent and received per upstream socket, oldest first.
+    traffic: watch::Sender<Vec<(usize, usize)>>,
 }
 impl Launcher for Roaming {
     fn launch(
@@ -577,6 +612,7 @@ impl Launcher for Roaming {
     ) -> Io<Result<Arc<dyn Client>, client::ClientError>> {
         let inner = self.inner.clone();
         let mut swap = self.swap.clone();
+        let (switched, traffic) = (self.switched.clone(), self.traffic.clone());
         Box::pin(async move {
             let server: std::net::SocketAddr =
                 format!("{}:{}", launch.endpoint.host, launch.endpoint.port)
@@ -587,28 +623,44 @@ impl Launcher for Roaming {
                 host: "127.0.0.1".into(),
                 port: local.local_addr().unwrap().port(),
             };
+            let connected = async move || {
+                let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                upstream.connect(server).await.unwrap();
+                upstream
+            };
             tokio::spawn(async move {
                 let mut client = None;
                 let mut swaps = true;
                 let (mut down, mut up) = ([0u8; 4096], [0u8; 4096]);
+                let mut upstream = connected().await;
+                traffic.send_modify(|t| t.push((0, 0)));
                 loop {
-                    let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-                    upstream.connect(server).await.unwrap();
-                    loop {
-                        tokio::select! {
-                            Ok((n, from)) = local.recv_from(&mut down) => {
-                                client = Some(from);
-                                let _ = upstream.send(&down[..n]).await;
+                    tokio::select! {
+                        Ok((n, from)) = local.recv_from(&mut down) => {
+                            client = Some(from);
+                            if upstream.send(&down[..n]).await.is_ok() {
+                                traffic.send_modify(|t| t.last_mut().unwrap().0 += n);
                             }
-                            Ok(n) = upstream.recv(&mut up) => {
-                                if let Some(to) = client {
-                                    let _ = local.send_to(&up[..n], to).await;
-                                }
+                        }
+                        Ok(n) = upstream.recv(&mut up) => {
+                            traffic.send_modify(|t| t.last_mut().unwrap().1 += n);
+                            if let Some(to) = client {
+                                let _ = local.send_to(&up[..n], to).await;
                             }
-                            changed = swap.changed(), if swaps => {
-                                if changed.is_ok() { break; }
+                        }
+                        changed = swap.changed(), if swaps => {
+                            if changed.is_err() {
                                 swaps = false;
+                                continue;
                             }
+                            // The old socket stays bound until the new one is,
+                            // so the source port really changes.
+                            let next = connected().await;
+                            let port = |s: &UdpSocket| s.local_addr().unwrap().port();
+                            let ports = (port(&upstream), port(&next));
+                            upstream = next;
+                            traffic.send_modify(|t| t.push((0, 0)));
+                            switched.send_modify(|v| v.push(ports));
                         }
                     }
                 }
@@ -626,17 +678,30 @@ fn the_client_follows_a_new_source_port_without_the_session_noticing() {
             let port = kernel.port.clone();
             let host = Host::start(&port);
             let (swap, swapped) = watch::channel(0);
+            let (switched, traffic) = (watch::Sender::new(Vec::new()), watch::Sender::new(Vec::new()));
             let launcher = Arc::new(Roaming {
                 inner: Arc::new(client(kernel.handle())),
                 swap: swapped,
+                switched: switched.clone(),
+                traffic: traffic.clone(),
             });
             let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
             let opened = ready(&kernel, op, &hooks).await;
             type_line(&opened.session, "printf 'R%sM\\n' 1").await;
             screen_shows(&opened.session, "R1M").await;
             swap.send_replace(1);
+            // Only once the forwarder has moved to a different port.
+            let ports = switched.subscribe().wait_for(|v| !v.is_empty()).await.unwrap()[0];
+            assert_ne!(ports.0, ports.1);
             type_line(&opened.session, "printf 'R%sM\\n' 2").await;
             screen_shows(&opened.session, "R2M").await;
+            // The new port carried the exchange both ways.
+            let mut moved = traffic.subscribe();
+            let both = moved.wait_for(|t| t.len() == 2 && t[1].0 > 0 && t[1].1 > 0);
+            tokio::time::timeout(Duration::from_secs(30), both)
+                .await
+                .expect("traffic on the new port")
+                .unwrap();
             type_line(&opened.session, "exit").await;
             assert_eq!(host.ended(op).await, 1);
             assert_eq!(host.authentications(op), 1);
