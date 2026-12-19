@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.ControlBatch
 import com.briqt.moke.core.uniffi.Decision
+import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.Kernel
 import com.briqt.moke.core.uniffi.Notice
 import com.briqt.moke.core.uniffi.OperationId
@@ -12,13 +13,22 @@ import com.briqt.moke.core.uniffi.RequestId
 import com.briqt.moke.core.uniffi.applicationKernel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
+import kotlinx.coroutines.selects.select
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Request disposal against the real kernel, with each interleaving fixed by barriers. */
 class ReclaimsTest {
-    private class Fixture(val kernel: Kernel, val instance: ULong, scope: CoroutineScope) {
+    /** Marks the answering coroutine; its dispose call stops at this barrier. */
+    private class Answering(val reached: CompletableDeferred<Unit>, val release: CompletableDeferred<Unit>) :
+        AbstractCoroutineContextElement(Answering) {
+        companion object Key : CoroutineContext.Key<Answering>
+    }
+
+    private class Fixture(val kernel: Kernel, val instance: ULong, val scope: CoroutineScope) {
         private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
         val disposed = ConcurrentHashMap<OperationId, AtomicInteger>()
         val reclaimed = ConcurrentHashMap<OperationId, CompletableDeferred<Int>>()
@@ -27,6 +37,10 @@ class ReclaimsTest {
             scope,
             owns = { true },
             dispose = { op ->
+                currentCoroutineContext()[Answering]?.let { gate ->
+                    gate.reached.complete(Unit)
+                    gate.release.await()
+                }
                 kernel.dispose(op).also { if (it) disposed.getOrPut(op) { AtomicInteger() }.incrementAndGet() }
             },
             reclaimed = { op ->
@@ -143,6 +157,48 @@ class ReclaimsTest {
         assertEquals(1, reclaimed.getValue(late).await())
         assertFalse(alive(late))
         assertEquals(1, closes.get())
+        assertTrue(returnedOnce(late))
+        assertTrue(reclaims.idle)
+    }
+
+    @Test(timeout = 30_000)
+    fun anAnswerThatHandsOverAResourceLeavesDisposalToTheReaderAndTheClose() = withKernel {
+        val late = submit(ReplyKind.HANDLE)
+        val id = request(late)
+        assertNotNull(kernel.cancel(late))
+        serve()
+        // The late resource is refused; the reader has not seen that batch yet.
+        val answer = HostAnswer.Relay(43uL, 60001u)
+        assertEquals(Decision.REJECTED, kernel.reply(id, PlatformReply.Offer(43uL)))
+        // The answering side runs first. Were it to try a disposal, its call
+        // would stop at the barrier after passing every check.
+        val reached = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val answering = scope.launch(Answering(reached, release)) {
+            reclaims.answered(late, answer, Decision.REJECTED)
+        }
+        select {
+            reached.onAwait {}
+            answering.onJoin {}
+        }
+        // The reader registers the refusal, starts a close that hangs, acknowledges.
+        val handshake = CompletableDeferred<Unit>()
+        val batch = kernel.nextControl()
+        val requests = reclaims.received(batch)
+        assertFalse(batch.items.filterIsInstance<Notice.Handoff>().single { it.id.owner == late }.accepted)
+        val closing = checkNotNull(reclaims.close(late) { handshake.await() })
+        assertTrue(kernel.ack(instance, batch.sequence))
+        reclaims.acknowledged(requests)
+        // The answering side goes on while the close still hangs.
+        release.complete(Unit)
+        answering.join()
+        assertTrue("disposed before its close ended", alive(late))
+        assertFalse(reclaims.idle)
+        assertNull(reclaimed[late])
+        handshake.complete(Unit)
+        closing.join()
+        assertEquals(1, reclaimed.getValue(late).await())
+        assertFalse(alive(late))
         assertTrue(returnedOnce(late))
         assertTrue(reclaims.idle)
     }

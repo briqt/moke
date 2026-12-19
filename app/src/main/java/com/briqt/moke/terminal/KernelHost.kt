@@ -225,8 +225,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             } catch (failure: Exception) {
                 owner?.failed(failure) ?: HostAnswer.Failed
             }
-            kernel.answerHost(item.id, response)
-            reclaims.attempt(op)
+            reclaims.answered(op, response, kernel.answerHost(item.id, response))
         }
     }
 
@@ -319,6 +318,17 @@ internal class Reclaims(
                 }
             }
         }
+    }
+
+    /**
+     * After the host answered [op]. A resource it handed over comes back as a
+     * handoff the reader registers, so only that batch, a later release and
+     * the close drive disposal; trying here could pass the checks before the
+     * reader registers the close. Any other answer tries once.
+     */
+    suspend fun answered(op: OperationId, answer: HostAnswer, decision: Decision) {
+        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket
+        if (!handedOver || decision == Decision.INVALID) attempt(op)
     }
 
     /** Disposes [op] unless a batch or a close still holds it back. */
