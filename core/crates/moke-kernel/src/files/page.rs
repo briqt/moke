@@ -1090,10 +1090,24 @@ async fn tail<R: Remote>(
     })
 }
 
+/// Raw listing entries converted between two yields, counted before any is
+/// filtered out, so that a huge directory never holds a runtime thread.
+const YIELD_EVERY: usize = 1024;
+#[cfg(test)]
+static YIELDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Vec<Entry>, FileError> {
     let raw = remote.list(&path).await.map_err(operation)?;
     let mut entries = Vec::new();
-    for item in raw.into_iter().filter(|e| safe_entry_name(&e.name)) {
+    for (index, item) in raw.into_iter().enumerate() {
+        if index > 0 && index % YIELD_EVERY == 0 {
+            #[cfg(test)]
+            YIELDS.fetch_add(1, Ordering::AcqRel);
+            tokio::task::yield_now().await;
+        }
+        if !safe_entry_name(&item.name) {
+            continue;
+        }
         let child = join_remote_path(&path, &item.name);
         let link = entry_kind(item.attrs.mode) == EntryKind::Symlink;
         // A listing shows the link itself; only navigation needs its target.
@@ -1730,5 +1744,22 @@ mod tests {
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&kept, &again));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_listing_yields_while_it_is_converted() {
+        let Harness { fs, page, .. } = harness();
+        fs.dir("/home/u/big");
+        // Names a listing filters out still count toward the budget.
+        for i in 0..2100 {
+            fs.file(&format!("/home/u/big/x\0{i}"), b"");
+        }
+        for i in 0..5 {
+            fs.file(&format!("/home/u/big/ok{i}"), b"");
+        }
+        let before = YIELDS.load(Ordering::Acquire);
+        let entries = page.list("/home/u/big".into()).await.unwrap();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(YIELDS.load(Ordering::Acquire) - before, 2);
     }
 }
