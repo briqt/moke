@@ -1,16 +1,24 @@
 package com.briqt.moke.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewAction
@@ -24,13 +32,19 @@ import com.briqt.moke.ui.theme.MokeTheme
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.hamcrest.Matcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Real dialog/input component tests, not a connection journey or a remote-create authorization. */
+/**
+ * Real dialog/input component tests, not a connection journey or a remote-create authorization.
+ * The test is the editor's only input method: a system keyboard bound to the same editor would edit
+ * composing regions it did not create on its own schedule, so results would depend on the device IME.
+ */
 @RunWith(AndroidJUnit4::class)
 class TmuxNameDialogInputTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -94,6 +108,7 @@ class TmuxNameDialogInputTest {
         test: (MokeActivityFixture, MutableState<DialogState>) -> Unit,
     ) {
         val state = mutableStateOf(DialogState())
+        val isolation = AtomicReference<Result<Unit>>()
         MokeActivityFixture.open().use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContent {
@@ -106,20 +121,38 @@ class TmuxNameDialogInputTest {
                             onSuccess = { throw AssertionError("This fixture must not submit") },
                         )
                     }
+                    // Applied right after the dialog's show() in the same frame, before its window can gain focus.
+                    SideEffect {
+                        if (isolation.get() == null) {
+                            isolation.set(runCatching {
+                                dialogWindow(activity).addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                            })
+                        }
+                    }
                 }
             }
             assertEditor("moke", 0, 4)
+            checkNotNull(isolation.get()) { "The dialog was never composed" }.getOrThrow()
             test(scenario, state)
         }
     }
 
-    /** Commit plain characters without letting an active predictive system IME hijack prior letters as a composing span. */
-    private fun type(text: String) = edit("type '$text'") {
-        beginBatchEdit()
-        finishComposingText()
-        val committed = commitText(text, 1)
-        endBatchEdit()
-        committed
+    private fun type(text: String) = edit("type '$text'") { commitText(text, 1) }
+
+    private fun dialogWindow(activity: Activity): Window {
+        val windows = WindowInspector.getGlobalWindowViews().mapNotNull(::dialogWindowProvider).map { it.window }
+            .filter { window -> generateSequence(window.context) { (it as? ContextWrapper)?.baseContext }.any { it === activity } }
+        return windows.singleOrNull() ?: throw AssertionError("Expected one attached dialog window, found ${windows.size}")
+    }
+
+    private fun dialogWindowProvider(view: View): DialogWindowProvider? {
+        if (view is DialogWindowProvider) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                dialogWindowProvider(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun edit(description: String, action: InputConnection.() -> Boolean) {
@@ -130,6 +163,8 @@ class TmuxNameDialogInputTest {
             override fun perform(uiController: UiController, view: View) {
                 val editor = focusedEditorView(view)
                     ?: throw AssertionError("No focused text editor in the actual dialog root")
+                val systemIme = view.context.getSystemService(InputMethodManager::class.java)
+                assertFalse("A system IME is bound to the dialog editor", systemIme.isActive(editor))
                 val connection = editor.onCreateInputConnection(EditorInfo())
                     ?: throw AssertionError("The focused dialog editor supplied no InputConnection")
                 assertTrue("InputConnection rejected: $description", connection.action())
