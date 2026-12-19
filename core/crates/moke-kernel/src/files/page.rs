@@ -2030,6 +2030,113 @@ mod tests {
         assert_eq!(opened, closed);
     }
 
+    /// Leaves a request once its job reached `op`: the requester goes away and
+    /// `op` completes before the job is polled again.
+    async fn leave_at<F: Future>(fs: &Fs, op: &'static str, count: usize, request: F) {
+        let mut request = Box::pin(request);
+        assert!(
+            request
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        fs.entered(op, count).await;
+        drop(request);
+        fs.release(op);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_requester_that_left_is_seen_before_the_job_steps_again() {
+        let Harness {
+            fs, page, local, ..
+        } = harness();
+        fs.file("/home/u/a.png", &vec![7u8; 100_000]);
+        // The departure and the read's completion are both ready when the job
+        // is polled again; whichever a select would poll first, the departure
+        // wins every time, so nothing read after it reaches the copy.
+        for read in 1..=24 {
+            let reads = fs.calls("read");
+            fs.hold("read");
+            leave_at(
+                &fs,
+                "read",
+                reads + 1,
+                page.preview("/home/u/a.png".into(), false, read),
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
+                .await
+                .expect("the next job runs")
+                .unwrap();
+            let progress = *page.progress().borrow();
+            assert_eq!((progress.read, progress.loaded), (read, 0), "read {read}");
+            let copy = local
+                .dir
+                .join(local.next.load(Ordering::Acquire).to_string());
+            assert_eq!(std::fs::metadata(copy).unwrap().len(), 0, "read {read}");
+        }
+        let (opened, closed) = fs.handles();
+        assert_eq!(opened, closed);
+    }
+
+    /// Runs `op` of a streaming job while its requester leaves on another
+    /// thread, all inside one poll of the job.
+    fn leave_inside(fs: &Fs, op: &'static str, request: impl Future + Send + 'static) {
+        let (reached, at) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        fs.stall(op, move || {
+            reached.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+        let mut request = Box::pin(request);
+        assert!(
+            request
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        at.recv().unwrap();
+        drop(request);
+        go.send(()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_nobody_takes_retires_the_connection() {
+        let Harness { fs, page, .. } = harness();
+        page.connect().await.unwrap();
+        fs.file("/home/u/t.log", b"line\n");
+        // The tail finishes in the very poll its requester left in, so only
+        // the failed delivery sees the departure.
+        leave_inside(&fs, "close", {
+            let page = page.clone();
+            async move { page.tail("/home/u/t.log".into()).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
+            .await
+            .expect("the next job runs")
+            .unwrap();
+        assert_eq!((fs.aborts(), fs.connections()), (1, 2));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_requester_that_left_is_not_retried_for() {
+        let Harness { fs, page, .. } = harness();
+        page.connect().await.unwrap();
+        fs.file("/home/u/t.log", b"line\n");
+        // The first attempt fails in the poll its requester left in: no
+        // departure was marked yet, but the retry checks the receiver.
+        fs.fail("evidence", reset());
+        leave_inside(&fs, "evidence", {
+            let page = page.clone();
+            async move { page.tail("/home/u/t.log".into()).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), page.stat(HOME.into()))
+            .await
+            .expect("the next job runs")
+            .unwrap();
+        assert_eq!((fs.calls("evidence"), fs.connections()), (1, 2));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_large_listing_yields_while_it_is_converted() {
         let Harness { fs, page, .. } = harness();

@@ -56,10 +56,13 @@ struct State {
     log: Vec<String>,
 }
 
+type Stall = Box<dyn FnOnce() + Send>;
+
 pub(crate) struct Fs {
     state: Mutex<State>,
     held: watch::Sender<HashSet<&'static str>>,
     entered: watch::Sender<HashMap<&'static str, usize>>,
+    stalls: Mutex<HashMap<&'static str, Stall>>,
 }
 
 pub(crate) fn reset() -> SshError {
@@ -77,6 +80,7 @@ impl Fs {
             state: Mutex::default(),
             held: watch::Sender::new(HashSet::new()),
             entered: watch::Sender::new(HashMap::new()),
+            stalls: Mutex::default(),
         });
         fs.dir("/");
         fs.dir("/home");
@@ -161,6 +165,11 @@ impl Fs {
             h.remove(op);
         });
     }
+    /// The next `op` runs `stall` on its own thread once released, before it
+    /// completes: inside the poll of whatever awaits it.
+    pub(crate) fn stall(&self, op: &'static str, stall: impl FnOnce() + Send + 'static) {
+        self.stalls.lock().unwrap().insert(op, Box::new(stall));
+    }
     /// Waits until `op` was entered `count` times.
     pub(crate) async fn entered(&self, op: &'static str, count: usize) {
         let mut entered = self.entered.subscribe();
@@ -180,7 +189,7 @@ impl Fs {
         self.entered.send_modify(|e| *e.entry(op).or_default() += 1);
         let mut held = self.held.subscribe();
         let release = held.wait_for(|h| !h.contains(op));
-        match dead {
+        let released = match dead {
             Some(dead) => {
                 let mut dead = dead.subscribe();
                 tokio::select! {
@@ -192,7 +201,12 @@ impl Fs {
                 let _ = release.await;
                 true
             }
+        };
+        let stall = self.stalls.lock().unwrap().remove(op);
+        if let Some(stall) = stall {
+            stall();
         }
+        released
     }
     fn attrs(node: &Node) -> SftpAttrs {
         let (size, mode, mtime) = match node {
