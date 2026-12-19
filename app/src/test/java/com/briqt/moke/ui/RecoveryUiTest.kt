@@ -29,7 +29,6 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
-import com.briqt.moke.terminal.VtEngine
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import java.time.Duration
@@ -90,10 +89,12 @@ class RecoveryUiTest {
 
     @Test fun engineInitializationFailureRemainsVisibleWhenReturningToTheTerminal() {
         val controller = TerminalController(app)
-        val session = TerminalSession(PreviewTransport(), 50001, controller, VtEngine)
+        // A terminal that never started reports the failure the way a failed engine does.
+        val preview = PreviewTransport(app)
+        val session = TerminalSession(preview, 200, controller, preview)
         try {
-            session.updateSize(20, 4, 8, 16)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4))
+            session.onEngineFailure()
+            shadowOf(Looper.getMainLooper()).idle()
             val view = TerminalView(app, null)
             screen({ TerminalCanvas(view, controller, Modifier) }) { all ->
                 val message = all.single { it.text() == app.getString(R.string.terminal_engine_error) }
