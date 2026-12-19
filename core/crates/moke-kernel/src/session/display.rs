@@ -151,6 +151,8 @@ impl Effects {
 pub struct Display {
     pub(super) approval_cancelled: bool,
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
+    /// Decides the queued insert once, between its dequeue and a withdrawal.
+    pub(super) claim: Option<Arc<AttachClaim>>,
     pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
     pub(super) extension: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -196,6 +198,7 @@ impl Display {
         let mut d = Self {
             approval_cancelled: false,
             insert: None,
+            claim: None,
             established: false,
             access: None,
             extension: None,
@@ -321,6 +324,7 @@ impl Display {
         if context != self.context
             && let Some(receipt) = self.insert.take()
         {
+            self.claim = None;
             let _ = receipt.send(InputResult::Stale);
         }
         self.context = context;
@@ -365,6 +369,28 @@ impl Display {
             self.insert = Some(receipt);
         } else {
             let _ = receipt.send(result);
+        }
+    }
+    /// Queues an insert that `claim` decides once at its dequeue. A claim
+    /// that was already decided cannot insert again.
+    pub(super) fn insert_claimed(
+        &mut self,
+        input: VtInput,
+        expected: Context,
+        receipt: oneshot::Sender<InputResult>,
+        claim: Arc<AttachClaim>,
+    ) {
+        if !claim.pending() {
+            let _ = receipt.send(InputResult::Stale);
+            return;
+        }
+        if self.insert.is_some() {
+            let _ = receipt.send(InputResult::Busy);
+            return;
+        }
+        self.insert(input, expected, receipt);
+        if self.insert.is_some() {
+            self.claim = Some(claim);
         }
     }
     pub fn input(&mut self, input: Input, source: Source) -> InputResult {

@@ -137,6 +137,33 @@ impl Session {
         // Forwards lose admission with the session, whoever stops it.
         self.forwards.close();
     }
+    /// Resolves once the session is told to stop.
+    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut stop = self.stop.subscribe();
+        async move {
+            let _ = stop.wait_for(|v| *v).await;
+        }
+    }
+    /// Inserts `text` at the ordered entry if the context is still
+    /// `expected` there and at its dequeue. `claim` decides the insert once
+    /// against a withdrawal: whichever changes it first wins.
+    pub async fn attach_insert(
+        &self,
+        text: String,
+        expected: Context,
+        claim: Arc<AttachClaim>,
+    ) -> InputResult {
+        let (receipt, result) = oneshot::channel();
+        let input = moke_vt::engine::VtInput::Paste { text };
+        if self
+            .turn(move |d| d.insert_claimed(input, expected, receipt, claim))
+            .await
+            .is_err()
+        {
+            return InputResult::Closed;
+        }
+        result.await.unwrap_or(InputResult::Closed)
+    }
     pub async fn turn<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Display) -> T + Send + 'static,
@@ -166,6 +193,37 @@ impl Session {
         let mut updates = self.updates.clone();
         updates.wait_for(|v| *v > after).await.map_err(|_| Closed)?;
         self.turn(move |d| d.snapshot(after)).await
+    }
+}
+
+/// One attachment insert, decided once: the ordered entry claims it at its
+/// dequeue, its batch may withdraw it before then.
+#[derive(Debug, Default)]
+pub struct AttachClaim(std::sync::atomic::AtomicU8);
+const PENDING: u8 = 0;
+const CLAIMED: u8 = 1;
+const WITHDRAWN: u8 = 2;
+impl AttachClaim {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+    fn swap(&self, to: u8) -> bool {
+        self.0
+            .compare_exchange(PENDING, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    fn claim(&self) -> bool {
+        self.swap(CLAIMED)
+    }
+    fn pending(&self) -> bool {
+        self.0.load(Ordering::Acquire) == PENDING
+    }
+    /// Withdraws a pending insert. `false` once claimed: it is written.
+    pub fn withdraw(&self) -> bool {
+        self.swap(WITHDRAWN)
+    }
+    pub fn claimed(&self) -> bool {
+        self.0.load(Ordering::Acquire) == CLAIMED
     }
 }
 
@@ -321,6 +379,7 @@ async fn run_screen(
     let result = operate(&mut display, &mut inbox, op, &port, &seed, connector).await;
     display.access = None;
     display.insert.take();
+    display.claim.take();
     display.queue = Writes::default();
     let outcome = if *inbox.cancel.borrow() {
         display.stage = Stage::Ended;
@@ -618,11 +677,18 @@ async fn serve(
                 let Some(receipt) = d.insert.take() else {
                     continue;
                 };
+                let claim = d.claim.take();
                 if expected.sample != d.pane.load(Ordering::Acquire) {
                     let _ = receipt.send(InputResult::Stale);
                     continue;
                 }
-                if receipt.send(InputResult::Accepted).is_err() {
+                // Claiming before the receipt is the point of no return: a
+                // claimed insert is written whether or not anyone still waits.
+                if claim.as_ref().is_some_and(|c| !c.claim()) {
+                    let _ = receipt.send(InputResult::Stale);
+                    continue;
+                }
+                if receipt.send(InputResult::Accepted).is_err() && claim.is_none() {
                     continue;
                 }
             }

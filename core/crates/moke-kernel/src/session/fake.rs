@@ -1246,3 +1246,90 @@ async fn automatic_forwards_are_in_place_for_a_ready_that_ends_at_once() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
+    bounded(async {
+        let port = port();
+        let visible = |epoch| Context {
+            visible: true,
+            epoch,
+            ..Context::default()
+        };
+        let show = |session: &Session, epoch| {
+            let session = session.clone();
+            async move {
+                session
+                    .turn(move |d| d.context(visible(epoch), 0))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        };
+        let queued = |session: &Session| {
+            let session = session.clone();
+            async move { session.turn(|d| d.insert.is_some()).await.unwrap() }
+        };
+        let inserted = |text: &str| Write::Data(text.as_bytes().to_vec(), Source::Attachment(visible(1)));
+
+        // A change that reached the entry first makes the insert stale.
+        let (fake, session) = held(&port, 1).await;
+        show(&session, 1).await;
+        show(&session, 2).await;
+        let claim = AttachClaim::new();
+        assert_eq!(
+            session.attach_insert("one".into(), visible(1), claim.clone()).await,
+            InputResult::Stale
+        );
+        // A withdrawal before the dequeue skips the insert.
+        show(&session, 3).await;
+        let expected = Context {
+            visible: true,
+            epoch: 3,
+            ..Context::default()
+        };
+        let claim = AttachClaim::new();
+        let waiting = tokio::spawn({
+            let session = session.clone();
+            let claim = claim.clone();
+            async move { session.attach_insert("two".into(), expected, claim).await }
+        });
+        while !queued(&session).await {
+            tokio::task::yield_now().await;
+        }
+        assert!(claim.withdraw());
+        fake.hold(false);
+        // Its receipt answers at the dequeue that skipped it.
+        assert_eq!(waiting.await.unwrap(), InputResult::Stale);
+        assert_eq!(release(&port, 1, &fake, &session, 0).await, []);
+        assert!(!claim.claimed());
+
+        // Once the dequeue claimed it, the insert is written even though its
+        // waiter is gone, and a late withdrawal fails.
+        let (fake, session) = held(&port, 2).await;
+        show(&session, 1).await;
+        let claim = AttachClaim::new();
+        {
+            let mut leaving = Box::pin(session.attach_insert("three".into(), visible(1), claim.clone()));
+            let polled = std::future::Future::poll(
+                leaving.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            );
+            assert!(polled.is_pending());
+        }
+        assert!(queued(&session).await);
+        fake.hold(false);
+        fake.wait_writes(2).await;
+        assert!(claim.claimed());
+        assert!(!claim.withdraw());
+        // A decided claim never inserts again.
+        assert_eq!(
+            session.attach_insert("four".into(), visible(1), claim.clone()).await,
+            InputResult::Stale
+        );
+        fake.hold(true);
+        // Unchanged, it is written exactly once and without a return.
+        assert_eq!(release(&port, 2, &fake, &session, 1).await, [inserted("three")]);
+    })
+    .await;
+}
