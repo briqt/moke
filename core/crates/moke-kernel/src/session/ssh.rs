@@ -1,0 +1,198 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The secure shell link: one interactive channel on an owned connection.
+use super::*;
+use moke_domain::{TmuxCapability, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
+use moke_ssh::{
+    ChannelRead, ConnectOptions, ExecOutcome, ShellChannel, SshConnect, Target,
+    runtime::SshExecutor,
+};
+
+/// Opening a secure shell terminal.
+pub struct Start {
+    pub id: String,
+    pub target: EffectiveTarget,
+    pub epoch: u64,
+    pub startup: Option<String>,
+    pub observer: Option<String>,
+    pub observe_default: bool,
+    pub suppress_login: bool,
+    pub text: Text,
+    pub size: Size,
+    pub cursor: u8,
+    pub palette: Option<moke_vt::Palette>,
+}
+
+pub(super) struct Options {
+    startup: Option<String>,
+    observer: Option<String>,
+    observe_default: bool,
+    suppress_login: bool,
+}
+
+impl Start {
+    pub(super) fn split(self) -> (Seed, Options) {
+        (
+            Seed {
+                id: self.id,
+                target: self.target,
+                epoch: self.epoch,
+                text: self.text,
+                size: self.size,
+                cursor: self.cursor,
+                palette: self.palette,
+            },
+            Options {
+                startup: self.startup,
+                observer: self.observer,
+                observe_default: self.observe_default,
+                suppress_login: self.suppress_login,
+            },
+        )
+    }
+}
+
+impl Port {
+    pub async fn open_ssh(
+        &self,
+        op: OperationId,
+        executor: SshExecutor,
+        spec: Start,
+    ) -> Result<Admission, Closed> {
+        if executor.handle().id() != self.handle.id() {
+            return Ok(Admission::Invalid);
+        }
+        let (seed, options) = spec.split();
+        let connect = executor.clone();
+        self.open_session(
+            op,
+            seed,
+            Membership::Data(executor),
+            Box::new(move |opening| Box::pin(connect_shell(options, opening, connect))),
+        )
+        .await
+    }
+}
+
+struct Shell {
+    route: Arc<SshSession>,
+    channel: ShellChannel,
+}
+impl Link for Shell {
+    fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
+        Box::pin(async move {
+            Ok(match self.channel.read(32 * 1024).await? {
+                ChannelRead::Data(display) => Received::Output(Chunk { display }),
+                ChannelRead::Eof { exit_status } => Received::Ended { exit: exit_status },
+            })
+        })
+    }
+    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), SshError>> {
+        Box::pin(async move {
+            match item {
+                Write::Resize(size) => self.channel.resize(size).await,
+                Write::Data(bytes, _) => self.channel.write(&bytes).await,
+            }
+        })
+    }
+    fn close(&self) {
+        self.channel.close();
+        self.route.close();
+    }
+}
+
+pub(crate) fn address(host: &RouteHost) -> Result<Target, SshError> {
+    let e = &host.endpoint;
+    if host.telnet || !(1..=65535).contains(&e.port) {
+        return Err(SshError::Callback);
+    }
+    Ok(Target {
+        host: e.address.clone(),
+        port: e.port as u16,
+        user: e.username.clone(),
+    })
+}
+
+pub(crate) async fn command(route: &SshSession, command: &str) -> Option<String> {
+    let channel = route.open_exec().await.ok()?;
+    match channel
+        .run(command, Duration::from_secs(10), false)
+        .await
+        .ok()?
+    {
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        _ => None,
+    }
+}
+
+async fn connect_shell(
+    options: Options,
+    opening: Opening,
+    executor: SshExecutor,
+) -> Result<Live, Failure> {
+    let Opening { platform, size } = opening;
+    let target = platform.target.clone();
+    let SshAnswer::Commands {
+        startup,
+        login,
+        trust_wait,
+    } = platform.ask(SshRequest::Prepare).await?
+    else {
+        return Err(SshError::Callback.into());
+    };
+    let attempt = SshConnect::with_provider(
+        address(&target.host)?,
+        target.jump.as_ref().map(address).transpose()?,
+        ConnectOptions {
+            keepalive: true,
+            trust_wait,
+        },
+        platform.clone(),
+    );
+    let route = Arc::new(attempt.connect(executor).await?);
+    platform.ask(SshRequest::Authenticated).await?;
+    let override_command = options.startup.as_ref().filter(|s| !s.trim().is_empty());
+    let original = override_command.cloned().or(startup);
+    let mut launch = original.clone();
+    let mut nonce = None;
+    let mut capability = None;
+    if let Some(token) = options
+        .observer
+        .as_ref()
+        .filter(|_| options.observe_default || override_command.is_some())
+    {
+        let probe = command(&route, &tmux_plan::capability()).await;
+        let result = probe
+            .as_deref()
+            .map(tmux_capability)
+            .unwrap_or(TmuxCapability::Failure);
+        capability = Some(result);
+        if result == TmuxCapability::Supported
+            && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
+        {
+            launch = Some(wrapper);
+            nonce = Some(token.clone());
+        }
+    }
+    let window = pty(*size.borrow());
+    let channel = route.open_shell(window, launch.as_deref()).await?;
+    Ok(Live {
+        link: Arc::new(Shell {
+            route: route.clone(),
+            channel,
+        }),
+        login: Login::new(login, options.suppress_login || options.startup.is_some()),
+        tmux: Some(TmuxReady {
+            nonce,
+            capability,
+            require_owner: false,
+        }),
+        lend: Some(route),
+        exit_notice: original.filter(|_| options.startup.is_none()),
+    })
+}

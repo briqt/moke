@@ -66,6 +66,7 @@ pub enum Source {
     Scroll(u64, i64),
     Attachment(Context),
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     Data(Vec<u8>, Source),
     Resize(Pty),

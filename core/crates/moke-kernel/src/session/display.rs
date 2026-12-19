@@ -180,7 +180,7 @@ impl Display {
         self.failure.clone()
     }
     pub(super) fn new(
-        spec: &Start,
+        spec: &Seed,
         port: Port,
         changed: watch::Sender<u64>,
     ) -> moke_vt::Result<Self> {

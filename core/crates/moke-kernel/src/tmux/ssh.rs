@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     identity::SessionNetworkEpoch,
     platform::{Platform, SshAnswer, SshRequest},
-    session::{self, Session, Start},
+    session::{self, Seed, Session},
 };
 use moke_domain::EffectiveTarget;
 use moke_ssh::{ConnectOptions, SshConnect, runtime::SshExecutor};
@@ -23,47 +23,26 @@ pub(super) struct Native {
 }
 
 impl Driver {
-    pub(crate) fn registered(&self, spec: &Start) -> bool {
+    pub(crate) fn registered(&self, seed: &Seed) -> bool {
         self.links
-            .get(&spec.id)
+            .get(&seed.id)
             .is_some_and(|l| !l.mosh && l.native.is_none())
-            && self
-                .hub
-                .lock()
-                .unwrap()
-                .assigned(&TmuxScope {
-                    connection_id: spec.id.clone(),
-                    network_epoch: spec.epoch as i64,
-                    target_stamp: moke_domain::tmux_target_stamp(
-                        &spec.target.host,
-                        spec.target.jump.as_ref(),
-                        spec.target.network.as_ref(),
-                    ),
-                })
-                .is_some()
+            && self.hub.lock().unwrap().assigned(&seed.scope()).is_some()
     }
 
     pub(crate) fn attach(
         &mut self,
         op: OperationId,
-        spec: &Start,
+        seed: &Seed,
         session: Session,
         port: Port,
         executor: SshExecutor,
     ) {
-        let scope = TmuxScope {
-            connection_id: spec.id.clone(),
-            network_epoch: spec.epoch as i64,
-            target_stamp: moke_domain::tmux_target_stamp(
-                &spec.target.host,
-                spec.target.jump.as_ref(),
-                spec.target.network.as_ref(),
-            ),
-        };
+        let scope = seed.scope();
         if self.hub.lock().unwrap().assigned(&scope).is_none() {
             return;
         }
-        if let Some(link) = self.links.get_mut(&spec.id)
+        if let Some(link) = self.links.get_mut(&seed.id)
             && !link.mosh
             && link.native.is_none()
         {
@@ -73,7 +52,7 @@ impl Driver {
                 scope,
                 port,
                 executor,
-                target: Arc::new(spec.target.clone()),
+                target: Arc::new(seed.target.clone()),
                 ended: false,
             });
         }

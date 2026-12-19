@@ -4,6 +4,10 @@
 //! One ordered terminal owner. Connection, writer and display never wait on a view.
 mod borrow;
 mod display;
+#[cfg(test)]
+mod fake;
+mod link;
+mod ssh;
 use crate::{
     control::*,
     identity::SessionNetworkEpoch,
@@ -13,12 +17,13 @@ use crate::{
 };
 pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
-use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability, tmux_capability, tmux_plan};
-use moke_ssh::{
-    ChannelRead, ConnectOptions, ExecOutcome, Pty, ShellChannel, SshConnect, SshError, SshSession,
-    Target, runtime::SshExecutor,
-};
+use link::Closer;
+pub use link::{Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Received};
+use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
+use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
 use moke_vt::{Size, Terminal, engine::Mutation};
+pub use ssh::Start;
+pub(crate) use ssh::{address, command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -32,18 +37,28 @@ pub struct Text {
     pub interrupted: String,
     pub command_exit: String,
 }
-pub struct Start {
+/// What every terminal session needs, independent of its link.
+pub struct Seed {
     pub id: String,
     pub target: EffectiveTarget,
     pub epoch: u64,
-    pub startup: Option<String>,
-    pub observer: Option<String>,
-    pub observe_default: bool,
-    pub suppress_login: bool,
     pub text: Text,
     pub size: Size,
     pub cursor: u8,
     pub palette: Option<moke_vt::Palette>,
+}
+impl Seed {
+    pub(crate) fn scope(&self) -> moke_domain::TmuxScope {
+        moke_domain::TmuxScope {
+            connection_id: self.id.clone(),
+            network_epoch: self.epoch as i64,
+            target_stamp: moke_domain::tmux_target_stamp(
+                &self.target.host,
+                self.target.jump.as_ref(),
+                self.target.network.as_ref(),
+            ),
+        }
+    }
 }
 
 fn pty(size: Size) -> Pty {
@@ -56,7 +71,6 @@ fn pty(size: Size) -> Pty {
         py: rows * u32::from(size.cell_height),
     }
 }
-type WriteFuture = Pin<Box<dyn Future<Output = Result<(), SshError>> + Send>>;
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
 #[derive(Clone)]
 pub struct Session {
@@ -129,22 +143,26 @@ impl Session {
 }
 
 impl Port {
-    pub async fn open_ssh(
+    /// Admits one terminal session whose link comes from `connector`.
+    pub async fn open_session(
         &self,
         op: OperationId,
-        executor: SshExecutor,
-        spec: Start,
+        seed: Seed,
+        membership: Membership,
+        connector: Connector,
     ) -> Result<Admission, Closed> {
-        if spec.id.is_empty() || spec.id.len() > 4096 || executor.handle().id() != self.handle.id()
-        {
+        if seed.id.is_empty() || seed.id.len() > 4096 {
             return Ok(Admission::Invalid);
         }
         let port = self.clone();
         self.launch(move |l| {
-            if let Some(t) = &l.tmux
-                && !t.registered(&spec)
-            {
-                return Admission::Invalid;
+            if let Some(t) = &l.tmux {
+                let admitted = match &membership {
+                    Membership::Data(_) => t.registered(&seed),
+                };
+                if !admitted {
+                    return Admission::Invalid;
+                }
             }
             let result = l.open_screen(op);
             if result != Admission::Accepted {
@@ -166,19 +184,17 @@ impl Port {
                 },
             );
             if let Some(t) = &mut l.tmux {
-                t.attach(
-                    op,
-                    &spec,
-                    l.sessions[&op].clone(),
-                    port.clone(),
-                    executor.clone(),
-                );
+                match membership {
+                    Membership::Data(executor) => {
+                        t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor)
+                    }
+                }
             }
             let task = port.handle.spawn(run_screen(
                 port.clone(),
                 op,
-                executor,
-                spec,
+                seed,
+                connector,
                 Inbox {
                     rx,
                     cancel,
@@ -209,19 +225,19 @@ impl Port {
 async fn run_screen(
     port: Port,
     op: OperationId,
-    executor: SshExecutor,
-    spec: Start,
+    seed: Seed,
+    connector: Connector,
     mut inbox: Inbox,
     changed: watch::Sender<u64>,
 ) {
-    let Ok(mut display) = Display::new(&spec, port.clone(), changed) else {
+    let Ok(mut display) = Display::new(&seed, port.clone(), changed) else {
         let _ = port
             .dispatch(move |l, _| l.close(op, Outcome::EngineFault))
             .await;
         return;
     };
     display.pane = inbox.pane.clone();
-    let result = operate(&mut display, &mut inbox, op, &port, executor, &spec).await;
+    let result = operate(&mut display, &mut inbox, op, &port, &seed, connector).await;
     display.access = None;
     display.insert.take();
     display.queue = Writes::default();
@@ -253,108 +269,6 @@ struct Inbox {
     rx: mpsc::Receiver<Job>,
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
-}
-struct Connected {
-    route: Arc<SshSession>,
-    channel: Arc<ShellChannel>,
-    login: Login,
-    command: Option<String>,
-    nonce: Option<String>,
-    capability: Option<TmuxCapability>,
-}
-impl Drop for Connected {
-    fn drop(&mut self) {
-        self.channel.close();
-        self.route.close();
-    }
-}
-
-pub(crate) fn address(host: &RouteHost) -> Result<Target, SshError> {
-    let e = &host.endpoint;
-    if host.telnet || !(1..=65535).contains(&e.port) {
-        return Err(SshError::Callback);
-    }
-    Ok(Target {
-        host: e.address.clone(),
-        port: e.port as u16,
-        user: e.username.clone(),
-    })
-}
-
-pub(crate) async fn command(route: &SshSession, command: &str) -> Option<String> {
-    let channel = route.open_exec().await.ok()?;
-    match channel
-        .run(command, Duration::from_secs(10), false)
-        .await
-        .ok()?
-    {
-        ExecOutcome::Closed {
-            exit_status: Some(0),
-            stdout,
-            ..
-        } => stdout,
-        _ => None,
-    }
-}
-
-async fn connect(
-    spec: &Start,
-    platform: Arc<Platform>,
-    executor: SshExecutor,
-    size: watch::Receiver<Size>,
-) -> Result<Connected, SshError> {
-    let SshAnswer::Commands {
-        startup,
-        login,
-        trust_wait,
-    } = platform.ask(SshRequest::Prepare).await?
-    else {
-        return Err(SshError::Callback);
-    };
-    let attempt = SshConnect::with_provider(
-        address(&spec.target.host)?,
-        spec.target.jump.as_ref().map(address).transpose()?,
-        ConnectOptions {
-            keepalive: true,
-            trust_wait,
-        },
-        platform.clone(),
-    );
-    let route = Arc::new(attempt.connect(executor).await?);
-    platform.ask(SshRequest::Authenticated).await?;
-    let override_command = spec.startup.as_ref().filter(|s| !s.trim().is_empty());
-    let original = override_command.cloned().or(startup);
-    let mut launch = original.clone();
-    let mut nonce = None;
-    let mut capability = None;
-    if let Some(token) = spec
-        .observer
-        .as_ref()
-        .filter(|_| spec.observe_default || override_command.is_some())
-    {
-        let probe = command(&route, &tmux_plan::capability()).await;
-        let result = probe
-            .as_deref()
-            .map(tmux_capability)
-            .unwrap_or(TmuxCapability::Failure);
-        capability = Some(result);
-        if result == TmuxCapability::Supported
-            && let Some(wrapper) = tmux_plan::launch(token, original.as_deref())
-        {
-            launch = Some(wrapper);
-            nonce = Some(token.clone());
-        }
-    }
-    let window = pty(*size.borrow());
-    let channel = Arc::new(route.open_shell(window, launch.as_deref()).await?);
-    Ok(Connected {
-        route,
-        channel,
-        nonce,
-        capability,
-        login: Login::new(login, spec.suppress_login || spec.startup.is_some()),
-        command: original.filter(|_| spec.startup.is_none()),
-    })
 }
 
 fn advance(
@@ -389,35 +303,81 @@ async fn operate(
     inbox: &mut Inbox,
     op: OperationId,
     port: &Port,
-    executor: SshExecutor,
-    spec: &Start,
+    seed: &Seed,
+    connector: Connector,
 ) -> moke_vt::Result<()> {
+    let Some((closer, live)) = establish(d, inbox, op, port, seed, connector).await? else {
+        return Ok(());
+    };
+    let result = serve(d, inbox, op, port, seed, live).await;
+    // Every exit from an established link revokes borrowing and closes it once.
+    d.access = None;
+    drop(closer);
+    let exit_notice = result?;
+    if d.stage != Stage::Closing {
+        d.stage = Stage::Draining;
+        if let (Some(command), Some(code)) = (exit_notice, d.exit)
+            && code != 0
+        {
+            d.local(
+                &seed
+                    .text
+                    .command_exit
+                    .replace("{code}", &code.to_string())
+                    .replace("{command}", &command),
+            )?;
+        }
+        if d.display_code == 1 {
+            d.local(&seed.text.disconnected)?;
+            d.local(&seed.text.interrupted)?;
+        } else {
+            d.local(&seed.text.normal)?;
+        }
+        d.apply(Mutation::Eof)?;
+    }
+    d.stage = Stage::Ended;
+    Ok(())
+}
+
+/// Runs the connector. A failure is shown and ends the session; `None` also
+/// covers cancellation.
+async fn establish(
+    d: &mut Display,
+    inbox: &mut Inbox,
+    op: OperationId,
+    port: &Port,
+    seed: &Seed,
+    connector: Connector,
+) -> moke_vt::Result<Option<(Closer, Live)>> {
     let (notices, mut messages) = mpsc::channel(4);
-    let (size, latest) = watch::channel(spec.size);
+    let (size, latest) = watch::channel(seed.size);
     let platform = Arc::new(Platform {
         port: port.clone(),
         root: op,
-        target: Arc::new(spec.target.clone()),
-        epoch: SessionNetworkEpoch(spec.epoch),
+        target: Arc::new(seed.target.clone()),
+        epoch: SessionNetworkEpoch(seed.epoch),
         notices,
     });
-    let mut opening = Box::pin(connect(spec, platform, executor, latest));
+    let mut opening = connector(Opening {
+        platform,
+        size: latest,
+    });
     let mut reason = None;
     let result = loop {
         if d.approval_cancelled {
-            break Err(SshError::TailscaleAuth {
+            break Err(Failure::from(SshError::TailscaleAuth {
                 kind: moke_ssh::TailscaleAuthKind::Cancelled,
                 detail: String::new(),
-            });
+            }));
         }
         if *inbox.cancel.borrow() {
-            return Ok(());
+            return Ok(None);
         }
         tokio::select! {
-            _=inbox.cancel.changed()=>return Ok(()),
+            _=inbox.cancel.changed()=>return Ok(None),
             Some(job)=inbox.rx.recv()=>{job(d);size.send_replace(d.size);},
             Some(line)=messages.recv()=>advance(d,line,&mut reason)?,
-            result=&mut opening=>break result,
+            result=&mut opening=>break result.map(|live| (Closer(live.link.clone()), live)),
         }
     };
     drop(opening);
@@ -425,67 +385,57 @@ async fn operate(
         advance(d, line, &mut reason)?;
     }
     if *inbox.cancel.borrow() {
-        return Ok(());
+        return Ok(None);
     }
-    let mut live = match result {
-        Ok(live) => live,
-        Err(error) => {
-            d.stage = d.stage.finish(matches!(
-                error,
-                SshError::HostKeyRejected | SshError::HostKeyChanged
-            ));
-            let key = match &error {
-                SshError::Io { kind } => format!("{kind:?}"),
-                SshError::AuthFailed => "Auth".into(),
-                SshError::TailscaleAuth { kind, .. } => format!("{kind:?}"),
-                SshError::Protocol { .. } => "Protocol".into(),
-                _ => String::new(),
-            };
-            d.failure = Some(error);
+    match result {
+        Ok(established) => Ok(Some(established)),
+        Err(failure) => {
+            d.stage = d.stage.finish(failure.rejected);
+            d.failure = Some(failure.error);
             d.display_code = -1;
             d.local(
                 reason
                     .as_ref()
-                    .or_else(|| spec.text.errors.get(&key))
-                    .unwrap_or(&spec.text.failed),
+                    .or_else(|| seed.text.errors.get(&failure.key))
+                    .unwrap_or(&seed.text.failed),
             )?;
             d.apply(Mutation::Eof)?;
-            return Ok(());
+            Ok(None)
         }
-    };
-    d.nonce = live.nonce.clone();
-    d.capability = live.capability;
+    }
+}
+
+/// Ready loop. Returns the exit notice command once the link has ended.
+async fn serve(
+    d: &mut Display,
+    inbox: &mut Inbox,
+    op: OperationId,
+    port: &Port,
+    seed: &Seed,
+    mut live: Live,
+) -> moke_vt::Result<Option<String>> {
+    let ready = live.tmux.take();
+    d.nonce = ready.as_ref().and_then(|r| r.nonce.clone());
+    d.capability = ready.as_ref().and_then(|r| r.capability);
     d.queue.resize(pty(d.size));
-    d.access = Some(borrow::Access {
-        route: live.route.clone(),
-        scope: moke_domain::TmuxScope {
-            connection_id: spec.id.clone(),
-            network_epoch: spec.epoch as i64,
-            target_stamp: moke_domain::tmux_target_stamp(
-                &spec.target.host,
-                spec.target.jump.as_ref(),
-                spec.target.network.as_ref(),
-            ),
-        },
+    d.access = live.lend.take().map(|route| borrow::Access {
+        route,
+        scope: seed.scope(),
         openings: Arc::new(tokio::sync::Semaphore::new(64)),
     });
     d.established = true;
     d.stage = Stage::Ready;
     d.dirty();
-    let ready = moke_domain::tmux_machine::TmuxReady {
-        nonce: d.nonce.clone(),
-        capability: d.capability,
-        require_owner: false,
-    };
     port.dispatch(move |l, _| {
         l.connected(op);
-        if let Some(t) = &mut l.tmux {
+        if let (Some(t), Some(ready)) = (&mut l.tmux, ready) {
             t.lifecycle(op, Some(ready));
         }
     })
     .await
     .map_err(|_| moke_vt::Error::Closed)?;
-    let mut writing: Option<WriteFuture> = None;
+    let mut writing: Option<Io<Result<(), SshError>>> = None;
+    let mut reading: Option<Io<Result<Received, SshError>>> = None;
     let mut broken = false;
     loop {
         if *inbox.cancel.borrow() {
@@ -517,27 +467,27 @@ async fn operate(
                     continue;
                 }
             }
-            let shell = live.channel.clone();
-            writing = Some(Box::pin(async move {
-                match item {
-                    Write::Resize(size) => shell.resize(size).await,
-                    Write::Data(bytes, Source::Submit) if bytes.len() > 1 => {
-                        // Keep the final return a separate keystroke without letting
-                        // another input or a window change interleave.
-                        let (text, enter) = bytes.split_at(bytes.len() - 1);
-                        shell.write(text).await?;
-                        tokio::time::sleep(Duration::from_millis(40)).await;
-                        shell.write(enter).await
-                    }
-                    Write::Data(bytes, _) => shell.write(&bytes).await,
-                }
-            }));
+            let link = live.link.clone();
+            writing = Some(match item {
+                Write::Data(mut text, Source::Submit) if text.len() > 1 => Box::pin(async move {
+                    // Keep the final return a separate keystroke without letting
+                    // another input or a window change interleave.
+                    let enter = text.split_off(text.len() - 1);
+                    link.clone()
+                        .write(Write::Data(text, Source::Submit))
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    link.write(Write::Data(enter, Source::Submit)).await
+                }),
+                item => link.write(item),
+            });
         }
         let wait = live
             .login
             .deadline
             .filter(|_| authorized == Some(true))
             .map(|v| v.saturating_sub(d.now()));
+        let read = reading.get_or_insert_with(|| live.link.clone().read());
         tokio::select! {
             _=inbox.cancel.changed()=>{d.stage=Stage::Closing;break;}
             _=inbox.review.changed()=>{},
@@ -548,14 +498,17 @@ async fn operate(
                 // A peer may close its write window before we read the last data.
                 broken=result.is_err();
             }
-            read=live.channel.read(32*1024)=>match read {
-                Ok(ChannelRead::Data(bytes))=>{
-                    live.login.remote(d.now());
-                    d.feed(bytes)?;
-                    tokio::task::yield_now().await;
+            result=read=>{
+                reading=None;
+                match result {
+                    Ok(Received::Output(chunk))=>{
+                        live.login.remote(d.now());
+                        d.feed(chunk.display)?;
+                        tokio::task::yield_now().await;
+                    }
+                    Ok(Received::Ended{exit})=>{d.exit=exit;break;}
+                    Err(error)=>{d.failure=Some(error);d.display_code=1;break;}
                 }
-                Ok(ChannelRead::Eof{exit_status})=>{d.exit=exit_status;break;}
-                Err(error)=>{d.failure=Some(error);d.display_code=1;break;}
             }
         }
     }
@@ -566,33 +519,7 @@ async fn operate(
     })
     .await
     .map_err(|_| moke_vt::Error::Closed)?;
-    d.access = None;
-    drop(writing);
-    let command = live.command.take();
-    drop(live);
-    if d.stage != Stage::Closing {
-        d.stage = Stage::Draining;
-        if let (Some(command), Some(code)) = (command, d.exit)
-            && code != 0
-        {
-            d.local(
-                &spec
-                    .text
-                    .command_exit
-                    .replace("{code}", &code.to_string())
-                    .replace("{command}", &command),
-            )?;
-        }
-        if d.display_code == 1 {
-            d.local(&spec.text.disconnected)?;
-            d.local(&spec.text.interrupted)?;
-        } else {
-            d.local(&spec.text.normal)?;
-        }
-        d.apply(Mutation::Eof)?;
-    }
-    d.stage = Stage::Ended;
-    Ok(())
+    Ok(live.exit_notice.take())
 }
 
 #[cfg(test)]
@@ -709,7 +636,12 @@ mod tests {
     #[test]
     fn full_write_queue_keeps_the_latest_size_and_does_not_signal_a_view_gap() {
         let kernel = crate::Kernel::new();
-        let mut d = Display::new(&test_start(), kernel.port.clone(), watch::channel(0).0).unwrap();
+        let mut d = Display::new(
+            &test_start().split().0,
+            kernel.port.clone(),
+            watch::channel(0).0,
+        )
+        .unwrap();
         d.stage = Stage::Ready;
         let context = Context::default();
         for _ in 0..8192 {
