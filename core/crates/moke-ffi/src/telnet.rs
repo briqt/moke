@@ -40,32 +40,20 @@ mod open {
     use super::{FfiTelnetBackspace, FfiTelnetCharset};
     use crate::vt::{
         VtSize,
-        engine::terminal::{TerminalSeed, open_session},
+        engine::terminal::{TerminalHandle, TerminalSeed, open_session},
     };
     use crate::{Kernel, KernelError};
     use moke_domain::EffectiveTarget;
     use moke_kernel::{
         control::{Admission, OperationId},
-        session::{TelnetControls, TelnetOptions, Text},
+        session::{TelnetCoding, TelnetOptions, Text},
     };
     use std::sync::Arc;
 
-    /// Character set and erase key of one Telnet terminal. A change applies
-    /// at once, also while the terminal is connecting.
-    #[derive(uniffi::Object)]
-    pub struct TelnetSettings(Arc<TelnetControls>);
-
-    #[uniffi::export]
-    impl TelnetSettings {
-        #[uniffi::constructor]
-        pub fn new(charset: FfiTelnetCharset, backspace: FfiTelnetBackspace) -> Self {
-            Self(TelnetControls::new(charset.into(), backspace.into()))
-        }
-        pub fn set_charset(&self, charset: FfiTelnetCharset) {
-            self.0.set_charset(charset.into());
-        }
-        pub fn set_backspace(&self, backspace: FfiTelnetBackspace) {
-            self.0.set_backspace(backspace.into());
+    fn coding(charset: FfiTelnetCharset, backspace: FfiTelnetBackspace) -> TelnetCoding {
+        TelnetCoding {
+            charset: charset.into(),
+            backspace: backspace.into(),
         }
     }
 
@@ -79,20 +67,20 @@ mod open {
         pub size: VtSize,
         pub cursor: u8,
         pub colors: Vec<i32>,
+        pub charset: FfiTelnetCharset,
+        pub backspace: FfiTelnetBackspace,
     }
 
     #[uniffi::export]
     impl Kernel {
-        /// Each terminal needs its own `settings`.
         pub async fn open_telnet(
             &self,
             op: OperationId,
             spec: TelnetOpen,
-            settings: Arc<TelnetSettings>,
         ) -> Result<Admission, KernelError> {
             let options = TelnetOptions {
                 suppress_login: spec.suppress_login,
-                controls: settings.0.clone(),
+                coding: coding(spec.charset, spec.backspace),
             };
             let (membership, connector) = options.link(crate::legacy::kernel().ssh.clone());
             let seed = TerminalSeed {
@@ -105,6 +93,19 @@ mod open {
                 colors: spec.colors,
             };
             open_session(self, op, seed, membership, connector).await
+        }
+    }
+
+    #[uniffi::export]
+    impl TerminalHandle {
+        /// Replaces the Telnet character set and erase key, also while the
+        /// terminal connects. The latest choice counts; other links ignore it.
+        pub async fn telnet_coding(
+            &self,
+            charset: FfiTelnetCharset,
+            backspace: FfiTelnetBackspace,
+        ) {
+            self.0.configure(Arc::new(coding(charset, backspace)));
         }
     }
 }

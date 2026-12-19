@@ -10,7 +10,7 @@ use moke_kernel::{
     platform::{HostAnswer, HostRequest},
     port::Port,
     rules::{InputResult, Source, Stage},
-    session::{Input, Seed, Session, TelnetControls, TelnetOptions, Text},
+    session::{Input, Seed, Session, TelnetCoding, TelnetOptions, Text},
 };
 use moke_telnet::{Backspace, Charset};
 use moke_vt::{Size, engine::Mutation};
@@ -223,10 +223,12 @@ fn direct_telnet_negotiates_size_and_gb18030() {
                 HostRequest::Route { jump: false } => route(&expected),
                 _ => panic!("a direct Telnet link asked for more than its route"),
             });
-            let controls = TelnetControls::new(Charset::Gb18030, Backspace::Del);
             let (membership, connector) = TelnetOptions {
                 suppress_login: false,
-                controls,
+                coding: TelnetCoding {
+                    charset: Charset::Gb18030,
+                    backspace: Backspace::Del,
+                },
             }
             .link(kernel.ssh.clone());
             assert_eq!(
@@ -288,10 +290,12 @@ fn jump_telnet_authenticates_only_the_jump() {
                 }
                 _ => panic!("a Telnet jump route asked for the Telnet target's identity"),
             });
-            let controls = TelnetControls::new(Charset::Utf8, Backspace::Del);
             let (membership, connector) = TelnetOptions {
                 suppress_login: false,
-                controls,
+                coding: TelnetCoding {
+                    charset: Charset::Utf8,
+                    backspace: Backspace::Del,
+                },
             }
             .link(kernel.ssh.clone());
             assert_eq!(

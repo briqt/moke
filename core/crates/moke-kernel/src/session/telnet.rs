@@ -10,31 +10,25 @@ use moke_ssh::{
     HostKeyVerdict, SshConnect, dial,
     hooks::{AsyncHooks, GatewayLease, Hook},
 };
-use moke_telnet::{Backspace, Charset, Engine, NawsGate};
+use moke_telnet::{Backspace, Charset, Inbound, NawsGate, Outbound};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const READ: usize = 32 * 1024;
 
-/// Character set and erase key of one Telnet session. A change applies to
-/// the next read and write, also while the session is still connecting.
-/// Each session needs its own.
-pub struct TelnetControls(Engine);
-impl TelnetControls {
-    pub fn new(charset: Charset, backspace: Backspace) -> Arc<Self> {
-        Arc::new(Self(Engine::new(charset, backspace, "xterm-256color")))
-    }
-    pub fn set_charset(&self, charset: Charset) {
-        self.0.set_charset(charset);
-    }
-    pub fn set_backspace(&self, backspace: Backspace) {
-        self.0.set_backspace(backspace);
-    }
+/// Character set and erase key of a Telnet session. The host replaces them
+/// with [`Session::configure`], also while connecting; the link applies the
+/// latest before it decodes or encodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TelnetCoding {
+    pub charset: Charset,
+    pub backspace: Backspace,
 }
 
 /// How a Telnet terminal starts, besides its seed.
 pub struct TelnetOptions {
     pub suppress_login: bool,
-    pub controls: Arc<TelnetControls>,
+    /// Used until the host configures the session.
+    pub coding: TelnetCoding,
 }
 impl TelnetOptions {
     /// The multiplexer role and the link of a Telnet terminal. A jump host
@@ -68,7 +62,9 @@ async fn connect(
     if executor.handle().id() != tokio::runtime::Handle::current().id() {
         return Err(SshError::Callback.into());
     }
-    let platform = opening.platform;
+    let Opening {
+        platform, settings, ..
+    } = opening;
     let target = platform.target.clone();
     let (host, port) = endpoint(&target.host)?;
     let HostAnswer::Commands {
@@ -96,26 +92,32 @@ async fn connect(
             Transport::Jump { stream, route }
         }
     };
-    Ok(start(
-        transport,
-        options.controls,
-        Login::new(login, options.suppress_login),
-    )
-    .await?)
+    let login = Login::new(login, options.suppress_login);
+    Ok(start(transport, options.coding, settings, login).await?)
 }
 
 /// Sends the greeting before the terminal is ready and hands over the link.
+/// The connection owns its protocol state; only the host's latest coding is shared.
 async fn start(
     transport: Transport,
-    controls: Arc<TelnetControls>,
+    coding: TelnetCoding,
+    settings: watch::Receiver<Option<Setting>>,
     login: Login,
 ) -> Result<Live, SshError> {
-    transport.send(&controls.0.build_initial_greeting()).await?;
+    let mut inbound = Inbound::new(coding.charset, "xterm-256color");
+    transport.send(&inbound.build_initial_greeting()).await?;
     Ok(Live {
         link: Arc::new(Telnet {
             transport,
-            controls,
-            naws: std::sync::Mutex::new(NawsGate::default()),
+            reader: tokio::sync::Mutex::new(Reader {
+                inbound,
+                settings: settings.clone(),
+            }),
+            writer: tokio::sync::Mutex::new(Writer {
+                outbound: Outbound::new(coding.charset, coding.backspace),
+                naws: NawsGate::default(),
+                settings,
+            }),
         }),
         origin: Origin::Remote,
         login,
@@ -149,14 +151,14 @@ impl<H: AsyncHooks> AsyncHooks for JumpOnly<H> {
     }
 }
 
-type Reader = Box<dyn AsyncRead + Send + Unpin>;
-type Writer = Box<dyn AsyncWrite + Send + Unpin>;
+type BoxRead = Box<dyn AsyncRead + Send + Unpin>;
+type BoxWrite = Box<dyn AsyncWrite + Send + Unpin>;
 
 enum Transport {
     /// Closing wakes a pending read or write; the socket closes with the link.
     Stream {
-        read: tokio::sync::Mutex<Reader>,
-        write: tokio::sync::Mutex<Writer>,
+        read: tokio::sync::Mutex<BoxRead>,
+        write: tokio::sync::Mutex<BoxWrite>,
         stop: watch::Sender<bool>,
     },
     /// Keeps the jump host's forwarding budget for the target stream.
@@ -228,26 +230,45 @@ impl Transport {
     }
 }
 
+/// The coding the host chose, once per change seen by one side of the link.
+fn chosen(settings: &mut watch::Receiver<Option<Setting>>) -> Option<TelnetCoding> {
+    if !settings.has_changed().unwrap_or(false) {
+        return None;
+    }
+    let setting = settings.borrow_and_update();
+    setting.as_ref()?.downcast_ref::<TelnetCoding>().copied()
+}
+
+struct Reader {
+    inbound: Inbound,
+    settings: watch::Receiver<Option<Setting>>,
+}
+struct Writer {
+    outbound: Outbound,
+    naws: NawsGate,
+    settings: watch::Receiver<Option<Setting>>,
+}
+
+/// Each side owns its protocol state behind an async lock that only its
+/// single pending read or write takes.
 struct Telnet {
     transport: Transport,
-    controls: Arc<TelnetControls>,
-    /// Only the single pending write uses it, never across a wait.
-    naws: std::sync::Mutex<NawsGate>,
-}
-impl Telnet {
-    fn naws(&self) -> std::sync::MutexGuard<'_, NawsGate> {
-        self.naws.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    reader: tokio::sync::Mutex<Reader>,
+    writer: tokio::sync::Mutex<Writer>,
 }
 impl Link for Telnet {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
+            let mut side = self.reader.lock().await;
             loop {
                 let Some(bytes) = self.transport.receive().await? else {
                     // Telnet has no remote exit status.
                     return Ok(Received::Ended { exit: None });
                 };
-                let chunk = self.controls.0.receive(&bytes);
+                if let Some(coding) = chosen(&mut side.settings) {
+                    side.inbound.set_charset(coding.charset);
+                }
+                let chunk = side.inbound.receive(&bytes);
                 // A partial command or character waits for the next read.
                 if !chunk.terminal_utf8.is_empty()
                     || !chunk.wire_reply.is_empty()
@@ -264,15 +285,20 @@ impl Link for Telnet {
     }
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
+            let mut side = self.writer.lock().await;
+            if let Some(coding) = chosen(&mut side.settings) {
+                side.outbound.set_charset(coding.charset);
+                side.outbound.set_backspace(coding.backspace);
+            }
             let bytes = match item {
                 // Scroll input is protocol bytes for the remote program, not text.
                 Write::Data(bytes, Source::Scroll(..)) => moke_telnet::escape_raw_iac(&bytes),
-                Write::Data(bytes, _) => self.controls.0.encode_outbound(&bytes),
+                Write::Data(bytes, _) => side.outbound.encode(&bytes),
                 Write::Wire(bytes) => {
-                    self.naws().reply(&bytes);
+                    side.naws.reply(&bytes);
                     bytes
                 }
-                Write::Resize { size, forced } => self.naws().resize(size.cols, size.rows, forced),
+                Write::Resize { size, forced } => side.naws.resize(size.cols, size.rows, forced),
             };
             // Every write failure stops the writer.
             if !bytes.is_empty() {
@@ -311,20 +337,24 @@ mod tests {
     /// A link on an in-memory stream with `capacity` bytes in flight. The
     /// connector waits for `release`, standing in for authentication.
     fn link(
-        controls: Arc<TelnetControls>,
+        coding: TelnetCoding,
         capacity: usize,
         release: oneshot::Receiver<()>,
     ) -> (Connector, Peer) {
         let (client, server) = duplex(capacity);
         let (read, write) = split(server);
-        let connector: Connector = Box::new(move |_| {
+        let connector: Connector = Box::new(move |opening| {
             Box::pin(async move {
                 let _ = release.await;
                 let (read, write) = split(client);
-                Ok(start(Transport::stream(read, write), controls, Login::default()).await?)
+                let transport = Transport::stream(read, write);
+                Ok(start(transport, coding, opening.settings, Login::default()).await?)
             })
         });
         (connector, Peer { read, write })
+    }
+    fn coding(charset: Charset, backspace: Backspace) -> TelnetCoding {
+        TelnetCoding { charset, backspace }
     }
     async fn shows(session: &Session, part: &str) {
         let mut after = 0;
@@ -349,10 +379,10 @@ mod tests {
         assert_eq!(sent, InputResult::Accepted);
     }
     fn greeting() -> Vec<u8> {
-        Engine::new(Charset::Utf8, Backspace::Del, "").build_initial_greeting()
+        Inbound::new(Charset::Utf8, "").build_initial_greeting()
     }
     fn gb18030(text: &str) -> Vec<u8> {
-        Engine::new(Charset::Gb18030, Backspace::Del, "").encode_outbound(text.as_bytes())
+        Outbound::new(Charset::Gb18030, Backspace::Del).encode(text.as_bytes())
     }
 
     #[tokio::test(start_paused = true)]
@@ -361,8 +391,7 @@ mod tests {
             let port = port();
             let (ready_tx, release) = oneshot::channel();
             ready_tx.send(()).unwrap();
-            let controls = TelnetControls::new(Charset::Utf8, Backspace::Del);
-            let (connector, mut peer) = link(controls, 64, release);
+            let (connector, mut peer) = link(coding(Charset::Utf8, Backspace::Del), 64, release);
             let session = open(&port, op(1), connector).await;
             let mut seen = until(&port, op(1), ready(op(1))).await;
             peer.expect(&greeting()).await;
@@ -407,11 +436,12 @@ mod tests {
         bounded(async {
             let port = port();
             let (authenticated, release) = oneshot::channel();
-            let controls = TelnetControls::new(Charset::Utf8, Backspace::CtrlH);
-            let (connector, mut peer) = link(controls.clone(), 4096, release);
+            let initial = coding(Charset::Utf8, Backspace::Del);
+            let (connector, mut peer) = link(initial, 4096, release);
             let session = open(&port, op(1), connector).await;
-            // A change while connecting decodes the very first bytes.
-            controls.set_charset(Charset::Gb18030);
+            // Changes while connecting decode the very first bytes; the last one counts.
+            session.configure(Arc::new(coding(Charset::Utf8, Backspace::Del)));
+            session.configure(Arc::new(coding(Charset::Gb18030, Backspace::CtrlH)));
             authenticated.send(()).unwrap();
             until(&port, op(1), ready(op(1))).await;
             peer.expect(&greeting()).await;
@@ -430,7 +460,7 @@ mod tests {
                 .unwrap();
             send(&session, b"\x1b[M`\xff\r", scroll).await;
             peer.expect(b"\x1b[M`\xff\xff\r").await;
-            controls.set_charset(Charset::Utf8);
+            session.configure(Arc::new(coding(Charset::Utf8, Backspace::CtrlH)));
             peer.send("切换\r\n".as_bytes()).await;
             shows(&session, "切换").await;
             drop(peer);
@@ -450,10 +480,9 @@ mod tests {
             let mut seed = seed();
             seed.target.host.telnet = true;
             seed.target.host.endpoint.address = "127.0.0.1".into();
-            let controls = TelnetControls::new(Charset::Utf8, Backspace::Del);
             let (membership, connector) = TelnetOptions {
                 suppress_login: false,
-                controls,
+                coding: coding(Charset::Utf8, Backspace::Del),
             }
             .link(SshExecutor::new(elsewhere.handle().clone()));
             assert_eq!(

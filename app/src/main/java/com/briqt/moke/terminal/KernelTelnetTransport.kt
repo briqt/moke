@@ -30,13 +30,13 @@ internal class KernelTelnetTransport(
     access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
 ) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), TelnetControls {
-    // The link reads these from its first byte on.
-    private val settings = TelnetSettings(host.telnetCharset.ffi(), host.telnetBackspace.ffi())
+    @Volatile private var charset = host.telnetCharset
+    @Volatile private var backspace = host.telnetBackspace
     override val reportsTmux = false
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
         kernel.openTelnet(op, TelnetOpen(seed.id, seed.target, seed.epoch, suppressLogin, seed.text, seed.size,
-            seed.cursor, seed.colors), settings)
+            seed.cursor, seed.colors, charset.ffi(), backspace.ffi()))
 
     override fun text(): TerminalText {
         val target = if (host.port != 23) "${host.host}:${host.port}" else host.host
@@ -64,8 +64,18 @@ internal class KernelTelnetTransport(
             status.sessionEnded(0), status.sessionEnded(1), "")
     }
 
-    override fun setCharset(charset: TelnetCharset) = settings.setCharset(charset.ffi())
-    override fun setBackspace(backspace: TelnetBackspace) = settings.setBackspace(backspace.ffi())
+    override fun setCharset(charset: TelnetCharset) {
+        this.charset = charset
+        configure()
+    }
+
+    override fun setBackspace(backspace: TelnetBackspace) {
+        this.backspace = backspace
+        configure()
+    }
+
+    // The session takes the latest choice, also while connecting. Before admission, open() carries it.
+    private fun configure() = control(ScreenCommand.LINK) { it.telnetCoding(charset.ffi(), backspace.ffi()) }
 }
 
 private fun TelnetCharset.ffi() = when (this) {

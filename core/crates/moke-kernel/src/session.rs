@@ -30,7 +30,7 @@ pub use ssh::{SshOptions, Start};
 pub(crate) use ssh::{address, command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{pin::Pin, sync::Arc, time::Duration};
-pub use telnet::{TelnetControls, TelnetOptions};
+pub use telnet::{TelnetCoding, TelnetOptions};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub struct Text {

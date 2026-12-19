@@ -6,7 +6,6 @@
 //! Backspace normalization.
 
 use encoding_rs::{CoderResult, Decoder, Encoder, EncoderResult, GB18030, UTF_8};
-use std::sync::Mutex;
 
 pub const IAC: u8 = 255;
 pub const DONT: u8 = 254;
@@ -64,68 +63,47 @@ enum OptState {
     Yes,
 }
 
-struct State {
+/// The receiving half of a connection: option negotiation, protocol replies
+/// and decoding of terminal text. Each connection owns one.
+pub struct Inbound {
+    terminal_type: Vec<u8>,
     parse_state: ParseState,
     local_opt: [OptState; 256],
     remote_opt: [OptState; 256],
     sb_buf: [u8; MAX_SB_BYTES],
     sb_len: usize,
     sb_overflowed: bool,
-
     charset: Charset,
-    backspace: Backspace,
-
-    inbound_gb_decoder: Decoder,
-    outbound_utf8_decoder: Decoder,
-    outbound_gb_encoder: Encoder,
-    last_outbound_was_bare_cr: bool,
+    gb_decoder: Decoder,
 }
 
-pub struct Engine {
-    terminal_type: Vec<u8>,
-    state: Mutex<State>,
-}
-
-impl Engine {
-    pub fn new(
-        initial_charset: Charset,
-        initial_backspace: Backspace,
-        terminal_type: &str,
-    ) -> Self {
-        let ascii_ttype: Vec<u8> = terminal_type
-            .bytes()
-            .map(|b| if b.is_ascii() { b } else { b'?' })
-            .collect();
-
+impl Inbound {
+    pub fn new(charset: Charset, terminal_type: &str) -> Self {
         Self {
-            terminal_type: ascii_ttype,
-            state: Mutex::new(State {
-                parse_state: ParseState::Data,
-                local_opt: [OptState::No; 256],
-                remote_opt: [OptState::No; 256],
-                sb_buf: [0u8; MAX_SB_BYTES],
-                sb_len: 0,
-                sb_overflowed: false,
-                charset: initial_charset,
-                backspace: initial_backspace,
-                inbound_gb_decoder: GB18030.new_decoder_without_bom_handling(),
-                outbound_utf8_decoder: UTF_8.new_decoder_without_bom_handling(),
-                outbound_gb_encoder: GB18030.new_encoder(),
-                last_outbound_was_bare_cr: false,
-            }),
+            terminal_type: terminal_type
+                .bytes()
+                .map(|b| if b.is_ascii() { b } else { b'?' })
+                .collect(),
+            parse_state: ParseState::Data,
+            local_opt: [OptState::No; 256],
+            remote_opt: [OptState::No; 256],
+            sb_buf: [0u8; MAX_SB_BYTES],
+            sb_len: 0,
+            sb_overflowed: false,
+            charset,
+            gb_decoder: GB18030.new_decoder_without_bom_handling(),
         }
     }
 
     /// Generates the proactive client greeting (`WILL TTYPE`, `WILL NAWS`, `DO SGA`, `WILL SGA`,
     /// `DO ECHO`) and records `WantYes` states per RFC 1143 so subsequent server `DO`/`WILL`
     /// acknowledgements do not re-echo and cause negotiation loops.
-    pub fn build_initial_greeting(&self) -> Vec<u8> {
-        let mut st = self.lock_state();
-        st.local_opt[OPT_TTYPE as usize] = OptState::WantYes;
-        st.local_opt[OPT_NAWS as usize] = OptState::WantYes;
-        st.local_opt[OPT_SGA as usize] = OptState::WantYes;
-        st.remote_opt[OPT_SGA as usize] = OptState::WantYes;
-        st.remote_opt[OPT_ECHO as usize] = OptState::WantYes;
+    pub fn build_initial_greeting(&mut self) -> Vec<u8> {
+        self.local_opt[OPT_TTYPE as usize] = OptState::WantYes;
+        self.local_opt[OPT_NAWS as usize] = OptState::WantYes;
+        self.local_opt[OPT_SGA as usize] = OptState::WantYes;
+        self.remote_opt[OPT_SGA as usize] = OptState::WantYes;
+        self.remote_opt[OPT_ECHO as usize] = OptState::WantYes;
         vec![
             IAC, WILL, OPT_TTYPE, //
             IAC, WILL, OPT_NAWS, //
@@ -135,44 +113,34 @@ impl Engine {
         ]
     }
 
-    pub fn set_charset(&self, next: Charset) {
-        let mut st = self.lock_state();
-        if st.charset == next {
-            return;
+    /// A change restarts decoding; a partial character is dropped.
+    pub fn set_charset(&mut self, next: Charset) {
+        if self.charset != next {
+            self.charset = next;
+            self.gb_decoder = GB18030.new_decoder_without_bom_handling();
         }
-        st.charset = next;
-        st.inbound_gb_decoder = GB18030.new_decoder_without_bom_handling();
-        st.outbound_utf8_decoder = UTF_8.new_decoder_without_bom_handling();
-        st.outbound_gb_encoder = GB18030.new_encoder();
-        st.last_outbound_was_bare_cr = false;
-    }
-
-    pub fn set_backspace(&self, next: Backspace) {
-        let mut st = self.lock_state();
-        st.backspace = next;
     }
 
     /// Processes inbound bytes. Window sizes are encoded where they are
     /// written (see [`NawsGate`]). `naws_requested` holds only if the option
     /// is still enabled at the end of the bytes, so a size requested and then
     /// refused in one read is not reported.
-    pub fn receive(&self, wire: &[u8]) -> InboundChunk {
-        let mut st = self.lock_state();
+    pub fn receive(&mut self, wire: &[u8]) -> InboundChunk {
         let mut clean_data = Vec::with_capacity(wire.len());
         let mut replies = Vec::new();
         let mut naws_requested = false;
 
         for &b in wire {
-            match st.parse_state {
+            match self.parse_state {
                 ParseState::Data => {
                     if b == IAC {
-                        st.parse_state = ParseState::Iac;
+                        self.parse_state = ParseState::Iac;
                     } else {
                         clean_data.push(b);
                     }
                 }
                 ParseState::Iac => {
-                    st.parse_state = match b {
+                    self.parse_state = match b {
                         IAC => {
                             clean_data.push(IAC);
                             ParseState::Data
@@ -182,47 +150,47 @@ impl Engine {
                         DO => ParseState::Do,
                         DONT => ParseState::Dont,
                         SB => {
-                            st.sb_len = 0;
-                            st.sb_overflowed = false;
+                            self.sb_len = 0;
+                            self.sb_overflowed = false;
                             ParseState::Sb
                         }
                         _ => ParseState::Data,
                     };
                 }
                 ParseState::Do => {
-                    if st.handle_do(b, &mut replies) {
+                    if self.handle_do(b, &mut replies) {
                         naws_requested = true;
                     }
-                    st.parse_state = ParseState::Data;
+                    self.parse_state = ParseState::Data;
                 }
                 ParseState::Dont => {
-                    st.handle_dont(b, &mut replies);
-                    st.parse_state = ParseState::Data;
+                    self.handle_dont(b, &mut replies);
+                    self.parse_state = ParseState::Data;
                 }
                 ParseState::Will => {
-                    st.handle_will(b, &mut replies);
-                    st.parse_state = ParseState::Data;
+                    self.handle_will(b, &mut replies);
+                    self.parse_state = ParseState::Data;
                 }
                 ParseState::Wont => {
-                    st.handle_wont(b, &mut replies);
-                    st.parse_state = ParseState::Data;
+                    self.handle_wont(b, &mut replies);
+                    self.parse_state = ParseState::Data;
                 }
                 ParseState::Sb => {
                     if b == IAC {
-                        st.parse_state = ParseState::SbIac;
+                        self.parse_state = ParseState::SbIac;
                     } else {
-                        st.append_sb_byte(b);
+                        self.append_sb_byte(b);
                     }
                 }
                 ParseState::SbIac => {
-                    st.parse_state = match b {
+                    self.parse_state = match b {
                         IAC => {
-                            st.append_sb_byte(IAC);
+                            self.append_sb_byte(IAC);
                             ParseState::Sb
                         }
                         SE => {
-                            if !st.sb_overflowed {
-                                st.handle_subnegotiation(&self.terminal_type, &mut replies);
+                            if !self.sb_overflowed {
+                                self.handle_subnegotiation(&mut replies);
                             }
                             ParseState::Data
                         }
@@ -231,8 +199,8 @@ impl Engine {
                         DO => ParseState::Do,
                         DONT => ParseState::Dont,
                         SB => {
-                            st.sb_len = 0;
-                            st.sb_overflowed = false;
+                            self.sb_len = 0;
+                            self.sb_overflowed = false;
                             ParseState::Sb
                         }
                         _ => ParseState::Data,
@@ -241,10 +209,10 @@ impl Engine {
             }
         }
 
-        if st.local_opt[OPT_NAWS as usize] != OptState::Yes {
+        if self.local_opt[OPT_NAWS as usize] != OptState::Yes {
             naws_requested = false;
         }
-        let terminal_utf8 = st.decode_clean_inbound(clean_data);
+        let terminal_utf8 = self.decode(clean_data);
         InboundChunk {
             terminal_utf8,
             wire_reply: replies,
@@ -252,22 +220,242 @@ impl Engine {
         }
     }
 
-    pub fn encode_outbound(&self, utf8_bytes: &[u8]) -> Vec<u8> {
+    fn decode(&mut self, raw_clean: Vec<u8>) -> Vec<u8> {
+        if raw_clean.is_empty() {
+            return Vec::new();
+        }
+        if self.charset == Charset::Utf8 {
+            return raw_clean;
+        }
+        let max_len = self
+            .gb_decoder
+            .max_utf8_buffer_length(raw_clean.len())
+            .unwrap_or(raw_clean.len().saturating_mul(4).saturating_add(16));
+        let mut out = String::with_capacity(max_len);
+        let mut src = raw_clean.as_slice();
+        loop {
+            let (res, read, _had_errors) = self.gb_decoder.decode_to_string(src, &mut out, false);
+            src = &src[read..];
+            match res {
+                CoderResult::InputEmpty => break,
+                CoderResult::OutputFull => {
+                    out.reserve(src.len().saturating_mul(3).max(32));
+                }
+            }
+        }
+        out.into_bytes()
+    }
+
+    /// Returns whether the peer asked for the window size.
+    fn handle_do(&mut self, opt: u8, replies: &mut Vec<u8>) -> bool {
+        let supported = matches!(opt, OPT_SGA | OPT_TTYPE | OPT_NAWS | OPT_BINARY);
+        let idx = opt as usize;
+        if !supported {
+            self.local_opt[idx] = OptState::No;
+            write_cmd(replies, WONT, opt);
+            return false;
+        }
+        match self.local_opt[idx] {
+            OptState::No => {
+                self.local_opt[idx] = OptState::Yes;
+                write_cmd(replies, WILL, opt);
+                opt == OPT_NAWS
+            }
+            OptState::WantYes => {
+                self.local_opt[idx] = OptState::Yes;
+                opt == OPT_NAWS
+            }
+            OptState::Yes => false,
+        }
+    }
+    fn handle_dont(&mut self, opt: u8, replies: &mut Vec<u8>) {
+        let idx = opt as usize;
+        match self.local_opt[idx] {
+            OptState::No => {}
+            OptState::WantYes => self.local_opt[idx] = OptState::No,
+            OptState::Yes => {
+                self.local_opt[idx] = OptState::No;
+                write_cmd(replies, WONT, opt);
+            }
+        }
+    }
+    fn handle_will(&mut self, opt: u8, replies: &mut Vec<u8>) {
+        let supported = matches!(opt, OPT_ECHO | OPT_SGA | OPT_BINARY);
+        let idx = opt as usize;
+        if !supported {
+            self.remote_opt[idx] = OptState::No;
+            write_cmd(replies, DONT, opt);
+            return;
+        }
+        match self.remote_opt[idx] {
+            OptState::No => {
+                self.remote_opt[idx] = OptState::Yes;
+                write_cmd(replies, DO, opt);
+            }
+            OptState::WantYes => self.remote_opt[idx] = OptState::Yes,
+            OptState::Yes => {}
+        }
+    }
+    fn handle_wont(&mut self, opt: u8, replies: &mut Vec<u8>) {
+        let idx = opt as usize;
+        match self.remote_opt[idx] {
+            OptState::No => {}
+            OptState::WantYes => self.remote_opt[idx] = OptState::No,
+            OptState::Yes => {
+                self.remote_opt[idx] = OptState::No;
+                write_cmd(replies, DONT, opt);
+            }
+        }
+    }
+    fn append_sb_byte(&mut self, b: u8) {
+        if self.sb_len < self.sb_buf.len() {
+            self.sb_buf[self.sb_len] = b;
+            self.sb_len += 1;
+        } else {
+            self.sb_overflowed = true;
+        }
+    }
+
+    fn handle_subnegotiation(&self, replies: &mut Vec<u8>) {
+        if self.sb_len >= 2 && self.sb_buf[0] == OPT_TTYPE && self.sb_buf[1] == TTYPE_SEND {
+            replies.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
+            for &b in &self.terminal_type {
+                replies.push(b);
+                if b == IAC {
+                    replies.push(IAC);
+                }
+            }
+            replies.extend_from_slice(&[IAC, SE]);
+        }
+    }
+}
+
+/// The sending half of a connection: erase key, line endings, text encoding
+/// and IAC escaping. Each connection owns one.
+pub struct Outbound {
+    charset: Charset,
+    backspace: Backspace,
+    utf8_decoder: Decoder,
+    gb_encoder: Encoder,
+    bare_cr: bool,
+}
+
+impl Outbound {
+    pub fn new(charset: Charset, backspace: Backspace) -> Self {
+        Self {
+            charset,
+            backspace,
+            utf8_decoder: UTF_8.new_decoder_without_bom_handling(),
+            gb_encoder: GB18030.new_encoder(),
+            bare_cr: false,
+        }
+    }
+
+    /// A change restarts encoding and line ending state.
+    pub fn set_charset(&mut self, next: Charset) {
+        if self.charset != next {
+            self.charset = next;
+            self.utf8_decoder = UTF_8.new_decoder_without_bom_handling();
+            self.gb_encoder = GB18030.new_encoder();
+            self.bare_cr = false;
+        }
+    }
+
+    pub fn set_backspace(&mut self, next: Backspace) {
+        self.backspace = next;
+    }
+
+    pub fn encode(&mut self, utf8_bytes: &[u8]) -> Vec<u8> {
         if utf8_bytes.is_empty() {
             return Vec::new();
         }
-        let mut st = self.lock_state();
-        let normalized = st.normalize_input_controls(utf8_bytes);
-        let encoded = match st.charset {
+        let normalized = self.normalize_input_controls(utf8_bytes);
+        let encoded = match self.charset {
             Charset::Utf8 => normalized,
-            Charset::Gb18030 => st.transcode_utf8_to_gb18030(&normalized),
+            Charset::Gb18030 => self.transcode_utf8_to_gb18030(&normalized),
         };
         escape_raw_iac(&encoded)
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
-        // State mutations are simple arithmetic and bounded copies; recover gracefully even if poisoned.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn normalize_input_controls(&mut self, src: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(src.len() + 8);
+        let ctrl_h = self.backspace == Backspace::CtrlH;
+        let mut i = 0;
+        if self.bare_cr && i < src.len() {
+            let first = src[i];
+            self.bare_cr = false;
+            if first == 0x0A || first == 0x00 {
+                i += 1;
+            }
+        }
+        while i < src.len() {
+            let b = src[i];
+            if ctrl_h && b == 0x7F {
+                out.push(0x08);
+            } else if b == 0x0D {
+                out.push(0x0D);
+                if i + 1 < src.len() {
+                    let next = src[i + 1];
+                    if next != 0x0A && next != 0x00 {
+                        out.push(0x0A);
+                    }
+                } else {
+                    out.push(0x0A);
+                    self.bare_cr = true;
+                }
+            } else {
+                out.push(b);
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn transcode_utf8_to_gb18030(&mut self, utf8: &[u8]) -> Vec<u8> {
+        if utf8.is_empty() {
+            return Vec::new();
+        }
+        let max_utf8 = self
+            .utf8_decoder
+            .max_utf8_buffer_length(utf8.len())
+            .unwrap_or(utf8.len().saturating_add(16));
+        let mut decoded = String::with_capacity(max_utf8);
+        let mut src = utf8;
+        loop {
+            let (res, read, _had_errors) =
+                self.utf8_decoder.decode_to_string(src, &mut decoded, false);
+            src = &src[read..];
+            match res {
+                CoderResult::InputEmpty => break,
+                CoderResult::OutputFull => {
+                    decoded.reserve(src.len().max(32));
+                }
+            }
+        }
+        if decoded.is_empty() {
+            return Vec::new();
+        }
+
+        let mut out = Vec::with_capacity(decoded.len().saturating_add(8));
+        let mut text = decoded.as_str();
+        let mut scratch = [0u8; 1024];
+        loop {
+            let (res, read, written) =
+                self.gb_encoder
+                    .encode_from_utf8_without_replacement(text, &mut scratch, false);
+            out.extend_from_slice(&scratch[..written]);
+            text = &text[read..];
+            match res {
+                EncoderResult::InputEmpty => break,
+                EncoderResult::OutputFull => continue,
+                EncoderResult::Unmappable(_) => {
+                    // Replace unmappable scalar with literal '?' (matching terminal / JVM REPLACE
+                    // rather than WHATWG HTML numeric entities).
+                    out.push(b'?');
+                }
+            }
+        }
+        out
     }
 }
 
@@ -292,7 +480,7 @@ pub struct NawsGate {
 }
 
 impl NawsGate {
-    /// Notes a protocol reply from [`Engine::receive`] at its place in the
+    /// Notes a protocol reply from [`Inbound::receive`] at its place in the
     /// write order. `IAC WONT NAWS` stops reports; subnegotiation content is
     /// skipped.
     pub fn reply(&mut self, wire: &[u8]) {
@@ -355,205 +543,6 @@ pub fn escape_raw_iac(data: &[u8]) -> Vec<u8> {
     out
 }
 
-impl State {
-    fn normalize_input_controls(&mut self, src: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(src.len() + 8);
-        let ctrl_h = self.backspace == Backspace::CtrlH;
-        let mut i = 0;
-        if self.last_outbound_was_bare_cr && i < src.len() {
-            let first = src[i];
-            self.last_outbound_was_bare_cr = false;
-            if first == 0x0A || first == 0x00 {
-                i += 1;
-            }
-        }
-        while i < src.len() {
-            let b = src[i];
-            if ctrl_h && b == 0x7F {
-                out.push(0x08);
-            } else if b == 0x0D {
-                out.push(0x0D);
-                if i + 1 < src.len() {
-                    let next = src[i + 1];
-                    if next != 0x0A && next != 0x00 {
-                        out.push(0x0A);
-                    }
-                } else {
-                    out.push(0x0A);
-                    self.last_outbound_was_bare_cr = true;
-                }
-            } else {
-                out.push(b);
-            }
-            i += 1;
-        }
-        out
-    }
-
-    fn decode_clean_inbound(&mut self, raw_clean: Vec<u8>) -> Vec<u8> {
-        if raw_clean.is_empty() {
-            return Vec::new();
-        }
-        if self.charset == Charset::Utf8 {
-            return raw_clean;
-        }
-        let max_len = self
-            .inbound_gb_decoder
-            .max_utf8_buffer_length(raw_clean.len())
-            .unwrap_or(raw_clean.len().saturating_mul(4).saturating_add(16));
-        let mut out = String::with_capacity(max_len);
-        let mut src = raw_clean.as_slice();
-        loop {
-            let (res, read, _had_errors) = self
-                .inbound_gb_decoder
-                .decode_to_string(src, &mut out, false);
-            src = &src[read..];
-            match res {
-                CoderResult::InputEmpty => break,
-                CoderResult::OutputFull => {
-                    out.reserve(src.len().saturating_mul(3).max(32));
-                }
-            }
-        }
-        out.into_bytes()
-    }
-
-    fn transcode_utf8_to_gb18030(&mut self, utf8: &[u8]) -> Vec<u8> {
-        if utf8.is_empty() {
-            return Vec::new();
-        }
-        let max_utf8 = self
-            .outbound_utf8_decoder
-            .max_utf8_buffer_length(utf8.len())
-            .unwrap_or(utf8.len().saturating_add(16));
-        let mut decoded = String::with_capacity(max_utf8);
-        let mut src = utf8;
-        loop {
-            let (res, read, _had_errors) =
-                self.outbound_utf8_decoder
-                    .decode_to_string(src, &mut decoded, false);
-            src = &src[read..];
-            match res {
-                CoderResult::InputEmpty => break,
-                CoderResult::OutputFull => {
-                    decoded.reserve(src.len().max(32));
-                }
-            }
-        }
-        if decoded.is_empty() {
-            return Vec::new();
-        }
-
-        let mut out = Vec::with_capacity(decoded.len().saturating_add(8));
-        let mut text = decoded.as_str();
-        let mut scratch = [0u8; 1024];
-        loop {
-            let (res, read, written) = self
-                .outbound_gb_encoder
-                .encode_from_utf8_without_replacement(text, &mut scratch, false);
-            out.extend_from_slice(&scratch[..written]);
-            text = &text[read..];
-            match res {
-                EncoderResult::InputEmpty => break,
-                EncoderResult::OutputFull => continue,
-                EncoderResult::Unmappable(_) => {
-                    // Replace unmappable scalar with literal '?' (matching terminal / JVM REPLACE
-                    // rather than WHATWG HTML numeric entities).
-                    out.push(b'?');
-                }
-            }
-        }
-        out
-    }
-
-    /// Returns whether the peer asked for the window size.
-    fn handle_do(&mut self, opt: u8, replies: &mut Vec<u8>) -> bool {
-        let supported = matches!(opt, OPT_SGA | OPT_TTYPE | OPT_NAWS | OPT_BINARY);
-        let idx = opt as usize;
-        if !supported {
-            self.local_opt[idx] = OptState::No;
-            write_cmd(replies, WONT, opt);
-            return false;
-        }
-        match self.local_opt[idx] {
-            OptState::No => {
-                self.local_opt[idx] = OptState::Yes;
-                write_cmd(replies, WILL, opt);
-                opt == OPT_NAWS
-            }
-            OptState::WantYes => {
-                self.local_opt[idx] = OptState::Yes;
-                opt == OPT_NAWS
-            }
-            OptState::Yes => false,
-        }
-    }
-
-    fn handle_dont(&mut self, opt: u8, replies: &mut Vec<u8>) {
-        let idx = opt as usize;
-        match self.local_opt[idx] {
-            OptState::No => {}
-            OptState::WantYes => self.local_opt[idx] = OptState::No,
-            OptState::Yes => {
-                self.local_opt[idx] = OptState::No;
-                write_cmd(replies, WONT, opt);
-            }
-        }
-    }
-
-    fn handle_will(&mut self, opt: u8, replies: &mut Vec<u8>) {
-        let supported = matches!(opt, OPT_ECHO | OPT_SGA | OPT_BINARY);
-        let idx = opt as usize;
-        if !supported {
-            self.remote_opt[idx] = OptState::No;
-            write_cmd(replies, DONT, opt);
-            return;
-        }
-        match self.remote_opt[idx] {
-            OptState::No => {
-                self.remote_opt[idx] = OptState::Yes;
-                write_cmd(replies, DO, opt);
-            }
-            OptState::WantYes => self.remote_opt[idx] = OptState::Yes,
-            OptState::Yes => {}
-        }
-    }
-
-    fn handle_wont(&mut self, opt: u8, replies: &mut Vec<u8>) {
-        let idx = opt as usize;
-        match self.remote_opt[idx] {
-            OptState::No => {}
-            OptState::WantYes => self.remote_opt[idx] = OptState::No,
-            OptState::Yes => {
-                self.remote_opt[idx] = OptState::No;
-                write_cmd(replies, DONT, opt);
-            }
-        }
-    }
-
-    fn append_sb_byte(&mut self, b: u8) {
-        if self.sb_len < self.sb_buf.len() {
-            self.sb_buf[self.sb_len] = b;
-            self.sb_len += 1;
-        } else {
-            self.sb_overflowed = true;
-        }
-    }
-
-    fn handle_subnegotiation(&self, terminal_type: &[u8], replies: &mut Vec<u8>) {
-        if self.sb_len >= 2 && self.sb_buf[0] == OPT_TTYPE && self.sb_buf[1] == TTYPE_SEND {
-            replies.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
-            for &b in terminal_type {
-                replies.push(b);
-                if b == IAC {
-                    replies.push(IAC);
-                }
-            }
-            replies.extend_from_slice(&[IAC, SE]);
-        }
-    }
-}
-
 fn write_escaped_byte(out: &mut Vec<u8>, b: u8) {
     out.push(b);
     if b == IAC {
@@ -571,7 +560,7 @@ mod tests {
 
     #[test]
     fn proactive_greeting_and_rfc1143_never_loop() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Utf8, "xterm-256color");
         let greeting = engine.build_initial_greeting();
         assert_eq!(greeting.len(), 15);
 
@@ -595,7 +584,7 @@ mod tests {
 
     #[test]
     fn ttype_subnegotiation_answers_across_reads() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Utf8, "xterm-256color");
         engine.build_initial_greeting();
         engine.receive(&[IAC, DO, OPT_TTYPE]);
 
@@ -609,7 +598,7 @@ mod tests {
 
     #[test]
     fn gb18030_streaming_2byte_and_4byte_splits_preserve_text() {
-        let engine = Engine::new(Charset::Gb18030, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Gb18030, "xterm-256color");
         // Includes both 2-byte GBK Chinese and 4-byte GB18030 non-BMP emoji!
         let banner = "<SW-Core> 核心交换机端口状态：正常 🚀 (Uplink 10GE)\r\n";
         let (encoded_cow, _, had_errors) = GB18030.encode(banner);
@@ -629,24 +618,24 @@ mod tests {
 
     #[test]
     fn outbound_split_utf8_crlf_and_gb18030_roundtrip() {
-        let engine = Engine::new(Charset::Gb18030, Backspace::CtrlH, "xterm-256color");
+        let mut engine = Outbound::new(Charset::Gb18030, Backspace::CtrlH);
         let input = "description 汇聚上联\u{007f}\rdisplay cur\r\n".as_bytes();
         // Feed 1 byte at a time across multi-byte UTF-8 and \r\n boundaries!
         let mut wire = Vec::new();
         for &b in input {
-            wire.extend_from_slice(&engine.encode_outbound(&[b]));
+            wire.extend_from_slice(&engine.encode(&[b]));
         }
         let (expected, _, _) = GB18030.encode("description 汇聚上联\u{0008}\r\ndisplay cur\r\n");
         assert_eq!(wire, expected.as_ref());
 
         // U+E5E5 (historical WHATWG PUA unmappable edge case, if unmappable) must emit '?' not HTML &#...;
-        let pua_wire = engine.encode_outbound("\u{E5E5}".as_bytes());
+        let pua_wire = engine.encode("\u{E5E5}".as_bytes());
         assert!(!pua_wire.starts_with(b"&#"));
     }
 
     #[test]
     fn subnegotiation_overflow_is_discarded_safely() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Utf8, "xterm-256color");
         engine.build_initial_greeting();
         engine.receive(&[IAC, DO, OPT_TTYPE]);
 
@@ -689,7 +678,7 @@ mod tests {
 
     #[test]
     fn naws_request_survives_only_if_still_enabled() {
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Utf8, "xterm-256color");
         let chunk = engine.receive(&[IAC, DO, OPT_NAWS, IAC, DONT, OPT_NAWS]);
         assert_eq!(chunk.wire_reply, [IAC, WILL, OPT_NAWS, IAC, WONT, OPT_NAWS]);
         assert!(!chunk.naws_requested);
@@ -700,7 +689,7 @@ mod tests {
         assert_eq!(chunk.wire_reply, [IAC, WONT, OPT_NAWS, IAC, WILL, OPT_NAWS]);
         assert!(chunk.naws_requested);
         // The greeting already offered the option: the first request needs no reply.
-        let engine = Engine::new(Charset::Utf8, Backspace::Del, "xterm-256color");
+        let mut engine = Inbound::new(Charset::Utf8, "xterm-256color");
         engine.build_initial_greeting();
         let chunk = engine.receive(&[IAC, DO, OPT_NAWS]);
         assert!(chunk.wire_reply.is_empty() && chunk.naws_requested);
