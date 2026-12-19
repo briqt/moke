@@ -1,0 +1,1587 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A file page: one lazily dialed connection and serial jobs. Every job keeps
+//! its own retry rule: browsing reconnects once, a first connect, an export
+//! and a probe never do, and a change may reconnect for its read-only
+//! precheck but runs once. Closing revokes admission first: queued work never
+//! starts, a running change is driven to its classified end and its result
+//! kept by serial, and the connection is aborted.
+use super::{
+    fault::{Dialed, FileError},
+    local::{Create, Local, Opened},
+    registry::{Claim, Retained},
+    remote::{Connection, Connector, Remote, RemoteFile, connect_owned},
+};
+use crate::executor::{Owner, Phase, Pools, Rejection, Work};
+use moke_domain::{
+    EntryKind, PreviewFormat, PreviewRead, entry_kind,
+    join_remote_path, permissions_text, plan_preview, remote_name, remote_parent,
+    safe_entry_name, trim_entry_name, valid_entry_name,
+};
+use moke_ssh::{
+    SftpAttrs, SshError,
+    save::{SaveEvidence, SaveRequest, SaveResult},
+};
+use std::{
+    io::Write as _,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+const READ: u32 = 1;
+const WRITE: u32 = 2;
+const CREAT: u32 = 8;
+const EXCL: u32 = 32;
+/// A short cooperative interval for small reads.
+const BUFFER: u32 = 32 * 1024;
+pub const MAX_DELETE_DEPTH: usize = 64;
+const NO_SUCH_FILE: u32 = 2;
+const FAILURE: u32 = 4;
+const FILE_ALREADY_EXISTS: u32 = 11;
+const QUEUE: usize = 16;
+
+/// One entry of a listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: i64,
+    pub mtime: i64,
+    pub permissions: String,
+}
+
+/// The identity a resumable transfer compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub size: i64,
+    pub mtime: i64,
+    pub is_dir: bool,
+}
+
+/// What the viewer and the editor know about a file. A link that its server
+/// cannot resolve for saving still previews, without evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub path: String,
+    pub attrs: SftpAttrs,
+    pub link: bool,
+    pub evidence: Option<SaveEvidence>,
+}
+impl Snapshot {
+    pub fn size(&self) -> i64 {
+        self.attrs.size.map_or(-1, |s| s as i64)
+    }
+    pub fn is_dir(&self) -> bool {
+        entry_kind(self.attrs.mode) == EntryKind::Directory
+    }
+}
+
+#[derive(Debug)]
+pub enum Preview {
+    Confirm {
+        snapshot: Snapshot,
+        format: PreviewFormat,
+        soft: i64,
+        text: bool,
+    },
+    OversizedText {
+        snapshot: Snapshot,
+        hard: i64,
+    },
+    OversizedMedia {
+        snapshot: Snapshot,
+        format: PreviewFormat,
+        hard: i64,
+    },
+    Binary {
+        snapshot: Snapshot,
+    },
+    /// Editable text, read into memory; `size` is the length read.
+    Text {
+        snapshot: Snapshot,
+        format: PreviewFormat,
+        size: i64,
+        bytes: Vec<u8>,
+    },
+    /// A private copy the host receives by `token`.
+    Stored {
+        snapshot: Snapshot,
+        format: PreviewFormat,
+        size: i64,
+        token: u64,
+        text: bool,
+    },
+}
+
+#[derive(Debug)]
+pub struct Tail {
+    pub snapshot: Snapshot,
+    pub offset: i64,
+    pub bytes: Vec<u8>,
+}
+
+/// Progress of the latest content read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub read: u64,
+    pub loaded: i64,
+    pub total: i64,
+}
+
+/// A change to the remote file system, kept by the caller's serial.
+pub enum Change {
+    Mkdir {
+        path: String,
+    },
+    Create {
+        dir: String,
+        name: String,
+    },
+    Rename {
+        parent: String,
+        current: String,
+        name: String,
+    },
+    Delete {
+        path: String,
+        is_dir: bool,
+        is_link: bool,
+    },
+    Save {
+        request: SaveRequest,
+    },
+}
+
+#[derive(Debug)]
+pub enum Changed {
+    Done,
+    /// The entry's path after a rename.
+    Path(String),
+    Created(Snapshot),
+    Exists,
+    /// A typed name failed validation before any request.
+    Invalid,
+    Saved(SaveResult),
+}
+
+pub type Kept = Arc<Result<Changed, FileError>>;
+
+type Reply<T> = oneshot::Sender<Result<T, FileError>>;
+
+enum Job {
+    Connect(Reply<()>),
+    Home(Reply<String>),
+    Canonicalize(String, Reply<String>),
+    List(String, Reply<Vec<Entry>>),
+    Stat(String, Reply<Option<Stat>>),
+    Inspect(String, Reply<Option<SftpAttrs>>),
+    Snapshot(String, Reply<Snapshot>),
+    Preview {
+        path: String,
+        confirmed: bool,
+        read: u64,
+        reply: Reply<Preview>,
+    },
+    Tail(String, Reply<Tail>),
+    Export {
+        path: String,
+        name: String,
+        read: u64,
+        reply: Reply<u64>,
+    },
+    Probe(String, Reply<Option<String>>),
+    Change {
+        serial: u64,
+        change: Change,
+    },
+}
+
+impl Job {
+    /// A read whose requester left before it started is skipped.
+    fn abandoned(&self) -> bool {
+        match self {
+            Self::Connect(r) => r.is_closed(),
+            Self::Probe(_, r) => r.is_closed(),
+            Self::Home(r) => r.is_closed(),
+            Self::Canonicalize(_, r) => r.is_closed(),
+            Self::List(_, r) => r.is_closed(),
+            Self::Stat(_, r) => r.is_closed(),
+            Self::Inspect(_, r) => r.is_closed(),
+            Self::Snapshot(_, r) => r.is_closed(),
+            Self::Preview { reply, .. } => reply.is_closed(),
+            Self::Tail(_, r) => r.is_closed(),
+            Self::Export { reply, .. } => reply.is_closed(),
+            Self::Change { .. } => false,
+        }
+    }
+}
+
+/// The handle of one page. Closing and draining go through its root.
+pub struct Page {
+    jobs: mpsc::Sender<Job>,
+    kept: Arc<Mutex<Retained<Kept>>>,
+    notice: Arc<Mutex<Option<String>>>,
+    progress: watch::Receiver<Progress>,
+}
+
+impl Page {
+    /// Starts the page of `owner`. `notice` is where its dialer records a
+    /// trusted host key's notice.
+    pub fn open<C: Connector, L: Local>(
+        owner: Owner,
+        connector: C,
+        local: L,
+        pools: &'static Pools,
+        notice: Arc<Mutex<Option<String>>>,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<Self, FileError> {
+        let worker = owner.enter().ok_or(FileError::Gone)?;
+        let (jobs, rx) = mpsc::channel(QUEUE);
+        let kept = Arc::new(Mutex::new(Retained::default()));
+        let (progressed, progress) = watch::channel(Progress::default());
+        let actor = Actor {
+            owner,
+            connector,
+            local,
+            pools,
+            link: Mutex::new(None),
+            dial_host: AtomicBool::new(false),
+            kept: kept.clone(),
+            progress: progressed,
+        };
+        handle.spawn(async move {
+            let _worker = worker;
+            actor.run(rx).await;
+        });
+        Ok(Self {
+            jobs,
+            kept,
+            notice,
+            progress,
+        })
+    }
+
+    async fn ask<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, FileError> {
+        let (tx, rx) = oneshot::channel();
+        self.jobs.try_send(job(tx)).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => FileError::Busy,
+            mpsc::error::TrySendError::Closed(_) => FileError::Gone,
+        })?;
+        rx.await.map_err(|_| FileError::Gone)?
+    }
+    /// Connects once without retrying a failed handshake.
+    pub async fn connect(&self) -> Result<(), FileError> {
+        self.ask(Job::Connect).await
+    }
+    pub async fn home(&self) -> Result<String, FileError> {
+        self.ask(Job::Home).await
+    }
+    pub async fn canonicalize(&self, path: String) -> Result<String, FileError> {
+        self.ask(|r| Job::Canonicalize(path, r)).await
+    }
+    pub async fn list(&self, path: String) -> Result<Vec<Entry>, FileError> {
+        self.ask(|r| Job::List(path, r)).await
+    }
+    pub async fn stat(&self, path: String) -> Result<Option<Stat>, FileError> {
+        self.ask(|r| Job::Stat(path, r)).await
+    }
+    /// The entry itself, not a link's target, or `None` when missing.
+    pub async fn inspect(&self, path: String) -> Result<Option<SftpAttrs>, FileError> {
+        self.ask(|r| Job::Inspect(path, r)).await
+    }
+    pub async fn snapshot(&self, path: String) -> Result<Snapshot, FileError> {
+        self.ask(|r| Job::Snapshot(path, r)).await
+    }
+    /// `read` groups the private copies this read creates.
+    pub async fn preview(
+        &self,
+        path: String,
+        confirmed: bool,
+        read: u64,
+    ) -> Result<Preview, FileError> {
+        self.ask(|reply| Job::Preview {
+            path,
+            confirmed,
+            read,
+            reply,
+        })
+        .await
+    }
+    pub async fn tail(&self, path: String) -> Result<Tail, FileError> {
+        self.ask(|r| Job::Tail(path, r)).await
+    }
+    /// Copies a file into a private copy named `name`; returns its token.
+    pub async fn export(&self, path: String, name: String, read: u64) -> Result<u64, FileError> {
+        self.ask(|reply| Job::Export {
+            path,
+            name,
+            read,
+            reply,
+        })
+        .await
+    }
+    /// Standard output of `command` on this page's connection, if it
+    /// succeeded.
+    pub async fn probe(&self, command: String) -> Result<Option<String>, FileError> {
+        self.ask(|r| Job::Probe(command, r)).await
+    }
+    /// Runs `change` once for `serial`; a repeated serial returns the kept
+    /// result instead of running again.
+    pub async fn change(&self, serial: u64, change: Change) -> Result<Kept, FileError> {
+        let claim = self.kept.lock().unwrap().claim(serial);
+        match claim {
+            Claim::Done(kept) => return Ok(kept),
+            Claim::Wait(rx) => return rx.await.map_err(|_| FileError::Gone),
+            Claim::Busy => return Err(FileError::Busy),
+            Claim::Run => {}
+        }
+        if let Err(e) = self.jobs.try_send(Job::Change { serial, change }) {
+            let refused = match e {
+                mpsc::error::TrySendError::Full(_) => FileError::Busy,
+                mpsc::error::TrySendError::Closed(_) => FileError::Gone,
+            };
+            self.kept
+                .lock()
+                .unwrap()
+                .finish(serial, Arc::new(Err(refused.clone())));
+            return Err(refused);
+        }
+        self.outcome(serial).await.ok_or(FileError::Gone)
+    }
+    /// The kept result of `serial`, waiting while it runs.
+    pub async fn outcome(&self, serial: u64) -> Option<Kept> {
+        let kept = self.kept.lock().unwrap().outcome(serial)?;
+        match kept {
+            Claim::Done(kept) => Some(kept),
+            Claim::Wait(rx) => rx.await.ok(),
+            Claim::Run | Claim::Busy => None,
+        }
+    }
+    pub fn ack(&self, serial: u64) -> bool {
+        self.kept.lock().unwrap().ack(serial)
+    }
+    /// Takes the notice of the last dial, once.
+    pub fn notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().take()
+    }
+    pub fn progress(&self) -> watch::Receiver<Progress> {
+        self.progress.clone()
+    }
+}
+
+struct Actor<C: Connector, L> {
+    owner: Owner,
+    connector: C,
+    local: L,
+    pools: &'static Pools,
+    link: Mutex<Option<Connection<C::Remote>>>,
+    /// Whether the host failed the last dial with a reason of its own.
+    dial_host: AtomicBool,
+    kept: Arc<Mutex<Retained<Kept>>>,
+    progress: watch::Sender<Progress>,
+}
+
+fn operation(error: SshError) -> FileError {
+    FileError::operation(error)
+}
+
+impl<C: Connector, L: Local> Actor<C, L> {
+    async fn run(&self, mut rx: mpsc::Receiver<Job>) {
+        loop {
+            let job = tokio::select! {
+                biased;
+                _ = self.owner.cancelled() => break,
+                job = rx.recv() => match job {
+                    Some(job) => job,
+                    None => break,
+                },
+            };
+            if job.abandoned() {
+                continue;
+            }
+            let serve = self.serve(job);
+            tokio::pin!(serve);
+            let mut retired = false;
+            loop {
+                tokio::select! {
+                    _ = &mut serve => break,
+                    // Driven to its end on an aborted connection.
+                    _ = self.owner.cancelled(), if !retired => {
+                        retired = true;
+                        self.retire();
+                    }
+                }
+            }
+        }
+        rx.close();
+        while let Ok(job) = rx.try_recv() {
+            if let Job::Change { serial, .. } = job {
+                self.keep(serial, Err(FileError::Gone));
+            }
+        }
+        self.retire();
+    }
+
+    fn open(&self) -> bool {
+        self.owner.phase() == Phase::Open
+    }
+    fn retire(&self) {
+        drop(self.link.lock().unwrap().take());
+    }
+    fn keep(&self, serial: u64, result: Result<Changed, FileError>) {
+        self.kept.lock().unwrap().finish(serial, Arc::new(result));
+    }
+
+    async fn client(&self) -> Result<Arc<C::Remote>, FileError> {
+        if !self.open() {
+            return Err(FileError::Gone);
+        }
+        if let Some(link) = self.link.lock().unwrap().as_ref() {
+            return Ok(link.remote());
+        }
+        match connect_owned(&self.owner, &self.connector).await {
+            Ok(connection) => {
+                self.dial_host.store(false, Ordering::Release);
+                let remote = connection.remote();
+                *self.link.lock().unwrap() = Some(connection);
+                Ok(remote)
+            }
+            Err(Dialed { error, host }) => {
+                self.dial_host.store(host, Ordering::Release);
+                Err(FileError::Connect { error })
+            }
+        }
+    }
+
+    fn retryable(&self, error: &FileError, active: &(dyn Fn() -> bool + Sync)) -> bool {
+        self.open() && active() && error.browse_retry(self.dial_host.load(Ordering::Acquire))
+    }
+
+    /// Runs `work`, reconnecting once for a failure a new connection may fix.
+    async fn browse<T, F, Fut>(&self, active: &(dyn Fn() -> bool + Sync), work: F) -> Result<T, FileError>
+    where
+        F: Fn(Arc<C::Remote>) -> Fut,
+        Fut: Future<Output = Result<T, FileError>>,
+    {
+        let first = match self.client().await {
+            Ok(remote) => work(remote).await,
+            Err(error) => Err(error),
+        };
+        match first {
+            Err(error) if self.retryable(&error, active) => {
+                self.retire();
+                work(self.client().await?).await
+            }
+            result => result,
+        }
+    }
+
+    /// A read-only precheck that may reconnect once, then `mutate` once.
+    async fn change<T, P, PF, M, MF>(&self, precheck: P, mutate: M) -> Result<T, FileError>
+    where
+        P: Fn(Arc<C::Remote>) -> PF,
+        PF: Future<Output = Result<(), FileError>>,
+        M: FnOnce(Arc<C::Remote>) -> MF,
+        MF: Future<Output = Result<T, FileError>>,
+    {
+        let checked = async {
+            let remote = self.client().await?;
+            precheck(remote.clone()).await?;
+            Ok(remote)
+        };
+        let remote = match checked.await {
+            Ok(remote) => remote,
+            Err(error) if self.retryable(&error, &|| true) => {
+                self.retire();
+                let remote = self.client().await?;
+                precheck(remote.clone()).await?;
+                remote
+            }
+            Err(error) => return Err(error),
+        };
+        mutate(remote).await
+    }
+
+    async fn serve(&self, job: Job) {
+        match job {
+            Job::Connect(reply) => {
+                let _ = reply.send(self.client().await.map(|_| ()));
+            }
+            Job::Home(reply) => {
+                let active = || !reply.is_closed();
+                let result = self
+                    .browse(&active, |r| async move {
+                        r.canonicalize(".").await.map_err(operation)
+                    })
+                    .await;
+                let _ = reply.send(result);
+            }
+            Job::Canonicalize(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self
+                    .browse(&active, |r| {
+                        let path = path.clone();
+                        async move { r.canonicalize(&path).await.map_err(operation) }
+                    })
+                    .await;
+                let _ = reply.send(result);
+            }
+            Job::List(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self.browse(&active, |r| list(r, path.clone())).await;
+                let _ = reply.send(result);
+            }
+            Job::Stat(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self.browse(&active, |r| stat(r, path.clone())).await;
+                let _ = reply.send(result);
+            }
+            Job::Inspect(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self
+                    .browse(&active, |r| {
+                        let path = path.clone();
+                        async move { lstat_or_none(&*r, &path).await }
+                    })
+                    .await;
+                let _ = reply.send(result);
+            }
+            Job::Snapshot(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self.browse(&active, |r| snapshot(r, path.clone())).await;
+                let _ = reply.send(result);
+            }
+            Job::Preview {
+                path,
+                confirmed,
+                read,
+                reply,
+            } => {
+                let result = self.preview(&path, confirmed, read, &reply).await;
+                let _ = reply.send(result);
+            }
+            Job::Tail(path, reply) => {
+                let active = || !reply.is_closed();
+                let result = self
+                    .browse(&active, |r| tail(r, path.clone(), &reply))
+                    .await;
+                if matches!(result, Err(FileError::Cancelled)) {
+                    self.retire();
+                }
+                let _ = reply.send(result);
+            }
+            Job::Export {
+                path,
+                name,
+                read,
+                reply,
+            } => {
+                let result = self.export(&path, name, read, &reply).await;
+                let _ = reply.send(result);
+            }
+            Job::Probe(command, reply) => {
+                let result = match self.client().await {
+                    Ok(remote) => Ok(remote.exec(&command).await),
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(result);
+            }
+            Job::Change { serial, change } => {
+                let result = self.apply(change).await;
+                self.keep(serial, result);
+            }
+        }
+    }
+
+    async fn apply(&self, change: Change) -> Result<Changed, FileError> {
+        match change {
+            Change::Mkdir { path } => {
+                let parent = if path.starts_with('/') {
+                    remote_parent(&path)
+                } else {
+                    ".".into()
+                };
+                self.change(
+                    |r| {
+                        let parent = parent.clone();
+                        async move { r.lstat(&parent).await.map(|_| ()).map_err(operation) }
+                    },
+                    |r| async move {
+                        r.mkdir(&path, None).await.map_err(operation)?;
+                        Ok(Changed::Done)
+                    },
+                )
+                .await
+            }
+            Change::Create { dir, name } => {
+                if !valid_entry_name(&name) {
+                    return Ok(Changed::Invalid);
+                }
+                let name = trim_entry_name(&name).to_owned();
+                self.change(
+                    |r| {
+                        let dir = dir.clone();
+                        async move { r.lstat(&dir).await.map(|_| ()).map_err(operation) }
+                    },
+                    |r| create(r, join_remote_path(&dir, &name)),
+                )
+                .await
+            }
+            Change::Rename {
+                parent,
+                current,
+                name,
+            } => {
+                // The name arrives trimmed, as the rename dialog checked it.
+                if !safe_entry_name(&current)
+                    || !valid_entry_name(&name)
+                    || trim_entry_name(&name) != name
+                {
+                    return Ok(Changed::Invalid);
+                }
+                let old = join_remote_path(&parent, &current);
+                let new = join_remote_path(&parent, &name);
+                if old == new {
+                    return Ok(Changed::Path(new));
+                }
+                let source = old.clone();
+                self.change(
+                    move |r| {
+                        let old = source.clone();
+                        async move { r.lstat(&old).await.map(|_| ()).map_err(operation) }
+                    },
+                    |r| async move {
+                        r.rename(&old, &new, false).await.map_err(operation)?;
+                        Ok(Changed::Path(new))
+                    },
+                )
+                .await
+            }
+            Change::Delete {
+                path,
+                is_dir,
+                is_link,
+            } => {
+                let target = path.clone();
+                self.change(
+                    move |r| {
+                        let path = target.clone();
+                        async move { r.lstat(&path).await.map(|_| ()).map_err(operation) }
+                    },
+                    |r| async move {
+                        if is_link || !is_dir {
+                            r.remove(&path).await.map_err(operation)?;
+                        } else {
+                            delete_tree(&*r, path, 0).await?;
+                        }
+                        Ok(Changed::Done)
+                    },
+                )
+                .await
+            }
+            Change::Save { request } => {
+                let path = request.path.clone();
+                self.change(
+                    |r| {
+                        let path = path.clone();
+                        async move { lstat_or_none(&*r, &path).await.map(|_| ()) }
+                    },
+                    |r| async move { Ok(Changed::Saved(r.save_text(request).await)) },
+                )
+                .await
+            }
+        }
+    }
+
+    fn report(&self, read: u64, loaded: i64, total: i64) {
+        self.progress.send_replace(Progress {
+            read,
+            loaded,
+            total,
+        });
+    }
+
+    async fn preview(
+        &self,
+        path: &str,
+        confirmed: bool,
+        read: u64,
+        reply: &Reply<Preview>,
+    ) -> Result<Preview, FileError> {
+        let active = || !reply.is_closed();
+        if !active() {
+            return Err(FileError::Cancelled);
+        }
+        let snapshot = self
+            .browse(&active, |r| snapshot(r, path.to_owned()))
+            .await?;
+        if snapshot.is_dir() {
+            return Err(FileError::Directory);
+        }
+        let name = remote_name(path);
+        let size = snapshot.size();
+        let plan = plan_preview(&name, size, confirmed, None);
+        let text = match plan.read {
+            PreviewRead::Confirm => {
+                return Ok(Preview::Confirm {
+                    snapshot,
+                    format: plan.format,
+                    soft: plan.soft_bytes,
+                    text: false,
+                });
+            }
+            PreviewRead::OversizedMedia => {
+                return Ok(Preview::OversizedMedia {
+                    snapshot,
+                    format: plan.format,
+                    hard: plan.hard_bytes,
+                });
+            }
+            PreviewRead::StreamMedia => false,
+            PreviewRead::Probe => {
+                let probed = self
+                    .browse(&active, |r| {
+                        let snapshot = snapshot.clone();
+                        let name = name.clone();
+                        async move {
+                            with_file(&*r, path, |file| {
+                                probe_text(file, snapshot, name, confirmed, read, self, reply)
+                            })
+                            .await
+                        }
+                    })
+                    .await;
+                match probed {
+                    Ok(Some(preview)) => return Ok(preview),
+                    Ok(None) => true,
+                    Err(error) => {
+                        if matches!(error, FileError::Cancelled) {
+                            self.retire();
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            _ => return Err(operation(SshError::Protocol {
+                reason: "unexpected preview plan".into(),
+            })),
+        };
+        // Each pass writes a new private copy; a failed pass's copy is
+        // closed here and never named to the host.
+        let stored = self
+            .browse(&active, |r| {
+                let format = plan.format;
+                async move {
+                    let opened = self.local.create(Create::Cache { format }, read).await?;
+                    let token = opened.token;
+                    let written = with_file(&*r, path, |file| {
+                        self.stream(file, opened, Some(plan.hard_bytes), read, size, reply)
+                    })
+                    .await?;
+                    Ok(written.map(|w| (w, token)))
+                }
+            })
+            .await;
+        match stored {
+            Ok(None) if text => Ok(Preview::OversizedText {
+                snapshot,
+                hard: plan.hard_bytes,
+            }),
+            Ok(None) => Ok(Preview::OversizedMedia {
+                snapshot,
+                format: plan.format,
+                hard: plan.hard_bytes,
+            }),
+            Ok(Some((written, token))) => Ok(Preview::Stored {
+                snapshot,
+                format: plan.format,
+                size: written as i64,
+                token,
+                text,
+            }),
+            Err(error) => {
+                if matches!(error, FileError::Cancelled) {
+                    self.retire();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn export(
+        &self,
+        path: &str,
+        name: String,
+        read: u64,
+        reply: &Reply<u64>,
+    ) -> Result<u64, FileError> {
+        let remote = self.client().await?;
+        let opened = self.local.create(Create::Shared { name }, read).await?;
+        let token = opened.token;
+        let result = with_file(&*remote, path, |file| {
+            self.stream(file, opened, None, read, -1, reply)
+        })
+        .await;
+        match result {
+            Ok(_) => Ok(token),
+            Err(error) => {
+                if matches!(error, FileError::Cancelled) {
+                    self.retire();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Copies a remote file into `opened` under a file pool permit. `None`
+    /// when it grows beyond `limit`. A requester that leaves ends the copy.
+    async fn stream<F: RemoteFile, T>(
+        &self,
+        file: Arc<F>,
+        opened: Opened,
+        limit: Option<i64>,
+        read: u64,
+        total: i64,
+        reply: &Reply<T>,
+    ) -> Result<Option<u64>, FileError> {
+        let _permit = self
+            .pools
+            .acquire(Work::File, &self.owner)
+            .await
+            .map_err(|e| match e {
+                Rejection::Busy => FileError::Busy,
+                Rejection::Closed => FileError::Cancelled,
+            })?;
+        let syncable = opened.syncable;
+        let mut descriptor = opened.descriptor;
+        let mut position: u64 = 0;
+        self.report(read, 0, total);
+        loop {
+            if reply.is_closed() {
+                return Err(FileError::Cancelled);
+            }
+            let bytes = file.read_at(position, BUFFER).await.map_err(operation)?;
+            if bytes.is_empty() {
+                break;
+            }
+            position += bytes.len() as u64;
+            if limit.is_some_and(|limit| position as i64 > limit) {
+                return Ok(None);
+            }
+            let (back, written) = tokio::task::spawn_blocking(move || {
+                let mut target = descriptor.file();
+                let written = target.write_all(&bytes);
+                (descriptor, written)
+            })
+            .await
+            .map_err(|_| FileError::Cancelled)?;
+            descriptor = back;
+            written.map_err(|_| FileError::Local {
+                kind: super::fault::LocalKind::Other,
+            })?;
+            self.report(read, position as i64, total);
+        }
+        tokio::task::spawn_blocking(move || descriptor.close(syncable))
+            .await
+            .map_err(|_| FileError::Cancelled)?
+            .map_err(|_| FileError::Local {
+                kind: super::fault::LocalKind::Other,
+            })?;
+        Ok(Some(position))
+    }
+}
+
+/// Opens `path` for reading, runs `work` and confirms the close. A failed
+/// close fails a successful read.
+async fn with_file<R: Remote, T, W, WF>(remote: &R, path: &str, work: W) -> Result<T, FileError>
+where
+    W: FnOnce(Arc<R::File>) -> WF,
+    WF: Future<Output = Result<T, FileError>>,
+{
+    let file = Arc::new(remote.open(path, READ, None).await.map_err(operation)?);
+    let result = work(file.clone()).await;
+    let closed = file.close().await;
+    let value = result?;
+    closed.map_err(operation)?;
+    Ok(value)
+}
+
+/// Reads the text probe and, for editable text, the rest into memory.
+/// `None` switches to a private copy, also when the file grew meanwhile.
+async fn probe_text<F: RemoteFile, C: Connector, L: Local>(
+    file: Arc<F>,
+    snapshot: Snapshot,
+    name: String,
+    confirmed: bool,
+    read: u64,
+    actor: &Actor<C, L>,
+    reply: &Reply<Preview>,
+) -> Result<Option<Preview>, FileError> {
+    let size = snapshot.size();
+    let first = plan_preview(&name, size, confirmed, None);
+    let probe_bytes = first.probe_bytes as usize;
+    let mut bytes = Vec::with_capacity(probe_bytes);
+    while bytes.len() < probe_bytes {
+        if reply.is_closed() {
+            return Err(FileError::Cancelled);
+        }
+        let chunk = file
+            .read_at(bytes.len() as u64, (probe_bytes - bytes.len()) as u32)
+            .await
+            .map_err(operation)?;
+        if chunk.is_empty() {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if reply.is_closed() {
+        return Err(FileError::Cancelled);
+    }
+    let plan = plan_preview(&name, size, confirmed, Some(&bytes));
+    match plan.read {
+        PreviewRead::Binary => return Ok(Some(Preview::Binary { snapshot })),
+        PreviewRead::Confirm => {
+            return Ok(Some(Preview::Confirm {
+                snapshot,
+                format: plan.format,
+                soft: plan.soft_bytes,
+                text: true,
+            }));
+        }
+        PreviewRead::OversizedText => {
+            return Ok(Some(Preview::OversizedText {
+                snapshot,
+                hard: plan.hard_bytes,
+            }));
+        }
+        PreviewRead::StreamText => return Ok(None),
+        PreviewRead::MemoryText => {}
+        _ => {
+            return Err(operation(SshError::Protocol {
+                reason: "unexpected text preview plan".into(),
+            }));
+        }
+    }
+    let mut position = bytes.len() as i64;
+    actor.report(read, position, size);
+    loop {
+        if reply.is_closed() {
+            return Err(FileError::Cancelled);
+        }
+        let chunk = file
+            .read_at(position as u64, BUFFER)
+            .await
+            .map_err(operation)?;
+        if chunk.is_empty() {
+            break;
+        }
+        position += chunk.len() as i64;
+        if position > plan.editable_text_bytes {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+        actor.report(read, position, size);
+    }
+    Ok(Some(Preview::Text {
+        snapshot,
+        format: plan.format,
+        size: position,
+        bytes,
+    }))
+}
+
+async fn tail<R: Remote>(
+    remote: Arc<R>,
+    path: String,
+    reply: &Reply<Tail>,
+) -> Result<Tail, FileError> {
+    if reply.is_closed() {
+        return Err(FileError::Cancelled);
+    }
+    let snapshot = snapshot(remote.clone(), path.clone()).await?;
+    if snapshot.is_dir() {
+        return Err(FileError::Directory);
+    }
+    let name = remote_name(&path);
+    let limit = plan_preview(&name, snapshot.size(), false, None).tail_read_bytes as i64;
+    let offset = (snapshot.size() - limit).max(0);
+    let bytes = with_file(&*remote, &path, |file| async move {
+        let mut bytes = Vec::new();
+        let mut remaining = limit;
+        while remaining > 0 {
+            if reply.is_closed() {
+                return Err(FileError::Cancelled);
+            }
+            let chunk = file
+                .read_at(offset as u64 + bytes.len() as u64, remaining.min(BUFFER as i64) as u32)
+                .await
+                .map_err(operation)?;
+            if chunk.is_empty() {
+                break;
+            }
+            remaining -= chunk.len() as i64;
+            bytes.extend_from_slice(&chunk);
+        }
+        if reply.is_closed() {
+            return Err(FileError::Cancelled);
+        }
+        Ok(bytes)
+    })
+    .await?;
+    Ok(Tail {
+        snapshot,
+        offset,
+        bytes,
+    })
+}
+
+async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Vec<Entry>, FileError> {
+    let raw = remote.list(&path).await.map_err(operation)?;
+    let mut entries = Vec::new();
+    for item in raw.into_iter().filter(|e| safe_entry_name(&e.name)) {
+        let child = join_remote_path(&path, &item.name);
+        let link = entry_kind(item.attrs.mode) == EntryKind::Symlink;
+        // A listing shows the link itself; only navigation needs its target.
+        let is_dir = entry_kind(item.attrs.mode) == EntryKind::Directory
+            || link
+                && remote
+                    .stat(&child)
+                    .await
+                    .is_ok_and(|a| entry_kind(a.mode) == EntryKind::Directory);
+        entries.push(Entry {
+            permissions: permissions_text(item.attrs.mode, false),
+            name: item.name,
+            path: child,
+            is_dir,
+            is_link: link,
+            size: item.attrs.size.map_or(-1, |s| s as i64),
+            mtime: item.attrs.mtime.map_or(-1, i64::from),
+        });
+    }
+    Ok(entries)
+}
+
+fn missing(error: &SshError) -> bool {
+    matches!(error, SshError::Sftp { status } if *status == NO_SUCH_FILE)
+}
+
+async fn lstat_or_none<R: Remote>(remote: &R, path: &str) -> Result<Option<SftpAttrs>, FileError> {
+    match remote.lstat(path).await {
+        Ok(attrs) => Ok(Some(attrs)),
+        Err(error) if missing(&error) => Ok(None),
+        Err(error) => Err(operation(error)),
+    }
+}
+
+async fn stat<R: Remote>(remote: Arc<R>, path: String) -> Result<Option<Stat>, FileError> {
+    let Some(entry) = lstat_or_none(&*remote, &path).await? else {
+        return Ok(None);
+    };
+    let attrs = if entry_kind(entry.mode) == EntryKind::Symlink {
+        remote.stat(&path).await.map_err(operation)?
+    } else {
+        entry
+    };
+    Ok(Some(Stat {
+        size: attrs.size.map_or(-1, |s| s as i64),
+        mtime: attrs.mtime.map_or(-1, i64::from),
+        is_dir: entry_kind(attrs.mode) == EntryKind::Directory,
+    }))
+}
+
+async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, FileError> {
+    let evidence = match remote.save_evidence(&path).await {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            // A server without link resolution still previews a link.
+            let entry = remote.lstat(&path).await.map_err(operation)?;
+            if entry_kind(entry.mode) != EntryKind::Symlink {
+                return Err(operation(error));
+            }
+            let attrs = remote.stat(&path).await.map_err(operation)?;
+            return Ok(Snapshot {
+                path,
+                attrs,
+                link: true,
+                evidence: None,
+            });
+        }
+    };
+    let Some(attrs) = evidence.attrs.clone() else {
+        return Err(operation(SshError::Sftp {
+            status: NO_SUCH_FILE,
+        }));
+    };
+    Ok(Snapshot {
+        path,
+        attrs,
+        link: evidence.link.is_some(),
+        evidence: Some(evidence),
+    })
+}
+
+/// Creates an empty file exclusively, failing on any existing entry.
+async fn create<R: Remote>(remote: Arc<R>, path: String) -> Result<Changed, FileError> {
+    if lstat_or_none(&*remote, &path).await?.is_some() {
+        return Ok(Changed::Exists);
+    }
+    match remote.open(&path, WRITE | CREAT | EXCL, None).await {
+        Ok(file) => file.close().await.map_err(operation)?,
+        Err(SshError::Sftp { status }) if status == FILE_ALREADY_EXISTS => {
+            return Ok(Changed::Exists);
+        }
+        // SFTP v3 servers report an existing name as a generic failure.
+        Err(SshError::Sftp { status }) if status == FAILURE => {
+            if lstat_or_none(&*remote, &path).await.ok().flatten().is_some() {
+                return Ok(Changed::Exists);
+            }
+            return Err(operation(SshError::Sftp { status }));
+        }
+        Err(error) => return Err(operation(error)),
+    }
+    Ok(Changed::Created(snapshot(remote, path).await?))
+}
+
+/// Deletes a real directory post-order. Children are typed by the listing
+/// itself, so a link is removed and never followed.
+async fn delete_tree<R: Remote>(remote: &R, dir: String, depth: usize) -> Result<(), FileError> {
+    if depth >= MAX_DELETE_DEPTH {
+        return Err(operation(SshError::Protocol {
+            reason: "maximum directory depth exceeded".into(),
+        }));
+    }
+    let entries = remote.list(&dir).await.map_err(operation)?;
+    for child in entries {
+        if child.name == "." || child.name == ".." {
+            continue;
+        }
+        if !safe_entry_name(&child.name) {
+            return Err(operation(SshError::Protocol {
+                reason: "invalid remote directory entry name".into(),
+            }));
+        }
+        let path = join_remote_path(&dir, &child.name);
+        if entry_kind(child.attrs.mode) == EntryKind::Directory {
+            Box::pin(delete_tree(remote, path, depth + 1)).await?;
+        } else {
+            remote.remove(&path).await.map_err(operation)?;
+        }
+    }
+    remote.rmdir(&dir).await.map_err(operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::{
+        fake::{Fs, HOME, reset},
+        local::{Descriptor, Lane},
+    };
+    use moke_ssh::{
+        IoKind,
+        save::{SaveReason, SaveStage},
+    };
+    use std::{
+        future::Future,
+        os::fd::OwnedFd,
+        path::PathBuf,
+        sync::atomic::AtomicU64,
+        task::{Context, Waker},
+    };
+    use tokio::runtime::Handle;
+
+    /// Private copies in a temporary directory, named by token.
+    struct TempLocal {
+        dir: PathBuf,
+        lane: Lane,
+        next: AtomicU64,
+    }
+    impl Local for Arc<TempLocal> {
+        async fn create(&self, _: Create, _: u64) -> Result<Opened, FileError> {
+            let token = self.next.fetch_add(1, Ordering::AcqRel) + 1;
+            let path = self.dir.join(token.to_string());
+            let file = std::fs::File::create(&path).unwrap();
+            Ok(Opened {
+                descriptor: Descriptor::adopt(OwnedFd::from(file), self.lane.clone()),
+                resource: token,
+                uri: path.display().to_string(),
+                token,
+                seekable: true,
+                syncable: true,
+                adapted: false,
+                size: None,
+                modified: None,
+            })
+        }
+    }
+    impl Drop for TempLocal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    struct Harness {
+        fs: Arc<Fs>,
+        owner: Owner,
+        page: Arc<Page>,
+        local: Arc<TempLocal>,
+    }
+    fn harness() -> Harness {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let fs = Fs::new();
+        let pools: &'static Pools = Box::leak(Box::new(Pools::new(Handle::current(), 1, 2, 1)));
+        let dir = std::env::temp_dir().join(format!(
+            "moke-files-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::AcqRel)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = Arc::new(TempLocal {
+            dir,
+            lane: Lane::new(pools.cleanup().clone()),
+            next: AtomicU64::new(0),
+        });
+        let owner = Owner::default();
+        let page = Page::open(
+            owner.clone(),
+            fs.connector(),
+            local.clone(),
+            pools,
+            Arc::default(),
+            &Handle::current(),
+        )
+        .unwrap();
+        Harness {
+            fs,
+            owner,
+            page: Arc::new(page),
+            local,
+        }
+    }
+    fn timeout() -> SshError {
+        SshError::Io {
+            kind: IoKind::Timeout,
+        }
+    }
+    fn status(status: u32) -> SshError {
+        SshError::Sftp { status }
+    }
+    /// Polls once so the job is queued, then leaves.
+    fn leave<F: Future>(future: F) {
+        let mut future = Box::pin(future);
+        assert!(
+            future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_page_job_keeps_its_previous_retry_rule() {
+        let Harness { fs, page, local, .. } = harness();
+        // A first connect is tried once.
+        fs.fail_dial(Dialed {
+            error: timeout(),
+            host: false,
+        });
+        assert_eq!(
+            page.connect().await,
+            Err(FileError::Connect { error: timeout() })
+        );
+        assert_eq!(fs.calls("connect"), 1);
+        // A browse does not redial a refusal the host reported...
+        fs.fail_dial(Dialed {
+            error: SshError::Callback,
+            host: true,
+        });
+        assert!(page.home().await.is_err());
+        assert_eq!(fs.calls("connect"), 2);
+        // ...but redials a failed network once.
+        fs.fail_dial(Dialed {
+            error: timeout(),
+            host: false,
+        });
+        assert_eq!(page.home().await.unwrap(), HOME);
+        assert_eq!((fs.calls("connect"), fs.connections()), (4, 1));
+        // A dropped connection is replaced once; a live server status is final.
+        fs.fail("canonicalize", reset());
+        assert_eq!(page.canonicalize("/home".into()).await.unwrap(), "/home");
+        assert_eq!((fs.connections(), fs.aborts()), (2, 1));
+        fs.fail("opendir", status(2));
+        assert_eq!(
+            page.list("/nope".into()).await,
+            Err(FileError::Operation { error: status(2) })
+        );
+        fs.fail("opendir", reset());
+        fs.fail("opendir", reset());
+        assert!(page.list(HOME.into()).await.is_err());
+        assert_eq!(fs.connections(), 3);
+        // A probe connects once and swallows its own failure.
+        fs.exec_output(Some("/srv"));
+        assert_eq!(page.probe("pwd".into()).await, Ok(Some("/srv".into())));
+        fs.fail("exec", reset());
+        assert_eq!(page.probe("pwd".into()).await, Ok(None));
+        // An export is tried once.
+        fs.file("/home/u/f", b"abc");
+        fs.fail("read", reset());
+        assert!(page.export("/home/u/f".into(), "f".into(), 1).await.is_err());
+        let connections = fs.connections();
+        let token = page.export("/home/u/f".into(), "f".into(), 2).await.unwrap();
+        assert_eq!(std::fs::read(local.dir.join(token.to_string())).unwrap(), b"abc");
+        // A change may reconnect for its precheck, but runs once.
+        fs.fail("lstat", reset());
+        fs.fail("mkdir", reset());
+        let kept = page
+            .change(1, Change::Mkdir { path: "/home/u/d".into() })
+            .await
+            .unwrap();
+        assert!(matches!(*kept, Err(FileError::Operation { .. })));
+        assert_eq!((fs.calls("mkdir"), fs.connections()), (1, connections + 1));
+        // The same serial returns the kept result and never runs again.
+        let again = page
+            .change(1, Change::Mkdir { path: "/home/u/d".into() })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&kept, &again));
+        assert_eq!(fs.calls("mkdir"), 1);
+        assert!(page.ack(1));
+        let kept = page
+            .change(2, Change::Mkdir { path: "/home/u/d".into() })
+            .await
+            .unwrap();
+        assert!(matches!(*kept, Ok(Changed::Done)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_a_read_never_leaks_a_handle() {
+        let Harness { fs, page, local, .. } = harness();
+        page.connect().await.unwrap();
+        // A queued read whose requester left is skipped.
+        fs.hold("canonicalize");
+        let home = tokio::spawn({
+            let page = page.clone();
+            async move { page.home().await }
+        });
+        fs.entered("canonicalize", 1).await;
+        leave(page.list(HOME.into()));
+        fs.release("canonicalize");
+        assert_eq!(home.await.unwrap().unwrap(), HOME);
+        page.stat(HOME.into()).await.unwrap();
+        assert_eq!(fs.calls("opendir"), 0);
+        // A listing in flight finishes and closes its directory handle.
+        fs.hold("readdir");
+        let listing = tokio::spawn({
+            let page = page.clone();
+            async move { page.list(HOME.into()).await }
+        });
+        fs.entered("readdir", 1).await;
+        listing.abort();
+        let _ = listing.await;
+        fs.release("readdir");
+        page.stat(HOME.into()).await.unwrap();
+        let (opened, closed) = fs.handles();
+        assert_eq!((opened, closed, fs.aborts()), (1, 1, 0));
+        // A content read whose requester leaves retires the connection.
+        fs.file("/home/u/a.png", &vec![7u8; 100_000]);
+        fs.hold("read");
+        let preview = tokio::spawn({
+            let page = page.clone();
+            async move { page.preview("/home/u/a.png".into(), false, 3).await }
+        });
+        fs.entered("read", 1).await;
+        preview.abort();
+        let _ = preview.await;
+        fs.release("read");
+        page.stat(HOME.into()).await.unwrap();
+        let (opened, closed) = fs.handles();
+        assert_eq!((opened, closed, fs.aborts(), fs.connections()), (2, 2, 1, 2));
+        // The abandoned copy was closed and never named.
+        assert_eq!(local.next.load(Ordering::Acquire), 1);
+        // A completed preview names the copy it wrote.
+        let Preview::Stored { token, size, text, .. } = page
+            .preview("/home/u/a.png".into(), false, 4)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((token, size, text), (2, 100_000, false));
+        assert_eq!(std::fs::read(local.dir.join("2")).unwrap().len(), 100_000);
+        assert_eq!(page.progress().borrow().loaded, 100_000);
+        let (opened, closed) = fs.handles();
+        assert_eq!(opened, closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_during_a_save_reports_each_stage_as_the_save_does() {
+        let stages = [
+            SaveResult::NotWritten {
+                stage: SaveStage::Write,
+                reason: SaveReason::Failed,
+                temporary_left: true,
+            },
+            SaveResult::Unknown {
+                stage: SaveStage::Rename,
+                temporary_left: false,
+            },
+            SaveResult::PossiblyPartial {
+                stage: SaveStage::Write,
+            },
+        ];
+        for (index, stage) in stages.into_iter().enumerate() {
+            let Harness { fs, owner, page, .. } = harness();
+            fs.file("/home/u/t.txt", b"old");
+            page.connect().await.unwrap();
+            let expected = format!("{stage:?}");
+            fs.aborted_save(stage);
+            fs.hold("save");
+            let request = SaveRequest {
+                path: "/home/u/t.txt".into(),
+                expected: SaveEvidence {
+                    path: "/home/u/t.txt".into(),
+                    attrs: None,
+                    link: None,
+                    recreate_mask: None,
+                },
+                bytes: b"new".to_vec(),
+                review_only: false,
+            };
+            let saving = tokio::spawn({
+                let page = page.clone();
+                async move { page.change(1, Change::Save { request }).await }
+            });
+            fs.entered("save", 1).await;
+            let queued = tokio::spawn({
+                let page = page.clone();
+                async move {
+                    page.change(2, Change::Mkdir { path: "/home/u/q".into() })
+                        .await
+                }
+            });
+            tokio::task::yield_now().await;
+            // Closing aborts the connection under the running save.
+            owner.revoke();
+            // Bounded: a save left on a live connection would wait forever.
+            let kept = tokio::time::timeout(std::time::Duration::from_secs(60), saving)
+                .await
+                .expect("the save ends once its connection is aborted")
+                .unwrap()
+                .unwrap();
+            let Ok(Changed::Saved(result)) = &*kept else {
+                panic!("{index}: {kept:?}")
+            };
+            assert_eq!(format!("{result:?}"), expected);
+            let queued = queued.await.unwrap().unwrap();
+            assert!(matches!(*queued, Err(FileError::Gone)), "{index}");
+            owner.reclaimed().await;
+            assert_eq!(fs.aborts(), 1);
+            // Kept, never replayed, and the queued change never ran.
+            let again = page.outcome(1).await.unwrap();
+            assert!(Arc::ptr_eq(&kept, &again));
+            assert_eq!((fs.calls("save"), fs.calls("mkdir")), (1, 0));
+            assert!(!fs.log().iter().any(|l| l.starts_with("save")));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delete_is_post_order_bounded_and_never_follows_links() {
+        let Harness { fs, page, .. } = harness();
+        fs.dir("/etc");
+        fs.file("/etc/passwd", b"x");
+        fs.dir("/home/u/t");
+        fs.dir("/home/u/t/a");
+        fs.file("/home/u/t/a/f", b"1");
+        fs.file("/home/u/t/g", b"2");
+        fs.link("/home/u/t/l", "/etc");
+        let delete = |serial, path: &str, is_dir, is_link| {
+            let page = page.clone();
+            let path = path.to_owned();
+            async move {
+                page.change(
+                    serial,
+                    Change::Delete {
+                        path,
+                        is_dir,
+                        is_link,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert!(matches!(*delete(1, "/home/u/t", true, false).await, Ok(Changed::Done)));
+        let log = fs.log();
+        let at = |entry: &str| log.iter().position(|l| l == entry).unwrap();
+        assert!(at("remove /home/u/t/a/f") < at("rmdir /home/u/t/a"));
+        assert_eq!(log.last().unwrap(), "rmdir /home/u/t");
+        assert!(log.contains(&"remove /home/u/t/l".to_owned()));
+        assert!(fs.node("/etc/passwd").is_some());
+        // A link to a directory is removed itself.
+        fs.link("/home/u/l", "/etc");
+        assert!(matches!(*delete(2, "/home/u/l", true, true).await, Ok(Changed::Done)));
+        assert_eq!(fs.log().last().unwrap(), "remove /home/u/l");
+        assert!(fs.node("/etc").is_some());
+        // 64 nested directories are deleted; 65 are refused before any removal.
+        let nest = |root: &str, levels: usize| {
+            let mut path = root.to_owned();
+            for level in 0..levels {
+                if level > 0 {
+                    path = format!("{path}/d");
+                }
+                fs.dir(&path);
+            }
+        };
+        nest("/home/u/ok", 64);
+        assert!(matches!(*delete(3, "/home/u/ok", true, false).await, Ok(Changed::Done)));
+        nest("/home/u/deep", 65);
+        let before = fs.log().len();
+        assert!(matches!(
+            *delete(4, "/home/u/deep", true, false).await,
+            Err(FileError::Operation { .. })
+        ));
+        assert_eq!(fs.log().len(), before);
+        // An entry name that cannot be addressed safely stops the deletion.
+        fs.dir("/home/u/x");
+        fs.file("/home/u/x/a\0b", b"");
+        assert!(delete(5, "/home/u/x", true, false).await.is_err());
+        assert!(fs.node("/home/u/x").is_some());
+        // Typed names are checked before any request; creation is exclusive.
+        let create = |serial, name: &str| {
+            let page = page.clone();
+            let name = name.to_owned();
+            async move {
+                page.change(serial, Change::Create { dir: HOME.into(), name })
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(matches!(*create(6, "a/b").await, Ok(Changed::Invalid)));
+        fs.file("/home/u/e", b"");
+        assert!(matches!(*create(7, "e").await, Ok(Changed::Exists)));
+        let Ok(Changed::Created(snapshot)) = &*create(8, " n ").await else {
+            panic!()
+        };
+        assert_eq!(snapshot.path, "/home/u/n");
+        let renamed = page
+            .change(
+                9,
+                Change::Rename {
+                    parent: HOME.into(),
+                    current: "n".into(),
+                    name: "m".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(&*renamed, Ok(Changed::Path(p)) if p == "/home/u/m"));
+        let (opened, closed) = fs.handles();
+        assert_eq!(opened, closed);
+    }
+}

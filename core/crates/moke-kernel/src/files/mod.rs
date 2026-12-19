@@ -7,6 +7,7 @@
 mod fake;
 pub mod fault;
 pub mod local;
+pub mod page;
 pub mod registry;
 pub mod remote;
 
