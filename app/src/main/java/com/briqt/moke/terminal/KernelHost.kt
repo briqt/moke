@@ -13,6 +13,7 @@ import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -166,19 +167,32 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
+        /** Set once what this request holds is being returned. */
+        val returning = AtomicBoolean()
     }
     private val work = ConcurrentHashMap<OperationId, Work>()
+    private val returns = Returns(scope)
 
     private suspend fun retire(kernel: Kernel, op: OperationId) {
         // Terminal may be acknowledged before a late offer and its rejected handoff.
         if (kernel.dispose(op)) work.remove(op)
     }
 
-    private suspend fun release(id: RequestId) {
-        val item = work[id.owner] ?: return
+    /**
+     * Returns what a request holds without holding up the control reader, then
+     * confirms the request once that is closed. `false` when the request has
+     * no work here.
+     */
+    private fun release(kernel: Kernel, id: RequestId): Boolean {
+        val item = work[id.owner] ?: return false
+        returns.launch(item.returning, close = { release(item) }, confirm = { retire(kernel, id.owner) })
+        return true
+    }
+
+    private suspend fun release(item: Work) {
         item.relay?.let { relay ->
-            withContext(cleanup) { app.networks.closeRelay(relay) }
             item.relay = null
+            withContext(cleanup) { app.networks.closeRelay(relay) }
         }
         val ticket = item.ticket ?: return
         withContext(cleanup) {
@@ -234,14 +248,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
                     is Notice.Interrupt -> work[item.id.owner]?.waiter?.cancel()
-                    is Notice.Handoff -> {
-                        if (!item.accepted) release(item.id)
-                        touched.add(item.id.owner)
-                    }
-                    is Notice.Release -> {
-                        release(item.id)
-                        touched.add(item.id.owner)
-                    }
+                    is Notice.Handoff ->
+                        if (item.accepted || !release(kernel, item.id)) touched.add(item.id.owner)
+                    is Notice.Release -> if (!release(kernel, item.id)) touched.add(item.id.owner)
                     is Notice.Terminal -> { touched.add(item.op); ended.add(item.op) }
                     is Notice.Result -> Unit
                     is Notice.Tmux -> if (item.sequence > delivered) {
@@ -254,6 +263,24 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             check(kernel.ack(batch.instance, batch.sequence))
             for (op in ended) owners[op.serial]?.terminalAck?.complete(Unit)
             for (op in touched) if (op.serial shr 63 != 0uL) retire(kernel, op)
+        }
+    }
+}
+
+/**
+ * Returns what control requests hold without stalling the one control reader.
+ * Each request is returned at most once and confirmed only after its close
+ * has finished.
+ */
+internal class Returns(private val scope: CoroutineScope) {
+    fun launch(claim: AtomicBoolean, close: suspend () -> Unit, confirm: suspend () -> Unit) {
+        if (!claim.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                close()
+            } finally {
+                withContext(NonCancellable) { confirm() }
+            }
         }
     }
 }
