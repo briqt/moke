@@ -1977,6 +1977,60 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_text_that_grows_moves_to_disk_and_one_past_its_limit_is_never_named() {
+        let Harness {
+            fs, page, local, ..
+        } = harness();
+        page.connect().await.unwrap();
+        // A small text grows past the editable size while it is probed: the
+        // read starts over into a private copy.
+        fs.file("/home/u/g.txt", b"abc");
+        fs.hold("read");
+        let preview = tokio::spawn({
+            let page = page.clone();
+            async move { page.preview("/home/u/g.txt".into(), false, 1).await }
+        });
+        fs.entered("read", 1).await;
+        fs.file("/home/u/g.txt", &vec![b'a'; 6_000_000]);
+        fs.release("read");
+        let Preview::Stored {
+            size, text, token, ..
+        } = preview.await.unwrap().unwrap()
+        else {
+            panic!("not stored")
+        };
+        assert_eq!((size, text), (6_000_000, true));
+        assert_eq!(
+            std::fs::read(local.dir.join(token.to_string()))
+                .unwrap()
+                .len(),
+            6_000_000
+        );
+        // One that grows past the hard limit is reported oversized; its copy
+        // is closed and never named.
+        fs.file("/home/u/h.txt", &vec![b'a'; 6_000_000]);
+        let reads = fs.calls("read");
+        fs.hold("read");
+        let preview = tokio::spawn({
+            let page = page.clone();
+            async move { page.preview("/home/u/h.txt".into(), false, 2).await }
+        });
+        fs.entered("read", reads + 1).await;
+        fs.file("/home/u/h.txt", &vec![b'a'; 50_000_001]);
+        fs.release("read");
+        assert!(matches!(
+            preview.await.unwrap().unwrap(),
+            Preview::OversizedText {
+                hard: 50_000_000,
+                ..
+            }
+        ));
+        assert_eq!(local.next.load(Ordering::Acquire), 2);
+        let (opened, closed) = fs.handles();
+        assert_eq!(opened, closed);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_large_listing_yields_while_it_is_converted() {
         let Harness { fs, page, .. } = harness();
         fs.dir("/home/u/big");

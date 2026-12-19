@@ -525,7 +525,9 @@ impl FakeFile {
 impl RemoteFile for FakeFile {
     async fn read_at(&self, offset: u64, len: u32) -> Result<Vec<u8>, SshError> {
         self.step("read").await?;
-        match self.fs.node(&self.path) {
+        // Only the bytes read are copied, so large files stay cheap.
+        let s = self.fs.state.lock().unwrap();
+        match s.nodes.get(&self.path) {
             Some(Node::File { bytes, .. }) => {
                 let start = (offset as usize).min(bytes.len());
                 let end = (start + len as usize).min(bytes.len());
