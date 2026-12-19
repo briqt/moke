@@ -518,22 +518,14 @@ internal class HostAttempt(
         current?.approval?.banner(text)
     }
 
-    /**
-     * What the host recorded for each dial, by the request number of its preparation. A request belongs to the
-     * latest preparation not after it, so a late answer only ever writes the record of its own dial.
-     */
-    private val dials = java.util.TreeMap<ULong, Throwable?>()
+    private val dials = DialRecords()
 
     /** The failure the host recorded for the latest dial, if any. */
-    val lastDial: Throwable? get() = synchronized(dials) { dials.lastEntry()?.value }
+    val lastDial: Throwable? get() = dials.last
 
     private fun note(request: ULong?, cause: Throwable) {
         failure = cause
-        if (request == null) return
-        synchronized(dials) {
-            val dial = dials.floorKey(request) ?: return
-            if (dials[dial] == null) dials[dial] = cause
-        }
+        if (request != null) dials.note(request, cause)
     }
 
     fun failed(cause: Throwable, request: ULong? = null): HostAnswer {
@@ -568,10 +560,7 @@ internal class HostAttempt(
                 else -> true
             })
             // Each preparation starts the record of a new dial.
-            if (request is HostRequest.Prepare) synchronized(dials) {
-                dials[resource] = null
-                while (dials.size > 4) dials.pollFirstEntry()
-            }
+            if (request is HostRequest.Prepare) dials.open(resource)
             return when (request) {
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
@@ -655,6 +644,27 @@ internal class HostAttempt(
             }
         } finally { release() }
     }
+}
+
+/**
+ * What the host recorded for each dial of one root, by the request number of the dial's preparation. A request
+ * belongs to the latest preparation not after it, so a late answer only ever writes the record of its own dial,
+ * and the first failure of a dial is kept.
+ */
+internal class DialRecords {
+    private val dials = java.util.TreeMap<ULong, Throwable?>()
+
+    @Synchronized fun open(prepare: ULong) {
+        dials[prepare] = null
+        while (dials.size > 4) dials.pollFirstEntry()
+    }
+
+    @Synchronized fun note(request: ULong, cause: Throwable) {
+        val dial = dials.floorKey(request) ?: return
+        if (dials[dial] == null) dials[dial] = cause
+    }
+
+    val last: Throwable? @Synchronized get() = dials.lastEntry()?.value
 }
 
 /** Platform answers for a datagram link through a network. */
