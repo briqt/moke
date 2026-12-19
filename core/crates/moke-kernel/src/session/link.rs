@@ -102,12 +102,18 @@ impl From<SshError> for Failure {
     }
 }
 
+/// A link setting the host may replace at any time, such as a character set.
+pub type Setting = Arc<dyn Any + Send + Sync>;
+
 /// Inputs available while a link is being established. Stages follow the
 /// platform requests; localized lines go through `Platform::notices`.
 pub struct Opening {
     pub platform: Arc<Platform>,
     /// The latest terminal size while connecting.
     pub size: watch::Receiver<Size>,
+    /// The setting the host chose last, from admission until the session
+    /// ends. The link applies it where it reads and writes.
+    pub settings: watch::Receiver<Option<Setting>>,
 }
 /// Dropping the returned future abandons the attempt.
 pub type Connector = Box<dyn FnOnce(Opening) -> Io<Result<Live, Failure>> + Send>;

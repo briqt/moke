@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
-internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR }
+/** Pending kinds of screen and link commands; a newer command of a kind replaces an older one under pressure. */
+internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR, LINK }
 private typealias TerminalCommand = suspend (TerminalHandle) -> Unit
 
 /** What every kernel terminal needs, independent of its link. */

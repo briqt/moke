@@ -142,7 +142,7 @@ async fn connect_shell(
     opening: Opening,
     executor: SshExecutor,
 ) -> Result<Live, Failure> {
-    let Opening { platform, size } = opening;
+    let Opening { platform, size, .. } = opening;
     let target = platform.target.clone();
     let HostAnswer::Commands {
         startup,

@@ -20,7 +20,8 @@ pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
 use link::Closer;
 pub use link::{
-    Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Origin, Received, WriteError,
+    Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Origin, Received, Setting,
+    WriteError,
 };
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
 use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
@@ -83,6 +84,7 @@ pub struct Session {
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
     resume: watch::Sender<(u64, Option<bool>)>,
+    settings: watch::Sender<Option<Setting>>,
 }
 impl Session {
     pub async fn cancel_approval(&self) -> Result<(), Closed> {
@@ -139,6 +141,11 @@ impl Session {
             .map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
     }
+    /// Replaces the link setting the host chose last. Accepted while the
+    /// session connects and while it is ready; only the latest value counts.
+    pub fn configure(&self, setting: Setting) {
+        self.settings.send_replace(Some(setting));
+    }
     /// The link's private control while the session is ready.
     pub async fn extension(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.turn(|d| d.extension.clone()).await.ok().flatten()
@@ -187,6 +194,7 @@ impl Port {
             let (stop, cancel) = watch::channel(false);
             let (changed, updates) = watch::channel(0);
             let (resume, review) = watch::channel((0, Some(true)));
+            let (settings, configured) = watch::channel(None);
             let pane = Arc::new(AtomicU64::new(0));
             l.sessions.insert(
                 op,
@@ -196,6 +204,7 @@ impl Port {
                     stop,
                     updates,
                     resume,
+                    settings,
                 },
             );
             if let (Some(t), Membership::Data(executor)) = (&mut l.tmux, membership) {
@@ -211,6 +220,7 @@ impl Port {
                     cancel,
                     review,
                     pane,
+                    settings: configured,
                 },
                 changed,
             ));
@@ -280,6 +290,7 @@ struct Inbox {
     rx: mpsc::Receiver<Job>,
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
+    settings: watch::Receiver<Option<Setting>>,
 }
 
 fn advance(
@@ -373,6 +384,7 @@ async fn establish(
     let mut opening = connector(Opening {
         platform,
         size: latest,
+        settings: inbox.settings.clone(),
     });
     let mut reason = None;
     let result = loop {
