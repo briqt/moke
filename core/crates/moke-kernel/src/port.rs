@@ -213,8 +213,10 @@ impl Port {
         op: OperationId,
         consumed: bool,
     ) -> Result<(), Closed> {
-        self.dispatch(move |l, _| l.finish_ticket(op, consumed))
-            .await
+        self.dispatch(move |l, _| {
+            l.finish_ticket(op, consumed);
+        })
+        .await
     }
     /// Dispatch samples the suspend-aware clock and expires requests before each job.
     pub async fn resume(&self) -> Result<(), Closed> {

@@ -382,18 +382,21 @@ impl Ledger {
         }
         decision
     }
-    pub(crate) fn finish_ticket(&mut self, op: OperationId, consumed: bool) {
-        if let Some(e) = self.entries.get_mut(&op)
-            && !e.closed
-            && matches!(e.report, Some(PlatformReply::Offer { .. }))
-            && e.call.is_some()
-        {
-            if consumed {
-                // The gateway took responsibility. No Release is due.
-                e.report = Some(PlatformReply::Permission { granted: true });
-            }
-            self.close(op, Outcome::Succeeded);
+    /// Ends a request whose offer is still open. Returns whether `consumed`
+    /// moved the resource to the kernel; otherwise the close releases it.
+    pub(crate) fn finish_ticket(&mut self, op: OperationId, consumed: bool) -> bool {
+        let Some(e) = self.entries.get_mut(&op) else {
+            return false;
+        };
+        if e.closed || !matches!(e.report, Some(PlatformReply::Offer { .. })) || e.call.is_none() {
+            return false;
         }
+        if consumed {
+            // The gateway took responsibility. No Release is due.
+            e.report = Some(PlatformReply::Permission { granted: true });
+        }
+        self.close(op, Outcome::Succeeded);
+        consumed
     }
 
     pub(crate) fn has_delivery(&self) -> bool {
@@ -777,6 +780,55 @@ mod tests {
         assert_eq!(l.open_pair(id(3), id(4)), Admission::Accepted);
         assert_eq!(l.open_pair(id(4), id(6)), Admission::Duplicate);
         assert_eq!(l.open_pair(id(5), id(6)), Admission::Busy);
+    }
+    #[test]
+    fn finishing_a_ticket_reports_only_a_conversion() {
+        let mut l = Ledger::new(7, 4);
+        let mut seen = Vec::new();
+        let mut drain = |l: &mut Ledger| {
+            while let Some(batch) = l.next() {
+                assert!(l.ack(7, batch.sequence));
+                seen.extend(batch.items);
+            }
+            seen.clone()
+        };
+        let mut ask = |l: &mut Ledger| {
+            let call = Pending {
+                request: HostRequest::RelayOpen { target: "t".into() },
+                sink: None,
+            };
+            let op = l.request(OP, call, Duration::ZERO).unwrap();
+            let id = drain(l)
+                .into_iter()
+                .find_map(|n| match n {
+                    Notice::Request { id, .. } if id.owner == op => Some(id),
+                    _ => None,
+                })
+                .unwrap();
+            (op, id)
+        };
+        let (op, id) = ask(&mut l);
+        assert!(!l.finish_ticket(op, true));
+        assert_eq!(l.reply(id, PlatformReply::Offer { resource: 3 }), Decision::Accepted);
+        assert!(l.finish_ticket(op, true));
+        assert!(!l.finish_ticket(op, true));
+        let (op, id) = ask(&mut l);
+        assert_eq!(l.reply(id, PlatformReply::Offer { resource: 4 }), Decision::Accepted);
+        assert!(!l.finish_ticket(op, false));
+        let (op, id) = ask(&mut l);
+        assert_eq!(l.reply(id, PlatformReply::Offer { resource: 5 }), Decision::Accepted);
+        l.cancel(op);
+        assert!(!l.finish_ticket(op, true));
+        let mut releases: Vec<_> = drain(&mut l)
+            .into_iter()
+            .filter_map(|n| match n {
+                Notice::Release { resource, .. } => Some(resource),
+                _ => None,
+            })
+            .collect();
+        releases.sort();
+        // Only the unconsumed and the cancelled offers come back to the host.
+        assert_eq!(releases, [4, 5]);
     }
     #[test]
     fn a_delivered_request_holds_capacity_until_reported() {
