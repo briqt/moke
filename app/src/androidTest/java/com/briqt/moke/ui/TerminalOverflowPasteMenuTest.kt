@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.R
@@ -32,12 +33,14 @@ import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.ui.theme.MokeTheme
-import com.briqt.moke.terminal.VtEngine
+import com.briqt.moke.core.uniffi.TerminalContext
+import com.briqt.moke.core.uniffi.VtInput
+import com.briqt.moke.terminal.KernelScreen
+import com.briqt.moke.terminal.PreviewTransport
+import com.briqt.moke.terminal.RecordingTerminal
 import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalTransport
 import com.termux.view.TerminalView
 import com.termux.view.textselection.TextSelectionCursorController
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -80,7 +83,6 @@ class TerminalOverflowPasteMenuTest {
 
     @Test
     fun popupFocusHandoffUploadsDirectlyAndExternalFocusLossGatesBehindConfirmUntilConfirmed() {
-        val output = ByteArrayOutputStream()
         val recordedCalls = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val uploaderRuns = AtomicInteger(0)
         val externalUri = externalTestUri("clip-note.png")
@@ -92,6 +94,7 @@ class TerminalOverflowPasteMenuTest {
                 lateinit var controller: TerminalController
                 lateinit var terminalView: TerminalView
                 lateinit var session: TerminalSession
+                lateinit var transport: RecordingTerminal
                 lateinit var termSession: TermSession
                 lateinit var attachmentUploads: AttachmentUploads
                 lateinit var clipboard: ClipboardManager
@@ -106,19 +109,12 @@ class TerminalOverflowPasteMenuTest {
                         setTerminalViewClient(controller)
                     }
                     controller.view = terminalView
-                    val transport = object : TerminalTransport {
-                        override fun start(s: TerminalSession, cols: Int, rows: Int, cw: Int, ch: Int) {}
-                        override fun write(data: ByteArray, offset: Int, count: Int) {
-                            synchronized(output) { output.write(data, offset, count) }
-                        }
-                        override fun tryWrite(data: ByteArray): Boolean {
-                            write(data, 0, data.size)
-                            return true
-                        }
-                        override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
-                        override fun close() {}
-                    }
-                    session = TerminalSession(transport, 200, controller, VtEngine)
+                    // The paths are inserted only into the visible screen of the session in front.
+                    transport = RecordingTerminal(activity).apply { accepts = true }
+                    controller.engineId = "live-session"
+                    controller.isForegroundVisible = { true }
+                    TerminalAlerts.visibleSessionId = "live-session"
+                    session = TerminalSession(transport, 200, controller, transport)
                     terminalView.attachSession(session)
                     session.initializeEmulator(80, 24, 10, 20)
 
@@ -165,6 +161,7 @@ class TerminalOverflowPasteMenuTest {
                     activity.setContent {
                         MokeTheme(darkTheme = true) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                                AndroidView(factory = { terminalView }, modifier = Modifier.fillMaxSize())
                                 TerminalTopBarOverflowMenu(
                                     sessionKey = termSession.id,
                                     controller = controller,
@@ -186,9 +183,9 @@ class TerminalOverflowPasteMenuTest {
                 clickByDescription(moreLabel)
                 clickByText(plainPasteLabel)
                 await("plain text pasted") {
-                    synchronized(output) { output.toString("UTF-8") == "echo ok" }
+                    transport.pasted() == listOf("echo ok")
                 }
-                synchronized(output) { output.reset() }
+                transport.sent.clear()
 
                 // 2. Direct one-tap upload across real Activity -> PopupWindow focus handoff:
                 // runs uploader immediately and inserts final remote path into the terminal session.
@@ -204,13 +201,13 @@ class TerminalOverflowPasteMenuTest {
                 await("direct upload finishes and inserts path into session") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/dir/clip-note.png " }
+                        transport.inserted.map { it.first } == listOf("/dir/clip-note.png ")
                 }
                 assertEquals(listOf(listOf(externalUri) to true), recordedCalls.toList())
                 assertEquals(1, uploaderRuns.get())
                 recordedCalls.clear()
                 uploaderRuns.set(0)
-                synchronized(output) { output.reset() }
+                transport.inserted.clear()
                 window.onActivity { termSession.attachments.value = null }
 
                 // 3. External window focus theft (AlertDialog) while overflow PopupWindow remains open:
@@ -242,13 +239,13 @@ class TerminalOverflowPasteMenuTest {
                 assertEquals(listOf(listOf(externalUri) to false), recordedCalls.toList())
                 assertFalse("No upload batch may start before confirm", attachmentUploads.hasActiveBatch(termSession.id))
                 assertEquals(0, uploaderRuns.get())
-                assertEquals(0, synchronized(output) { output.size() })
+                assertTrue(transport.pasted().isEmpty() && transport.inserted.isEmpty())
 
                 window.onActivity { attachmentUploads.confirm(termSession) }
                 await("confirmed upload finishes and inserts path into session") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/dir/clip-note.png " }
+                        transport.inserted.map { it.first } == listOf("/dir/clip-note.png ")
                 }
                 assertEquals(1, uploaderRuns.get())
             }
@@ -259,8 +256,7 @@ class TerminalOverflowPasteMenuTest {
     }
 
     @Test
-    fun popupTouchPositiveControlPastesWhilePressTimeFileToTextSwapCancelsWithZeroTerminalBytes() {
-        val output = ByteArrayOutputStream()
+    fun popupTouchPositiveControlPastesWhilePressTimeFileToTextSwapCancelsWithoutAPaste() {
         val uploads = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val externalUri = externalTestUri("swap-note.png")
 
@@ -268,6 +264,7 @@ class TerminalOverflowPasteMenuTest {
             lateinit var controller: TerminalController
             lateinit var terminalView: TerminalView
             lateinit var session: TerminalSession
+            lateinit var transport: RecordingTerminal
             lateinit var clipboard: ClipboardManager
             lateinit var activityDecor: View
 
@@ -284,19 +281,8 @@ class TerminalOverflowPasteMenuTest {
                 controller.view = terminalView
                 controller.canUploadAttachments = { true }
                 controller.onAttachments = { uris, announced -> uploads += uris to announced }
-                val transport = object : TerminalTransport {
-                    override fun start(s: TerminalSession, cols: Int, rows: Int, cw: Int, ch: Int) {}
-                    override fun write(data: ByteArray, offset: Int, count: Int) {
-                        synchronized(output) { output.write(data, offset, count) }
-                    }
-                    override fun tryWrite(data: ByteArray): Boolean {
-                        write(data, 0, data.size)
-                        return true
-                    }
-                    override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
-                    override fun close() {}
-                }
-                session = TerminalSession(transport, 200, controller, VtEngine)
+                transport = RecordingTerminal(activity)
+                session = TerminalSession(transport, 200, controller, transport)
                 terminalView.attachSession(session)
                 session.initializeEmulator(80, 24, 10, 20)
 
@@ -346,12 +332,12 @@ class TerminalOverflowPasteMenuTest {
                 }
             }
             await("positive popup touch pasted") {
-                synchronized(output) { output.toString("UTF-8") == "echo popup-touch-ok" }
+                transport.pasted() == listOf("echo popup-touch-ok")
             }
-            synchronized(output) { output.reset() }
+            transport.sent.clear()
 
             // 2. Press ACTION_DOWN on "Upload and paste" -> swap clipboard to plain text -> await live recomposition
-            // to "Paste" -> ACTION_UP cancels click with zero bytes written and zero uploads started.
+            // to "Paste" -> ACTION_UP cancels click with no paste and zero uploads started.
             await("activity regains window focus") { window.onActivity { it.hasWindowFocus() } }
             window.onActivity { clipboard.setPrimaryClip(fileClip(externalUri)) }
             clickByDescription(moreLabel)
@@ -393,14 +379,16 @@ class TerminalOverflowPasteMenuTest {
                 }
             }
             instrumentation.waitForIdleSync()
-            assertEquals(0, synchronized(output) { output.size() })
+            assertTrue(transport.pasted().isEmpty())
             assertTrue(uploads.isEmpty())
         }
     }
 
     @Test
     fun nativeActionModeDetachesFocusListenersAndRevokesConsentIntoConfirmOnFocusLoss() {
-        val output = ByteArrayOutputStream()
+        val pastes = CopyOnWriteArrayList<String>()
+        val inserted = CopyOnWriteArrayList<String>()
+        var preview: TerminalSession? = null
         val recordedCalls = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val uploaderRuns = AtomicInteger(0)
         val externalUri = externalTestUri("actionmode-note.png")
@@ -426,19 +414,21 @@ class TerminalOverflowPasteMenuTest {
                         setTerminalViewClient(controller)
                     }
                     controller.view = terminalView
-                    val transport = object : TerminalTransport {
-                        override fun start(s: TerminalSession, cols: Int, rows: Int, cw: Int, ch: Int) {}
-                        override fun write(data: ByteArray, offset: Int, count: Int) {
-                            synchronized(output) { output.write(data, offset, count) }
+                    // The kernel draws the sample and holds the selection; pastes and insertions are only recorded.
+                    val transport = object : PreviewTransport(activity, "plainword   \r\n".toByteArray()) {
+                        override fun send(input: VtInput, count: Int, token: ULong?, mode: Long) {
+                            if (input is VtInput.Paste) pastes += input.text else super.send(input, count, token, mode)
                         }
-                        override fun tryWrite(data: ByteArray): Boolean {
-                            write(data, 0, data.size)
+                        override suspend fun insert(text: String, expected: TerminalContext?): Boolean {
+                            inserted += text
                             return true
                         }
-                        override fun updateSize(cols: Int, rows: Int, cw: Int, ch: Int) {}
-                        override fun close() {}
                     }
-                    session = TerminalSession(transport, 200, controller, VtEngine)
+                    controller.engineId = "am-session"
+                    controller.isForegroundVisible = { true }
+                    TerminalAlerts.visibleSessionId = "am-session"
+                    session = TerminalSession(transport, 200, controller, transport)
+                    preview = session
                     terminalView.attachSession(session)
                     val host = Host()
                     termSession = TermSession(
@@ -485,10 +475,8 @@ class TerminalOverflowPasteMenuTest {
                             session.emulator != null && it.hasWindowFocus()
                     }
                 }
-                window.onActivity {
-                    val data = "plainword   \r\n".toByteArray(Charsets.UTF_8)
-                    session.emulator.append(data, data.size)
-                    terminalView.onScreenUpdated()
+                await("sample drawn") {
+                    window.onActivity { (session.emulator as KernelScreen).visibleText(0).lines().firstOrNull() == "plainword" }
                 }
 
                 fun cursorController(): TextSelectionCursorController =
@@ -510,7 +498,7 @@ class TerminalOverflowPasteMenuTest {
                         assertTrue("terminalView must accept focus for ActionMode", terminalView.requestFocus())
                         val now = SystemClock.uptimeMillis()
                         MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 12f, 12f, 0).also { ev ->
-                            terminalView.startTextSelectionMode(ev)
+                            assertTrue(controller.onLongPress(ev))
                             ev.recycle()
                         }
                     }
@@ -568,7 +556,7 @@ class TerminalOverflowPasteMenuTest {
                 assertEquals(listOf(listOf(externalUri) to false), recordedCalls.toList())
                 assertFalse(attachmentUploads.hasActiveBatch(termSession.id))
                 assertEquals(0, uploaderRuns.get())
-                assertEquals(0, synchronized(output) { output.size() })
+                assertTrue(pastes.isEmpty() && inserted.isEmpty())
                 await("ActionMode dismissed after click") { window.onActivity { !terminalView.isSelectingText } }
                 assertEquals(baselineListeners, window.onActivity { windowFocusListenerCount(terminalView) })
 
@@ -576,13 +564,15 @@ class TerminalOverflowPasteMenuTest {
                 await("confirmed ActionMode upload inserts path") {
                     val done = termSession.attachments.value as? AttachmentStatus.Uploaded
                     done != null && done.inserted &&
-                        synchronized(output) { output.toString("UTF-8") == "/dir/actionmode-note.png " }
+                        inserted.toList() == listOf("/dir/actionmode-note.png ")
                 }
                 assertEquals(1, uploaderRuns.get())
             }
         } finally {
             TerminalAlerts.visibleSessionId = previousVisibleSession
             uploadScope.cancel()
+            instrumentation.runOnMainSync { preview?.dispose() }
+            awaitKernelIdle()
         }
     }
 
@@ -647,12 +637,20 @@ class TerminalOverflowPasteMenuTest {
         return null
     }
 
+    /** Checks again each time the main thread has gone idle, until the deadline. */
     private fun await(label: String, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         do {
             if (predicate()) return
-            SystemClock.sleep(25)
+            instrumentation.waitForIdleSync()
+            Thread.yield()
         } while (SystemClock.uptimeMillis() < deadline)
         throw AssertionError("Timed out: $label")
+    }
+
+    /** The fixture closed its activity and the preview session; the kernel host reclaims it. */
+    private fun awaitKernelIdle() {
+        val host = (context.applicationContext as MokeApplication).kernelHost
+        await("kernel host idle") { host.idle }
     }
 }
