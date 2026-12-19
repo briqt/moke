@@ -10,7 +10,7 @@ use moke_domain::{
 use moke_kernel::{
     Kernel,
     control::*,
-    platform::{SshAnswer, SshRequest},
+    platform::{HostAnswer, HostRequest},
     session::{Start, Text},
     tmux::*,
 };
@@ -78,33 +78,33 @@ fn borrowed_observation_and_independent_mutations() {
                 for item in batch.items {
                     match item {
                         Notice::Request { id, .. } => {
-                            let (req, _) = port.ssh_request(id).await.unwrap().unwrap();
+                            let (req, _) = port.host_request(id).await.unwrap().unwrap();
                             let answer = match req {
-                                SshRequest::Prepare => SshAnswer::Commands {
+                                HostRequest::Prepare => HostAnswer::Commands {
                                     startup: None,
                                     login: String::new(),
                                     trust_wait: false,
                                 },
-                                SshRequest::Route { jump: false } => SshAnswer::Route {
+                                HostRequest::Route { jump: false } => HostAnswer::Route {
                                     target: target(),
                                     epoch: 0,
                                 },
-                                SshRequest::Verify { jump: false, .. } => SshAnswer::Verified {
+                                HostRequest::Verify { jump: false, .. } => HostAnswer::Verified {
                                     trusted: true,
                                     changed: false,
                                     notice: None,
                                 },
-                                SshRequest::Authenticate { jump: false } => {
+                                HostRequest::Authenticate { jump: false } => {
                                     logins += 1;
-                                    SshAnswer::Password {
+                                    HostAnswer::Password {
                                         value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                                     }
                                 }
-                                SshRequest::Authenticated => SshAnswer::Done,
+                                HostRequest::Authenticated => HostAnswer::Done,
                                 _ => panic!("unexpected request"),
                             };
                             assert_eq!(
-                                port.ssh_answer(id, answer).await.unwrap(),
+                                port.host_answer(id, answer).await.unwrap(),
                                 Decision::Accepted
                             );
                         }

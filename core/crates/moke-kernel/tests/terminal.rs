@@ -7,7 +7,7 @@ use moke_domain::{EffectiveTarget, RouteAuth, RouteEndpoint, RouteHost};
 use moke_kernel::{
     Kernel,
     control::*,
-    platform::{SshAnswer, SshRequest},
+    platform::{HostAnswer, HostRequest},
     rules::{InputResult, Source, Stage},
     session::{Input, Start, Text},
 };
@@ -44,43 +44,45 @@ fn cancellation_then_a_fresh_unobserved_terminal_drains_through_exit() {
                         match event {
                             Notice::Request { id, source } => {
                                 assert_eq!(source, serial);
-                                let (request, _) = port.ssh_request(id).await.unwrap().unwrap();
+                                let (request, _) = port.host_request(id).await.unwrap().unwrap();
                                 let answer = match request {
-                                    SshRequest::Prepare => SshAnswer::Commands {
+                                    HostRequest::Prepare => HostAnswer::Commands {
                                         startup: None,
                                         login: String::new(),
                                         trust_wait: false,
                                     },
-                                    SshRequest::Route { jump: false } => SshAnswer::Route {
+                                    HostRequest::Route { jump: false } => HostAnswer::Route {
                                         target: target(),
                                         epoch: 0,
                                     },
-                                    SshRequest::Verify { jump: false, .. } => SshAnswer::Verified {
-                                        trusted: true,
-                                        changed: false,
-                                        notice: None,
-                                    },
-                                    SshRequest::Authenticate { jump: false } if serial == 1 => {
+                                    HostRequest::Verify { jump: false, .. } => {
+                                        HostAnswer::Verified {
+                                            trusted: true,
+                                            changed: false,
+                                            notice: None,
+                                        }
+                                    }
+                                    HostRequest::Authenticate { jump: false } if serial == 1 => {
                                         session.stop();
                                         cancelled = true;
                                         continue;
                                     }
-                                    SshRequest::Authenticate { jump: false } => {
-                                        SshAnswer::Password {
+                                    HostRequest::Authenticate { jump: false } => {
+                                        HostAnswer::Password {
                                             value: env::var("MOKE_SSH_IT_PASS").unwrap(),
                                         }
                                     }
-                                    SshRequest::Authenticated => SshAnswer::Done,
+                                    HostRequest::Authenticated => HostAnswer::Done,
                                     _ => panic!("unexpected platform request"),
                                 };
                                 assert_eq!(
-                                    port.ssh_answer(id, answer).await.unwrap(),
+                                    port.host_answer(id, answer).await.unwrap(),
                                     Decision::Accepted
                                 );
                             }
                             Notice::Interrupt { id } => {
                                 assert_eq!(
-                                    port.ssh_answer(id, SshAnswer::Failed).await.unwrap(),
+                                    port.host_answer(id, HostAnswer::Failed).await.unwrap(),
                                     Decision::Rejected
                                 );
                             }

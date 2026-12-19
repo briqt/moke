@@ -156,19 +156,19 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         scope.launch {
             val owner = task.owner
             val response = try {
-                val job = checkNotNull(kernel.sshWork(item.id))
+                val job = checkNotNull(kernel.hostWork(item.id))
                 val pool = when (job.request) {
-                    is SshRequest.Verify -> Dispatchers.IO
-                    is SshRequest.Gateway, SshRequest.Diagnostic -> network
+                    is HostRequest.Verify -> Dispatchers.IO
+                    is HostRequest.Gateway, HostRequest.Diagnostic -> network
                     else -> storage
                 }
                 withContext(pool) {
                     checkNotNull(owner).answer(job, task.waiter, op.serial) { task.ticket = it }
                 }
             } catch (failure: Exception) {
-                owner?.failed(failure) ?: SshAnswer.Failed
+                owner?.failed(failure) ?: HostAnswer.Failed
             }
-            kernel.answerSsh(item.id, response)
+            kernel.answerHost(item.id, response)
             retire(kernel, op)
         }
     }
@@ -225,53 +225,53 @@ internal class HostAttempt(
         approval?.close()
     }
 
-    fun failed(cause: Throwable): SshAnswer {
+    fun failed(cause: Throwable): HostAnswer {
         failure = cause
         val network = cause.networkException()
         val known = network != null || cause.routeUnavailable() != null ||
             cause is SshIdentityException || cause is TailscaleSshAuthException
-        if (!known) return SshAnswer.Failed
+        if (!known) return HostAnswer.Failed
         val line = TerminalSession.statusText.connectFailed(cause.connectFailureText(app))
-        return SshAnswer.Failure(line, network?.code)
+        return HostAnswer.Failure(line, network?.code)
     }
 
     fun revalidate() = access.check(binding)
 
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
 
-    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit): SshAnswer {
+    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
         fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
         try {
             check(live())
             return when (val request = job.request) {
-                SshRequest.Prepare -> {
+                HostRequest.Prepare -> {
                     check(validTailscaleSshRoute(route.host, route.jump, route.network))
                     val commands = access.commands(binding)
                     val trust = app.knownHosts.awaitsTrust(route.host, route.network.takeIf { route.jump == null }) ||
                         route.jump?.let { app.knownHosts.awaitsTrust(it, route.network) } == true
-                    SshAnswer.Commands(commands.startup, commands.login, trust)
+                    HostAnswer.Commands(commands.startup, commands.login, trust)
                 }
-                is SshRequest.Route -> {
+                is HostRequest.Route -> {
                     approval?.close()
                     approval = null
                     access.check(binding)
-                    SshAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
+                    HostAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
                         binding.networkEpoch.toULong())
                 }
-                is SshRequest.Gateway -> {
+                is HostRequest.Gateway -> {
                     access.check(binding)
                     check(live())
                     val opened = app.networks.openDial(requireNotNull(route.network))
                     offer(opened)
                     ticket = opened
-                    SshAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
+                    HostAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
                 }
-                SshRequest.Diagnostic -> {
+                HostRequest.Diagnostic -> {
                     val reason = app.networks.dialError(requireNotNull(ticket), requireNotNull(route.network))
-                    if (reason == null) SshAnswer.Diagnostic(null) else failed(reason)
+                    if (reason == null) HostAnswer.Diagnostic(null) else failed(reason)
                 }
-                is SshRequest.Verify -> {
+                is HostRequest.Verify -> {
                     ticket = null
                     val h = host(request.jump)
                     var notice: String? = null
@@ -287,29 +287,29 @@ internal class HostAttempt(
                         failure = SshIdentityException(notice.orEmpty())
                         notice = notice?.let { TerminalSession.statusText.connectFailed(it) }
                     }
-                    SshAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
+                    HostAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
                 }
-                is SshRequest.Authenticate -> access.authenticate(binding, request.jump) { material ->
+                is HostRequest.Authenticate -> access.authenticate(binding, request.jump) { material ->
                     check(live())
                     when (material) {
-                        is AuthenticationMaterial.Key -> SshAnswer.Key(material.pem, material.passphrase)
-                        is AuthenticationMaterial.Password -> SshAnswer.Password(material.value)
+                        is AuthenticationMaterial.Key -> HostAnswer.Key(material.pem, material.passphrase)
+                        is AuthenticationMaterial.Password -> HostAnswer.Password(material.value)
                         AuthenticationMaterial.None -> {
                             val pending = TailscaleSshAuth.approval(host(request.jump).displayName, cancelApproval)
                             approval = pending
                             if (!live()) pending.close()
-                            SshAnswer.Approval
+                            HostAnswer.Approval
                         }
                     }
                 }
-                is SshRequest.Banner -> {
+                is HostRequest.Banner -> {
                     approval?.banner(request.text)
-                    SshAnswer.Done
+                    HostAnswer.Done
                 }
-                SshRequest.Authenticated -> {
+                HostRequest.Authenticated -> {
                     approval?.close()
                     approval = null
-                    SshAnswer.Done
+                    HostAnswer.Done
                 }
             }
         } finally { release() }

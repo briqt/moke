@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One ordered writer. The ordinary inbox cannot consume completion capacity.
-use crate::platform::{Child, Pending, SshAnswer, SshRequest};
+use crate::platform::{Child, HostAnswer, HostRequest, Pending};
 use crate::{
     clock::{Clock, Sample},
     control::*,
@@ -146,8 +146,8 @@ impl Port {
     pub(crate) async fn ask(
         &self,
         root: OperationId,
-        request: SshRequest,
-    ) -> Result<(SshAnswer, Child), moke_ssh::SshError> {
+        request: HostRequest,
+    ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
         use moke_ssh::SshError;
         let (sink, rx) = oneshot::channel();
         let port = self.clone();
@@ -172,15 +172,15 @@ impl Port {
             .map_err(|_| SshError::Cancelled)?
             .ok_or(SshError::Callback)?;
         let answer = rx.await.map_err(|_| SshError::Cancelled)?;
-        if matches!(answer, SshAnswer::Failed) {
+        if matches!(answer, HostAnswer::Failed) {
             return Err(SshError::Callback);
         }
         Ok((answer, owner))
     }
-    pub async fn ssh_request(&self, id: RequestId) -> Result<Option<(SshRequest, u64)>, Closed> {
+    pub async fn host_request(&self, id: RequestId) -> Result<Option<(HostRequest, u64)>, Closed> {
         self.dispatch(move |l, _| l.body(id)).await
     }
-    pub async fn ssh_answer(&self, id: RequestId, value: SshAnswer) -> Result<Decision, Closed> {
+    pub async fn host_answer(&self, id: RequestId, value: HostAnswer) -> Result<Decision, Closed> {
         self.dispatch(move |l, _| l.answer(id, value)).await
     }
     pub(crate) async fn finish_ticket(
@@ -476,7 +476,7 @@ mod bridge_tests {
         let caller = port.clone();
         let task = tokio::spawn(async move {
             caller
-                .ask(root, SshRequest::Authenticate { jump: true })
+                .ask(root, HostRequest::Authenticate { jump: true })
                 .await
         });
         let batch = port.next_control().await.unwrap();
@@ -485,20 +485,20 @@ mod bridge_tests {
         };
         assert_eq!(source, root.serial);
         assert!(matches!(
-            port.ssh_request(id).await.unwrap(),
-            Some((SshRequest::Authenticate { jump: true }, _))
+            port.host_request(id).await.unwrap(),
+            Some((HostRequest::Authenticate { jump: true }, _))
         ));
         assert_eq!(
-            port.ssh_answer(id, SshAnswer::Done).await.unwrap(),
+            port.host_answer(id, HostAnswer::Done).await.unwrap(),
             Decision::Invalid
         );
         assert!(port.ack(8, batch.sequence).await.unwrap());
         assert_eq!(
-            port.ssh_answer(id, SshAnswer::Approval).await.unwrap(),
+            port.host_answer(id, HostAnswer::Approval).await.unwrap(),
             Decision::Accepted
         );
-        assert!(matches!(task.await.unwrap(), Ok((SshAnswer::Approval, _))));
-        assert!(port.ssh_request(id).await.unwrap().is_none());
+        assert!(matches!(task.await.unwrap(), Ok((HostAnswer::Approval, _))));
+        assert!(port.host_request(id).await.unwrap().is_none());
         assert_eq!(
             port.submit(
                 OperationId { serial: 2, ..root },

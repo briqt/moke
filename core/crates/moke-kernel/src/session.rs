@@ -11,7 +11,7 @@ mod ssh;
 use crate::{
     control::*,
     identity::SessionNetworkEpoch,
-    platform::{Platform, SshAnswer, SshRequest},
+    platform::{HostAnswer, HostRequest, Platform},
     port::{Closed, Port},
     rules::*,
 };
@@ -729,7 +729,7 @@ mod tests {
                             }
                             Notice::Interrupt { id: child } if child == id => {
                                 assert_eq!(
-                                    port.ssh_answer(id, SshAnswer::Failed).await.unwrap(),
+                                    port.host_answer(id, HostAnswer::Failed).await.unwrap(),
                                     Decision::Rejected
                                 );
                                 interrupted = true;

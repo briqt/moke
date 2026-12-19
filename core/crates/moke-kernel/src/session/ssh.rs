@@ -137,11 +137,11 @@ async fn connect_shell(
 ) -> Result<Live, Failure> {
     let Opening { platform, size } = opening;
     let target = platform.target.clone();
-    let SshAnswer::Commands {
+    let HostAnswer::Commands {
         startup,
         login,
         trust_wait,
-    } = platform.ask(SshRequest::Prepare).await?
+    } = platform.ask(HostRequest::Prepare).await?
     else {
         return Err(SshError::Callback.into());
     };
@@ -155,7 +155,7 @@ async fn connect_shell(
         platform.clone(),
     );
     let route = Arc::new(attempt.connect(executor).await?);
-    platform.ask(SshRequest::Authenticated).await?;
+    platform.ask(HostRequest::Authenticated).await?;
     let override_command = options.startup.as_ref().filter(|s| !s.trim().is_empty());
     let original = override_command.cloned().or(startup);
     let mut launch = original.clone();

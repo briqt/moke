@@ -3,7 +3,7 @@
 
 //! Asynchronous application dispatch. Dropping an observer never cancels an operation.
 use moke_domain::EffectiveTarget;
-use moke_kernel::platform::{SshAnswer, SshRequest};
+use moke_kernel::platform::{HostAnswer, HostRequest};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -12,7 +12,7 @@ use moke_kernel::{
 };
 use std::sync::Arc;
 #[uniffi::remote(Enum)]
-pub enum SshRequest {
+pub enum HostRequest {
     Prepare,
     Route {
         jump: bool,
@@ -38,7 +38,7 @@ pub enum SshRequest {
 }
 
 #[uniffi::remote(Enum)]
-pub enum SshAnswer {
+pub enum HostAnswer {
     Commands {
         startup: Option<String>,
         login: String,
@@ -81,7 +81,7 @@ pub enum SshAnswer {
 
 #[derive(uniffi::Record)]
 pub struct HostWork {
-    pub request: SshRequest,
+    pub request: HostRequest,
     pub deadline_ms: u64,
 }
 
@@ -256,22 +256,22 @@ impl Kernel {
     pub async fn report_resume(&self) -> Result<(), KernelError> {
         Ok(self.0.resume().await?)
     }
-    pub async fn ssh_work(&self, id: RequestId) -> Result<Option<HostWork>, KernelError> {
+    pub async fn host_work(&self, id: RequestId) -> Result<Option<HostWork>, KernelError> {
         Ok(self
             .0
-            .ssh_request(id)
+            .host_request(id)
             .await?
             .map(|(request, deadline_ms)| HostWork {
                 request,
                 deadline_ms,
             }))
     }
-    pub async fn answer_ssh(
+    pub async fn answer_host(
         &self,
         id: RequestId,
-        value: SshAnswer,
+        value: HostAnswer,
     ) -> Result<Decision, KernelError> {
-        Ok(self.0.ssh_answer(id, value).await?)
+        Ok(self.0.host_answer(id, value).await?)
     }
     pub async fn instance(&self) -> u64 {
         self.0.instance()

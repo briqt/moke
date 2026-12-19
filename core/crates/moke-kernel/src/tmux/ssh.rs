@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     identity::SessionNetworkEpoch,
-    platform::{Platform, SshAnswer, SshRequest},
+    platform::{HostAnswer, HostRequest, Platform},
     session::{self, Seed, Session},
 };
 use moke_domain::EffectiveTarget;
@@ -135,8 +135,8 @@ impl Native {
             notices,
         });
         let dial = async {
-            let SshAnswer::Commands { trust_wait, .. } =
-                platform.ask(SshRequest::Prepare).await.ok()?
+            let HostAnswer::Commands { trust_wait, .. } =
+                platform.ask(HostRequest::Prepare).await.ok()?
             else {
                 return None;
             };
@@ -155,7 +155,7 @@ impl Native {
                 platform.clone(),
             );
             let route = connect.connect(self.executor.clone()).await.ok()?;
-            platform.ask(SshRequest::Authenticated).await.ok()?;
+            platform.ask(HostRequest::Authenticated).await.ok()?;
             Some(route)
         };
         tokio::pin!(dial);

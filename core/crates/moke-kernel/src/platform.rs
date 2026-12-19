@@ -16,8 +16,11 @@ use moke_ssh::{
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
+/// One request to the host platform. Connection requests (`Prepare`, `Route`,
+/// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
+/// `Banner` and `Authenticated` serve one secure shell hop.
 #[derive(Clone)]
-pub enum SshRequest {
+pub enum HostRequest {
     Prepare,
     Route {
         jump: bool,
@@ -46,7 +49,7 @@ pub enum SshRequest {
     clippy::large_enum_variant,
     reason = "The host exchanges one owned route by value per hop."
 )]
-pub enum SshAnswer {
+pub enum HostAnswer {
     Commands {
         startup: Option<String>,
         login: String,
@@ -87,9 +90,9 @@ pub enum SshAnswer {
     },
 }
 
-impl SshRequest {
-    pub(crate) fn accepts(&self, answer: &SshAnswer) -> bool {
-        use SshAnswer as A;
+impl HostRequest {
+    pub(crate) fn accepts(&self, answer: &HostAnswer) -> bool {
+        use HostAnswer as A;
         matches!(
             (self, answer),
             (_, A::Failed | A::Failure { .. })
@@ -112,11 +115,33 @@ impl SshRequest {
             _ => 30,
         })
     }
+    /// Only a gateway hands over a resource.
+    pub(crate) fn kind(&self) -> ReplyKind {
+        if matches!(self, Self::Gateway { .. }) {
+            ReplyKind::Handle
+        } else {
+            ReplyKind::Permission
+        }
+    }
+}
+
+impl HostAnswer {
+    /// How the control plane records this answer. A ticket needs a resource.
+    pub(crate) fn report(&self) -> Option<PlatformReply> {
+        Some(match self {
+            Self::Ticket { resource, .. } if *resource != 0 => PlatformReply::Offer {
+                resource: *resource,
+            },
+            Self::Ticket { .. } => return None,
+            Self::Failed | Self::Failure { .. } => PlatformReply::Abandoned,
+            _ => PlatformReply::Permission { granted: true },
+        })
+    }
 }
 
 pub(crate) struct Pending {
-    pub request: SshRequest,
-    pub sink: Option<oneshot::Sender<SshAnswer>>,
+    pub request: HostRequest,
+    pub sink: Option<oneshot::Sender<HostAnswer>>,
 }
 
 /// Owned by the caller until a ticket is transferred to the socket.
@@ -152,13 +177,13 @@ pub struct Platform {
     pub notices: tokio::sync::mpsc::Sender<Progress>,
 }
 impl Platform {
-    pub async fn ask(&self, request: SshRequest) -> Result<SshAnswer, SshError> {
+    pub async fn ask(&self, request: HostRequest) -> Result<HostAnswer, SshError> {
         use crate::rules::Stage;
         let stage = match &request {
-            SshRequest::Route { .. } => Some(Stage::Connecting),
-            SshRequest::Verify { .. } => Some(Stage::Trust),
-            SshRequest::Authenticate { .. } => Some(Stage::Authenticating),
-            SshRequest::Authenticated => Some(Stage::Opening),
+            HostRequest::Route { .. } => Some(Stage::Connecting),
+            HostRequest::Verify { .. } => Some(Stage::Trust),
+            HostRequest::Authenticate { .. } => Some(Stage::Authenticating),
+            HostRequest::Authenticated => Some(Stage::Opening),
             _ => None,
         };
         if let Some(step) = stage {
@@ -170,9 +195,9 @@ impl Platform {
         self.exchange(request).await.map(|(answer, _)| answer)
     }
 
-    async fn exchange(&self, request: SshRequest) -> Result<(SshAnswer, Child), SshError> {
+    async fn exchange(&self, request: HostRequest) -> Result<(HostAnswer, Child), SshError> {
         let (answer, child) = self.port.ask(self.root, request).await?;
-        if let SshAnswer::Failure { message, code } = answer {
+        if let HostAnswer::Failure { message, code } = answer {
             self.notices
                 .send(Progress::Failure(message))
                 .await
@@ -186,8 +211,8 @@ impl AsyncHooks for Platform {
     fn before_dial(&self, hop: Hop) -> Hook<()> {
         let this = self.clone();
         Box::pin(async move {
-            if let SshAnswer::Route { target, epoch } = this
-                .ask(SshRequest::Route {
+            if let HostAnswer::Route { target, epoch } = this
+                .ask(HostRequest::Route {
                     jump: hop == Hop::Jump,
                 })
                 .await?
@@ -210,11 +235,11 @@ impl AsyncHooks for Platform {
                 return Ok(None);
             }
             let (response, mut owner) = this
-                .exchange(SshRequest::Gateway {
+                .exchange(HostRequest::Gateway {
                     jump: hop == Hop::Jump,
                 })
                 .await?;
-            let SshAnswer::Ticket {
+            let HostAnswer::Ticket {
                 host,
                 port,
                 username,
@@ -249,8 +274,8 @@ impl AsyncHooks for Platform {
     fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
         let this = self.clone();
         Box::pin(async move {
-            match this.ask(SshRequest::Diagnostic).await? {
-                SshAnswer::Diagnostic { code } => Ok(code),
+            match this.ask(HostRequest::Diagnostic).await? {
+                HostAnswer::Diagnostic { code } => Ok(code),
                 _ => Err(SshError::Callback),
             }
         })
@@ -258,13 +283,13 @@ impl AsyncHooks for Platform {
     fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
         let this = self.clone();
         Box::pin(async move {
-            let request = SshRequest::Verify {
+            let request = HostRequest::Verify {
                 jump: hop == Hop::Jump,
                 fingerprint: key.fingerprint(),
                 algorithm: key.key_type,
                 legacy: key.legacy_spki_sha256,
             };
-            let SshAnswer::Verified {
+            let HostAnswer::Verified {
                 trusted,
                 changed,
                 notice,
@@ -300,14 +325,14 @@ impl AsyncHooks for Platform {
                 return Err(SshError::Cancelled);
             }
             match this
-                .ask(SshRequest::Authenticate {
+                .ask(HostRequest::Authenticate {
                     jump: hop == Hop::Jump,
                 })
                 .await?
             {
-                SshAnswer::Password { value } => Ok(Credential::Password(value)),
-                SshAnswer::Key { pem, passphrase } => Ok(Credential::Key { pem, passphrase }),
-                SshAnswer::Approval => Ok(Credential::None),
+                HostAnswer::Password { value } => Ok(Credential::Password(value)),
+                HostAnswer::Key { pem, passphrase } => Ok(Credential::Key { pem, passphrase }),
+                HostAnswer::Approval => Ok(Credential::None),
                 _ => Err(SshError::Callback),
             }
         })
@@ -318,7 +343,7 @@ impl AsyncHooks for Platform {
             if text.len() > 65536 {
                 return Err(SshError::Callback);
             }
-            this.ask(SshRequest::Banner {
+            this.ask(HostRequest::Banner {
                 jump: hop == Hop::Jump,
                 text,
             })

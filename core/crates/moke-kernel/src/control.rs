@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reliable, single-consumer delivery. No I/O runs during a transition.
-use crate::platform::{Pending, SshAnswer, SshRequest};
+use crate::platform::{HostAnswer, HostRequest, Pending};
 use crate::{executor::Phase, projection::Views};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -297,11 +297,7 @@ impl Ledger {
         if root.instance != self.instance || root.serial == 0 || root.serial >= 1 << 63 {
             return None;
         }
-        let kind = if matches!(call.request, SshRequest::Gateway { .. }) {
-            ReplyKind::Handle
-        } else {
-            ReplyKind::Permission
-        };
+        let kind = call.request.kind();
         let op = OperationId {
             instance: self.instance,
             serial: (1 << 63) | self.generation,
@@ -318,7 +314,7 @@ impl Ledger {
         self.entries.get_mut(&op)?.call = Some(call);
         Some(op)
     }
-    pub(crate) fn body(&self, id: RequestId) -> Option<(SshRequest, u64)> {
+    pub(crate) fn body(&self, id: RequestId) -> Option<(HostRequest, u64)> {
         let e = self.entries.get(&id.owner)?;
         if e.id != id || !e.delivered || e.closed || e.report.is_some() {
             return None;
@@ -328,7 +324,7 @@ impl Ledger {
             e.deadline.as_millis() as u64,
         ))
     }
-    pub(crate) fn answer(&mut self, id: RequestId, value: SshAnswer) -> Decision {
+    pub(crate) fn answer(&mut self, id: RequestId, value: HostAnswer) -> Decision {
         let Some(e) = self.entries.get_mut(&id.owner) else {
             return Decision::Invalid;
         };
@@ -341,13 +337,8 @@ impl Ledger {
         if !call.request.accepts(&value) {
             return Decision::Invalid;
         }
-        let report = match &value {
-            SshAnswer::Ticket { resource, .. } if *resource != 0 => PlatformReply::Offer {
-                resource: *resource,
-            },
-            SshAnswer::Ticket { .. } => return Decision::Invalid,
-            SshAnswer::Failed | SshAnswer::Failure { .. } => PlatformReply::Abandoned,
-            _ => PlatformReply::Permission { granted: true },
+        let Some(report) = value.report() else {
+            return Decision::Invalid;
         };
         let sink = call.sink.take();
         let decision = self.reply(id, report);
