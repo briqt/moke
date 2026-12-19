@@ -442,6 +442,11 @@ mod process {
         }
     }
 
+    /// Stopping a child also hangs up its terminal; either signal may end it.
+    fn stopped(lives: &[Life]) -> bool {
+        matches!(lives, [Life::Spawned, Life::Exited(s), Life::Reclaimed] if *s < 0)
+    }
+
     fn launcher(script: &str, grace: Duration, hooks: Hooks) -> PtyLauncher {
         PtyLauncher::new(
             Program {
@@ -489,10 +494,8 @@ mod process {
             .launch(launch(), Reclaim::new(record.clone()))
             .await;
         assert!(result.is_err());
-        assert_eq!(
-            record.until(Life::Reclaimed).await,
-            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
-        );
+        let lives = record.until(Life::Reclaimed).await;
+        assert!(stopped(&lives), "{lives:?}");
     }
 
     #[tokio::test]
@@ -508,10 +511,8 @@ mod process {
         // The child is in the handoff and nobody has received it yet.
         handed.recv_timeout(Duration::from_secs(20)).unwrap();
         drop(pending);
-        assert_eq!(
-            record.until(Life::Reclaimed).await,
-            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
-        );
+        let lives = record.until(Life::Reclaimed).await;
+        assert!(stopped(&lives), "{lives:?}");
     }
 
     #[tokio::test]
