@@ -742,6 +742,8 @@ mod control {
                 let dials = dials.clone();
                 let mut gate = gate.clone();
                 Box::pin(async move {
+                    // Announces that a dial started, before it may finish.
+                    dials.send_modify(|_| {});
                     let _ = gate.wait_for(|v| *v).await;
                     let conn = Arc::new(Fake::default());
                     conn.release.send_replace(true);
@@ -946,14 +948,16 @@ mod control {
 
     #[tokio::test(start_paused = true)]
     async fn a_connection_that_arrives_after_closing_is_closed() {
-        let (dials, seen) = watch::channel(Vec::new());
+        let (dials, mut seen) = watch::channel(Vec::new());
         let (open, gate) = watch::channel(false);
         let slot = slot(dials, gate);
         let pending = tokio::spawn({
             let slot = slot.clone();
             async move { slot.run("late".into()).await }
         });
-        tokio::task::yield_now().await;
+        // The slot closes while its dial is under way.
+        seen.changed().await.unwrap();
+        assert!(seen.borrow_and_update().is_empty());
         slot.close();
         open.send_replace(true);
         assert_eq!(pending.await.unwrap(), None);
