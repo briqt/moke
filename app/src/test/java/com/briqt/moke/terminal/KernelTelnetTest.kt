@@ -70,6 +70,8 @@ class KernelTelnetTest {
             assertEquals("${jump.host}:${jump.port}", prompt.target)
             HostKeyPrompt.resolve(prompt.id, true)
             until("ready through the jump host") { viaJump.dataReady.value }
+            // The greeting follows the server's negotiation, so the first size is already on its way.
+            shows(viaJump, "欢迎")
             viaJump.session.write(size)
             shows(viaJump, "S24 80Z")
             viaJump.session.updateSize(100, 30, 8, 16)
