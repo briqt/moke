@@ -1,5 +1,6 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
+use super::anchor::{Anchor, Proof};
 use super::*;
 use crate::{Point, Span, Width, text::Scan};
 
@@ -38,9 +39,13 @@ pub(super) struct Mark {
 
 #[derive(Default)]
 pub(super) struct Overlays {
-    selected: Vec<Span>,
+    pub(super) selected: Vec<Span>,
     tap: bool,
     entity: bool,
+    /// Present only for selections made through drawn-frame gestures.
+    pub(super) anchor: Option<Anchor>,
+    /// One per selected span, for anchored selections.
+    pub(super) proofs: Vec<Proof>,
     query_id: i64,
     query: String,
     pub(super) refresh_needed: bool,
@@ -52,7 +57,21 @@ pub(super) struct Overlays {
     previous_focus: Option<usize>,
 }
 impl Overlays {
-    fn ends(&self) -> Option<(Point, Point)> {
+    pub(super) fn drop_selection(&mut self) {
+        self.selected.clear();
+        self.tap = false;
+        self.entity = false;
+        self.anchor = None;
+        self.proofs.clear();
+    }
+    pub(super) fn install(&mut self, spans: Vec<Span>, proofs: Vec<Proof>, anchor: Anchor) {
+        self.tap = anchor.kind == super::Kind::Tap;
+        self.entity = anchor.kind != super::Kind::Range;
+        self.selected = spans;
+        self.proofs = proofs;
+        self.anchor = Some(anchor);
+    }
+    pub(super) fn ends(&self) -> Option<(Point, Point)> {
         let a = self.selected.first()?;
         let b = self.selected.last()?;
         Some((
@@ -67,9 +86,7 @@ impl Overlays {
         ))
     }
     pub(super) fn invalidate_coordinates(&mut self) {
-        self.selected.clear();
-        self.tap = false;
-        self.entity = false;
+        self.drop_selection();
         self.hits.clear();
         self.pending = None;
         self.previous_focus = self.focused.take().or(self.previous_focus);
@@ -91,15 +108,17 @@ impl Overlays {
                 span.row -= delta as i32;
             }
         }
-        if self
-            .selected
-            .first()
-            .is_some_and(|s| delta > (i64::from(s.row) + depth as i64).max(0) as u64)
+        let evicted = |row: i32| delta > (i64::from(row) + depth as i64).max(0) as u64;
+        if self.selected.first().is_some_and(|s| evicted(s.row))
+            || self.anchor.is_some_and(|a| evicted(a.touch.row))
         {
-            self.selected.clear();
+            self.drop_selection();
         } else {
             for span in &mut self.selected {
                 span.row -= delta as i32;
+            }
+            if let Some(anchor) = &mut self.anchor {
+                anchor.touch.row -= delta as i32;
             }
         }
     }
@@ -146,6 +165,7 @@ impl Terminal {
     pub(super) fn recheck_boundaries(&mut self) -> Result<()> {
         let f = &self.frames;
         if f.overlays.selected.is_empty()
+            || f.overlays.anchor.is_some()
             || f.published
                 .as_ref()
                 .is_some_and(|old| old.stamp.text_version == f.text_version)
@@ -164,7 +184,7 @@ impl Terminal {
             if cells[span.start as usize].width == Width::Tail
                 || cells[span.end as usize - 1].width == Width::Double
             {
-                self.frames.overlays.selected.clear();
+                self.frames.overlays.drop_selection();
                 self.frames.redraw();
                 break;
             }
@@ -181,7 +201,7 @@ impl Terminal {
         Ok(())
     }
 
-    fn adjust(&self, mut p: Point, start: bool, drag: bool) -> Result<Point> {
+    pub(super) fn adjust(&self, mut p: Point, start: bool, drag: bool) -> Result<Point> {
         self.check_point(p)?;
         let row = self.text_row(self.screen.0, p.row)?;
         let end = self.size.cols - 1;
@@ -199,7 +219,7 @@ impl Terminal {
         Ok(p)
     }
 
-    fn range(&self, a: Point, b: Point) -> Result<Vec<Span>> {
+    pub(super) fn range(&self, a: Point, b: Point) -> Result<Vec<Span>> {
         if (a.row, a.col) > (b.row, b.col) {
             return Err(Error::Bounds);
         }
@@ -228,9 +248,7 @@ impl Terminal {
             return Err(Error::Stale);
         }
         if !f.overlays.selected.is_empty() {
-            f.overlays.selected.clear();
-            f.overlays.entity = false;
-            f.overlays.tap = false;
+            f.overlays.drop_selection();
             f.redraw();
         }
         Ok(f.view_revision)
@@ -305,6 +323,7 @@ impl Terminal {
         };
         let overlays = &mut self.frames.overlays;
         if !tap || overlays.tap || overlays.selected.is_empty() {
+            overlays.drop_selection();
             overlays.selected = selected;
             overlays.tap = tap;
             overlays.entity = entity;
@@ -323,6 +342,10 @@ impl Terminal {
     pub fn copy_selection(&self, stamp: &VtFrameStamp) -> Result<String> {
         self.engine()?;
         self.frames.assert_current(stamp)?;
+        self.selected_text()
+    }
+
+    pub(super) fn selected_text(&self) -> Result<String> {
         let (a, b) = self.frames.overlays.ends().ok_or(Error::Stale)?;
         if !self.frames.overlays.entity {
             return self.select(self.version, a, b);

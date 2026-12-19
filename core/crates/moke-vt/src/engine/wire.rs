@@ -136,6 +136,7 @@ pub(super) struct Writer {
     runs: Vec<u8>,
     marks: Vec<u8>,
     tails: Vec<bool>,
+    digest: super::anchor::Digest,
 }
 impl Writer {
     pub(super) fn row(
@@ -145,11 +146,12 @@ impl Writer {
         cols: u16,
         brush: &Brush<'_>,
         overlays: &[Mark],
-    ) -> Result<Arc<[u8]>> {
+    ) -> Result<(Arc<[u8]>, u64)> {
         self.clusters.clear();
         self.runs.clear();
         self.marks.clear();
         self.tails.clear();
+        self.digest.reset();
         self.marks.resize(cols.into(), 0);
         for mark in overlays {
             for slot in &mut self.marks[mark.start as usize..mark.end as usize] {
@@ -172,6 +174,7 @@ impl Writer {
             &mut budget,
             Some(&mut links),
             |x, width, style, link, chars| {
+                self.digest.cell(x, width, link, chars.iter().copied());
                 self.tails.push(tail);
                 if tail != (width == Width::Tail) {
                     return Err(Error::Native);
@@ -281,6 +284,7 @@ impl Writer {
         let (start, p) = last.ok_or(Error::Native)?;
         run(&mut self.runs, start, cols, p);
         let links = links.finish();
+        let digest = self.digest.finish(wrap, &links);
         bytes[0] = wrap as u8 | ((pad as u8) << 1);
         for (index, count) in [
             (bytes.len() - 21) / 2,
@@ -321,6 +325,6 @@ impl Writer {
         if bytes.len() > MAX_PART {
             return Err(Error::Limit);
         }
-        Ok(Arc::from(bytes))
+        Ok((Arc::from(bytes), digest))
     }
 }

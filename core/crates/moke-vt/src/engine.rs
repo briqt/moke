@@ -38,6 +38,8 @@ pub struct VtFrameRequest {
     pub part: u32,
 }
 
+mod anchor;
+pub use anchor::{Basis, FrameCell, GridAnchor, Held, Kind, Origin, Outcome, Probe, Reject};
 mod events;
 pub use events::*;
 mod input;
@@ -63,6 +65,8 @@ struct FrameRow {
     marks: Vec<Mark>,
     payload: Arc<[u8]>,
     source: Option<i32>,
+    /// Row content as drawn, see `anchor::Digest`.
+    digest: u64,
 }
 struct Snapshot {
     stamp: VtFrameStamp,
@@ -133,6 +137,7 @@ pub(super) struct Frames {
     dirty_valid: bool,
     full_required: bool,
     overlays: Overlays,
+    selections: anchor::Selections,
 }
 impl Frames {
     pub(super) fn invalidate_dirty_baseline(&mut self) {
@@ -236,6 +241,7 @@ impl Terminal {
         if count as usize * usize::from(cols) > 1_048_576 {
             return Err(Error::Limit);
         }
+        self.recheck_selection();
         self.recheck_boundaries()?;
         let f = &mut self.frames;
         if f.session
@@ -346,15 +352,15 @@ impl Terminal {
                         && stamp.padded == row.stamp.padded);
                 Some((source, row, verified))
             });
-            let (payload, source) = if let Some((source, row, true)) = previous {
-                (Arc::clone(&row.payload), Some(source))
+            let (payload, source, digest) = if let Some((source, row, true)) = previous {
+                (Arc::clone(&row.payload), Some(source), row.digest)
             } else {
                 let brush = paint::Brush {
                     palette: &snapshot.palette,
                     reverse: flags & 4 != 0,
                     cursor: active,
                 };
-                let bytes = writer.row(
+                let (bytes, digest) = writer.row(
                     native,
                     (raw as i64 + i64::from(y)) as u32,
                     cols,
@@ -366,9 +372,9 @@ impl Terminal {
                 if let Some((source, row, _)) = previous
                     && row.payload == bytes
                 {
-                    (Arc::clone(&row.payload), Some(source))
+                    (Arc::clone(&row.payload), Some(source), digest)
                 } else {
-                    (bytes, None)
+                    (bytes, None, digest)
                 }
             };
             retained += payload.len() + 4;
@@ -381,6 +387,7 @@ impl Terminal {
                 marks,
                 payload,
                 source,
+                digest,
             });
         }
         let parts = snapshot.split()?;
@@ -435,10 +442,12 @@ impl Terminal {
         let replaced = f.binding > 0 && f.binding != stamp.binding;
         if f.binding != stamp.binding {
             f.overlays = Overlays::default();
+            f.rebind();
         }
         f.session = Some(stamp.session_id);
         f.binding = stamp.binding;
         f.view_revision = stamp.view_revision;
+        f.remember(&c.snapshot);
         f.published = Some(Arc::new(c.snapshot));
         f.dirty_valid = true;
         f.full_required = false;
@@ -477,6 +486,7 @@ impl Terminal {
         if f.binding != request.binding {
             f.published = None;
             f.overlays = Overlays::default();
+            f.rebind();
             f.view_revision = candidate.snapshot.stamp.view_revision;
             f.binding = request.binding;
         }
@@ -501,11 +511,10 @@ impl Terminal {
         }
         let frame = f
             .frozen
-            .as_ref()
-            .filter(|p| p.stamp() == stamp)
+            .take_if(|p| p.stamp() == stamp)
             .ok_or(Error::Stale)?;
-        f.published = Some(frame.snapshot.clone());
-        f.frozen = None;
+        f.remember(&frame.snapshot);
+        f.published = Some(frame.snapshot);
         Ok(())
     }
 
@@ -542,6 +551,7 @@ impl Terminal {
         }
         f.published = None;
         f.overlays = Overlays::default();
+        f.rebind();
         f.redraw();
         self.revoke_visibility();
         Ok(())
