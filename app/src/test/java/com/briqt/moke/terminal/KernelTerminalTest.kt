@@ -266,13 +266,34 @@ class KernelTerminalTest {
             }
             val result = checkNotNull(found)
             assertTrue(result.count() > 0)
-            assertEquals(com.termux.terminal.TerminalEngine.Search.PLACE, result.placement(result.focus()))
-            assertEquals(screen.visibleText(0).lines().indexOfLast { it.contains("TAIL") }, result.firstRow(result.focus()))
+            val target = result.target(result.focus())
+            assertEquals(com.termux.terminal.TerminalEngine.Search.PLACE, result.placement(target))
+            assertEquals(screen.visibleText(0).lines().indexOfLast { it.contains("TAIL") }, result.row(target))
             assertTrue(screen.needsSearchRefresh())
             // A report at the text version a pass covered needs no further pass.
             val covered = projected.copy(update = projected.update.copy(searchRefreshNeeded = true))
             until("search with covered changes") { screen.project(handle, covered); screen.search("TAI").complete() }
             assertFalse(screen.needsSearchRefresh())
+            // Steps asked for while a pass runs are all sent, in order, before the next pass: two ups move two
+            // matches, a later down takes one back, and nothing moves once the search is closed.
+            val runs = "xxxxxxxx"
+            until("search for steps") { screen.search(runs).complete() }
+            val stepping = screen.search(runs)
+            val last = stepping.focus()
+            assertTrue(last >= 3)
+            fun duringPass(vararg forward: Boolean) {
+                screen.project(handle, newer)
+                screen.search(runs)
+                forward.forEach { stepping.step(it) }
+            }
+            duringPass(false, false)
+            until("two ups") { stepping.focus() == last - 2 }
+            duringPass(false, false, true)
+            until("two ups and a down") { stepping.focus() == last - 3 }
+            duringPass(false, false)
+            screen.clearSearch()
+            until("a later query completes") { screen.search("TAIL").complete() }
+            assertEquals(last - 3, stepping.focus())
             screen.project(handle, projected)
             // A query too large to search stops and clears instead of starting again every frame.
             val oversized = "x".repeat(32769)
