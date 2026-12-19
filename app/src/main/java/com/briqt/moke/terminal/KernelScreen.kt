@@ -298,28 +298,72 @@ internal class KernelScreen(
             it.firstRow == top && it.fractionQ16 == fraction && it.columns == columns && it.terminalRows == rows
     }
 
-    /** A selection this screen created or last moved, with the last frame issued before that state. */
-    class Held(val binding: Long, val id: Long, val revision: Long, val kind: VtSelectionKind, val afterFrame: Long)
+    /**
+     * A selection this screen holds in the engine, as the newest accepted result reported it: [afterFrame] is the
+     * last frame issued before that state, [press] the press that created it.
+     */
+    class Held(val binding: Long, val id: Long, val revision: Long, val kind: VtSelectionKind, val afterFrame: Long,
+               val press: Long)
     var held: Held? = null
         private set
-    /** Called after each drawn frame while a held selection is shown. */
+    /** Called after each drawn frame. */
     var onHeldFrame: (() -> Unit)? = null
     /** The frame last drawn, whose own rows and columns name gesture cells. */
     val drawn: VtFrame? get() = shown?.takeIf { it.binding() == binding }
     private var serial = 0uL
-    private var pressing = 0
     /** The last gesture serial allocated; any press, drag or clear advances it. */
     val gestures get() = serial
+    /** Presses issued so far: a selection from an earlier press may no longer be acted on. */
+    var presses = 0L
+        private set
+    /** The newest press still able to replace the held selection, with its binding; zero when none. */
+    private var pending = 0uL
+    private var pendingBinding = 0L
 
     /** The drawn frame carries [held]'s selection, in any revision. */
     fun drawnRecord(held: Held): VtFrame? = drawn?.takeIf { held.binding == binding && it.selectionId() == held.id }
-    /** The held selection is gone: replaced, or a frame issued after its last change no longer carries it. */
+
+    /** The held selection is gone: replaced, cleared, or no longer carried by a frame issued after its last change. */
     fun lost(selection: Held): Boolean {
-        val current = held
-        if (selection.binding != binding || current == null || current.id != selection.id) return true
-        val frame = drawn ?: return false
-        return frame.stamp.frameId > current.afterFrame &&
-            (frame.selectionId() != current.id || frame.selectionRevision() != current.revision)
+        val frame = drawn
+        return lostAt(held, selection, binding, frame?.stamp?.frameId, frame?.selectionId() ?: 0L,
+            frame?.selectionRevision() ?: 0L)
+    }
+
+    companion object {
+        private val special = setOf("DPAD_CENTER","DPAD_UP","DPAD_DOWN","DPAD_LEFT","DPAD_RIGHT","MOVE_HOME","MOVE_END",
+            "PAGE_UP","PAGE_DOWN","ESCAPE","INSERT","FORWARD_DEL","DEL","TAB","ENTER","SYSRQ","BREAK","NUM_LOCK") +
+            (1..12).map { "F$it" }
+
+        /**
+         * Whether [selection] is gone, given the newest known state [current] and a drawn frame [frameId] carrying
+         * the record ([recordId], [recordRevision]). A frame may show a newer revision before the drag that made it
+         * reports back; frames issued before the last change may still show an older one.
+         */
+        internal fun lostAt(current: Held?, selection: Held, binding: Long, frameId: Long?, recordId: Long,
+                            recordRevision: Long): Boolean {
+            if (selection.binding != binding || current == null || current.id != selection.id) return true
+            if (frameId == null) return false
+            if (recordId == current.id && recordRevision >= current.revision) return false
+            return frameId > current.afterFrame
+        }
+
+        /**
+         * The revision to copy a plain range at: the drawn one, unless it is known to be behind the newest state,
+         * or [selection] came from an earlier press than the last one issued ([presses]).
+         */
+        internal fun rangeRevision(current: Held?, selection: Held, presses: Long, recordId: Long,
+                                   recordRevision: Long): Long? = recordRevision.takeIf {
+            current != null && current.id == selection.id && selection.press == presses &&
+                recordId == selection.id && recordRevision >= current.revision
+        }
+
+        /** The revision to recognize a hit again at: only the one [selection] showed, still drawn and current. */
+        internal fun hitRevision(current: Held?, selection: Held, presses: Long, recordId: Long,
+                                 recordRevision: Long): Long? = recordRevision.takeIf {
+            current != null && current.id == selection.id && selection.press == presses &&
+                recordId == selection.id && recordRevision == selection.revision && current.revision == selection.revision
+        }
     }
 
     /** Projection basis for outside evidence, from the same state its rows are computed with. */
@@ -327,7 +371,10 @@ internal class KernelScreen(
 
     private fun evidence(e: SelectionEvidence) = VtEvidence(e.directories, e.paneLines, e.basis)
 
-    /** Long press ([hold]) or tap on a cell of [drawn], in that frame's rows. False if nothing is drawn yet. */
+    /**
+     * Long press ([hold]) or tap on a cell of [drawn], in that frame's rows. False if nothing is drawn yet. Only the
+     * newest press reports to [done]; an older one is already replaced and only brings a frame.
+     */
     fun press(row: Int, col: Int, hold: Boolean, caps: SelectionCaps, evidence: SelectionEvidence,
               done: (VtPress?) -> Unit): Boolean {
         val frame = drawn ?: return false
@@ -335,15 +382,23 @@ internal class KernelScreen(
         if (dead) return false
         val owner = binding
         val gesture = ++serial
+        val press = ++presses
+        pending = gesture
+        pendingBinding = owner
         val at = VtFrameCell(owner, frame.stamp.frameId, row, col)
         val sent = evidence(evidence)
-        pressing++
         scope.launch {
-            val result = try { runCatching { native.press(gesture, at, hold, caps, sent) }.getOrNull() } finally { pressing-- }
+            val result = runCatching { native.press(gesture, at, hold, caps, sent) }.getOrNull()
+            if (pending == gesture) pending = 0uL
             if (dead || owner != binding) return@launch
-            if (gesture == serial) held = (result as? VtPress.Selected)?.held?.let { Held(owner, it.id, it.revision, it.kind, it.afterFrame) }
+            val newest = gesture == serial
+            if (newest) {
+                held = (result as? VtPress.Selected)?.held?.let {
+                    Held(owner, it.id, it.revision, it.kind, it.afterFrame, press)
+                }
+            }
             request()
-            done(result)
+            if (newest) done(result)
         }
         return true
     }
@@ -355,6 +410,7 @@ internal class KernelScreen(
         val native = handle ?: return
         if (dead || current.binding != binding) return
         val gesture = ++serial
+        pending = 0uL
         val at = VtFrameCell(binding, frame.stamp.frameId, row, col)
         scope.launch {
             val result = runCatching { native.drag(gesture, current.id, startHandle, at) }.getOrNull()
@@ -363,7 +419,7 @@ internal class KernelScreen(
             val moved = (result as? VtDrag.Held)?.held
             val now = held
             if (moved != null && now != null && now.id == moved.id && moved.revision > now.revision) {
-                held = Held(current.binding, moved.id, moved.revision, moved.kind, moved.afterFrame)
+                held = Held(current.binding, moved.id, moved.revision, moved.kind, moved.afterFrame, now.press)
             }
             request()
         }
@@ -375,6 +431,7 @@ internal class KernelScreen(
         if (dead || binding <= 0) return
         val owner = binding
         val gesture = ++serial
+        pending = 0uL
         held = null
         scope.launch {
             runCatching { native.clearSelection(owner, gesture) }
@@ -382,9 +439,47 @@ internal class KernelScreen(
         }
     }
 
-    /** Clear [selection] if it is still the held one and no press may replace it already. */
+    /**
+     * Clear [selection] if it is still the held one. A newer press in flight on this binding replaces it anyway, and
+     * clearing now would overtake that press.
+     */
     fun release(selection: Held) {
-        if (held?.id == selection.id && pressing == 0) clearSelection()
+        if (selection.binding != binding || held?.id != selection.id) return
+        if (pending != 0uL && pendingBinding == binding) return
+        clearSelection()
+    }
+
+    /**
+     * Copy the plain range held under [selection]'s id at the revision drawn. False when it cannot be sent: not
+     * drawn, known to be behind, or from an earlier press. [done] gets the result and whether no other gesture,
+     * press or binding came in between.
+     */
+    fun copyRange(selection: Held, done: (VtCopy?, Boolean) -> Unit): Boolean {
+        val frame = drawn ?: return false
+        val revision = rangeRevision(held, selection, presses, frame.selectionId(), frame.selectionRevision())
+        return send(selection, revision, done) { native, owner, r -> native.selectionText(owner, selection.id, r) }
+    }
+
+    /** Recognize the hit [selection] showed again, at exactly that revision, before copying or acting on it. */
+    fun actOn(selection: Held, caps: SelectionCaps, evidence: SelectionEvidence, done: (VtAct?, Boolean) -> Unit): Boolean {
+        val frame = drawn ?: return false
+        val revision = hitRevision(held, selection, presses, frame.selectionId(), frame.selectionRevision())
+        val sent = evidence(evidence)
+        return send(selection, revision, done) { native, owner, r -> native.act(owner, selection.id, r, caps, sent) }
+    }
+
+    private fun <T> send(selection: Held, revision: Long?, done: (T?, Boolean) -> Unit,
+                         call: suspend (TerminalHandle, Long, Long) -> T): Boolean {
+        val native = handle ?: return false
+        if (revision == null || dead || selection.binding != binding) return false
+        val owner = binding
+        val started = serial
+        val press = presses
+        scope.launch {
+            val result = runCatching { call(native, owner, revision) }.getOrNull()
+            if (!dead) done(result, owner == binding && serial == started && presses == press)
+        }
+        return true
     }
 
     /** Copy text of the drawn revision of [selection]. */
@@ -522,9 +617,4 @@ internal class KernelScreen(
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))
     override fun formatPaste(text: String): String? = null
     override fun paste(text: String) = transport.send(VtInput.Paste(text))
-    private companion object {
-        val special = setOf("DPAD_CENTER","DPAD_UP","DPAD_DOWN","DPAD_LEFT","DPAD_RIGHT","MOVE_HOME","MOVE_END",
-            "PAGE_UP","PAGE_DOWN","ESCAPE","INSERT","FORWARD_DEL","DEL","TAB","ENTER","SYSRQ","BREAK","NUM_LOCK") +
-            (1..12).map { "F$it" }
-    }
 }
