@@ -72,6 +72,11 @@ pub trait Lend: Send + Sync + 'static {
     fn command(&self, script: String) -> Io<Option<String>>;
     /// A connection to forward through, kept until the token drops.
     fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>>;
+    /// Channel opens shared by this provider's commands and forwards.
+    /// `None` gives forwards the session's own budget.
+    fn openings(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+        None
+    }
 }
 
 /// What multiplexer observation and forwarding may borrow.

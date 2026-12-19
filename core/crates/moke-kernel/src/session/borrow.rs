@@ -64,11 +64,11 @@ impl Session {
             })
             .await
             .ok()??;
-        let (route, hold) = match lender {
-            Lender::Route(route) => (route, None),
+        let (route, hold, openings) = match lender {
+            Lender::Route(route) => (route, None, openings),
             Lender::Pool(pool) => {
                 let (route, hold) = pool.hold().await?;
-                (route, Some(hold))
+                (route, Some(hold), pool.openings().unwrap_or(openings))
             }
         };
         Some(Forward {
@@ -119,10 +119,12 @@ impl Forward {
         let route = self.route.clone();
         let host = self.host.clone();
         let port = self.port;
-        let open = self.route.executor().handle().spawn(async move {
-            let _permit = permit;
-            route.open_direct_tcpip(&host, port).await
-        });
+        // The permit stays with the open itself, also after this wait ends.
+        let open = self
+            .route
+            .executor()
+            .handle()
+            .spawn(async move { route.open_direct_tcpip_holding(&host, port, permit).await });
         tokio::select! {
             biased;
             _=self.ended()=>Err(SshError::Cancelled),
