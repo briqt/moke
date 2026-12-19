@@ -244,8 +244,20 @@ internal class HostAttempt(
         fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
         try {
             check(live())
-            return when (val request = job.request) {
-                HostRequest.Prepare -> {
+            val request = job.request
+            // On a Telnet route the jump host is the only secure shell hop.
+            if (route.host.isTelnet) check(when (request) {
+                is HostRequest.Verify -> request.jump
+                is HostRequest.Authenticate -> request.jump
+                else -> true
+            })
+            return when (request) {
+                HostRequest.Prepare -> if (route.host.isTelnet) {
+                    val jump = route.jump
+                    check(jump == null || validTailscaleSshRoute(jump, null, route.network))
+                    val commands = access.commands(binding)
+                    HostAnswer.Commands(null, commands.login, jump != null && app.knownHosts.awaitsTrust(jump, route.network))
+                } else {
                     check(validTailscaleSshRoute(route.host, route.jump, route.network))
                     val commands = access.commands(binding)
                     val trust = app.knownHosts.awaitsTrust(route.host, route.network.takeIf { route.jump == null }) ||
