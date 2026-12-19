@@ -18,9 +18,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, SshHooks, auth, dial};
+use crate::dial::{self, CONNECT_TIMEOUT};
+use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, SshHooks, auth};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEPALIVE: Duration = Duration::from_secs(30);
@@ -308,13 +308,7 @@ impl SshConnect {
             Provider::Sync(h) => Arc::new(Legacy(executor.clone(), h.clone())),
             Provider::Async(h) => h.clone(),
         };
-        provider.before_dial(hop).await?;
-        let lease = provider.open_dial(hop).await?;
-        let stream = dial::dial(&first.host, first.port, lease, CONNECT_TIMEOUT, |t| {
-            provider.dial_error(t)
-        })
-        .await?;
-        stream.set_nodelay(true)?;
+        let stream = dial::first_hop(&*provider, hop, &first.host, first.port, false).await?;
         let mut auth = auth::Authentication::new(
             executor.clone(),
             self.stop.clone(),

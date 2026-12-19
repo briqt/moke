@@ -7,29 +7,47 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::hooks::{GatewayLease, Hook};
+use crate::hooks::{AsyncHooks, GatewayLease, Hook};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::{TcpSocket, TcpStream, lookup_host};
 use tokio::time::timeout;
 
-use crate::{DialTicket, IoKind, SshError};
+use crate::{DialTicket, Hop, IoKind, SshError};
 
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 // Let the network provider's 30-second dial return its classified error first.
 const SOCKS_TIMEOUT: Duration = Duration::from_secs(35);
 
+/// The first socket of any connection: the route is checked, a gateway lease
+/// is taken if the route selects one, then the socket is dialed. `keepalive`
+/// applies to direct TCP only.
+pub async fn first_hop(
+    hooks: &dyn AsyncHooks,
+    hop: Hop,
+    host: &str,
+    port: u16,
+    keepalive: bool,
+) -> Result<TcpStream, SshError> {
+    hooks.before_dial(hop).await?;
+    let lease = hooks.open_dial(hop).await?;
+    let stream = dial(host, port, lease, keepalive, |t| hooks.dial_error(t)).await?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
 /// The caller selects a route. Only an explicit direct route resolves locally.
-pub async fn dial(
+async fn dial(
     host: &str,
     port: u16,
     lease: Option<GatewayLease>,
-    connect_timeout: Duration,
+    keepalive: bool,
     diagnose: impl FnOnce(Arc<DialTicket>) -> Hook<Option<String>>,
 ) -> Result<TcpStream, SshError> {
     let Some(lease) = lease else {
-        return timeout(connect_timeout, direct(host, port)).await?;
+        return timeout(CONNECT_TIMEOUT, direct(host, port, keepalive)).await?;
     };
     let ticket = lease.ticket();
-    match through_gateway(host, port, &ticket, connect_timeout).await {
+    match through_gateway(host, port, &ticket).await {
         Ok(stream) => {
             lease.complete(true).await?;
             Ok(stream)
@@ -42,7 +60,7 @@ pub async fn dial(
     }
 }
 
-async fn direct(host: &str, port: u16) -> Result<TcpStream, SshError> {
+async fn direct(host: &str, port: u16, keepalive: bool) -> Result<TcpStream, SshError> {
     let unknown = SshError::Io {
         kind: IoKind::UnknownHost,
     };
@@ -51,7 +69,19 @@ async fn direct(host: &str, port: u16) -> Result<TcpStream, SshError> {
         .map_err(|_| unknown.clone())?;
     let mut last = unknown;
     for addr in addrs {
-        match TcpStream::connect(addr).await {
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()
+        } else {
+            TcpSocket::new_v6()
+        };
+        let attempt = async {
+            let socket = socket?;
+            if keepalive {
+                socket.set_keepalive(true)?;
+            }
+            socket.connect(addr).await
+        };
+        match attempt.await {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e.into(),
         }
@@ -63,7 +93,6 @@ async fn through_gateway(
     host: &str,
     port: u16,
     ticket: &DialTicket,
-    connect_timeout: Duration,
 ) -> Result<TcpStream, SshError> {
     let addr = ticket
         .host
@@ -71,7 +100,7 @@ async fn through_gateway(
         .ok()
         .filter(IpAddr::is_loopback)
         .ok_or_else(|| SshError::protocol("invalid local gateway"))?;
-    let mut stream = timeout(connect_timeout, TcpStream::connect((addr, ticket.port))).await??;
+    let mut stream = timeout(CONNECT_TIMEOUT, TcpStream::connect((addr, ticket.port))).await??;
     timeout(SOCKS_TIMEOUT, handshake(&mut stream, host, port, ticket)).await??;
     Ok(stream)
 }
@@ -156,6 +185,73 @@ async fn handshake(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Credential, HostKeyInfo, HostKeyVerdict};
+    use std::sync::Mutex;
+
+    /// Records the hooks a first hop asks, in order.
+    struct Recorder {
+        asked: Mutex<Vec<&'static str>>,
+        refuse: bool,
+    }
+    impl AsyncHooks for Recorder {
+        fn before_dial(&self, hop: Hop) -> Hook<()> {
+            assert_eq!(hop, Hop::Jump);
+            self.asked.lock().unwrap().push("before_dial");
+            let refuse = self.refuse;
+            Box::pin(async move {
+                if refuse {
+                    Err(SshError::Callback)
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn open_dial(&self, hop: Hop) -> Hook<Option<GatewayLease>> {
+            assert_eq!(hop, Hop::Jump);
+            self.asked.lock().unwrap().push("open_dial");
+            Box::pin(async { Ok(None) })
+        }
+        fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+            unreachable!("a direct dial has no ticket")
+        }
+        fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+            unreachable!()
+        }
+        fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+            unreachable!()
+        }
+        fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn first_hop_asks_before_dialing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hooks = Recorder {
+            asked: Mutex::new(Vec::new()),
+            refuse: true,
+        };
+        let refused =
+            crate::runtime::block_on(first_hop(&hooks, Hop::Jump, "127.0.0.1", port, true));
+        assert_eq!(refused.err(), Some(SshError::Callback));
+        assert_eq!(*hooks.asked.lock().unwrap(), ["before_dial"]);
+        // Nothing was dialed after the refusal.
+        assert!(listener.accept().is_err());
+        let hooks = Recorder {
+            asked: Mutex::new(Vec::new()),
+            refuse: false,
+        };
+        let stream =
+            crate::runtime::block_on(first_hop(&hooks, Hop::Jump, "127.0.0.1", port, true))
+                .unwrap();
+        assert!(stream.nodelay().unwrap());
+        assert_eq!(*hooks.asked.lock().unwrap(), ["before_dial", "open_dial"]);
+        listener.set_nonblocking(false).unwrap();
+        assert_eq!(listener.accept().unwrap().1, stream.local_addr().unwrap());
+    }
 
     #[test]
     fn names_stay_unresolved_and_literals_use_binary_addresses() {
