@@ -173,6 +173,21 @@ class KernelTerminalTest {
             assertEquals(HeldRoute.NONE, heldRoute(true, TextAction.COPY, record.selectionKind(), free = false))
             assertEquals(HeldRoute.RANGE, heldRoute(false, TextAction.COPY, record.selectionKind(), free = true))
             assertEquals(HeldRoute.HIT, heldRoute(true, TextAction.COPY, 2, free = false))
+            // A search target is placed only on the screen and history generation it was found in, once the projection
+            // has caught up with it, and while its row has not scrolled out.
+            val at = com.briqt.moke.core.uniffi.VtBasis(false, 3, 2, 100)
+            fun placed(now: com.briqt.moke.core.uniffi.VtBasis, row: Int = -5, version: Long = 7) =
+                KernelScreen.place(at, version, row, now, 9, 50, 24).let { it.placement to it.row }
+            val place = com.termux.terminal.TerminalEngine.Search.PLACE
+            val wait = com.termux.terminal.TerminalEngine.Search.WAIT
+            val gone = com.termux.terminal.TerminalEngine.Search.GONE
+            assertEquals(place to -9, placed(at.copy(shift = 104)))
+            assertEquals(wait, placed(at, version = 10).first)
+            assertEquals(gone, placed(at.copy(historyGeneration = 3)).first)
+            assertEquals(gone, placed(at.copy(screenEpoch = 4)).first)
+            assertEquals(gone, placed(at.copy(alternate = true)).first)
+            assertEquals(place to -50, placed(at.copy(shift = 101), row = -49))
+            assertEquals(gone, placed(at.copy(shift = 101), row = -50).first)
             assertEquals(HeldRoute.NONE, heldRoute(true, TextAction.OPEN, 2, free = true))
             // The menu checks a paste while the selection stands, then closes it and pastes as approved.
             var closed = false
@@ -211,7 +226,8 @@ class KernelTerminalTest {
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Closed() })
             val entered = CompletableDeferred<Unit>()
             val resume = CompletableDeferred<Unit>()
-            assertTrue(current.dispatch { entered.complete(Unit); resume.await() })
+            var native: com.briqt.moke.core.uniffi.TerminalHandle? = null
+            assertTrue(current.dispatch { native = it; entered.complete(Unit); resume.await() })
             try {
                 until("pump suspended") { entered.isCompleted }
                 repeat(256) { assertTrue(current.dispatch {}) }
@@ -236,13 +252,34 @@ class KernelTerminalTest {
                 screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
                 screen.visibleText(0).contains("TAIL")
             }
-            // Search pages through the long history as the view polls it, without frames drawn in between, and
-            // targets the row that shows the newest match.
+            // Search pages through the long history as the view polls it, without frames drawn in between. Before
+            // every poll a projection reports newer text: the completed pass is still delivered with its count and
+            // focus, its target is the row that shows the newest match, and a pass for the newer text is due.
+            val handle = checkNotNull(native)
+            val projected = handle.next(0uL).let { it.copy(gap = false, update = it.update.copy(events = emptyList())) }
+            val newer = projected.copy(update = projected.update.copy(textVersion = projected.update.textVersion + 1,
+                searchRefreshNeeded = true))
             var found: com.termux.terminal.TerminalEngine.Search? = null
-            until("search over long history") { screen.search("TAIL").also { found = it }.complete() }
+            until("search over long history while changes arrive") {
+                screen.project(handle, newer)
+                screen.search("TAIL").also { found = it }.complete()
+            }
             val result = checkNotNull(found)
             assertTrue(result.count() > 0)
+            assertEquals(com.termux.terminal.TerminalEngine.Search.PLACE, result.placement(result.focus()))
             assertEquals(screen.visibleText(0).lines().indexOfLast { it.contains("TAIL") }, result.firstRow(result.focus()))
+            assertTrue(screen.needsSearchRefresh())
+            // A report at the text version a pass covered needs no further pass.
+            val covered = projected.copy(update = projected.update.copy(searchRefreshNeeded = true))
+            until("search with covered changes") { screen.project(handle, covered); screen.search("TAI").complete() }
+            assertFalse(screen.needsSearchRefresh())
+            screen.project(handle, projected)
+            // A query too large to search stops and clears instead of starting again every frame.
+            val oversized = "x".repeat(32769)
+            until("oversized query stops") { screen.search(oversized).complete() }
+            assertEquals(0, screen.search(oversized).count())
+            assertFalse(screen.needsSearchRefresh())
+            screen.clearSearch()
             next.updateSize(82, 25, 8, 16)
             screen.resetPalette()
             until("resize retained screen") {
