@@ -234,17 +234,8 @@ impl Port {
         reservation: crate::files::local::Reservation,
         lane: crate::files::local::Lane,
     ) -> Result<Option<crate::files::local::Descriptor>, Closed> {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        self.dispatch(move |l, _| {
-            if !l.adopt_offer(handoff.op, handoff.resource) {
-                return None;
-            }
-            // SAFETY: `Handoff::new` bound this descriptor to the delivered
-            // offer; converting that offer leaves the kernel its only owner.
-            let fd = unsafe { OwnedFd::from_raw_fd(handoff.fd) };
-            Some(crate::files::local::Descriptor::adopt(fd, reservation, lane))
-        })
-        .await
+        self.dispatch(move |l, _| handoff.adopt(l, reservation, lane))
+            .await
     }
     /// Dispatch samples the suspend-aware clock and expires requests before each job.
     pub async fn resume(&self) -> Result<(), Closed> {

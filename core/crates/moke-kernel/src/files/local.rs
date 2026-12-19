@@ -8,7 +8,7 @@
 //! until the descriptor is actually closed.
 use super::fault::FileError;
 use crate::{
-    control::OperationId,
+    control::{Ledger, OperationId},
     executor::{Cleanup, Guard, Owner},
 };
 use moke_domain::PreviewFormat;
@@ -16,7 +16,7 @@ use std::{
     fs::File,
     future::Future,
     io,
-    os::fd::{OwnedFd, RawFd},
+    os::fd::{FromRawFd, OwnedFd, RawFd},
     sync::Arc,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -74,12 +74,19 @@ pub struct Reservation {
 }
 
 /// One descriptor the host detached and handed over with the offer of one
-/// request. It owns nothing: only the conversion of that offer does.
+/// request. It owns nothing until [Self::adopt] converts that offer.
 pub struct Handoff {
-    pub(crate) op: OperationId,
-    pub(crate) resource: u64,
-    pub(crate) fd: RawFd,
+    op: OperationId,
+    resource: u64,
+    fd: RawFd,
 }
+
+/// Whether a handoff can carry `fd` for `resource`: any open descriptor
+/// number, and a resource the host named.
+fn carries(resource: u64, fd: RawFd) -> bool {
+    fd >= 0 && resource != 0
+}
+
 impl Handoff {
     /// `None` for a descriptor or resource number no handoff can carry.
     ///
@@ -93,8 +100,27 @@ impl Handoff {
         not(test),
         expect(dead_code, reason = "The local file requests construct it.")
     )]
-    pub(crate) unsafe fn new(op: OperationId, resource: u64, fd: RawFd) -> Option<Self> {
-        (fd >= 0 && resource != 0).then_some(Self { op, resource, fd })
+    unsafe fn new(op: OperationId, resource: u64, fd: RawFd) -> Option<Self> {
+        carries(resource, fd).then_some(Self { op, resource, fd })
+    }
+
+    /// Converts the offer this handoff names and takes its descriptor, in the
+    /// one ledger action that decides who owns it. `None` when that offer is
+    /// closed or names another resource: the host keeps the descriptor.
+    pub(crate) fn adopt(
+        self,
+        ledger: &mut Ledger,
+        reservation: Reservation,
+        lane: Lane,
+    ) -> Option<Descriptor> {
+        if !ledger.adopt_offer(self.op, self.resource) {
+            return None;
+        }
+        // SAFETY: only `new` builds a handoff, binding this descriptor to the
+        // delivered offer; converting that offer leaves the kernel its only
+        // owner, and `self` is consumed here.
+        let fd = unsafe { OwnedFd::from_raw_fd(self.fd) };
+        Some(Descriptor::adopt(fd, reservation, lane))
     }
 }
 
@@ -293,12 +319,9 @@ mod tests {
 
     #[test]
     fn a_handoff_carries_any_open_descriptor_number() {
-        // SAFETY: none of these is adopted; no descriptor is touched.
-        unsafe {
-            assert!(Handoff::new(ROOT, 5, 0).is_some());
-            assert!(Handoff::new(ROOT, 5, -1).is_none());
-            assert!(Handoff::new(ROOT, 0, 3).is_none());
-        }
+        assert!(carries(5, 0));
+        assert!(!carries(5, -1));
+        assert!(!carries(0, 3));
     }
 
     #[tokio::test(start_paused = true)]
@@ -318,7 +341,11 @@ mod tests {
         let (mut child, id) = offer(&port, 5, &mut seen).await;
         let (handed, fd) = handoff(child.op, 5);
         let reservation = lane.reserve(&owner).unwrap();
-        let descriptor = port.adopt(handed, reservation, lane.clone()).await.unwrap().unwrap();
+        let descriptor = port
+            .adopt(handed, reservation, lane.clone())
+            .await
+            .unwrap()
+            .unwrap();
         child.armed = false;
         drop(child);
         drop(descriptor);
@@ -334,7 +361,9 @@ mod tests {
         {
             let reservation = lane.reserve(&owner).unwrap();
             let mut adopting = Box::pin(port.adopt(handed, reservation, lane.clone()));
-            let polled = adopting.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            let polled = adopting
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending());
         }
         // The caller's armed request now cancels: after the conversion it is a no-op.
@@ -351,7 +380,9 @@ mod tests {
         {
             let reservation = lane.reserve(&owner).unwrap();
             let mut adopting = Box::pin(port.adopt(handed, reservation, lane.clone()));
-            let polled = adopting.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            let polled = adopting
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending());
             // The ledger runs jobs in order: the answer is now in the channel.
             port.operation(child.op).await.unwrap();
@@ -367,7 +398,12 @@ mod tests {
         let (child, id) = offer(&port, 8, &mut seen).await;
         let (handed, fd) = handoff(child.op, 9);
         let reservation = lane.reserve(&owner).unwrap();
-        assert!(port.adopt(handed, reservation, lane.clone()).await.unwrap().is_none());
+        assert!(
+            port.adopt(handed, reservation, lane.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
         drop(child);
         drain(&port, &mut seen).await;
         assert_eq!(released(&seen, id), 1);
@@ -380,7 +416,12 @@ mod tests {
         port.cancel(child.op).await.unwrap();
         let (handed, fd) = handoff(child.op, 10);
         let reservation = lane.reserve(&owner).unwrap();
-        assert!(port.adopt(handed, reservation, lane.clone()).await.unwrap().is_none());
+        assert!(
+            port.adopt(handed, reservation, lane.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
         drop(child);
         drain(&port, &mut seen).await;
         assert_eq!(released(&seen, id), 1);
@@ -392,7 +433,10 @@ mod tests {
                 _ => false,
             })
             .collect();
-        assert!(matches!(order.as_slice(), [Notice::Release { .. }, Notice::Terminal { .. }]));
+        assert!(matches!(
+            order.as_slice(),
+            [Notice::Release { .. }, Notice::Terminal { .. }]
+        ));
         // SAFETY: the host closes what it still owns.
         drop(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) });
         requests.push(id);
@@ -413,9 +457,15 @@ mod tests {
         let _ = asking.await;
         port.cancel(id.owner).await.unwrap();
         assert_eq!(
-            port.host_answer(id, HostAnswer::Relay { resource: 11, port: 1 })
-                .await
-                .unwrap(),
+            port.host_answer(
+                id,
+                HostAnswer::Relay {
+                    resource: 11,
+                    port: 1
+                }
+            )
+            .await
+            .unwrap(),
             Decision::Rejected
         );
         drain(&port, &mut seen).await;
@@ -483,7 +533,11 @@ mod tests {
             }),
         );
         let (a, _) = UnixStream::pair().unwrap();
-        let descriptor = Descriptor::adopt(OwnedFd::from(a), lane.reserve(&owner).unwrap(), lane.clone());
+        let descriptor = Descriptor::adopt(
+            OwnedFd::from(a),
+            lane.reserve(&owner).unwrap(),
+            lane.clone(),
+        );
         assert!(descriptor.close(false).is_err());
         let lane = Lane::new(pools.cleanup().clone());
         let (a, _) = UnixStream::pair().unwrap();
