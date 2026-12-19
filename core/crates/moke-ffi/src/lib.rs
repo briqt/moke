@@ -59,6 +59,8 @@ pub use transfer_plan::*;
 uniffi::setup_scaffolding!("moke_core");
 
 #[cfg(feature = "vt")]
+mod forward;
+#[cfg(feature = "vt")]
 mod local;
 #[cfg(feature = "vt")]
 mod mosh;
