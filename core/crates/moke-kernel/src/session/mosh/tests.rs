@@ -724,6 +724,58 @@ mod control {
         assert_eq!(conn.closes.load(Ordering::Acquire), 1);
     }
 
+    /// Polls `future` on this thread, which has no runtime of its own.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::park();
+        }
+    }
+
+    #[test]
+    fn a_caller_without_a_runtime_connects_a_cold_slot_on_the_slot_runtime() {
+        let kernel = crate::Kernel::new();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let counted = dials.clone();
+        let slot: Arc<Slot<Fake>> = Slot::new(
+            Box::new(move || {
+                let counted = counted.clone();
+                Box::pin(async move {
+                    // Connecting needs the runtime's timers.
+                    tokio::time::timeout(Duration::from_secs(60), std::future::ready(()))
+                        .await
+                        .ok()?;
+                    counted.fetch_add(1, Ordering::AcqRel);
+                    let conn = Arc::new(Fake::default());
+                    conn.release.send_replace(true);
+                    Some(conn)
+                })
+            }),
+            8,
+            Duration::from_secs(45),
+            kernel.handle().clone(),
+        );
+        let (conn, hold) = block_on(slot.borrow()).unwrap();
+        assert!(Arc::ptr_eq(&conn, &slot.current().unwrap()));
+        drop(hold);
+        // A retired connection is dialed again for a command just the same.
+        slot.current().unwrap().close();
+        assert_eq!(block_on(slot.run("x".into())).as_deref(), Some("x"));
+        assert_eq!(dials.load(Ordering::Acquire), 2);
+        slot.close();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_connection_that_arrives_after_closing_is_closed() {
         let (dials, seen) = watch::channel(Vec::new());

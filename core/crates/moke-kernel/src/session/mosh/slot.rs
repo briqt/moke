@@ -6,6 +6,7 @@
 use crate::session::{Hold, Io, Lend};
 use moke_ssh::{ExecOutcome, SshError, SshSession};
 use std::{
+    future::Future,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -245,7 +246,37 @@ impl<C: Conn> Slot<C> {
         conn.close();
     }
 
-    pub(crate) async fn run(&self, script: String) -> Option<String> {
+    /// Runs `work` on the slot's runtime, whatever context the caller polls
+    /// from. Dropping the wait cancels the work; a result nobody takes any
+    /// more is released there.
+    async fn on_runtime<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Option<T>> + Send + 'static,
+    ) -> Option<T> {
+        struct Abort<T>(tokio::task::JoinHandle<T>);
+        impl<T> Drop for Abort<T> {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let mut task = Abort(self.handle.spawn(work));
+        (&mut task.0).await.ok().flatten()
+    }
+
+    /// Runs one command, connecting first when needed.
+    pub(crate) async fn run(self: &Arc<Self>, script: String) -> Option<String> {
+        let me = self.clone();
+        self.on_runtime(async move { me.run_here(script).await })
+            .await
+    }
+
+    /// A connection to forward through, connecting first when needed.
+    pub(crate) async fn borrow(self: &Arc<Self>) -> Option<(Arc<C>, Hold)> {
+        let me = self.clone();
+        self.on_runtime(async move { me.borrow_here().await }).await
+    }
+
+    async fn run_here(&self, script: String) -> Option<String> {
         struct Busy<'a, C: Conn>(&'a Slot<C>);
         impl<C: Conn> Drop for Busy<'_, C> {
             fn drop(&mut self) {
@@ -272,7 +303,7 @@ impl<C: Conn> Slot<C> {
         }
     }
 
-    pub(crate) async fn borrow(&self) -> Option<(Arc<C>, Hold)> {
+    async fn borrow_here(&self) -> Option<(Arc<C>, Hold)> {
         struct Holding<C: Conn> {
             slot: Weak<Slot<C>>,
             conn: Arc<C>,
