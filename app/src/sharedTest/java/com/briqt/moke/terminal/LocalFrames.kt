@@ -21,11 +21,23 @@ internal class LocalFrames private constructor(
     val id: String = (session.emulator as KernelScreen).id
     private val reader = VtFrameReader()
 
-    fun request(binding: Long = 1, base: Long = 0) = VtFrameRequest(id, binding, binding, 0, 0u, base, 0, 0u)
+    fun request(binding: Long = 1, base: Long = 0, top: Int = 0, fraction: Float = 0f) =
+        VtFrameRequest(id, binding, binding, top, (fraction * 65536).toInt().toUShort(), base, 0, 0u)
 
-    /** A complete frame, delta from [base] when given. */
-    suspend fun read(base: VtFrame? = null, binding: Long = 1): VtFrame =
-        reader.read(request(binding, base?.stamp?.frameId ?: 0), base) { handle.framePart(it) }
+    /** A complete frame from row [top] scrolled by [fraction] of a row, delta from [base] when given. */
+    suspend fun read(base: VtFrame? = null, binding: Long = 1, top: Int = 0, fraction: Float = 0f): VtFrame =
+        reader.read(request(binding, base?.stamp?.frameId ?: 0, top, fraction), base) { handle.framePart(it) }
+
+    /** Waits until the session is ready and its title is [title]. */
+    suspend fun titled(title: String) {
+        var after = 0uL
+        while (true) {
+            val projection = handle.next(after)
+            after = projection.through
+            if (projection.established && projection.title == title) return
+            settle()
+        }
+    }
 
     /** Waits until the session is ready and a full frame shows [shown]. */
     suspend fun until(shown: (VtFrame) -> Boolean): VtFrame {

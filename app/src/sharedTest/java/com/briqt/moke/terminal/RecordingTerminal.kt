@@ -23,6 +23,9 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
     @Volatile var resizes = 0
     /** What [insert] answers, as the kernel would once it took or refused the insertion. */
     @Volatile var accepts = false
+    private val typing = StringBuilder()
+    /** Typed characters and literal writes, as text in the order they came. */
+    val typed: String get() = synchronized(typing) { typing.toString() }
 
     override val owner = KernelOwner()
     override fun text() = TerminalText("", "", emptyMap(), "", "", "", "", "", "")
@@ -32,13 +35,18 @@ internal open class RecordingTerminal(context: Context) : KernelTerminal(context
 
     override fun send(input: VtInput, count: Int, token: ULong?, mode: Long) {
         repeat(count) { sent += input }
+        if (input is VtInput.Character) synchronized(typing) { repeat(count) { typing.appendCodePoint(input.scalar.toInt()) } }
     }
     override fun submit(text: String, enter: Boolean) { submitted += text to enter }
     override suspend fun insert(text: String, expected: TerminalContext?): Boolean {
         inserted += text to expected
         return accepts
     }
-    override fun write(data: ByteArray, offset: Int, count: Int) { written += data.copyOfRange(offset, offset + count) }
+    override fun write(data: ByteArray, offset: Int, count: Int) {
+        val bytes = data.copyOfRange(offset, offset + count)
+        written += bytes
+        synchronized(typing) { typing.append(bytes.decodeToString()) }
+    }
 
     /** The text of every paste intent so far, in order. */
     fun pasted(): List<String> = sent.filterIsInstance<VtInput.Paste>().map { it.text }
