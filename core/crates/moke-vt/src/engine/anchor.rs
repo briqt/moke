@@ -120,7 +120,10 @@ pub struct Origin {
     pub point: Point,
     pub basis: Basis,
     pub mark: u64,
+    /// Bounded where the press found unproven rows, at the same rows.
     pub window: RecognitionWindow,
+    pub cut_above: bool,
+    pub cut_below: bool,
     session: String,
     version: i64,
     grid: (u16, u16),
@@ -253,8 +256,13 @@ pub(super) struct Anchor {
     pub id: i64,
     pub revision: i64,
     pub kind: Kind,
+    /// The touched cell of a hit, or the first cell of a range.
     pub touch: Point,
     pub mark: u64,
+    /// Rows the press window kept above and below the touch where it was cut
+    /// at an unproven row. Recognizing the hit again stays within them.
+    pub above: Option<u32>,
+    pub below: Option<u32>,
 }
 /// Per selected span: its content digest and whether it was verified while
 /// already in history, after which it can no longer change.
@@ -656,17 +664,31 @@ impl Terminal {
             placed.push(Span { row, start, end });
         }
         let proofs = self.prove_spans(&placed)?;
+        let hit = kind != Kind::Range;
+        let last = probe.window.first + probe.digests.len() as i32 - 1;
+        let above = (hit && probe.cut_above).then(|| (probe.point.row - probe.window.first) as u32);
+        let below = (hit && probe.cut_below).then(|| (last - probe.point.row) as u32);
+        let touch = if hit {
+            Point {
+                row: probe.point.row - delta,
+                col: probe.point.col,
+            }
+        } else {
+            Point {
+                row: placed[0].row,
+                col: placed[0].start,
+            }
+        };
         let f = &mut self.frames;
         f.selections.next_id += 1;
         let anchor = Anchor {
             id: f.selections.next_id,
             revision: 1,
             kind,
-            touch: Point {
-                row: probe.point.row - delta,
-                col: probe.point.col,
-            },
-            mark: if kind == Kind::Range { 0 } else { mark },
+            touch,
+            mark: if hit { mark } else { 0 },
+            above,
+            below,
         };
         f.overlays.install(placed, proofs, anchor);
         f.selections.checked = f.text_version;
@@ -786,29 +808,38 @@ impl Terminal {
         }
         let spans = self.range(a, b)?;
         let old = &f.overlays.selected;
+        let anchor = f.overlays.anchor.expect("checked above");
+        if spans == *old && anchor.kind == Kind::Range {
+            return Ok(Outcome::Done(self.held()));
+        }
+        // Both lists are ordered by row: walk the old spans once.
+        let mut next = 0;
         for span in &spans {
-            let covered = old
-                .iter()
-                .filter(|o| o.row == span.row)
-                .map(|o| (o.start, o.end));
-            if gains(covered, span.start, span.end) && !self.proven(&relation, span.row, None)? {
+            while old.get(next).is_some_and(|o| o.row < span.row) {
+                next += 1;
+            }
+            let same = old[next..].iter().take_while(|o| o.row == span.row);
+            if gains(same.map(|o| (o.start, o.end)), span.start, span.end)
+                && !self.proven(&relation, span.row, None)?
+            {
                 return Ok(Rejected(Reject::Changed));
             }
         }
-        let anchor = f.overlays.anchor.expect("checked above");
-        if spans != *old || anchor.kind != Kind::Range {
-            let proofs = self.prove_spans(&spans)?;
-            let f = &mut self.frames;
-            let anchor = Anchor {
-                revision: anchor.revision + 1,
-                kind: Kind::Range,
-                mark: 0,
-                ..anchor
-            };
-            f.overlays.install(spans, proofs, anchor);
-            f.selections.checked = f.text_version;
-            f.redraw();
-        }
+        let proofs = self.prove_spans(&spans)?;
+        let f = &mut self.frames;
+        // A range no longer depends on the original hit; it follows its first cell.
+        let anchor = Anchor {
+            revision: anchor.revision + 1,
+            kind: Kind::Range,
+            touch: a,
+            mark: 0,
+            above: None,
+            below: None,
+            ..anchor
+        };
+        f.overlays.install(spans, proofs, anchor);
+        f.selections.checked = f.text_version;
+        f.redraw();
         Ok(Outcome::Done(self.held()))
     }
 
@@ -863,7 +894,14 @@ impl Terminal {
             return Ok(Outcome::Rejected(r));
         }
         let anchor = self.frames.overlays.anchor.expect("identified");
-        let (first, end) = self.bounds(anchor.touch)?;
+        let (mut first, mut end) = self.bounds(anchor.touch)?;
+        let touch = anchor.touch.row;
+        if let Some(n) = anchor.above {
+            first = first.max(touch.saturating_sub_unsigned(n));
+        }
+        if let Some(n) = anchor.below {
+            end = end.min(touch.saturating_add_unsigned(n).saturating_add(1));
+        }
         let mut budget = 8 << 20;
         let mut table = Table::default();
         let rows = (first..end)
@@ -882,6 +920,8 @@ impl Terminal {
                 rows,
                 links: table.targets,
             },
+            cut_above: anchor.above.is_some(),
+            cut_below: anchor.below.is_some(),
             session: self.frames.session.clone().unwrap_or_default(),
             version: self.frames.text_version,
             grid: (self.size.cols, self.size.rows),

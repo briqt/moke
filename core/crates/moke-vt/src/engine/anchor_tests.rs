@@ -232,6 +232,33 @@ fn drags_need_proof_for_every_row_that_gains_cells() {
     let moved = done(t.drag_selection(B, 2, h.id, true, at(&a, 1, 2)).unwrap());
     assert_eq!(spans(&t), Some(vec![span(1, 2, 6)]));
     assert_eq!(done(text(&mut t, moved)), "ijkl");
+
+    // A range follows its own first cell, not the cell first pressed.
+    let mut t = Terminal::new(
+        Size {
+            cols: 20,
+            rows: 4,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        6,
+    )
+    .unwrap();
+    t.feed(b"r0\r\nr1\r\nr2\r\nr3").unwrap();
+    let a = shot(&mut t);
+    let h = select(&mut t, 1, at(&a, 0, 0), 0, 2);
+    done(t.drag_selection(B, 2, h.id, false, at(&a, 2, 1)).unwrap());
+    let moved = done(t.drag_selection(B, 3, h.id, true, at(&a, 1, 0)).unwrap());
+    // Unmoved handles change nothing.
+    assert_eq!(
+        done(t.drag_selection(B, 4, h.id, true, at(&a, 1, 0)).unwrap()),
+        moved
+    );
+    t.feed(b"\r\n\r\n\r\n").unwrap();
+    assert_eq!(spans(&t), Some(vec![span(-2, 0, 20), span(-1, 0, 2)]));
+    assert_eq!(done(text(&mut t, moved)), "r1\nr2");
+    t.feed(b"\r\n").unwrap();
+    assert!(spans(&t).is_none());
 }
 
 #[test]
@@ -558,6 +585,16 @@ fn identities_watermarks_and_origins() {
         assert!(decode(&bytes, None).is_err());
         bytes[0][at] = saved;
     }
+    // A corrupt history depth is refused before the record is checked against it.
+    let depth = super::super::wire::HEADER - 33 + next.stamp().session_id.len() - 1050;
+    let saved: [u8; 4] = bytes[0][depth..depth + 4].try_into().unwrap();
+    assert_eq!(
+        i32::from_le_bytes(saved),
+        decode(&bytes, None).unwrap().meta.history
+    );
+    bytes[0][depth..depth + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+    assert!(decode(&bytes, None).is_err());
+    bytes[0][depth..depth + 4].copy_from_slice(&saved);
     t.confirm_frame(next.stamp()).unwrap();
 
     // A drag advances the revision; the old pair no longer names it.

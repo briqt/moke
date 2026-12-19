@@ -114,20 +114,6 @@ impl<'a> Reader<'a> {
                 [self.int()?, self.int()?, self.int()?, self.int()?],
             ),
         };
-        let (id, revision, kind, [top, left, bottom, right]) = meta.selection;
-        let row = -meta.history..stamp.terminal_rows;
-        let col = 0..stamp.columns;
-        check(if id == 0 {
-            meta.selection == (0, 0, 0, [0; 4])
-        } else {
-            revision > 0
-                && (1..=3).contains(&kind)
-                && row.contains(&top)
-                && row.contains(&bottom)
-                && col.contains(&left)
-                && col.contains(&right)
-                && (top, left) <= (bottom, right)
-        })?;
         check(
             (2..=65535).contains(&stamp.columns)
                 && (2..=50000).contains(&stamp.terminal_rows)
@@ -142,6 +128,21 @@ impl<'a> Reader<'a> {
                 && meta.cursor.2 <= 2
                 && (16..32).contains(&meta.flags),
         )?;
+        // After the history depth is known to be in range.
+        let (id, revision, kind, [top, left, bottom, right]) = meta.selection;
+        let row = -meta.history..stamp.terminal_rows;
+        let col = 0..stamp.columns;
+        check(if id == 0 {
+            meta.selection == (0, 0, 0, [0; 4])
+        } else {
+            revision > 0
+                && (1..=3).contains(&kind)
+                && row.contains(&top)
+                && row.contains(&bottom)
+                && col.contains(&left)
+                && col.contains(&right)
+                && (top, left) <= (bottom, right)
+        })?;
         Ok((stamp, meta))
     }
 

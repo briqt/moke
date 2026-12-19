@@ -122,6 +122,12 @@ fn actions(l: &Local, serial: u64, cell: VtFrameCell, evidence: VtEvidence) -> V
     let (_, hit) = selected(run(press(l, serial, cell, true, CAPS, evidence)));
     hit.expect("a hit").actions
 }
+fn acted(l: &Local, held: VtHeld, evidence: VtEvidence) -> TextHit {
+    match run(act(l, 1, held.id, held.revision, CAPS, evidence)).unwrap() {
+        VtAct::Hit { hit, .. } => hit,
+        VtAct::Rejected { reason } => panic!("rejected: {reason:?}"),
+    }
+}
 
 #[test]
 fn hits_next_to_unproven_rows_only_copy() {
@@ -130,21 +136,72 @@ fn hits_next_to_unproven_rows_only_copy() {
     let l = Local::new(32, 4, url.as_bytes());
     let frame = l.shot();
     l.feed(b"\x1b[2;1Hbbbbbbbb");
-    let (_, hit) = selected(run(press(&l, 1, at(frame, 0, 3), true, CAPS, none())));
-    if let Some(hit) = hit {
-        assert!(!hit.url.unwrap_or_default().contains('b'));
-        assert!(!hit.copy_text.contains('b'));
-        assert!(!hit.actions.contains(&TextAction::Open));
-    }
-    // Only a hit on the row next to the cut loses its actions.
+    let (held, hit) = selected(run(press(&l, 1, at(frame, 0, 3), true, CAPS, none())));
+    let hit = hit.expect("a hit");
+    assert!(!hit.url.as_deref().unwrap_or_default().contains('b'));
+    assert!(!hit.copy_text.contains('b'));
+    assert!(!hit.actions.contains(&TextAction::Open));
+    // Acting stays within the rows the press proved: it never reaches the new continuation.
+    let again = acted(&l, held, none());
+    assert_eq!((again.copy_text, again.url), (hit.copy_text, hit.url));
+    assert!(!again.actions.contains(&TextAction::Open));
+
+    // Only a hit on the row next to the cut loses its actions, and keeps them when acting.
     for (changed, open) in [(2, false), (3, true)] {
         let l = Local::new(32, 4, b"https://example.org/x\r\nnext\r\nmore");
         let frame = l.shot();
         l.feed(format!("\x1b[{changed};1HXXXX").as_bytes());
-        let found = actions(&l, 1, at(frame, 0, 3), none());
+        let (held, hit) = selected(run(press(&l, 1, at(frame, 0, 3), true, CAPS, none())));
+        let found = hit.expect("a hit").actions;
         assert_eq!(found.contains(&TextAction::Open), open, "row {changed}");
         assert!(found.contains(&TextAction::CopyLink), "{found:?}");
+        let again = acted(&l, held, none());
+        assert_eq!(again.url.as_deref(), Some("https://example.org/x"));
+        assert_eq!(again.actions, found, "row {changed}");
     }
+    // The same above the touch.
+    let l = Local::new(32, 4, b"prev\r\nhttps://example.org/x\r\nnext");
+    let frame = l.shot();
+    l.feed(b"\x1b[1;1HXXXX");
+    let (held, hit) = selected(run(press(&l, 1, at(frame, 1, 3), true, CAPS, none())));
+    let found = hit.expect("a hit").actions;
+    assert!(!found.contains(&TextAction::Open), "{found:?}");
+    assert_eq!(acted(&l, held, none()).actions, found);
+}
+
+#[test]
+fn a_cut_window_cannot_show_a_single_pane() {
+    // A rule of box drawing below the path may be a pane border.
+    let screen = "src/main.rs\r\nplain text\r\n\u{2500}\u{2500}\u{2500}\u{2500}";
+    let pane = |l: &Local| evidence(vec![dir(0, 1, true)], Some(l.basis()));
+    let l = Local::new(32, 4, screen.as_bytes());
+    let frame = l.shot();
+    assert!(!actions(&l, 1, at(frame, 0, 2), pane(&l)).contains(&TextAction::Preview));
+    // Erased after drawing, the rule row is unproven and cuts the window above it.
+    l.feed(b"\x1b[3;1H\x1b[2K");
+    let (held, hit) = selected(run(press(&l, 2, at(frame, 0, 2), true, CAPS, pane(&l))));
+    assert!(!hit.expect("a hit").actions.contains(&TextAction::Preview));
+    assert!(
+        !acted(&l, held, pane(&l))
+            .actions
+            .contains(&TextAction::Preview)
+    );
+    // A closed interval of reported directories does not depend on panes.
+    let closed = evidence(vec![dir(0, 1, false)], Some(l.basis()));
+    let (held, hit) = selected(run(press(
+        &l,
+        3,
+        at(frame, 0, 2),
+        true,
+        CAPS,
+        closed.clone(),
+    )));
+    assert!(hit.expect("a hit").actions.contains(&TextAction::Preview));
+    assert!(
+        acted(&l, held, closed)
+            .actions
+            .contains(&TextAction::Preview)
+    );
 }
 
 #[test]

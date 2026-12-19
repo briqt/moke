@@ -177,6 +177,11 @@ pub(super) fn classify(
     let last = window.first + window.rows.len() as i32 - 1;
     let (above, below) = (context.cut_above, context.cut_below);
     let edge = move |row: i32| (above && row == window.first) || (below && row == last);
+    let mut evidence = evidence;
+    if above || below {
+        // Missing rows cannot show that no pane border is on screen.
+        evidence.directories.retain(|d| !d.single_pane);
+    }
     let mut result = recognize(window, context, p, caps, evidence)?;
     if let Some(hit) = &mut result.hit {
         let candidates = hit.candidates.iter().flat_map(|c| &c.spans);

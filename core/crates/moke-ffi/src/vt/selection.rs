@@ -426,8 +426,8 @@ pub(crate) async fn text<A: Access>(
     })
 }
 
-/// Recognize again where the original hit lies now and act only on the
-/// same hit.
+/// Recognize again where the original hit lies now, within the rows the
+/// press could prove, and act only on the same hit.
 pub(crate) async fn act<A: Access>(
     access: &A,
     binding: i64,
@@ -461,8 +461,8 @@ pub(crate) async fn act<A: Access>(
         },
         columns: columns.into(),
         terminal_rows: rows.into(),
-        cut_above: false,
-        cut_below: false,
+        cut_above: origin.cut_above,
+        cut_below: origin.cut_below,
     };
     let evidence = align(evidence, origin.basis, origin.window.history, rows.into());
     let found = recognize::classify(&origin.window, context, origin.point, caps, evidence)?;
