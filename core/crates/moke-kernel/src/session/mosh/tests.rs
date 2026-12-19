@@ -608,6 +608,8 @@ mod control {
         stall: AtomicBool,
         /// Inbound traffic that arrives while a command waits.
         traffic: AtomicBool,
+        /// Commands that started, each holding its open.
+        started: watch::Sender<usize>,
     }
     impl Conn for Fake {
         fn alive(&self) -> bool {
@@ -626,9 +628,11 @@ mod control {
         fn run(
             self: Arc<Self>,
             script: String,
-            _permit: OwnedSemaphorePermit,
+            permit: OwnedSemaphorePermit,
         ) -> Io<Result<Option<String>, ()>> {
             Box::pin(async move {
+                let _permit = permit;
+                self.started.send_modify(|n| *n += 1);
                 let _ = self.release.subscribe().wait_for(|v| *v).await;
                 if self.traffic.load(Ordering::Acquire) {
                     self.received.fetch_add(1, Ordering::AcqRel);
@@ -722,6 +726,47 @@ mod control {
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert_eq!(conn.closes.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn commands_and_forwards_share_a_bounded_number_of_opens() {
+        let (dials, seen) = watch::channel(Vec::new());
+        let slot = slot(dials, watch::channel(true).1);
+        let conn = Arc::new(Fake::default());
+        conn.traffic.store(true, Ordering::Release);
+        slot.put(conn.clone());
+        let (_, hold) = slot.borrow().await.unwrap();
+        // Eight opens nobody answers, while a forward keeps receiving.
+        let pending: Vec<_> = (0..8)
+            .map(|i| {
+                let slot = slot.clone();
+                tokio::spawn(async move { slot.run(format!("p{i}")).await })
+            })
+            .collect();
+        conn.started.subscribe().wait_for(|n| *n == 8).await.unwrap();
+        let openings = slot.openings();
+        assert_eq!(openings.available_permits(), 0);
+        // A forward and a ninth command are both refused at once.
+        assert!(openings.clone().try_acquire_owned().is_err());
+        let ninth = tokio::time::timeout(Duration::from_secs(1), slot.run("ninth".into())).await;
+        assert_eq!(ninth, Ok(None));
+        assert_eq!(*conn.started.borrow(), 8);
+        // A lost connection gives every open back.
+        conn.stall.store(true, Ordering::Release);
+        conn.close();
+        conn.release.send_replace(true);
+        for task in pending {
+            assert_eq!(task.await.unwrap(), None);
+        }
+        assert_eq!(openings.available_permits(), 8);
+        drop(hold);
+        assert_eq!(slot.run("after".into()).await.as_deref(), Some("after"));
+        // Nothing refused stays busy: the replacement retires when idle.
+        let fresh = seen.borrow()[0].clone();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(46)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(fresh.closes.load(Ordering::Acquire), 1);
     }
 
     /// Polls `future` on this thread, which has no runtime of its own.

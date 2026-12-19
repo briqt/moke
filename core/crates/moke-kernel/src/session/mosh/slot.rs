@@ -291,9 +291,11 @@ impl<C: Conn> Slot<C> {
             state.timer += 1;
         }
         let _busy = Busy(self);
+        // Commands and forwards share the opens; when all are taken the
+        // command is refused instead of waiting.
+        let permit = self.openings.clone().try_acquire_owned().ok()?;
         let conn = self.connection().await?;
         let before = conn.received();
-        let permit = self.openings.clone().acquire_owned().await.ok()?;
         match conn.clone().run(script, permit).await {
             Ok(output) => output,
             Err(()) => {
@@ -344,6 +346,11 @@ impl<C: Conn> Slot<C> {
         Some((conn, hold))
     }
 
+    /// Channel opens shared by commands and forwards on this connection.
+    pub(crate) fn openings(&self) -> Arc<Semaphore> {
+        self.openings.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn current(&self) -> Option<Arc<C>> {
         self.state.lock().unwrap().current.clone()
@@ -358,5 +365,8 @@ impl Lend for Slot<SshSession> {
     fn hold(&self) -> Io<Option<(Arc<SshSession>, Hold)>> {
         let slot = self.me.upgrade();
         Box::pin(async move { slot?.borrow().await })
+    }
+    fn openings(&self) -> Option<Arc<Semaphore>> {
+        Some(Slot::openings(self))
     }
 }
