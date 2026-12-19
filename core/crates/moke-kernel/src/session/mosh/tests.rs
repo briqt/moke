@@ -108,6 +108,24 @@ fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
 }
 
 #[test]
+fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
+    use super::{Booted, finished};
+    let detached = || Some("[mosh-server detached, pid = 4321]\n".to_string());
+    let connect = || Some("MOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA\n".to_string());
+    // Closed without an exit status, or a later command in the start line failed.
+    for status in [None, Some(1)] {
+        let (result, pid) = finished(status, connect(), detached());
+        assert!(matches!(result, Booted::Failed { .. }), "{result:?}");
+        assert_eq!(pid, Some(4321));
+    }
+    let (result, pid) = finished(Some(0), connect(), detached());
+    assert!(matches!(result, Booted::Server { .. }), "{result:?}");
+    assert_eq!(pid, Some(4321));
+    let missing = Some("sh: mosh-server: not found\n".to_string());
+    assert_eq!(finished(Some(127), None, missing), (Booted::Missing, None));
+}
+
+#[test]
 fn a_capture_names_one_valid_identity_for_the_requested_process() {
     let record = format!("__MOKE_MOSH_INSTANCE_V1__|123|1000|{BOOT}|4567|{NONCE}\n");
     assert_eq!(parse_capture(&record, 123, NONCE), Some(identity()));
