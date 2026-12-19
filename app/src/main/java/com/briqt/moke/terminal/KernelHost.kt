@@ -25,7 +25,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
     private var reader: Job? = null
     @Volatile private var running: Kernel? = null
-    private val owners = ConcurrentHashMap<ULong, HostAttempt>()
+    private val owners = ConcurrentHashMap<ULong, KernelOwner>()
     private val network = Dispatchers.IO.limitedParallelism(4)
     private val storage = Dispatchers.IO.limitedParallelism(4)
     private val cleanup = Dispatchers.IO.limitedParallelism(2)
@@ -76,7 +76,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         val epoch = resumes.incrementAndGet().toULong()
         scope.launch {
             kernel.reportResume()
-            for ((serial, owner) in owners) launch {
+            for ((serial, owner) in owners) if (owner is HostAttempt) launch {
                 val op = OperationId(kernel.instance(), serial)
                 kernel.terminal(op)?.use { terminal ->
                     terminal.beginResume(epoch)
@@ -91,7 +91,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
-    suspend fun <T> submit(owner: HostAttempt, block: suspend (Kernel, OperationId) -> T): T {
+    suspend fun <T> submit(owner: KernelOwner, block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
         return producer.withLock {
             val op = OperationId(kernel.instance(), ++serial)
@@ -201,7 +201,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     private fun launchWork(kernel: Kernel, item: Notice.Request) {
         val op = item.id.owner
-        val task = Work(owners[item.source])
+        val task = Work(owners[item.source] as? HostAttempt)
         if (work.putIfAbsent(op, task) != null) return
         scope.launch {
             val owner = task.owner
@@ -381,20 +381,25 @@ internal interface RelayBook {
     fun find(resource: ULong): com.briqt.moke.net.UdpRelay?
 }
 
+/** What the host keeps for one admitted root until the kernel reports its end. */
+internal open class KernelOwner {
+    val terminalAck = CompletableDeferred<Unit>()
+    open fun cancel() {}
+}
+
 internal class HostAttempt(
     internal val app: MokeApplication,
     private val access: ConnectionAccess,
     val binding: ConnectionBinding,
     private val cancelApproval: () -> Unit,
-) {
-    val terminalAck = CompletableDeferred<Unit>()
+) : KernelOwner() {
     private val route = binding.route
     val owner = TailscaleSshAuth.Owner()
     @Volatile var failure: Throwable? = null
     @Volatile private var approval: TailscaleSshAuth.Approval? = null
     @Volatile private var ticket: DialTicket? = null
 
-    fun cancel() {
+    override fun cancel() {
         owner.cancel()
         approval?.close()
     }

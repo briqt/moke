@@ -72,7 +72,7 @@ class TermSession internal constructor(
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
     internal val attachmentInputTracker = AttachmentInputTracker { revision ->
-        if (transport is KernelTransport) transport.paneChanged(revision)
+        if (transport is KernelTerminal) transport.paneChanged(revision)
     }
     private val userInputs = AtomicLong()
     /** Counts the user's own keyboard, extra-key, composer and paste input, never protocol replies. */
@@ -263,7 +263,7 @@ class SessionManager internal constructor(
             else -> sshTransport(host, jumpHost, network, scopeKey.networkEpoch, suppressLogin, onRecovery, command, observer, observeTmux)
         }
         controller.engineId = id
-        val factory = if (transport is KernelTransport) transport else VtEngine
+        val factory = if (transport is KernelTerminal) transport else VtEngine
         val session = TerminalSession(transport, 2000, controller, factory)
         val ts = TermSession(
             id = id, host = host, controller = controller, session = session, transport = transport,
@@ -294,7 +294,7 @@ class SessionManager internal constructor(
                 autoPorts.forEach { ts.forwards?.start(it) }
             }
         }
-        if (transport is KernelTransport) transport.onEstablished = onUp
+        if (transport is KernelTerminal) transport.onEstablished = onUp
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
         controller.canUploadAttachments = { attachmentUploads.canUpload(ts) }

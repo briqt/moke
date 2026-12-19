@@ -13,7 +13,7 @@ import com.briqt.moke.core.uniffi.attachmentName
 import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.terminal.KernelScreen
-import com.briqt.moke.terminal.KernelTransport
+import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.TerminalAlerts
@@ -170,7 +170,7 @@ class AttachmentUploads(
                 val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
                     TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
                     input != null && ts.attachmentInput() == input &&
-                    if (ts.transport is KernelTransport) {
+                    if (ts.transport is KernelTerminal) {
                         context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
                             canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
                     } else tryInsert(ts, paths)
@@ -219,7 +219,7 @@ class AttachmentUploads(
     fun insert(ts: TermSession) {
         val done = ts.attachments.value as? AttachmentStatus.Uploaded ?: return
         if (done.inserted) return
-        if (ts.transport is KernelTransport) {
+        if (ts.transport is KernelTerminal) {
             if (!inserting.add(ts.id)) return
             scope.launch {
                 try {

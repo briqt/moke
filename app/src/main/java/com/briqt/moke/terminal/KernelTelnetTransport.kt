@@ -35,7 +35,7 @@ internal class KernelTelnetTransport(
     override val reportsTmux = false
 
     override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed): Admission =
-        kernel.openTelnet(op, TelnetOpen(seed.id, seed.target, seed.epoch, suppressLogin, seed.text, seed.size,
+        kernel.openTelnet(op, TelnetOpen(seed.id, target, epoch, suppressLogin, seed.text, seed.size,
             seed.cursor, seed.colors, charset.ffi(), backspace.ffi()))
 
     override fun text(): TerminalText {

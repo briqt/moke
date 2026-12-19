@@ -19,7 +19,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.summary
-import com.briqt.moke.terminal.KernelTransport
+import com.briqt.moke.terminal.KernelTerminal
 import com.termux.terminal.TerminalEngine
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSessionClient
@@ -56,7 +56,7 @@ class PreviewTestStorage {
     @Implementation fun decrypt(blob: String) = blob
 }
 
-@Implements(KernelTransport::class, isInAndroidSdk = false)
+@Implements(KernelTerminal::class, isInAndroidSdk = false)
 class PreviewTestShell {
     // These fixtures inject local output and exercise file actions without a remote session.
     @Implementation fun create(events: TerminalOutput, columns: Int, rows: Int, cellWidth: Int, cellHeight: Int,
