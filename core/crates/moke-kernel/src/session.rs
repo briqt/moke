@@ -7,6 +7,7 @@ mod display;
 #[cfg(test)]
 mod fake;
 mod link;
+mod mosh;
 mod ssh;
 mod telnet;
 use crate::{

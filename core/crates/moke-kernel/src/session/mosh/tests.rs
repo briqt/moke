@@ -1,0 +1,589 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Remote rules, the guard in every order, and the client process owner
+//! with real subprocesses.
+use super::guard::{Effect, Event, Guard};
+use super::remote::*;
+
+const NONCE: &str = "0123456789abcdef0123456789abcdef";
+const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const PREFIX: &str = "MOSH_SERVER_NETWORK_TMOUT=86400 mosh-server new -s -c 256 -l LANG=en_US.UTF-8";
+
+fn identity() -> Identity {
+    Identity::new(123, 1000, BOOT, 4567, NONCE).unwrap()
+}
+
+#[test]
+fn the_server_command_marks_the_instance_before_any_child_command() {
+    let marker = format!(" -l MOKE_MOSH_INSTANCE={NONCE}");
+    let tmux = moke_domain::tmux_plan::launch(NONCE, Some("exec bash -l")).unwrap();
+    for (startup, child) in [
+        (None, String::new()),
+        (Some("  "), String::new()),
+        (Some("zsh -l"), " -- zsh -l".into()),
+        (Some(tmux.as_str()), format!(" -- {tmux}")),
+    ] {
+        assert_eq!(
+            server_command(startup, NONCE).unwrap(),
+            format!("{PREFIX}{marker}{child}")
+        );
+    }
+    assert!(server_command(None, "not hex").is_none());
+    assert_eq!(instance_nonce([0xab; 16]), "ab".repeat(16));
+}
+
+#[test]
+fn only_a_complete_connect_line_with_a_port_in_range_is_accepted() {
+    let key = "AbCdEfGhIjKlMnOpQrSt+/";
+    let parsed = |text: &str| parse_connect(text).map(|c| (c.port, c.key.expose().to_string()));
+    assert_eq!(
+        parsed(&format!("motd\r\nMOSH CONNECT 60001 {key}\r\n")),
+        Some((60001, key.into()))
+    );
+    assert_eq!(parsed(&format!("MOSH CONNECT 65535 {key}x")), Some((65535, key.into())));
+    for bad in [
+        format!("MOSH CONNECT 0 {key}"),
+        format!("MOSH CONNECT 65536 {key}"),
+        format!("MOSH CONNECT 123456 {key}"),
+        format!("MOSH CONNECT 60001 {}", &key[1..]),
+        format!("MOSH CONNECT 60001 {}", key.replace('+', "-")),
+        format!("MOSH CONNECT  60001 {key}"),
+    ] {
+        assert_eq!(parsed(&bad), None, "{bad}");
+    }
+    assert_eq!(
+        parsed(&format!("MOSH CONNECT 7 short\nMOSH CONNECT 60002 {key}")),
+        Some((60002, key.into()))
+    );
+    let stderr = "\nmosh-server (mosh 1.4.0) [build mosh 1.4.0]\n\n[mosh-server detached, pid = 1288049]\n";
+    assert_eq!(parse_pid(stderr), Some(1288049));
+    assert_eq!(parse_pid("[mosh-server detached, pid = 1]"), None);
+    assert_eq!(parse_pid("[mosh-server detached, pid = 99999999999]"), None);
+    assert_eq!(parse_pid(&format!("MOSH CONNECT 60001 {key}")), None);
+}
+
+#[test]
+fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
+    for (status, stderr) in [
+        (Some(127), "bash: line 1: mosh-server: command not found"),
+        (Some(127), "sh: 1: mosh-server: not found"),
+        (Some(127), "zsh:1: command not found: mosh-server"),
+        (Some(127), "fish: Unknown command: mosh-server"),
+        (Some(1), "mosh-server: Command not found."),
+        (Some(127), ""),
+        (None, "fish: Unknown command: 'mosh-server'"),
+    ] {
+        assert_eq!(classify(status, stderr), Some(Bootstrap::ServerMissing), "{stderr}");
+    }
+    assert_eq!(classify(Some(0), "[mosh-server detached, pid = 42]"), None);
+    let noisy = (1..=20).map(|i| format!("motd line {i}\n")).collect::<String>()
+        + "mosh-server needs a UTF-8 native locale to run.\n\n";
+    let Some(Bootstrap::Exited { status, diagnostics }) = classify(Some(1), &noisy) else {
+        panic!()
+    };
+    assert_eq!(status, Some(1));
+    assert!(diagnostics.ends_with("mosh-server needs a UTF-8 native locale to run."));
+    assert_eq!(diagnostics.lines().count(), 6);
+    assert_eq!(
+        classify(None, ""),
+        Some(Bootstrap::Exited {
+            status: None,
+            diagnostics: String::new()
+        })
+    );
+    assert!(super::remote::diagnostics(&"x".repeat(2000)).chars().count() <= 601);
+    assert_eq!(super::remote::diagnostics("a\r\n\r\nb\rc  \n"), "a\nb\nc");
+
+    let text = MoshText {
+        unparsed: "unparsed".into(),
+        server_exit_status: "status {code}".into(),
+        failed: "failed: {reason}".into(),
+        ..MoshText::default()
+    };
+    assert_eq!(text.unparsed("detail", Some(3)), "unparsed\ndetail");
+    assert_eq!(text.unparsed(" ", Some(3)), "unparsed\nstatus 3");
+    assert_eq!(text.unparsed("", None), "unparsed");
+    assert_eq!(text.failure("x"), "failed: x");
+}
+
+#[test]
+fn a_capture_names_one_valid_identity_for_the_requested_process() {
+    let record = format!("__MOKE_MOSH_INSTANCE_V1__|123|1000|{BOOT}|4567|{NONCE}\n");
+    assert_eq!(parse_capture(&record, 123, NONCE), Some(identity()));
+    assert_eq!(
+        parse_capture(&format!("notice\r\n{record}"), 123, NONCE),
+        Some(identity())
+    );
+    for output in [
+        String::new(),
+        record.trim_end().into(),
+        record.repeat(2),
+        record.replace("|123|", "|124|"),
+        record.replace("|4567|", "|0|"),
+        record.replace("|1000|", "|-1|"),
+        record.replace(NONCE, &"a".repeat(32)),
+        record.replace(BOOT, "invalid"),
+    ] {
+        assert_eq!(parse_capture(&output, 123, NONCE), None, "{output}");
+    }
+    for (pid, uid, boot, ticks, nonce) in [
+        (1, 1000, BOOT, 4567, NONCE),
+        (123, -1, BOOT, 4567, NONCE),
+        (123, 1000, BOOT, 0, NONCE),
+        (123, 1000, "'; kill 1", 4567, NONCE),
+        (123, 1000, BOOT, 4567, "'; kill 1"),
+        (123, 1000, &BOOT.to_uppercase(), 4567, NONCE),
+    ] {
+        assert!(Identity::new(pid, uid, boot, ticks, nonce).is_none());
+    }
+    for command in [capture_command(123, NONCE).unwrap(), cleanup_command(&identity())] {
+        assert!(command.starts_with("python3 -I -c '"));
+        assert!(command.ends_with(" 2>/dev/null"));
+        for present in ["pidfd_open", "pidfd_send_signal"] {
+            assert!(command.contains(present));
+        }
+        for absent in ["os.kill(", "kill 123", "/environ", "MOSH_KEY", "pkill"] {
+            assert!(!command.contains(absent));
+        }
+    }
+    assert!(capture_command(1, NONCE).is_none());
+    let cleanup = cleanup_command(&identity());
+    let positions: Vec<usize> = [
+        "fd = os.pidfd_open(pid, 0)",
+        "actual = witness()",
+        "actual == expected and witness() == expected",
+        "signal.pidfd_send_signal(fd, signal.SIGTERM, None, 0)",
+    ]
+    .iter()
+    .map(|s| cleanup.find(s).unwrap())
+    .collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+}
+
+/// Runs the production script body with every /proc read and signal replaced in memory.
+fn fake_guard(scenario: &str, capture: bool) -> Option<String> {
+    let command = if capture {
+        capture_command(123, NONCE).unwrap()
+    } else {
+        cleanup_command(&identity())
+    };
+    let prefix = "python3 -I -c '";
+    let end = command.find(&format!("' '123' '{NONCE}'")).unwrap();
+    let body = command[prefix.len()..end].replace(r"'\''", "'");
+    let output = std::process::Command::new("python3")
+        .args(["-I", "-c", HARNESS, &body, scenario])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert!(output.status.success(), "{scenario}: {text} {:?}", output.stderr);
+    Some(text)
+}
+
+const HARNESS: &str = r#"import builtins, io, os, signal, sys, types
+sys.excepthook = sys.__excepthook__
+body, scenario = sys.argv[1:3]
+calls = []
+reads = 0
+def opened(pid, flags):
+    assert pid == 123 and flags == 0
+    calls.append('open')
+    if scenario == 'pidfd-fails':
+        raise OSError('unsupported kernel')
+    return 91
+def sent(fd, sig, info, flags):
+    assert fd == 91 and info is None and flags == 0
+    calls.append('signal')
+    if scenario == 'reused-after-check':
+        raise ProcessLookupError('original handle is dead')
+    if sig == 0:
+        calls.append('probe')
+        return
+    assert sig == signal.SIGTERM
+    calls.append('term-original')
+def stat(path):
+    assert path == '/proc/123'
+    return types.SimpleNamespace(st_uid=1001 if scenario == 'uid' else 1000)
+def read(path, mode='r', **kw):
+    global reads
+    if path == '/proc/sys/kernel/random/boot_id':
+        return io.StringIO('11234567-89ab-cdef-0123-456789abcdef' if scenario == 'boot' else '01234567-89ab-cdef-0123-456789abcdef')
+    if path == '/proc/123/comm':
+        return io.BytesIO(b'tmux: server\n' if scenario == 'tmux' else b'mosh-server\n')
+    if path == '/proc/123/cmdline':
+        marker = b'MOKE_MOSH_INSTANCE=' + (b'a' * 32 if scenario == 'nonce' else b'0123456789abcdef0123456789abcdef')
+        return io.BytesIO(b'mosh-server\0new\0-l\0' + marker + b'\0')
+    assert path == '/proc/123/stat'
+    reads += 1
+    ticks = b'9999' if scenario == 'birth' or (scenario == 'reused-during-check' and reads > 1) else b'4567'
+    return io.BytesIO(b'123 (mosh-server) S ' + b'0 ' * 18 + ticks + b'\n')
+def forbidden_numeric_kill(*args, **kw):
+    raise AssertionError('numeric kill is forbidden')
+os.kill = forbidden_numeric_kill
+os.getuid = lambda: 1000
+os.geteuid = lambda: 1001 if scenario == 'euid' else 1000
+os.stat = stat
+os.pidfd_open = opened
+os.close = lambda fd: calls.append('close') if fd == 91 else None
+signal.pidfd_send_signal = sent
+builtins.open = read
+if scenario == 'no-pidfd':
+    del os.pidfd_open
+if scenario == 'no-signal':
+    del signal.pidfd_send_signal
+sys.argv = ['guard', '123', '0123456789abcdef0123456789abcdef', '1000', '01234567-89ab-cdef-0123-456789abcdef', '4567']
+try:
+    exec(compile(body, '<production-orphan-guard>', 'exec'))
+except SystemExit as e:
+    assert e.code == 0
+print(','.join(calls))"#;
+
+#[test]
+fn production_scripts_signal_only_the_exact_original_server() {
+    let Some(output) = fake_guard("same", true) else {
+        eprintln!("skipped: python3 is not available");
+        return;
+    };
+    assert_eq!(parse_capture(&output, 123, NONCE), Some(identity()));
+    assert!(output.ends_with("open,signal,probe,close"));
+    for (scenario, capture, calls) in [
+        ("nonce", true, "open,close"),
+        ("same", false, "open,signal,term-original,close"),
+        ("no-pidfd", false, ""),
+        ("no-signal", false, ""),
+        ("pidfd-fails", false, "open"),
+        ("uid", false, "open,close"),
+        ("euid", false, "open,close"),
+        ("boot", false, "open,close"),
+        ("birth", false, "open,close"),
+        ("nonce", false, "open,close"),
+        ("tmux", false, "open,close"),
+        ("reused-during-check", false, "open,close"),
+        ("reused-after-check", false, "open,signal,close"),
+    ] {
+        assert_eq!(fake_guard(scenario, capture).unwrap(), calls, "{scenario}");
+    }
+}
+
+/// Every order the guard can see, within causality. Cleanup returns are
+/// delivered at any later point.
+fn orders(events: Vec<Event>, before: &dyn Fn(&Event, &[Event]) -> bool) -> Vec<Vec<Event>> {
+    fn walk(
+        left: Vec<Event>,
+        done: &mut Vec<Event>,
+        before: &dyn Fn(&Event, &[Event]) -> bool,
+        out: &mut Vec<Vec<Event>>,
+    ) {
+        if left.is_empty() {
+            out.push(done.iter().map(clone).collect());
+            return;
+        }
+        for i in 0..left.len() {
+            if !before(&left[i], done) {
+                continue;
+            }
+            let mut rest: Vec<Event> = left.iter().map(clone).collect();
+            done.push(rest.remove(i));
+            walk(rest, done, before, out);
+            done.pop();
+        }
+    }
+    fn clone(e: &Event) -> Event {
+        match e {
+            Event::Committed => Event::Committed,
+            Event::Witness(i) => Event::Witness(i.clone()),
+            Event::BootstrapDone => Event::BootstrapDone,
+            Event::Launching => Event::Launching,
+            Event::Ready => Event::Ready,
+            Event::Abandoned => Event::Abandoned,
+            Event::Exited(s) => Event::Exited(*s),
+            Event::Reclaimed => Event::Reclaimed,
+            Event::CleanedUp => Event::CleanedUp,
+        }
+    }
+    let mut out = Vec::new();
+    walk(events, &mut Vec::new(), before, &mut out);
+    out
+}
+
+fn causal(e: &Event, done: &[Event]) -> bool {
+    let has = |x: &Event| done.contains(x);
+    match e {
+        Event::Witness(_) | Event::BootstrapDone if !has(&Event::Committed) => false,
+        Event::BootstrapDone => done.iter().any(|d| matches!(d, Event::Witness(_))),
+        Event::Exited(_) | Event::Reclaimed if !has(&Event::Launching) => false,
+        Event::Reclaimed => done.iter().any(|d| matches!(d, Event::Exited(_))),
+        Event::Ready => has(&Event::BootstrapDone) && has(&Event::Launching),
+        Event::Launching => has(&Event::BootstrapDone),
+        _ => true,
+    }
+}
+
+fn replay(order: Vec<Event>) -> (usize, usize) {
+    let mut guard = Guard::default();
+    let (mut cleanups, mut settles) = (0, 0);
+    let mut pending = order;
+    let mut cleaned = false;
+    while !pending.is_empty() {
+        let event = pending.remove(0);
+        assert!(!guard.settled() || matches!(event, Event::CleanedUp), "an event after settling");
+        for effect in guard.apply(event) {
+            match effect {
+                Effect::Cleanup(id) => {
+                    assert_eq!(id, identity());
+                    cleanups += 1;
+                    cleaned = true;
+                }
+                Effect::Settle => settles += 1,
+            }
+        }
+        // A cleanup returns once everything that was already due has happened.
+        if cleaned && pending.is_empty() {
+            pending.push(Event::CleanedUp);
+            cleaned = false;
+        }
+    }
+    (cleanups, settles)
+}
+
+#[test]
+fn the_guard_cleans_up_at_most_once_and_settles_once_after_everything_is_back() {
+    let id = || Event::Witness(Some(identity()));
+    // (events, cleanups) for each fate.
+    let cases: Vec<(Vec<Event>, usize)> = vec![
+        // Abandoned before the command could run: nothing remote exists.
+        (vec![Event::Abandoned], 0),
+        // Abandoned before or after the bootstrap proved the server: late
+        // proof still leads to one cleanup on the original connection.
+        (vec![Event::Committed, id(), Event::BootstrapDone, Event::Abandoned], 1),
+        // No proof: the server is left to its own timeout.
+        (vec![Event::Committed, Event::Witness(None), Event::BootstrapDone, Event::Abandoned], 0),
+        // A ready client exited normally: the server already ended with it.
+        (
+            vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Ready, Event::Exited(0), Event::Reclaimed],
+            0,
+        ),
+        // A ready client failed or was killed.
+        (
+            vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Ready, Event::Exited(-9), Event::Reclaimed],
+            1,
+        ),
+        // The client started but its launch failed before ready.
+        (
+            vec![Event::Committed, id(), Event::BootstrapDone, Event::Launching, Event::Abandoned, Event::Exited(0), Event::Reclaimed],
+            1,
+        ),
+    ];
+    for (events, expected) in cases {
+        let ready = events.contains(&Event::Ready);
+        let launching = events.contains(&Event::Launching);
+        let committed = events.contains(&Event::Committed);
+        let all = orders(events, &|e, done| {
+            // Abandonment means the connector never produced a ready terminal,
+            // and nothing the connector does itself can follow it.
+            let after = |x: &Event| done.contains(x);
+            let abandon = !ready
+                && (!committed || after(&Event::Committed))
+                && (!launching || after(&Event::Launching));
+            (!matches!(e, Event::Abandoned) || abandon) && causal(e, done)
+        });
+        assert!(!all.is_empty());
+        for order in all {
+            let label = format!("{order:?}");
+            assert_eq!(replay(order), (expected, 1), "{label}");
+        }
+    }
+    // Repeated reports never repeat a cleanup.
+    let mut guard = Guard::default();
+    for event in [Event::Committed, Event::Abandoned, id(), id(), Event::BootstrapDone] {
+        let effects = guard.apply(event);
+        assert!(effects.iter().filter(|e| matches!(e, Effect::Cleanup(_))).count() <= 1);
+    }
+    assert!(!guard.settled());
+    assert_eq!(guard.apply(Event::CleanedUp), vec![Effect::Settle]);
+    assert!(guard.apply(Event::CleanedUp).is_empty());
+}
+
+#[cfg(unix)]
+mod process {
+    use super::super::client::*;
+    use super::super::pty::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Life {
+        Spawned,
+        Exited(i32),
+        Reclaimed,
+    }
+    #[derive(Default)]
+    struct Record(watch::Sender<Vec<Life>>);
+    impl Lifecycle for Record {
+        fn spawned(&self) {
+            self.0.send_modify(|v| v.push(Life::Spawned));
+        }
+        fn exited(&self, status: i32) {
+            self.0.send_modify(|v| v.push(Life::Exited(status)));
+        }
+        fn reclaimed(&self) {
+            self.0.send_modify(|v| v.push(Life::Reclaimed));
+        }
+    }
+    impl Record {
+        async fn until(&self, life: Life) -> Vec<Life> {
+            let mut rx = self.0.subscribe();
+            tokio::time::timeout(Duration::from_secs(20), rx.wait_for(|v| v.contains(&life)))
+                .await
+                .expect("lifecycle deadline")
+                .unwrap()
+                .clone()
+        }
+    }
+
+    fn launcher(script: &str, grace: Duration, hooks: Hooks) -> PtyLauncher {
+        PtyLauncher::new(
+            Program {
+                path: "/bin/sh".into(),
+                cwd: "/".into(),
+                env: vec!["PATH=/usr/bin:/bin".into(), "MOSH_KEY=stale".into()],
+            },
+            tokio::runtime::Handle::current(),
+        )
+        .with(
+            grace,
+            Hooks {
+                script: Some(script.into()),
+                ..hooks
+            },
+        )
+    }
+    fn launch() -> Launch {
+        Launch {
+            endpoint: Endpoint {
+                host: "127.0.0.1".into(),
+                port: 1,
+            },
+            key: super::super::remote::parse_connect("MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA")
+                .unwrap()
+                .key,
+            size: moke_ssh::Pty {
+                cols: 80,
+                rows: 24,
+                px: 640,
+                py: 384,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_the_process_started_still_stops_and_reaps_it_once() {
+        let record = Arc::new(Record::default());
+        let hooks = Hooks {
+            fail_after_spawn: true,
+            ..Hooks::default()
+        };
+        let launcher = launcher("exec sleep 30", Duration::from_secs(5), hooks);
+        let result = launcher
+            .launch(launch(), Reclaim::new(record.clone()))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            record.until(Life::Reclaimed).await,
+            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_launch_stops_a_child_already_handed_over() {
+        let record = Arc::new(Record::default());
+        let (sent, handed) = std::sync::mpsc::channel();
+        let hooks = Hooks {
+            sent: std::sync::Mutex::new(Some(sent)),
+            ..Hooks::default()
+        };
+        let launcher = launcher("exec sleep 30", Duration::from_secs(5), hooks);
+        let pending = launcher.launch(launch(), Reclaim::new(record.clone()));
+        // The child is in the handoff and nobody has received it yet.
+        handed.recv_timeout(Duration::from_secs(20)).unwrap();
+        drop(pending);
+        assert_eq!(
+            record.until(Life::Reclaimed).await,
+            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
+        );
+    }
+
+    #[tokio::test]
+    async fn every_byte_arrives_before_the_exit_it_preceded() {
+        let record = Arc::new(Record::default());
+        let launcher = launcher(
+            r"head -c 1048576 /dev/zero | tr '\000' x; exit 7",
+            Duration::from_secs(5),
+            Hooks::default(),
+        );
+        let client = launcher
+            .launch(launch(), Reclaim::new(record.clone()))
+            .await
+            .unwrap();
+        let mut total = 0;
+        let code = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match client.clone().next().await.unwrap() {
+                    ClientEvent::Output(bytes) => {
+                        assert!(bytes.iter().all(|b| *b == b'x'));
+                        total += bytes.len();
+                    }
+                    ClientEvent::Exited(code) => break code,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!((total, code), (1 << 20, 7));
+        drop(client);
+        assert_eq!(
+            record.until(Life::Reclaimed).await,
+            [Life::Spawned, Life::Exited(7), Life::Reclaimed]
+        );
+    }
+
+    #[tokio::test]
+    async fn quitting_a_client_that_ignores_it_kills_it_without_waiting_on_writes() {
+        let record = Arc::new(Record::default());
+        let launcher = launcher("exec sleep 30", Duration::from_millis(200), Hooks::default());
+        let client = launcher
+            .launch(launch(), Reclaim::new(record.clone()))
+            .await
+            .unwrap();
+        // A write that cannot drain stays pending while the client quits. Some
+        // systems block a full master even when it is nonblocking, so only
+        // Linux, where the product runs, holds one.
+        #[cfg(target_os = "linux")]
+        let writing = tokio::spawn(client.clone().send(vec![b'y'; 1 << 20]));
+        launcher.hooks.fail_resize.store(true, std::sync::atomic::Ordering::Release);
+        let size = moke_ssh::Pty {
+            cols: 100,
+            rows: 30,
+            px: 800,
+            py: 480,
+        };
+        assert!(client.resize(size).is_err());
+        client.quit();
+        client.quit();
+        // Nobody reads, yet the exit still reaches the owner.
+        assert_eq!(
+            record.until(Life::Exited(-9)).await,
+            [Life::Spawned, Life::Exited(-9)]
+        );
+        // The descriptor stays open while the client is held.
+        assert!(!record.0.borrow().contains(&Life::Reclaimed));
+        #[cfg(target_os = "linux")]
+        assert!(writing.await.unwrap().is_err());
+        drop(client);
+        assert_eq!(
+            record.until(Life::Reclaimed).await,
+            [Life::Spawned, Life::Exited(-9), Life::Reclaimed]
+        );
+    }
+}

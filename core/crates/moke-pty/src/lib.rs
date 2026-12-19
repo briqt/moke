@@ -419,6 +419,58 @@ mod unix {
             }
         }
     }
+
+    pub fn set_nonblocking(fd: i32) -> Result<(), PtyError> {
+        // SAFETY: `fcntl` on a caller-owned descriptor only reads and updates its status flags.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+        {
+            return Err(PtyError::OpenPty(io::Error::last_os_error().to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn wait_exited(pid: i32) -> Result<(), PtyError> {
+        if pid <= 0 {
+            return Err(PtyError::InvalidArgument(
+                "waitid requires a positive process id".into(),
+            ));
+        }
+        loop {
+            // SAFETY: zeroed `siginfo_t` is a valid output buffer for `waitid`.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: WNOWAIT leaves the child waitable, so its process ID stays reserved.
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(PtyError::WaitPid(error.to_string()));
+            }
+        }
+    }
+
+    pub fn kill(pid: i32) {
+        if pid > 0 {
+            // SAFETY: the caller guarantees `pid` is its own unreaped child.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    pub fn is_hangup(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(libc::EIO)
+    }
 }
 
 /// Spawn a subprocess attached to a newly allocated pseudoterminal.
@@ -485,6 +537,53 @@ pub fn close_fd(fd: i32) {
     #[cfg(not(unix))]
     {
         let _ = fd;
+    }
+}
+
+/// Make a descriptor nonblocking for readiness-driven reads and writes.
+pub fn set_nonblocking(fd: i32) -> Result<(), PtyError> {
+    #[cfg(unix)]
+    {
+        unix::set_nonblocking(fd)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        Err(PtyError::UnsupportedPlatform)
+    }
+}
+
+/// Block until `pid` has exited without reaping it, so its process ID cannot be reused yet.
+pub fn wait_exited(pid: i32) -> Result<(), PtyError> {
+    #[cfg(unix)]
+    {
+        unix::wait_exited(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Err(PtyError::UnsupportedPlatform)
+    }
+}
+
+/// Send `SIGKILL` to an unreaped child.
+pub fn kill(pid: i32) {
+    #[cfg(unix)]
+    unix::kill(pid);
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Whether a master read error means every slave descriptor is closed.
+pub fn is_hangup(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        unix::is_hangup(error)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
     }
 }
 
@@ -602,6 +701,26 @@ mod tests {
         let code = wait_for(sub.pid).expect("wait_for killed child");
         close_fd(sub.master_fd);
         assert_eq!(code, -libc::SIGKILL);
+    }
+
+    #[test]
+    fn observing_an_exit_leaves_the_child_to_be_reaped_once() {
+        let sub = spawn_subprocess(
+            "/bin/sh",
+            "/tmp",
+            &["sh".into(), "-c".into(), "exit 5".into()],
+            &["PATH=/usr/bin:/bin".into()],
+            24,
+            80,
+            10,
+            20,
+        )
+        .expect("spawn sh");
+        wait_exited(sub.pid).expect("observe exit");
+        wait_exited(sub.pid).expect("still waitable");
+        assert_eq!(wait_for(sub.pid).expect("reap"), 5);
+        assert!(wait_for(sub.pid).is_err());
+        close_fd(sub.master_fd);
     }
 
     #[test]
