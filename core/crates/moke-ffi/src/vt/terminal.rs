@@ -103,7 +103,8 @@ pub(crate) struct TerminalSeed {
     pub(crate) colors: Vec<i32>,
 }
 impl TerminalSeed {
-    fn seed(self) -> Option<Seed> {
+    /// The kernel seed, or `None` for an invalid size or palette.
+    pub(crate) fn seed(self) -> Option<Seed> {
         let size = self.size.size().ok()?;
         let Ok(Mutation::Palette(colors)) = Mutation::try_from(VtMutation::Palette {
             colors: self.colors,
