@@ -14,6 +14,8 @@ use moke_telnet::{Backspace, Charset, Inbound, NawsGate, Outbound};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const READ: usize = 32 * 1024;
+/// A peer that never takes the greeting must not hold the session before Ready.
+const GREETING: Duration = Duration::from_secs(15);
 
 /// Character set and erase key of a Telnet session. The host replaces them
 /// with [`Session::configure`], also while connecting; the link applies the
@@ -105,7 +107,9 @@ async fn start(
     login: Login,
 ) -> Result<Live, SshError> {
     let mut inbound = Inbound::new(coding.charset, "xterm-256color");
-    transport.send(&inbound.build_initial_greeting()).await?;
+    let greeting = inbound.build_initial_greeting();
+    // On failure the stream and any jump host route close with the transport.
+    tokio::time::timeout(GREETING, transport.send(&greeting)).await??;
     Ok(Live {
         link: Arc::new(Telnet {
             transport,
@@ -465,6 +469,33 @@ mod tests {
             shows(&session, "切换").await;
             drop(peer);
             until(&port, op(1), terminal(op(1))).await;
+            finish(&port, op(1), &session).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_greeting_the_peer_never_takes_fails_once_in_time() {
+        bounded(async {
+            let port = port();
+            let (authenticated, release) = oneshot::channel();
+            authenticated.send(()).unwrap();
+            let (connector, mut peer) = link(coding(Charset::Utf8, Backspace::Del), 4, release);
+            let session = open(&port, op(1), connector).await;
+            let seen = until(&port, op(1), terminal(op(1))).await;
+            settled_once(&seen, Outcome::Denied, Outcome::Denied);
+            let state = session
+                .turn(|d| (d.stage, d.display_code, d.failure()))
+                .await
+                .unwrap();
+            let timeout = SshError::Io {
+                kind: moke_ssh::IoKind::Timeout,
+            };
+            assert_eq!(state, (Stage::Failed, -1, Some(timeout)));
+            // The peer reads what fit and then the end of the stream.
+            let mut rest = Vec::new();
+            peer.read.read_to_end(&mut rest).await.unwrap();
+            assert_eq!(rest, greeting()[..4]);
             finish(&port, op(1), &session).await;
         })
         .await;
