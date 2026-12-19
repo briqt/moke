@@ -64,6 +64,10 @@ async fn connect(
     opening: Opening,
     executor: SshExecutor,
 ) -> Result<Live, Failure> {
+    // A jump host connects on the runtime that owns this session.
+    if executor.handle().id() != tokio::runtime::Handle::current().id() {
+        return Err(SshError::Callback.into());
+    }
     let platform = opening.platform;
     let target = platform.target.clone();
     let (host, port) = endpoint(&target.host)?;
@@ -432,6 +436,46 @@ mod tests {
             drop(peer);
             until(&port, op(1), terminal(op(1))).await;
             finish(&port, op(1), &session).await;
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_connects_only_on_the_runtime_of_its_session() {
+        bounded(async {
+            let port = port();
+            let elsewhere = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let mut seed = seed();
+            seed.target.host.telnet = true;
+            seed.target.host.endpoint.address = "127.0.0.1".into();
+            let controls = TelnetControls::new(Charset::Utf8, Backspace::Del);
+            let (membership, connector) = TelnetOptions {
+                suppress_login: false,
+                controls,
+            }
+            .link(SshExecutor::new(elsewhere.handle().clone()));
+            assert_eq!(
+                port.open_session(op(1), seed, membership, connector)
+                    .await
+                    .unwrap(),
+                Admission::Accepted
+            );
+            let session = port.session(op(1)).await.unwrap().unwrap();
+            let mut seen = Vec::new();
+            while !seen.iter().any(terminal(op(1))) {
+                let batch = port.next_control().await.unwrap();
+                assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+                seen.extend(batch.items);
+            }
+            // It fails before asking the host for anything.
+            assert!(!seen.iter().any(|n| matches!(n, Notice::Request { .. })));
+            settled_once(&seen, Outcome::Denied, Outcome::Denied);
+            let failure = session.turn(|d| d.failure()).await.unwrap();
+            assert_eq!(failure, Some(SshError::Callback));
+            finish(&port, op(1), &session).await;
+            elsewhere.shutdown_background();
         })
         .await;
     }
