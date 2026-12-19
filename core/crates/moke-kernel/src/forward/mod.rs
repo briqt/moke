@@ -105,4 +105,9 @@ impl Session {
     pub async fn forwards(&self, after: u64) -> View {
         self.forwards.view(after).await
     }
+    /// Every listener and connection task has exited.
+    #[cfg(test)]
+    pub(crate) async fn forwards_idle(&self) {
+        self.forwards.idle().await;
+    }
 }

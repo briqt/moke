@@ -1094,3 +1094,74 @@ async fn forwarding_is_granted_while_ready_and_revoked_on_every_exit() {
     })
     .await;
 }
+
+fn web() -> crate::forward::Target {
+    crate::forward::Target {
+        host: "localhost".into(),
+        port: 80,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forward_borrows_under_the_grant_and_never_after_the_end() {
+    use crate::forward::{Conclusion, State};
+    bounded(async {
+        let port = port();
+        let lend = Arc::new(Lending::default());
+        let fake = Fake::new();
+        let mut live = fake.live();
+        live.lend = Some(Lender::Pool(lend.clone()));
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        until(&port, op(1), ready(op(1))).await;
+        assert_eq!(session.forward_start(1, web(), None), Admission::Accepted);
+        let outcome = session.forward_outcome(1).await;
+        assert!(matches!(outcome, Some(Conclusion::Failed { .. })));
+        assert_eq!(lend.holds.load(Ordering::Acquire), 1);
+        let view = session.forwards(0).await;
+        assert_eq!(view.entries[0].state, State::Failed);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert_eq!(session.forward_start(2, web(), None), Admission::Accepted);
+        let outcome = session.forward_outcome(2).await;
+        assert!(matches!(outcome, Some(Conclusion::Failed { .. })));
+        assert_eq!(lend.holds.load(Ordering::Acquire), 1);
+        finish(&port, op(1), &session).await;
+        assert!(session.forwards(0).await.closed);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_forwards_are_in_place_for_a_ready_that_ends_at_once() {
+    use crate::forward::State;
+    bounded(async {
+        let port = port();
+        let lend = Arc::new(Lending::default());
+        let fake = Fake::new();
+        let mut live = fake.live();
+        live.lend = Some(Lender::Pool(lend.clone()));
+        // The link ends right after it became ready.
+        fake.end(None);
+        let mut seed = seed();
+        seed.forwards = vec![80];
+        let link = connector(async move { Ok(live) });
+        let opened = port
+            .open_session(op(1), seed, Membership::Absent, link)
+            .await
+            .unwrap();
+        assert_eq!(opened, Admission::Accepted);
+        let session = port.session(op(1)).await.unwrap().unwrap();
+        until(&port, op(1), terminal(op(1))).await;
+        session.forwards_idle().await;
+        let view = session.forwards(0).await;
+        let shown: Vec<_> = view
+            .entries
+            .iter()
+            .map(|e| (e.target.clone(), e.state))
+            .collect();
+        assert_eq!(shown, [(web(), State::Failed)]);
+        assert!(lend.holds.load(Ordering::Acquire) <= 1);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}

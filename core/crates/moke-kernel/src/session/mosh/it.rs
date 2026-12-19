@@ -664,6 +664,84 @@ fn a_lost_control_connection_is_dialed_again_while_the_terminal_stays_up() {
     });
 }
 
+/// Reads until the forwarded secure shell server announces itself.
+async fn banner(local: u16) -> bool {
+    use tokio::io::AsyncReadExt;
+    let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", local)).await else {
+        return false;
+    };
+    let mut seen = Vec::new();
+    let mut buffer = [0; 256];
+    while seen.len() < 8 {
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => seen.extend_from_slice(&buffer[..n]),
+        }
+    }
+    seen.starts_with(b"SSH-2.0-")
+}
+
+#[test]
+#[ignore = "requires a mosh server container and a local client"]
+fn forwards_through_the_control_connection_and_dial_again_after_loss() {
+    use crate::forward::{Conclusion, State};
+    run(|kernel| {
+        Box::pin(async move {
+            let port = kernel.port.clone();
+            let host = Host::start(&port);
+            let launcher = direct(kernel.handle());
+            let (op, guard, hooks) = open(&kernel, 1, launcher, Hooks::default()).await;
+            let opened = ready(&kernel, op, &hooks).await;
+            let session = &opened.session;
+            let target = target_of(22);
+            let start = |request| async move {
+                assert_eq!(
+                    session.forward_start(request, target_of(22), None),
+                    Admission::Accepted
+                );
+                match session.forward_outcome(request).await {
+                    Some(Conclusion::Started { local_port, .. }) => local_port,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let local = start(1).await;
+            assert!(banner(local).await);
+            assert_eq!(host.authentications(op), 1);
+            // The held connection ends: the forward fails in place, and a
+            // retry dials a new one.
+            opened.slot.current().unwrap().close();
+            let mut after = 0;
+            loop {
+                let view = session.forwards(after).await;
+                let lost = |e: &crate::forward::Entry| e.target == target && e.state == State::Failed;
+                if view.entries.iter().any(lost) {
+                    break;
+                }
+                after = view.revision;
+            }
+            let local = start(2).await;
+            assert_eq!(host.authentications(op), 2);
+            assert!(banner(local).await);
+            // An active listener ends with the session itself.
+            session.stop();
+            session.forwards_idle().await;
+            assert!(!banner(local).await);
+            assert_eq!(host.ended(op).await, 1);
+            assert_eq!(host.ended(guard).await, 1);
+            gone(&inspector(&port, &kernel.ssh), &opened.instance).await;
+            assert!(port.dispose(op).await.unwrap());
+            assert!(port.dispose(guard).await.unwrap());
+        })
+    });
+}
+
+fn target_of(port: u16) -> crate::forward::Target {
+    crate::forward::Target {
+        host: "127.0.0.1".into(),
+        port,
+    }
+}
+
 /// Sends the client's datagrams through a forwarder whose upstream socket,
 /// and so its source port, can be replaced. It reports each switch and the
 /// bytes each upstream socket carried in both directions.
