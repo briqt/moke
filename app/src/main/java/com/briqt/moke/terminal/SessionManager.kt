@@ -138,12 +138,12 @@ class TermSession internal constructor(
 
     fun setTelnetCharset(charset: TelnetCharset) {
         telnetCharsetState.value = charset
-        (transport as? TelnetTransport)?.setCharset(charset)
+        (transport as? TelnetControls)?.setCharset(charset)
     }
 
     fun setTelnetBackspace(backspace: TelnetBackspace) {
         telnetBackspaceState.value = backspace
-        (transport as? TelnetTransport)?.setBackspace(backspace)
+        (transport as? TelnetControls)?.setBackspace(backspace)
     }
 
     internal fun onDirectory(rawUri: String) {
