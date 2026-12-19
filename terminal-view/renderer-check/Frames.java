@@ -1,28 +1,45 @@
 import android.graphics.Canvas;
-import com.termux.terminal.TerminalOutput;
+import com.termux.terminal.TerminalColors;
 import com.termux.view.TerminalRenderer;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
-/** Replay the same synthetic inputs across renderer revisions. */
-public final class Frames extends TerminalOutput {
-    public void write(byte[] b, int from, int count) {}
-    public void onBell() {}
-    public void onColorsChanged() {}
-    public void onCopyTextToClipboard(String s) {}
-    public void onPasteTextFromClipboard() {}
-    public void titleChanged(String a, String b) {}
-
+/**
+ * Replay the same synthetic inputs across renderer revisions. The engine's frame example
+ * draws each terminal; this host renders the frames it wrote.
+ */
+public final class Frames {
     final class Frame {
-        final Adapter adapter;
         final String name;
+        /** The script that opens this terminal and brings it to the state to draw. */
+        final StringBuilder script = new StringBuilder();
         int top, first = -1, last = -1, start = -1, end = -1;
         float fraction;
         int[] spans;
-        Frame(String name, Adapter adapter) { this.name = name; this.adapter = adapter; }
-        void draw() { adapter.draw(renderer, canvas, this); }
+        boolean phase = true;
+        Frame(String name, int columns, int rows) {
+            this.name = name;
+            script.append("frame ").append(columns).append(' ').append(rows).append('\n');
+        }
+        void step(String line) { script.append(line).append('\n'); }
+        void data(byte[] data) { step("data " + HexFormat.of().formatHex(data)); }
+        void search(String query) { step("find " + HexFormat.of().formatHex(query.getBytes(StandardCharsets.UTF_8))); }
+        int q16() { return top == 0 ? 0 : Math.max(0, Math.min(65535, (int) (fraction * 65536))); }
+        String draw() {
+            StringBuilder out = new StringBuilder(script);
+            out.append("view ").append(top).append(' ').append(q16()).append('\n');
+            if (start >= 0) {
+                out.append("select ").append(first).append(' ').append(last).append(' ')
+                    .append(start).append(' ').append(end).append('\n');
+            } else if (spans != null) {
+                out.append("tap");
+                for (int v : spans) out.append(' ').append(v);
+                out.append('\n');
+            }
+            return out.append("draw\n").toString();
+        }
     }
 
     private final TerminalRenderer renderer = new TerminalRenderer(16, null, 1.125f, 0);
@@ -30,10 +47,8 @@ public final class Frames extends TerminalOutput {
     private final List<Frame> frames = new ArrayList<>();
 
     private Frame add(String name, String text) {
-        Adapter a = new Adapter(this, 20, 4);
-        byte[] data = text.getBytes(StandardCharsets.UTF_8);
-        a.engine.append(data, data.length);
-        var f = new Frame(name, a);
+        var f = new Frame(name, 20, 4);
+        f.data(text.getBytes(StandardCharsets.UTF_8));
         frames.add(f);
         return f;
     }
@@ -53,16 +68,16 @@ public final class Frames extends TerminalOutput {
         Frame f = add("reverse-selection", esc+"?5h"+esc+"7;1;31mabc"+esc+"0mdef");
         f.first = f.last = 0; f.start = 1; f.end = 4;
         f = add("dim-focus", esc+"2;34mhit hit"+esc+"1;2H");
-        f.adapter.search("hit");
+        f.search("hit");
         add("wide-tail", "界界"+esc+"1;2H");
         add("borrow-space", "\ue123 "+esc+"3;9m\ue123 "+esc+"0m\ue123"+esc+"31m ");
         add("borrow-cursor", "\ue123 "+esc+"1;2H");
         f = add("borrow-hidden", "\ue123 "+esc+"1;2H");
-        f.adapter.engine.setCursorBlinkingEnabled(true);
-        f.adapter.engine.setCursorBlinkState(false);
+        // Blinking enabled, in the phase that hides the cursor.
+        f.phase = false;
         f = add("borrow-overlays", "\ue123 \ue123 \ue123 ");
         f.spans = new int[]{0,1,1,0,4,4};
-        f.adapter.search(" ");
+        f.search(" ");
         add("palette-first", esc+"31mabc\033]4;1;#123456\007"+esc+"?5h");
         f = add("fraction", "0\r\n1\r\n2\r\n3\r\n4\r\n5");
         f.top = -2; f.fraction = .375f;
@@ -74,7 +89,7 @@ public final class Frames extends TerminalOutput {
             add("x-bar-cursor-adj", esc+"6 q\ue123 x"+esc+"1;2H");
             add("x-reverse-block-inverse", esc+"?5h"+esc+"7mab"+esc+"0mcd"+esc+"1;1H");
             f = add("x-focus-selection", esc+"2mhit hit"+esc+"1;5H");
-            f.adapter.search("hit"); f.first = f.last = 0; f.start = 0; f.end = 5;
+            f.search("hit"); f.first = f.last = 0; f.start = 0; f.end = 5;
             add("x-clusters", "e\u0301x\ud83d\udc68\u200d\ud83d\udc69 \u2764\ufe0f \u2603\ufe0f a\u200db");
             add("x-wide-eol", "0123456789012345678\u754c" + "z");
             add("x-symbol-combining", "\u2605\u0301 \u2605 \u2500\u0301\u2500\u2500");
@@ -93,38 +108,50 @@ public final class Frames extends TerminalOutput {
     }
 
     private void replay(String name, List<String> ops) {
-        Adapter a = null;
+        Frame f = null;
         for (String line : ops) {
             String[] p = line.split(" ");
             switch (p[0]) {
-                case "size" -> a = new Adapter(this,Integer.parseInt(p[1]),Integer.parseInt(p[2]));
-                case "data" -> {
-                    byte[] b = HexFormat.of().parseHex(p[1]);
-                    a.engine.append(b,b.length);
-                }
-                case "resize" -> {
-                    a.engine.setResizeAnchor(Integer.parseInt(p[4]),Integer.parseInt(p[3]));
-                    a.engine.resize(Integer.parseInt(p[1]),Integer.parseInt(p[2]),8,16);
-                    a.engine.takeResizeAnchor();
-                }
-                case "reset" -> a.engine.reset();
+                case "size" -> f = new Frame(name, Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+                case "data" -> f.data(HexFormat.of().parseHex(p[1]));
+                // Columns, rows, then the anchor's column and row.
+                case "resize" -> f.step("resize " + p[1] + " " + p[2] + " " + p[3] + " " + p[4]);
+                case "reset" -> f.step("reset");
                 case "history", "copy", "link", "input", "show", "find" -> { }
                 default -> throw new IllegalArgumentException(p[0]);
             }
         }
         String last = ops.get(ops.size()-1);
-        if (last.startsWith("find ")) a.search(new String(HexFormat.of().parseHex(last.substring(5)), StandardCharsets.UTF_8));
-        frames.add(new Frame(name,a));
+        if (last.startsWith("find ")) f.step(last);
+        frames.add(f);
     }
-    public static void main(String[] args) throws IOException {
+
+    /** Has the frame example draw every terminal, then renders its frames in order. */
+    public static void main(String[] args) throws Exception {
+        Path dir = Files.createTempDirectory(Path.of(args[1]).toAbsolutePath().getParent(), "frames");
         try (PrintWriter out = new PrintWriter(args[1],StandardCharsets.UTF_8)) {
             Frames suite = new Frames(args[0],out);
-            for (Frame f : suite.frames) {
+            StringBuilder script = new StringBuilder("palette");
+            for (int color : TerminalColors.COLOR_SCHEME.mDefaultColors) script.append(' ').append(color);
+            script.append('\n');
+            for (Frame f : suite.frames) script.append(f.draw());
+            Path file = dir.resolve("frames.script");
+            Files.writeString(file, script);
+            Process example = new ProcessBuilder(System.getProperty("frames"), file.toString(), dir.toString())
+                .inheritIO().start();
+            if (example.waitFor() != 0) throw new IOException("Frame example failed");
+            for (int i = 0; i < suite.frames.size(); i++) {
+                Frame f = suite.frames.get(i);
                 out.println("# "+f.name);
-                try { f.draw(); } finally { f.adapter.engine.close(); }
+                new Adapter().draw(suite.renderer, suite.canvas, dir.resolve(i + ".vtf1"), f.top, f.q16(), f.phase);
             }
             if (out.checkError()) throw new IOException(args[1]);
             System.out.println("Frames: "+suite.frames.size());
+        } finally {
+            try (var files = Files.list(dir)) {
+                for (Path p : files.toList()) Files.delete(p);
+            }
+            Files.delete(dir);
         }
     }
 }
