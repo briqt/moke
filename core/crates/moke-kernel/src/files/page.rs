@@ -1098,6 +1098,7 @@ async fn stat<R: Remote>(remote: Arc<R>, path: String) -> Result<Option<Stat>, F
 async fn snapshot<R: Remote>(remote: Arc<R>, path: String) -> Result<Snapshot, FileError> {
     let evidence = match remote.save_evidence(&path).await {
         Ok(evidence) => evidence,
+        Err(SshError::Cancelled) => return Err(FileError::Cancelled),
         Err(error) => {
             // A server without link resolution still previews a link.
             let entry = remote.lstat(&path).await.map_err(operation)?;
