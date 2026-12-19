@@ -299,7 +299,6 @@ class SessionManager internal constructor(
         when (transport) {
             is KernelTransport -> transport.onEstablished = onUp
             is MoshTransport -> transport.onEstablished = onUp
-            is TelnetTransport -> transport.onEstablished = onUp
         }
         controller.onAlert = { text, body -> TerminalAlerts.post(appContext, ts.id, ts.displayTitle.value, text, body) }
         controller.isForegroundVisible = { TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id }
@@ -325,7 +324,7 @@ class SessionManager internal constructor(
     private fun telnetTransport(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, epoch: Long, suppressLogin: Boolean,
         onRecovery: (NetworkRecovery) -> Unit,
-    ): TerminalTransport = TelnetTransport(
+    ): TerminalTransport = KernelTelnetTransport(
         host = host, context = appContext, jumpHost = jumpHost, network = network,
         expectedEpoch = epoch, access = connectionAccess, suppressLogin = suppressLogin, onRecovery = onRecovery,
     )
