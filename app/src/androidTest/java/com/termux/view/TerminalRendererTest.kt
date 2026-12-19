@@ -67,7 +67,6 @@ class TerminalRendererTest {
             frames.read(top = top, fraction = fraction)
         } finally {
             frames.close()
-            while (!app.kernelHost.idle) settle()
         }
     }
 

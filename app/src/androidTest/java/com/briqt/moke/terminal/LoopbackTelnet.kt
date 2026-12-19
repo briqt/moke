@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import android.os.Looper
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.MokeApplication
@@ -16,23 +17,28 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.runBlocking
 
 /**
  * A Telnet peer on the loopback interface, reached by a saved host through the application's session manager and
  * the kernel's Telnet link. Output goes to the terminal as written; input is read back as it arrives on the wire,
  * with negotiation removed. Input is delimited by a marker sent through the same input queue, never by timing.
+ * Read input only off the main thread. The host gets a fresh id; only the record this peer added is removed.
  */
 internal class LoopbackTelnet private constructor(private val app: MokeApplication) : AutoCloseable {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
     private val peer = CompletableFuture<Socket>()
     private val received = ByteArrayOutputStream()
-    private val lock = Object()
+    private val lock = ReentrantLock()
+    private val arrived = lock.newCondition()
     private val markers = AtomicInteger()
-    private val host = Host(id = "loopback-telnet", label = "loopback", hostProtocol = HostProtocol.TELNET,
-        host = "127.0.0.1", port = server.localPort)
+    private val host = Host(label = "loopback", hostProtocol = HostProtocol.TELNET, host = "127.0.0.1",
+        port = server.localPort)
+    @Volatile private var saved = false
     lateinit var ts: TermSession
         private set
 
@@ -55,14 +61,21 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
         }
     }
 
-    private fun data(b: Int) = synchronized(lock) {
+    private fun data(b: Int) = lock.withLock {
         received.write(b)
-        lock.notifyAll()
+        arrived.signalAll()
     }
 
     /** Opens the session, measures it at [columns] by [rows] and waits until it is ready for input. */
     private fun start(columns: Int, rows: Int) {
-        check(runBlocking { app.hostStore.updateAll { current -> current.filter { it.id != host.id } + host } })
+        var added = false
+        val stored = runBlocking {
+            app.hostStore.updateAll { current ->
+                if (current.any { it.id == host.id }) null else (current + host).also { added = true }
+            }
+        }
+        saved = stored && added
+        check(saved) { "The loopback host was not saved" }
         ts = onMain {
             app.sessions.open(host.summary(), ephemeral = true, suppressLogin = true).also {
                 it.session.updateSize(columns, rows, 8, 16)
@@ -94,8 +107,9 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
     fun take(): String {
         val marker = "MARK${markers.incrementAndGet()}"
         (ts.transport as KernelTerminal).submit(marker, false)
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Input is read off the main thread" }
         val deadline = SystemClock.uptimeMillis() + 20_000
-        synchronized(lock) {
+        lock.withLock {
             while (true) {
                 val text = received.toByteArray().toString(Charsets.UTF_8)
                 val at = text.indexOf(marker)
@@ -106,7 +120,7 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
                 }
                 val left = deadline - SystemClock.uptimeMillis()
                 check(left > 0) { "marker $marker not received after ${text.length} characters" }
-                lock.wait(left)
+                arrived.await(left, TimeUnit.MILLISECONDS)
             }
         }
     }
@@ -118,15 +132,23 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
         return take()
     }
 
+    /** Closes the session and waits until it is reclaimed; the connection, reader and record go even on failure. */
     override fun close() {
-        if (::ts.isInitialized) {
-            onMain { app.sessions.close(ts.id) }
-            await("session reclaimed") { app.kernelHost.idle }
+        try {
+            if (::ts.isInitialized) {
+                onMain { app.sessions.close(ts.id) }
+                await("session reclaimed") { app.kernelHost.idle }
+            }
+        } finally {
+            try {
+                peer.getNow(null)?.close()
+            } catch (_: Exception) {
+                // Already closed by the session.
+            }
+            server.close()
+            reader.join(5_000)
+            if (saved) runBlocking { app.hostStore.remove(host.id) }
         }
-        runCatching { peer.getNow(null)?.close() }
-        server.close()
-        reader.join(5_000)
-        runBlocking { app.hostStore.remove(host.id) }
     }
 
     fun <T> onMain(block: () -> T): T {

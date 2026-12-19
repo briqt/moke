@@ -28,6 +28,7 @@ import java.time.Duration
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,7 @@ class PasteConsentTest {
     private lateinit var view: TerminalView
     private lateinit var controller: TerminalController
     private lateinit var terminal: RecordingTerminal
+    private lateinit var session: TerminalSession
     private val main = shadowOf(Looper.getMainLooper())
 
     @Before fun setup() {
@@ -58,8 +60,15 @@ class PasteConsentTest {
         activity.setContentView(view, FrameLayout.LayoutParams(600, 400))
         view.layout(0, 0, 600, 400)
         terminal = RecordingTerminal(activity)
-        view.attachSession(TerminalSession(terminal, 2000, controller, terminal))
+        session = TerminalSession(terminal, 2000, controller, terminal)
+        view.attachSession(session)
         main.idle()
+    }
+
+    /** The measured screen registered for visibility; disposing it unregisters it. */
+    @After fun dispose() {
+        session.dispose()
+        controller.view = null
     }
 
     private fun registerExternalGalleryProvider(): Pair<Uri, Uri> {

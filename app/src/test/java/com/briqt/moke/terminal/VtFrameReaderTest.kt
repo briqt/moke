@@ -36,7 +36,6 @@ class VtFrameReaderTest {
             frames.test()
         } finally {
             frames.close()
-            while (!app.kernelHost.idle) settle()
         }
     }
 
