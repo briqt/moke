@@ -51,9 +51,10 @@ mod unix {
     #[cfg(not(target_os = "android"))]
     type IoctlReq = libc::c_ulong;
 
-    struct OwnedMasterFd(libc::c_int);
+    /// Closes a descriptor the parent still owns unless it is handed over.
+    struct OwnedRawFd(libc::c_int);
 
-    impl OwnedMasterFd {
+    impl OwnedRawFd {
         fn into_raw(self) -> libc::c_int {
             let fd = self.0;
             std::mem::forget(self);
@@ -61,7 +62,7 @@ mod unix {
         }
     }
 
-    impl Drop for OwnedMasterFd {
+    impl Drop for OwnedRawFd {
         fn drop(&mut self) {
             if self.0 >= 0 {
                 // SAFETY: `self.0` is an open file descriptor owned exclusively by this guard.
@@ -272,7 +273,7 @@ mod unix {
                 io::Error::last_os_error()
             )));
         }
-        let ptm = OwnedMasterFd(raw_ptm);
+        let ptm = OwnedRawFd(raw_ptm);
 
         // SAFETY: `ptm.0` is a valid PTY master fd.
         if unsafe { libc::grantpt(ptm.0) != 0 || libc::unlockpt(ptm.0) != 0 } {
@@ -295,10 +296,28 @@ mod unix {
             }
         }
 
+        // The parent opens the slave and the child inherits it as its
+        // terminal. The slave stays open throughout, so no first open in the
+        // child resets the size set here, and the child never sets a size of
+        // its own that could land after a later resize.
+        // SAFETY: opening the slave path resolved above.
+        let raw_pts = unsafe {
+            libc::open(
+                slave_path.as_ptr(),
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+            )
+        };
+        if raw_pts < 0 {
+            return Err(PtyError::OpenPty(format!(
+                "open(slave) failed: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        let pts = OwnedRawFd(raw_pts);
         let ws = build_winsize(rows, columns, cell_width, cell_height);
-        // SAFETY: `TIOCSWINSZ` writes `winsize` on valid PTY master `ptm.0`.
+        // SAFETY: `TIOCSWINSZ` writes `winsize` on the valid PTY slave `pts.0`.
         unsafe {
-            let _ = libc::ioctl(ptm.0, libc::TIOCSWINSZ as IoctlReq, &ws);
+            let _ = libc::ioctl(pts.0, libc::TIOCSWINSZ as IoctlReq, &ws);
         }
 
         // SAFETY: `fork()` duplicates the process; the child branch below performs ONLY
@@ -308,6 +327,7 @@ mod unix {
             return Err(PtyError::Fork(io::Error::last_os_error().to_string()));
         }
         if pid > 0 {
+            drop(pts);
             return Ok(PtySubprocess {
                 master_fd: ptm.into_raw(),
                 pid,
@@ -338,21 +358,18 @@ mod unix {
                 libc::_exit(1);
             }
 
-            let pts = libc::open(slave_path.as_ptr(), libc::O_RDWR);
-            if pts < 0 {
-                libc::_exit(1);
-            }
+            let pts = pts.0;
             let _ = libc::ioctl(pts, libc::TIOCSCTTY as IoctlReq, 0 as libc::c_int);
-            // Some systems ignore a size set on the master before the slave
-            // opens. Setting it here as well means the program never starts
-            // with an empty window.
-            let _ = libc::ioctl(pts, libc::TIOCSWINSZ as IoctlReq, &ws);
 
             if libc::dup2(pts, 0) < 0 || libc::dup2(pts, 1) < 0 || libc::dup2(pts, 2) < 0 {
                 libc::_exit(1);
             }
             if pts > 2 {
                 libc::close(pts);
+            } else {
+                // A standard descriptor the slave already occupied keeps the
+                // close-on-exec flag through `dup2`; clear it.
+                libc::fcntl(pts, libc::F_SETFD, 0);
             }
 
             close_extra_fds_async_signal_safe();
@@ -734,6 +751,43 @@ mod tests {
         drop(file);
         assert_eq!(wait_for(sub.pid).expect("wait_for"), 0);
         assert_eq!(String::from_utf8_lossy(&out).trim(), "30 100");
+    }
+
+    #[test]
+    fn a_resize_right_after_the_spawn_is_the_size_the_child_sees() {
+        let sub = spawn_subprocess(
+            "/bin/sh",
+            "/tmp",
+            &["sh".into(), "-c".into(), "IFS= read -r _; stty size".into()],
+            &["PATH=/usr/bin:/bin".into()],
+            30,
+            100,
+            9,
+            18,
+        )
+        .expect("spawn sh");
+        // The earliest point a parent can resize: before the child even ran.
+        if let Err(e) = set_window_size(sub.master_fd, 40, 120, 9, 18) {
+            reap_and_fail(sub.pid, &format!("resize pty: {e}"));
+        }
+        let mut file = unsafe { std::fs::File::from_raw_fd(sub.master_fd) };
+        if let Err(e) = file.write_all(b"\n") {
+            reap_and_fail(sub.pid, &format!("release child: {e}"));
+        }
+        let (mut out, mut buf) = (Vec::new(), [0u8; 256]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match read_bounded(&mut file, sub.pid, deadline, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                Err(e) => reap_and_fail(sub.pid, &format!("unexpected read error: {e}")),
+            }
+        }
+        drop(file);
+        assert_eq!(wait_for(sub.pid).expect("wait_for"), 0);
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.lines().last().map(str::trim), Some("40 120"), "{text:?}");
     }
 
     #[test]
