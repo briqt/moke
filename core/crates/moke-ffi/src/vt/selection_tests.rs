@@ -381,3 +381,72 @@ fn acting_recognizes_the_same_hit_again() {
         }
     ));
 }
+
+#[test]
+fn a_link_rewrapped_by_a_resize_stays_whole_from_either_row() {
+    let url = "https://example.org/a/long/path";
+    let l = Local::new(64, 6, format!("中文 {url} ").as_bytes());
+    l.term
+        .lock()
+        .unwrap()
+        .resize(
+            Size {
+                cols: 16,
+                rows: 6,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            None,
+        )
+        .unwrap();
+    let frame = l.shot();
+    let serial = std::cell::Cell::new(0);
+    let link = |row, col| {
+        serial.set(serial.get() + 1);
+        let (_, hit) = selected(run(press(
+            &l,
+            serial.get(),
+            at(frame, row, col),
+            true,
+            CAPS,
+            none(),
+        )));
+        hit.and_then(|h| h.url)
+    };
+    // The wide prefix keeps its two cells each: the link starts after it and the space.
+    assert_eq!(link(0, 4), None);
+    assert_eq!(link(0, 5).as_deref(), Some(url));
+    assert_eq!(link(1, 0).as_deref(), Some(url));
+
+    let url = "https://github.com/briqt/moke/releases/tag/v0.1.21-rc.5";
+    let l = Local::new(80, 8, format!("see {url} done\r\n").as_bytes());
+    l.term
+        .lock()
+        .unwrap()
+        .resize(
+            Size {
+                cols: 36,
+                rows: 10,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            None,
+        )
+        .unwrap();
+    let frame = l.shot();
+    let serial = std::cell::Cell::new(0);
+    let link = |row, col| {
+        serial.set(serial.get() + 1);
+        let (_, hit) = selected(run(press(
+            &l,
+            serial.get(),
+            at(frame, row, col),
+            true,
+            CAPS,
+            none(),
+        )));
+        hit.and_then(|h| h.url)
+    };
+    assert_eq!(link(0, 4).as_deref(), Some(url));
+    assert_eq!(link(1, 0).as_deref(), Some(url));
+}
