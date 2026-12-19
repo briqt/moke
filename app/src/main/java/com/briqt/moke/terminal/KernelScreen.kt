@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import android.view.Choreographer
 import android.view.KeyEvent
 import com.briqt.moke.core.uniffi.*
 import com.termux.terminal.*
@@ -82,16 +83,10 @@ internal class KernelScreen(
         state = update
         routes = next.routes
         if (previous?.textVersion != update.textVersion || previous.screenEpoch != update.screenEpoch) {
-            hit = null
-            copied = null
             if (update.searchRefreshNeeded) search = null
         }
         if (next.gap) {
             full = true
-            hit = null
-            copied = null
-            selection = null
-            applied = null
             search = null
             (client as? TerminalController)?.invalidateDirectoryEvidence()
         }
@@ -149,6 +144,14 @@ internal class KernelScreen(
         request()
     }
 
+    /** Completes at the display refresh after the last confirmation: at most one confirmation per refresh. */
+    private var refresh: CompletableDeferred<Unit>? = null
+    private fun paced() {
+        val next = CompletableDeferred<Unit>()
+        refresh = next
+        Choreographer.getInstance().postFrameCallback { next.complete(Unit) }
+    }
+
     private fun request() {
         dirty = true
         if (fetching || dead || binding <= 0 || handle == null) return
@@ -156,6 +159,8 @@ internal class KernelScreen(
         scope.launch {
             try {
                 while (dirty && !dead && binding > 0) {
+                    refresh?.await()
+                    if (!dirty || dead || binding <= 0) break
                     dirty = false
                     val native = handle ?: break
                     val owner = binding
@@ -168,16 +173,11 @@ internal class KernelScreen(
                         }
                         if (owner != binding || dead) continue
                         native.confirm(image.stamp)
+                        paced()
                         if (owner != binding || dead) continue
                         retryMillis = 16L
                         oversized = false
                         base = image
-                        val selected = selection
-                        if (selected != null && selected.spans == null && applied === selected) {
-                            val text = runCatching { native.copy(image.stamp) }.getOrNull()
-                            if (text != null && selected === selection && owner == binding && applied === selected)
-                                copied = Copy(selected, image.stamp, text)
-                        }
                         if (image.firstRow() == top && image.stamp.fractionQ16 == fraction) {
                             (client as? TerminalController)?.view?.invalidate()
                         }
@@ -213,15 +213,14 @@ internal class KernelScreen(
         if (this.binding != binding || dead) return null
         val image = base ?: return null
         if (image.columns() != size.columns || image.terminalRows() != size.rows) return null
-        val ranges = spans ?: tap?.takeIf { x1 < 0 }
-        val region = if (x1 < 0 && ranges == null) null else Region(y1,y2,x1,x2,ranges?.toList(),spans == null && x1 < 0)
-        if (region != selection) changeSelection(region)
         image.phase = !blink || blinkOn
         return image
     }
     override fun publishFrame(frame: DrawSource) = Unit
     override fun displayed(frame: DrawSource) {
-        if (frame === base) shown = base
+        if (frame !== base) return
+        shown = base
+        onHeldFrame?.invoke()
     }
     override fun detachView(binding: Long) {
         if (binding != this.binding || binding <= 0) return
@@ -233,10 +232,7 @@ internal class KernelScreen(
         base = null
         full = true
         search = null
-        selection = null
-        applied = null
-        copied = null
-        hit = null
+        held = null
     }
     override fun close() {
         dead = true
@@ -302,85 +298,133 @@ internal class KernelScreen(
             it.firstRow == top && it.fractionQ16 == fraction && it.columns == columns && it.terminalRows == rows
     }
 
-    private data class Hit(val stamp: VtFrameStamp, val col: Int, val row: Int, val caps: SelectionCaps,
-                           val evidence: SelectionEvidence, val result: TextHit)
-    private var hit: Hit? = null
-    /** False delegates the gesture immediately. An accepted request always
-     * completes in the same binding, including stale or failed recognition. */
-    fun recognize(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence, done: (Boolean) -> Unit): Boolean {
-        hit = null
-        val stamp = displayedStamp() ?: return false
+    /** A selection this screen created or last moved, with the last frame issued before that state. */
+    class Held(val binding: Long, val id: Long, val revision: Long, val kind: VtSelectionKind, val afterFrame: Long)
+    var held: Held? = null
+        private set
+    /** Called after each drawn frame while a held selection is shown. */
+    var onHeldFrame: (() -> Unit)? = null
+    /** The frame last drawn, whose own rows and columns name gesture cells. */
+    val drawn: VtFrame? get() = shown?.takeIf { it.binding() == binding }
+    private var serial = 0uL
+    private var pressing = 0
+    /** The last gesture serial allocated; any press, drag or clear advances it. */
+    val gestures get() = serial
+
+    /** The drawn frame carries [held]'s selection, in any revision. */
+    fun drawnRecord(held: Held): VtFrame? = drawn?.takeIf { held.binding == binding && it.selectionId() == held.id }
+    /** The held selection is gone: replaced, or a frame issued after its last change no longer carries it. */
+    fun lost(selection: Held): Boolean {
+        val current = held
+        if (selection.binding != binding || current == null || current.id != selection.id) return true
+        val frame = drawn ?: return false
+        return frame.stamp.frameId > current.afterFrame &&
+            (frame.selectionId() != current.id || frame.selectionRevision() != current.revision)
+    }
+
+    /** Projection basis for outside evidence, from the same state its rows are computed with. */
+    fun projectionBasis(): VtBasis? = state?.let { VtBasis(it.alternate, it.screenEpoch, it.historyGeneration, it.shift) }
+
+    private fun evidence(e: SelectionEvidence) = VtEvidence(e.directories, e.paneLines, e.basis)
+
+    /** Long press ([hold]) or tap on a cell of [drawn], in that frame's rows. False if nothing is drawn yet. */
+    fun press(row: Int, col: Int, hold: Boolean, caps: SelectionCaps, evidence: SelectionEvidence,
+              done: (VtPress?) -> Unit): Boolean {
+        val frame = drawn ?: return false
         val native = handle ?: return false
         if (dead) return false
+        val owner = binding
+        val gesture = ++serial
+        val at = VtFrameCell(owner, frame.stamp.frameId, row, col)
+        val sent = evidence(evidence)
+        pressing++
         scope.launch {
-            val result = runCatching {
-                native.recognize(stamp, VtPoint(row, col), caps, VtEvidence(evidence.directories, evidence.paneLines))
-            }.getOrNull()
-            if (dead || binding != stamp.binding) return@launch
-            val matched = if (result == null || stamp != displayedStamp()) null else when (val link = result.link) {
-                VtLink.None -> result.hit
-                VtLink.Unavailable -> result.hit?.takeIf { it.url == null && it.actions == listOf(TextAction.COPY) }
-                is VtLink.Complete -> result.hit?.takeIf { it.url == link.target }
-            }
-            hit = matched?.let { Hit(stamp, col, row, caps, evidence, it) }
-            done(matched != null)
+            val result = try { runCatching { native.press(gesture, at, hold, caps, sent) }.getOrNull() } finally { pressing-- }
+            if (dead || owner != binding) return@launch
+            if (gesture == serial) held = (result as? VtPress.Selected)?.held?.let { Held(owner, it.id, it.revision, it.kind, it.afterFrame) }
+            request()
+            done(result)
         }
         return true
     }
 
-    fun cached(col: Int, row: Int, caps: SelectionCaps, evidence: SelectionEvidence): TextHit? {
-        val stamp = displayedStamp() ?: return null
-        return hit?.takeIf { it.col == col && it.row == row && it.caps == caps && it.evidence == evidence &&
-            it.stamp.binding == stamp.binding && it.stamp.textVersion == stamp.textVersion &&
-            it.stamp.screenEpoch == stamp.screenEpoch && it.stamp.layoutEpoch == stamp.layoutEpoch }?.result
-    }
-
-    private data class Region(val y1: Int, val y2: Int, val x1: Int, val x2: Int, val spans: List<Int>?, val tap: Boolean)
-    private var selection: Region? = null
-    private data class Copy(val region: Region, val stamp: VtFrameStamp, val text: String)
-    private var copied: Copy? = null
-    private var applied: Region? = null
-    private fun changeSelection(next: Region?) {
-        val stamp = displayedStamp() ?: return
+    /** Move a handle of the held selection to a cell of [drawn]. */
+    fun drag(startHandle: Boolean, row: Int, col: Int) {
+        val current = held ?: return
+        val frame = drawn ?: return
         val native = handle ?: return
-        val command = when {
-            next == null -> VtOverlay.Clear
-            next.spans != null -> VtOverlay.Entity(next.spans.chunked(3).map {
-                GridSpan(it[0], it[1], it[2] + 1)
-            }, next.tap)
-            else -> VtOverlay.Select(VtPoint(next.y1,next.x1), VtPoint(next.y2,next.x2))
-        }
-        selection = next
-        applied = null
-        copied = null
+        if (dead || current.binding != binding) return
+        val gesture = ++serial
+        val at = VtFrameCell(binding, frame.stamp.frameId, row, col)
         scope.launch {
-            if (binding != stamp.binding || selection !== next) return@launch
-            val failure = runCatching { native.overlay(stamp, command) }.exceptionOrNull()
-            if (binding != stamp.binding || selection !== next) return@launch
-            if (failure == null) {
-                applied = next
-            } else {
-                copied = null
-                // A repaint may invalidate an ordinary selection while its handles
-                // are still in use. Do not retry the same coordinates on new text.
-                if (failure is VtException.Stale && next != null && next.spans == null) return@launch
-                selection = null
-                (client as? TerminalController)?.view?.dismissTextSelectionMode()
+            val result = runCatching { native.drag(gesture, current.id, startHandle, at) }.getOrNull()
+            if (dead || current.binding != binding) return@launch
+            // Drags overlap while a handle moves: the newest revision returned is the one frames will carry.
+            val moved = (result as? VtDrag.Held)?.held
+            val now = held
+            if (moved != null && now != null && now.id == moved.id && moved.revision > now.revision) {
+                held = Held(current.binding, moved.id, moved.revision, moved.kind, moved.afterFrame)
             }
             request()
         }
     }
-    override fun dragSelection(startHandle: Boolean, row: Int, column: Int, y1: Int, y2: Int, x1: Int, x2: Int,
-                               spans: IntArray?): IntArray? {
-        if (displayedStamp() == null) return null
-        val end = if (startHandle) intArrayOf(row,column,y2,x2) else intArrayOf(y1,x1,row,column)
-        if (end[0] > end[2] || (end[0] == end[2] && end[1] > end[3])) return null
-        return end
+
+    /** Clear with a new serial, whatever is selected. */
+    fun clearSelection() {
+        val native = handle ?: return
+        if (dead || binding <= 0) return
+        val owner = binding
+        val gesture = ++serial
+        held = null
+        scope.launch {
+            runCatching { native.clearSelection(owner, gesture) }
+            if (!dead && owner == binding) request()
+        }
     }
-    override fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int): String {
-        val stamp = displayedStamp() ?: return ""
-        return copied?.takeIf { it.region == Region(y1, y2, x1, x2, null, false) && it.stamp == stamp }?.text.orEmpty()
+
+    /** Clear [selection] if it is still the held one and no press may replace it already. */
+    fun release(selection: Held) {
+        if (held?.id == selection.id && pressing == 0) clearSelection()
     }
+
+    /** Copy text of the drawn revision of [selection]. */
+    fun selectionText(selection: Held, done: (VtCopy?) -> Unit): Boolean {
+        val frame = drawnRecord(selection) ?: return false
+        val native = handle ?: return false
+        val owner = binding
+        val revision = frame.selectionRevision()
+        scope.launch {
+            val result = runCatching { native.selectionText(owner, selection.id, revision) }.getOrNull()
+            if (!dead && owner == binding) done(result)
+        }
+        return true
+    }
+
+    /** Recognize the drawn revision of [selection] again before acting on it. */
+    fun act(selection: Held, caps: SelectionCaps, evidence: SelectionEvidence, done: (VtAct?) -> Unit): Boolean {
+        val frame = drawnRecord(selection) ?: return false
+        val native = handle ?: return false
+        val owner = binding
+        val revision = frame.selectionRevision()
+        val sent = evidence(evidence)
+        scope.launch {
+            val result = runCatching { native.act(owner, selection.id, revision, caps, sent) }.getOrNull()
+            if (!dead && owner == binding) done(result)
+        }
+        return true
+    }
+
+    /** The cursor row and its basis, sampled together by the engine. */
+    fun gridAnchor(done: (VtGridAnchor?) -> Unit) {
+        scope.launch {
+            val native = handle
+            val anchor = if (native == null || dead) null else runCatching { native.gridAnchor() }.getOrNull()
+            if (!dead) done(anchor)
+        }
+    }
+
+    /** Selections are held by the engine; nothing is read from view coordinates. */
+    override fun getSelectedText(x1: Int, y1: Int, x2: Int, y2: Int) = ""
 
     private var queryId = 0L
     private var search: Results? = null

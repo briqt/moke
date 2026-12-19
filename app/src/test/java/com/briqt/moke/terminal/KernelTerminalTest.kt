@@ -60,7 +60,7 @@ class KernelTerminalTest {
             until("removed host rejected") { !ts.alive.value }
             assertTrue(ts.connectFailed.value)
             val screen = ts.session.emulator as KernelScreen
-            assertFalse(screen.recognize(0, 0, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
+            assertFalse(screen.press(0, 0, true, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
                 SelectionEvidence()) { fail("An unbound screen must return the gesture") })
             assertNull(ShadowToast.getTextOfLatestToast())
             ts.session.onCopyTextToClipboard(screen.getSelectedText(0, 0, 0, 0))
@@ -122,6 +122,24 @@ class KernelTerminalTest {
             val screen = next.emulator as KernelScreen
             screen.viewport(1,0,0f)
             until("initial frame") { screen.frame(1,0,0f,-1,-1,-1,-1,null,null) != null }
+            // A long press on a drawn cell is held by the engine, copied by identity and drawn until cleared.
+            fun draw() = screen.frame(1,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
+            until("drawn output") { draw(); screen.visibleText(0).lines().any { it.startsWith("xxxx") } }
+            val drawn = checkNotNull(screen.drawn)
+            val line = screen.visibleText(0).lines().indexOfFirst { it.startsWith("xxxx") }
+            var pressed: com.briqt.moke.core.uniffi.VtPress? = null
+            assertTrue(screen.press(drawn.firstRow() + line, 0, true, com.briqt.moke.core.uniffi.SelectionCaps(false, false, false),
+                SelectionEvidence()) { pressed = it })
+            until("press result") { pressed != null }
+            val held = checkNotNull(screen.held) { "$pressed" }
+            until("selection drawn") { draw(); screen.drawnRecord(held) != null }
+            var copied: com.briqt.moke.core.uniffi.VtCopy? = null
+            assertTrue(screen.selectionText(held) { copied = it })
+            until("selection text") { copied != null }
+            val text = (copied as com.briqt.moke.core.uniffi.VtCopy.Text).text
+            assertTrue(text, text.length >= 80 && text.all { it == 'x' })
+            screen.clearSelection()
+            until("selection cleared") { draw(); screen.drawn?.selectionId() == 0L }
             val current = second.transport as KernelSshTransport
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Stale() })
             assertTrue(current.dispatch { throw com.briqt.moke.core.uniffi.VtException.Limit() })

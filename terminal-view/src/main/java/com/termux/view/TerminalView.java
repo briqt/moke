@@ -42,6 +42,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import com.termux.terminal.TerminalSession;
+import com.termux.view.textselection.SelectionContent;
 import com.termux.view.textselection.TextSelectionCursorController;
 
 /** View displaying and interacting with a {@link TerminalSession}. */
@@ -1927,6 +1928,32 @@ public final class TerminalView extends View {
         mClient.copyModeChanged(isSelectingText());
 
         invalidate();
+    }
+
+    /** Show a selection the engine holds, once a drawn frame carries it. Rows are view rows. */
+    public void startHeldSelection(SelectionContent content, int y1, int x1, int y2, int x2) {
+        if (isSelectingText() || !requestFocus()) return;
+        mTapHighlightSpans = null;
+        cancelScrollMotion();
+        mGestureRecognizer.claimSelection();
+        syncViewport();
+        mViewport.hold();
+        refreshViewportAnchor();
+        getTextSelectionCursorController().showHeld(content, y1, x1, y2, x2);
+        mClient.copyModeChanged(isSelectingText());
+        invalidate();
+    }
+
+    /** Move the handles of an engine-held selection to the record of the frame being drawn. */
+    public void updateHeldSelection(int y1, int x1, int y2, int x2, boolean free) {
+        if (isSelectingText() && mTextSelectionCursorController != null)
+            mTextSelectionCursorController.updateHeld(y1, x1, y2, x2, free);
+    }
+
+    /** The row of [frame] drawn at view pixel [y], using that frame's own first row and fraction. */
+    public int frameRowAt(DrawSource frame, float y) {
+        return (int) Math.floor((y - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing
+            + frame.firstRow() + frame.fraction());
     }
 
     public void stopTextSelectionMode() {

@@ -311,6 +311,11 @@ fun TerminalScreen(
     LaunchedEffect(entityMenu, linkTapAt, entityMenuTouched) {
         if (entityMenu?.bound == false && !entityMenuTouched) { delay(LINK_BAR_VISIBLE_MS); entityMenu = null }
     }
+    // An engine-held tap highlight ends with its card, unless an action on it clears it later.
+    DisposableEffect(entityMenu) {
+        val menu = entityMenu
+        onDispose { if (menu != null && !menu.bound) ts.controller.releaseHeld(menu.selection) }
+    }
 
     val controller = ts.controller
     val scope = rememberCoroutineScope()
@@ -652,7 +657,8 @@ fun TerminalScreen(
                 boundSelectionOwner = null
                 if (view.isSelectingText) view.dismissTextSelectionMode()
             }
-            view.setTapHighlightSpans(current.session.activeSpans.toRowSpans())
+            // The engine draws its own tap highlight.
+            view.setTapHighlightSpans(current.session.activeSpans.toRowSpans().takeIf { current.selection.held == null })
         }
     }
     LaunchedEffect(windowFocused) {
@@ -763,9 +769,11 @@ fun TerminalScreen(
                     if (!hasAttachment) attachmentHeightPx = 0
                 }
                 val entityAnchorsTop = entityMenu?.let { menu ->
+                    // An engine-held selection is placed by the drawn frame's record and that frame's top row.
+                    val drawn = controller.drawnPlacement(menu.selection)
                     entityMenuAnchorsTop(
-                        spans = menu.session.activeSpans,
-                        topRow = topRow,
+                        spans = drawn?.first ?: menu.session.activeSpans,
+                        topRow = drawn?.second ?: topRow,
                         visibleRows = view.mEmulator?.rows ?: 0,
                     )
                 }
@@ -892,7 +900,7 @@ fun TerminalScreen(
                                     if (entityMenu === menu) {
                                         if (menu.bound) {
                                             controller.updateEntitySelection(link, choice)
-                                        } else {
+                                        } else if (link.held == null) {
                                             view.setTapHighlightSpans(session.activeSpans.toRowSpans())
                                         }
                                     }
@@ -902,8 +910,15 @@ fun TerminalScreen(
                                     hit.path?.resolved == null && previewAvailable,
                                 onAction = { action, choice ->
                                     if (entityMenu === menu) {
-                                        close()
-                                        controller.performContentAction(action, link, choice)
+                                        if (link.held != null) {
+                                            // Read from the engine first; the card may hide meanwhile. Until a
+                                            // drawn frame carries this selection the buttons do nothing.
+                                            controller.performContentAction(action, link, choice)
+                                            if (link.acting) close()
+                                        } else {
+                                            close()
+                                            controller.performContentAction(action, link, choice)
+                                        }
                                     }
                                 },
                                 onDismiss = ::close,

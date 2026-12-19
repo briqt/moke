@@ -44,6 +44,9 @@ public abstract class SelectionContent {
     /** Notifies the host when text selection mode ends so any selection-scoped listeners can be detached. */
     public void onDismiss() {}
 
+    /** For a selection the engine holds: a handle was dragged to view pixel (x, y). Endpoints follow drawn frames. */
+    public void onHandleDragged(boolean startHandle, float x, float y) {}
+
     public abstract boolean isCurrent();
     public abstract List<Item> actions(boolean free);
     public abstract void perform(int id, boolean free, String selectedText);

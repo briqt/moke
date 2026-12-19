@@ -33,6 +33,8 @@ public class TextSelectionCursorController implements CursorController {
     private boolean mHandleMoved;
     private int[] mSelSpans;
     private String mEntitySelectedText;
+    /** The engine holds this selection: endpoints come from drawn frames and actions run in the host. */
+    private boolean mHeld;
     private java.util.List<SelectionContent.Item> mPreparedItems = java.util.Collections.emptyList();
 
     @Nullable
@@ -89,6 +91,7 @@ public class TextSelectionCursorController implements CursorController {
         mEntitySelectedText = null;
         mPreparedItems = java.util.Collections.emptyList();
         mHandleMoved = false;
+        mHeld = false;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
         mIsSelectingText = false;
         if (oldContent != null) oldContent.onDismiss();
@@ -102,8 +105,39 @@ public class TextSelectionCursorController implements CursorController {
     }
 
     public void validateContent() {
-        if (isActive() && !isUserFreeSelection() && content != null && !content.isCurrent())
+        if (isActive() && (mHeld || !isUserFreeSelection()) && content != null && !content.isCurrent())
             terminalView.dismissTextSelectionMode();
+    }
+
+    /** Show a selection the engine holds, with endpoints from the first drawn frame that carries it. */
+    public void showHeld(SelectionContent held, int y1, int x1, int y2, int x2) {
+        content = held;
+        mHeld = true;
+        mHandleMoved = false;
+        freeSelection = held.entityText == null;
+        mSelSpans = null;
+        mEntitySelectedText = held.entityText;
+        mSelY1 = y1; mSelX1 = x1; mSelY2 = y2; mSelX2 = x2;
+        mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
+        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
+        mIsSelectingText = true;
+        if (freeSelection || !held.hostShowsActions()) setActionModeCallBacks();
+        mShowStartTime = System.currentTimeMillis();
+    }
+
+    /** Follow the record of a newly drawn frame. [free] once the engine turned it into a plain range. */
+    public void updateHeld(int y1, int x1, int y2, int x2, boolean free) {
+        if (!isActive() || !mHeld) return;
+        mSelY1 = y1; mSelX1 = x1; mSelY2 = y2; mSelX2 = x2;
+        if (free && !mHandleMoved) {
+            boolean wasEntity = !freeSelection;
+            mHandleMoved = true;
+            freeSelection = true;
+            mEntitySelectedText = null;
+            if (content != null) content.onFreeSelection();
+            if (mActionMode == null) setActionModeCallBacks();
+            else if (wasEntity) mActionMode.invalidate();
+        }
     }
 
     @Override
@@ -219,6 +253,11 @@ public class TextSelectionCursorController implements CursorController {
                     boolean free = isUserFreeSelection();
                     for (SelectionContent.Item action : mPreparedItems) {
                         if (action.id != item.getItemId() || !item.isEnabled()) continue;
+                        if (mHeld && !action.paste) {
+                            // The host reads from the engine first and ends the selection itself.
+                            selected.perform(action.id, free, "");
+                            return true;
+                        }
                         if (!free && !action.paste && !selected.isCurrent()) {
                             if (action.usesSelectedText) terminalView.mTermSession.onCopyTextToClipboard(null);
                             break;
@@ -318,6 +357,10 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public void updatePosition(TextSelectionHandleView handle, int x, int y) {
+        if (mHeld) {
+            if (content != null) content.onHandleDragged(handle == mStartHandle, x, y);
+            return;
+        }
         final int prevX1 = mSelX1, prevY1 = mSelY1, prevX2 = mSelX2, prevY2 = mSelY2;
         TerminalEngine engine = terminalView.mEmulator;
         final int scrollRows = engine.getScreen().getActiveTranscriptRows();
@@ -434,6 +477,7 @@ public class TextSelectionCursorController implements CursorController {
     }
 
     public void decrementYTextSelectionCursors(int decrement) {
+        if (mHeld) return;
         mSelY1 -= decrement;
         mSelY2 -= decrement;
         if (mSelSpans != null) {
@@ -445,7 +489,12 @@ public class TextSelectionCursorController implements CursorController {
 
     @Nullable
     public int[] getSelectionSpans() {
-        return !freeSelection ? mSelSpans : null;
+        return !freeSelection && !mHeld ? mSelSpans : null;
+    }
+
+    /** Whether the engine holds the current selection. */
+    public boolean isHeld() {
+        return mHeld;
     }
 
     public void updateEntitySelection(int firstRow, int firstCol, int lastRow, int lastCol,

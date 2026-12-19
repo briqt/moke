@@ -7,7 +7,9 @@ import com.briqt.moke.core.uniffi.PaneLines
 import com.briqt.moke.core.uniffi.SelectionCaps
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextHit
+import com.briqt.moke.core.uniffi.VtBasis
 import com.briqt.moke.core.uniffi.VtEvidence
+import com.briqt.moke.core.uniffi.VtGridAnchor
 import com.briqt.moke.core.uniffi.VtLink
 import com.termux.terminal.TerminalEngine
 
@@ -64,6 +66,8 @@ internal data class SelectionEvidence(
     val source: TerminalDirectory? = null,
     /** The pane anchor [directories] were measured from, which must still hold when acting. */
     val anchor: Any? = null,
+    /** The grid basis the rows of [directories] and [paneLines] were computed in, for engine-held selections. */
+    val basis: VtBasis? = null,
 )
 
 /**
@@ -77,11 +81,12 @@ internal class DirectoryAnchor(
     private val shift: Long,
     private val generation: Long,
     val alternate: Boolean,
+    private val screenEpoch: Long,
 ) {
     /** The anchor's current row, or null once the screen it was taken on is gone or rebuilt. */
     fun row(current: TerminalEngine): Int? {
         if (current !== emulator || current.isAlternateBufferActive != alternate ||
-            current.screen.historyGeneration != generation) return null
+            current.screen.historyGeneration != generation || current.screenEpoch != screenEpoch) return null
         val moved = current.screen.historyShift - shift
         if (moved < 0 || moved > Int.MAX_VALUE) return null
         val translated = row - moved
@@ -95,12 +100,18 @@ internal class DirectoryAnchor(
         return if (delta in 0..Int.MAX_VALUE.toLong()) (row - delta).toInt() else null
     }
 
-    fun barrier() = DirectoryAnchor(null, emulator, row, shift, generation, alternate)
+    fun barrier() = DirectoryAnchor(null, emulator, row, shift, generation, alternate, screenEpoch)
 
     companion object {
         fun at(key: String?, emulator: TerminalEngine) = DirectoryAnchor(
             key, emulator, emulator.cursorRow, emulator.screen.historyShift, emulator.screen.historyGeneration,
-            emulator.isAlternateBufferActive,
+            emulator.isAlternateBufferActive, emulator.screenEpoch,
+        )
+
+        /** An anchor whose row and basis the engine sampled together. */
+        fun sampled(key: String, emulator: TerminalEngine, sample: VtGridAnchor) = DirectoryAnchor(
+            key, emulator, sample.row, sample.basis.shift, sample.basis.historyGeneration, sample.basis.alternate,
+            sample.basis.screenEpoch,
         )
     }
 }
@@ -143,10 +154,6 @@ object TerminalLinks {
         evidence: SelectionEvidence = SelectionEvidence(),
         recheck: (() -> SelectionEvidence?)? = null,
     ): TextHit? {
-        if (emulator is KernelScreen) {
-            if (emulator.id != session || (recheck != null && recheck() != evidence)) return null
-            return emulator.cached(col,row,caps,evidence)?.takeIf { it.stamp.binding == binding }
-        }
         if (emulator !is VtEngine) return null
         return emulator.recognizeAt(col, row) { native, stamp, point ->
             if (session != stamp.sessionId || binding != stamp.binding) return@recognizeAt null
@@ -165,13 +172,17 @@ object TerminalLinks {
 
 /** 执行动作前按滚屏位移复核选区位置、目标和当前会话能力。 */
 internal class ContentSelection(
-    private val emulator: TerminalEngine,
+    internal val emulator: TerminalEngine,
     private val col: Int,
     private var row: Int,
     initial: TextHit,
     private var caps: SelectionCaps,
     evidence: SelectionEvidence = SelectionEvidence(),
+    /** Set when the engine holds this selection: validity follows drawn frames, not new recognition. */
+    internal val held: KernelScreen.Held? = null,
 ) {
+    /** An action on an engine-held selection is in flight and will clear it itself. */
+    internal var acting = false
     /** The outside evidence this selection was recognized with. */
     var evidence = evidence
         private set
@@ -188,6 +199,10 @@ internal class ContentSelection(
         currentEvidence: SelectionEvidence = SelectionEvidence(),
         recheck: (() -> SelectionEvidence?)? = null,
     ): Boolean {
+        if (held != null) {
+            val screen = emulator as KernelScreen
+            return !consumed && current === emulator && binding == held.binding && !screen.lost(held)
+        }
         val stamp = hit.stamp
         if (consumed || current !== emulator || session != stamp.sessionId || binding != stamp.binding ||
             emulator.screenEpoch != stamp.screenEpoch || emulator.isAlternateBufferActive != stamp.alternate ||
