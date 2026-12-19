@@ -218,6 +218,29 @@ impl Port {
         })
         .await
     }
+    /// Adopts the descriptor `fd` that the host handed over with the offer of
+    /// `op`. The ledger action that converts the offer also takes ownership,
+    /// so a waiter that is gone by then leaves the close to the dropped
+    /// descriptor. `None` when the request was already closed: its Release is
+    /// queued and `fd` stays the host's.
+    pub async fn adopt(
+        &self,
+        op: OperationId,
+        fd: i32,
+        lane: crate::files::local::Lane,
+    ) -> Result<Option<crate::files::local::Descriptor>, Closed> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        self.dispatch(move |l, _| {
+            if fd < 0 || !l.finish_ticket(op, true) {
+                return None;
+            }
+            // SAFETY: the host detached `fd` and handed it over with this
+            // offer; converting the offer leaves the kernel its only owner.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            Some(crate::files::local::Descriptor::adopt(fd, lane))
+        })
+        .await
+    }
     /// Dispatch samples the suspend-aware clock and expires requests before each job.
     pub async fn resume(&self) -> Result<(), Closed> {
         self.dispatch(|_, _| ()).await

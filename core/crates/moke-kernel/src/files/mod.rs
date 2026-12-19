@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod fake;
 pub mod fault;
+pub mod local;
 pub mod registry;
 pub mod remote;
 
