@@ -28,6 +28,10 @@ case "${1:-}" in
     compare) file="$out/after.calls"; test -s "$out/before.calls" ;;
     *) echo "Usage: $0 freeze|compare" >&2; exit 2 ;;
 esac
+# The engine draws each terminal in a frame example; the host only renders.
+(cd "$root/core/crates/moke-vt" && CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$out/target" \
+    cargo build --release --example frames --locked)
+jvm+=("-Dframes=$out/target/release/examples/frames")
 e="$root/terminal-emulator/src/main/java/com/termux/terminal"
 v="$root/terminal-view/src/main/java/com/termux/view"
 dest="$(mktemp -d "$out/classes.XXXXXXXX")"
