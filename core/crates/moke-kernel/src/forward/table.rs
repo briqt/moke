@@ -444,6 +444,11 @@ impl Table {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     /// `None` for an unknown request, `Some(None)` while it is pending.
     pub(crate) fn outcome(&self, request: u64) -> Option<Option<Conclusion>> {
         self.outcomes.get(&request).map(|slot| match slot {

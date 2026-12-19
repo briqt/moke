@@ -1,17 +1,28 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Local port forwards owned by one terminal session. Forwarding is granted
-//! while the session's link is ready and revoked on every exit from it.
-// Not used by the executor yet.
-#[cfg_attr(not(test), allow(dead_code))]
+//! Local port forwards owned by one terminal session. The kernel listens on
+//! the loopback interface itself. Forwarding is granted while the session's
+//! link is ready and revoked on every exit from it; a forward is only shown
+//! as active once its connection was borrowed and its port bound.
+//!
+//! Changes are admitted under request numbers the host chooses, in
+//! increasing order, and conclude separately; a conclusion can be read
+//! again until it is forgotten. The view is the latest state only.
+#[cfg(test)]
+mod fake;
+mod lease;
+mod listen;
+mod pipe;
+mod registry;
 mod rules;
-#[cfg_attr(not(test), allow(dead_code))]
 mod table;
+#[cfg(test)]
+mod tests;
 
-use crate::session::Lender;
-use std::sync::{Arc, Mutex};
-use tokio::sync::Semaphore;
+use crate::control::Admission;
+use crate::session::Session;
+pub(crate) use registry::{Grant, Registry};
 
 /// A destination as the remote side resolves it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -68,82 +79,30 @@ pub enum Conclusion {
     },
 }
 
-struct Shell {
-    closed: bool,
-    grant: Option<u64>,
-    epochs: u64,
-    #[allow(dead_code)]
-    auto: Vec<u16>,
-}
-
-/// The forwards of one session, created with its admission.
-pub(crate) struct Registry {
-    state: Mutex<Shell>,
-}
-
-impl Registry {
-    pub(crate) fn new(_handle: tokio::runtime::Handle, auto: Vec<u16>) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(Shell {
-                closed: false,
-                grant: None,
-                epochs: 0,
-                auto,
-            }),
-        })
+impl Session {
+    /// Starts, joins or reuses the forward to `target`. A taken `local` port
+    /// falls back to one the system chooses.
+    pub fn forward_start(&self, request: u64, target: Target, local: Option<u16>) -> Admission {
+        self.forwards.start(request, target, local)
     }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Shell> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    /// Removes the forward to `target`, also one still starting.
+    pub fn forward_stop(&self, request: u64, target: Target) -> Admission {
+        self.forwards.stop(request, target)
     }
-
-    /// Withdraws admission at once. Later grants are ignored.
-    pub(crate) fn close(&self) {
-        let mut state = self.lock();
-        state.closed = true;
-        state.grant = None;
+    /// Waits until `request` concludes. `None` for an unknown request.
+    pub async fn forward_outcome(&self, request: u64) -> Option<Conclusion> {
+        self.forwards.outcome(request).await
     }
-
-    /// Grants forwarding through `lender` until the returned token drops.
-    pub(crate) fn grant(self: &Arc<Self>, _lender: &Lender, _openings: Arc<Semaphore>) -> Grant {
-        let mut state = self.lock();
-        state.epochs += 1;
-        let epoch = state.epochs;
-        if !state.closed {
-            state.grant = Some(epoch);
-        }
-        Grant {
-            registry: self.clone(),
-            epoch,
-        }
+    pub fn forward_forget(&self, request: u64) {
+        self.forwards.forget(request);
     }
-
-    fn revoke(&self, epoch: u64) {
-        let mut state = self.lock();
-        if state.grant == Some(epoch) {
-            state.grant = None;
-        }
+    /// Stops forwarding for good and returns once every listener and
+    /// connection is gone. A pending channel open may still hold its permit.
+    pub async fn forward_close(&self) {
+        self.forwards.close_and_wait().await;
     }
-
-    #[cfg(test)]
-    pub(crate) fn granted(&self) -> bool {
-        self.lock().grant.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn closed(&self) -> bool {
-        self.lock().closed
-    }
-}
-
-/// Permission to forward through one ready link. Dropping it revokes that
-/// permission, on every exit path including unwinding.
-pub(crate) struct Grant {
-    registry: Arc<Registry>,
-    epoch: u64,
-}
-impl Drop for Grant {
-    fn drop(&mut self) {
-        self.registry.revoke(self.epoch);
+    /// The first view after revision `after`, or the closed one.
+    pub async fn forwards(&self, after: u64) -> View {
+        self.forwards.view(after).await
     }
 }
