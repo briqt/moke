@@ -9,6 +9,8 @@ import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.clearDanglingJumps
 import com.briqt.moke.data.migrateInlineKeysIfNeeded
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.Phase
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashBreadcrumbs
 import com.briqt.moke.diag.CrashHandler
@@ -18,7 +20,9 @@ import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.Tmux
+import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.TransferManager
+import com.briqt.moke.terminal.sftp.ViewerFiles
 import com.termux.terminal.TerminalSession
 import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -41,7 +45,16 @@ class MokeApplication : Application() {
             Log.w("moke", "Background application task failed", t)
         })
     }
-    internal val kernelHost by lazy { KernelHost(this, appScope) }
+    internal val kernelHost by lazy {
+        KernelHost(this, appScope).also { host ->
+            host.fileRequests = FileHost(viewerFiles, live = { source ->
+                val kernel = host.start()
+                kernel.filesLookup(OperationId(kernel.instance(), source)) == Phase.OPEN
+            })
+        }
+    }
+    /** The private copies file owners write for their reads. */
+    internal val viewerFiles by lazy { ViewerFiles(cacheDir) }
     val storeMutex by lazy { Mutex() }
     val hostStore by lazy { HostStore(this) }
     val networkStore by lazy { NetworkStore(this) }
