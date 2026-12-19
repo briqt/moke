@@ -480,18 +480,24 @@ fn the_guard_cleans_up_at_most_once_and_settles_once_after_everything_is_back() 
     assert!(guard.apply(Event::CleanedUp).is_empty());
 }
 
-#[cfg(unix)]
 /// A committed bootstrap followed past the attempt's patience.
 mod bootstrap {
-    use super::super::{BOOTSTRAP, Booted, LATE, conclude};
+    use super::super::slot::{COMMAND, Conn, clean};
+    use super::super::{BOOTSTRAP, Booted, LATE, PROOF, conclude};
     use super::*;
+    use crate::session::Io;
     use moke_ssh::{ExecOutcome, SshError};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
-    use tokio::sync::oneshot;
-    use tokio::time::{Instant, sleep, timeout};
+    use tokio::sync::{OwnedSemaphorePermit, oneshot};
+    use tokio::time::{Instant, sleep, timeout, timeout_at};
 
     const PID: i32 = 4321;
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+    /// A login shell this slow precedes every command on the host.
+    const SLOW: Duration = Duration::from_secs(12);
 
     /// A channel whose login shell detaches the server `after` the exec,
     /// unless the channel's own limit closes it first.
@@ -512,38 +518,67 @@ mod bootstrap {
         result: Booted,
         identity: Option<Identity>,
         ended: Duration,
+        /// When the background budget ends.
+        budget: Instant,
     }
 
-    async fn follow(after: Duration) -> Followed {
-        let start = Instant::now();
+    /// The server starts `start` after the exec and its proof takes `proof`,
+    /// both by their limits. A `gone` attempt stopped waiting from the outset.
+    async fn follow(start: Duration, proof: Duration, gone: bool) -> Followed {
+        let begin = Instant::now();
         let (reply, attempt) = oneshot::channel();
-        let attempt = tokio::spawn(async move { attempt.await.ok().map(|b| (b, start.elapsed())) });
+        let attempt = (!gone)
+            .then(|| tokio::spawn(async move { attempt.await.ok().map(|b| (b, begin.elapsed())) }));
         let mut waiting = Some(reply);
-        let capture = |script: String| async move {
+        let capture = move |script: String, by: Instant| async move {
             assert!(script.contains("pidfd_open") && script.contains(&PID.to_string()));
+            timeout_at(by, sleep(proof)).await.ok()?;
             Some(format!(
                 "__MOKE_MOSH_INSTANCE_V1__|{PID}|1000|{BOOT}|4567|{NONCE}\n"
             ))
         };
-        let (result, identity) =
-            conclude(|limit| channel(after, limit), capture, NONCE, &mut waiting).await;
-        let ended = start.elapsed();
+        let (result, identity, budget) =
+            conclude(|limit| channel(start, limit), capture, NONCE, &mut waiting).await;
+        let ended = begin.elapsed();
         // A reply left to the caller goes after the proof; here nobody sends it.
         drop(waiting);
+        let heard = match attempt {
+            Some(attempt) => attempt.await.unwrap(),
+            None => None,
+        };
         Followed {
-            heard: attempt.await.unwrap(),
+            heard,
             result,
             identity,
             ended,
+            budget,
         }
+    }
+
+    fn proven() -> Identity {
+        Identity::new(PID, 1000, BOOT, 4567, NONCE).unwrap()
+    }
+
+    /// The guard of an attempt that gave up, given what the bootstrap proved.
+    fn abandoned(identity: Option<Identity>) -> (Guard, Vec<Effect>) {
+        let mut guard = Guard::default();
+        let mut effects = Vec::new();
+        for event in [
+            Event::Committed,
+            Event::Abandoned,
+            Event::Witness(identity),
+            Event::BootstrapDone,
+        ] {
+            effects.extend(guard.apply(event));
+        }
+        (guard, effects)
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_server_a_slow_shell_starts_after_the_attempt_gave_up_is_still_proven() {
-        let proven = Identity::new(PID, 1000, BOOT, 4567, NONCE).unwrap();
         // The attempt times out on time; the channel is followed to the server.
-        let late = follow(Duration::from_secs(20)).await;
-        assert_eq!(late.identity, Some(proven.clone()));
+        let late = follow(Duration::from_secs(20), Duration::ZERO, false).await;
+        assert_eq!(late.identity, Some(proven()));
         assert!(
             matches!(late.result, Booted::Server { .. }),
             "{:?}",
@@ -552,35 +587,107 @@ mod bootstrap {
         assert_eq!(late.ended, Duration::from_secs(20));
         assert_eq!(late.heard, Some((Booted::Timeout, BOOTSTRAP)));
         // So the guard of the abandoned attempt ends that server.
-        let mut guard = Guard::default();
-        let mut effects = Vec::new();
-        for event in [
-            Event::Committed,
-            Event::Abandoned,
-            Event::Witness(late.identity),
-            Event::BootstrapDone,
-        ] {
-            effects.extend(guard.apply(event));
-        }
-        assert_eq!(effects, vec![Effect::Cleanup(proven.clone())]);
+        let (_, effects) = abandoned(late.identity);
+        assert_eq!(effects, vec![Effect::Cleanup(proven())]);
         // Past the bound, the channel is closed and nothing can be proven.
-        let lost = follow(LATE + Duration::from_secs(1)).await;
+        let lost = follow(LATE + Duration::from_secs(1), Duration::ZERO, false).await;
         assert_eq!(lost.heard, Some((Booted::Timeout, BOOTSTRAP)));
         assert_eq!(
             (lost.result, lost.identity, lost.ended),
             (Booted::Timeout, None, LATE)
         );
         // On time, the reply is left to the caller, which sends it after the proof.
-        let prompt = follow(Duration::from_secs(1)).await;
+        let prompt = follow(Duration::from_secs(1), Duration::ZERO, false).await;
         assert_eq!(prompt.heard, None);
         assert!(matches!(prompt.result, Booted::Server { .. }));
         assert_eq!(
             (prompt.identity, prompt.ended),
-            (Some(proven), Duration::from_secs(1))
+            (Some(proven()), Duration::from_secs(1))
         );
+    }
+
+    /// The bootstrap connection as the cleanup sees it, with a slow shell
+    /// before every command.
+    #[derive(Default)]
+    struct Held {
+        sent: Mutex<Vec<String>>,
+        ran: Mutex<Vec<String>>,
+        closed: AtomicBool,
+    }
+    impl Conn for Held {
+        fn alive(&self) -> bool {
+            !self.closed.load(Ordering::Acquire)
+        }
+        fn received(&self) -> u64 {
+            0
+        }
+        fn ping(self: Arc<Self>) -> Io<bool> {
+            Box::pin(async { true })
+        }
+        fn close(&self) {
+            self.closed.store(true, Ordering::Release);
+        }
+        fn run(
+            self: Arc<Self>,
+            _: String,
+            _: OwnedSemaphorePermit,
+        ) -> Io<Result<Option<String>, ()>> {
+            unreachable!("a cleanup runs no command")
+        }
+        fn submit(self: Arc<Self>, script: String, by: Instant) -> Io<bool> {
+            Box::pin(async move {
+                self.sent.lock().unwrap().push(script.clone());
+                if timeout_at(by, sleep(SLOW)).await.is_ok() {
+                    self.ran.lock().unwrap().push(script);
+                }
+                true
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_slow_at_every_command_still_has_its_late_server_ended_once() {
+        let begin = Instant::now();
+        // Starting the server, proving it and ending it each take 12 s.
+        let late = follow(SLOW, SLOW, false).await;
+        assert_eq!(late.heard, Some((Booted::Timeout, BOOTSTRAP)));
+        assert_eq!(late.identity, Some(proven()));
+        assert_eq!(late.ended, 2 * SLOW);
+        assert_eq!(late.budget, begin + SLOW + PROOF);
+        let (mut guard, effects) = abandoned(late.identity);
+        assert_eq!(effects, vec![Effect::Cleanup(proven())]);
+        // The cleanup shares the rest of the budget on the same connection.
+        let held = Arc::new(Held::default());
+        let dials = AtomicUsize::new(0);
+        let dial = || {
+            dials.fetch_add(1, Ordering::AcqRel);
+            std::future::ready(None::<Arc<Held>>)
+        };
+        let script = cleanup_command(&proven());
+        clean(Some(held.clone()), dial, script.clone(), late.budget).await;
+        assert_eq!(*held.sent.lock().unwrap(), std::slice::from_ref(&script));
+        assert_eq!(*held.ran.lock().unwrap(), [script]);
+        assert_eq!(dials.load(Ordering::Acquire), 0);
+        assert_eq!(begin.elapsed(), 3 * SLOW);
+        // Then the guard lets everything go.
+        assert_eq!(guard.apply(Event::CleanedUp), vec![Effect::Settle]);
+        assert!(guard.settled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_that_still_waits_gets_the_proof_within_a_command() {
+        // As before: a slow proof cannot hold a waiting attempt past a command.
+        let waited = follow(Duration::from_secs(1), SLOW, false).await;
+        assert_eq!(waited.identity, None);
+        assert_eq!(waited.ended, Duration::from_secs(1) + COMMAND);
+        // Nobody waits any more: the proof has the background budget.
+        let gone = follow(Duration::from_secs(1), SLOW, true).await;
+        assert_eq!(gone.identity, Some(proven()));
+        assert_eq!(gone.ended, Duration::from_secs(1) + SLOW);
     }
 }
 
+#[cfg(unix)]
 mod process {
     use super::super::client::*;
     use super::super::pty::*;
@@ -902,7 +1009,7 @@ mod control {
                 }
             })
         }
-        fn submit(self: Arc<Self>, script: String) -> Io<bool> {
+        fn submit(self: Arc<Self>, script: String, _: tokio::time::Instant) -> Io<bool> {
             Box::pin(async move {
                 if self.refuse.load(Ordering::Acquire) {
                     return false;
@@ -1042,6 +1149,7 @@ mod control {
     #[tokio::test(start_paused = true)]
     async fn a_cleanup_tries_a_fresh_connection_only_when_its_channel_never_opened() {
         use super::super::slot::clean;
+        let now = tokio::time::Instant::now;
         let script = || "cleanup".to_string();
         let fresh = Arc::new(Fake::default());
         let dials = AtomicUsize::new(0);
@@ -1052,7 +1160,7 @@ mod control {
         // Refused: the script never left, so the fresh connection sends it.
         let held = Arc::new(Fake::default());
         held.refuse.store(true, Ordering::Release);
-        clean(Some(held.clone()), dial, script()).await;
+        clean(Some(held.clone()), dial, script(), now()).await;
         assert_eq!(dials.load(Ordering::Acquire), 1);
         assert_eq!(*fresh.submitted.lock().unwrap(), ["cleanup"]);
         assert_eq!(held.closes.load(Ordering::Acquire), 1);
@@ -1060,13 +1168,13 @@ mod control {
         // Sent with an unknown result: never replayed.
         let held = Arc::new(Fake::default());
         held.stall.store(true, Ordering::Release);
-        clean(Some(held.clone()), dial, script()).await;
+        clean(Some(held.clone()), dial, script(), now()).await;
         assert_eq!(dials.load(Ordering::Acquire), 1);
         assert_eq!(*held.submitted.lock().unwrap(), ["cleanup"]);
         // A dead connection is not tried at all.
         let held = Arc::new(Fake::default());
         held.dead.store(true, Ordering::Release);
-        clean(Some(held.clone()), dial, script()).await;
+        clean(Some(held.clone()), dial, script(), now()).await;
         assert_eq!(dials.load(Ordering::Acquire), 2);
         assert!(held.submitted.lock().unwrap().is_empty());
         assert_eq!(fresh.submitted.lock().unwrap().len(), 2);

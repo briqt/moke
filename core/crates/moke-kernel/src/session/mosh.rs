@@ -47,6 +47,10 @@ const BOOTSTRAP: Duration = Duration::from_secs(10);
 /// the server after the attempt stopped waiting; a server started even later
 /// exits on its own once no client came.
 const LATE: Duration = Duration::from_secs(60);
+/// The background time, from the end of a bootstrap nobody waits for any
+/// more, to prove its server and end it: opening both channels and running
+/// both scripts on a host whose every command may be slow.
+const PROOF: Duration = Duration::from_secs(60);
 const RESOLVE: Duration = Duration::from_secs(15);
 const IDLE: Duration = Duration::from_secs(45);
 const LOGIN_DELAY: Duration = Duration::from_millis(1500);
@@ -96,6 +100,8 @@ struct Cell {
     guard: Mutex<Guard>,
     work: mpsc::UnboundedSender<Effect>,
     relay: Mutex<Option<Child>>,
+    /// Where the background budget of the bootstrap ends.
+    budget: Mutex<Option<tokio::time::Instant>>,
 }
 impl Cell {
     fn report(&self, event: Event) {
@@ -226,6 +232,7 @@ impl Port {
             guard: Mutex::default(),
             work,
             relay: Mutex::new(None),
+            budget: Mutex::new(None),
         });
         let dialer = |root| Dialer {
             port: self.clone(),
@@ -310,9 +317,11 @@ async fn settle(
                 #[cfg(test)]
                 Hooks::count(&hooks.cleanups);
                 let script = remote::cleanup_command(&identity);
+                // What is left of the bootstrap's budget, if any.
+                let by = cell.budget.lock().unwrap().unwrap_or_else(tokio::time::Instant::now);
                 // Prefer a connection that is still authenticated; otherwise
                 // this guard's own root can still authenticate after the session.
-                slot::clean(slot.take(), || dialer.connect(false), script).await;
+                slot::clean(slot.take(), || dialer.connect(false), script, by).await;
                 cell.report(Event::CleanedUp);
             }
             Effect::Settle => break,
@@ -376,12 +385,16 @@ fn finished(
 /// stays open up to `LATE`, so a server a slow login shell starts late is
 /// still proven on this connection and its guard can end it. `waiting` is
 /// left to the caller unless the attempt already heard the timeout.
+///
+/// `capture` runs the proof by the instant it is given. An attempt that
+/// still waits gets it within a command, as before; otherwise the proof has
+/// the background budget, whose end comes back for the cleanup to share.
 async fn conclude<R, C>(
     run: impl FnOnce(Duration) -> R,
-    capture: impl FnOnce(String) -> C,
+    capture: impl FnOnce(String, tokio::time::Instant) -> C,
     instance: &str,
     waiting: &mut Option<oneshot::Sender<Booted>>,
-) -> (Booted, Option<remote::Identity>)
+) -> (Booted, Option<remote::Identity>, tokio::time::Instant)
 where
     R: Future<Output = Result<ExecOutcome, SshError>>,
     C: Future<Output = Option<String>>,
@@ -398,24 +411,42 @@ where
             run.await
         }
     };
+    let now = tokio::time::Instant::now();
+    let budget = now + PROOF;
     let Ok(ExecOutcome::Closed {
         exit_status,
         stdout,
         stderr,
     }) = outcome
     else {
-        return (Booted::Timeout, None);
+        return (Booted::Timeout, None, budget);
     };
     let (result, pid) = finished(exit_status, stdout, stderr);
+    let waited = waiting.as_ref().is_some_and(|reply| !reply.is_closed());
+    let by = if waited { now + slot::COMMAND } else { budget };
     // The identity is proven on this connection even when the bootstrap
     // failed; a failure still never starts a client.
     let identity = match pid.and_then(|pid| Some((pid, remote::capture_command(pid, instance)?))) {
-        Some((pid, script)) => capture(script)
+        Some((pid, script)) => capture(script, by)
             .await
             .and_then(|out| remote::parse_capture(&out, pid, instance)),
         None => None,
     };
-    (result, identity)
+    (result, identity, budget)
+}
+
+/// Runs a proof on `route` by `by`, opening its channel included.
+async fn prove(route: &SshSession, script: &str, by: tokio::time::Instant) -> Option<String> {
+    let channel = tokio::time::timeout_at(by, route.open_exec()).await.ok()?.ok()?;
+    let limit = by.saturating_duration_since(tokio::time::Instant::now());
+    match channel.run(script, limit, false).await.ok()? {
+        ExecOutcome::Closed {
+            exit_status: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        _ => None,
+    }
 }
 
 impl Start {
@@ -579,17 +610,18 @@ impl Start {
             }
             let mut waiting = Some(reply);
             let on = &route;
-            let (result, identity) = conclude(
+            let (result, identity, budget) = conclude(
                 |limit| channel.run(&script, limit, true),
-                move |capture| async move {
+                move |capture, by| async move {
                     #[cfg(test)]
                     Hooks::count(&hooks.captures);
-                    ssh::command(on, &capture).await
+                    prove(on, &capture, by).await
                 },
                 &instance,
                 &mut waiting,
             )
             .await;
+            *cell.budget.lock().unwrap() = Some(budget);
             // The connection becomes the first control connection; a late
             // cleanup uses it too.
             slot.put(route);

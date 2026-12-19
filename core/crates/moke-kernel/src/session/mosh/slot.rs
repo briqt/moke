@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant, timeout_at};
+
+/// How long a command may take on a responsive connection.
+pub(crate) const COMMAND: Duration = Duration::from_secs(10);
 
 /// A connection as the slot sees it.
 pub(crate) trait Conn: Send + Sync + 'static {
@@ -24,9 +28,10 @@ pub(crate) trait Conn: Send + Sync + 'static {
     /// refused channel is a reply.
     fn run(self: Arc<Self>, script: String, permit: OwnedSemaphorePermit)
     -> Io<Result<Option<String>, ()>>;
-    /// Runs a script whose output nobody needs. `false` only when it
-    /// certainly never reached the server: its channel did not open.
-    fn submit(self: Arc<Self>, script: String) -> Io<bool>;
+    /// Runs a script whose output nobody needs, by `by`, opening its channel
+    /// included. `false` only when it certainly never reached the server: its
+    /// channel did not open.
+    fn submit(self: Arc<Self>, script: String, by: Instant) -> Io<bool>;
 }
 
 impl Conn for SshSession {
@@ -64,12 +69,15 @@ impl Conn for SshSession {
             }
         })
     }
-    fn submit(self: Arc<Self>, script: String) -> Io<bool> {
+    fn submit(self: Arc<Self>, script: String, by: Instant) -> Io<bool> {
         Box::pin(async move {
-            let Ok(channel) = self.open_exec().await else {
+            // A channel that opens later is closed unclaimed, so the script
+            // never reaches it.
+            let Ok(Ok(channel)) = timeout_at(by, self.open_exec()).await else {
                 return false;
             };
-            let _ = channel.run(&script, Duration::from_secs(10), false).await;
+            let limit = by.saturating_duration_since(Instant::now());
+            let _ = channel.run(&script, limit, false).await;
             true
         })
     }
@@ -77,21 +85,24 @@ impl Conn for SshSession {
 
 /// Runs a cleanup script at most once. Only a channel that certainly never
 /// opened on the held connection lets one fresh connection try again; a
-/// script that may have run is never sent twice.
+/// script that may have run is never sent twice. Each try has until `by`,
+/// and never less than a command.
 pub(crate) async fn clean<C: Conn, D: Future<Output = Option<Arc<C>>>>(
     held: Option<Arc<C>>,
     dial: impl FnOnce() -> D,
     script: String,
+    by: Instant,
 ) {
+    let by = || by.max(Instant::now() + COMMAND);
     if let Some(conn) = held {
-        let sent = conn.alive() && conn.clone().submit(script.clone()).await;
+        let sent = conn.alive() && conn.clone().submit(script.clone(), by()).await;
         conn.close();
         if sent {
             return;
         }
     }
     if let Some(conn) = dial().await {
-        conn.clone().submit(script).await;
+        conn.clone().submit(script, by()).await;
         conn.close();
     }
 }
