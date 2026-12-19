@@ -124,6 +124,7 @@ pub const ACQUIRE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 /// One pool and the owners of the workers that hold its permits.
 struct Pool {
     permits: Arc<Semaphore>,
+    capacity: usize,
     holders: Arc<Mutex<Holders>>,
 }
 #[derive(Default)]
@@ -135,6 +136,7 @@ impl Pool {
     fn new(size: usize) -> Self {
         Self {
             permits: Arc::new(Semaphore::new(size)),
+            capacity: size,
             holders: Arc::default(),
         }
     }
@@ -150,14 +152,14 @@ impl Pool {
             id,
         }
     }
-    /// Every permit is held by a worker whose owner has already let go:
-    /// such a worker may never return, so waiting for it is pointless.
+    /// Every permit is held by a registered worker whose owner has already
+    /// let go: such a worker may never return, so waiting for it is
+    /// pointless. A permit passing to a waiter that has not registered yet
+    /// is not stranded.
     fn stranded(&self) -> bool {
-        self.permits.available_permits() == 0
-            && self
-                .holders
-                .lock()
-                .unwrap()
+        let holders = self.holders.lock().unwrap();
+        holders.owners.len() == self.capacity
+            && holders
                 .owners
                 .values()
                 .all(|owner| owner.phase() != Phase::Open)
@@ -356,5 +358,29 @@ mod tests {
         let next = pools.acquire(Work::File, &late).await.unwrap();
         assert_eq!(late.phase(), Phase::Open);
         drop(next);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permit_passing_to_a_waiter_is_not_stranded() {
+        use std::task::{Context, Poll, Waker};
+        let pools = Pools::new(Handle::current(), 1, 1, 1);
+        let poll = |f: &mut std::pin::Pin<Box<dyn Future<Output = Result<Permit, Rejection>> + '_>>| {
+            f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        };
+        let (a, b, c) = (Owner::default(), Owner::default(), Owner::default());
+        let held = pools.acquire(Work::File, &a).await.unwrap();
+        let mut second: std::pin::Pin<Box<dyn Future<Output = _>>> =
+            Box::pin(pools.acquire(Work::File, &b));
+        assert!(poll(&mut second).is_pending());
+        // The permit goes to the waiting worker, which has not registered yet.
+        drop(held);
+        let mut third: std::pin::Pin<Box<dyn Future<Output = _>>> =
+            Box::pin(pools.acquire(Work::File, &c));
+        assert!(poll(&mut third).is_pending());
+        let Poll::Ready(Ok(permit)) = poll(&mut second) else {
+            panic!()
+        };
+        drop(permit);
+        assert!(matches!(poll(&mut third), Poll::Ready(Ok(_))));
     }
 }
