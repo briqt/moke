@@ -482,33 +482,6 @@ internal class KernelScreen(
         return true
     }
 
-    /** Copy text of the drawn revision of [selection]. */
-    fun selectionText(selection: Held, done: (VtCopy?) -> Unit): Boolean {
-        val frame = drawnRecord(selection) ?: return false
-        val native = handle ?: return false
-        val owner = binding
-        val revision = frame.selectionRevision()
-        scope.launch {
-            val result = runCatching { native.selectionText(owner, selection.id, revision) }.getOrNull()
-            if (!dead && owner == binding) done(result)
-        }
-        return true
-    }
-
-    /** Recognize the drawn revision of [selection] again before acting on it. */
-    fun act(selection: Held, caps: SelectionCaps, evidence: SelectionEvidence, done: (VtAct?) -> Unit): Boolean {
-        val frame = drawnRecord(selection) ?: return false
-        val native = handle ?: return false
-        val owner = binding
-        val revision = frame.selectionRevision()
-        val sent = evidence(evidence)
-        scope.launch {
-            val result = runCatching { native.act(owner, selection.id, revision, caps, sent) }.getOrNull()
-            if (!dead && owner == binding) done(result)
-        }
-        return true
-    }
-
     /** The cursor row and its basis, sampled together by the engine. */
     fun gridAnchor(done: (VtGridAnchor?) -> Unit) {
         scope.launch {
