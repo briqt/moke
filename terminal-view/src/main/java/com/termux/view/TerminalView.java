@@ -620,11 +620,15 @@ public final class TerminalView extends View {
     private String mMokeSearchQuery = "";
     private TerminalEngine.Search mMokeSearchResult;
     private boolean mMokeSearchRefreshPosted;
-    private boolean mSearchScrollPending;
+    private final SearchFollow mSearchFollow = new SearchFollow();
+    private final SearchFollow.Sink mSearchSink = new SearchFollow.Sink() {
+        @Override public void reveal(int row) { revealMokeMatch(row); }
+        @Override public void show(int current, int total) { notifyMokeSearch(current, total); }
+    };
     private final Runnable mMokeSearchRefreshRunnable = () -> {
         mMokeSearchRefreshPosted = false;
         if (!mMokeSearchQuery.isEmpty()) {
-            recomputeMokeSearch(mSearchScrollPending);
+            recomputeMokeSearch();
             invalidate();
         }
     };
@@ -635,7 +639,7 @@ public final class TerminalView extends View {
         mMokeSearchQuery = normalized;
         removeCallbacks(mMokeSearchRefreshRunnable);
         mMokeSearchRefreshPosted = false;
-        mSearchScrollPending = false;
+        mSearchFollow.stop();
         if (normalized.isEmpty()) {
             if (mEmulator != null) mEmulator.clearSearch();
             mMokeSearchResult = null;
@@ -643,7 +647,8 @@ public final class TerminalView extends View {
             invalidate();
             return;
         }
-        recomputeMokeSearch(true);
+        mSearchFollow.start();
+        recomputeMokeSearch();
         invalidate();
     }
 
@@ -660,9 +665,8 @@ public final class TerminalView extends View {
     }
 
     public void onSearchStep(TerminalEngine.Search result) {
-        if (result != mMokeSearchResult || result.focus() < 0 || mDetached) return;
-        scrollMokeMatchIntoView(result, result.focus());
-        notifyMokeSearch(result.focus() + 1, result.count());
+        if (result != mMokeSearchResult || mDetached) return;
+        mSearchFollow.step(result, mSearchSink);
         invalidate();
     }
 
@@ -672,14 +676,12 @@ public final class TerminalView extends View {
         if (mMokeSearchResult == null || mMokeSearchResult.screen() != screen
             || mMokeSearchResult.generation() != screen.getHistoryGeneration()
             || mMokeSearchResult.shift() != screen.getHistoryShift()) {
-            recomputeMokeSearch(false);
+            recomputeMokeSearch();
         }
         if (mMokeSearchResult == null || mMokeSearchResult.count() == 0) return;
-        int total = mMokeSearchResult.count();
-        int next = mMokeSearchResult.step(delta > 0);
-        if (next < 0) return;
-        scrollMokeMatchIntoView(mMokeSearchResult, next);
-        notifyMokeSearch(next + 1, total);
+        // An engine that steps asynchronously reports through onSearchStep instead.
+        if (mMokeSearchResult.step(delta > 0) < 0) return;
+        mSearchFollow.step(mMokeSearchResult, mSearchSink);
         invalidate();
     }
 
@@ -690,12 +692,12 @@ public final class TerminalView extends View {
 
     private void scheduleMokeSearchRefresh() {
         if (mMokeSearchQuery.isEmpty() || mMokeSearchRefreshPosted
-            || (!mSearchScrollPending && !mEmulator.needsSearchRefresh())) return;
+            || (!mSearchFollow.waiting() && !mEmulator.needsSearchRefresh())) return;
         mMokeSearchRefreshPosted = true;
         postDelayed(mMokeSearchRefreshRunnable, 60L);
     }
 
-    private void recomputeMokeSearch(boolean selectLatestAndScroll) {
+    private void recomputeMokeSearch() {
         if (mMokeSearchQuery.isEmpty() || mEmulator == null) {
             mMokeSearchResult = null;
             notifyMokeSearch(0, 0);
@@ -704,35 +706,20 @@ public final class TerminalView extends View {
         if (mDetached) return;
         mEmulator.viewport(mBindingGeneration, mTopRow, (float) mViewport.fraction());
         TerminalEngine.Search res = mEmulator.search(mMokeSearchQuery);
-        if (!res.complete()) {
-            mSearchScrollPending |= selectLatestAndScroll;
+        if (!mSearchFollow.refresh(res, mSearchSink)) {
             mMokeSearchResult = null;
             removeCallbacks(mMokeSearchRefreshRunnable);
             mMokeSearchRefreshPosted = true;
             postOnAnimation(mMokeSearchRefreshRunnable);
             return;
         }
-        mSearchScrollPending = false;
         mMokeSearchResult = res;
-        int total = res.count();
-        if (total == 0) {
-            notifyMokeSearch(0, 0);
-            return;
-        }
-        int focused = res.focus();
-        if (selectLatestAndScroll) {
-            scrollMokeMatchIntoView(res, focused);
-        }
-        notifyMokeSearch(focused + 1, total);
     }
 
-    private void scrollMokeMatchIntoView(TerminalEngine.Search match, int index) {
-        if (mEmulator == null || mRenderer == null || match == null) return;
+    /** Moves [row], already placed on the shown screen, into the part of the viewport the find bar leaves free. */
+    private void revealMokeMatch(int row) {
+        if (mEmulator == null || mRenderer == null) return;
         syncViewport();
-        int placement = match.placement(index);
-        // A match ahead of the shown screen is placed at a later refresh; one from a replaced screen never is.
-        mSearchScrollPending = placement == TerminalEngine.Search.WAIT;
-        if (placement != TerminalEngine.Search.PLACE) return;
         float density = getResources() != null ? getResources().getDisplayMetrics().density : 2.75f;
         int overlayPx = Math.round(62f * density);
         int topReservedRows = Math.min(
@@ -741,9 +728,9 @@ public final class TerminalView extends View {
         );
         int visibleFirst = mTopRow + topReservedRows;
         int visibleLast = mTopRow + mEmulator.getRows() - 1;
-        if (match.firstRow(index) < visibleFirst || match.lastRow(index) > visibleLast) {
+        if (row < visibleFirst || row > visibleLast) {
             int desiredOffset = Math.max(topReservedRows, (mEmulator.getRows() + topReservedRows) / 2);
-            int targetTop = match.firstRow(index) - desiredOffset;
+            int targetTop = row - desiredOffset;
             mokeCancelScroll();
             setTopRow(targetTop);
             mokeNotifyTopRow();
@@ -1459,7 +1446,7 @@ public final class TerminalView extends View {
                 mTerminalCursorBlinkerRunnable.setEmulator(mEmulator);
 
             scrollTo(0, 0);
-            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
+            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch();
             invalidate();
         }
     }
@@ -2035,7 +2022,7 @@ public final class TerminalView extends View {
         if (mEmulator != null) {
             // Register the binding now. Leave the reading anchor alone until the viewport is synchronized.
             mEmulator.viewport(mBindingGeneration, mViewport.topRow(), (float) mViewport.fraction());
-            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch(false);
+            if (!mMokeSearchQuery.isEmpty()) recomputeMokeSearch();
         }
         mokeCancelScroll();
         mokeNotifiedTopRow = Integer.MIN_VALUE;
