@@ -756,6 +756,7 @@
     <string name="telnet_cleartext_hint">Telnet transmits in cleartext. Recommended over built-in Tailscale or a jump host on private networks.</string>
     <string name="telnet_connecting">[moke] Connecting to %1$s (Telnet)…</string>
     <string name="telnet_connection_lost">[Telnet connection lost: %1$s]</string>
+    <string name="telnet_connection_closed">connection closed</string>
     <string name="field_telnet_charset">Character encoding</string>
     <string name="telnet_charset_utf8">UTF-8</string>
     <string name="telnet_charset_gb18030">GB18030 / GBK</string>

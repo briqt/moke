@@ -40,7 +40,7 @@ class TelnetTransport internal constructor(
     private val suppressLogin: Boolean = false,
     private val access: ConnectionAccess = (context.applicationContext as MokeApplication).connectionAccess,
     expectedEpoch: Long? = null,
-) : TerminalTransport {
+) : TerminalTransport, TelnetControls {
 
     private val appContext = context.applicationContext
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
@@ -64,11 +64,11 @@ class TelnetTransport internal constructor(
 
     var onEstablished: (() -> Unit)? = null
 
-    fun setCharset(charset: TelnetCharset) {
+    override fun setCharset(charset: TelnetCharset) {
         engine.setCharset(charset)
     }
 
-    fun setBackspace(backspace: TelnetBackspace) {
+    override fun setBackspace(backspace: TelnetBackspace) {
         engine.setBackspace(backspace)
     }
 

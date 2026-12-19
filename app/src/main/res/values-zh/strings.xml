@@ -745,6 +745,7 @@
     <string name="telnet_cleartext_hint">Telnet 为明文传输，建议配合内置 Tailscale 或跳板机在内网使用。</string>
     <string name="telnet_connecting">[moke] 正在连接 %1$s（Telnet）…</string>
     <string name="telnet_connection_lost">[Telnet 连接中断: %1$s]</string>
+    <string name="telnet_connection_closed">连接已断开</string>
     <string name="field_telnet_charset">字符编码</string>
     <string name="telnet_charset_utf8">UTF-8</string>
     <string name="telnet_charset_gb18030">GB18030 / GBK</string>
