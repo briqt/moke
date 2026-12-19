@@ -5,6 +5,7 @@
 
 mod attachment;
 mod extra_keys;
+mod files;
 mod glyph;
 mod host_form;
 mod host_trust;
@@ -32,6 +33,7 @@ mod transfer_plan;
 
 pub use attachment::*;
 pub use extra_keys::*;
+pub use files::*;
 pub use glyph::*;
 pub use host_form::*;
 pub use host_trust::*;

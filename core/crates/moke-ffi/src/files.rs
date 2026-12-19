@@ -1,0 +1,464 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! File pages: one connection and serial jobs per page, run by the kernel.
+//! The host admits a page under a root it allocated and closes it through
+//! that root.
+use crate::SshError;
+use moke_domain::{EffectiveTarget, PreviewFormat};
+use moke_kernel::{
+    control::OperationId,
+    files::{
+        self, LocalRefusal,
+        local::HostFiles,
+        page::{self as kernel_page, Page},
+        registry::{Kind, Refusal},
+        remote::{Dialer, SshHandshake},
+    },
+};
+use moke_ssh::{
+    SftpAttrs,
+    save::{SaveEvidence, SaveRequest, SaveResult},
+};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, uniffi::Error)]
+pub enum FileError {
+    /// The connection could not be established. The host renders the last
+    /// dial's own failure when it recorded one, otherwise this error.
+    Connect {
+        error: SshError,
+    },
+    Operation {
+        error: SshError,
+    },
+    Local {
+        kind: LocalRefusal,
+    },
+    Directory,
+    Busy,
+    Gone,
+    Cancelled,
+}
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for FileError {}
+impl From<files::FileError> for FileError {
+    fn from(error: files::FileError) -> Self {
+        use files::FileError as E;
+        match error {
+            E::Connect { error } => Self::Connect {
+                error: error.into(),
+            },
+            E::Operation { error } => Self::Operation {
+                error: error.into(),
+            },
+            E::Local { kind } => Self::Local { kind },
+            E::Directory => Self::Directory,
+            E::Busy => Self::Busy,
+            E::Gone => Self::Gone,
+            E::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct PageEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub size: i64,
+    pub mtime: i64,
+    pub permissions: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct PageStat {
+    pub size: i64,
+    pub mtime: i64,
+    pub is_dir: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct PageSnapshot {
+    pub path: String,
+    pub attrs: SftpAttrs,
+    pub link: bool,
+    pub evidence: Option<SaveEvidence>,
+}
+impl From<kernel_page::Snapshot> for PageSnapshot {
+    fn from(s: kernel_page::Snapshot) -> Self {
+        Self {
+            path: s.path,
+            attrs: s.attrs,
+            link: s.link,
+            evidence: s.evidence,
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum PagePreview {
+    Confirm {
+        snapshot: PageSnapshot,
+        format: PreviewFormat,
+        soft: i64,
+        text: bool,
+    },
+    OversizedText {
+        snapshot: PageSnapshot,
+        hard: i64,
+    },
+    OversizedMedia {
+        snapshot: PageSnapshot,
+        format: PreviewFormat,
+        hard: i64,
+    },
+    Binary {
+        snapshot: PageSnapshot,
+    },
+    Text {
+        snapshot: PageSnapshot,
+        format: PreviewFormat,
+        size: i64,
+        bytes: Vec<u8>,
+    },
+    /// A private copy the host receives by `token`.
+    Stored {
+        snapshot: PageSnapshot,
+        format: PreviewFormat,
+        size: i64,
+        token: u64,
+        text: bool,
+    },
+}
+
+#[derive(uniffi::Record)]
+pub struct PageTail {
+    pub snapshot: PageSnapshot,
+    pub offset: i64,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PageProgress {
+    pub read: u64,
+    pub loaded: i64,
+    pub total: i64,
+}
+
+#[derive(uniffi::Enum)]
+pub enum PageChange {
+    Mkdir {
+        path: String,
+    },
+    Create {
+        dir: String,
+        name: String,
+    },
+    Rename {
+        parent: String,
+        current: String,
+        name: String,
+    },
+    Delete {
+        path: String,
+        is_dir: bool,
+        is_link: bool,
+    },
+    Save {
+        request: SaveRequest,
+    },
+}
+
+#[derive(uniffi::Enum)]
+pub enum PageChanged {
+    Done,
+    Path { path: String },
+    Created { snapshot: PageSnapshot },
+    Exists,
+    Invalid,
+    Saved { result: SaveResult },
+}
+
+fn copied(result: &SaveResult) -> SaveResult {
+    match result {
+        SaveResult::Conflict {
+            observed,
+            temporary_left,
+        } => SaveResult::Conflict {
+            observed: observed.clone(),
+            temporary_left: *temporary_left,
+        },
+        SaveResult::NotWritten {
+            stage,
+            reason,
+            temporary_left,
+        } => SaveResult::NotWritten {
+            stage: *stage,
+            reason: reason.clone(),
+            temporary_left: *temporary_left,
+        },
+        SaveResult::Committed { snapshot } => SaveResult::Committed {
+            snapshot: snapshot.clone(),
+        },
+        SaveResult::CommittedNeedsRefresh { reason } => SaveResult::CommittedNeedsRefresh {
+            reason: reason.clone(),
+        },
+        SaveResult::PossiblyPartial { stage } => SaveResult::PossiblyPartial { stage: *stage },
+        SaveResult::Unknown {
+            stage,
+            temporary_left,
+        } => SaveResult::Unknown {
+            stage: *stage,
+            temporary_left: *temporary_left,
+        },
+    }
+}
+
+fn kept(kept: &kernel_page::Kept) -> Result<PageChanged, FileError> {
+    use kernel_page::Changed as C;
+    match kept.as_ref() {
+        Ok(C::Done) => Ok(PageChanged::Done),
+        Ok(C::Path(path)) => Ok(PageChanged::Path { path: path.clone() }),
+        Ok(C::Created(snapshot)) => Ok(PageChanged::Created {
+            snapshot: snapshot.clone().into(),
+        }),
+        Ok(C::Exists) => Ok(PageChanged::Exists),
+        Ok(C::Invalid) => Ok(PageChanged::Invalid),
+        Ok(C::Saved(result)) => Ok(PageChanged::Saved {
+            result: copied(result),
+        }),
+        Err(error) => Err(error.clone().into()),
+    }
+}
+
+/// A file page admitted under the host's root. Dropping it does not close
+/// it: the host cancels and drains its root.
+#[derive(uniffi::Object)]
+pub struct FilePage(Page);
+
+/// Admits a file page under `root` that dials `target` through the host's
+/// platform answers for `root`.
+#[uniffi::export]
+pub async fn open_file_page(
+    root: OperationId,
+    target: EffectiveTarget,
+    epoch: u64,
+) -> Result<Arc<FilePage>, FileError> {
+    let kernel = crate::legacy::kernel();
+    let owner = kernel.files.admit(root, Kind::Page).map_err(|r| match r {
+        Refusal::Busy | Refusal::Duplicate => FileError::Busy,
+    })?;
+    let target = Arc::new(target);
+    let notice = Arc::new(Mutex::new(None));
+    let connector = Dialer {
+        port: kernel.port.clone(),
+        root,
+        target: target.clone(),
+        epoch,
+        handshake: SshHandshake {
+            target,
+            executor: kernel.ssh.clone(),
+        },
+        notice: notice.clone(),
+    };
+    let local = HostFiles {
+        port: kernel.port.clone(),
+        root,
+        lane: kernel.lane.clone(),
+    };
+    let page = Page::open(
+        owner,
+        connector,
+        local,
+        kernel.lane.clone(),
+        &kernel.pools,
+        notice,
+        kernel.handle(),
+    )?;
+    Ok(Arc::new(FilePage(page)))
+}
+
+#[uniffi::export]
+impl FilePage {
+    /// Connects once, without retrying a failed handshake.
+    pub async fn connect(&self) -> Result<(), FileError> {
+        Ok(self.0.connect().await?)
+    }
+    pub async fn home(&self) -> Result<String, FileError> {
+        Ok(self.0.home().await?)
+    }
+    pub async fn canonicalize(&self, path: String) -> Result<String, FileError> {
+        Ok(self.0.canonicalize(path).await?)
+    }
+    pub async fn list(&self, path: String) -> Result<Vec<PageEntry>, FileError> {
+        Ok(self
+            .0
+            .list(path)
+            .await?
+            .into_iter()
+            .map(|e| PageEntry {
+                name: e.name,
+                path: e.path,
+                is_dir: e.is_dir,
+                is_link: e.is_link,
+                size: e.size,
+                mtime: e.mtime,
+                permissions: e.permissions,
+            })
+            .collect())
+    }
+    pub async fn stat(&self, path: String) -> Result<Option<PageStat>, FileError> {
+        Ok(self.0.stat(path).await?.map(|s| PageStat {
+            size: s.size,
+            mtime: s.mtime,
+            is_dir: s.is_dir,
+        }))
+    }
+    /// The entry itself, not a link's target, or none when missing.
+    pub async fn inspect(&self, path: String) -> Result<Option<SftpAttrs>, FileError> {
+        Ok(self.0.inspect(path).await?)
+    }
+    pub async fn snapshot(&self, path: String) -> Result<PageSnapshot, FileError> {
+        Ok(self.0.snapshot(path).await?.into())
+    }
+    /// `read` groups the private copies this read creates.
+    pub async fn preview(
+        &self,
+        path: String,
+        confirmed: bool,
+        read: u64,
+    ) -> Result<PagePreview, FileError> {
+        use kernel_page::Preview as P;
+        Ok(match self.0.preview(path, confirmed, read).await? {
+            P::Confirm {
+                snapshot,
+                format,
+                soft,
+                text,
+            } => PagePreview::Confirm {
+                snapshot: snapshot.into(),
+                format,
+                soft,
+                text,
+            },
+            P::OversizedText { snapshot, hard } => PagePreview::OversizedText {
+                snapshot: snapshot.into(),
+                hard,
+            },
+            P::OversizedMedia {
+                snapshot,
+                format,
+                hard,
+            } => PagePreview::OversizedMedia {
+                snapshot: snapshot.into(),
+                format,
+                hard,
+            },
+            P::Binary { snapshot } => PagePreview::Binary {
+                snapshot: snapshot.into(),
+            },
+            P::Text {
+                snapshot,
+                format,
+                size,
+                bytes,
+            } => PagePreview::Text {
+                snapshot: snapshot.into(),
+                format,
+                size,
+                bytes,
+            },
+            P::Stored {
+                snapshot,
+                format,
+                size,
+                token,
+                text,
+            } => PagePreview::Stored {
+                snapshot: snapshot.into(),
+                format,
+                size,
+                token,
+                text,
+            },
+        })
+    }
+    pub async fn tail(&self, path: String) -> Result<PageTail, FileError> {
+        let tail = self.0.tail(path).await?;
+        Ok(PageTail {
+            snapshot: tail.snapshot.into(),
+            offset: tail.offset,
+            bytes: tail.bytes,
+        })
+    }
+    /// Copies a file into a private copy named `name`; returns its token.
+    pub async fn export(&self, path: String, name: String, read: u64) -> Result<u64, FileError> {
+        Ok(self.0.export(path, name, read).await?)
+    }
+    /// Standard output of `command` on this page's connection, if it
+    /// succeeded.
+    pub async fn probe(&self, command: String) -> Result<Option<String>, FileError> {
+        Ok(self.0.probe(command).await?)
+    }
+    /// Runs `change` once for `serial`; a repeated serial returns the kept
+    /// result instead of running again.
+    pub async fn change(&self, serial: u64, change: PageChange) -> Result<PageChanged, FileError> {
+        use kernel_page::Change as C;
+        let change = match change {
+            PageChange::Mkdir { path } => C::Mkdir { path },
+            PageChange::Create { dir, name } => C::Create { dir, name },
+            PageChange::Rename {
+                parent,
+                current,
+                name,
+            } => C::Rename {
+                parent,
+                current,
+                name,
+            },
+            PageChange::Delete {
+                path,
+                is_dir,
+                is_link,
+            } => C::Delete {
+                path,
+                is_dir,
+                is_link,
+            },
+            PageChange::Save { request } => C::Save { request },
+        };
+        kept(&self.0.change(serial, change).await?)
+    }
+    /// The kept result of `serial`, waiting while it runs; none once it is
+    /// unknown or acknowledged.
+    pub async fn outcome(&self, serial: u64) -> Result<Option<PageChanged>, FileError> {
+        self.0.outcome(serial).await.map(|k| kept(&k)).transpose()
+    }
+    pub async fn ack(&self, serial: u64) -> bool {
+        self.0.ack(serial)
+    }
+    /// Takes the notice of the last dial, once.
+    pub async fn notice(&self) -> Option<String> {
+        self.0.notice()
+    }
+    /// The progress of the latest content read once it differs from `seen`.
+    pub async fn progress(&self, seen: PageProgress) -> PageProgress {
+        let mut progress = self.0.progress();
+        let current = progress
+            .wait_for(|p| p.read != seen.read || p.loaded != seen.loaded || p.total != seen.total)
+            .await
+            .map(|p| *p)
+            .unwrap_or_default();
+        PageProgress {
+            read: current.read,
+            loaded: current.loaded,
+            total: current.total,
+        }
+    }
+}
