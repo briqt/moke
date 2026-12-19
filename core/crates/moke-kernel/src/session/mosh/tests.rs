@@ -108,6 +108,29 @@ fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
 }
 
 #[test]
+fn a_line_that_may_carry_the_session_key_never_reaches_a_diagnostic() {
+    const KEY: &str = "SECRETsecretSECRET0123";
+    // On the wrong stream with a failing status.
+    let stderr = format!("motd\nMOSH CONNECT 60001 {KEY}\n[mosh-server detached, pid = 42]\nwrapper failed\n");
+    let Some(Bootstrap::Exited { diagnostics, .. }) = classify(Some(1), &stderr) else {
+        panic!()
+    };
+    assert!(!diagnostics.contains(KEY), "{diagnostics}");
+    assert!(diagnostics.ends_with("wrapper failed"), "{diagnostics}");
+    assert_eq!(diagnostics.lines().count(), 3);
+    // Malformed, so the reply did not parse, and joined with the other stream.
+    for line in [
+        format!("MOSH CONNECT 0 {KEY}"),
+        format!("prefix mosh connect 60001 {KEY}x"),
+        format!("MOSH CONNECT 60001 {}", &KEY[..10]),
+    ] {
+        assert!(parse_connect(&line).is_none());
+        let shown = super::remote::diagnostics(&format!("{line}\r\nstderr text"));
+        assert_eq!(shown, "stderr text");
+    }
+}
+
+#[test]
 fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
     use super::{Booted, finished};
     let detached = || Some("[mosh-server detached, pid = 4321]\n".to_string());

@@ -142,13 +142,16 @@ pub(crate) fn classify(status: Option<u32>, stderr: &str) -> Option<Bootstrap> {
     }
 }
 
-/// The last nonblank lines, bounded. Login scripts may print a lot before the cause.
+/// The last nonblank lines, bounded. Login scripts may print a lot before the
+/// cause. A line that may carry the session key never appears, whichever
+/// stream it came on and however malformed it is.
 pub(crate) fn diagnostics(text: &str) -> String {
     const LINES: usize = 6;
     const CHARS: usize = 600;
     let kept: Vec<&str> = lines(text)
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
+        .filter(|l| !l.to_ascii_uppercase().contains("MOSH CONNECT"))
         .collect();
     let joined = kept[kept.len().saturating_sub(LINES)..].join("\n");
     let count = joined.chars().count();
