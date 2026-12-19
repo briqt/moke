@@ -224,6 +224,7 @@ impl Job {
 
 /// The handle of one page. Closing and draining go through its root.
 pub struct Page {
+    owner: Owner,
     jobs: mpsc::Sender<Job>,
     kept: Arc<Mutex<Retained<Kept>>>,
     notice: Arc<Mutex<Option<String>>>,
@@ -247,7 +248,7 @@ impl Page {
         let kept = Arc::new(Mutex::new(Retained::default()));
         let (progressed, progress) = watch::channel(Progress::default());
         let actor = Actor {
-            owner,
+            owner: owner.clone(),
             connector,
             local,
             lane,
@@ -262,6 +263,7 @@ impl Page {
             actor.run(rx).await;
         });
         Ok(Self {
+            owner,
             jobs,
             kept,
             notice,
@@ -269,7 +271,15 @@ impl Page {
         })
     }
 
+    fn open_page(&self) -> bool {
+        self.owner.phase() == Phase::Open
+    }
+
+    /// A closed page takes no new job; kept results stay readable.
     async fn ask<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, FileError> {
+        if !self.open_page() {
+            return Err(FileError::Gone);
+        }
         let (tx, rx) = oneshot::channel();
         self.jobs.try_send(job(tx)).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => FileError::Busy,
@@ -336,6 +346,9 @@ impl Page {
     /// Runs `change` once for `serial`; a repeated serial returns the kept
     /// result instead of running again.
     pub async fn change(&self, serial: u64, change: Change) -> Result<Kept, FileError> {
+        if !self.open_page() {
+            return self.outcome(serial).await.ok_or(FileError::Gone);
+        }
         let claim = self.kept.lock().unwrap().claim(serial);
         match claim {
             Claim::Done(kept) => return Ok(kept),
@@ -423,8 +436,10 @@ impl<C: Connector, L: Local> Actor<C, L> {
                 }
             }
         }
+        // A sender that already holds a slot may still deliver after the
+        // close: every accepted change ends with a result, none runs.
         rx.close();
-        while let Ok(job) = rx.try_recv() {
+        while let Some(job) = rx.recv().await {
             if let Job::Change { serial, .. } = job {
                 self.keep(serial, Err(FileError::Gone));
             }
@@ -1469,7 +1484,7 @@ mod tests {
             },
             SaveResult::Unknown {
                 stage: SaveStage::Rename,
-                temporary_left: false,
+                temporary_left: true,
             },
             SaveResult::PossiblyPartial {
                 stage: SaveStage::Write,
@@ -1652,5 +1667,47 @@ mod tests {
         assert!(matches!(&*renamed, Ok(Changed::Path(p)) if p == "/home/u/m"));
         let (opened, closed) = fs.handles();
         assert_eq!(opened, closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_page_finishes_every_accepted_change() {
+        let Harness { fs, owner, page, .. } = harness();
+        page.connect().await.unwrap();
+        let kept = page
+            .change(1, Change::Mkdir { path: "/home/u/a".into() })
+            .await
+            .unwrap();
+        // A sender holds a slot across the close, as an interrupted caller would.
+        let slot = page.jobs.reserve().await.unwrap();
+        assert!(matches!(page.kept.lock().unwrap().claim(2), Claim::Run));
+        owner.revoke();
+        // The entry refuses new work at once, even before the page drains.
+        assert!(matches!(
+            page.change(3, Change::Mkdir { path: "/home/u/c".into() }).await,
+            Err(FileError::Gone)
+        ));
+        assert_eq!(page.home().await, Err(FileError::Gone));
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        // Still draining: the slot may yet deliver.
+        assert_eq!(owner.phase(), Phase::Revoked);
+        slot.send(Job::Change {
+            serial: 2,
+            change: Change::Mkdir { path: "/home/u/b".into() },
+        });
+        let late = tokio::time::timeout(std::time::Duration::from_secs(60), page.outcome(2))
+            .await
+            .expect("an accepted change always ends")
+            .unwrap();
+        assert!(matches!(*late, Err(FileError::Gone)));
+        owner.reclaimed().await;
+        assert_eq!(fs.calls("mkdir"), 1);
+        // Kept results stay readable after the close.
+        let again = page
+            .change(1, Change::Mkdir { path: "/home/u/a".into() })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&kept, &again));
     }
 }
