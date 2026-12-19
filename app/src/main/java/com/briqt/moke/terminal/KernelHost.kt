@@ -146,6 +146,45 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
+    /**
+     * Admits an owner the kernel tracks by its root alone, such as a file owner. A lost admission receipt is
+     * taken over through the root: an owner the kernel admitted is revoked and drained before the root is
+     * forgotten.
+     */
+    suspend fun <T> submitOwned(owner: KernelOwner, block: suspend (Kernel, OperationId) -> T): T {
+        val kernel = start()
+        return producer.withLock {
+            val op = OperationId(kernel.instance(), ++serial)
+            owners[op.serial] = owner
+            try {
+                block(kernel, op)
+            } catch (failure: Throwable) {
+                withContext(NonCancellable) {
+                    try {
+                        if (kernel.filesLookup(op) != null) {
+                            kernel.filesCancel(op)
+                            kernel.filesDrain(op)
+                        }
+                    } finally {
+                        forget(op)
+                    }
+                }
+                throw failure
+            }
+        }
+    }
+
+    /** Revokes the file owner of [root], waits until it reclaimed everything, then forgets the root. */
+    suspend fun closeOwned(root: OperationId) {
+        val kernel = start()
+        try {
+            kernel.filesCancel(root)
+            kernel.filesDrain(root)
+        } finally {
+            forget(root)
+        }
+    }
+
     /** Waits until a guard has ended by itself, then releases it. */
     private suspend fun settle(root: OperationId) {
         val kernel = start()
@@ -236,7 +275,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     }
                 }
             } catch (failure: Exception) {
-                if (file) HostAnswer.Failed else owner?.failed(failure) ?: HostAnswer.Failed
+                if (file) HostAnswer.Failed else owner?.failed(failure, op.serial) ?: HostAnswer.Failed
             }
             val decision = kernel.answerHost(item.id, response)
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
@@ -479,8 +518,26 @@ internal class HostAttempt(
         current?.approval?.banner(text)
     }
 
-    fun failed(cause: Throwable): HostAnswer {
+    /**
+     * What the host recorded for each dial, by the request number of its preparation. A request belongs to the
+     * latest preparation not after it, so a late answer only ever writes the record of its own dial.
+     */
+    private val dials = java.util.TreeMap<ULong, Throwable?>()
+
+    /** The failure the host recorded for the latest dial, if any. */
+    val lastDial: Throwable? get() = synchronized(dials) { dials.lastEntry()?.value }
+
+    private fun note(request: ULong?, cause: Throwable) {
         failure = cause
+        if (request == null) return
+        synchronized(dials) {
+            val dial = dials.floorKey(request) ?: return
+            if (dials[dial] == null) dials[dial] = cause
+        }
+    }
+
+    fun failed(cause: Throwable, request: ULong? = null): HostAnswer {
+        note(request, cause)
         val network = cause.networkException()
         val known = network != null || cause.routeUnavailable() != null ||
             cause is SshIdentityException || cause is TailscaleSshAuthException
@@ -510,6 +567,11 @@ internal class HostAttempt(
                 is HostRequest.Authenticate -> request.jump
                 else -> true
             })
+            // Each preparation starts the record of a new dial.
+            if (request is HostRequest.Prepare) synchronized(dials) {
+                dials[resource] = null
+                while (dials.size > 4) dials.pollFirstEntry()
+            }
             return when (request) {
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
@@ -540,7 +602,7 @@ internal class HostAttempt(
                 }
                 HostRequest.Diagnostic -> {
                     val reason = app.networks.dialError(requireNotNull(ticket), requireNotNull(route.network))
-                    if (reason == null) HostAnswer.Diagnostic(null) else failed(reason)
+                    if (reason == null) HostAnswer.Diagnostic(null) else failed(reason, resource)
                 }
                 is HostRequest.Verify -> {
                     ticket = null
@@ -555,7 +617,7 @@ internal class HostAttempt(
                     val key = SshHostKeyInfo(request.algorithm, request.fingerprint, request.legacy)
                     val verdict = verifier.verifyFingerprint(h.host, h.port, key, waiter, ::live)
                     if (verdict != SshHostKeyVerdict.TRUST) {
-                        failure = SshIdentityException(notice.orEmpty())
+                        note(resource, SshIdentityException(notice.orEmpty()))
                         notice = notice?.let { TerminalSession.statusText.connectFailed(it) }
                     }
                     HostAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
