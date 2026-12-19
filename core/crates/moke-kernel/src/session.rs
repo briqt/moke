@@ -203,8 +203,9 @@ impl Port {
         if seed.id.is_empty() || seed.id.len() > 4096 {
             return Ok(Admission::Invalid);
         }
-        // A data connection runs on the runtime of the kernel that owns this port.
-        if let Membership::Data(executor) = &membership
+        // A data or control connection runs on the runtime of the kernel that
+        // owns this port.
+        if let Membership::Data(executor) | Membership::Control(executor) = &membership
             && executor.handle().id() != self.handle.id()
         {
             return Ok(Admission::Invalid);

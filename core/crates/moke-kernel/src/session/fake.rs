@@ -982,23 +982,60 @@ async fn a_stale_attachment_between_sizes_is_skipped_without_merging_them() {
 }
 
 #[test]
-fn a_data_session_needs_the_executor_of_its_own_kernel() {
+fn a_data_or_control_session_needs_the_executor_of_its_own_kernel() {
     let own = crate::Kernel::new();
     let other = crate::Kernel::new();
-    let op = OperationId {
+    let id = |serial| OperationId {
         instance: own.port.instance(),
-        serial: 1,
+        serial,
     };
-    let admit = |executor| {
-        let membership = Membership::Data(executor);
-        let open = own
-            .port
-            .open_session(op, seed(), membership, Fake::new().connector());
-        own.handle().block_on(open).unwrap()
+    let started = Arc::new(AtomicUsize::new(0));
+    let admit = |membership, serial, guard: Option<u64>| {
+        let open = match guard {
+            None => own.handle().block_on(own.port.open_session(
+                id(serial),
+                seed(),
+                membership,
+                Fake::new().connector(),
+            )),
+            Some(guard) => {
+                let started = started.clone();
+                let companion = Companion {
+                    op: id(guard),
+                    start: Box::new(move || {
+                        started.fetch_add(1, Ordering::AcqRel);
+                    }),
+                };
+                own.handle().block_on(own.port.open_guarded(
+                    id(serial),
+                    seed(),
+                    membership,
+                    Fake::new().connector(),
+                    companion,
+                ))
+            }
+        };
+        open.unwrap()
     };
-    assert_eq!(admit(other.ssh.clone()), Admission::Invalid);
-    assert_eq!(admit(own.ssh.clone()), Admission::Accepted);
+    let free = |serial| {
+        own.handle()
+            .block_on(own.port.operation(id(serial)))
+            .unwrap()
+            .is_none()
+    };
+    assert_eq!(admit(Membership::Data(other.ssh.clone()), 1, None), Admission::Invalid);
+    // A refused pair takes neither slot and starts no companion.
+    let control = Membership::Control(other.ssh.clone());
+    assert_eq!(admit(control, 1, Some(2)), Admission::Invalid);
+    assert!(free(1) && free(2));
+    assert_eq!(started.load(Ordering::Acquire), 0);
+    assert_eq!(admit(Membership::Data(own.ssh.clone()), 1, None), Admission::Accepted);
+    let control = Membership::Control(own.ssh.clone());
+    assert_eq!(admit(control, 3, Some(4)), Admission::Accepted);
+    assert_eq!(started.load(Ordering::Acquire), 1);
     own.handle().block_on(async {
-        own.port.session(op).await.unwrap().unwrap().stop();
+        for serial in [1, 3] {
+            own.port.session(id(serial)).await.unwrap().unwrap().stop();
+        }
     });
 }
