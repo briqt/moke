@@ -1093,16 +1093,12 @@ async fn tail<R: Remote>(
 /// Raw listing entries converted between two yields, counted before any is
 /// filtered out, so that a huge directory never holds a runtime thread.
 const YIELD_EVERY: usize = 1024;
-#[cfg(test)]
-static YIELDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 async fn list<R: Remote>(remote: Arc<R>, path: String) -> Result<Vec<Entry>, FileError> {
     let raw = remote.list(&path).await.map_err(operation)?;
     let mut entries = Vec::new();
     for (index, item) in raw.into_iter().enumerate() {
         if index > 0 && index % YIELD_EVERY == 0 {
-            #[cfg(test)]
-            YIELDS.fetch_add(1, Ordering::AcqRel);
             tokio::task::yield_now().await;
         }
         if !safe_entry_name(&item.name) {
@@ -1757,9 +1753,20 @@ mod tests {
         for i in 0..5 {
             fs.file(&format!("/home/u/big/ok{i}"), b"");
         }
-        let before = YIELDS.load(Ordering::Acquire);
         let entries = page.list("/home/u/big".into()).await.unwrap();
         assert_eq!(entries.len(), 5);
-        assert_eq!(YIELDS.load(Ordering::Acquire) - before, 2);
+        // The listing itself is ready at once; each pending poll is one yield.
+        let remote = Arc::new(fs.connector().connect(Owner::default()).await.unwrap());
+        let mut listing = Box::pin(list(remote, "/home/u/big".into()));
+        let mut polls = 0;
+        let entries = loop {
+            polls += 1;
+            if let std::task::Poll::Ready(result) =
+                listing.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            {
+                break result.unwrap();
+            }
+        };
+        assert_eq!((entries.len(), polls), (5, 3));
     }
 }
