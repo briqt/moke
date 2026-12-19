@@ -8,6 +8,7 @@ import com.briqt.moke.core.uniffi.FileException
 import com.briqt.moke.core.uniffi.FilePage
 import com.briqt.moke.core.uniffi.PageChange
 import com.briqt.moke.core.uniffi.PageChanged
+import com.briqt.moke.core.uniffi.PageProgress
 import com.briqt.moke.core.uniffi.PagePreview
 import com.briqt.moke.core.uniffi.PageSnapshot
 import com.briqt.moke.core.uniffi.PreviewFormat
@@ -21,13 +22,19 @@ import com.briqt.moke.data.routeSpec
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.RustSshHooks
+import com.briqt.moke.terminal.TmuxOwnerProof
+import com.briqt.moke.terminal.TmuxRemote
 import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * A file page the kernel runs: one lazily dialed connection and serial jobs, each with the retry rule of the
@@ -62,7 +69,12 @@ internal class KernelFiles(
     }
 
     private suspend fun <T> call(block: suspend (FilePage) -> T): T = try {
-        block(page())
+        val pages = page()
+        try {
+            block(pages)
+        } finally {
+            withContext(NonCancellable) { runCatching { pages.notice() }.getOrNull()?.let { notice = it } }
+        }
     } catch (failure: FileException) {
         throw translate(failure)
     }
@@ -72,8 +84,10 @@ internal class KernelFiles(
             RustSshHooks(app, access, binding, app.knownHosts) {}.translate(it)
         }
 
-    /** Takes the notice of the last dial, once. */
-    suspend fun consumeNotice(): String? = page?.notice()
+    /** A notice a dial left, such as a newly trusted host key; taken once. */
+    @Volatile private var notice: String? = null
+
+    fun consumeNotice(): String? = notice.also { notice = null }
 
     /** Connects once without retrying a failed handshake. */
     suspend fun ensureConnected() = call { it.connect() }
@@ -139,11 +153,15 @@ internal class KernelFiles(
      * Inspects and loads a file for the built-in viewer under the preview limits. Only the private copy the
      * final pass names is kept.
      */
-    suspend fun inspectAndRead(path: String, confirmed: Boolean = false): RemoteFileContent {
+    suspend fun inspectAndRead(
+        path: String,
+        confirmed: Boolean = false,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): RemoteFileContent {
         val read = reads.incrementAndGet().toULong()
         val viewer = app.viewerFiles
         try {
-            return when (val preview = call { it.preview(path, confirmed, read) }) {
+            return when (val preview = withProgress(read, onProgress) { call { it.preview(path, confirmed, read) } }) {
                 is PagePreview.Confirm ->
                     RemoteFileContent.ConfirmLargePreview(preview.snapshot.remote(), preview.format, preview.soft, preview.text)
                 is PagePreview.OversizedText -> RemoteFileContent.OversizedText(preview.snapshot.remote(), preview.hard)
@@ -172,9 +190,60 @@ internal class KernelFiles(
         }
     }
 
+    /** Runs [work] while reporting the progress of [read]. */
+    private suspend fun <T> withProgress(read: ULong, onProgress: (Long, Long) -> Unit, work: suspend () -> T): T =
+        coroutineScope {
+            val reporting = launch {
+                val pages = page()
+                var seen = PageProgress(0uL, -1, -1)
+                while (true) {
+                    seen = pages.progress(seen)
+                    if (seen.read == read) onProgress(seen.loaded, seen.total)
+                }
+            }
+            try { work() } finally { reporting.cancel() }
+        }
+
+    /** The end of a file as text, from a whole line on. */
+    suspend fun readTail(path: String): RemoteFileContent.TailText {
+        val tail = call { it.tail(path) }
+        return RemoteFileContent.TailText(
+            tail.snapshot.remote(), TextCodec.sliceTailText(tail.bytes, tail.offset > 0), tail.offset,
+        )
+    }
+
+    /** A private copy of a file another application may read, named [name]. */
+    suspend fun exportShared(path: String, name: String): File {
+        val read = reads.incrementAndGet().toULong()
+        val viewer = app.viewerFiles
+        try {
+            val token = call { it.export(path, name, read) }
+            return checkNotNull(viewer.accept(checkNotNull(root).serial, read, token))
+        } finally {
+            root?.let { viewer.release(it.serial, read) }
+        }
+    }
+
+    /** The upload target's attributes, or null when missing; anything but a regular file is unverified. */
+    internal suspend fun inspectUpload(path: String): SftpAttributes? = call { it.inspect(path) }?.attributes()?.also {
+        if (it.type != SftpFileType.REGULAR || it.size == null || it.mtime == null) {
+            throw IOException(app.localized(R.string.transfer_unverified))
+        }
+    }
+
+    /** The directory of the observed non-multiplexed shell, probed over this page's connection. */
+    internal suspend fun probeWitnessedShellCwd(nonce: String, expectedOwner: TmuxOwnerProof?): String? {
+        val output = runCatching { call { it.probe(TmuxRemote.shellCwd(nonce)) } }.getOrNull() ?: return null
+        return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
+    }
+
+    /** Stops a pending approval or authentication prompt of this page's dial. */
+    internal fun cancelAuthentication() = attempt.owner.cancel()
+
     override fun close() {
         if (closed) return
         closed = true
+        attempt.cancel()
         val host = app.kernelHost
         host.scope.launch {
             val owned = opening.withLock { root } ?: return@launch

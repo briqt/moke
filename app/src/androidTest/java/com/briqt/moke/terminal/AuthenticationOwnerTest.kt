@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.SftpSession
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
@@ -115,10 +116,10 @@ class AuthenticationOwnerTest {
         val dispatcher = pool.asCoroutineDispatcher()
         val job = SupervisorJob()
         val controller = FilesController(context, CoroutineScope(job + dispatcher))
-        val browser = SftpSession(host.summary(), null, context)
+        val browser = KernelFiles(host.summary(), null, context)
         val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        val work = field.get(controller) as FilesWork<SftpSession>
+        val work = field.get(controller) as FilesWork<KernelFiles>
         work.attach(browser)
         val occupied = CountDownLatch(1)
         val releaseIo = CountDownLatch(1)

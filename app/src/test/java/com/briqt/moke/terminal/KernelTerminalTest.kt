@@ -9,7 +9,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
-import com.briqt.moke.terminal.sftp.SftpSession
+import com.briqt.moke.terminal.sftp.KernelFiles
 import java.net.Socket
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -337,9 +337,9 @@ class KernelTerminalTest {
                     it.shutdownOutput()
                     assertTrue(it.getInputStream().bufferedReader().readLine().startsWith("HTTP/"))
                 }
-                SftpSession(observed.host, null, app).use {
-                    assertEquals("/tmp",it.probeWitnessedShellCwd(nonce,null))
-                }
+            }
+            KernelFiles(observed.host, null, app).use {
+                assertEquals("/tmp", it.probeWitnessedShellCwd(nonce, null))
             }
         } finally {
             sessions.forEach { app.sessions.close(it.id) }

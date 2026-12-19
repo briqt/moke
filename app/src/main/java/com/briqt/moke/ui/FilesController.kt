@@ -41,7 +41,7 @@ import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemotePath
 import com.briqt.moke.terminal.sftp.RenameValidation
-import com.briqt.moke.terminal.sftp.SftpSession
+import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.TextCharset
 import com.briqt.moke.terminal.sftp.UploadDestination
 import com.briqt.moke.terminal.sftp.ViewerFormat
@@ -141,7 +141,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     val state: StateFlow<FilesUiState> = _state.asStateFlow()
     private val _viewerState = MutableStateFlow(FileViewerUiState())
     val viewerState: StateFlow<FileViewerUiState> = _viewerState.asStateFlow()
-    private val work = FilesWork<SftpSession>()
+    private val work = FilesWork<KernelFiles>()
     private var job: Job? = null
     private var viewerJob: Job? = null
     private data class Configuration(
@@ -208,7 +208,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         openViewerPath(path, path.trimEnd('/').substringAfterLast('/'))
     }
 
-    private fun bind(config: Configuration, previous: FilesUiState, loading: Boolean): FilesWork.Ticket<SftpSession>? {
+    private fun bind(config: Configuration, previous: FilesUiState, loading: Boolean): FilesWork.Ticket<KernelFiles>? {
         configuration = config
         _state.value = previous.copy(
             host = config.host, loading = loading && config.refusal == null, error = config.refusal.orEmpty(), browsingActive = false,
@@ -216,7 +216,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
         if (config.refusal != null) return null
-        val ticket = work.attach(SftpSession(config.host, config.jump, appContext, config.network, config.networkEpoch))
+        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         return ticket
     }
@@ -348,7 +348,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    private suspend fun mutateAndRefreshDir(dir: String, mutate: suspend (SftpSession) -> Unit): Boolean {
+    private suspend fun mutateAndRefreshDir(dir: String, mutate: suspend (KernelFiles) -> Unit): Boolean {
         val ticket = beginOperation() ?: return false
         return try {
             val listing = withContext(Dispatchers.IO) {
@@ -483,7 +483,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val loaded = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, appContext.cacheDir, { !ioScope.isActive }, confirmed, progress)
+                        s.inspectAndRead(targetPath, confirmed, progress)
                             .also { unownedLoaded.set(it) }
                     }
                 }
@@ -582,7 +582,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val loaded = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.inspectAndRead(targetPath, appContext.cacheDir, { !ioScope.isActive }, confirmed, progress)
+                        s.inspectAndRead(targetPath, confirmed, progress)
                             .also { unownedLoaded.set(it) }
                     }
                 }
@@ -659,7 +659,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 val tail = withContext(Dispatchers.IO) {
                     val ioScope = this
                     work.execute(ticket) { s ->
-                        s.readTail(cur.path) { !ioScope.isActive }
+                        s.readTail(cur.path)
                     }
                 }
                 work.commit(ticket) {
@@ -810,29 +810,16 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
 
     suspend fun downloadForExternalApp(remotePath: String, fileName: String): File? {
         if (_viewerState.value.let { it.active && (it.loading || it.refreshing || it.saving) }) return null
-        val rawSafe = fileName.replace(Regex("[/\\\\\\u0000]"), "_").trim()
-        val safeName = if (rawSafe.isEmpty() || rawSafe == "." || rawSafe == "..") "file" else rawSafe
-        val parentDir = File(appContext.cacheDir, "shared_readonly/${UUID.randomUUID()}")
-        val dest = File(parentDir, safeName)
         job?.cancel()
         job = null
         val ticket = work.begin() ?: return null
         _viewerState.update { if (it.active) it.copy(sharingExternal = true) else it }
         return try {
-            withContext(Dispatchers.IO) {
-                val ioScope = this
-                work.execute(ticket) { s ->
-                    s.downloadToFile(remotePath, dest) { !ioScope.isActive }
-                    dest
-                }
-            }
+            // The private copy keeps the file's name in a directory of its own.
+            withContext(Dispatchers.IO) { work.execute(ticket) { s -> s.exportShared(remotePath, fileName) } }
         } catch (t: CancellationException) {
-            dest.delete()
-            parentDir.delete()
             throw t
         } catch (t: Throwable) {
-            dest.delete()
-            parentDir.delete()
             if (_viewerState.value.active) {
                 val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
                 _viewerState.update { it.copy(saveError = base) }
@@ -892,7 +879,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         }) { state, (target, entries) -> state.copy(path = target, entries = entries) }
     }
 
-    private fun beginOperation(): FilesWork.Ticket<SftpSession>? {
+    private fun beginOperation(): FilesWork.Ticket<KernelFiles>? {
         job?.cancel()
         job = null
         val ticket = work.begin() ?: return null
@@ -901,7 +888,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     private suspend fun <T> operation(
-        ticket: FilesWork.Ticket<SftpSession>, action: suspend (SftpSession) -> T,
+        ticket: FilesWork.Ticket<KernelFiles>, action: suspend (KernelFiles) -> T,
         success: (FilesUiState, T) -> FilesUiState,
     ): Boolean = try {
         val result = withContext(Dispatchers.IO) { work.execute(ticket, action) }
@@ -913,7 +900,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     catch (t: Throwable) { fail(ticket, t); false }
 
     /** One error exit for open, navigation, path input and mutation failures. */
-    private fun fail(ticket: FilesWork.Ticket<SftpSession>, t: Throwable) {
+    private fun fail(ticket: FilesWork.Ticket<KernelFiles>, t: Throwable) {
         val recovery = t.networkRecovery()
         work.commit(ticket) {
             val notice = ticket.page.connection.consumeNotice()
@@ -974,7 +961,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         catch (t: Throwable) { fail(ticket, t); null }
     }
 
-    private fun detach(): FilesWork.Page<SftpSession>? {
+    private fun detach(): FilesWork.Page<KernelFiles>? {
         job?.cancel()
         job = null
         viewerJob?.cancel()
@@ -1033,7 +1020,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
      */
     private suspend fun resolveSessionCwdHint(
         from: TermSession,
-        connection: SftpSession,
+        connection: KernelFiles,
         config: Configuration,
         capturedPane: TmuxPaneSnapshot?,
     ): Pair<String, () -> Boolean>? {

@@ -23,8 +23,7 @@ import com.briqt.moke.terminal.sftp.DirectoryPreviewException
 import com.briqt.moke.terminal.sftp.RemoteEntry
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.RemoteFileSnapshot
-import com.briqt.moke.terminal.sftp.SftpSession
-import java.io.File
+import com.briqt.moke.terminal.sftp.KernelFiles
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -54,7 +53,7 @@ class PreviewTestShell {
     @Implementation fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
 }
 
-@Implements(SftpSession::class, isInAndroidSdk = false)
+@Implements(KernelFiles::class, isInAndroidSdk = false)
 class PreviewTestSftp {
     companion object {
         val operations = CopyOnWriteArrayList<String>()
@@ -69,15 +68,15 @@ class PreviewTestSftp {
         }
     }
 
-    @Implementation fun homePath() = "/"
-    @Implementation fun ensureConnected() { connect(); operations.add("directory connection") }
-    @Implementation fun list(path: String): List<RemoteEntry> {
+    @Implementation suspend fun homePath() = "/"
+    @Implementation suspend fun ensureConnected() { connect(); operations.add("directory connection") }
+    @Implementation suspend fun list(path: String): List<RemoteEntry> {
         connect()
         operations.add("list $path")
         return emptyList()
     }
-    @Implementation fun inspectAndRead(
-        path: String, cacheDir: File, cancelled: () -> Boolean, confirmed: Boolean, onProgress: (Long, Long) -> Unit,
+    @Implementation suspend fun inspectAndRead(
+        path: String, confirmed: Boolean, onProgress: (Long, Long) -> Unit,
     ): RemoteFileContent {
         connect()
         operations.add(path)
