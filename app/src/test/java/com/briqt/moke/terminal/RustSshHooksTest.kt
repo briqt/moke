@@ -194,7 +194,7 @@ class RustSshHooksTest {
                 val endpoint = PortForwards.Target(target!!.substringAfterLast(':').toInt(),
                     target.substringBeforeLast(':').removeSurrounding("[", "]"))
                 try {
-                    val port = checkNotNull(forwards.start(endpoint))
+                    val port = checkNotNull(runBlocking { forwards.start(endpoint) })
                     repeat(2) {
                         val before = connection.receivedBytes
                         Socket("127.0.0.1", port).use { local ->
@@ -205,10 +205,10 @@ class RustSshHooksTest {
                         }
                         assertTrue(connection.receivedBytes > before)
                     }
-                    forwards.stop(endpoint)
+                    runBlocking { forwards.stop(endpoint) }
                     assertTrue(connection.alive)
                     assertEquals("ok", execTmuxChannel(connection.exec, "printf ok"))
-                    assertNotNull(forwards.start(endpoint))
+                    assertNotNull(runBlocking { forwards.start(endpoint) })
                     connection.close()
                     runBlocking {
                         withTimeout(5000) {
@@ -217,7 +217,7 @@ class RustSshHooksTest {
                     }
                     assertEquals(1, reads)
                 } finally {
-                    forwards.stopAll()
+                    runBlocking { forwards.stopAll() }
                 }
             }
         } finally {
@@ -278,13 +278,13 @@ class RustSshHooksTest {
                 override fun releaseForwardClient(client: ForwardClient) {}
             })
             try {
-                val port = checkNotNull(forwards.start(PortForwards.Target(80)))
+                val port = checkNotNull(runBlocking { forwards.start(PortForwards.Target(80)) })
                 Socket("127.0.0.1", port).use { client ->
                     client.soTimeout = 5000
                     checkClient(client)
                 }
             } finally {
-                forwards.stopAll()
+                runBlocking { forwards.stopAll() }
             }
         }
     }

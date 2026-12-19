@@ -16,6 +16,7 @@ import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 
 class PortForwardsTest {
 
@@ -59,7 +60,7 @@ class PortForwardsTest {
     }
 
     @Test
-    fun `same port on different addresses keeps distinct listeners and stop is isolated`() {
+    fun `same port on different addresses keeps distinct listeners and stop is isolated`(): Unit = runBlocking {
         val transport = RecordingForwardClient()
         val forwards = PortForwards(transport)
         val v4 = PortForwards.Target(8000, "127.0.0.1")
@@ -91,7 +92,7 @@ class PortForwardsTest {
     }
 
     @Test
-    fun `failed target and retry do not replace another target on the same port`() {
+    fun `failed target and retry do not replace another target on the same port`(): Unit = runBlocking {
         val v4 = PortForwards.Target(8000, "127.0.0.1")
         val v6 = PortForwards.Target(8000, "::1")
         var failV4 = true
@@ -117,15 +118,15 @@ class PortForwardsTest {
     }
 
     @Test
-    fun `concurrent starts of one target return the same live listener`() {
+    fun `concurrent starts of one target return the same live listener`(): Unit = runBlocking {
         val gate = CyclicBarrier(2)
         val transport = RecordingForwardClient { gate.await(5, TimeUnit.SECONDS) }
         val forwards = PortForwards(transport)
         val target = PortForwards.Target(8000, "::1")
         val workers = Executors.newFixedThreadPool(2)
         try {
-            val a = workers.submit<Int?> { forwards.start(target) }
-            val b = workers.submit<Int?> { forwards.start(target) }
+            val a = workers.submit<Int?> { runBlocking { forwards.start(target) } }
+            val b = workers.submit<Int?> { runBlocking { forwards.start(target) } }
             val local = a.get(10, TimeUnit.SECONDS)
             assertNotNull(local)
             assertEquals(local, b.get(10, TimeUnit.SECONDS))
@@ -139,7 +140,7 @@ class PortForwardsTest {
     }
 
     @Test
-    fun `lost SSH connection cannot leave a reusable listener`() {
+    fun `lost SSH connection cannot leave a reusable listener`(): Unit = runBlocking {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
         val transport = RecordingForwardClient {
@@ -150,7 +151,7 @@ class PortForwardsTest {
         val target = PortForwards.Target(8000, "::1")
         val worker = Executors.newSingleThreadExecutor()
         try {
-            val stale = worker.submit<Int?> { forwards.start(target) }
+            val stale = worker.submit<Int?> { runBlocking { forwards.start(target) } }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             transport.replaceConnection()
             resume.countDown()

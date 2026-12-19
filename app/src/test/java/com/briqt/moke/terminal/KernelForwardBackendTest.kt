@@ -1,0 +1,157 @@
+package com.briqt.moke.terminal
+
+import com.briqt.moke.core.uniffi.Admission
+import com.briqt.moke.core.uniffi.ForwardConclusion
+import com.briqt.moke.core.uniffi.ForwardEntry
+import com.briqt.moke.core.uniffi.ForwardState
+import com.briqt.moke.core.uniffi.ForwardTarget
+import com.briqt.moke.core.uniffi.ForwardView
+import com.briqt.moke.core.uniffi.NoHandle
+import com.briqt.moke.core.uniffi.TerminalHandle
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class KernelForwardBackendTest {
+    private val target = PortForwards.Target(8000)
+    private val wanted = ForwardTarget(target.host, 8000u)
+
+    /** A session whose views, conclusions and admissions the test hands out. */
+    private class Session(
+        private val conclude: suspend (ULong) -> ForwardConclusion?,
+    ) : TerminalHandle(NoHandle) {
+        val views = Channel<ForwardView>(Channel.UNLIMITED)
+        val submitted = MutableStateFlow<List<ULong>>(emptyList())
+        val forgotten = MutableStateFlow<List<ULong>>(emptyList())
+        val closes = CopyOnWriteArrayList<Unit>()
+
+        override suspend fun forwardStart(request: ULong, target: ForwardTarget, local: UShort?): Admission {
+            submitted.value += request
+            return Admission.ACCEPTED
+        }
+        override suspend fun forwardStop(request: ULong, target: ForwardTarget): Admission {
+            submitted.value += request
+            return Admission.ACCEPTED
+        }
+        override suspend fun forwardOutcome(request: ULong): ForwardConclusion? = conclude(request)
+        override suspend fun forwardForget(request: ULong) { forgotten.value += request }
+        override suspend fun forwardClose() { closes += Unit }
+        override suspend fun forwards(after: ULong): ForwardView = views.receive()
+    }
+
+    private class Source(private val session: TerminalHandle?, override val forwardScope: CoroutineScope) : KernelForwardSource {
+        override suspend fun forwardSession() = session
+    }
+
+    private fun view(revision: ULong, vararg entries: ForwardEntry, closed: Boolean = false) =
+        ForwardView(revision, entries.toList(), 0u, null, closed)
+
+    private fun entry(generation: ULong, port: UShort, state: ForwardState = ForwardState.ACTIVE) =
+        ForwardEntry(wanted, generation, port, state)
+
+    private fun test(block: suspend CoroutineScope.(CoroutineScope) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(10_000) { block(scope) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun startReturnsOnlyAfterTheProjectionShowsTheSameGeneration() = test { scope ->
+        val session = Session { ForwardConclusion.Started(2u, 5000u, 3u) }
+        val backend = KernelForwardBackend(Source(session, scope))
+        val started = async { backend.start(target, null) }
+        session.submitted.first { it == listOf(1uL) }
+        // An older generation, then this one at an older revision, do not answer the start.
+        session.views.send(view(1u, entry(1u, 5000u, ForwardState.FAILED)))
+        backend.entries.first { it.singleOrNull()?.gen == 1L }
+        session.views.send(view(2u, entry(2u, 5000u)))
+        backend.entries.first { it.singleOrNull()?.gen == 2L }
+        assertFalse(started.isCompleted)
+        session.views.send(view(3u, entry(2u, 5000u)))
+        assertEquals(5000, started.await())
+        assertEquals(PortForwards.Entry(target, 5000, PortForwards.State.ACTIVE, 2), backend.entries.value.single())
+        assertEquals(listOf(1uL), session.forgotten.value)
+    }
+
+    @Test
+    fun aSkippedSuccessThatIsAlreadyRemovedOrReplacedReturnsNothing() = test { scope ->
+        val session = Session {
+            if (it == 1uL) ForwardConclusion.Started(1u, 5000u, 2u) else ForwardConclusion.Started(3u, 5001u, 5u)
+        }
+        val backend = KernelForwardBackend(Source(session, scope))
+        // The success at revision 2 is never seen: the forward was already stopped.
+        val removed = async { backend.start(target, null) }
+        session.views.send(view(4u))
+        assertNull(removed.await())
+        // The success at revision 5 is never seen: the same port now carries a newer generation.
+        val replaced = async { backend.start(target, 5001) }
+        session.views.send(view(6u, entry(4u, 5001u)))
+        assertNull(replaced.await())
+        assertEquals(4L, backend.entries.value.single().gen)
+        assertEquals(listOf(1uL, 2uL), session.forgotten.value)
+    }
+
+    @Test
+    fun closedDestroyedOrCancelledCallsNeverHangAndAlwaysForget() = test { scope ->
+        // Released before admission settled: nothing is asked.
+        val released = KernelForwardBackend(Source(null, scope))
+        assertNull(released.start(target, null))
+        released.stop(target)
+        released.stopAll()
+
+        // Closed while a start waits for its revision.
+        val pending = CompletableDeferred<ForwardConclusion?>()
+        val session = Session { if (it == 1uL) ForwardConclusion.Started(1u, 5000u, 9u) else pending.await() }
+        val backend = KernelForwardBackend(Source(session, scope))
+        val waiting = async { backend.start(target, null) }
+        session.submitted.first { it.isNotEmpty() }
+
+        // A caller cancelled while its outcome is pending still forgets its request.
+        val cancelled = launch { backend.start(PortForwards.Target(9000), null) }
+        session.submitted.first { it.size == 2 }
+        cancelled.cancelAndJoin()
+        pending.complete(ForwardConclusion.Failed(1u))
+        session.views.send(view(1u))
+        session.forgotten.first { 2uL in it }
+
+        session.views.send(view(0u, closed = true))
+        assertNull(waiting.await())
+        assertTrue(1uL in session.forgotten.value)
+        assertTrue(backend.entries.value.isEmpty())
+        // Once closed, nothing more is asked.
+        assertNull(backend.start(target, null))
+        assertEquals(2, session.submitted.value.size)
+
+        // A destroyed handle ends a call without an answer.
+        val destroyed = Session { throw IllegalStateException("destroyed") }
+        val gone = KernelForwardBackend(Source(destroyed, scope))
+        assertNull(gone.start(target, null))
+        assertEquals(listOf(1uL), destroyed.forgotten.value)
+
+        // Closing the session's forwards clears them at once and closes them in the kernel.
+        val open = Session { ForwardConclusion.Started(1u, 5000u, 1u) }
+        val active = KernelForwardBackend(Source(open, scope))
+        val first = async { active.start(target, null) }
+        open.views.send(view(1u, entry(1u, 5000u)))
+        assertEquals(5000, first.await())
+        active.stopAll()
+        assertTrue(active.entries.value.isEmpty())
+        assertEquals(1, open.closes.size)
+    }
+}
