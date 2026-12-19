@@ -236,6 +236,13 @@ class KernelTerminalTest {
                 screen.frame(2,0,0f,-1,-1,-1,-1,null,null)?.let { screen.displayed(it) }
                 screen.visibleText(0).contains("TAIL")
             }
+            // Search pages through the long history as the view polls it, without frames drawn in between, and
+            // targets the row that shows the newest match.
+            var found: com.termux.terminal.TerminalEngine.Search? = null
+            until("search over long history") { screen.search("TAIL").also { found = it }.complete() }
+            val result = checkNotNull(found)
+            assertTrue(result.count() > 0)
+            assertEquals(screen.visibleText(0).lines().indexOfLast { it.contains("TAIL") }, result.firstRow(result.focus()))
             next.updateSize(82, 25, 8, 16)
             screen.resetPalette()
             until("resize retained screen") {
