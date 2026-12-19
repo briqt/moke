@@ -308,11 +308,9 @@ fn saturation_preserves_one_scroll_attempt_until_capacity_returns() {
             .id
     };
     let read = request(&t);
-    assert!(t.lookup(read).unwrap().task.background_read);
     let execution = t.claim(read, None).unwrap();
     assert!(complete(&mut t, read, execution, 6));
     let write = request(&t);
-    assert!(!t.lookup(write).unwrap().task.background_read);
     assert!(
         matches!(&t.lookup(write).unwrap().task.effect,E::Operate{plan,..} if matches!(plan.mutation,TmuxMutation::Scroll{..}))
     );

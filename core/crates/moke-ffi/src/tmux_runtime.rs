@@ -12,8 +12,6 @@ use std::sync::{Arc, Mutex, Weak};
 pub struct TmuxTask {
     pub id: OperationId,
     pub effect: TmuxEffect,
-    pub mosh: bool,
-    pub background_read: bool,
 }
 #[uniffi::remote(Enum)]
 pub enum TmuxResource {
@@ -117,9 +115,6 @@ impl Kernel {
     }
     pub async fn tmux_snapshot(&self, scope: TmuxScope) -> Result<Option<TmuxView>, KernelError> {
         Ok(self.0.tmux_snapshot(scope).await?)
-    }
-    pub async fn tmux_script(&self, id: OperationId) -> Result<Option<String>, KernelError> {
-        Ok(self.0.tmux_script(id).await?)
     }
     pub async fn tmux_finish(&self) -> Result<bool, KernelError> {
         Ok(self.0.tmux_finish().await?)

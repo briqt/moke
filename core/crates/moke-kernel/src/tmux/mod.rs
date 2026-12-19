@@ -27,8 +27,6 @@ const BACKLOG: usize = 128;
 pub struct TmuxTask {
     pub id: OperationId,
     pub effect: TmuxEffect,
-    pub mosh: bool,
-    pub background_read: bool,
 }
 #[derive(Clone, Debug)]
 pub enum TmuxResource {
@@ -162,7 +160,8 @@ impl Driver {
             }
         }
     }
-    /// Only the kernel reports Ready and EOF for a connection it serves.
+    /// Only the kernel reports Ready and EOF, and runs reads and writes, for a
+    /// connection it serves.
     fn served(&self, scope: &TmuxScope) -> bool {
         #[cfg(feature = "vt")]
         return self
@@ -285,24 +284,12 @@ impl Driver {
         })
     }
     fn queue(&mut self, delivery: &mut TmuxDelivery, step: TmuxStep, effect: TmuxEffect) {
-        let mosh = self
-            .links
-            .get(&step.scope.connection_id)
-            .is_some_and(|l| l.mosh);
         self.next += 1;
         let id = OperationId {
             instance: self.instance,
             serial: self.next,
         };
-        let background_read = mosh
-            && matches!(effect, E::Observe { .. })
-            && self.hub.lock().unwrap().background_read(&step);
-        let task = TmuxTask {
-            id,
-            effect,
-            mosh,
-            background_read,
-        };
+        let task = TmuxTask { id, effect };
         self.pending.insert(
             id.serial,
             Pending {

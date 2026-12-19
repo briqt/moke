@@ -156,19 +156,6 @@ impl Port {
             .map_err(|_| Closed)?;
         Ok(Some(view))
     }
-    pub async fn tmux_script(&self, id: OperationId) -> Result<Option<String>, Closed> {
-        let effect = self
-            .dispatch(move |l, _| {
-                let p = l.tmux.as_ref()?.lookup(id)?;
-                (p.task.mosh && p.execution.is_none()).then(|| p.task.effect.clone())
-            })
-            .await?;
-        Ok(match effect {
-            Some(E::Observe { plan, .. }) => plan.command(),
-            Some(E::Operate { plan, .. }) => plan.command(),
-            _ => None,
-        })
-    }
     pub async fn tmux_finish(&self) -> Result<bool, Closed> {
         let pending = self
             .dispatch(|l, _| {
@@ -202,8 +189,9 @@ impl Port {
         self.dispatch(move |l, _| {
             let t = l.tmux.as_mut()?;
             let pending = t.lookup(id)?;
-            if !pending.task.mosh
-                && matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
+            // Reads and writes on a connection the kernel serves stay with the kernel.
+            if matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
+                && t.served(&pending.step.scope)
             {
                 return None;
             }
