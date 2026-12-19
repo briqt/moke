@@ -24,15 +24,26 @@ pub struct Start {
     pub palette: Option<moke_vt::Palette>,
 }
 
-pub(super) struct Options {
-    startup: Option<String>,
-    observer: Option<String>,
-    observe_default: bool,
-    suppress_login: bool,
+/// How a secure shell terminal starts, besides its seed.
+pub struct SshOptions {
+    pub startup: Option<String>,
+    pub observer: Option<String>,
+    pub observe_default: bool,
+    pub suppress_login: bool,
+}
+impl SshOptions {
+    /// The multiplexer role and the link of a secure shell terminal.
+    pub fn link(self, executor: SshExecutor) -> (Membership, Connector) {
+        let connect = executor.clone();
+        (
+            Membership::Data(executor),
+            Box::new(move |opening| Box::pin(connect_shell(self, opening, connect))),
+        )
+    }
 }
 
 impl Start {
-    pub(super) fn split(self) -> (Seed, Options) {
+    pub(super) fn split(self) -> (Seed, SshOptions) {
         (
             Seed {
                 id: self.id,
@@ -43,7 +54,7 @@ impl Start {
                 cursor: self.cursor,
                 palette: self.palette,
             },
-            Options {
+            SshOptions {
                 startup: self.startup,
                 observer: self.observer,
                 observe_default: self.observe_default,
@@ -64,14 +75,8 @@ impl Port {
             return Ok(Admission::Invalid);
         }
         let (seed, options) = spec.split();
-        let connect = executor.clone();
-        self.open_session(
-            op,
-            seed,
-            Membership::Data(executor),
-            Box::new(move |opening| Box::pin(connect_shell(options, opening, connect))),
-        )
-        .await
+        let (membership, connector) = options.link(executor);
+        self.open_session(op, seed, membership, connector).await
     }
 }
 
@@ -136,7 +141,7 @@ pub(crate) async fn command(route: &SshSession, command: &str) -> Option<String>
 }
 
 async fn connect_shell(
-    options: Options,
+    options: SshOptions,
     opening: Opening,
     executor: SshExecutor,
 ) -> Result<Live, Failure> {

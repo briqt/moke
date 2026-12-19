@@ -532,7 +532,7 @@ fn project(u: moke_vt::engine::EngineUpdate) -> VtEngineUpdate {
 }
 
 #[path = "terminal.rs"]
-mod terminal;
+pub(crate) mod terminal;
 fn action_for(overlay: VtOverlay) -> Result<Overlay, VtError> {
     let action = match overlay {
         VtOverlay::Select { start, end } => Overlay::Select(start.point()?, end.point()?),

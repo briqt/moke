@@ -7,7 +7,7 @@ use moke_domain::{EffectiveTarget, TmuxCapability};
 use moke_kernel::{
     control::{Admission, OperationId},
     rules::{Context as TerminalContext, InputResult, Source, Stage},
-    session::{Input, Session, Start, Text as TerminalText},
+    session::{Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
 };
 use std::sync::Arc;
 
@@ -89,6 +89,54 @@ pub struct TerminalProjection {
 #[derive(uniffi::Object)]
 pub struct TerminalHandle(pub(crate) Session);
 
+/// Exported values every kernel terminal shares, whatever its link.
+pub(crate) struct TerminalSeed {
+    pub(crate) id: String,
+    pub(crate) target: EffectiveTarget,
+    pub(crate) epoch: u64,
+    pub(crate) text: TerminalText,
+    pub(crate) size: VtSize,
+    pub(crate) cursor: u8,
+    pub(crate) colors: Vec<i32>,
+}
+impl TerminalSeed {
+    fn seed(self) -> Option<Seed> {
+        let size = self.size.size().ok()?;
+        let Ok(Mutation::Palette(colors)) = Mutation::try_from(VtMutation::Palette {
+            colors: self.colors,
+        }) else {
+            return None;
+        };
+        Some(Seed {
+            id: self.id,
+            target: self.target,
+            epoch: self.epoch,
+            text: self.text,
+            size,
+            cursor: self.cursor,
+            palette: Some(*colors),
+        })
+    }
+}
+
+/// Admits a terminal whose link comes from `connector`, for link exports in
+/// any module. The host takes the handle from `Kernel::terminal`.
+pub(crate) async fn open_session(
+    kernel: &Kernel,
+    op: OperationId,
+    seed: TerminalSeed,
+    membership: Membership,
+    connector: Connector,
+) -> Result<Admission, KernelError> {
+    let Some(seed) = seed.seed() else {
+        return Ok(Admission::Invalid);
+    };
+    Ok(kernel
+        .0
+        .open_session(op, seed, membership, connector)
+        .await?)
+}
+
 #[uniffi::export]
 impl Kernel {
     pub async fn open_terminal(
@@ -96,31 +144,23 @@ impl Kernel {
         op: OperationId,
         spec: TerminalOpen,
     ) -> Result<Admission, KernelError> {
-        let Ok(size) = spec.size.size() else {
-            return Ok(Admission::Invalid);
-        };
-        let Ok(Mutation::Palette(colors)) = Mutation::try_from(VtMutation::Palette {
-            colors: spec.colors,
-        }) else {
-            return Ok(Admission::Invalid);
-        };
-        let start = Start {
-            id: spec.id,
-            target: spec.target,
-            epoch: spec.epoch,
+        let options = SshOptions {
             startup: spec.startup,
             observer: spec.observer,
             observe_default: spec.observe_default,
             suppress_login: spec.suppress_login,
-            text: spec.text,
-            size,
-            cursor: spec.cursor,
-            palette: Some(*colors),
         };
-        Ok(self
-            .0
-            .open_ssh(op, crate::legacy::kernel().ssh.clone(), start)
-            .await?)
+        let (membership, connector) = options.link(crate::legacy::kernel().ssh.clone());
+        let seed = TerminalSeed {
+            id: spec.id,
+            target: spec.target,
+            epoch: spec.epoch,
+            text: spec.text,
+            size: spec.size,
+            cursor: spec.cursor,
+            colors: spec.colors,
+        };
+        open_session(self, op, seed, membership, connector).await
     }
     pub async fn terminal(
         &self,

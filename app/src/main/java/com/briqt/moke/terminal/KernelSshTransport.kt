@@ -78,9 +78,6 @@ internal class KernelSshTransport(
         }
     }
 
-    override fun translate(failure: Throwable): Throwable =
-        if (failure is SshException) RustSshHooks(app, access, binding, app.knownHosts) {}.translate(failure) else failure
-
     override fun acquireForwardClient(): ForwardClient? =
         usableHandle()?.let { KernelForward(it, bridge.scope) { usable } }
     override fun releaseForwardClient(client: ForwardClient) { (client as KernelForward).release() }

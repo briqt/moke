@@ -84,8 +84,11 @@ internal abstract class KernelTransport(
     protected abstract fun text(): TerminalText
     /** Runs on the main thread when the session first reports Ready. */
     protected open fun onReady(snapshot: TerminalProjection) = Unit
-    /** Maps a connection failure to the exception used for recovery advice. */
-    protected open fun translate(failure: Throwable): Throwable = failure
+    /** Maps a native connection failure to the exception used for recovery advice. A failure the host caught itself takes precedence. */
+    protected open fun translate(failure: Throwable): Throwable =
+        if (failure is SshException) RustSshHooks(app, access, binding, app.knownHosts) {}.translate(failure) else failure
+    /** Recovery advice once the session ends, from its final projection and failure. Runs on the main thread. */
+    protected open fun recovery(snapshot: TerminalProjection, failure: Throwable?): NetworkRecovery? = failure?.networkRecovery()
 
     /** The live handle while the session accepts work. */
     protected fun usableHandle(): TerminalHandle? = handle?.takeIf { usable }
@@ -154,7 +157,7 @@ internal abstract class KernelTransport(
                             ended = true
                             ready = false
                             attempt.cancel()
-                            failure?.networkRecovery()?.let(onRecovery)
+                            recovery(snapshot, failure)?.let(onRecovery)
                             if (snapshot.stage == Stage.ENGINE_FAULT) session.onEngineFailure()
                             else session.onProjectedEnd(snapshot.displayCode)
                         }
