@@ -4,9 +4,8 @@ package com.termux.terminal;
  * the factory's TerminalOutput (including replies, title, clipboard, directory and bell).
  * Transport writes and their cancellation tokens stay with the session. */
 public interface TerminalEngine {
-    /** Creates a session on the first resize and encodes characters received before it. */
+    /** Creates a session on the first resize. */
     interface Factory {
-        int encodeBeforeSize(int codePoint, boolean physical, boolean control, boolean alt, byte[] destination);
         TerminalEngine create(TerminalOutput events, int columns, int rows, int cellWidth, int cellHeight,
                               Integer transcriptRows, TerminalSessionClient client);
     }
@@ -56,12 +55,10 @@ public interface TerminalEngine {
     /** Drag from the current view selection, which may not have been drawn yet. Returns inclusive row/column pairs. */
     default int[] dragSelection(boolean startHandle, int row, int column,
                                 int y1, int y2, int x1, int x2, int[] spans) { return null; }
-    void append(byte[] bytes, int length);
     void resize(int columns, int rows, int cellWidth, int cellHeight);
     void reset();
     void resetPalette();
     void updateTerminalSessionClient(TerminalSessionClient client);
-    void setMokeIgnoreAltScreen(boolean ignore);
     void setResizeAnchor(int row, int column);
     int[] takeResizeAnchor();
 
@@ -88,7 +85,6 @@ public interface TerminalEngine {
     String encodeKey(int keyCode, int modifiers);
     byte[] encodeMouseEvent(int button, int x, int y, boolean pressed);
     void sendMouseEvent(int button, int x, int y, boolean pressed);
-    String formatPaste(String text);
     void paste(String text);
 
     /** Inclusive selection endpoints. Spans are triples of row, start and inclusive end. */
@@ -101,6 +97,5 @@ public interface TerminalEngine {
                      int[] selection, int[] tap);
     void publishFrame(DrawSource frame);
     void detachView(long binding);
-    void endOfInput();
     void close();
 }

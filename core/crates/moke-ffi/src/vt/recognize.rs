@@ -140,31 +140,6 @@ pub(super) struct Context {
     pub cut_below: bool,
 }
 
-pub(super) fn hit(
-    window: RecognitionWindow,
-    stamp: VtFrameStamp,
-    p: Point,
-    caps: SelectionCaps,
-    evidence: VtEvidence,
-) -> Result<VtRecognition, VtError> {
-    let context = Context {
-        columns: stamp.columns,
-        terminal_rows: stamp.terminal_rows,
-        identity: SelectionStamp {
-            session_id: stamp.session_id,
-            binding: stamp.binding,
-            alternate: stamp.alternate,
-            screen_epoch: stamp.screen_epoch,
-            generation: stamp.history_generation,
-            shift: stamp.shift,
-            version: stamp.text_version,
-        },
-        cut_above: false,
-        cut_below: false,
-    };
-    classify(&window, context, p, caps, evidence)
-}
-
 /// A hit touching a row next to a cut edge may continue into rows that were
 /// never shown, so it only offers copying.
 pub(super) fn classify(
@@ -370,22 +345,21 @@ fn recognize(
 mod tests {
     use super::*;
     use moke_text::TextAction;
+    use moke_vt::engine::Mutation;
+    use moke_vt::{Size, Terminal};
 
-    fn session(bytes: &[u8]) -> (std::sync::Arc<VtSession>, VtFrameStamp) {
-        let session = VtSession::new(
-            VtSize {
-                columns: 32,
-                rows: 4,
-                width: 0,
-                height: 0,
-            },
-            2000,
-        )
-        .unwrap();
-        let s = session
+    fn session(bytes: &[u8]) -> (Terminal, VtFrameStamp) {
+        let size = Size {
+            cols: 32,
+            rows: 4,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut term = Terminal::new(size, 2000).unwrap();
+        let s = term
             .apply_mutation(
                 "demo".into(),
-                VtMutation::Feed {
+                Mutation::Feed {
                     bytes: bytes.into(),
                     visible: true,
                     visibility_epoch: 1,
@@ -410,40 +384,53 @@ mod tests {
             terminal_rows: 4,
             fraction_q16: 0,
         };
-        session
-            .frame_part(VtFrameRequest {
-                session_id: "demo".into(),
-                binding: 1,
-                window_id: 1,
-                first_row: 0,
-                fraction_q16: 0,
-                base_id: 0,
-                pending_id: 0,
-                part: 0,
-            })
-            .unwrap();
-        session.publish_frame(stamp.clone()).unwrap();
-        (session, stamp)
+        term.frame_part(VtFrameRequest {
+            session_id: "demo".into(),
+            binding: 1,
+            window_id: 1,
+            first_row: 0,
+            fraction_q16: 0,
+            base_id: 0,
+            pending_id: 0,
+            part: 0,
+        })
+        .unwrap();
+        term.publish_frame(stamp.clone()).unwrap();
+        (term, stamp)
     }
     fn recognize(
-        session: &VtSession,
+        term: &Terminal,
         stamp: &VtFrameStamp,
         forward: bool,
     ) -> Result<VtRecognition, VtError> {
-        session.recognize_at(
-            stamp.clone(),
-            VtPoint { row: 0, col: 1 },
-            SelectionCaps {
-                can_open: true,
-                can_forward: forward,
-                can_sftp: true,
+        let p = Point { row: 0, col: 1 };
+        let window = term.recognition_window(stamp, p)?;
+        let context = Context {
+            columns: stamp.columns,
+            terminal_rows: stamp.terminal_rows,
+            identity: SelectionStamp {
+                session_id: stamp.session_id.clone(),
+                binding: stamp.binding,
+                alternate: stamp.alternate,
+                screen_epoch: stamp.screen_epoch,
+                generation: stamp.history_generation,
+                shift: stamp.shift,
+                version: stamp.text_version,
             },
-            VtEvidence {
-                directories: vec![],
-                pane_lines: None,
-                basis: None,
-            },
-        )
+            cut_above: false,
+            cut_below: false,
+        };
+        let caps = SelectionCaps {
+            can_open: true,
+            can_forward: forward,
+            can_sftp: true,
+        };
+        let evidence = VtEvidence {
+            directories: vec![],
+            pane_lines: None,
+            basis: None,
+        };
+        classify(&window, context, p, caps, evidence)
     }
 
     #[test]
@@ -460,7 +447,8 @@ mod tests {
             ("http://127.0.0.1:8888", false, vec![CopyLink, Copy]),
             ("http://0x7f000001", true, vec![CopyLink, Copy]),
         ] {
-            let (vt, stamp) = session(format!("\x1b]8;;{target}\x07文档\x1b]8;;\x07").as_bytes());
+            let (mut vt, stamp) =
+                session(format!("\x1b]8;;{target}\x07文档\x1b]8;;\x07").as_bytes());
             let result = recognize(&vt, &stamp, forward).unwrap();
             assert!(matches!(result.link,VtLink::Complete{target:uri} if uri==target));
             let hit = result.hit.unwrap();
@@ -477,8 +465,8 @@ mod tests {
             );
             vt.detach_view(1).unwrap();
             assert!(matches!(recognize(&vt, &stamp, true), Err(VtError::Stale)));
-            vt.shutdown().unwrap();
-            vt.shutdown().unwrap();
+            vt.close().unwrap();
+            vt.close().unwrap();
             assert!(matches!(recognize(&vt, &stamp, true), Err(VtError::Closed)));
         }
         let (vt, stamp) =
@@ -488,13 +476,13 @@ mod tests {
         let hit = r.hit.unwrap();
         assert_eq!(hit.url, None);
         assert_eq!(hit.actions, [Copy]);
-        let (vt, stamp) = session(b"https://example.org");
+        let (mut vt, stamp) = session(b"https://example.org");
         let r = recognize(&vt, &stamp, true).unwrap();
         assert!(matches!(r.link, VtLink::None));
         assert!(r.hit.unwrap().actions.contains(&Open));
         vt.apply_mutation(
             "demo".into(),
-            VtMutation::Feed {
+            Mutation::Feed {
                 bytes: b"x".to_vec(),
                 visible: true,
                 visibility_epoch: 1,
