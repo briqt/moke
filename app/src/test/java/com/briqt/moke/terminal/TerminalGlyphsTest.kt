@@ -52,7 +52,6 @@ class TerminalGlyphsTest {
             frame.close()
         } finally {
             frames.close()
-            while (!app.kernelHost.idle) settle()
         }
         image
     }

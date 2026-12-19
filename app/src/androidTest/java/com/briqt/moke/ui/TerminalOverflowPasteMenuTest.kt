@@ -88,6 +88,7 @@ class TerminalOverflowPasteMenuTest {
         val externalUri = externalTestUri("clip-note.png")
         val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val previousVisibleSession = TerminalAlerts.visibleSessionId
+        var recorded: Pair<TerminalSession, TerminalController>? = null
 
         try {
             MokeActivityFixture.open().use { window ->
@@ -115,6 +116,7 @@ class TerminalOverflowPasteMenuTest {
                     controller.isForegroundVisible = { true }
                     TerminalAlerts.visibleSessionId = "live-session"
                     session = TerminalSession(transport, 200, controller, transport)
+                    recorded = session to controller
                     terminalView.attachSession(session)
                     session.initializeEmulator(80, 24, 10, 20)
 
@@ -252,6 +254,7 @@ class TerminalOverflowPasteMenuTest {
         } finally {
             TerminalAlerts.visibleSessionId = previousVisibleSession
             uploadScope.cancel()
+            release(recorded)
         }
     }
 
@@ -259,128 +262,134 @@ class TerminalOverflowPasteMenuTest {
     fun popupTouchPositiveControlPastesWhilePressTimeFileToTextSwapCancelsWithoutAPaste() {
         val uploads = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val externalUri = externalTestUri("swap-note.png")
+        var recorded: Pair<TerminalSession, TerminalController>? = null
 
-        MokeActivityFixture.open().use { window ->
-            lateinit var controller: TerminalController
-            lateinit var terminalView: TerminalView
-            lateinit var session: TerminalSession
-            lateinit var transport: RecordingTerminal
-            lateinit var clipboard: ClipboardManager
-            lateinit var activityDecor: View
+        try {
+            MokeActivityFixture.open().use { window ->
+                lateinit var controller: TerminalController
+                lateinit var terminalView: TerminalView
+                lateinit var session: TerminalSession
+                lateinit var transport: RecordingTerminal
+                lateinit var clipboard: ClipboardManager
+                lateinit var activityDecor: View
 
-            window.onActivity { activity ->
-                activityDecor = activity.window.decorView
-                clipboard = activity.getSystemService(ClipboardManager::class.java)
-                controller = TerminalController(activity)
-                terminalView = TerminalView(activity, null).apply {
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    setTextSize(16)
-                    setTerminalViewClient(controller)
-                }
-                controller.view = terminalView
-                controller.canUploadAttachments = { true }
-                controller.onAttachments = { uris, announced -> uploads += uris to announced }
-                transport = RecordingTerminal(activity)
-                session = TerminalSession(transport, 200, controller, transport)
-                terminalView.attachSession(session)
-                session.initializeEmulator(80, 24, 10, 20)
+                window.onActivity { activity ->
+                    activityDecor = activity.window.decorView
+                    clipboard = activity.getSystemService(ClipboardManager::class.java)
+                    controller = TerminalController(activity)
+                    terminalView = TerminalView(activity, null).apply {
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        setTextSize(16)
+                        setTerminalViewClient(controller)
+                    }
+                    controller.view = terminalView
+                    controller.canUploadAttachments = { true }
+                    controller.onAttachments = { uris, announced -> uploads += uris to announced }
+                    transport = RecordingTerminal(activity)
+                    session = TerminalSession(transport, 200, controller, transport)
+                    recorded = session to controller
+                    terminalView.attachSession(session)
+                    session.initializeEmulator(80, 24, 10, 20)
 
-                activity.setContent {
-                    MokeTheme(darkTheme = true) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-                            TerminalTopBarOverflowMenu(
-                                sessionKey = "swap-session",
-                                controller = controller,
-                                canSendPaste = true,
-                                isTelnet = false,
-                                fontSizeSp = 14f,
-                                extraKeysVisible = true,
-                                onPaste = { expectedUpload, token ->
-                                    controller.pasteFromMenu(session, expectedUpload, token)
-                                },
-                            )
+                    activity.setContent {
+                        MokeTheme(darkTheme = true) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                                TerminalTopBarOverflowMenu(
+                                    sessionKey = "swap-session",
+                                    controller = controller,
+                                    canSendPaste = true,
+                                    isTelnet = false,
+                                    fontSizeSp = 14f,
+                                    extraKeysVisible = true,
+                                    onPaste = { expectedUpload, token ->
+                                        controller.pasteFromMenu(session, expectedUpload, token)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // 1. Positive touch control: dispatching ACTION_DOWN + ACTION_UP to popupDecor on unchanged plain text pastes.
-            await("activity has window focus before touch control") { window.onActivity { it.hasWindowFocus() } }
-            window.onActivity { clipboard.setPrimaryClip(ClipData.newPlainText("cmd", "echo popup-touch-ok")) }
-            clickByDescription(moreLabel)
+                // 1. Positive touch control: dispatching ACTION_DOWN + ACTION_UP to popupDecor on unchanged plain text pastes.
+                await("activity has window focus before touch control") { window.onActivity { it.hasWindowFocus() } }
+                window.onActivity { clipboard.setPrimaryClip(ClipData.newPlainText("cmd", "echo popup-touch-ok")) }
+                clickByDescription(moreLabel)
 
-            val controlBounds = Rect()
-            awaitNode("plain paste item before control press") { it.text?.toString() == plainPasteLabel }.also {
-                it.getBoundsInScreen(controlBounds)
-                it.recycle()
-            }
-            window.onActivity {
-                val popup = WindowInspector.getGlobalWindowViews().first { it !== activityDecor && it.isShown }
-                val loc = IntArray(2)
-                popup.getLocationOnScreen(loc)
-                val x = (controlBounds.centerX() - loc[0]).toFloat()
-                val y = (controlBounds.centerY() - loc[1]).toFloat()
-                val t0 = SystemClock.uptimeMillis()
-                MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x, y, 0).also { ev ->
-                    assertTrue(popup.dispatchTouchEvent(ev))
-                    ev.recycle()
+                val controlBounds = Rect()
+                awaitNode("plain paste item before control press") { it.text?.toString() == plainPasteLabel }.also {
+                    it.getBoundsInScreen(controlBounds)
+                    it.recycle()
                 }
-                MotionEvent.obtain(t0, t0 + 25L, MotionEvent.ACTION_UP, x, y, 0).also { ev ->
-                    assertTrue(popup.dispatchTouchEvent(ev))
-                    ev.recycle()
+                window.onActivity {
+                    val popup = WindowInspector.getGlobalWindowViews().first { it !== activityDecor && it.isShown }
+                    val loc = IntArray(2)
+                    popup.getLocationOnScreen(loc)
+                    val x = (controlBounds.centerX() - loc[0]).toFloat()
+                    val y = (controlBounds.centerY() - loc[1]).toFloat()
+                    val t0 = SystemClock.uptimeMillis()
+                    MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x, y, 0).also { ev ->
+                        assertTrue(popup.dispatchTouchEvent(ev))
+                        ev.recycle()
+                    }
+                    MotionEvent.obtain(t0, t0 + 25L, MotionEvent.ACTION_UP, x, y, 0).also { ev ->
+                        assertTrue(popup.dispatchTouchEvent(ev))
+                        ev.recycle()
+                    }
                 }
-            }
-            await("positive popup touch pasted") {
-                transport.pasted() == listOf("echo popup-touch-ok")
-            }
-            transport.sent.clear()
-
-            // 2. Press ACTION_DOWN on "Upload and paste" -> swap clipboard to plain text -> await live recomposition
-            // to "Paste" -> ACTION_UP cancels click with no paste and zero uploads started.
-            await("activity regains window focus") { window.onActivity { it.hasWindowFocus() } }
-            window.onActivity { clipboard.setPrimaryClip(fileClip(externalUri)) }
-            clickByDescription(moreLabel)
-
-            val bounds = Rect()
-            awaitNode("upload paste item before press") { it.text?.toString() == uploadPasteLabel }.also {
-                it.getBoundsInScreen(bounds)
-                it.recycle()
-            }
-
-            lateinit var popupDecor: View
-            var localX = 0f
-            var localY = 0f
-            val downTime = SystemClock.uptimeMillis()
-            window.onActivity {
-                popupDecor = WindowInspector.getGlobalWindowViews().first { it !== activityDecor && it.isShown }
-                val loc = IntArray(2)
-                popupDecor.getLocationOnScreen(loc)
-                localX = (bounds.centerX() - loc[0]).toFloat()
-                localY = (bounds.centerY() - loc[1]).toFloat()
-                MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0).also { ev ->
-                    assertTrue(popupDecor.dispatchTouchEvent(ev))
-                    ev.recycle()
+                await("positive popup touch pasted") {
+                    transport.pasted() == listOf("echo popup-touch-ok")
                 }
-            }
+                transport.sent.clear()
 
-            window.onActivity {
-                clipboard.setPrimaryClip(ClipData.newPlainText("osc52", "echo injected\n"))
-            }
-            awaitNode("menu item recomposed to plain Paste while pressed") {
-                it.text?.toString() == plainPasteLabel
-            }.recycle()
+                // 2. Press ACTION_DOWN on "Upload and paste" -> swap clipboard to plain text -> await live recomposition
+                // to "Paste" -> ACTION_UP cancels click with no paste and zero uploads started.
+                await("activity regains window focus") { window.onActivity { it.hasWindowFocus() } }
+                window.onActivity { clipboard.setPrimaryClip(fileClip(externalUri)) }
+                clickByDescription(moreLabel)
 
-            window.onActivity {
-                val upTime = SystemClock.uptimeMillis()
-                MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, localX, localY, 0).also { ev ->
-                    assertTrue(popupDecor.dispatchTouchEvent(ev))
-                    ev.recycle()
+                val bounds = Rect()
+                awaitNode("upload paste item before press") { it.text?.toString() == uploadPasteLabel }.also {
+                    it.getBoundsInScreen(bounds)
+                    it.recycle()
                 }
+
+                lateinit var popupDecor: View
+                var localX = 0f
+                var localY = 0f
+                val downTime = SystemClock.uptimeMillis()
+                window.onActivity {
+                    popupDecor = WindowInspector.getGlobalWindowViews().first { it !== activityDecor && it.isShown }
+                    val loc = IntArray(2)
+                    popupDecor.getLocationOnScreen(loc)
+                    localX = (bounds.centerX() - loc[0]).toFloat()
+                    localY = (bounds.centerY() - loc[1]).toFloat()
+                    MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0).also { ev ->
+                        assertTrue(popupDecor.dispatchTouchEvent(ev))
+                        ev.recycle()
+                    }
+                }
+
+                window.onActivity {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("osc52", "echo injected\n"))
+                }
+                awaitNode("menu item recomposed to plain Paste while pressed") {
+                    it.text?.toString() == plainPasteLabel
+                }.recycle()
+
+                window.onActivity {
+                    val upTime = SystemClock.uptimeMillis()
+                    MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, localX, localY, 0).also { ev ->
+                        assertTrue(popupDecor.dispatchTouchEvent(ev))
+                        ev.recycle()
+                    }
+                }
+                instrumentation.waitForIdleSync()
+                assertTrue(transport.pasted().isEmpty())
+                assertTrue(uploads.isEmpty())
             }
-            instrumentation.waitForIdleSync()
-            assertTrue(transport.pasted().isEmpty())
-            assertTrue(uploads.isEmpty())
+        } finally {
+            release(recorded)
         }
     }
 
@@ -389,6 +398,7 @@ class TerminalOverflowPasteMenuTest {
         val pastes = CopyOnWriteArrayList<String>()
         val inserted = CopyOnWriteArrayList<String>()
         var preview: TerminalSession? = null
+        var previewController: TerminalController? = null
         val recordedCalls = CopyOnWriteArrayList<Pair<List<Uri>, Boolean>>()
         val uploaderRuns = AtomicInteger(0)
         val externalUri = externalTestUri("actionmode-note.png")
@@ -429,6 +439,7 @@ class TerminalOverflowPasteMenuTest {
                     TerminalAlerts.visibleSessionId = "am-session"
                     session = TerminalSession(transport, 200, controller, transport)
                     preview = session
+                    previewController = controller
                     terminalView.attachSession(session)
                     val host = Host()
                     termSession = TermSession(
@@ -571,8 +582,19 @@ class TerminalOverflowPasteMenuTest {
         } finally {
             TerminalAlerts.visibleSessionId = previousVisibleSession
             uploadScope.cancel()
-            instrumentation.runOnMainSync { preview?.dispose() }
+            instrumentation.runOnMainSync {
+                preview?.dispose()
+                previewController?.view = null
+            }
             awaitKernelIdle()
+        }
+    }
+
+    /** Disposing a measured session unregisters its screen from visibility changes. */
+    private fun release(recorded: Pair<TerminalSession, TerminalController>?) {
+        instrumentation.runOnMainSync {
+            recorded?.first?.dispose()
+            recorded?.second?.view = null
         }
     }
 

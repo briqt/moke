@@ -113,7 +113,12 @@ class AttachmentInsertionTest {
     private val uploads = AttachmentUploads(app, scope) { it === ts }
     private val receipt = AttachmentStatus.Uploaded(listOf("/dir/图.png", "/dir/b.txt"), "/dir", false)
 
-    @After fun close() = scope.cancel()
+    /** A measured screen registered for visibility; disposing it unregisters it. */
+    @After fun close() {
+        scope.cancel()
+        session.dispose()
+        controller.view = null
+    }
 
     @Test fun shareRejectsTelnetTemporaryReplacedAndFailedSessions() {
         val anyCurrent = AttachmentUploads(app, scope) { true }
