@@ -95,6 +95,9 @@ android {
         getByName("debug").manifest.srcFile(profilingManifest)
         if (validation) getByName("release").manifest.srcFile(profilingManifest)
 
+        // Fixtures both the host tests and the device tests use.
+        getByName("test").kotlin.directories.add("src/sharedTest/java")
+        getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
         getByName("test").resources.directories.add("../core/crates/moke-domain/tests/fixtures")
         getByName("test").resources.directories.add("../core/crates/moke-domain/src/tmux_plan/scripts")
         getByName("test").resources.directories.add("../core/crates/moke-text/tests/fixtures")

@@ -55,9 +55,9 @@ import com.briqt.moke.ui.TerminalContentLayout
 import com.briqt.moke.ui.TerminalViewport
 import com.briqt.moke.ui.attachmentAtTop
 import com.briqt.moke.ui.blocker
-import com.briqt.moke.terminal.VtEngine
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.terminal.RecordingTerminal
 import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalTransport
 import com.termux.view.TerminalView
 import java.time.Duration
 import kotlinx.coroutines.CoroutineStart
@@ -66,6 +66,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -83,7 +85,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = Application::class)
+// The terminal never starts; pane changes reach it through the application's coroutine scope.
+@Config(sdk = [36], application = MokeApplication::class)
 class AttachmentInsertionTest {
     private object NoCommands : TmuxCommands {
         override fun post(input: TmuxInput): Nothing = error("Unexpected input")
@@ -97,20 +100,8 @@ class AttachmentInsertionTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val scope = MainScope()
     private val controller = TerminalController(app)
-    private val attempts = mutableListOf<String>()
-    private var accept = false
-    private var resizes = 0
-    private val transport = object : TerminalTransport {
-        override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {}
-        override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) { resizes++ }
-        override fun close() {}
-        override fun write(data: ByteArray, offset: Int, count: Int) = error("Expected a checked paste")
-        override fun tryWrite(data: ByteArray): Boolean {
-            attempts += data.decodeToString()
-            return accept
-        }
-    }
-    private val session = TerminalSession(transport, 2000, controller, VtEngine)
+    private val transport = RecordingTerminal(app)
+    private val session = TerminalSession(transport, 2000, controller, transport)
     private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
@@ -299,10 +290,13 @@ class AttachmentInsertionTest {
         uploads.confirm(ts)
         // No remote username, so the worker fails before opening a connection.
         val frames = shadowOf(Looper.getMainLooper())
-        val deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos()
-        while (ts.attachments.value is AttachmentStatus.Uploading && System.nanoTime() < deadline) {
-            frames.idle()
-            Thread.sleep(5)
+        runBlocking {
+            withTimeout(3_000) {
+                while (ts.attachments.value is AttachmentStatus.Uploading) {
+                    frames.idle()
+                    yield()
+                }
+            }
         }
         val failure = ts.attachments.value as AttachmentStatus.Failed
         assertEquals(app.getString(R.string.attach_missing_user), failure.message)
@@ -316,39 +310,32 @@ class AttachmentInsertionTest {
         ts.attachments.value = receipt
         assertTrue(uploads.canTake(ts))
         session.initializeEmulator(80, 24, 10, 20)
+        // A terminal that is not ready refuses the insertion.
         uploads.insert(ts)
+        shadowOf(Looper.getMainLooper()).idle()
         assertSame(receipt, ts.attachments.value)
-        assertTrue(attempts.isEmpty())
+        assertEquals(listOf("/dir/图.png /dir/b.txt " to null), transport.inserted)
         assertEquals(app.getString(R.string.attach_insert_failed), ShadowToast.getTextOfLatestToast())
 
-        ts.dataReady.value = true
+        transport.accepts = true
         uploads.insert(ts)
-        assertSame(receipt, ts.attachments.value)
-        assertEquals(listOf("/dir/图.png /dir/b.txt "), attempts)
-        assertEquals(app.getString(R.string.attach_insert_failed), ShadowToast.getTextOfLatestToast())
-
-        val enable = "\u001b[?2004h".toByteArray()
-        session.emulator.append(enable, enable.size)
-        accept = true
-        uploads.insert(ts)
+        shadowOf(Looper.getMainLooper()).idle()
         assertEquals(receipt.copy(inserted = true), ts.attachments.value)
         uploads.insert(ts)
-        assertEquals(2, attempts.size)
-        assertEquals("\u001b[200~/dir/图.png /dir/b.txt \u001b[201~", attempts.last())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, transport.inserted.size)
     }
 
-    @Test fun missingEmulatorOrFinishedSessionKeepsPathsAvailable() {
+    @Test fun anEndedSessionKeepsPathsAvailable() {
         ts.attachments.value = receipt
-        ts.dataReady.value = true
-        accept = true
-        uploads.insert(ts)
-        assertSame(receipt, ts.attachments.value)
+        transport.accepts = true
         session.initializeEmulator(80, 24, 10, 20)
-        session.onTransportFinished(0)
-        shadowOf(Looper.getMainLooper()).idle()
+        (ts.alive as MutableStateFlow).value = false
         uploads.insert(ts)
+        shadowOf(Looper.getMainLooper()).idle()
         assertSame(receipt, ts.attachments.value)
-        assertTrue(attempts.isEmpty())
+        assertTrue(transport.inserted.isEmpty())
+        assertEquals(app.getString(R.string.attach_session_gone), ShadowToast.getTextOfLatestToast())
     }
 
     @Test fun copyIsExplicitAndCleanAndFailureKeepsEvenAnInsertedReceipt() {
@@ -421,7 +408,7 @@ class AttachmentInsertionTest {
             root.measureAndLayoutForTest()
             val initial = view.width to view.height
             sizes.clear()
-            resizes = 0
+            transport.resizes = 0
             // Allow the flow collector, recomposition and subcomposition to take separate frames.
             fun show(status: AttachmentStatus?) {
                 ts.attachments.value = status
@@ -466,7 +453,7 @@ class AttachmentInsertionTest {
             frames.idleFor(Duration.ofMillis(300))
             assertNull(ts.attachments.value)
             assertTrue(sizes.all { it == initial })
-            assertEquals(0, resizes)
+            assertEquals(0, transport.resizes)
         } finally {
             owner.pause().stop().destroy()
             frames.idleFor(Duration.ofMillis(50))
