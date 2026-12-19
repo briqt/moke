@@ -34,6 +34,8 @@ pub struct Kernel {
     pub pools: executor::Pools,
     pub ssh: moke_ssh::runtime::SshExecutor,
     pub files: files::Registry,
+    /// Closes and counts the local descriptors of every file owner.
+    pub lane: files::local::Lane,
     runtime: Runtime,
 }
 impl Kernel {
@@ -48,12 +50,14 @@ impl Kernel {
             u64::from_ne_bytes(identity),
             std::sync::Arc::new(port::SystemClock(tokio::time::Instant::now())),
         );
+        let lane = files::local::Lane::new(pools.cleanup().clone());
         Self {
             port,
             runtime,
             pools,
             ssh,
             files: files::Registry::default(),
+            lane,
         }
     }
     pub fn handle(&self) -> &tokio::runtime::Handle {

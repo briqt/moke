@@ -224,10 +224,6 @@ impl Port {
     /// `reservation` until it is closed. `None` when that offer is closed or
     /// names another resource: its Release follows and the host keeps the
     /// descriptor.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "The local file requests adopt through it.")
-    )]
     pub(crate) async fn adopt(
         &self,
         handoff: crate::files::local::Handoff,

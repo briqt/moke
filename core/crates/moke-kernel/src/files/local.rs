@@ -6,12 +6,15 @@
 //! offer, a kernel [Descriptor] from then on. What a descriptor holds of its
 //! root and of the descriptor budget is reserved before the request and kept
 //! until the descriptor is actually closed.
-use super::fault::FileError;
+use super::fault::{FileError, LocalRefusal};
 use crate::{
     control::{Ledger, OperationId},
     executor::{Cleanup, Guard, Owner},
+    platform::{HostAnswer, HostRequest},
+    port::Port,
 };
 use moke_domain::PreviewFormat;
+use moke_ssh::SshError;
 use std::{
     fs::File,
     future::Future,
@@ -96,10 +99,6 @@ impl Handoff {
     /// to `op` offering `resource`, and nothing else in this process may own
     /// it. The host gives it up when that offer converts and closes it
     /// otherwise.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "The local file requests construct it.")
-    )]
     unsafe fn new(op: OperationId, resource: u64, fd: RawFd) -> Option<Self> {
         carries(resource, fd).then_some(Self { op, resource, fd })
     }
@@ -229,6 +228,84 @@ pub trait Local: Send + Sync + 'static {
         read: u64,
         reservation: Reservation,
     ) -> impl Future<Output = Result<Opened, FileError>> + Send;
+}
+
+/// The local files of one root, asked of its host. A descriptor comes back
+/// only through the ledger action that converts the offer of its own request.
+#[derive(Clone)]
+pub struct HostFiles {
+    pub port: Port,
+    pub root: OperationId,
+    pub lane: Lane,
+}
+impl HostFiles {
+    async fn receive(
+        &self,
+        request: HostRequest,
+        reservation: Reservation,
+    ) -> Result<Opened, FileError> {
+        let other = FileError::Local {
+            kind: LocalRefusal::Other,
+        };
+        let (answer, mut child) = self
+            .port
+            .ask(self.root, request)
+            .await
+            .map_err(|e| match e {
+                SshError::Cancelled => FileError::Cancelled,
+                _ => other.clone(),
+            })?;
+        let HostAnswer::File {
+            resource,
+            fd,
+            uri,
+            token,
+            seekable,
+            syncable,
+            adapted,
+            size,
+            modified,
+        } = answer
+        else {
+            return Err(match answer {
+                HostAnswer::Refused { reason } => FileError::Local { kind: reason },
+                _ => other,
+            });
+        };
+        // SAFETY: `ask` returns only an answer the ledger accepted and
+        // delivered for `child.op`, whose offer names `resource`; the host
+        // detached `fd` for that answer and keeps nothing of it.
+        let handoff = unsafe { Handoff::new(child.op, resource, fd) }.ok_or(other)?;
+        let descriptor = self
+            .port
+            .adopt(handoff, reservation, self.lane.clone())
+            .await
+            .map_err(|_| FileError::Gone)?
+            .ok_or(FileError::Cancelled)?;
+        child.armed = false;
+        Ok(Opened {
+            descriptor,
+            resource,
+            uri,
+            token,
+            seekable,
+            syncable,
+            adapted,
+            size,
+            modified,
+        })
+    }
+}
+impl Local for HostFiles {
+    async fn create(
+        &self,
+        kind: CreateKind,
+        read: u64,
+        reservation: Reservation,
+    ) -> Result<Opened, FileError> {
+        self.receive(HostRequest::FileCreate { kind, read }, reservation)
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -492,6 +569,118 @@ mod tests {
         }
         owner.revoke();
         assert_eq!(owner.phase(), Phase::Reclaimed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_created_file_comes_back_through_its_own_request() {
+        let port = Port::start(
+            &Handle::current(),
+            12,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let pools = Pools::new(Handle::current(), 1, 1, 1);
+        let (lane, mut closes) = recording(&pools, 8);
+        let owner = Owner::default();
+        let files = HostFiles {
+            port: port.clone(),
+            root: ROOT,
+            lane: lane.clone(),
+        };
+        let mut seen = Vec::new();
+        // Answers the next request with `answer`, once it saw the request.
+        async fn host(
+            port: &Port,
+            seen: &mut Vec<Notice>,
+            answer: impl FnOnce(RequestId, HostRequest) -> HostAnswer,
+        ) -> RequestId {
+            let id = loop {
+                let batch = port.next_control().await.unwrap();
+                assert!(port.ack(12, batch.sequence).await.unwrap());
+                let found = batch.items.iter().find_map(|n| match n {
+                    Notice::Request { id, .. } => Some(*id),
+                    _ => None,
+                });
+                seen.extend(batch.items);
+                if let Some(id) = found {
+                    break id;
+                }
+            };
+            let (request, _) = port.host_request(id).await.unwrap().unwrap();
+            let decision = port.host_answer(id, answer(id, request)).await.unwrap();
+            assert_eq!(decision, Decision::Accepted);
+            id
+        }
+
+        let creating = tokio::spawn({
+            let files = files.clone();
+            let reservation = lane.reserve(&owner).unwrap();
+            async move {
+                files
+                    .create(CreateKind::Shared { name: "a".into() }, 7, reservation)
+                    .await
+            }
+        });
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let fd = ours.into_raw_fd();
+        let id = host(&port, &mut seen, |id, request| {
+            assert!(matches!(
+                request,
+                HostRequest::FileCreate {
+                    kind: CreateKind::Shared { .. },
+                    read: 7
+                }
+            ));
+            HostAnswer::File {
+                resource: id.owner.serial,
+                fd,
+                uri: "u".into(),
+                token: 3,
+                seekable: false,
+                syncable: false,
+                adapted: false,
+                size: None,
+                modified: None,
+            }
+        })
+        .await;
+        let opened = creating.await.unwrap().unwrap();
+        assert_eq!(
+            (opened.resource, opened.token, opened.uri.as_str()),
+            (id.owner.serial, 3, "u")
+        );
+        std::io::Write::write_all(&mut opened.descriptor.file(), b"x").unwrap();
+        let mut byte = [0u8];
+        std::io::Read::read_exact(&mut peer, &mut byte).unwrap();
+        assert_eq!(&byte, b"x");
+        drop(opened);
+        settle(&pools).await;
+        assert_eq!(closes.try_recv().ok(), Some(fd));
+        drain(&port, &mut seen).await;
+        assert_eq!(released(&seen, id), 0);
+
+        // A refusal hands nothing over.
+        let refused = tokio::spawn({
+            let files = files.clone();
+            let reservation = lane.reserve(&owner).unwrap();
+            async move {
+                files
+                    .create(CreateKind::Shared { name: "b".into() }, 8, reservation)
+                    .await
+                    .err()
+            }
+        });
+        host(&port, &mut seen, |_, _| HostAnswer::Refused {
+            reason: LocalRefusal::Busy,
+        })
+        .await;
+        assert_eq!(
+            refused.await.unwrap(),
+            Some(FileError::Local {
+                kind: LocalRefusal::Busy
+            })
+        );
+        settle(&pools).await;
+        assert!(closes.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
