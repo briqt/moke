@@ -83,17 +83,22 @@ impl Link for Shell {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             Ok(match self.channel.read(32 * 1024).await? {
-                ChannelRead::Data(display) => Received::Output(Chunk { display }),
+                ChannelRead::Data(display) => Received::Output(Chunk {
+                    display,
+                    ..Chunk::default()
+                }),
                 ChannelRead::Eof { exit_status } => Received::Ended { exit: exit_status },
             })
         })
     }
-    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), SshError>> {
+    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
+            // Every write failure stops the writer.
             match item {
-                Write::Resize(size) => self.channel.resize(size).await,
-                Write::Data(bytes, _) => self.channel.write(&bytes).await,
+                Write::Resize { size, .. } => self.channel.resize(size).await?,
+                Write::Data(bytes, _) | Write::Wire(bytes) => self.channel.write(&bytes).await?,
             }
+            Ok(())
         })
     }
     fn close(&self) {
@@ -186,6 +191,7 @@ async fn connect_shell(
             route: route.clone(),
             channel,
         }),
+        origin: Origin::Remote,
         login: Login::new(login, options.suppress_login || options.startup.is_some()),
         tmux: Some(TmuxReady {
             nonce,
@@ -194,5 +200,6 @@ async fn connect_shell(
         }),
         lend: Some(route),
         exit_notice: original.filter(|_| options.startup.is_none()),
+        extension: None,
     })
 }

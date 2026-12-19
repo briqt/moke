@@ -162,6 +162,23 @@ impl Driver {
             }
         }
     }
+    /// Only the kernel reports Ready and EOF for a connection it serves.
+    fn served(&self, scope: &TmuxScope) -> bool {
+        #[cfg(feature = "vt")]
+        return self
+            .links
+            .get(&scope.connection_id)
+            .is_some_and(|l| l.native.is_some());
+        #[cfg(not(feature = "vt"))]
+        {
+            let _ = scope;
+            false
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn batches(&self) -> u64 {
+        self.last
+    }
     fn full(&self) -> bool {
         self.out.len() >= BACKLOG || self.pending.len() >= REQUESTS
     }

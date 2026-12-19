@@ -18,7 +18,9 @@ use crate::{
 pub use borrow::Forward;
 pub use display::{Display, Input, Snapshot};
 use link::Closer;
-pub use link::{Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Received};
+pub use link::{
+    Chunk, Connector, Failure, Io, Link, Live, Membership, Opening, Origin, Received, WriteError,
+};
 use moke_domain::{EffectiveTarget, RouteHost, TmuxCapability};
 use moke_ssh::{Pty, SshError, SshSession, runtime::SshExecutor};
 use moke_vt::{Size, Terminal, engine::Mutation};
@@ -135,6 +137,10 @@ impl Session {
             .map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
     }
+    /// The link's private control while the session is ready.
+    pub async fn extension(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.turn(|d| d.extension.clone()).await.ok().flatten()
+    }
     pub async fn next(&self, after: u64) -> Result<Snapshot, Closed> {
         let mut updates = self.updates.clone();
         updates.wait_for(|v| *v > after).await.map_err(|_| Closed)?;
@@ -158,6 +164,7 @@ impl Port {
         self.launch(move |l| {
             if let Some(t) = &l.tmux {
                 let admitted = match &membership {
+                    Membership::Absent => !t.listed(&seed),
                     Membership::Data(_) => t.registered(&seed),
                 };
                 if !admitted {
@@ -183,12 +190,8 @@ impl Port {
                     resume,
                 },
             );
-            if let Some(t) = &mut l.tmux {
-                match membership {
-                    Membership::Data(executor) => {
-                        t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor)
-                    }
-                }
+            if let (Some(t), Membership::Data(executor)) = (&mut l.tmux, membership) {
+                t.attach(op, &seed, l.sessions[&op].clone(), port.clone(), executor);
             }
             let task = port.handle.spawn(run_screen(
                 port.clone(),
@@ -312,6 +315,7 @@ async fn operate(
     let result = serve(d, inbox, op, port, seed, live).await;
     // Every exit from an established link revokes borrowing and closes it once.
     d.access = None;
+    d.extension = None;
     drop(closer);
     let exit_notice = result?;
     if d.stage != Stage::Closing {
@@ -415,17 +419,23 @@ async fn serve(
     mut live: Live,
 ) -> moke_vt::Result<Option<String>> {
     let ready = live.tmux.take();
+    if live.origin == Origin::Rendered {
+        // A drawn screen settles into local history instead of an alternate screen.
+        d.apply(Mutation::PrimaryOnly(true))?;
+    }
     d.nonce = ready.as_ref().and_then(|r| r.nonce.clone());
     d.capability = ready.as_ref().and_then(|r| r.capability);
-    d.queue.resize(pty(d.size));
+    d.queue.resize(pty(d.size), false);
     d.access = live.lend.take().map(|route| borrow::Access {
         route,
         scope: seed.scope(),
         openings: Arc::new(tokio::sync::Semaphore::new(64)),
     });
+    d.extension = live.extension.take();
     d.established = true;
     d.stage = Stage::Ready;
     d.dirty();
+    live.login.ready(d.now());
     port.dispatch(move |l, _| {
         l.connected(op);
         if let (Some(t), Some(ready)) = (&mut l.tmux, ready) {
@@ -434,7 +444,7 @@ async fn serve(
     })
     .await
     .map_err(|_| moke_vt::Error::Closed)?;
-    let mut writing: Option<Io<Result<(), SshError>>> = None;
+    let mut writing: Option<Io<Result<(), WriteError>>> = None;
     let mut reading: Option<Io<Result<Received, SshError>>> = None;
     let mut broken = false;
     loop {
@@ -496,14 +506,24 @@ async fn serve(
             result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{
                 writing=None;
                 // A peer may close its write window before we read the last data.
-                broken=result.is_err();
+                if matches!(result,Err(WriteError::Fatal(_))) {broken=true;}
             }
             result=read=>{
                 reading=None;
                 match result {
                     Ok(Received::Output(chunk))=>{
-                        live.login.remote(d.now());
-                        d.feed(chunk.display)?;
+                        // Replies keep their order; the size the peer asked for follows them.
+                        if d.queue.wire(d.stage,chunk.wire)!=InputResult::Accepted {
+                            d.failure=Some(SshError::Protocol{reason:"link replies exceed their budget".into()});
+                            d.display_code=1;
+                            break;
+                        }
+                        if chunk.size_due {d.queue.resize(pty(d.size),true);}
+                        // Negotiation alone neither reaches the screen nor starts the login timer.
+                        if !chunk.display.is_empty() {
+                            if live.origin==Origin::Remote {live.login.remote(d.now());}
+                            d.feed(chunk.display)?;
+                        }
                         tokio::task::yield_now().await;
                     }
                     Ok(Received::Ended{exit})=>{d.exit=exit;break;}
@@ -666,7 +686,7 @@ mod tests {
                 cols
             );
         }
-        let Some(Write::Resize(window)) = d.queue.take(context) else {
+        let Some(Write::Resize { size: window, .. }) = d.queue.take(context) else {
             panic!("missing size")
         };
         assert_eq!(window, pty(size));

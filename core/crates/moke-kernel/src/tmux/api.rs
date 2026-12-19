@@ -43,6 +43,12 @@ impl Port {
                         ticket: None,
                     }
                 }
+                I::Ready { ref scope, .. } | I::Eof { ref scope } if t.served(scope) => {
+                    TmuxReceipt {
+                        accepted: false,
+                        ticket: None,
+                    }
+                }
                 I::Issue { .. }
                 | I::Visibility { .. }
                 | I::SessionOrder { .. }

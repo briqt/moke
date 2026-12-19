@@ -23,6 +23,9 @@ pub(super) struct Native {
 }
 
 impl Driver {
+    pub(crate) fn listed(&self, seed: &Seed) -> bool {
+        self.links.contains_key(&seed.id)
+    }
     pub(crate) fn registered(&self, seed: &Seed) -> bool {
         self.links
             .get(&seed.id)

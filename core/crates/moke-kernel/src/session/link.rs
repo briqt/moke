@@ -7,12 +7,27 @@
 use super::*;
 use crate::rules::Login;
 use moke_domain::tmux_machine::TmuxReady;
+use std::any::Any;
 
 pub type Io<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
+/// Whether the link's output is what the remote side sent or what a local
+/// client drew. One value per link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Remote,
+    Rendered,
+}
+
+/// At least one field is not empty.
+#[derive(Default)]
 pub struct Chunk {
     /// Bytes for the session terminal.
     pub display: Vec<u8>,
+    /// Link protocol replies in wire form. The owner queues them without interpreting them.
+    pub wire: Vec<u8>,
+    /// The peer asked for the current size, after `wire`.
+    pub size_due: bool,
 }
 pub enum Received {
     Output(Chunk),
@@ -22,20 +37,34 @@ pub enum Received {
     },
 }
 
+/// A failed write. After a fatal one the owner stops writing and keeps
+/// reading to the end; a recoverable one leaves the writer running.
+#[derive(Debug)]
+pub enum WriteError {
+    Recoverable,
+    Fatal(SshError),
+}
+impl From<SshError> for WriteError {
+    fn from(error: SshError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
 /// The owner holds at most one pending read and one pending write, each
 /// until it completes, so neither has to survive cancellation. `read` is not
-/// called again after `Ended` or an error. After a failed write the owner
-/// stops writing and keeps reading to the end. `close` never blocks and may be
-/// called more than once; late cleanup belongs to the link.
+/// called again after `Ended` or an error. A link encodes each write by its
+/// protocol state at that point in the write order. `close` never blocks and
+/// may be called more than once; late cleanup belongs to the link.
 pub trait Link: Send + Sync + 'static {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>>;
-    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), SshError>>;
+    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>>;
     fn close(&self);
 }
 
 /// What an established link offers the owner.
 pub struct Live {
     pub link: Arc<dyn Link>,
+    pub origin: Origin,
     pub login: Login,
     /// Multiplexer facts reported once the terminal is ready. `None` reports none.
     pub tmux: Option<TmuxReady>,
@@ -43,6 +72,8 @@ pub struct Live {
     pub lend: Option<Arc<SshSession>>,
     /// Command name for the notice after a nonzero remote exit. `None` shows no notice.
     pub exit_notice: Option<String>,
+    /// The link's private control. The owner only keeps it while ready.
+    pub extension: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 pub struct Failure {
@@ -83,6 +114,8 @@ pub type Connector = Box<dyn FnOnce(Opening) -> Io<Result<Live, Failure>> + Send
 
 /// How a session takes part in the application multiplexer.
 pub enum Membership {
+    /// Outside the multiplexer. Refused while its connection is registered.
+    Absent,
     /// Its secure shell data connection is registered with the multiplexer.
     Data(SshExecutor),
 }

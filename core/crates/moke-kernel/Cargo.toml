@@ -12,9 +12,11 @@ vt = ["dep:moke-vt"]
 moke-vt = { path = "../moke-vt", optional = true }
 getrandom.workspace = true
 moke-domain.workspace = true
+moke-pty.workspace = true
 moke-ssh.workspace = true
+moke-telnet.workspace = true
 
-tokio = { workspace = true, features = ["sync", "macros"] }
+tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc.workspace = true

@@ -69,29 +69,46 @@ pub enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     Data(Vec<u8>, Source),
-    Resize(Pty),
+    /// A link protocol reply, already in its wire form.
+    Wire(Vec<u8>),
+    /// `forced` reports the size even if unchanged, because the peer asked for it.
+    Resize {
+        size: Pty,
+        forced: bool,
+    },
 }
 #[derive(Default)]
 pub struct Writes {
-    items: VecDeque<(Vec<u8>, Source)>,
+    items: VecDeque<Write>,
     // Keep only the latest geometry while a previous write is in flight.
-    pending_size: Option<Pty>,
+    pending_size: Option<(Pty, bool)>,
     bytes: usize,
     replies: usize,
+    wire: usize,
     scroll: usize,
     batches: usize,
 }
 impl Writes {
-    pub fn resize(&mut self, size: Pty) {
-        self.pending_size = Some(size);
+    /// Merged sizes keep the latest value and any request to report it.
+    pub fn resize(&mut self, size: Pty, forced: bool) {
+        let forced = forced || self.pending_size.is_some_and(|(_, asked)| asked);
+        self.pending_size = Some((size, forced));
     }
-    pub fn admit(&mut self, stage: Stage, bytes: Vec<u8>, source: Source) -> InputResult {
-        if stage != Stage::Ready {
-            return if stage.terminal() || matches!(stage, Stage::Draining | Stage::Closing) {
+    fn open(stage: Stage) -> Result<(), InputResult> {
+        if stage == Stage::Ready {
+            return Ok(());
+        }
+        Err(
+            if stage.terminal() || matches!(stage, Stage::Draining | Stage::Closing) {
                 InputResult::Closed
             } else {
                 InputResult::NotReady
-            };
+            },
+        )
+    }
+    pub fn admit(&mut self, stage: Stage, bytes: Vec<u8>, source: Source) -> InputResult {
+        if let Err(result) = Self::open(stage) {
+            return result;
         }
         let n = bytes.len();
         let (used, limit) = match source {
@@ -116,12 +133,31 @@ impl Writes {
             self.batches += 1;
         }
         *used += n;
-        self.items.push_back((bytes, source));
+        self.items.push_back(Write::Data(bytes, source));
+        InputResult::Accepted
+    }
+    /// Link replies have their own budget, like terminal replies.
+    pub fn wire(&mut self, stage: Stage, bytes: Vec<u8>) -> InputResult {
+        if let Err(result) = Self::open(stage) {
+            return result;
+        }
+        let n = bytes.len();
+        if n > REPLIES {
+            return InputResult::TooLarge;
+        }
+        if n > REPLIES - self.wire || self.items.len() >= 8192 {
+            return InputResult::Busy;
+        }
+        if n == 0 {
+            return InputResult::Accepted;
+        }
+        self.wire += n;
+        self.items.push_back(Write::Wire(bytes));
         InputResult::Accepted
     }
     pub fn invalidate_scroll(&mut self, token: u64, mode: i64) {
         self.items.retain(|w| match w {
-            (data, Source::Scroll(t, m)) if (*t, *m) != (token, mode) => {
+            Write::Data(data, Source::Scroll(t, m)) if (*t, *m) != (token, mode) => {
                 self.batches -= 1;
                 self.scroll -= data.len();
                 false
@@ -130,24 +166,30 @@ impl Writes {
         });
     }
     pub fn take(&mut self, context: Context) -> Option<Write> {
-        if let Some(size) = self.pending_size.take() {
-            return Some(Write::Resize(size));
+        if let Some((size, forced)) = self.pending_size.take() {
+            return Some(Write::Resize { size, forced });
         }
-        while let Some((bytes, source)) = self.items.pop_front() {
-            match source {
-                Source::Reply => self.replies -= bytes.len(),
-                Source::Scroll(..) => {
-                    self.scroll -= bytes.len();
-                    self.batches -= 1;
+        while let Some(item) = self.items.pop_front() {
+            match &item {
+                Write::Data(bytes, source) => {
+                    match source {
+                        Source::Reply => self.replies -= bytes.len(),
+                        Source::Scroll(..) => {
+                            self.scroll -= bytes.len();
+                            self.batches -= 1;
+                        }
+                        _ => self.bytes -= bytes.len(),
+                    }
+                    if let Source::Attachment(expected) = source
+                        && (!context.visible || context != *expected)
+                    {
+                        continue;
+                    }
                 }
-                _ => self.bytes -= bytes.len(),
+                Write::Wire(bytes) => self.wire -= bytes.len(),
+                Write::Resize { .. } => {}
             }
-            if let Source::Attachment(expected) = source
-                && (!context.visible || context != expected)
-            {
-                continue;
-            }
-            return Some(Write::Data(bytes, source));
+            return Some(item);
         }
         None
     }
@@ -157,6 +199,7 @@ impl Writes {
 pub struct Login {
     payload: Option<Vec<u8>>,
     first: Option<Duration>,
+    fixed: Option<Duration>,
     pub deadline: Option<Duration>,
 }
 impl Login {
@@ -173,8 +216,20 @@ impl Login {
             ..Self::default()
         }
     }
+    /// Fires once, a fixed delay after the terminal becomes ready. Output does not move it.
+    pub fn fixed(command: String, suppressed: bool, delay: Duration) -> Self {
+        Self {
+            fixed: Some(delay),
+            ..Self::new(command, suppressed)
+        }
+    }
+    pub fn ready(&mut self, now: Duration) {
+        if let (Some(_), Some(delay)) = (&self.payload, self.fixed) {
+            self.deadline = Some(now + delay);
+        }
+    }
     pub fn remote(&mut self, now: Duration) {
-        if self.payload.is_some() {
+        if self.payload.is_some() && self.fixed.is_none() {
             let first = *self.first.get_or_insert(now);
             self.deadline =
                 Some((first + Duration::from_secs(4)).min(now + Duration::from_millis(250)));
@@ -251,5 +306,13 @@ mod tests {
         let mut suppressed = Login::new("a".into(), true);
         suppressed.remote(Duration::ZERO);
         assert!(suppressed.deadline.is_none());
+        let mut fixed = Login::fixed("a".into(), false, Duration::from_millis(1500));
+        fixed.remote(Duration::ZERO);
+        assert!(fixed.deadline.is_none());
+        fixed.ready(Duration::from_secs(1));
+        fixed.remote(Duration::from_secs(2));
+        assert_eq!(fixed.due(Duration::from_millis(2499)), None);
+        assert_eq!(fixed.due(Duration::from_millis(2500)).unwrap(), b"a\r");
+        assert!(fixed.due(Duration::from_secs(9)).is_none());
     }
 }

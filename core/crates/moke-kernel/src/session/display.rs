@@ -151,6 +151,7 @@ pub struct Display {
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
     pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
+    pub(super) extension: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pub(crate) terminal: Terminal,
     pub(crate) stage: Stage,
     pub(crate) size: Size,
@@ -192,6 +193,7 @@ impl Display {
             insert: None,
             established: false,
             access: None,
+            extension: None,
             root: spec.id.clone(),
             stage: Stage::Connecting,
             size: spec.size,
@@ -331,7 +333,7 @@ impl Display {
                 self.apply(Mutation::Resize { size, anchor })?;
                 self.size = size;
                 if self.stage == Stage::Ready {
-                    self.queue.resize(pty(size));
+                    self.queue.resize(pty(size), false);
                 }
             }
             Mutation::Reset | Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,

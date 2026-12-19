@@ -12,6 +12,7 @@ pub(super) struct Fake {
     reads: tokio::sync::Mutex<mpsc::UnboundedReceiver<Result<Received, SshError>>>,
     writes: watch::Sender<Vec<Write>>,
     held: watch::Sender<bool>,
+    fail: std::sync::Mutex<Option<WriteError>>,
     closes: AtomicUsize,
 }
 impl Fake {
@@ -22,6 +23,7 @@ impl Fake {
             reads: tokio::sync::Mutex::new(reads),
             writes: watch::Sender::new(Vec::new()),
             held: watch::Sender::new(false),
+            fail: std::sync::Mutex::new(None),
             closes: AtomicUsize::new(0),
         })
     }
@@ -29,9 +31,22 @@ impl Fake {
         self.script.send(item).unwrap();
     }
     pub(super) fn output(&self, display: &[u8]) {
+        self.chunk(display, b"", false);
+    }
+    pub(super) fn chunk(&self, display: &[u8], wire: &[u8], size_due: bool) {
         self.push(Ok(Received::Output(Chunk {
             display: display.to_vec(),
+            wire: wire.to_vec(),
+            size_due,
         })));
+    }
+    /// While held, a write is recorded and then waits for release.
+    pub(super) fn hold(&self, held: bool) {
+        self.held.send_replace(held);
+    }
+    /// The next write is recorded and then fails.
+    pub(super) fn fail_next(&self, error: WriteError) {
+        *self.fail.lock().unwrap() = Some(error);
     }
     pub(super) fn end(&self, exit: Option<u32>) {
         self.push(Ok(Received::Ended { exit }));
@@ -53,11 +68,17 @@ impl Fake {
     pub(super) fn live(self: &Arc<Self>) -> Live {
         Live {
             link: self.clone(),
+            origin: Origin::Remote,
             login: Login::default(),
             tmux: None,
             lend: None,
             exit_notice: None,
+            extension: None,
         }
+    }
+    pub(super) fn connector(self: &Arc<Self>) -> Connector {
+        let live = self.live();
+        connector(async move { Ok(live) })
     }
 }
 impl Link for Fake {
@@ -70,9 +91,12 @@ impl Link for Fake {
             }
         })
     }
-    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), SshError>> {
+    fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
             self.writes.send_modify(|w| w.push(item));
+            if let Some(error) = self.fail.lock().unwrap().take() {
+                return Err(error);
+            }
             let mut held = self.held.subscribe();
             let _ = held.wait_for(|h| !*h).await;
             Ok(())
@@ -146,9 +170,8 @@ pub(super) fn connector(
     Box::new(move |_| Box::pin(run))
 }
 pub(super) async fn open(port: &Port, op: OperationId, connector: Connector) -> Session {
-    let executor = SshExecutor::new(tokio::runtime::Handle::current());
     assert_eq!(
-        port.open_session(op, seed(), Membership::Data(executor), connector)
+        port.open_session(op, seed(), Membership::Absent, connector)
             .await
             .unwrap(),
         Admission::Accepted
@@ -234,7 +257,10 @@ async fn link_events_reach_the_screen_in_order_and_settle_once() {
         assert_eq!(
             fake.wait_writes(2).await,
             [
-                Write::Resize(pty(SIZE)),
+                Write::Resize {
+                    size: pty(SIZE),
+                    forced: false
+                },
                 Write::Data(b"x".to_vec(), Source::User)
             ]
         );
@@ -357,6 +383,282 @@ async fn an_established_link_closes_once_when_cancelled_at_once_or_after_a_scree
         assert!(session.forward("localhost".into(), 80).await.is_none());
         assert_eq!(fake.closes(), 1);
         finish(&port, op(2), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn admission_follows_how_a_session_joins_the_multiplexer() {
+    use moke_domain::tmux_machine::{TmuxInput, TmuxReady, TmuxRegistration};
+    bounded(async {
+        let port = port();
+        port.tmux_start().await.unwrap();
+        let batches = || port.dispatch(|l, _| l.tmux.as_ref().unwrap().batches());
+        // Outside the multiplexer: admitted, and the hub never hears of it.
+        let before = batches().await.unwrap();
+        let fake = Fake::new();
+        let live = fake.live();
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        fake.end(None);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        assert_eq!(batches().await.unwrap(), before);
+        finish(&port, op(1), &session).await;
+
+        let registered = |id: &str| {
+            let mut seed = seed();
+            seed.id = id.into();
+            let registration = TmuxRegistration {
+                scope: seed.scope(),
+                host_id: "s".into(),
+                network_id: None,
+                intent: moke_domain::TmuxIntent::None,
+                ready: None,
+                ticket: 0,
+                persistent: false,
+                uses_mosh: false,
+                ssh_fallback: false,
+            };
+            (
+                seed,
+                TmuxInput::Register {
+                    connection: registration,
+                },
+            )
+        };
+        let (taken, register) = registered("taken");
+        assert!(port.tmux_fact(register).await.unwrap().accepted);
+        let scope = taken.scope();
+        assert_eq!(
+            port.open_session(op(2), taken, Membership::Absent, Fake::new().connector())
+                .await
+                .unwrap(),
+            Admission::Invalid
+        );
+        // A registered data connection is attached. Only the kernel reports for it.
+        let fake = Fake::new();
+        let executor = SshExecutor::new(tokio::runtime::Handle::current());
+        let (taken, _) = registered("taken");
+        assert_eq!(
+            port.open_session(op(3), taken, Membership::Data(executor), fake.connector())
+                .await
+                .unwrap(),
+            Admission::Accepted
+        );
+        let session = port.session(op(3)).await.unwrap().unwrap();
+        let mut seen = until(&port, op(3), ready(op(3))).await;
+        let host_ready = TmuxInput::Ready {
+            scope: scope.clone(),
+            ready: TmuxReady {
+                nonce: None,
+                capability: None,
+                require_owner: false,
+            },
+        };
+        assert!(!port.tmux_fact(host_ready).await.unwrap().accepted);
+        let host_eof = TmuxInput::Eof { scope };
+        assert!(!port.tmux_fact(host_eof).await.unwrap().accepted);
+        fake.end(None);
+        seen.extend(until(&port, op(3), terminal(op(3))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        finish(&port, op(3), &session).await;
+        // A registered connection the kernel does not serve still reports through its host.
+        let (other, register) = registered("other");
+        assert!(port.tmux_fact(register).await.unwrap().accepted);
+        let host_eof = TmuxInput::Eof {
+            scope: other.scope(),
+        };
+        assert!(port.tmux_fact(host_eof).await.unwrap().accepted);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rendered_output_settles_into_history_and_logs_in_after_a_fixed_delay() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let mut live = fake.live();
+        live.origin = Origin::Rendered;
+        live.login = Login::fixed("login".into(), false, Duration::from_millis(1500));
+        let (reported, ready_at) = oneshot::channel();
+        let session = open(
+            &port,
+            op(1),
+            connector(async move {
+                reported.send(tokio::time::Instant::now()).unwrap();
+                Ok(live)
+            }),
+        )
+        .await;
+        let ready_at = ready_at.await.unwrap();
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        fake.output(b"\x1b[?1049h");
+        for row in 0..30 {
+            fake.output(format!("drawn {row}\r\n").as_bytes());
+        }
+        fake.output(b"\x1b[?1049l");
+        let writes = fake.wait_writes(2).await;
+        // Output never moves a fixed login delay.
+        assert_eq!(ready_at.elapsed(), Duration::from_millis(1500));
+        assert_eq!(writes[1], Write::Data(b"login\r".to_vec(), Source::Login));
+        fake.output(b"more");
+        fake.end(None);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        assert_eq!(fake.writes().len(), 2);
+        ordered(&text(&session).await, &["drawn 0", "drawn 29", "more"]);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn negotiation_alone_does_not_start_the_login_timer() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let mut live = fake.live();
+        live.login = Login::new("login".into(), false);
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        for round in 0..6 {
+            if round % 2 == 0 {
+                fake.chunk(b"", b"\xff\xfb\x01", false);
+            } else {
+                fake.chunk(b"", b"", true);
+            }
+            fake.wait_writes(2 + round).await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert!(!fake.writes().iter().any(|w| matches!(w, Write::Data(..))));
+        let shown = tokio::time::Instant::now();
+        fake.output(b"prompt");
+        let writes = fake.wait_writes(8).await;
+        assert_eq!(shown.elapsed(), Duration::from_millis(250));
+        assert_eq!(writes[7], Write::Data(b"login\r".to_vec(), Source::Login));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        fake.output(b"later");
+        fake.end(None);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        assert_eq!(fake.writes().len(), 8);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn link_replies_go_out_verbatim_and_an_unanswerable_peer_ends_the_session() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let live = fake.live();
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        fake.chunk(b"", b"\xff\xfb\x18", false);
+        fake.chunk(b"shown", b"\xff\xfd\x01", false);
+        assert_eq!(
+            fake.wait_writes(3).await[1..],
+            [
+                Write::Wire(b"\xff\xfb\x18".to_vec()),
+                Write::Wire(b"\xff\xfd\x01".to_vec())
+            ]
+        );
+        // One reply waits in the link, one fits the budget, the next does not.
+        fake.hold(true);
+        fake.chunk(b"", &[1; 40 << 10], false);
+        fake.wait_writes(4).await;
+        fake.chunk(b"", &[2; 40 << 10], false);
+        fake.chunk(b"", &[3; 40 << 10], false);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        let state = session
+            .turn(|d| (d.stage, d.display_code, d.failure()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            state,
+            (Stage::Ended, 1, Some(SshError::Protocol { .. }))
+        ));
+        assert_eq!(fake.writes().len(), 4);
+        ordered(&text(&session).await, &["shown", "lost", "interrupted"]);
+        assert_eq!(fake.closes(), 1);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_fatal_write_failure_stops_writing_and_reading_continues() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let live = fake.live();
+        let session = open(&port, op(1), connector(async move { Ok(live) })).await;
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        let input =
+            |byte: u8| session.turn(move |d| d.input(Input::Bytes(vec![byte]), Source::User));
+        fake.fail_next(WriteError::Recoverable);
+        assert_eq!(input(b'a').await.unwrap(), InputResult::Accepted);
+        fake.wait_writes(2).await;
+        assert_eq!(input(b'b').await.unwrap(), InputResult::Accepted);
+        fake.wait_writes(3).await;
+        fake.fail_next(WriteError::Fatal(SshError::Cancelled));
+        assert_eq!(input(b'c').await.unwrap(), InputResult::Accepted);
+        fake.wait_writes(4).await;
+        assert_eq!(input(b'd').await.unwrap(), InputResult::Accepted);
+        fake.output(b"still reading");
+        fake.end(None);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        let sent: Vec<_> = fake.writes()[1..]
+            .iter()
+            .map(|w| match w {
+                Write::Data(bytes, _) => bytes[0],
+                _ => panic!("{w:?}"),
+            })
+            .collect();
+        assert_eq!(sent, b"abc");
+        ordered(&text(&session).await, &["still reading", "finished"]);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_link_extension_is_available_only_while_ready() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let mut live = fake.live();
+        let extension: Arc<dyn std::any::Any + Send + Sync> = Arc::new(7u8);
+        live.extension = Some(extension.clone());
+        let (go, gate) = oneshot::channel::<()>();
+        let session = open(
+            &port,
+            op(1),
+            connector(async move {
+                gate.await.unwrap();
+                Ok(live)
+            }),
+        )
+        .await;
+        assert!(session.extension().await.is_none());
+        go.send(()).unwrap();
+        let mut seen = until(&port, op(1), ready(op(1))).await;
+        let shared = session.extension().await.unwrap();
+        assert!(Arc::ptr_eq(&shared, &extension));
+        assert_eq!(shared.downcast_ref::<u8>(), Some(&7));
+        fake.end(None);
+        seen.extend(until(&port, op(1), terminal(op(1))).await);
+        settled_once(&seen, Outcome::Succeeded, Outcome::Succeeded);
+        assert!(session.extension().await.is_none());
+        finish(&port, op(1), &session).await;
     })
     .await;
 }
