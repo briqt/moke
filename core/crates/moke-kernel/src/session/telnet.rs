@@ -264,6 +264,7 @@ impl Link for Telnet {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             let mut side = self.reader.lock().await;
+            let mut quiet = 0;
             loop {
                 let Some(bytes) = self.transport.receive().await? else {
                     // Telnet has no remote exit status.
@@ -283,6 +284,13 @@ impl Link for Telnet {
                         wire: chunk.wire_reply,
                         size_due: chunk.naws_requested,
                     }));
+                }
+                // A long run of negotiation without output still lets the
+                // session serve its writes, commands and closing.
+                quiet += bytes.len();
+                if quiet >= READ {
+                    quiet = 0;
+                    tokio::task::yield_now().await;
                 }
             }
         })
