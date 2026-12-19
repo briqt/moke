@@ -11,6 +11,7 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.networkRecovery
 import com.termux.terminal.TerminalSession
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
 /** Whether the kernel, rather than this host, reports the session's multiplexer Ready and EOF. */
@@ -33,6 +34,7 @@ internal abstract class KernelTransport(
     internal val authenticationOwner get() = attempt.owner
     internal fun operationAttempt(cancel: () -> Unit) = HostAttempt(app, access, binding, cancel)
     private val cancelledApproval = AtomicBoolean()
+    private val forwarding = CompletableDeferred<TerminalHandle?>()
 
     /** The route this terminal was bound to. */
     protected val target: EffectiveTarget
@@ -56,7 +58,15 @@ internal abstract class KernelTransport(
     // The second path for a cancellation that came before the handle; sending it twice is harmless.
     override suspend fun published(terminal: TerminalHandle) {
         if (cancelledApproval.get()) terminal.cancelApproval()
+        forwarding.complete(terminal)
     }
+
+    override fun released() {
+        forwarding.complete(null)
+    }
+
+    /** The admitted session for its forwards, or `null` once the terminal was released first. */
+    protected suspend fun awaitForwardSession(): TerminalHandle? = forwarding.await()?.takeIf { it === currentHandle }
 
     override suspend fun failureOf(snapshot: TerminalProjection, terminal: TerminalHandle): Throwable? =
         attempt.failure ?: runCatching { terminal.failure() }.exceptionOrNull()?.let(::translate)

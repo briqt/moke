@@ -14,6 +14,7 @@ import com.briqt.moke.net.RecoveryKind
 import com.termux.terminal.TerminalSession
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -31,7 +32,7 @@ internal class KernelMoshTransport(
     expectedEpoch: Long? = null,
     /** Validated remote ports the kernel forwards once the terminal is ready. */
     private val autoForward: List<Int> = emptyList(),
-) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection {
+) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection, KernelForwardSource {
     @Volatile override var tmuxNonce: String? = null
         private set
     @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
@@ -104,6 +105,9 @@ internal class KernelMoshTransport(
 
     override fun recovery(snapshot: TerminalProjection, failure: Throwable?): NetworkRecovery? =
         if (snapshot.failureKey == SERVER_MISSING) NetworkRecovery(RecoveryKind.USE_SSH) else super.recovery(snapshot, failure)
+
+    override suspend fun forwardSession(): TerminalHandle? = awaitForwardSession()
+    override val forwardScope: CoroutineScope get() = bridge.scope
 
     override fun acquireForwardClient(): ForwardClient? =
         usableHandle()?.let { KernelForward(it, bridge.scope) { usable } }

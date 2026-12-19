@@ -10,6 +10,7 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.CoroutineScope
 
 internal fun Context.sshDisconnectText(reason: String?): String {
     val reset = localized(R.string.ssh_connection_reset)
@@ -31,7 +32,7 @@ internal class KernelSshTransport(
     expectedEpoch: Long? = null,
     /** Validated remote ports the kernel forwards once the terminal is ready. */
     private val autoForward: List<Int> = emptyList(),
-) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection {
+) : KernelTransport(host, context, jumpHost, network, onRecovery, access, expectedEpoch), ForwardCapable, TmuxConnection, KernelForwardSource {
     @Volatile override var tmuxNonce: String? = null
         private set
     @Volatile override var tmuxObserverCapability: TmuxObserverCapability? = null
@@ -80,6 +81,9 @@ internal class KernelSshTransport(
             null -> null
         }
     }
+
+    override suspend fun forwardSession(): TerminalHandle? = awaitForwardSession()
+    override val forwardScope: CoroutineScope get() = bridge.scope
 
     override fun acquireForwardClient(): ForwardClient? =
         usableHandle()?.let { KernelForward(it, bridge.scope) { usable } }
