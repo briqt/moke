@@ -927,6 +927,7 @@ fn pressure(grant: Grant) {
                 Ok::<_, SshError>(())
             };
             let window_due = tokio::sync::Notify::new();
+            let closed = tokio::sync::Notify::new();
             let download = async {
                 credits.due.notified().await;
                 window_due.notify_one();
@@ -939,13 +940,37 @@ fn pressure(grant: Grant) {
                 };
                 let mut counts = [0; DOWNLOADS];
                 for first in (0..16 * MIB / BLOCK).step_by(blocks) {
+                    let mut target_closed = false;
                     for block in first..first + blocks {
                         for id in &ids {
-                            target
-                                .data(*id, vec![(block % 251) as u8; BLOCK])
-                                .await
-                                .expect("target send failed");
+                            let sent = tokio::select! {
+                                biased;
+                                _ = closed.notified() => {
+                                    target_closed = true;
+                                    break;
+                                }
+                                sent = target.data(*id, vec![(block % 251) as u8; BLOCK]) => sent,
+                            };
+                            if sent.is_err() {
+                                assert!(
+                                    grant != Grant::Delayed,
+                                    "target send failed while session should remain alive"
+                                );
+                                target_closed = true;
+                                break;
+                            }
                         }
+                        if target_closed {
+                            break;
+                        }
+                    }
+                    if target_closed {
+                        // The route was closed or reset; let client reads surface
+                        // the client-side error instead of waiting on the mock server.
+                        for stream in &streams {
+                            while matches!(stream.read(BLOCK as u32).await?, ChannelRead::Data(_)) {}
+                        }
+                        panic!("target send failed without closing client streams");
                     }
                     for (stream, count) in streams.iter().zip(&mut counts) {
                         let end = (first + blocks) * BLOCK;
@@ -959,11 +984,10 @@ fn pressure(grant: Grant) {
             };
 
             let start = std::time::Instant::now();
-            let traffic = async { tokio::try_join!(upload, echo, download) };
-            tokio::pin!(traffic);
+            tokio::pin!(upload, echo, download);
             match grant {
                 Grant::Delayed | Grant::Overload | Grant::Withheld => {
-                    match traffic.await {
+                    match tokio::try_join!(upload, echo, download) {
                         Ok(_) => {
                             assert!(grant != Grant::Withheld);
                             assert!(start.elapsed() >= Duration::from_millis(250));
@@ -985,9 +1009,13 @@ fn pressure(grant: Grant) {
                     session.close();
                 }
                 Grant::Cancel => {
-                    tokio::select! {
-                        result = &mut traffic => panic!("traffic ended before close: {result:?}"),
-                        _ = window_due.notified() => {}
+                    {
+                        let traffic =
+                            async { tokio::try_join!(&mut upload, &mut echo, &mut download) };
+                        tokio::select! {
+                            result = traffic => panic!("traffic ended before close: {result:?}"),
+                            _ = window_due.notified() => {}
+                        }
                     }
                     assert!(!credits.armed.load(Ordering::Acquire));
                     // Close must return while credit is still withheld, without driving traffic.
@@ -1000,13 +1028,16 @@ fn pressure(grant: Grant) {
                         .unwrap()
                         .unwrap();
                     assert!(!session.alive());
-                    assert_eq!(
-                        timeout(Duration::from_secs(1), traffic)
-                            .await
-                            .unwrap()
-                            .unwrap_err(),
-                        SshError::Cancelled
-                    );
+                    // Stop feeding the mock server once the client has closed the route.
+                    closed.notify_one();
+                    let (uploaded, echoed, downloaded) = timeout(Duration::from_secs(1), async {
+                        tokio::join!(upload, echo, download)
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(uploaded.unwrap_err(), SshError::Cancelled);
+                    assert_eq!(echoed.unwrap_err(), SshError::Cancelled);
+                    assert_eq!(downloaded.unwrap_err(), SshError::Cancelled);
                 }
             }
         },
