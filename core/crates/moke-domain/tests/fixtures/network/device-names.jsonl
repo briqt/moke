@@ -1,0 +1,25 @@
+# Device models and the generated device name.
+{"model":"","name":"moke"}
+{"model":"Sample 8 Max","name":"moke-sample-8-max"}
+{"model":"X3021Q7D","name":"moke-x3021q7d"}
+{"model":"AB-C1234","name":"moke-ab-c1234"}
+{"model":"Model / Name\\42","name":"moke-model-name-42"}
+{"model":"Model / Name\\42\u0000\r\n\t","name":"moke-model-name-42"}
+{"model":"--Sample--","name":"moke-sample"}
+{"model":"Sample_7b","name":"moke-sample-7b"}
+{"model":"型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型型","name":"moke-型型型型型型型型型型型型型型型型型型型"}
+{"model":"ÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜ","name":"moke-üüüüüüüüüüüüüüüüüüüüüüüüüüüüü"}
+{"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"moke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"model":"😀","name":"moke"}
+{"model":"𝐀𝐁x","name":"moke-x"}
+{"model":"İstanbul","name":"moke-i-stanbul"}
+{"model":"ΣΑΣ","name":"moke-σας"}
+{"model":"ẞ","name":"moke-ß"}
+{"model":"ＳＡＭＰＬＥ","name":"moke-ｓａｍｐｌｅ"}
+{"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa墨","name":"moke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b","name":"moke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa墨","name":"moke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa墨","name":"moke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa墨"}
+{"model":"x.y,z","name":"moke-x-y-z"}
+{"model":"  ","name":"moke"}
+{"model":" Note　","name":"moke-note"}

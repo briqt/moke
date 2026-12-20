@@ -1,0 +1,13 @@
+# Bridge error messages and the code and detail read from them.
+{"message":"{\"code\":\"BUSY\",\"detail\":\"network still carries connections\"}","code":"BUSY","detail":"network still carries connections"}
+{"message":"{\"code\":\"PROXY_AUTH\",\"detail\":\"\"}","code":"PROXY_AUTH","detail":""}
+{"message":"{\"code\":\"NEEDS_LOGIN\"}","code":"NEEDS_LOGIN","detail":""}
+{"message":"{\"detail\":\"no code\"}","code":"INTERNAL","detail":"no code"}
+{"message":"{\"code\":\"\",\"detail\":\"empty code\"}","code":"INTERNAL","detail":"empty code"}
+{"message":"{\"code\":\" \\t\",\"detail\":\"blank code\"}","code":"INTERNAL","detail":"blank code"}
+{"message":"{\"code\":\"FUTURE_CODE\",\"detail\":\"newer bridge\"}","code":"FUTURE_CODE","detail":"newer bridge"}
+{"message":"{\"code\":\"TIMEOUT\",\"detail\":\"dial: i/o timeout\\nretry\",\"extra\":1}","code":"TIMEOUT","detail":"dial: i/o timeout\nretry"}
+{"message":" {\"code\":\"LOGIN_EXPIRED\",\"detail\":\"key\"} ","code":"LOGIN_EXPIRED","detail":"key"}
+{"message":"[\"BUSY\"]","code":"INTERNAL","detail":"[\"BUSY\"]"}
+{"message":"not json","code":"INTERNAL","detail":"not json"}
+{"message":"","code":"INTERNAL","detail":""}
