@@ -1425,14 +1425,14 @@ async fn a_login_fetches_its_url_or_logs_an_expired_node_out_first() {
     assert_eq!(within(url).await, Err(NetCode::RouteChanged));
 }
 
-/// B1: starting and opening a ticket are never split by an idle stop; a
-/// reclaim for another network's start leaves a node with a login hold.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// B1: starting and opening a ticket are never split by an idle stop: a
+/// reclaim and ticks that come while the start or the ticket is in flight
+/// leave the instance alone even though it reports no lease. A reclaim for
+/// another network's start leaves a node with a login hold.
+#[tokio::test(start_paused = true)]
 async fn b1_reclaim_never_lands_between_start_and_ticket() {
     let rig = Rig::with(|c| match c {
         NetCall::StartProxy { .. } => None,
-        // The connection through `p` keeps a lease in the bridge.
-        NetCall::Leases { .. } => Some(NetReply::Count(1)),
         c => manual_open(c),
     })
     .await;
@@ -1445,26 +1445,30 @@ async fn b1_reclaim_never_lands_between_start_and_ticket() {
         .net
         .login_begin("t", 1, config.prepared(), Secret::default());
     assert_eq!(within(url).await, Ok(String::new()));
-    // `p` starts; meanwhile ticks and a reclaim run.
-    let dialing = rig.spawn_dial("p", 10);
-    let start = rig.next(is("StartProxy")).await;
-    let reclaiming = {
+    let reclaim = |rig: &Rig| {
         let rt = rig.net.runtime().unwrap();
+        for actor in rt.actors() {
+            let _ = actor.now.send(super::actor::Now::Tick);
+        }
         tokio::spawn(async move { super::reap::reclaim(&rt, "q").await })
     };
-    for actor in rig.net.runtime().unwrap().actors() {
-        let _ = actor.now.send(super::actor::Now::Tick);
-    }
+    let stops = |rig: &Rig| {
+        rig.count(|c| matches!(c, NetCall::Stop { instance } if instance.starts_with("p-")))
+    };
+    // While `p` starts.
+    let dialing = rig.spawn_dial("p", 10);
+    let start = rig.next(is("StartProxy")).await;
+    within(reclaim(&rig)).await.unwrap();
+    assert_eq!(stops(&rig), 0);
+    // Started, its ticket in flight; a sample now finds no lease.
     rig.bridge.reply(start, NetReply::Done);
     let open = rig.next(is("OpenDial")).await;
+    within(reclaim(&rig)).await.unwrap();
+    rig.settle().await;
+    assert_eq!(stops(&rig), 0);
+    assert!(rig.count(is("Leases")) >= 1);
     rig.bridge.reply(open, dial("p"));
     within(dialing).await.unwrap().unwrap().complete(true);
-    within(reclaiming).await.unwrap();
-    let order: Vec<&str> = trail(&rig, &[])
-        .into_iter()
-        .filter(|n| matches!(*n, "StartProxy" | "OpenDial" | "Stop"))
-        .collect();
-    assert_eq!(order, ["StartProxy", "OpenDial"]);
     // `q` finds no room: the reclaim leaves `t` alone, and `q` is busy.
     rig.set_policy(|c| match c {
         NetCall::StartProxy { instance, .. } if instance.contains("-") => Some(NetReply::Error {
@@ -1480,8 +1484,9 @@ async fn b1_reclaim_never_lands_between_start_and_ticket() {
 }
 
 /// B2: a revocation takes effect before a start returns: its waiter is not
-/// given the result, but the late success is registered and then stopped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// given the result, but the late success is registered and stopped at
+/// once, not when some later timer looks again.
+#[tokio::test(start_paused = true)]
 async fn b2_a_start_that_returns_after_revocation_is_still_stopped() {
     let rig = Rig::with(|c| match c {
         NetCall::StartProxy { .. } => None,
@@ -1493,7 +1498,10 @@ async fn b2_a_start_that_returns_after_revocation_is_still_stopped() {
     let start = rig.next(is("StartProxy")).await;
     let retiring = rig.spawn_retire("p", true);
     assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    let returned = tokio::time::Instant::now();
     rig.bridge.reply(start, NetReply::Done);
+    rig.seen(1, is("Stop")).await;
+    assert!(returned.elapsed() < Duration::from_millis(50));
     assert_eq!(
         within(retiring).await.unwrap(),
         Retired::Cleared { logged_out: true }
