@@ -28,13 +28,13 @@ impl host::Blobs for Fake {
         rx.await.unwrap_or(Err(StoreStatus::Unknown))
     }
 }
-fn id(serial: u64) -> OperationId {
+pub(super) fn id(serial: u64) -> OperationId {
     OperationId {
         instance: 7,
         serial,
     }
 }
-fn port() -> Port {
+pub(super) fn port() -> Port {
     Port::start(
         &Handle::current(),
         7,

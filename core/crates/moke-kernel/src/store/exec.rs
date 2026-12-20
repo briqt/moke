@@ -15,6 +15,7 @@ use tokio::{
 
 pub(super) enum Message {
     Cancelled,
+    Backup(OperationId, BackupCommand, watch::Receiver<bool>),
     Submit(OperationId, Box<StoreEdit>, Option<watch::Receiver<bool>>),
     Step(Box<flows::Step>, oneshot::Sender<StoreResult>),
     View {
@@ -97,6 +98,7 @@ pub(super) struct Executor<B> {
     // compete with ordinary views for admission after the host has stopped.
     removal: Option<oneshot::Sender<StoreResult>>,
     tasks: JoinSet<(OperationId, StoreResult)>,
+    session: Arc<tokio::sync::Mutex<sync::Session>>,
     serial: flows::Serial,
     notifications: JoinSet<(String, u64)>,
     notifying: HashSet<String>,
@@ -115,6 +117,7 @@ impl<B: Blobs> Executor<B> {
             parked: vec![],
             removal: None,
             tasks: JoinSet::new(),
+            session: Default::default(),
             serial: flows::Serial::default(),
             notifications: JoinSet::new(),
             notifying: HashSet::new(),
@@ -178,7 +181,7 @@ impl<B: Blobs> Executor<B> {
         self.parked.clear();
         self.removal.take();
         while let Ok(msg) = rx.try_recv() {
-            if let Message::Submit(id, _, _) = msg {
+            if let Message::Submit(id, _, _) | Message::Backup(id, _, _) = msg {
                 self.registry.publish(
                     id,
                     StoreStatus::Cancelled.into(),
@@ -219,6 +222,29 @@ impl<B: Blobs> Executor<B> {
     async fn receive(&mut self, msg: Message) {
         match msg {
             Message::Cancelled => {}
+            Message::Backup(id, command, cancel) => {
+                let Ok(mut session) = self.session.clone().try_lock_owned() else {
+                    self.registry.publish(
+                        id,
+                        StoreStatus::Busy.into(),
+                        self.port.clock.sample().elapsed,
+                    );
+                    return;
+                };
+                let flow = flows::Flow::new(
+                    self.registry.clone(),
+                    id.serial,
+                    self.root,
+                    self.port.clone(),
+                    self.backend.clone(),
+                    cancel,
+                );
+                let gates = self.serial.clone();
+                self.tasks.spawn(async move {
+                    let result = flow.backup(command, &mut session, gates).await;
+                    (id, result.unwrap_or_else(StoreResult::from))
+                });
+            }
             Message::Submit(id, edit, Some(cancel)) => {
                 // A new flow must not cancel login or start any step while a
                 // block it reads is still being reloaded.

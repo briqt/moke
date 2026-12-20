@@ -185,3 +185,39 @@ fn maintenance_only_clears_legacy_commands_and_once_only_jump_references() {
     assert_eq!(rows[1].record.login_command, "tmux attach-session -t name");
     assert!(rows[2].record.login_command.ends_with("exit"));
 }
+
+#[test]
+fn portable_bundle_matches_the_frozen_body_and_strips_local_fields() {
+    let frozen = parse(include_bytes!(
+        "../../../../../app/src/test/resources/storage/backup.json"
+    ))
+    .unwrap();
+    let decode = |v: &Value| {
+        decode_bundle(
+            v.to_string().as_bytes(),
+            "",
+            |_, _| "adopted".into(),
+            |_, _| KeyDescription {
+                comment: String::new(),
+                public_key: String::new(),
+                algorithm: "SSH".into(),
+                fingerprint: String::new(),
+            },
+            |_, _, _| String::new(),
+        )
+    };
+    let mut input = frozen.clone();
+    input["hosts"]["items"][0]["unknown"] = json!("local");
+    input["hosts"]["items"][0]["lastConnectedAt"] = json!(10);
+    input["networks"][0]["revision"] = json!(23);
+    let file = decode(&input).unwrap();
+    assert!(file.snapshot.hosts[0].private_key_pem.is_empty());
+    assert_eq!(file.encode(), frozen);
+    input.as_object_mut().unwrap().remove("keys");
+    input["hosts"]["items"][0]["keyId"] = json!("");
+    let legacy = decode(&input).unwrap();
+    assert_eq!(legacy.snapshot.hosts[0].key_id, "adopted");
+    assert_eq!(legacy.snapshot.keys[0].created_at, 946684800000);
+    input["format"] = json!(2);
+    assert!(matches!(decode(&input), Err(BundleError::Newer)));
+}

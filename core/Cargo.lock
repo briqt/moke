@@ -1426,6 +1426,7 @@ dependencies = [
  "moke-mosh",
  "moke-pty",
  "moke-ssh",
+ "moke-sync",
  "moke-telnet",
  "moke-vt",
  "serde_json",

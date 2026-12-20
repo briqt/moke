@@ -45,17 +45,20 @@ impl StoreEdit {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Serial(HashMap<String, Weak<Mutex<()>>>);
+#[derive(Default, Clone)]
+pub(super) struct Serial(Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>);
 impl Serial {
     pub fn for_edit(&mut self, edit: &StoreEdit) -> Arc<Mutex<()>> {
-        self.0.retain(|_, v| v.strong_count() != 0);
-        let key = edit.flow_key().expect("flow");
-        if let Some(gate) = self.0.get(key).and_then(Weak::upgrade) {
+        self.gate(edit.flow_key().expect("flow"))
+    }
+    pub fn gate(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut gates = self.0.lock().unwrap();
+        gates.retain(|_, v| v.strong_count() != 0);
+        if let Some(gate) = gates.get(key).and_then(Weak::upgrade) {
             return gate;
         }
         let gate = Arc::new(Mutex::new(()));
-        self.0.insert(key.to_owned(), Arc::downgrade(&gate));
+        gates.insert(key.to_owned(), Arc::downgrade(&gate));
         gate
     }
 }
@@ -82,19 +85,19 @@ impl Step {
 }
 
 impl StoreView {
-    fn block(&self, name: Block) -> &BlockView {
+    pub(super) fn block(&self, name: Block) -> &BlockView {
         self.blocks
             .iter()
             .find(|b| b.name == name)
             .expect("declared read")
     }
-    fn raw(&self, name: Block) -> &[u8] {
+    pub(super) fn raw(&self, name: Block) -> &[u8] {
         self.block(name)
             .bytes
             .as_ref()
             .map_or(if name.route() { b"[]" } else { b"{}" }, StoreBytes::as_ref)
     }
-    fn replace(&self, name: Block, doc: Vec<u8>) -> Option<StoreEdit> {
+    pub(super) fn replace(&self, name: Block, doc: Vec<u8>) -> Option<StoreEdit> {
         (doc != self.raw(name)).then(|| StoreEdit::Replace {
             cleaned: Vec::new(),
             name,
@@ -102,18 +105,18 @@ impl StoreView {
             doc: Some(doc.into()),
         })
     }
-    fn epoch(&self, id: &str) -> u64 {
+    pub(super) fn epoch(&self, id: &str) -> u64 {
         self.epochs.get(id).copied().unwrap_or(0)
     }
 }
 
 pub(super) struct Flow<B> {
-    store: Storage,
-    operation: u64,
-    root: OperationId,
-    port: Port,
-    backend: Arc<B>,
-    cancel: watch::Receiver<bool>,
+    pub(super) store: Storage,
+    pub(super) operation: u64,
+    pub(super) root: OperationId,
+    pub(super) port: Port,
+    pub(super) backend: Arc<B>,
+    pub(super) cancel: watch::Receiver<bool>,
 }
 
 impl<B: Blobs> Flow<B> {
@@ -134,7 +137,7 @@ impl<B: Blobs> Flow<B> {
             cancel,
         }
     }
-    async fn stopped(&self) {
+    pub(super) async fn stopped(&self) {
         let mut stop = self.cancel.clone();
         let _ = stop.wait_for(|stopped| *stopped).await;
     }
@@ -168,7 +171,7 @@ impl<B: Blobs> Flow<B> {
         }
         Ok(view)
     }
-    async fn step(
+    pub(super) async fn step(
         &self,
         view: &StoreView,
         network: Option<&str>,
@@ -299,7 +302,11 @@ impl<B: Blobs> Flow<B> {
         Ok(view)
     }
 
-    async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {
+    pub(super) async fn network(
+        &self,
+        expected: RouteNetwork,
+        intent: Intent,
+    ) -> Result<StoreResult> {
         let id = expected.id.as_str();
         if id.is_empty() {
             return Err(StoreStatus::Invalid);
@@ -433,7 +440,7 @@ impl<B: Blobs> Flow<B> {
     }
 }
 
-enum Intent {
+pub(super) enum Intent {
     Prepare,
     Logout(Option<StoreBytes>),
     Delete,
@@ -472,20 +479,7 @@ fn prepare_keys(
         &mut keys,
         now,
         storage_id,
-        |pem, pass| match inspect(pem, pass, None) {
-            Ok(key) => KeyDescription {
-                comment: key.comment,
-                public_key: key.public_key,
-                fingerprint: key.fingerprint,
-                algorithm: key.algorithm_label,
-            },
-            Err(_) => KeyDescription {
-                comment: String::new(),
-                public_key: String::new(),
-                fingerprint: String::new(),
-                algorithm: guess_kind_label(pem).to_owned(),
-            },
-        },
+        describe,
         with_comment_if_blank,
     );
     Ok((
@@ -493,4 +487,21 @@ fn prepare_keys(
         conflicts,
         view.replace(Block::Keys, encode(&keys)),
     ))
+}
+
+pub(super) fn describe(pem: &str, pass: &str) -> KeyDescription {
+    match inspect(pem, pass, None) {
+        Ok(key) => KeyDescription {
+            comment: key.comment,
+            public_key: key.public_key,
+            fingerprint: key.fingerprint,
+            algorithm: key.algorithm_label,
+        },
+        Err(_) => KeyDescription {
+            comment: String::new(),
+            public_key: String::new(),
+            fingerprint: String::new(),
+            algorithm: guess_kind_label(pem).to_owned(),
+        },
+    }
 }

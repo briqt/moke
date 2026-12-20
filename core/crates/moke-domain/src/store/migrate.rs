@@ -17,7 +17,7 @@ pub struct KeyDescription {
     pub algorithm: String,
 }
 
-fn display_name(h: &RestoreHost) -> String {
+pub fn display_name(h: &RestoreHost) -> String {
     if !blank(&h.label) {
         h.label.clone()
     } else if h.host_protocol == RestoreHostProtocol::Telnet || blank(&h.username) {

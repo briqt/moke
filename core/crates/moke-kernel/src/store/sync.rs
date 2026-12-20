@@ -1,0 +1,963 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One backup session per storage binding. Only an explicit cancellation
+//! interrupts the operation. Retiring its receipt does not release its slot.
+use super::{
+    flows::{Flow, Intent, Serial},
+    host::Blobs,
+    *,
+};
+use moke_domain::store::*;
+use moke_ssh::keys::{storage_id, with_comment_if_blank};
+use moke_sync::{
+    backup_name::build_backup_name,
+    crypto::{self, SyncCryptoError},
+    restore_apply::*,
+};
+use std::collections::{HashMap, HashSet};
+use zeroize::Zeroizing;
+
+const LIMIT: usize = 32 * 1024 * 1024;
+const ALL: &[Block] = &[
+    Block::Hosts,
+    Block::Networks,
+    Block::Keys,
+    Block::Layout,
+    Block::Trust,
+];
+type Result<T> = std::result::Result<T, StoreStatus>;
+
+#[derive(Clone)]
+pub enum BackupCommand {
+    Configure {
+        settings: StoreBytes,
+        reuse_password: bool,
+    },
+    List,
+    Upload,
+    Download {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
+    Open {
+        bytes: StoreBytes,
+        password: Option<StoreBytes>,
+    },
+    Preview {
+        file: u64,
+        options: RestoreOptions,
+        settings: bool,
+    },
+    Apply {
+        preview: u64,
+    },
+    Close {
+        file: u64,
+    },
+}
+#[derive(Clone)]
+pub enum DavOp {
+    Ensure,
+    List,
+    Create { name: String, bytes: StoreBytes },
+    Get { name: String },
+    Delete { name: String },
+}
+#[derive(Clone)]
+pub enum SyncCall {
+    Dav {
+        config: StoreBytes,
+        op: DavOp,
+    },
+    PrefsExport,
+    PrefsImport {
+        expected: StoreBytes,
+        values: StoreBytes,
+        expected_language: String,
+        language: Option<String>,
+    },
+    DeviceInfo,
+    NetworkLoggedIn {
+        entry: StoreBytes,
+    },
+}
+#[derive(Clone)]
+pub enum SyncReply {
+    Listed {
+        files: StoreBytes,
+    },
+    Created,
+    Exists,
+    Body {
+        bytes: StoreBytes,
+    },
+    Done,
+    DavFailed {
+        failure: String,
+        status: i32,
+    },
+    Exported {
+        values: StoreBytes,
+        language: String,
+    },
+    Imported {
+        preferences: StoreStatus,
+        language: StoreStatus,
+    },
+    Device {
+        version: String,
+        platform: String,
+        device: String,
+        created_at: String,
+    },
+    LoggedIn {
+        value: bool,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct Session {
+    file: Option<(u64, Bundle)>,
+    preview: Option<(u64, Preview)>,
+}
+struct Preview {
+    local: RestoreSnapshot,
+    options: RestoreOptions,
+    changes: RestoreChanges,
+    settings: bool,
+    prefs: Value,
+    language: String,
+}
+fn bytes(v: Value) -> StoreBytes {
+    v.to_string().into_bytes().into()
+}
+fn value(data: StoreBytes) -> StoreResult {
+    StoreResult {
+        value: Some(data),
+        ..StoreStatus::Saved.into()
+    }
+}
+fn output(v: Value) -> StoreResult {
+    value(bytes(v))
+}
+fn failure(code: &str, status: i32) -> StoreResult {
+    StoreResult {
+        status: StoreStatus::Io,
+        ..output(json!({"error":code,"status":status}))
+    }
+}
+fn json_value(data: &StoreBytes) -> Result<Value> {
+    parse(data.as_ref()).map_err(|_| StoreStatus::Invalid)
+}
+fn readable(view: StoreView) -> Result<StoreView> {
+    for b in &view.blocks {
+        match b.state {
+            ReadState::Unreadable => return Err(StoreStatus::Unreadable),
+            ReadState::Pending => return Err(StoreStatus::Busy),
+            ReadState::Failed => return Err(StoreStatus::Io),
+            _ => {}
+        }
+    }
+    Ok(view)
+}
+
+impl<B: Blobs> Flow<B> {
+    // Only standalone backup operations can wait for reload. No caller of this
+    // interface may hold a host storage lock. Ordinary flow steps never wait.
+    async fn read_backup(&self, names: &[Block], refresh: bool) -> Result<StoreView> {
+        tokio::select! {biased;
+            _=self.stopped()=>Err(StoreStatus::Cancelled),
+            view=self.store.view(self.root,names.to_vec(),true,refresh)=>readable(view.ok_or(StoreStatus::Busy)?),
+        }
+    }
+    async fn sync_call(&self, call: SyncCall) -> Result<SyncReply> {
+        tokio::select! {biased;
+            _=self.stopped()=>Err(StoreStatus::Cancelled),
+            reply=self.backend.sync(call)=>reply,
+        }
+    }
+    fn snapshot(&self, v: &StoreView) -> Result<RestoreSnapshot> {
+        let raw = |name| {
+            v.blocks
+                .iter()
+                .find(|b| b.name == name)
+                .map(|_| v.raw(name))
+                .unwrap_or(if name.route() { b"[]" } else { b"{}" })
+        };
+        let layout = parse(raw(Block::Layout)).map_err(|_| StoreStatus::Unreadable)?;
+        let trust = parse(raw(Block::Trust)).map_err(|_| StoreStatus::Unreadable)?;
+        Ok(RestoreSnapshot {
+            hosts: edit::hosts(raw(Block::Hosts))
+                .map_err(|_| StoreStatus::Unreadable)?
+                .into_iter()
+                .map(|r| r.record)
+                .collect(),
+            networks: edit::networks(raw(Block::Networks), &self.port)
+                .map_err(|_| StoreStatus::Unreadable)?
+                .into_iter()
+                .map(|r| r.record)
+                .collect(),
+            keys: edit::credentials(raw(Block::Keys))
+                .map_err(|_| StoreStatus::Unreadable)?
+                .into_iter()
+                .map(|r| r.record)
+                .collect(),
+            group_order: strings(&layout["groupOrder"]),
+            collapsed_groups: strings(&layout["collapsedGroups"]),
+            fingerprints: fingerprints(&trust),
+        })
+    }
+    async fn preferences(&self) -> Result<(Value, String)> {
+        let SyncReply::Exported { values, language } =
+            self.sync_call(SyncCall::PrefsExport).await?
+        else {
+            return Err(StoreStatus::Io);
+        };
+        let prefs = json_value(&values)?;
+        if !prefs.is_object() {
+            return Err(StoreStatus::Io);
+        }
+        Ok((prefs, language))
+    }
+    async fn settings(&self) -> Result<Object> {
+        let v = self.read_backup(&[Block::Sync], false).await?;
+        config(v.raw(Block::Sync)).map_err(|_| StoreStatus::Missing)
+    }
+    pub(super) async fn backup(
+        &self,
+        cmd: BackupCommand,
+        session: &mut Session,
+        gates: Serial,
+    ) -> Result<StoreResult> {
+        use BackupCommand::*;
+        if *self.cancel.borrow() {
+            return Err(StoreStatus::Cancelled);
+        }
+        match cmd {
+            Open { bytes, password } => {
+                *session = Session::default();
+                if bytes.as_ref().len() > LIMIT {
+                    return Ok(failure("TOO_LARGE", 0));
+                }
+                let password = match password {
+                    Some(p) => p,
+                    None => match self.settings().await {
+                        Ok(mut cfg) => text(&mut cfg, "syncPassword").into_bytes().into(),
+                        Err(StoreStatus::Missing) => Vec::new().into(),
+                        Err(e) => return Err(e),
+                    },
+                };
+                let default_control = self.port.default_control.get().cloned().unwrap_or_default();
+                let file = self
+                    .port
+                    .handle
+                    .spawn_blocking(move || {
+                        let password =
+                            std::str::from_utf8(password.as_ref()).map_err(|_| "CORRUPT")?;
+                        let plain = Zeroizing::new(
+                            crypto::decrypt(bytes.as_ref(), password).map_err(|e| match e {
+                                SyncCryptoError::WrongPassword => "WRONG_PASSWORD",
+                                SyncCryptoError::NewerFormat => "NEWER_FORMAT",
+                                _ => "CORRUPT",
+                            })?,
+                        );
+                        decode_bundle(
+                            &plain,
+                            &default_control,
+                            storage_id,
+                            flows::describe,
+                            with_comment_if_blank,
+                        )
+                        .map_err(|e| match e {
+                            BundleError::Newer => "NEWER_FORMAT",
+                            BundleError::Corrupt => "CORRUPT",
+                        })
+                    })
+                    .await
+                    .map_err(|_| StoreStatus::Io)?;
+                if *self.cancel.borrow() {
+                    return Err(StoreStatus::Cancelled);
+                }
+                let file = match file {
+                    Ok(f) => f,
+                    Err(e) => return Ok(failure(e, 0)),
+                };
+                let s = &file.snapshot;
+                let info = json!({"file":self.operation,"meta":file.meta,"hosts":s.hosts.len(),"keys":s.keys.len(),
+                    "networks":s.networks.len(),"fingerprints":s.fingerprints.len(),"settings":file.settings.as_object().map_or(0,Object::len)});
+                session.file = Some((self.operation, file));
+                Ok(output(info))
+            }
+            Close { file } => {
+                if session.file.as_ref().is_some_and(|(id, _)| *id == file) {
+                    *session = Session::default();
+                }
+                Ok(StoreStatus::Saved.into())
+            }
+            Preview {
+                file,
+                options,
+                settings,
+            } => {
+                let (_, bundle) = session
+                    .file
+                    .as_ref()
+                    .filter(|(id, _)| *id == file)
+                    .ok_or(StoreStatus::Conflict)?;
+                session.preview = None;
+                let local = self.snapshot(&self.read_backup(ALL, false).await?)?;
+                let (prefs, language) = self.preferences().await?;
+                let changes = restore_plan(&bundle.snapshot, &local, &options);
+                let plan = self::Preview {
+                    local,
+                    options,
+                    changes,
+                    settings,
+                    prefs,
+                    language,
+                };
+                let info = plan.summary(self.operation, &bundle.snapshot);
+                session.preview = Some((self.operation, plan));
+                Ok(output(info))
+            }
+            Apply { preview } => {
+                let (_, plan) = session
+                    .preview
+                    .take_if(|(id, _)| *id == preview)
+                    .ok_or(StoreStatus::Conflict)?;
+                let (_, file) = session.file.as_ref().ok_or(StoreStatus::Conflict)?;
+                self.restore(file, plan, gates).await
+            }
+            Configure {
+                settings,
+                reuse_password,
+            } => {
+                let mut cfg = config(settings.as_ref()).map_err(|_| StoreStatus::Invalid)?;
+                if reuse_password {
+                    let password = text(&mut self.settings().await?, "syncPassword");
+                    cfg.insert("syncPassword".into(), password.into());
+                }
+                let reply = self.dav(&cfg, DavOp::Ensure).await?;
+                if !matches!(reply, SyncReply::Done) {
+                    return dav_result(reply);
+                }
+                self.step(
+                    &empty_view(),
+                    None,
+                    Some(StoreEdit::SyncPut {
+                        entry: bytes(Value::Object(cfg)),
+                    }),
+                )
+                .await
+            }
+            Upload => self.upload().await,
+            List | Download { .. } | Delete { .. } => {
+                let cfg = self.settings().await?;
+                let op = match cmd {
+                    List => DavOp::List,
+                    Download { name } => DavOp::Get { name },
+                    Delete { name } => DavOp::Delete { name },
+                    _ => unreachable!(),
+                };
+                dav_result(self.dav(&cfg, op).await?)
+            }
+        }
+    }
+    async fn dav(&self, cfg: &Object, op: DavOp) -> Result<SyncReply> {
+        let url = cfg["url"].as_str().unwrap_or_default().trim();
+        if !url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+            || url.len() <= 8
+        {
+            return Ok(SyncReply::DavFailed {
+                failure: "INVALID_URL".into(),
+                status: 0,
+            });
+        }
+        let mut fields = Object::new();
+        for k in ["url", "username", "password", "directory"] {
+            fields.insert(k.into(), cfg[k].clone());
+        }
+        self.sync_call(SyncCall::Dav {
+            config: bytes(Value::Object(fields)),
+            op,
+        })
+        .await
+    }
+    async fn upload(&self) -> Result<StoreResult> {
+        let cfg = self.settings().await?;
+        let snapshot = self.snapshot(&self.read_backup(ALL, false).await?)?;
+        let (settings, language) = self.preferences().await?;
+        let SyncReply::Device {
+            version,
+            platform,
+            device,
+            created_at,
+        } = self.sync_call(SyncCall::DeviceInfo).await?
+        else {
+            return Err(StoreStatus::Io);
+        };
+        let stamp = local_stamp(&created_at).ok_or(StoreStatus::Invalid)?;
+        let meta = json!({"app":"moke","version":version,"platform":platform,"device":device,"createdAt":created_at});
+        let bundle = Bundle {
+            snapshot,
+            meta,
+            settings,
+            language: Some(language),
+        };
+        let password = Zeroizing::new(cfg["syncPassword"].as_str().unwrap_or_default().to_owned());
+        let blob = self
+            .port
+            .handle
+            .spawn_blocking(move || {
+                let plain = Zeroizing::new(bundle.encode().to_string());
+                crypto::encrypt(plain.as_bytes(), &password, Default::default())
+            })
+            .await
+            .map_err(|_| StoreStatus::Io)?
+            .map_err(|_| StoreStatus::Io)?;
+        if blob.len() > LIMIT {
+            return Ok(failure("TOO_LARGE", 0));
+        }
+        self.create(cfg, blob.into(), stamp, &device, &version, &platform)
+            .await
+    }
+    async fn create(
+        &self,
+        cfg: Object,
+        blob: StoreBytes,
+        [y, m, d, h, min, s]: [i32; 6],
+        device: &str,
+        version: &str,
+        platform: &str,
+    ) -> Result<StoreResult> {
+        for suffix in 1..=9 {
+            let name = build_backup_name(
+                y, m as u8, d as u8, h as u8, min as u8, s as u8, device, version, platform, suffix,
+            );
+            let reply = self
+                .dav(
+                    &cfg,
+                    DavOp::Create {
+                        name: name.clone(),
+                        bytes: blob.clone(),
+                    },
+                )
+                .await?;
+            if matches!(reply, SyncReply::Exists) {
+                continue;
+            }
+            if !matches!(reply, SyncReply::Created) {
+                return dav_result(reply);
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let _ = self
+                .step(
+                    &empty_view(),
+                    None,
+                    Some(StoreEdit::SyncRecord {
+                        entry: bytes(Value::Object(cfg)),
+                        at,
+                    }),
+                )
+                .await;
+            return Ok(output(json!({"name":name})));
+        }
+        Ok(failure("PROTOCOL", 412))
+    }
+}
+fn dav_result(reply: SyncReply) -> Result<StoreResult> {
+    match reply {
+        SyncReply::Body { bytes } if bytes.as_ref().len() > LIMIT => Ok(failure("TOO_LARGE", 0)),
+        SyncReply::Body { bytes } | SyncReply::Listed { files: bytes } => Ok(value(bytes)),
+        SyncReply::Done => Ok(StoreStatus::Saved.into()),
+        SyncReply::DavFailed {
+            failure: code,
+            status,
+        } => Ok(failure(&code, status)),
+        _ => Err(StoreStatus::Io),
+    }
+}
+fn empty_view() -> StoreView {
+    StoreView {
+        blocks: vec![],
+        epochs: HashMap::new(),
+        lineage: 0,
+    }
+}
+
+impl Preview {
+    fn summary(&self, id: u64, file: &RestoreSnapshot) -> Value {
+        let c = &self.changes;
+        let mut out = json!({"preview":id,"settings":self.settings,
+            "keysRequired":restore_keys_required(file,&self.local),"networksRequired":restore_networks_required(file,&self.local),
+            "danglingKeys":c.dangling_keys,"danglingNetworks":c.dangling_networks});
+        if let Some(p) = &c.hosts {
+            out["hosts"] = json!({"added":p.added.iter().map(display_name).collect::<Vec<_>>(),
+                "updated":p.updated.len(),"removed":p.removed.iter().map(display_name).collect::<Vec<_>>(),"layoutChanged":p.layout_changed});
+        }
+        if let Some(p) = &c.keys {
+            out["keys"] = json!({"added":p.added.iter().map(|k|&k.name).collect::<Vec<_>>(),"updated":p.updated.len(),
+                "removed":p.removed.iter().map(|k|&k.name).collect::<Vec<_>>()});
+        }
+        if let Some(p) = &c.networks {
+            let names =
+                |rows: &[RestoreNetwork]| rows.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+            out["networks"] = json!({"added":names(&p.added),"updated":p.updated.len(),"removed":names(&p.removed),
+                "reset":names(&p.identity_reset),"skipped":names(&p.skipped)});
+        }
+        if let Some(p) = &c.fingerprints {
+            out["fingerprints"] =
+                json!({"added":p.added,"updated":p.updated,"removed":p.removed_keys.len()});
+        }
+        out
+    }
+}
+
+type Outcome = (RestoreStep, Option<StepReason>);
+fn grade(changed: bool, reason: Option<StepReason>) -> Outcome {
+    use RestoreStep::*;
+    (
+        match (changed, reason.is_some()) {
+            (true, true) => Partial,
+            (true, false) => Committed,
+            (false, true) => Skipped,
+            (false, false) => Unchanged,
+        },
+        reason,
+    )
+}
+fn record_step(steps: &mut Value, name: &str, result: Result<Outcome>) -> Result<()> {
+    let (step, reason) = match result {
+        Ok(v) => v,
+        Err(StoreStatus::Conflict) => grade(false, Some(StepReason::Stale)),
+        Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
+        Err(_) => (RestoreStep::Failed, None),
+    };
+    steps[name] = json!({"step":format!("{step:?}"),"reason":reason.map(|r|format!("{r:?}"))});
+    Ok(())
+}
+fn rows_value<T: Record>(rows: &[T]) -> Value {
+    json!(rows.iter().map(fields_of).collect::<Vec<_>>())
+}
+fn trust(s: &RestoreSnapshot) -> HashMap<String, String> {
+    s.fingerprints
+        .iter()
+        .map(|f| (f.key.clone(), f.value.clone()))
+        .collect()
+}
+
+impl<B: Blobs> Flow<B> {
+    async fn restore(&self, file: &Bundle, plan: Preview, gates: Serial) -> Result<StoreResult> {
+        let live = self.snapshot(&self.read_backup(ALL, false).await?)?;
+        let stale = restore_stale(&plan.local, &live, &plan.options).any()
+            || (plan.settings
+                && self.preferences().await? != (plan.prefs.clone(), plan.language.clone()));
+        let mut steps = json!({});
+        let mut language_changed = false;
+        // Do not evaluate any step (including cancellation of logins) on a stale preview.
+        let skip = || Ok(grade(false, Some(StepReason::Stale)));
+        if let Some(p) = &plan.changes.networks {
+            record_step(
+                &mut steps,
+                "networks",
+                if stale {
+                    skip()
+                } else {
+                    self.restore_networks(&plan, p, gates).await
+                },
+            )?;
+        }
+        if let Some(p) = &plan.changes.keys {
+            record_step(
+                &mut steps,
+                "keys",
+                if stale {
+                    skip()
+                } else {
+                    self.restore_keys(&plan, p).await
+                },
+            )?;
+        }
+        if let Some(p) = &plan.changes.hosts {
+            record_step(
+                &mut steps,
+                "hosts",
+                if stale {
+                    skip()
+                } else {
+                    self.restore_hosts(&plan, p, &file.snapshot).await
+                },
+            )?;
+        }
+        if let Some(p) = &plan.changes.fingerprints {
+            record_step(
+                &mut steps,
+                "fingerprints",
+                if stale {
+                    skip()
+                } else {
+                    self.restore_trust(&plan, p, &file.snapshot).await
+                },
+            )?;
+        }
+        if plan.settings {
+            record_step(
+                &mut steps,
+                "settings",
+                if stale {
+                    skip()
+                } else {
+                    self.restore_prefs(&plan, file, &mut language_changed).await
+                },
+            )?;
+        }
+        let mut needs_login = vec![];
+        if !stale && let Ok(v) = self.read_backup(&[Block::Networks], false).await {
+            for n in self
+                .snapshot(&v)?
+                .networks
+                .into_iter()
+                .filter(|n| n.kind == RestoreNetworkKind::Tailscale)
+            {
+                let reply = self
+                    .sync_call(SyncCall::NetworkLoggedIn {
+                        entry: bytes(json!(fields_of(&n))),
+                    })
+                    .await;
+                if !matches!(reply, Ok(SyncReply::LoggedIn { value: true })) {
+                    needs_login.push(n.id)
+                }
+            }
+        }
+        if *self.cancel.borrow() {
+            return Err(StoreStatus::Cancelled);
+        }
+        Ok(output(
+            json!({"steps":steps,"needsLogin":needs_login,"languageChanged":language_changed}),
+        ))
+    }
+
+    // The decision covers every dependency in the same view. On a lost
+    // receipt, wait outside the transaction and compare the actual record.
+    async fn write_restore(
+        &self,
+        v: &StoreView,
+        name: Block,
+        next: Value,
+        proofs: Vec<Prepared>,
+    ) -> Result<bool> {
+        let doc = bytes(next);
+        let expected =
+            edit::replace(name, v.raw(name), &doc, &self.port).map_err(|_| StoreStatus::Invalid)?;
+        let mut change = v.replace(name, expected.clone());
+        if let Some(StoreEdit::Replace { cleaned, .. }) = &mut change {
+            *cleaned = proofs
+        }
+        let changed = change.is_some();
+        match self.step(v, None, change).await {
+            Ok(_) => Ok(changed),
+            Err(e @ (StoreStatus::Conflict | StoreStatus::Busy | StoreStatus::Cancelled)) => Err(e),
+            Err(e) => {
+                let actual = self.read_backup(&[name], e != StoreStatus::Unknown).await?;
+                if actual.raw(name) == expected {
+                    Ok(changed)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    async fn restore_networks(
+        &self,
+        plan: &Preview,
+        p: &RestoreNetworkPlan,
+        gates: Serial,
+    ) -> Result<Outcome> {
+        let removed = p.removed.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+        let mut proofs = HashMap::new();
+        let mut failed = vec![];
+        let mut cleared = false;
+        let stale = |changed| Ok(grade(changed, Some(StepReason::Stale)));
+        for n in p.identity_reset.iter().chain(&p.removed) {
+            let gate = gates.gate(&n.id);
+            let result = {
+                let _guard = tokio::select! {biased;_=self.stopped()=>return Err(StoreStatus::Cancelled),g=gate.lock()=>g};
+                self.network(
+                    route_network(n),
+                    Intent::Logout(Some(bytes(json!(fields_of(n))))),
+                )
+                .await
+            };
+            match result {
+                Ok(r) => {
+                    if matches!(
+                        r.cleanup,
+                        Some(NetworkCleanupResult::Cleared { .. } | NetworkCleanupResult::Absent)
+                    ) {
+                        cleared = true;
+                    } else {
+                        failed.push(n.id.clone());
+                    }
+                    proofs.insert(n.id.clone(), r.prepared.ok_or(StoreStatus::Io)?);
+                }
+                Err(StoreStatus::Missing) if removed.contains(&n.id) => {}
+                Err(StoreStatus::Missing | StoreStatus::Conflict) => return stale(cleared),
+                Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
+                Err(StoreStatus::Unknown) => {
+                    self.read_backup(&[Block::Networks, Block::Hosts], false)
+                        .await?;
+                    return Err(StoreStatus::Io);
+                }
+                Err(_) => failed.push(n.id.clone()),
+            }
+        }
+        let v = self.read_backup(&[Block::Networks], false).await?;
+        let current = self.snapshot(&v)?.networks;
+        let mut checked = vec![];
+        for old in &plan.local.networks {
+            let Some(now) = current.iter().find(|n| n.id == old.id) else {
+                if removed.contains(&old.id) {
+                    continue;
+                }
+                return stale(cleared);
+            };
+            let mut expected = old.clone();
+            if let Some(proof) = proofs.get(&old.id) {
+                if proof.epoch != v.epoch(&old.id) {
+                    return stale(cleared);
+                }
+                expected.revision = proof.revision;
+                checked.push(proof.clone());
+            } else if removed.contains(&old.id) && !failed.contains(&old.id) {
+                return stale(cleared);
+            }
+            if *now != expected {
+                return stale(cleared);
+            }
+        }
+        if current
+            .iter()
+            .any(|n| !plan.local.networks.iter().any(|x| x.id == n.id))
+        {
+            return stale(cleared);
+        }
+        let next = reconcile_networks(&current, &p.result, &removed, &failed, &failed)
+            .ok_or(StoreStatus::Conflict)?;
+        let reason = if !failed.is_empty() {
+            Some(StepReason::Cleanup)
+        } else if !p.skipped.is_empty()
+            || p.result.iter().any(|n| !next.iter().any(|x| x.id == n.id))
+        {
+            Some(StepReason::Capacity)
+        } else {
+            None
+        };
+        match self
+            .write_restore(&v, Block::Networks, rows_value(&next), checked)
+            .await
+        {
+            Ok(written) => Ok(grade(written || cleared, reason)),
+            Err(StoreStatus::Conflict) => stale(cleared),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn restore_keys(&self, plan: &Preview, p: &RestoreKeyPlan) -> Result<Outcome> {
+        let v = self.read_backup(&[Block::Keys], false).await?;
+        let current = self.snapshot(&v)?;
+        if restore_stale(&plan.local, &current, &plan.options).keys {
+            return Err(StoreStatus::Conflict);
+        }
+        let removed = p.removed.iter().map(|k| k.id.clone()).collect::<Vec<_>>();
+        let next = reconcile_keys(&current.keys, &p.result, &removed);
+        let changed = self
+            .write_restore(&v, Block::Keys, rows_value(&next), vec![])
+            .await?;
+        Ok(grade(changed, None))
+    }
+
+    async fn restore_hosts(
+        &self,
+        plan: &Preview,
+        p: &RestoreHostPlan,
+        file: &RestoreSnapshot,
+    ) -> Result<Outcome> {
+        let v = self
+            .read_backup(
+                &[Block::Hosts, Block::Layout, Block::Networks, Block::Keys],
+                false,
+            )
+            .await?;
+        let live = self.snapshot(&v)?;
+        let stale = restore_stale(&plan.local, &live, &plan.options);
+        if stale.hosts || stale.layout {
+            return Err(StoreStatus::Conflict);
+        }
+        let blocked = restore_blocked(&plan.changes, file, &plan.local, &live).host_ids;
+        let planned = p
+            .result
+            .iter()
+            .filter_map(|h| {
+                if blocked.contains(&h.id) {
+                    live.hosts.iter().find(|old| old.id == h.id).cloned()
+                } else {
+                    Some(h.clone())
+                }
+            })
+            .collect::<Vec<_>>();
+        let jumps = planned
+            .iter()
+            .filter(|h| blocked.contains(&h.id))
+            .map(|h| &h.jump_host_id)
+            .collect::<HashSet<_>>();
+        let removed = p
+            .removed
+            .iter()
+            .filter(|h| !jumps.contains(&h.id))
+            .map(|h| h.id.clone())
+            .collect::<Vec<_>>();
+        let next = reconcile_hosts(&live.hosts, &planned, &removed);
+        let changed = self
+            .write_restore(&v, Block::Hosts, rows_value(&next), vec![])
+            .await?;
+        let reason = (!blocked.is_empty()).then_some(StepReason::Dependency);
+        match self.restore_layout(plan, p, file).await {
+            Ok(moved) => Ok(grade(changed || moved, reason)),
+            Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => Err(e),
+            Err(_) if changed => Ok(grade(true, Some(StepReason::Layout))),
+            Err(e) => Err(e),
+        }
+    }
+    async fn restore_layout(
+        &self,
+        plan: &Preview,
+        p: &RestoreHostPlan,
+        file: &RestoreSnapshot,
+    ) -> Result<bool> {
+        for attempt in 0..3 {
+            let v = self.read_backup(&[Block::Layout], false).await?;
+            let mut layout = parse(v.raw(Block::Layout)).map_err(|_| StoreStatus::Unreadable)?;
+            let current = self.snapshot(&v)?;
+            if plan.options.replace {
+                if plan.local.group_order != current.group_order
+                    || plan.local.collapsed_groups.iter().collect::<HashSet<_>>()
+                        != current.collapsed_groups.iter().collect()
+                {
+                    return Err(StoreStatus::Conflict);
+                }
+                if current.group_order == p.group_order
+                    && current.collapsed_groups.iter().collect::<HashSet<_>>()
+                        == p.collapsed_groups.iter().collect()
+                {
+                    return Ok(false);
+                }
+                let mut seen = HashSet::new();
+                layout["groupOrder"] = json!(p.group_order);
+                layout["collapsedGroups"] = json!(
+                    p.collapsed_groups
+                        .iter()
+                        .filter(|s| seen.insert(*s))
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                let mut order = current.group_order.clone();
+                for g in &file.group_order {
+                    if !order.contains(g) {
+                        order.push(g.clone())
+                    }
+                }
+                if order == current.group_order {
+                    return Ok(false);
+                }
+                layout["groupOrder"] = json!(order);
+            }
+            match self.write_restore(&v, Block::Layout, layout, vec![]).await {
+                Err(StoreStatus::Conflict) if !plan.options.replace && attempt < 2 => continue,
+                r => return r,
+            }
+        }
+        unreachable!()
+    }
+    async fn restore_trust(
+        &self,
+        plan: &Preview,
+        p: &RestoreFingerprintPlan,
+        file: &RestoreSnapshot,
+    ) -> Result<Outcome> {
+        for attempt in 0..3 {
+            let v = self
+                .read_backup(&[Block::Trust, Block::Networks], false)
+                .await?;
+            let live = self.snapshot(&v)?;
+            let blocked = restore_blocked(&plan.changes, file, &plan.local, &live).fingerprint_keys;
+            let next = apply_fingerprint_plan(
+                &trust(&live),
+                &trust(&plan.local),
+                &p.upserts,
+                &p.removed_keys,
+                &blocked,
+            );
+            let reason = if !next.conflicts.is_empty() {
+                Some(StepReason::Stale)
+            } else if !next.blocked.is_empty() {
+                Some(StepReason::Dependency)
+            } else {
+                None
+            };
+            match self
+                .write_restore(&v, Block::Trust, json!(next.result), vec![])
+                .await
+            {
+                Err(StoreStatus::Conflict) if attempt < 2 => continue,
+                r => return Ok(grade(r?, reason)),
+            }
+        }
+        unreachable!()
+    }
+    async fn restore_prefs(
+        &self,
+        p: &Preview,
+        file: &Bundle,
+        changed: &mut bool,
+    ) -> Result<Outcome> {
+        let SyncReply::Imported {
+            preferences,
+            language,
+        } = self
+            .sync_call(SyncCall::PrefsImport {
+                expected: bytes(p.prefs.clone()),
+                values: bytes(file.settings.clone()),
+                expected_language: p.language.clone(),
+                language: file.language.clone(),
+            })
+            .await?
+        else {
+            return Err(StoreStatus::Io);
+        };
+        use StoreStatus::*;
+        if !matches!(preferences, Saved | Unchanged) {
+            return Err(preferences);
+        }
+        if language == Conflict {
+            return Ok(grade(preferences == Saved, Some(StepReason::Stale)));
+        }
+        if !matches!(language, Saved | Unchanged) {
+            return Err(language);
+        }
+        *changed = language == Saved;
+        Ok(grade(*changed || preferences == Saved, None))
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/backup.rs"]
+mod tests;

@@ -107,7 +107,7 @@ pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>,
         }
     })
 }
-fn replace(name: Block, current: &[u8], doc: &StoreBytes, port: &Port) -> Result<Vec<u8>, Error> {
+pub(super) fn replace(name: Block, current: &[u8], doc: &StoreBytes, port: &Port) -> Result<Vec<u8>, Error> {
     let raw = doc.as_ref();
     macro_rules! merge {
         ($read:expr) => {{

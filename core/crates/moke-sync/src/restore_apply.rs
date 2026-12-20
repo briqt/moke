@@ -269,6 +269,15 @@ pub fn apply_fingerprint_plan(
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepReason {
+    Stale,
+    Dependency,
+    Capacity,
+    Cleanup,
+    Layout,
+}
+
 /// What one restore step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestoreStep {

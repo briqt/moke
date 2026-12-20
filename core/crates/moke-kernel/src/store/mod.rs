@@ -57,6 +57,8 @@ mod exec;
 mod host;
 mod flows;
 mod registry;
+mod sync;
+pub use sync::{BackupCommand,SyncCall,SyncReply,DavOp};
 mod types;
 pub use host::{Proof, TrustGates};
 pub use registry::Storage;

@@ -16,6 +16,7 @@ getrandom.workspace = true
 moke-domain.workspace = true
 moke-pty.workspace = true
 moke-ssh.workspace = true
+moke-sync.workspace = true
 moke-telnet.workspace = true
 
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }

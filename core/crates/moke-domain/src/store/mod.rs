@@ -20,3 +20,5 @@ pub enum Error {
 }
 #[cfg(test)]
 mod tests;
+mod bundle;
+pub use bundle::*;

@@ -10,6 +10,9 @@ use crate::{
 use std::sync::Arc;
 
 pub(super) trait Blobs: Send + Sync + 'static {
+    fn sync(&self, _call: SyncCall) -> impl Future<Output = Result<SyncReply, StoreStatus>> + Send {
+        async { Err(StoreStatus::Unavailable) }
+    }
     fn network(
         &self,
         request: HostRequest,

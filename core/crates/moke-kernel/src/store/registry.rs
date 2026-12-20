@@ -108,6 +108,22 @@ impl Storage {
         true
     }
     pub fn submit(&self, root: OperationId, id: OperationId, edit: StoreEdit) -> Admission {
+        self.admit(root, id, edit.flow_key().is_some(), |cancel| {
+            Message::Submit(id, Box::new(edit), cancel)
+        })
+    }
+    pub fn backup(&self, root: OperationId, id: OperationId, command: BackupCommand) -> Admission {
+        self.admit(root, id, true, |cancel| {
+            Message::Backup(id, command, cancel.expect("flow"))
+        })
+    }
+    fn admit(
+        &self,
+        root: OperationId,
+        id: OperationId,
+        flow: bool,
+        message: impl FnOnce(Option<watch::Receiver<bool>>) -> Message,
+    ) -> Admission {
         let mut state = self.0.lock().unwrap();
         let Some(b) = state
             .binding
@@ -139,12 +155,12 @@ impl Storage {
                 expires: None,
             },
         );
-        let cancel = edit.flow_key().map(|_| {
+        let cancel = flow.then(|| {
             let (tx, rx) = watch::channel(false);
             b.flows.insert(id.serial, tx);
             rx
         });
-        permit.send(Message::Submit(id, Box::new(edit), cancel));
+        permit.send(message(cancel));
         Admission::Accepted
     }
     pub fn cancel(&self, root: OperationId, id: OperationId) -> bool {
