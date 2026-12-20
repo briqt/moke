@@ -52,3 +52,43 @@ debug = "line-tables-only"
 # Keep unwind enabled so UniFFI's FFI boundary catches unexpected panics and
 # surfaces them as host exceptions instead of aborting active SSH sessions.
 panic = "unwind"
+
+# Optimize pure-Rust cryptographic primitives and KDFs in dev/test builds so key-corpus
+# and sync tests stay fast without affecting release artifacts or workspace debuggability.
+[profile.dev.package]
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+argon2 = { opt-level = 3 }
+bcrypt-pbkdf = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+blowfish = { opt-level = 3 }
+cbc = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+crypto-bigint = { opt-level = 3 }
+ctr = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+des = { opt-level = 3 }
+dsa = { opt-level = 3 }
+ecdsa = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+elliptic-curve = { opt-level = 3 }
+fiat-crypto = { opt-level = 3 }
+hmac = { opt-level = 3 }
+md5 = { opt-level = 3 }
+num-bigint = { opt-level = 3 }
+p256 = { opt-level = 3 }
+p384 = { opt-level = 3 }
+p521 = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+pkcs5 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+primefield = { opt-level = 3 }
+primeorder = { opt-level = 3 }
+rfc6979 = { opt-level = 3 }
+rsa = { opt-level = 3 }
+salsa20 = { opt-level = 3 }
+scrypt = { opt-level = 3 }
+sha1 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+ssh-cipher = { opt-level = 3 }
+ssh-key = { opt-level = 3 }

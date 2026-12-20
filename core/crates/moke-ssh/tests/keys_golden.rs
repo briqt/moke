@@ -5,10 +5,14 @@
 //! file and passphrase, the public key line, fingerprint, algorithm label, comment or error
 //! the app produced before key handling moved here.
 
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use moke_ssh::keys::{self, KeyAlgorithm, KeyError};
+use moke_ssh::keys::{self, KeyAlgorithm, KeyError, KeyInfo};
 use russh::keys::ssh_key::HashAlg;
 use serde_json::Value;
 
@@ -63,9 +67,121 @@ fn error_name(error: KeyError) -> &'static str {
     }
 }
 
+fn run_parallel<T, R, F>(items: &[T], work: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(items.len())
+        .max(1);
+    if workers == 1 {
+        return items.iter().map(work).collect();
+    }
+    struct PanicSignal<'a>(&'a AtomicBool);
+    impl Drop for PanicSignal<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let _signal = PanicSignal(&failed);
+                    let mut out = Vec::new();
+                    loop {
+                        if failed.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(idx) else {
+                            break;
+                        };
+                        out.push((idx, work(item)));
+                    }
+                    out
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(items.len());
+        let mut first_panic = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => results.extend(part),
+                Err(payload) => {
+                    failed.store(true, Ordering::Relaxed);
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    }
+                }
+            }
+        }
+        if let Some(payload) = first_panic {
+            std::panic::resume_unwind(payload);
+        }
+        results.sort_unstable_by_key(|(idx, _)| *idx);
+        results.into_iter().map(|(_, value)| value).collect()
+    })
+}
+
+struct GoldenCorpus {
+    golden: Value,
+    pems: HashMap<String, String>,
+    unique_pairs: Vec<(String, String)>,
+    inspected: HashMap<(String, String), Result<KeyInfo, KeyError>>,
+}
+
+/// Loads `golden.json`, reads each corpus file once, and runs `keys::inspect` once per unique
+/// `(file, passphrase)` pair so the inspection and loader tests share the KDF work.
+fn golden_corpus() -> &'static GoldenCorpus {
+    static CORPUS: OnceLock<GoldenCorpus> = OnceLock::new();
+    CORPUS.get_or_init(|| {
+        let golden: Value = serde_json::from_str(&read("golden.json")).unwrap();
+        let mut pems = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut unique_pairs = Vec::new();
+        for case in golden["cases"].as_array().unwrap() {
+            let file = case["file"].as_str().unwrap().to_owned();
+            let passphrase = case["passphrase"].as_str().unwrap().to_owned();
+            pems.entry(file.clone())
+                .or_insert_with(|| read(&format!("corpus/{file}")));
+            if seen.insert((file.clone(), passphrase.clone())) {
+                unique_pairs.push((file, passphrase));
+            }
+        }
+        for f in golden["files"].as_array().unwrap() {
+            let file = f["file"].as_str().unwrap().to_owned();
+            pems.entry(file.clone())
+                .or_insert_with(|| read(&format!("corpus/{file}")));
+        }
+        let results = run_parallel(&unique_pairs, |(file, passphrase)| {
+            keys::inspect(&pems[file], passphrase, None)
+        });
+        let inspected = unique_pairs.iter().cloned().zip(results).collect();
+        GoldenCorpus {
+            golden,
+            pems,
+            unique_pairs,
+            inspected,
+        }
+    })
+}
+
 #[test]
 fn inspect_matches_golden() {
-    let golden: Value = serde_json::from_str(&read("golden.json")).unwrap();
+    let corpus = golden_corpus();
+    let golden = &corpus.golden;
     let mut mismatches = Vec::new();
     let cases = golden["cases"].as_array().unwrap();
     for case in cases {
@@ -73,8 +189,15 @@ fn inspect_matches_golden() {
         let passphrase = case["passphrase"].as_str().unwrap();
         let comment = case["comment"].as_str();
         let expected = &case["result"];
-        let pem = read(&format!("corpus/{file}"));
-        let got = keys::inspect(&pem, passphrase, comment);
+        let pem = &corpus.pems[file];
+        let owned;
+        let got = match comment {
+            None => &corpus.inspected[&(file.to_owned(), passphrase.to_owned())],
+            Some(_) => {
+                owned = keys::inspect(pem, passphrase, comment);
+                &owned
+            }
+        };
         let tag = format!("{file} [{passphrase:?}, {comment:?}]");
         if let Some(outcome) = deviation(file, passphrase) {
             let actual = got
@@ -86,7 +209,7 @@ fn inspect_matches_golden() {
             continue;
         }
         match (got, expected["error"].as_str()) {
-            (Err(e), Some(want)) if error_name(e) == want => {}
+            (Err(e), Some(want)) if error_name(*e) == want => {}
             (Err(e), want) => mismatches.push(format!("{tag}: got {e:?}, want {want:?}")),
             (Ok(_), Some(want)) => mismatches.push(format!("{tag}: got Ok, want {want}")),
             (Ok(k), None) => {
@@ -106,7 +229,7 @@ fn inspect_matches_golden() {
                         ));
                     }
                 }
-                if k.private_key_pem != keys::normalize_pem(&pem) {
+                if k.private_key_pem != keys::normalize_pem(pem) {
                     mismatches.push(format!(
                         "{tag}: private key text is not the normalized input"
                     ));
@@ -116,12 +239,12 @@ fn inspect_matches_golden() {
     }
     for f in golden["files"].as_array().unwrap() {
         let file = f["file"].as_str().unwrap();
-        let pem = read(&format!("corpus/{file}"));
-        if f["encrypted"].as_bool() != Some(keys::is_encrypted(&pem)) {
+        let pem = &corpus.pems[file];
+        if f["encrypted"].as_bool() != Some(keys::is_encrypted(pem)) {
             mismatches.push(format!("{file}: is_encrypted differs"));
         }
-        if f["kind"].as_str() != Some(keys::guess_kind_label(&pem)) {
-            mismatches.push(format!("{file}: kind = {}", keys::guess_kind_label(&pem)));
+        if f["kind"].as_str() != Some(keys::guess_kind_label(pem)) {
+            mismatches.push(format!("{file}: kind = {}", keys::guess_kind_label(pem)));
         }
     }
     for c in golden["comments"].as_array().unwrap() {
@@ -142,27 +265,21 @@ fn inspect_matches_golden() {
 
 #[test]
 fn authentication_loader_matches_inspection_for_the_entire_corpus() {
-    let golden: Value = serde_json::from_str(&read("golden.json")).unwrap();
-    let mut seen = std::collections::HashSet::new();
-    for case in golden["cases"].as_array().unwrap() {
-        let file = case["file"].as_str().unwrap();
-        let passphrase = case["passphrase"].as_str().unwrap();
-        if !seen.insert((file, passphrase)) {
-            continue;
-        }
-        let pem = read(&format!("corpus/{file}"));
-        let info = match keys::inspect(&pem, passphrase, None) {
+    let corpus = golden_corpus();
+    run_parallel(&corpus.unique_pairs, |(file, passphrase)| {
+        let pem = &corpus.pems[file];
+        let info = match &corpus.inspected[&(file.clone(), passphrase.clone())] {
             Ok(info) => info,
             Err(e) => {
                 assert_eq!(
-                    keys::load_private_key(&pem, Some(passphrase)).err(),
-                    Some(e),
+                    keys::load_private_key(pem, Some(passphrase)).err(),
+                    Some(*e),
                     "{file}"
                 );
-                continue;
+                return;
             }
         };
-        let key = keys::load_private_key(&pem, Some(passphrase)).unwrap();
+        let key = keys::load_private_key(pem, Some(passphrase)).unwrap();
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         assert_eq!(fingerprint, info.fingerprint, "{file}");
         let message = b"authentication key check";
@@ -171,13 +288,13 @@ fn authentication_loader_matches_inspection_for_the_entire_corpus() {
         // correct result is refusal, even though the public key is available.
         if info.public_key.starts_with("sk-") {
             assert!(signed.is_err(), "{file}");
-            continue;
+            return;
         }
         let signature = signed.unwrap_or_else(|e| panic!("{file}: {e}"));
         key.public_key()
             .verify("moke", message, &signature)
             .unwrap_or_else(|e| panic!("{file}: {e}"));
-    }
+    });
 }
 
 /// Every accepted key type can sign, DSA included.
