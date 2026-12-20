@@ -6,9 +6,11 @@ use super::*;
 impl Port {
     pub async fn tmux_start(&self) -> Result<Arc<Mutex<TmuxHub>>, Closed> {
         let instance = self.instance();
+        let store_hub = self.store_hub.clone();
         self.dispatch(move |l, now| {
             let t = l.tmux.get_or_insert_with(|| Driver::new(instance));
             t.time = now;
+            *store_hub.lock().unwrap() = Arc::downgrade(&t.hub);
             t.hub.clone()
         })
         .await

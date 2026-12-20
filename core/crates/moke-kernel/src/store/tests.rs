@@ -244,3 +244,264 @@ async fn unreadable_and_failed_edits_cannot_publish_a_replacement() {
     .await
     .unwrap()
 }
+
+#[tokio::test(start_paused = true)]
+async fn frozen_records_match_the_old_reader_and_retain_extensions() {
+    use moke_domain::store::{Value, parse};
+    let p = port();
+    let samples = include_bytes!("../../../../../app/src/test/resources/storage/records.json");
+    for row in parse(samples).unwrap().as_array().unwrap() {
+        let name = match row["kind"].as_str().unwrap() {
+            "hosts" => Block::Hosts,
+            "networks" => Block::Networks,
+            _ => Block::Keys,
+        };
+        let result = edit::canonical(name, row["raw"].as_str().unwrap().as_bytes(), &p);
+        let expected = row["expected"].as_str().unwrap();
+        if expected == "unreadable" {
+            assert!(result.is_err());
+            continue;
+        }
+        let mut actual = parse(&result.unwrap()).unwrap();
+        if let Some(Value::Object(map)) = actual.get_mut(0)
+            && row["raw"].as_str().unwrap().contains("extra")
+        {
+            assert_eq!(map.remove("extra").unwrap()["n"], 7);
+        }
+        assert_eq!(actual, parse(expected.as_bytes()).unwrap());
+    }
+    let bytes = edit::canonical(Block::Hosts, br#"[{},{}]"#, &p).unwrap();
+    let v = parse(&bytes).unwrap();
+    assert_ne!(v[0]["id"], v[1]["id"]);
+    assert_eq!(edit::canonical(Block::Hosts, &bytes, &p).unwrap(), bytes);
+}
+
+fn record(cache: &mut exec::Cache, name: Block, raw: &[u8]) {
+    cache.blocks.insert(
+        name,
+        BlockView {
+            name,
+            revision: 1,
+            state: ReadState::Values,
+            bytes: Some(raw.to_vec().into()),
+        },
+    );
+    cache.physical.insert(name, 42);
+}
+fn route_cache() -> (exec::Cache, moke_domain::RouteHost) {
+    let mut c = exec::Cache::default();
+    record(
+        &mut c,
+        Block::Hosts,
+        br#"[{"id":"h","persistence":"TMUX"}]"#,
+    );
+    record(&mut c, Block::Keys, b"[]");
+    record(&mut c, Block::Networks, b"[]");
+    record(&mut c, Block::Trust, b"{}");
+    let h = moke_domain::RouteHost {
+        id: "h".into(),
+        endpoint: moke_domain::RouteEndpoint {
+            address: String::new(),
+            port: 22,
+            username: String::new(),
+        },
+        jump_id: String::new(),
+        network_id: String::new(),
+        auth: moke_domain::RouteAuth::Password,
+        telnet: false,
+        use_mosh: false,
+    };
+    (c, h)
+}
+
+#[tokio::test(start_paused = true)]
+async fn fingerprint_proof_is_bound_to_the_hop_epoch_and_absolute_deadline() {
+    let p = port();
+    let (c, h) = route_cache();
+    let register = |epoch, deadline| {
+        p.gates.register(
+            id(3),
+            Proof {
+                target: Arc::new(moke_domain::EffectiveTarget {
+                    host: h.clone(),
+                    jump: None,
+                    network: None,
+                }),
+                fingerprint: "proof".into(),
+                epoch,
+                jump: false,
+                deadline,
+            },
+        )
+    };
+    let cmd = StoreEdit::TrustSet {
+        key: ":22".into(),
+        expected: None,
+        waiter: Some(3),
+    };
+    for (epoch, deadline, cancel) in [(0, 0, false), (1, 1, false), (0, 1, true)] {
+        register(epoch, Duration::from_secs(deadline));
+        if cancel {
+            p.gates.close(id(3));
+        }
+        assert_eq!(
+            cmd.evaluate(&c, &p).err().unwrap().status,
+            StoreStatus::Cancelled
+        );
+    }
+    register(0, Duration::from_secs(2));
+    assert_eq!(cmd.evaluate(&c, &p).ok().unwrap().waiter, Some(3));
+    assert!(cmd.evaluate(&c, &p).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn remember_checks_the_hub_once_at_the_current_epoch() {
+    use moke_domain::{tmux_machine::*, *};
+    let p = port();
+    let (c, h) = route_cache();
+    let hub = p.tmux_start().await.unwrap();
+    let raw = include_str!("../../../moke-domain/tests/fixtures/tmux-traces/07-choice.jsonl");
+    let seed = serde_json::from_str::<serde_json::Value>(raw.lines().next().unwrap()).unwrap();
+    let mut hub = hub.lock().unwrap();
+    let ticket = hub
+        .dispatch(TmuxInput::Issue {
+            host_id: h.id.clone(),
+        })
+        .ticket
+        .unwrap();
+    let scope = TmuxScope {
+        connection_id: "a".into(),
+        network_epoch: 0,
+        target_stamp: tmux_target_stamp(&h, None, None),
+    };
+    let reg = TmuxRegistration {
+        scope: scope.clone(),
+        host_id: h.id.clone(),
+        network_id: None,
+        intent: TmuxIntent::None,
+        ready: Some(TmuxReady {
+            nonce: Some("a".repeat(32)),
+            require_owner: true,
+            capability: Some(TmuxCapability::Supported),
+        }),
+        ticket,
+        persistent: true,
+        uses_mosh: false,
+        ssh_fallback: false,
+    };
+    assert!(
+        hub.register_seeded(reg, seed["recorded"]["seed"].as_str().unwrap(), "seed")
+            .accepted
+    );
+    let step = hub
+        .dispatch(TmuxInput::Request {
+            scope,
+            action: TmuxAction::Track { enabled: false },
+        })
+        .effects
+        .into_iter()
+        .find_map(|e| match e {
+            TmuxEffect::RememberPrepare { evidence } => Some(evidence.step),
+            _ => None,
+        })
+        .unwrap();
+    drop(hub);
+    let edit = StoreEdit::TmuxRemember {
+        step,
+        captured: h,
+        persistent: true,
+        session: "first".into(),
+        network: None,
+    };
+    assert!(edit.evaluate(&c, &p).is_ok());
+    assert_eq!(
+        edit.evaluate(&c, &p).err().unwrap().status,
+        StoreStatus::Conflict
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn trust_retains_route_order_until_the_old_write_is_excluded() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &port, root);
+        let (c, h) = route_cache();
+        let op = id(1 << 63);
+        let trust = || StoreEdit::TrustSet {
+            key: ":22".into(),
+            expected: None,
+            waiter: Some(op.serial),
+        };
+        let register = || {
+            port.gates.register(
+                op,
+                Proof {
+                    target: Arc::new(moke_domain::EffectiveTarget {
+                        host: h.clone(),
+                        jump: None,
+                        network: None,
+                    }),
+                    fingerprint: "proof".into(),
+                    epoch: 0,
+                    jump: false,
+                    deadline: Duration::from_secs(150),
+                },
+            )
+        };
+        register();
+        assert_eq!(store.submit(root, id(2), trust()), Admission::Accepted);
+        for _ in 0..4 {
+            let (call, tx) = next(&mut rx).await;
+            let StoreCall::Read { name, .. } = call else {
+                panic!()
+            };
+            if name == Block::Trust {
+                port.gates.close(op);
+            }
+            answer(
+                tx,
+                StoreReply::Present {
+                    version: 1,
+                    bytes: c.blocks[&name].bytes.clone().unwrap(),
+                },
+            );
+        }
+        assert_eq!(
+            store.result(root, id(2)).await.unwrap().status,
+            StoreStatus::Cancelled
+        );
+        register();
+        assert_eq!(store.submit(root, id(3), trust()), Admission::Accepted);
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(call,StoreCall::Write{waiter:Some(serial),..} if serial==op.serial));
+        drop(tx);
+        let (_, resolve) = next(&mut rx).await;
+        assert_eq!(
+            store.result(root, id(3)).await.unwrap().status,
+            StoreStatus::Unavailable
+        );
+        let advance = || StoreEdit::EpochAdvance {
+            network: "network".into(),
+        };
+        for (n, cmd, status) in [
+            (4, advance(), StoreStatus::Busy),
+            (5, replace(Block::Networks, 2), StoreStatus::Busy),
+            (6, trust(), StoreStatus::Unavailable),
+        ] {
+            assert_eq!(store.submit(root, id(n), cmd), Admission::Accepted);
+            assert_eq!(store.result(root, id(n)).await.unwrap().status, status);
+        }
+        answer(resolve, StoreReply::NotApplied);
+        let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::Missing { version: 1 });
+        store
+            .view(root, vec![Block::Trust], true, false)
+            .await
+            .unwrap();
+        assert_eq!(store.submit(root, id(7), advance()), Admission::Accepted);
+        assert_eq!(store.result(root, id(7)).await.unwrap().epoch, Some(1));
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap();
+}

@@ -14,7 +14,7 @@ use tokio::{
 };
 
 pub(super) enum Message {
-    Submit(OperationId, StoreEdit),
+    Submit(OperationId, Box<StoreEdit>),
     View {
         names: Vec<Block>,
         wait: bool,
@@ -150,7 +150,7 @@ impl<B: Blobs> Executor<B> {
     async fn receive(&mut self, msg: Message) {
         match msg {
             Message::Submit(id, edit) => {
-                let result = self.apply(edit).await;
+                let result = self.apply(*edit).await;
                 self.registry
                     .publish(id, result, self.port.clock.sample().elapsed);
             }
@@ -195,6 +195,19 @@ impl<B: Blobs> Executor<B> {
         self.port.lineage.fetch_add(1, Ordering::SeqCst);
     }
     fn install(&mut self, name: Block, reply: StoreReply) {
+        let reply = match reply {
+            StoreReply::Present { version, bytes } => {
+                match edit::canonical(name, bytes.as_ref(), &self.port) {
+                    Ok(bytes) => StoreReply::Present {
+                        version,
+                        bytes: bytes.into(),
+                    },
+                    Err(_) if name == Block::Sync => StoreReply::Missing { version },
+                    Err(_) => StoreReply::Unreadable,
+                }
+            }
+            other => other,
+        };
         let before = self.cache.physical.get(&name).copied();
         match reply {
             StoreReply::Present { version, bytes } => self.cache.set(name, version, Some(bytes)),
@@ -234,6 +247,26 @@ impl<B: Blobs> Executor<B> {
         }
     }
     async fn apply(&mut self, edit: StoreEdit) -> StoreResult {
+        let trust = matches!(
+            edit,
+            StoreEdit::TrustSet {
+                waiter: Some(_),
+                ..
+            }
+        );
+        let mut result = self.commit_edit(edit).await;
+        if trust {
+            result.status = match result.status {
+                StoreStatus::Busy
+                | StoreStatus::Unknown
+                | StoreStatus::Unreadable
+                | StoreStatus::Io => StoreStatus::Unavailable,
+                other => other,
+            }
+        }
+        result
+    }
+    async fn commit_edit(&mut self, edit: StoreEdit) -> StoreResult {
         let (reads, write) = edit.blocks();
         if self.cache.trust_reserved && write.is_none_or(Block::route) {
             return StoreStatus::Busy.into();
@@ -291,6 +324,7 @@ impl<B: Blobs> Executor<B> {
                 Ok(StoreReply::Unreadable) => StoreStatus::Unreadable,
                 Ok(StoreReply::Refused) => StoreStatus::Cancelled,
                 Ok(StoreReply::SealFailed) => StoreStatus::Encryption,
+                Ok(StoreReply::Io) if change.waiter.is_some() => StoreStatus::NotSaved,
                 Ok(StoreReply::Io) => StoreStatus::Io,
                 _ => StoreStatus::Unknown,
             };

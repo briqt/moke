@@ -130,7 +130,7 @@ impl Storage {
                 expires: None,
             },
         );
-        permit.send(Message::Submit(id, edit));
+        permit.send(Message::Submit(id, Box::new(edit)));
         Admission::Accepted
     }
     pub(super) fn publish(&self, id: OperationId, value: StoreResult, now: Duration) {

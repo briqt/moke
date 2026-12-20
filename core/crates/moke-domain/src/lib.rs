@@ -11,6 +11,7 @@ mod preview;
 mod remote_entry;
 mod route;
 mod session_title;
+pub mod store;
 mod tmux_identity;
 pub mod tmux_machine;
 pub mod tmux_plan;

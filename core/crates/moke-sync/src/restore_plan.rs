@@ -5,6 +5,24 @@
 
 use std::collections::{HashMap, HashSet};
 
+impl std::fmt::Debug for RestoreKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestoreKey").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RestoreHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestoreHost").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RestoreNetwork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestoreNetwork").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestoreHostProtocol {
     Ssh,
@@ -50,7 +68,7 @@ pub enum RestoreProxyType {
     Https,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RestoreHost {
     pub id: String,
     pub label: String,
@@ -78,7 +96,7 @@ pub struct RestoreHost {
     pub telnet_backspace: RestoreTelnetBackspace,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RestoreNetwork {
     pub id: String,
     pub name: String,
@@ -94,7 +112,7 @@ pub struct RestoreNetwork {
     pub extra_ca_pem: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RestoreKey {
     pub id: String,
     pub name: String,

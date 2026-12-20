@@ -30,6 +30,16 @@ pub use text::{normalize_pem, sanitize_comment};
 
 pub(crate) use text::starts_with_ignore_case;
 
+/// Existing name-based UUID for a normalized key and its exact passphrase.
+pub fn storage_id(normalized: &str, passphrase: &str) -> String {
+    let input = Zeroizing::new(format!("moke-key-v1:{normalized}\0{passphrase}"));
+    let mut digest = md5::compute(input.as_bytes()).0;
+    digest[6] = (digest[6] & 15) | 48;
+    digest[8] = (digest[8] & 63) | 128;
+    let hex = format!("{:032x}", u128::from_be_bytes(digest));
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
 /// Why a private key was not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {

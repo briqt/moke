@@ -36,6 +36,7 @@ impl Blobs for Host {
 
 #[derive(Clone, Default)]
 pub struct TrustGates(Arc<std::sync::Mutex<std::collections::HashMap<OperationId, Proof>>>);
+#[derive(Clone)]
 pub struct Proof {
     pub target: Arc<moke_domain::EffectiveTarget>,
     pub epoch: u64,
@@ -44,6 +45,9 @@ pub struct Proof {
     pub deadline: std::time::Duration,
 }
 impl TrustGates {
+    pub(super) fn inspect(&self, id: OperationId) -> Option<Proof> {
+        self.0.lock().unwrap().get(&id).cloned()
+    }
     pub(crate) fn register(&self, id: OperationId, proof: Proof) {
         self.0.lock().unwrap().insert(id, proof);
     }

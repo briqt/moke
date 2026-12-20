@@ -34,6 +34,8 @@ pub struct Port {
     pub(crate) effects: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "vt")]
     pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
+    pub(crate) default_control: Arc<std::sync::OnceLock<String>>,
+    pub(crate) store_hub: Arc<std::sync::Mutex<std::sync::Weak<std::sync::Mutex<moke_domain::tmux_machine::TmuxHub>>>>,
     pub(crate) gates: crate::store::TrustGates,
     pub(crate) lineage: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -85,6 +87,8 @@ impl Port {
             effects: Arc::new(tokio::sync::Semaphore::new(256 << 10)),
             #[cfg(feature = "vt")]
             frame_budget: Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET)),
+            default_control: Default::default(),
+            store_hub: Default::default(),
             gates,
             lineage: Default::default(),
             clock,
@@ -96,6 +100,9 @@ impl Port {
         }
     }
 
+    pub fn set_default_control(&self, value:String) -> bool {
+        self.default_control.get_or_init(|| value.clone()) == &value
+    }
     pub fn instance(&self) -> u64 {
         self.id
     }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::Kernel;
+use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
 use moke_kernel::{
     control::{Admission, OperationId},
     store::*,
@@ -58,7 +59,75 @@ pub enum StoreReply {
     Sealed,
 }
 #[uniffi::remote(Enum)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Edits cross the bindings by value and enter a bounded queue."
+)]
 pub enum StoreEdit {
+    HostPut {
+        entry: StoreBytes,
+        editing: bool,
+        base: Option<StoreBytes>,
+    },
+    HostRemove {
+        id: String,
+    },
+    HostTouch {
+        id: String,
+        at: i64,
+    },
+    HostReorder {
+        ids: Vec<String>,
+    },
+    TmuxForget {
+        network: String,
+    },
+    TmuxRemember {
+        step: TmuxStep,
+        captured: RouteHost,
+        persistent: bool,
+        session: String,
+        network: Option<RouteNetwork>,
+    },
+    NetworkPut {
+        entry: StoreBytes,
+        editing: bool,
+    },
+    NetworkRemove {
+        id: String,
+    },
+    NetworkAdvance {
+        id: String,
+    },
+    KeyPut {
+        entry: StoreBytes,
+        editing: bool,
+        base: Option<StoreBytes>,
+    },
+    KeyRemove {
+        id: String,
+    },
+    LayoutSet {
+        order: Option<Vec<String>>,
+        collapsed: Option<Vec<String>>,
+        cleared: bool,
+    },
+    LayoutMerge {
+        incoming: Vec<String>,
+    },
+    SyncPut {
+        entry: StoreBytes,
+    },
+    SyncRecord {
+        entry: StoreBytes,
+        at: i64,
+    },
+    SyncClear,
+    TrustSet {
+        key: String,
+        expected: Option<String>,
+        waiter: Option<u64>,
+    },
     Replace {
         name: Block,
         expected: u64,
@@ -117,7 +186,10 @@ pub struct StoreView {
 
 #[uniffi::export]
 impl Kernel {
-    pub async fn store_open(&self, root: OperationId) -> Admission {
+    pub async fn store_open(&self, root: OperationId, default_control: String) -> Admission {
+        if !self.0.set_default_control(default_control) {
+            return Admission::Invalid;
+        }
         crate::legacy::kernel().store.open(&self.0, root)
     }
     pub async fn store_finish(&self, root: OperationId) -> bool {

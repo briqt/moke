@@ -1,6 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
 use std::{collections::HashMap, sync::Arc};
 use zeroize::Zeroizing;
 
@@ -80,7 +81,75 @@ impl StoreCall {
 }
 
 #[derive(Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Edits cross the bindings by value and enter a bounded queue."
+)]
 pub enum StoreEdit {
+    HostPut {
+        entry: StoreBytes,
+        editing: bool,
+        base: Option<StoreBytes>,
+    },
+    HostRemove {
+        id: String,
+    },
+    HostTouch {
+        id: String,
+        at: i64,
+    },
+    HostReorder {
+        ids: Vec<String>,
+    },
+    TmuxForget {
+        network: String,
+    },
+    TmuxRemember {
+        step: TmuxStep,
+        captured: RouteHost,
+        persistent: bool,
+        session: String,
+        network: Option<RouteNetwork>,
+    },
+    NetworkPut {
+        entry: StoreBytes,
+        editing: bool,
+    },
+    NetworkRemove {
+        id: String,
+    },
+    NetworkAdvance {
+        id: String,
+    },
+    KeyPut {
+        entry: StoreBytes,
+        editing: bool,
+        base: Option<StoreBytes>,
+    },
+    KeyRemove {
+        id: String,
+    },
+    LayoutSet {
+        order: Option<Vec<String>>,
+        collapsed: Option<Vec<String>>,
+        cleared: bool,
+    },
+    LayoutMerge {
+        incoming: Vec<String>,
+    },
+    SyncPut {
+        entry: StoreBytes,
+    },
+    SyncRecord {
+        entry: StoreBytes,
+        at: i64,
+    },
+    SyncClear,
+    TrustSet {
+        key: String,
+        expected: Option<String>,
+        waiter: Option<u64>,
+    },
     Replace {
         name: Block,
         expected: u64,

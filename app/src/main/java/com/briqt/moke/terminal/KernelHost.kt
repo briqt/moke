@@ -53,7 +53,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         running ?: withContext(NonCancellable) {
             val kernel = applicationKernel()
             storeRoot = OperationId(kernel.instance(), ++serial)
-            check(kernel.storeOpen(storeRoot) == Admission.ACCEPTED)
+            check(kernel.storeOpen(storeRoot, NetworkEntry.OFFICIAL_CONTROL_URL) == Admission.ACCEPTED)
             running = kernel
             reader = scope.launch {
                 try {
