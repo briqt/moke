@@ -73,7 +73,8 @@ class KernelTmuxTest {
             sessions.sessions.value.forEach { sessions.close(it.id) }
             HostKeyPrompt.autoTrust = old
             until("reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
+            // Final deliveries can still need the main looper while the store drains.
+            action("application closed") { app.kernelHost.finishApplication() }
         }
     }
 }
