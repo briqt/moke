@@ -68,6 +68,14 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
+    /** Run a short follow-up on the original binding, serialized with unbind and close. */
+    internal suspend fun withStoreRoot(root: OperationId, action: suspend (Kernel) -> Unit) {
+        startup.withLock {
+            val kernel = running ?: return
+            if (shutdown == Shutdown.OPEN && storeRoot == root) action(kernel)
+        }
+    }
+
     private suspend fun open(): Kernel = withContext(NonCancellable) {
         val kernel = applicationKernel()
         storeRoot = OperationId(kernel.instance(), ++serial)

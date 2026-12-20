@@ -114,10 +114,6 @@ internal abstract class TmuxBackend(
         }
     }
 
-    fun invalidateNetwork(id: String, beforeEpoch: Long) {
-        if (links.isNotEmpty()) post(TmuxInput.NetworkInvalidated(id, beforeEpoch))
-    }
-
     suspend fun issue(hostId: String) = requireNotNull(fact(TmuxInput.Issue(hostId)).ticket).toLong()
 
     suspend fun refresh(ts: TermSession) {

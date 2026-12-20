@@ -370,13 +370,16 @@ class SessionManager internal constructor(
 
     fun networkEpoch(id: String?): Long = synchronized(networkEpochs) { networkEpochs[id] ?: 0L }
 
-    internal fun applyNetworkEpoch(root: OperationId, id: String, epoch: Long): Boolean {
+    internal fun applyNetworkEpoch(
+        root: OperationId, id: String, epoch: Long,
+        invalidate: (OperationId, String, Long) -> Unit = tmux::invalidateNetwork,
+    ): Boolean {
         synchronized(networkEpochs) {
             if (root != epochRoot) return false
             if (epoch <= (networkEpochs[id] ?: 0L)) return true
             networkEpochs[id] = epoch
         }
-        tmux.invalidateNetwork(id, epoch)
+        invalidate(root, id, epoch)
         return true
     }
 

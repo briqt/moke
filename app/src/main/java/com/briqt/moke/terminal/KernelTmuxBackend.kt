@@ -43,6 +43,20 @@ internal class KernelTmuxBackend(
         if (input is TmuxInput.Register && !result.accepted) cancel()
     }
 
+    fun invalidateNetwork(root: OperationId, id: String, beforeEpoch: Long) {
+        if (links.isEmpty()) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ingress.withLock {
+                // Registration and invalidation share a queue. Never start a new hub for an old receipt.
+                host.withStoreRoot(root) { kernel ->
+                    if (host.multiplexer === this@KernelTmuxBackend) {
+                        kernel.tmuxFact(TmuxInput.NetworkInvalidated(id, beforeEpoch))
+                    }
+                }
+            }
+        }
+    }
+
     override suspend fun fact(input: TmuxInput): TmuxReceipt = withContext(NonCancellable) {
         ingress.withLock { start().tmuxFact(input) }
     }
@@ -51,23 +65,32 @@ internal class KernelTmuxBackend(
 
     override suspend fun reconnectIntent(key: CoreScope) = ingress.withLock { start().tmuxIntent(key) }
 
-    override suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean): TmuxOutcome {
+    override suspend fun request(source: CoreScope, action: TmuxAction, waiterOnly: Boolean): TmuxOutcome =
+        withRequest(source, action, waiterOnly, Kernel::tmuxResult)
+
+    internal suspend fun withRequest(
+        source: CoreScope, action: TmuxAction, waiterOnly: Boolean,
+        result: suspend (Kernel, OperationId) -> TmuxOutcome?,
+    ): TmuxOutcome {
         currentCoroutineContext().ensureActive()
-        var pending: OperationId? = null
+        var pending: Pair<Kernel, OperationId>? = null
         try {
             withContext(NonCancellable) {
                 ingress.withLock {
                     start()
                     host.admission { kernel, id ->
-                        pending = id
+                        pending = kernel to id
                         if (kernel.tmuxSubmit(id, source, action) != Admission.ACCEPTED) pending = null
                     }
                 }
             }
-            val id = pending ?: return TmuxOutcome.Rejected
-            return host.start().tmuxResult(id) ?: TmuxOutcome.Rejected
+            val (kernel, id) = pending ?: return TmuxOutcome.Rejected
+            return result(kernel, id) ?: TmuxOutcome.Rejected
         } finally {
-            pending?.let { withContext(NonCancellable) { host.start().tmuxRetire(it, waiterOnly) } }
+            // The waiter keeps this kernel alive even when new admissions have stopped.
+            pending?.let { (kernel, id) ->
+                withContext(NonCancellable) { kernel.tmuxRetire(id, waiterOnly) }
+            }
         }
     }
 

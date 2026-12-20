@@ -18,15 +18,19 @@ internal class KernelStores(
                 if (admission == Admission.ACCEPTED) Triple(kernel, root, id) else null
             }
         } ?: return StoreResult(StoreStatus.BUSY, null, null)
-        return try {
-            val result = kernel.storeResult(root, id) ?: return StoreResult(StoreStatus.UNKNOWN, null, null)
-            val epoch = result.epoch
-            if (edit is StoreEdit.EpochAdvance && epoch != null && !updateEpoch(root, edit.network, epoch.toLong())) {
-                StoreResult(StoreStatus.CANCELLED, null, null)
-            } else result
-        } finally {
-            withContext(NonCancellable) { kernel.storeRetire(root, id) }
-        }
+        // Receiving a result retires its slot. Only an abandoned wait needs explicit cleanup.
+        val result = try {
+            kernel.storeResult(root, id)
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) {
+                host.withStoreRoot(root) { it.storeRetire(root, id) }
+            }
+            throw failure
+        } ?: return StoreResult(StoreStatus.UNKNOWN, null, null)
+        val epoch = result.epoch
+        return if (edit is StoreEdit.EpochAdvance && epoch != null && !updateEpoch(root, edit.network, epoch.toLong())) {
+            StoreResult(StoreStatus.CANCELLED, null, null)
+        } else result
     }
 
     private fun reflect(root: OperationId, view: StoreView) {

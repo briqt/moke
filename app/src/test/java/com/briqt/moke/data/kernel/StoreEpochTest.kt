@@ -2,11 +2,15 @@ package com.briqt.moke.data.kernel
 
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
-import com.briqt.moke.core.uniffi.Admission
-import com.briqt.moke.core.uniffi.StoreEdit
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.Host
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.summary
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +22,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class StoreEpochTest {
+    // Serialize the first native call with startup maintenance, which also initializes the bindings.
+    @Before fun openKernel(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        withTimeout(5_000) { app.storeMutex.withLock { app.kernelHost.start() } }
+    }
+
     @Test(timeout = 20_000) fun retiringTheObserverStillUpdatesTheMirror(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val bridge = app.kernelHost
@@ -66,5 +76,134 @@ class StoreEpochTest {
         }
         bridge.start()
         bridge.finishApplication()
+    }
+
+    @Test(timeout = 20_000) fun delayedInvalidationCannotReachTheNextHub(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val bridge = app.kernelHost
+        val sessions = app.sessions
+        val tmux = sessions.tmux
+        val mirrored = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        withTimeout(12_000) {
+            sessions.nextTmuxChoice("host")
+            val root = bridge.storeRoot
+            val receipt = async(Dispatchers.Default) {
+                sessions.applyNetworkEpoch(root, "n", 2) { source, network, epoch ->
+                    mirrored.complete(Unit)
+                    check(release.await(8, TimeUnit.SECONDS))
+                    tmux.invalidateNetwork(source, network, epoch)
+                }
+            }
+            try {
+                mirrored.await()
+                assertEquals(2L, sessions.networkEpoch("n"))
+                assertTrue(sessions.applyNetworkEpoch(root, "n", 2))
+                bridge.finishApplication()
+                bridge.start()
+                val link = sessions.open(Host().summary(), network = NetworkEntry(id = "n").summary(),
+                    ephemeral = true, observeTmux = true, suppressLogin = true, temporaryObserver = true)
+                try {
+                    tmux.beforePublish(link)
+                    val key = link.tmux.key
+                    assertEquals(0L, key.networkEpoch)
+                    assertTrue(tmux.fact(TmuxInput.Ready(key, TmuxReady(null, false, null))).accepted)
+                    release.countDown()
+                    assertTrue(receipt.await())
+                    // A later fact passes the same ingress queue as the invalidation.
+                    sessions.nextTmuxChoice("host")
+                    assertFalse(checkNotNull(tmux.snapshot(key)).targetChanged)
+                    assertTrue(sessions.applyNetworkEpoch(bridge.storeRoot, "n", 1))
+                    sessions.nextTmuxChoice("host")
+                    assertTrue(checkNotNull(tmux.snapshot(key)).targetChanged)
+                } finally {
+                    sessions.dispose(link, notifyBackend = true)
+                    while (!bridge.idle) yield()
+                }
+            } finally {
+                release.countDown()
+                bridge.finishApplication()
+            }
+        }
+    }
+
+    @Test(timeout = 20_000) fun admittedWaiterCanRetireDuringShutdown(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val bridge = app.kernelHost
+        val tmux = app.sessions.tmux
+        val key = TmuxScope("target", "connection", 0)
+        val delivered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withTimeout(12_000) {
+            val reg = TmuxRegistration(key, "host", "n", TmuxIntent.None, null, 0uL, false, false, false)
+            assertTrue(tmux.fact(TmuxInput.Register(reg)).accepted)
+            assertTrue(tmux.fact(TmuxInput.Eof(key)).accepted)
+            val root = bridge.storeRoot
+            var pending: Pair<Kernel, OperationId>? = null
+            var closed = false
+            try {
+                coroutineScope {
+                    val waiter = async {
+                        tmux.withRequest(key, TmuxAction.Refresh, false) { kernel, id ->
+                            pending = kernel to id
+                            val value = kernel.tmuxResult(id)
+                            check(value is TmuxOutcome.Refreshed)
+                            delivered.complete(Unit)
+                            release.await()
+                            value
+                        }
+                    }
+                    try {
+                        delivered.await()
+                        closed = tmux.fact(TmuxInput.Close(key)).accepted
+                        assertTrue(closed && bridge.idle)
+                        assertTrue(runCatching { bridge.finishApplication() }.exceptionOrNull() is IllegalStateException)
+                        assertTrue(runCatching { bridge.start() }.isFailure)
+                    } finally {
+                        release.complete(Unit)
+                    }
+                    assertTrue(waiter.await() is TmuxOutcome.Refreshed)
+                }
+                bridge.finishApplication()
+                pending = null
+                assertEquals(1L, app.sessions.nextTmuxChoice("host"))
+                assertTrue(root != bridge.storeRoot)
+            } finally {
+                // Keep a failed assertion from stranding a waiter on the shared kernel.
+                withContext(NonCancellable) {
+                    withTimeout(5_000) {
+                        if (!closed) tmux.fact(TmuxInput.Close(key))
+                        pending?.let { (kernel, id) -> kernel.tmuxRetire(id, false) }
+                        bridge.finishApplication()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 20_000) fun staleStoreReceiptReturnsCancelledAfterRebind(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val bridge = app.kernelHost
+        val received = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val stores = KernelStores(bridge) { root, network, epoch ->
+            received.complete(Unit)
+            check(release.await(8, TimeUnit.SECONDS))
+            app.sessions.applyNetworkEpoch(root, network, epoch)
+        }
+        withTimeout(12_000) {
+            val receipt = async(Dispatchers.Default) { stores.submit(StoreEdit.EpochAdvance("n")) }
+            try {
+                received.await()
+                bridge.finishApplication()
+                bridge.start()
+                release.countDown()
+                assertEquals(StoreStatus.CANCELLED, receipt.await().status)
+                assertEquals(0L, app.sessions.networkEpoch("n"))
+            } finally {
+                release.countDown()
+                bridge.finishApplication()
+            }
+        }
     }
 }
