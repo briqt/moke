@@ -218,7 +218,9 @@ enum Intent {
     Maintenance {
         instance: String,
         claim: Claim,
-        reclaim: bool,
+        /// Whether idle maintenance independently requested this stop.
+        /// A reclaim subscription is tracked separately by reclaim_stop.
+        idle: bool,
     },
     Background(u64, NetCall),
 }
@@ -528,8 +530,12 @@ impl Actor {
     }
 
     pub(super) fn after(&mut self, delay: Duration, timer: Timer) {
+        self.at(self.runnable() + delay, timer);
+    }
+
+    fn at(&mut self, deadline: Duration, timer: Timer) {
         self.timers.retain(|(_, t)| *t != timer);
-        self.timers.push((self.runnable() + delay, timer));
+        self.timers.push((deadline, timer));
     }
 
     fn publish(&mut self) {
@@ -751,8 +757,8 @@ impl Actor {
             Intent::Maintenance {
                 instance,
                 claim,
-                reclaim,
-            } => self.maintain(&instance, claim, reclaim),
+                idle,
+            } => self.maintain(&instance, claim, idle),
             Intent::Background(due, call) => self.issue_background(due, call),
         }
     }
@@ -1513,7 +1519,13 @@ impl Actor {
             retried: false,
         };
         let op = u.op;
+        let resuming = p.readiness_deadline().is_some();
         self.uses.insert(op, p);
+        // A later waiter may have moved the wakeup during route review.
+        // Rejoin the deadline set before waiting for a slot or a new start.
+        if resuming {
+            self.arm_ready();
+        }
         self.advance_use(op);
     }
 
@@ -2078,7 +2090,7 @@ impl Actor {
                 .ready_until
                 .get_or_init(|| now + READY_BUDGET);
         }
-        self.arm_ready(now);
+        self.arm_ready();
         if self.ready.is_none() {
             self.ready = Some(ReadyPoll {
                 since: self.runnable(),
@@ -2087,14 +2099,14 @@ impl Actor {
         }
     }
 
-    fn arm_ready(&mut self, now: Duration) {
+    fn arm_ready(&mut self) {
         if let Some(until) = self
             .uses
             .values()
             .filter_map(Pending::readiness_deadline)
             .min()
         {
-            self.after(until.saturating_sub(now), Timer::ReadyDeadline);
+            self.at(until, Timer::ReadyDeadline);
         }
     }
 
@@ -2140,7 +2152,7 @@ impl Actor {
                 }
             }
             Ready::Wait => {
-                self.arm_ready(now);
+                self.arm_ready();
                 self.after(machine::poll_delay(now.saturating_sub(since)), Timer::Poll);
             }
         }
@@ -2158,7 +2170,7 @@ impl Actor {
 
     fn idle_eval(&mut self, instance: &str) {
         if let Some(&claim) = self.latest.get(instance) {
-            self.maintain(instance, claim, false);
+            self.maintain(instance, claim, true);
         }
     }
 
@@ -2199,39 +2211,51 @@ impl Actor {
 
     /// A queued idle stop is only a suggestion. No stop intent is recorded
     /// until the same idle sample still authorizes it with a slot in hand.
-    fn maintain(&mut self, instance: &str, claim: Claim, reclaim: bool) {
+    fn maintain(&mut self, instance: &str, claim: Claim, idle: bool) {
         let current = self.latest.get(instance) == Some(&claim)
             && self.births.get(instance) == Some(&claim.birth)
             && !self.sampling.contains_key(instance)
             && !self.rt.closing()
             && self.m.fence == 0;
-        let eligible = current
-            && if reclaim {
-                self.reclaim_stop == Some(claim)
-                    && self
-                        .candidate(instance, self.elapsed(), false)
-                        .reclaimable()
-                    && self.reclaims.iter().any(|tx| !tx.is_closed())
-            } else {
-                self.idle_eligible(instance)
-            };
+        let idle = current && idle && self.idle_eligible(instance);
+        // Outside a resume round reclaim can have queued this sample first.
+        // Keep both reasons even when the idle decision arrives second.
+        if let Some(Intent::Maintenance { idle: queued, .. }) = self
+            .pending
+            .values_mut()
+            .find(|i| matches!(i, Intent::Maintenance {claim: c, ..} if *c == claim))
+        {
+            *queued |= idle;
+            return;
+        }
+
+        let attached = self.reclaim_stop == Some(claim);
+        if attached {
+            self.reclaims.retain(|tx| !tx.is_closed());
+        }
+        let reclaim = attached
+            && current
+            && !self.reclaims.is_empty()
+            && self
+                .candidate(instance, self.elapsed(), false)
+                .reclaimable();
         let duplicate = self
             .pending
             .values()
-            .any(|i| matches!(i,Intent::Maintenance{claim:c,..} if c.birth==claim.birth));
-        if !eligible
-            || duplicate
-            || self
+            .any(|i| matches!(i, Intent::Maintenance { claim: c, .. } if c.birth == claim.birth));
+        let eligible = (idle || reclaim)
+            && !duplicate
+            && self
                 .pending
                 .values()
                 .filter(|i| matches!(i, Intent::Maintenance { .. }))
                 .count()
-                >= MAILBOX
-        {
-            if reclaim && self.reclaim_stop == Some(claim) {
-                self.reclaim_stop = None;
-                self.end_reclaims();
-            }
+                < MAILBOX;
+        if attached && (!reclaim || !eligible) {
+            self.reclaim_stop = None;
+            self.end_reclaims();
+        }
+        if !eligible {
             return;
         }
         if self.reserve(
@@ -2239,7 +2263,7 @@ impl Actor {
             Intent::Maintenance {
                 instance: instance.into(),
                 claim,
-                reclaim,
+                idle,
             },
         ) {
             let due = self.stop_for(instance, true, Some(claim));
@@ -2409,22 +2433,9 @@ impl Actor {
         }
     }
 
-    /// Resume can have acted on this exact sample before the reclaim
-    /// subscriber is visited. Follow that stop through admission and settlement.
-    fn join_maintenance(&mut self, claim: Claim) -> bool {
-        for intent in self.pending.values_mut() {
-            if let Intent::Maintenance {
-                claim: sample,
-                reclaim,
-                ..
-            } = intent
-                && *sample == claim
-            {
-                *reclaim = true;
-                self.reclaim_stop = Some(claim);
-                return true;
-            }
-        }
+    /// A resume round can already have submitted a stop for this sample.
+    /// Queued reasons are combined in maintain, before a stop has a due.
+    fn join_issued_stop(&mut self, claim: Claim) -> bool {
         for (&due, record) in &self.records {
             if matches!(record.purpose,Purpose::Stop{maintenance:Some(sample),..} if sample==claim)
             {
@@ -2444,11 +2455,11 @@ impl Actor {
         }
         self.reclaim_sample = None;
         if leases == Some(0) {
-            if self.join_maintenance(claim) {
+            if self.join_issued_stop(claim) {
                 return;
             }
             self.reclaim_stop = Some(claim);
-            self.maintain(instance, claim, true);
+            self.maintain(instance, claim, false);
         } else {
             self.end_reclaims();
         }
@@ -2689,7 +2700,7 @@ impl Actor {
                     for op in expired {
                         self.finish_use(op, UseReply::Failed(NetCode::NotReady));
                     }
-                    self.arm_ready(now);
+                    self.arm_ready();
                 }
                 Timer::Poll => {
                     if self.ready.is_some() {

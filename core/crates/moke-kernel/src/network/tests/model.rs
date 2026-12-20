@@ -1605,6 +1605,9 @@ async fn reviewed_dial_keeps_the_original_readiness_budget() {
         l.reply("Status", running(0));
         assert_eq!(l.count("OpenDial") - before, usize::from(at < 20));
         if at < 20 {
+            // The readiness budget no longer applies to the submitted dial.
+            l.advance_clock(1);
+            assert!(poll(&mut job).is_pending());
             let last = *l.bridge.find(is("OpenDial")).last().unwrap();
             l.bridge.reply(last, dial("reviewed"));
             l.pump();
@@ -1734,5 +1737,120 @@ async fn a_submitted_diagnostic_belongs_to_its_instance() {
         assert!(!l.lanes[0].0.m.expired);
         l.reply("DialError", answer());
         assert_eq!(l.lanes[0].0.m.expired, !matches!(after, Revoke | Replace));
+    }
+}
+
+// A's stale reply is still in the wrapper while B replaces the only wakeup.
+// Suspend can retire the idle instance without changing A's generation.
+async fn review_after_idle_stop(full: bool) {
+    let mut l = Lab::new();
+    l.running();
+    let net = l.net.clone();
+    let mut a = begin(async move { net.devices("t").await });
+    l.pump();
+    l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+    l.reply("Status", running(0));
+    l.advance_clock(5);
+    let b = l.dial("t");
+    l.pump();
+    assert!(
+        l.lanes[0]
+            .0
+            .timers
+            .contains(&(Duration::from_secs(25), actor::Timer::ReadyDeadline))
+    );
+    drop(b);
+    l.pump();
+    l.reply("Status", running(0));
+    l.advance(61, true);
+    let net = l.net.clone();
+    let mut resume = begin(async move { net.resumed(vec!["t".into()]).await });
+    l.pump();
+    l.reply("Status", running(0));
+    assert_eq!(poll(&mut resume), Poll::Ready(vec![true]));
+    l.ok("Stop");
+    assert!(l.lanes[0].0.m.instance("t").is_none());
+
+    l.advance_clock(14);
+    let _busy = full.then(|| l.full());
+    assert!(poll(&mut a).is_pending());
+    l.pump();
+    assert_eq!(l.count("StartNode"), if full { 1 } else { 2 });
+    assert!(poll(&mut a).is_pending());
+    l.advance_clock(1);
+    assert!(matches!(poll(&mut a), Poll::Ready(Err(NetCode::NotReady))));
+    if full {
+        l.reply("OpenDial", dial("free"));
+        assert_eq!(l.count("StartNode"), 1);
+    } else {
+        l.ok("StartNode");
+        assert!(!l.lanes[0].0.m.instance("t").unwrap().unsettled());
+    }
+    assert_eq!(l.count("Peers"), 0);
+    assert!(l.lanes[0].0.drained());
+}
+
+#[tokio::test]
+async fn reviewed_deadline_precedes_a_late_start() {
+    review_after_idle_stop(false).await;
+}
+
+#[tokio::test]
+async fn reviewed_deadline_precedes_a_late_slot() {
+    review_after_idle_stop(true).await;
+}
+
+#[tokio::test]
+async fn cancelling_reclaim_preserves_only_independent_reasons_to_stop() {
+    // Resume decides idle first. On an ordinary sample reclaim goes first.
+    for (idle, another, resuming) in [
+        (true, false, true),
+        (false, false, true),
+        (true, true, true),
+        (false, true, true),
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let mut l = Lab::new();
+        l.running();
+        if idle {
+            l.advance(61, true);
+        }
+        let net = l.net.clone();
+        let mut resume =
+            resuming.then(|| begin(async move { net.resumed(vec!["t".into()]).await }));
+        l.pump();
+        let reclaim = || {
+            let rt = l.net.runtime().unwrap();
+            begin(async move { crate::network::reap::reclaim(&rt, "q").await })
+        };
+        let mut first = reclaim();
+        let mut second = another.then(reclaim);
+        l.pump();
+        let _full = l.full();
+        l.reply("Status", running(0));
+        if let Some(job) = &mut resume {
+            assert_eq!(poll(job), Poll::Ready(vec![true]));
+        }
+        assert_eq!(l.count("Stop"), 0);
+        assert!(
+            poll(&mut first).is_pending(),
+            "idle={idle}, another={another}, resume={resuming}"
+        );
+        drop(first);
+        l.reply("OpenDial", dial("free"));
+        assert_eq!(l.count("Stop"), usize::from(idle || another));
+        if let Some(job) = &mut second {
+            assert!(poll(job).is_pending());
+        }
+        if idle || another {
+            l.ok("Stop");
+        }
+        if let Some(job) = &mut second {
+            assert!(poll(job).is_ready());
+        }
+        assert!(l.lanes[0].0.drained());
     }
 }
