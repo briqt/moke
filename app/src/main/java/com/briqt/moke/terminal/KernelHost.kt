@@ -319,6 +319,20 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
         /** A local descriptor an answer handed over, until the kernel takes it. */
         @Volatile var handed: AutoCloseable? = null
+
+        suspend fun respond(response: HostAnswer, release: () -> Unit, send: suspend () -> Decision): Decision {
+            // Abandonment can immediately make the request disposable. Register
+            // local cleanup first, since no handoff will return these resources.
+            val abandoned = ticket != null && response !is HostAnswer.Ticket ||
+                relay != null && response !is HostAnswer.Relay ||
+                handed != null && response !is HostAnswer.File && response !is HostAnswer.Attempt
+            if (abandoned) release()
+            val decision = send()
+            if (!abandoned && decision == Decision.INVALID && (handed != null || ticket != null || relay != null)) {
+                release()
+            }
+            return decision
+        }
     }
     internal class WorkTable(clock: () -> ULong = { SystemClock.elapsedRealtime().toULong() }) {
         private val trust = com.briqt.moke.data.kernel.TrustGate(clock)
@@ -461,12 +475,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 if (file) HostAnswer.Failed else owner?.failed(failure, op.serial) ?: HostAnswer.Failed
             }
             work.close(op)
-            val decision = kernel.answerHost(item.id, response)
+            val decision = task.respond(response, { release(item.id) }) { kernel.answerHost(item.id, response) }
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
             if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
-            // Only an accepted or refused offer leads to a handoff notice.
-            if (task.handed != null && (decision == Decision.INVALID ||
-                    response !is HostAnswer.File && response !is HostAnswer.Attempt)) release(item.id)
             reclaims.answered(op, response, decision)
         }
     }
@@ -629,6 +640,11 @@ internal interface FileRequests {
      * the descriptor with [hand] as its last step; the host closes it unless the kernel takes it over.
      */
     suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer
+}
+
+internal fun <T> registerOffer(value: T, offer: (T) -> Unit, live: () -> Boolean) {
+    offer(value)
+    check(live())
 }
 
 /** Relays held by the requests that opened them. */
@@ -847,8 +863,7 @@ internal class HostAttempt(
                 }
                 is HostRequest.Gateway -> {
                     val opened = app.networks.openDial(requireNotNull(route.network), authorization(), fileRoot)
-                    offer(opened)
-                    check(live())
+                    registerOffer(opened, offer, ::live)
                     ticket = opened
                     HostAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
                 }
@@ -948,8 +963,7 @@ private suspend fun HostAttempt.answerMosh(
         }
         is HostRequest.RelayOpen -> {
             val relay = app.networks.openRelay(network, auth, request.target)
-            relays.keep(relay)
-            check(auth.live())
+            registerOffer(relay, relays::keep, auth.live)
             HostAnswer.Relay(resource, relay.localPort.toUShort())
         }
         is HostRequest.RelayStart -> {
