@@ -11,7 +11,6 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
-import com.termux.terminal.TerminalSession
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
@@ -62,9 +61,8 @@ internal class KernelMoshTransport(
         LocaleManager.localizedContext(app).getString(id).replace("%1\$d", placeholder).replace("%1\$s", placeholder)
 
     private fun moshText(): MoshText {
-        val status = TerminalSession.statusText
         return MoshText(
-            failed = status.connectFailed("{reason}"),
+            failed = TerminalStatusText.connectFailed(app, "{reason}"),
             unavailable = app.localized(R.string.mosh_unavailable),
             serverMissing = app.localized(R.string.mosh_server_missing),
             bootstrapTimeout = app.localized(R.string.mosh_bootstrap_timeout, BOOTSTRAP_TIMEOUT_SECONDS),
@@ -78,7 +76,6 @@ internal class KernelMoshTransport(
     }
 
     override fun text(): TerminalText {
-        val status = TerminalSession.statusText
         val errors = mapOf(
             "Auth" to R.string.ssh_auth_failed, "Protocol" to R.string.ssh_protocol_error,
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
@@ -87,9 +84,9 @@ internal class KernelMoshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
-        ).mapValues { status.connectFailed(app.localized(it.value)) }
-        return TerminalText("", status.connectFailed(app.localized(R.string.session_connect_failed)), errors,
-            app.sshDisconnectText(null), status.sessionEnded(0), status.sessionEnded(1), "",
+        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
+        return TerminalText("", TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
+            app.sshDisconnectText(null), TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "",
             template(R.string.term_session_ended_code, "{code}"), template(R.string.term_session_ended_signal, "{signal}"))
     }
 

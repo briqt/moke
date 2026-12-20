@@ -9,7 +9,6 @@ import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CoroutineScope
 
 internal fun Context.sshDisconnectText(reason: String?): String {
@@ -56,7 +55,6 @@ internal class KernelSshTransport(
             jumpHost?.let { app.localized(R.string.ssh_via_jump, it.host) },
             network?.let { app.localized(R.string.net_via, it.name) },
         ).joinToString("\r\n")
-        val status = TerminalSession.statusText
         val errors = mapOf(
             "Auth" to R.string.ssh_auth_failed, "Protocol" to R.string.ssh_protocol_error,
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
@@ -65,9 +63,9 @@ internal class KernelSshTransport(
             "Cancelled" to R.string.tailscale_ssh_auth_cancelled,
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
-        ).mapValues { status.connectFailed(app.localized(it.value)) }
-        return TerminalText(connecting, status.connectFailed(app.localized(R.string.session_connect_failed)), errors, app.sshDisconnectText(null),
-            status.sessionEnded(0), status.sessionEnded(1),
+        ).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
+        return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors, app.sshDisconnectText(null),
+            TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1),
             com.briqt.moke.LocaleManager.localizedContext(app).getString(R.string.startup_command_exited)
                 .replace("%1\$s", "{command}").replace("%2\$d", "{code}"), "", "")
     }

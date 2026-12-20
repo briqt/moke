@@ -11,7 +11,6 @@ import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
 import com.briqt.moke.terminal.attach.AttachmentBarrier
-import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -669,7 +668,7 @@ internal class HostAttempt(
         val known = network != null || cause.routeUnavailable() != null ||
             cause is SshIdentityException || cause is TailscaleSshAuthException
         if (!known) return HostAnswer.Failed
-        val line = TerminalSession.statusText.connectFailed(cause.connectFailureText(app))
+        val line = TerminalStatusText.connectFailed(app, cause.connectFailureText(app))
         return HostAnswer.Failure(line, network?.code)
     }
 
@@ -756,7 +755,7 @@ internal class HostAttempt(
                     val verdict = verifier.verifyFingerprint(h.host, h.port, key, waiter, ::live)
                     if (verdict != SshHostKeyVerdict.TRUST) {
                         note(resource, SshIdentityException(notice.orEmpty()))
-                        notice = notice?.let { TerminalSession.statusText.connectFailed(it) }
+                        notice = notice?.let { TerminalStatusText.connectFailed(app, it) }
                     }
                     HostAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
                 }

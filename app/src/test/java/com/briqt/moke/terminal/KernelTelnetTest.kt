@@ -8,7 +8,6 @@ import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
-import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
@@ -82,7 +81,7 @@ class KernelTelnetTest {
             assertNull(app.knownHosts.stored(KnownHosts.idOf(behind.host, behind.port)))
             viaJump.session.write("exit\r")
             until("remote exit") { !viaJump.alive.value }
-            shows(viaJump, TerminalSession.statusText.sessionEnded(0))
+            shows(viaJump, TerminalStatusText.sessionEnded(app, 0))
 
             // A character set chosen before the first byte decodes the greeting.
             val plain = app.sessions.open(direct.summary(), networkEpoch = 0, ephemeral = true)

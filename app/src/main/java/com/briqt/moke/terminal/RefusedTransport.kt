@@ -14,7 +14,7 @@ import com.termux.terminal.TerminalSession
  * 绝不退回直连。界面沿用连接失败的出路（编辑主机等）。内核不接纳时，同一句话以静态提示显示，出路不变。
  */
 internal open class RefusedTransport(context: Context, reason: String) : KernelTerminal(context) {
-    private val line = TerminalSession.statusText.connectFailed(reason)
+    private val line = TerminalStatusText.connectFailed(context, reason)
     override val owner = KernelOwner()
 
     override fun text() = TerminalText("", line, emptyMap(), "", "", "", "", "", "")

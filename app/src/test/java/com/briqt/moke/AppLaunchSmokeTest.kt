@@ -16,11 +16,13 @@ import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.Kernel
 import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KernelSeed
 import com.briqt.moke.terminal.RefusedTransport
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.TerminalStatusText
 import com.briqt.moke.ui.finishTerminalApplication
 import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.yield
@@ -36,11 +38,13 @@ import com.briqt.moke.diag.CrashStorage
 import com.briqt.moke.ui.MokeViewModel
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -233,11 +237,19 @@ class AppLaunchSmokeTest {
         }
         app.kernelHost.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
         val source = sessions.open(host.summary(), refusal = "unavailable", networkEpoch = 0, ephemeral = true)
+        var observedAtEnd: Pair<Boolean, RecoveryKind?>? = null
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+            source.alive.collect { isAlive ->
+                if (!isAlive && observedAtEnd == null) {
+                    observedAtEnd = source.connectFailed.value to source.recovery.value?.kind
+                }
+            }
+        }
         try {
             source.session.updateSize(80, 24, 8, 16)
             val screen = source.session.emulator as KernelScreen
             screen.viewport(1, 0, 0f)
-            val line = TerminalSession.statusText.connectFailed("unavailable")
+            val line = TerminalStatusText.connectFailed(app, "unavailable")
             // The leading line break leaves the first row empty; nothing else is written.
             until("failure line drawn") {
                 screen.frame(1, 0, 0f, -1, -1, -1, -1, null, null)?.let { screen.displayed(it) }
@@ -245,6 +257,7 @@ class AppLaunchSmokeTest {
                     .map { it.index to it.value } == listOf(1 to line)
             }
             until("session ended") { !source.alive.value }
+            assertEquals(true to RecoveryKind.EDIT_HOST, observedAtEnd)
             assertTrue(source.connectFailed.value)
             assertEquals(RecoveryKind.EDIT_HOST, source.recovery.value?.kind)
             assertEquals(-1, source.session.exitStatus)
@@ -259,11 +272,58 @@ class AppLaunchSmokeTest {
             sessions.close(source.id)
             assertNull(sessions.tmux.create(source, "work"))
         } finally {
+            observer.cancel()
             sessions.close(source.id)
             until("refused terminal reclaimed") { app.kernelHost.idle }
             app.kernelHost.finishApplication()
             app.kernelHost.storeRequests = null
             io.cancel()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `session end sets connectFailed and default recovery before alive turns false without affecting engine failure`() {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val sessions = app.sessions
+        val host = Host(id = "order-check", host = "host.example").summary()
+
+        val failed = sessions.open(host, refusal = "unavailable", networkEpoch = 0, ephemeral = true)
+        var observedOnFailure: Pair<Boolean, RecoveryKind?>? = null
+        val failureObserver = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+            failed.alive.collect { isAlive ->
+                if (!isAlive && observedOnFailure == null) {
+                    observedOnFailure = failed.connectFailed.value to failed.recovery.value?.kind
+                }
+            }
+        }
+        try {
+            failed.session.onProjectedEnd(-1)
+            assertFalse(failed.alive.value)
+            assertEquals(true to RecoveryKind.EDIT_HOST, observedOnFailure)
+        } finally {
+            failureObserver.cancel()
+            sessions.close(failed.id)
+        }
+
+        val preset = sessions.open(host, refusal = "unavailable", networkEpoch = 0, ephemeral = true)
+        try {
+            preset.recovery.value = NetworkRecovery(RecoveryKind.USE_SSH)
+            preset.session.onProjectedEnd(-1)
+            assertTrue(preset.connectFailed.value)
+            assertEquals(RecoveryKind.USE_SSH, preset.recovery.value?.kind)
+        } finally {
+            sessions.close(preset.id)
+        }
+
+        val engineBroken = sessions.open(host, refusal = "unavailable", networkEpoch = 0, ephemeral = true)
+        try {
+            engineBroken.session.onEngineFailure()
+            assertFalse(engineBroken.alive.value)
+            assertTrue(engineBroken.controller.engineFailed.value)
+            assertFalse(engineBroken.connectFailed.value)
+            assertNull(engineBroken.recovery.value)
+        } finally {
+            sessions.close(engineBroken.id)
         }
     }
 
@@ -273,25 +333,15 @@ class AppLaunchSmokeTest {
         val busy = object : RefusedTransport(app, "unavailable") {
             override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed) = Admission.BUSY
         }
-        var finished = 0
-        var failures = 0
-        val controller = TerminalController(app, onFinished = { finished++ })
+        val exitCodes = mutableListOf<Int>()
+        val controller = TerminalController(app, onFinished = { exitCodes += it })
         val session = TerminalSession(busy, 2000, controller, busy)
-        // As the session manager installs it: this is where the page learns of the failure.
-        session.sessionStatusText = object : TerminalSession.StatusText {
-            override fun connectFailed(reason: String): String {
-                failures++
-                return TerminalSession.statusText.connectFailed(reason)
-            }
-            override fun sessionEnded(exitCode: Int): String = TerminalSession.statusText.sessionEnded(exitCode)
-        }
         try {
             session.updateSize(80, 24, 8, 16)
-            until("session ended") { finished > 0 }
+            until("session ended") { exitCodes.isNotEmpty() }
             until("admission released") { app.kernelHost.idle }
-            assertEquals(TerminalSession.statusText.connectFailed("unavailable"), controller.staticNotice.value)
-            assertEquals(1, failures)
-            assertEquals(1, finished)
+            assertEquals(TerminalStatusText.connectFailed(app, "unavailable"), controller.staticNotice.value)
+            assertEquals(listOf(-1), exitCodes)
             assertEquals(-1, session.exitStatus)
             assertFalse(controller.engineFailed.value)
         } finally {

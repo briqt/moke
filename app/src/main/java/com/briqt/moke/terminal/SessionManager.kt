@@ -233,6 +233,10 @@ class SessionManager internal constructor(
             context = appContext,
             onFinished = { exitCode ->
                 val session = created
+                if (session != null && exitCode < 0 && !session.controller.engineFailed.value) {
+                    session.connectFailed.value = true
+                    if (session.recovery.value == null) session.recovery.value = NetworkRecovery(RecoveryKind.EDIT_HOST)
+                }
                 if (session != null && BackgroundKeepalive.shouldMarkEndedInBackground(
                         dataReady = session.dataReady.value,
                         closedByUser = session.isClosedByUser,
@@ -282,14 +286,6 @@ class SessionManager internal constructor(
             customPrefix = prefix, keepAliveEligible = keepAliveEligible,
         )
         created = ts
-        session.sessionStatusText = object : TerminalSession.StatusText {
-            override fun connectFailed(reason: String): String {
-                ts.connectFailed.value = true
-                if (ts.recovery.value == null) ts.recovery.value = NetworkRecovery(RecoveryKind.EDIT_HOST)
-                return TerminalSession.statusText.connectFailed(reason)
-            }
-            override fun sessionEnded(exitCode: Int): String = TerminalSession.statusText.sessionEnded(exitCode)
-        }
         val onUp: () -> Unit = {
             ts.dataReadyAtElapsedMs = SystemClock.elapsedRealtime()
             ts.dataReady.value = true

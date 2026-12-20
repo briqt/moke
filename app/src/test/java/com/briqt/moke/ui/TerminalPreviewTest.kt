@@ -17,6 +17,7 @@ import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KernelTerminal
+import com.briqt.moke.terminal.TerminalStatusText
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.briqt.moke.terminal.sftp.DirectoryPreviewException
@@ -100,8 +101,8 @@ class TerminalPreviewTest {
     @Test fun genericTerminalFailuresAreDisplayedOnce() {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val generic = app.localized(R.string.session_connect_failed)
-        assertEquals(generic, TerminalSession.statusText.connectFailed(generic))
-        assertEquals(app.localized(R.string.term_connect_failed, "detail"), TerminalSession.statusText.connectFailed("detail"))
+        assertEquals(generic, TerminalStatusText.connectFailed(app, generic))
+        assertEquals(app.localized(R.string.term_connect_failed, "detail"), TerminalStatusText.connectFailed(app, "detail"))
     }
 
     @Test fun filesRetryRechecksTheStoredRouteAndReopensOnlyTheFailedFile(): Unit = runBlocking {

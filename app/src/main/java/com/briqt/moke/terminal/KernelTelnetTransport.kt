@@ -11,7 +11,6 @@ import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
-import com.termux.terminal.TerminalSession
 
 /** Settings a Telnet session applies at once, also while it is connecting. */
 interface TelnetControls {
@@ -45,7 +44,6 @@ internal class KernelTelnetTransport(
             jumpHost?.let { app.localized(R.string.ssh_via_jump, it.host) },
             network?.let { app.localized(R.string.net_via, it.name) },
         ).joinToString("\r\n")
-        val status = TerminalSession.statusText
         val connection = mapOf(
             "Timeout" to R.string.net_err_timeout, "Refused" to R.string.net_err_target_refused,
             "Unreachable" to R.string.net_err_target_unreachable, "UnknownHost" to R.string.ssh_unknown_host,
@@ -58,10 +56,10 @@ internal class KernelTelnetTransport(
             "TimedOut" to R.string.tailscale_ssh_auth_timed_out,
             "Rejected" to R.string.tailscale_ssh_auth_rejected,
         )
-        val errors = (connection + jump).mapValues { status.connectFailed(app.localized(it.value)) }
-        return TerminalText(connecting, status.connectFailed(app.localized(R.string.session_connect_failed)), errors,
+        val errors = (connection + jump).mapValues { TerminalStatusText.connectFailed(app, app.localized(it.value)) }
+        return TerminalText(connecting, TerminalStatusText.connectFailed(app, app.localized(R.string.session_connect_failed)), errors,
             app.localized(R.string.telnet_connection_lost, app.localized(R.string.telnet_connection_closed)),
-            status.sessionEnded(0), status.sessionEnded(1), "", "", "")
+            TerminalStatusText.sessionEnded(app, 0), TerminalStatusText.sessionEnded(app, 1), "", "", "")
     }
 
     override fun setCharset(charset: TelnetCharset) {
