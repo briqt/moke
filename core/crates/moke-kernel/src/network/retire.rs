@@ -32,7 +32,7 @@ pub(super) enum Call {
 pub(super) enum Waiter {
     Caller(oneshot::Sender<Retired>),
     /// A login waits for the retirement before it starts a new identity.
-    Login,
+    Login(u64),
 }
 
 struct Probe {
@@ -46,14 +46,12 @@ struct Probe {
 
 #[derive(Default)]
 pub(super) struct RetireRun {
-    pub(super) waiters: Vec<(Waiter, Option<Duration>)>,
+    pub(super) waiters: Vec<(Waiter, Duration)>,
     overdue: Option<u64>,
     inflight: Option<u64>,
     /// R3: whether node state exists on disk.
     state: Option<bool>,
     config: Option<Config>,
-    /// End of the foreground drain budget, in runnable time.
-    drain_until: Option<Duration>,
     settle_until: Option<Duration>,
     draining: bool,
     zero: bool,
@@ -77,8 +75,11 @@ impl Actor {
             let _ = reply.send(Retired::Unfinished);
             return;
         }
-        self.retire.waiters.push((Waiter::Caller(reply), None));
-        self.retire_budget();
+        if self.retire.waiters.len() >= super::actor::MAILBOX {
+            let _ = reply.send(Retired::Unfinished);
+        } else {
+            self.wait_retire(Waiter::Caller(reply));
+        }
         if let Some(config) = config {
             if self.m.kind != config.kind()
                 && self.m.instances.is_empty()
@@ -153,7 +154,11 @@ impl Actor {
         for due in orphans {
             self.step(due, Event::Revoke { waiter_left: false }, None, None);
         }
-        let revokers = self.rt.table.lock().unwrap().revoke_network(&self.id);
+        let revokers = {
+            let mut table = self.rt.table.lock().unwrap();
+            table.cancel_network(&self.gates);
+            table.revoke_network(&self.id)
+        };
         for (_, revoke) in revokers {
             revoke();
         }
@@ -163,38 +168,29 @@ impl Actor {
         self.drive_retire();
     }
 
-    /// A new foreground wait begins.
-    pub(super) fn retire_budget(&mut self) {
-        self.retire.drain_until = Some(self.runnable() + DRAIN_BUDGET);
+    pub(super) fn wait_retire(&mut self, waiter: Waiter) {
+        let until = self.runnable() + DRAIN_BUDGET;
+        self.retire.waiters.push((waiter, until));
+        self.expire_drains();
     }
 
-    /// A shared drain must never lend one caller another caller's budget.
+    /// Timers and receipts may be ready together. Check the absolute time
+    /// before accepting a result, even on the transition out of draining.
     pub(super) fn expire_drains(&mut self) {
-        if !self.m.retire.is_some_and(|r| r.stage == RStage::Drain) {
-            return;
-        }
         let now = self.runnable();
-        let mut login = false;
-        let mut next = None;
-        for (waiter, deadline) in std::mem::take(&mut self.retire.waiters) {
-            let until = deadline.unwrap_or(now + DRAIN_BUDGET);
+        let mut expired = Vec::new();
+        for (waiter, until) in std::mem::take(&mut self.retire.waiters) {
             if now >= until {
-                match waiter {
-                    Waiter::Caller(tx) => {
-                        let _ = tx.send(Retired::Unfinished);
-                    }
-                    Waiter::Login => login = true,
-                }
+                expired.push(waiter);
             } else {
-                next = Some(next.map_or(until, |d: Duration| d.min(until)));
-                self.retire.waiters.push((waiter, Some(until)));
+                self.retire.waiters.push((waiter, until));
             }
         }
-        if let Some(until) = next {
-            self.after(until - now, Timer::DrainDeadline);
+        if let Some(next) = self.retire.waiters.iter().map(|w| w.1).min() {
+            self.after(next - now, Timer::DrainDeadline);
         }
-        if login {
-            self.login_retire_done(Retired::Unfinished);
+        for waiter in expired {
+            self.answer_retire(waiter, Retired::Unfinished);
         }
     }
 
@@ -236,15 +232,13 @@ impl Actor {
     /// Plans and sends the next retirement call, moving through every stage
     /// whose condition already holds.
     pub(super) fn drive_retire(&mut self) {
+        self.expire_drains();
         if self.retire.overdue.is_some() {
             return self.stall();
         }
         if self.retire.probe.is_some() || self.retire.inflight.is_some() || self.m.retire.is_none()
         {
             return;
-        }
-        if self.retire.drain_until.is_none() {
-            self.retire.drain_until = Some(self.runnable() + DRAIN_BUDGET);
         }
         loop {
             let retired = self.m.retire.map_or(0, |r| r.retired);
@@ -267,7 +261,6 @@ impl Actor {
                     self.retire.inflight = Some(due);
                 }
                 Step::Drain => {
-                    self.expire_drains();
                     // Records settle on their own and drive again; the
                     // leases are sampled once none is left.
                     if !self.outstanding(retired) && !self.retire.draining {
@@ -371,7 +364,6 @@ impl Actor {
                     self.state = None;
                     self.retire.zero = false;
                     self.retire.draining = false;
-                    self.retire.drain_until = None;
                     self.retire.settle_until = None;
                     self.retire_reply(Retired::Cleared { logged_out });
                 }
@@ -449,7 +441,7 @@ impl Actor {
 
     pub(super) fn drain_wait(&mut self) {
         let now = self.runnable();
-        match self.retire.drain_until {
+        match self.retire.waiters.iter().map(|w| w.1).max() {
             Some(until) if now < until => {
                 let pause = self.retire.pause.max(Duration::from_millis(50));
                 self.retire.pause = (pause * 2).min(Duration::from_secs(1));
@@ -462,34 +454,29 @@ impl Actor {
     /// The retirement goes on in the background; waiting callers learn it
     /// is unfinished.
     pub(super) fn stall(&mut self) {
-        let waiters = std::mem::take(&mut self.retire.waiters);
-        let mut login = false;
-        for (waiter, _) in waiters {
-            match waiter {
-                Waiter::Caller(tx) => {
-                    let _ = tx.send(Retired::Unfinished);
-                }
-                Waiter::Login => login = true,
+        self.retire_reply(Retired::Unfinished);
+    }
+
+    fn answer_retire(&mut self, waiter: Waiter, result: Retired) {
+        match waiter {
+            Waiter::Caller(tx) => {
+                let _ = tx.send(result);
             }
-        }
-        if login {
-            self.login_retire_done(Retired::Unfinished);
+            Waiter::Login(attempt) => self.login_retire_done(attempt, result),
         }
     }
 
     fn retire_reply(&mut self, result: Retired) {
-        let waiters = std::mem::take(&mut self.retire.waiters);
-        let mut login = false;
-        for (waiter, _) in waiters {
-            match waiter {
-                Waiter::Caller(tx) => {
-                    let _ = tx.send(result);
-                }
-                Waiter::Login => login = true,
-            }
-        }
-        if login {
-            self.login_retire_done(result);
+        let now = self.runnable();
+        for (waiter, until) in std::mem::take(&mut self.retire.waiters) {
+            self.answer_retire(
+                waiter,
+                if now >= until {
+                    Retired::Unfinished
+                } else {
+                    result
+                },
+            );
         }
     }
 
@@ -515,7 +502,7 @@ impl Actor {
                 return;
             }
             let probe = self.retire.probe.take().unwrap();
-            if !probe.failed && self.m.absent(probe.state, probe.marker) {
+            if !probe.failed && !self.writing_marker() && self.m.absent(probe.state, probe.marker) {
                 self.m.revoke(probe.local_only);
                 self.m.retire = None;
                 self.recheck_waiting();

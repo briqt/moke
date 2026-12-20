@@ -96,7 +96,17 @@ pub(crate) async fn reclaim(rt: &Arc<Runtime>, except: &str) {
             continue;
         }
         let (tx, rx) = oneshot::channel();
-        if actor.now.send(Now::Reclaim { reply: tx }).is_ok() {
+        let Ok(slot) = actor.control_slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        if actor
+            .now
+            .send(Now::Reclaim {
+                reply: tx,
+                _slot: slot,
+            })
+            .is_ok()
+        {
             waits.push(rx);
         }
     }
@@ -170,7 +180,7 @@ fn send(rt: &Runtime, call: NetCall, settle: &mpsc::UnboundedSender<Settled>) ->
     let due = rt.next_due();
     let mut table = rt.table.lock().unwrap();
     if !rt.closing() {
-        table.send(&*rt.bridge, due, call, settle);
+        table.send(&*rt.bridge, due, call, settle, None);
     }
     due
 }

@@ -57,6 +57,10 @@ async fn closed_binding_cannot_create_an_executor() {
     let rt = r.net.runtime().unwrap();
     assert!(within(r.net.finish(NET_ROOT)).await);
     assert!(rt.actor("late").is_err());
+    assert_eq!(
+        within(rt.retire("late", None, 1, true)).await,
+        Retired::Unfinished
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -435,6 +439,10 @@ async fn seal_discards_the_callback_before_drain() {
 
 #[tokio::test(start_paused = true)]
 async fn e6_rejected_then_undelivered_returns_are_retried() {
+    within(rejected_then_undelivered()).await;
+}
+
+async fn rejected_then_undelivered() {
     use crate::control::{Admission, ReplyKind};
     let r = LedgerRig::new().await;
     r.put(proxy("p", 1));
@@ -625,4 +633,269 @@ async fn registration_and_live_sockets_have_distinct_owners() {
         ));
     }
     assert_eq!(*log.lock().unwrap(), [2, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_calls_observe_fences_and_cancellation_before_submission() {
+    let r = Rig::with(manual_open).await;
+    let lease = running_tailnet(&r).await;
+    r.put(proxy("q", 1));
+    let mut blocked = Vec::new();
+    for n in 1..=8 {
+        blocked.push(r.spawn_dial("q", 100 + n));
+        r.seen(n as usize + 1, is("OpenDial")).await;
+    }
+    for (id, cancel) in [("p", false), ("s", true)] {
+        r.put(proxy(id, 1));
+        let mut f = Box::pin(r.dial(id, 21));
+        pending(f.as_mut());
+        sync(&r, id).await;
+        if cancel {
+            drop(f);
+            sync(&r, id).await;
+        } else {
+            let net = r.net.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(net.fence("p")).unwrap());
+            let _fence = rx.recv_timeout(SHORT).unwrap();
+            r.bridge.reply(r.next(is("OpenDial")).await, dial("free"));
+            assert_eq!(timeout(SHORT, f).await.unwrap().unwrap_err(), NetCode::Busy);
+            assert_eq!(r.count(is("StartProxy")), 1);
+            blocked.push(r.spawn_dial("q", 200));
+            r.seen(10, is("OpenDial")).await;
+        }
+    }
+    for _ in 0..=MAILBOX {
+        let mut f = Box::pin(r.net.dial_error(&lease));
+        pending(f.as_mut());
+        sync(&r, "t").await;
+        drop(f);
+        assert_eq!(sync(&r, "t").await, 1);
+    }
+    r.bridge.reply(r.next(is("OpenDial")).await, dial("free"));
+    sync(&r, "q").await;
+    assert_eq!(r.count(is("StartProxy")), 1);
+    assert_eq!(r.count(is("DialError")), 0);
+    for task in blocked {
+        task.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacement_login_has_a_fresh_drain_deadline() {
+    let r = Rig::with(manual_open).await;
+    let lease = running_tailnet(&r).await;
+    let retired = r.spawn_retire("t", true);
+    r.seen(1, is("RetireWrite")).await;
+    sync(&r, "t").await;
+    let mut a = Box::pin(
+        r.net
+            .login_begin("t", 1, tailnet("t").prepared(), Secret::default()),
+    );
+    pending(a.as_mut());
+    sync(&r, "t").await;
+    advance(Duration::from_secs(4)).await;
+    r.net.login_end("t", 1);
+    assert_eq!(within(a).await, Err(NetCode::Cancelled));
+    let mut b = Box::pin(
+        r.net
+            .login_begin("t", 2, tailnet("t").prepared(), Secret::default()),
+    );
+    pending(b.as_mut());
+    sync(&r, "t").await;
+    assert_eq!(within(retired).await.unwrap(), Retired::Unfinished);
+    sync(&r, "t").await;
+    pending(b.as_mut());
+    drop(lease);
+    assert_eq!(timeout(SHORT, b).await.unwrap(), Ok(String::new()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_ends_when_the_instance_stops() {
+    let r = Rig::with(manual_open).await;
+    drop(running_tailnet(&r).await);
+    r.set_policy(|c| match c {
+        NetCall::Status { .. } | NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    });
+    let dial = r.spawn_dial("t", 33);
+    let status = r.next(is("Status")).await;
+    let mut login = Box::pin(
+        r.net
+            .login_begin("t", 2, tailnet("t").prepared(), Secret::new("k")),
+    );
+    pending(login.as_mut());
+    let stop = r.next(is("Stop")).await;
+    r.bridge.reply(status, running(0));
+    r.bridge.error(stop, "BUSY");
+    assert_eq!(within(login).await, Err(NetCode::Busy));
+    assert_eq!(
+        timeout(SHORT, dial).await.unwrap().unwrap().unwrap_err(),
+        NetCode::Busy
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_marker_cleanup_belongs_to_retirement() {
+    let r = Rig::with(|c| match c {
+        NetCall::MarkerWrite { .. } | NetCall::MarkerClear { .. } | NetCall::RetireWrite { .. } => {
+            None
+        }
+        c => manual_open(c),
+    })
+    .await;
+    drop(running_tailnet(&r).await);
+    let write = r.next(is("MarkerWrite")).await;
+    let first = r.spawn_retire("t", true);
+    let mark = r.next(is("RetireWrite")).await;
+    r.bridge.settle(write, Settle::Overdue);
+    r.bridge.reply(write, NetReply::Done);
+    sync(&r, "t").await;
+    assert_eq!(r.count(is("MarkerClear")), 0);
+    r.bridge.reply(mark, NetReply::Done);
+    let clear = r.next(is("MarkerClear")).await;
+    r.bridge.settle(clear, Settle::Overdue);
+    assert_eq!(within(first).await.unwrap(), Retired::Unfinished);
+    advance(Duration::from_secs(16)).await;
+    sync(&r, "t").await;
+    assert_eq!(r.count(is("MarkerClear")), 1);
+    assert_eq!(r.count(is("StateDelete")), 0);
+    r.bridge.reply(clear, NetReply::Done);
+    r.seen(1, is("RetireClear")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retiring_does_not_revoke_an_abandoned_candidate() {
+    let r = Rig::with(|c| match c {
+        NetCall::CancelDial { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    let ticket = running_tailnet(&r).await;
+    let root = r.holder(10, HolderKind::Session).root;
+    ticket.complete(false);
+    let cancel = r.next(is("CancelDial")).await;
+    let retired = r.spawn_retire("t", true);
+    r.seen(1, is("Evicted")).await;
+    assert!(r.revoked.lock().unwrap().is_empty());
+    assert!(!within(r.net.settled(root, SHORT)).await);
+    r.bridge.reply(cancel, NetReply::Done);
+    assert!(within(r.net.settled(root, SHORT)).await);
+    assert!(matches!(
+        within(retired).await.unwrap(),
+        Retired::Cleared { .. }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn sealing_drops_the_last_callback_outside_the_table() {
+    struct Observe(Arc<super::super::Runtime>, Arc<AtomicBool>);
+    impl Drop for Observe {
+        fn drop(&mut self) {
+            self.1
+                .store(self.0.table.try_lock().is_ok(), Ordering::SeqCst);
+        }
+    }
+    let r = Rig::with(|c| match c {
+        NetCall::OpenDial { .. } => Some(dial("d")),
+        c => routine(c),
+    })
+    .await;
+    r.put(proxy("p", 1));
+    let unlocked = Arc::new(AtomicBool::new(false));
+    let observe = Observe(r.net.runtime().unwrap(), unlocked.clone());
+    let holder = Holder {
+        revoke: Arc::new(move || {
+            let _ = &observe;
+        }),
+        ..r.holder(1, HolderKind::Session)
+    };
+    let root = holder.root;
+    let connection = within(
+        r.net
+            .open_dial(holder, r.grant("p"), None, &mut r.route("p")),
+    )
+    .await
+    .unwrap()
+    .complete(true);
+    sync(&r, "p").await;
+    r.net.seal_holder(root);
+    assert!(unlocked.load(Ordering::SeqCst));
+    drop(connection);
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_resume_sample_releases_the_reclaim_waiter() {
+    let r = Rig::with(manual_open).await;
+    drop(running_tailnet(&r).await);
+    r.seen(1, is("CancelDial")).await;
+    sync(&r, "t").await;
+    r.set_policy(|c| match c {
+        NetCall::Status { .. } | NetCall::Stop { .. } => None,
+        c => routine(c),
+    });
+    let rt = r.net.runtime().unwrap();
+    let mut reclaim = Box::pin(super::super::reap::reclaim(&rt, "q"));
+    pending(reclaim.as_mut());
+    let old = r.next(is("Status")).await;
+    let mut resume = Box::pin(r.net.resumed(vec!["t".into()]));
+    pending(resume.as_mut());
+    sync(&r, "t").await;
+    let mut login = Box::pin(
+        r.net
+            .login_begin("t", 2, tailnet("t").prepared(), Secret::new("k")),
+    );
+    pending(login.as_mut());
+    let stop = r.next(is("Stop")).await;
+    r.bridge.reply(old, running(0));
+    assert_eq!(within(resume).await, [false]);
+    r.net.login_end("t", 2);
+    assert_eq!(within(login).await, Err(NetCode::Cancelled));
+    r.bridge.reply(stop, NetReply::Done);
+    timeout(SHORT, reclaim).await.unwrap();
+    assert_eq!(r.count(is("Stop")), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_ready_waiter_keeps_its_budget() {
+    let r = Rig::with(|c| match c {
+        NetCall::Status { .. } => None,
+        NetCall::OpenDial { .. } => Some(dial("d")),
+        c => routine(c),
+    })
+    .await;
+    r.put(tailnet("t"));
+    let first = r.spawn_dial("t", 1);
+    let status = r.next(is("Status")).await;
+    advance(Duration::from_secs(18)).await;
+    let mut second = Box::pin(r.dial("t", 2));
+    pending(second.as_mut());
+    sync(&r, "t").await;
+    assert_eq!(
+        timeout(Duration::from_secs(3), first)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err(),
+        NetCode::NotReady
+    );
+    r.bridge.reply(status, running(0));
+    drop(timeout(SHORT, second).await.unwrap().unwrap());
+    assert_eq!(r.count(is("OpenDial")), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fence_between_the_receipt_and_handoff_returns_the_ticket() {
+    let r = Rig::with(manual_open).await;
+    r.put(proxy("p", 1));
+    let mut f = Box::pin(r.dial("p", 10));
+    pending(f.as_mut());
+    let open = r.next(is("OpenDial")).await;
+    r.bridge.reply(open, dial("held"));
+    sync(&r, "p").await;
+    let _fence = r.net.fence("p");
+    assert_eq!(within(f).await.unwrap_err(), NetCode::Busy);
+    r.seen(1, is("CancelDial")).await;
+    sync(&r, "p").await;
+    assert_eq!(r.count(is("CancelDial")), 1);
 }

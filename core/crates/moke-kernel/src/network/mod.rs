@@ -271,13 +271,13 @@ pub struct Bind {
 
 /// Stops the network's admissions until dropped.
 pub struct Fence {
-    to: Option<mpsc::UnboundedSender<Now>>,
+    gates: Option<Arc<Gates>>,
 }
 
 impl Drop for Fence {
     fn drop(&mut self) {
-        if let Some(to) = self.to.take() {
-            let _ = to.send(Now::Fence(false));
+        if let Some(gates) = self.gates.take() {
+            gates.fences.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -448,6 +448,8 @@ impl Network {
         if let Some(rt) = self.runtime()
             && let Ok(actor) = rt.actor(id)
         {
+            actor.gates.ended.fetch_max(attempt, Ordering::SeqCst);
+            rt.table.lock().unwrap().cancel_blocked();
             let _ = actor.now.send(Now::LoginEnd { attempt });
         }
     }
@@ -470,14 +472,14 @@ impl Network {
 
     /// Stops admissions to `id` until the returned fence drops.
     pub fn fence(&self, id: &str) -> Fence {
-        let to = self
-            .runtime()
-            .and_then(|rt| rt.actor(id).ok())
-            .map(|actor| actor.now);
-        if let Some(to) = &to {
-            let _ = to.send(Now::Fence(true));
-        }
-        Fence { to }
+        let gates = self.runtime().and_then(|rt| {
+            let actor = rt.actor(id).ok()?;
+            actor.gates.fences.fetch_add(1, Ordering::SeqCst);
+            rt.table.lock().unwrap().cancel_blocked();
+            let _ = actor.now.send(Now::Fence);
+            Some(actor.gates)
+        });
+        Fence { gates }
     }
 
     /// A dial ticket through the network of `grant` for `holder`.
@@ -524,17 +526,21 @@ impl Network {
         key: Secret,
     ) -> Result<(), NetCode> {
         let (tx, rx) = oneshot::channel();
-        let _slot = relay.slots.try_acquire().map_err(|_| NetCode::Busy)?;
-        relay
+        let rt = relay.runtime().ok_or(NetCode::Cancelled)?;
+        let actor = rt.actor(&relay.network)?;
+        let caller = rt.caller(&actor, Some(relay.root()), None)?;
+        actor
             .ops
             .try_send(Op::StartRelay {
+                work: caller.work.clone(),
                 due: relay.due,
                 port,
                 key,
                 reply: tx,
             })
             .map_err(|_| NetCode::Busy)?;
-        rx.await.unwrap_or(Err(NetCode::Cancelled))
+        rx.await.unwrap_or(Err(NetCode::Cancelled))?;
+        caller.check()
     }
 
     /// The literal address of `host` inside the network of `grant`.
@@ -569,23 +575,27 @@ impl Network {
         let rt = self.runtime()?;
         let actor = rt.actor(&lease.network).ok()?;
         let (tx, rx) = oneshot::channel();
-        let _slot = actor.slots.try_acquire().ok()?;
+        let caller = rt.caller(&actor, Some(lease.root()), None).ok()?;
         actor
             .ops
             .try_send(Op::DialError {
+                work: caller.work.clone(),
                 username: lease.username.clone(),
                 generation: lease.generation,
                 reply: tx,
             })
             .ok()?;
-        rx.await.ok().flatten()
+        let result = rx.await.ok().flatten();
+        caller.check().ok()?;
+        result
     }
 
     /// `root` registers no new record from now on; its registered records
     /// are revoked.
     pub fn seal_holder(&self, root: OperationId) {
         if let Some(rt) = self.runtime() {
-            rt.table.lock().unwrap().seal(root);
+            let removed = rt.table.lock().unwrap().seal(root);
+            drop(removed);
             for actor in rt.actors() {
                 let _ = actor.now.send(Now::Seal { root });
             }
@@ -642,7 +652,7 @@ pub(crate) struct Runtime {
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
-use due::Table;
+use due::{Gates, Table, Work};
 
 impl Runtime {
     fn start(bind: Bind, hold: ScopeHold) -> Arc<Self> {
@@ -750,6 +760,7 @@ impl Runtime {
 
     async fn finish(self: &Arc<Self>) -> bool {
         self.closing.store(true, Ordering::SeqCst);
+        self.table.lock().unwrap().close();
         self.rounds.lock().unwrap().close();
         let deadline = tokio::time::Instant::now() + FINISH_BUDGET;
         let mut pause = Duration::from_millis(50);
@@ -821,7 +832,15 @@ impl Runtime {
                 out.push(actor.live.borrow().clone());
                 continue;
             }
-            let _ = actor.now.send(Now::Refresh { config, reply: tx });
+            let Ok(slot) = actor.control_slots.clone().try_acquire_owned() else {
+                out.push(actor.live.borrow().clone());
+                continue;
+            };
+            let _ = actor.now.send(Now::Refresh {
+                config,
+                reply: tx,
+                _slot: slot,
+            });
             out.push(rx.await.unwrap_or_else(|_| actor.live.borrow().clone()));
         }
         out
@@ -859,11 +878,12 @@ impl Runtime {
         if !self.admitting() {
             return Err(NetCode::Busy);
         }
-        let _slot = actor.slots.try_acquire().map_err(|_| NetCode::Busy)?;
+        let caller = self.caller(&actor, None, Some(attempt))?;
         let (tx, mut rx) = mpsc::unbounded_channel();
         actor
             .ops
             .try_send(Op::Login(login::LoginOp {
+                work: caller.work.clone(),
                 attempt,
                 prepared: prepared.clone(),
                 auth_key,
@@ -897,7 +917,11 @@ impl Runtime {
                     };
                     let _ = actor.now.send(Now::LoginReviewed { attempt, fresh });
                 }
-                login::LoginReply::Done(result) => return result,
+                login::LoginReply::Done(result) => {
+                    let url = result?;
+                    caller.check()?;
+                    return Ok(url);
+                }
             }
         }
         Err(NetCode::Cancelled)
@@ -910,11 +934,8 @@ impl Runtime {
         epoch: u64,
         local_only: bool,
     ) -> Retired {
-        if self.closing() {
-            return Retired::Unfinished;
-        }
         let Ok(actor) = self.actor(id) else {
-            return Retired::Absent;
+            return Retired::Unfinished;
         };
         let (tx, rx) = oneshot::channel();
         let _ = actor.now.send(Now::Retire {
@@ -939,12 +960,8 @@ impl Runtime {
             return Err(NetCode::Busy);
         }
         let actor = self.actor(&grant.network)?;
-        let _slot = actor.slots.try_acquire().map_err(|_| NetCode::Busy)?;
-        let op = self.op.fetch_add(1, Ordering::Relaxed);
-        let _leave = Leave {
-            to: actor.now.clone(),
-            op,
-        };
+        let mut caller = self.caller(&actor, holder.as_ref().map(|h| h.root), None)?;
+        let op = caller.work.id;
         let mut grant = grant;
         let mut reviews = 0;
         let mut reclaimed = false;
@@ -975,6 +992,7 @@ impl Runtime {
             actor
                 .ops
                 .try_send(Op::Use(UseOp {
+                    work: caller.work.clone(),
                     op,
                     what: what.clone(),
                     grant: grant.clone(),
@@ -1010,7 +1028,11 @@ impl Runtime {
                         });
                     }
                     UseReply::Failed(code) => return Err(code),
-                    done => return Ok(done),
+                    done => {
+                        caller.check()?;
+                        caller.delivered = true;
+                        return Ok(done);
+                    }
                 }
             }
             return Err(NetCode::Cancelled);
@@ -1018,15 +1040,85 @@ impl Runtime {
     }
 }
 
-/// Tells the executor that the caller of `op` stopped waiting.
-struct Leave {
+/// A cancelled caller invalidates queued work before notifying its executor.
+/// The executor still owns the result of every submitted call.
+struct Caller<'a> {
+    rt: &'a Runtime,
+    work: Arc<Work>,
     to: mpsc::UnboundedSender<Now>,
-    op: u64,
+    delivered: bool,
 }
 
-impl Drop for Leave {
+impl Runtime {
+    fn caller(
+        &self,
+        actor: &ActorRef,
+        root: Option<OperationId>,
+        attempt: Option<u64>,
+    ) -> Result<Caller<'_>, NetCode> {
+        if self.closing() || actor.gates.fenced() {
+            return Err(NetCode::Busy);
+        }
+        let permit = actor
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| NetCode::Busy)?;
+        let work = Arc::new(Work {
+            id: self.op.fetch_add(1, Ordering::Relaxed),
+            root,
+            attempt,
+            gates: actor.gates.clone(),
+            cancelled: AtomicBool::new(false),
+            candidate: AtomicU64::new(0),
+            _permit: permit,
+        });
+        Ok(Caller {
+            rt: self,
+            work,
+            to: actor.now.clone(),
+            delivered: false,
+        })
+    }
+
+    fn cancel(&self, work: &Work) {
+        work.cancelled.store(true, Ordering::SeqCst);
+        let removed = {
+            let mut table = self.table.lock().unwrap();
+            table.cancel_blocked();
+            work.root
+                .and_then(|root| table.disconnected(root, work.candidate.load(Ordering::SeqCst)))
+        };
+        drop(removed);
+    }
+}
+
+impl Caller<'_> {
+    // A reply may sit in the channel while its recipient is suspended.
+    fn check(&self) -> Result<(), NetCode> {
+        if let Some(root) = self.work.root {
+            let table = self.rt.table.lock().unwrap();
+            let due = self.work.candidate.load(Ordering::SeqCst);
+            if table.sealed(root) || (due != 0 && !table.linked(root, due)) {
+                return Err(NetCode::Cancelled);
+            }
+        }
+        if self.work.gates.fenced() {
+            return Err(NetCode::Busy);
+        }
+        if self.rt.closing() || self.work.blocked() {
+            return Err(NetCode::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Caller<'_> {
     fn drop(&mut self) {
-        let _ = self.to.send(Now::Left { op: self.op });
+        if !self.delivered {
+            self.rt.cancel(&self.work);
+            let _ = self.to.send(Now::Left { op: self.work.id });
+        }
     }
 }
 

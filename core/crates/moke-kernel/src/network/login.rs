@@ -10,15 +10,18 @@ use super::Config;
 use super::Retired;
 use super::actor::{Actor, Purpose, Timer};
 use super::bridge::{NetCall, NetReply, Secret};
+use super::due::Work;
 use moke_domain::network::codes::NetCode;
 use moke_domain::network::due::Settlement;
 use moke_domain::network::machine::{
     self, LoginStep, Marker, NetKind, NodeStatus, Phase, Prepared, READY_BUDGET, Start, Stop,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub(crate) struct LoginOp {
+    pub work: Arc<Work>,
     pub attempt: u64,
     pub prepared: Prepared,
     pub auth_key: Secret,
@@ -57,6 +60,7 @@ enum Stage {
 }
 
 pub(super) struct LoginRun {
+    work: Arc<Work>,
     attempt: u64,
     generation: u64,
     lineage: u64,
@@ -90,6 +94,9 @@ impl LoginRun {
 
 impl Actor {
     pub(super) fn begin_login(&mut self, op: LoginOp) {
+        if op.reply.is_closed() {
+            return;
+        }
         if self.login.is_some() {
             if let Some(old) = self.parked.replace(op) {
                 let _ = old.reply.send(LoginReply::Done(Err(NetCode::Cancelled)));
@@ -100,6 +107,9 @@ impl Actor {
     }
 
     fn start_login(&mut self, op: LoginOp) {
+        if op.reply.is_closed() {
+            return;
+        }
         let done = |code| {
             let _ = op.reply.send(LoginReply::Done(Err(code)));
         };
@@ -116,6 +126,7 @@ impl Actor {
             return done(code);
         }
         self.login = Some(LoginRun {
+            work: op.work,
             attempt: op.attempt,
             // Recorded now that its turn came, not when it was queued.
             generation: self.m.generation,
@@ -141,6 +152,21 @@ impl Actor {
 
     fn login_finish(&mut self, result: Result<String, NetCode>) {
         if let Some(run) = self.login.take() {
+            let result = if result.is_ok() && self.gates.fenced() {
+                Err(NetCode::Busy)
+            } else if result.is_ok()
+                && (run.work.blocked() || self.rt.closing() || !self.m.login_current(run.attempt))
+            {
+                Err(NetCode::Cancelled)
+            } else {
+                result
+            };
+            self.retire.waiters.retain(
+                |(w, _)| !matches!(w, super::retire::Waiter::Login(a) if *a == run.attempt),
+            );
+            if result.is_err() {
+                self.rt.cancel(&run.work);
+            }
             let _ = run.reply.send(LoginReply::Done(result));
         }
         if let Some(next) = self.parked.take() {
@@ -158,20 +184,23 @@ impl Actor {
         if run.paused {
             return false;
         }
-        let code =
-            if self.rt.closing() || run.reply.is_closed() || !self.m.login_current(run.attempt) {
-                Some(NetCode::Cancelled)
-            } else if !self.rt.listed() || self.m.retire.is_some_and(|r| r.startup) {
-                Some(NetCode::Busy)
-            } else if self.m.fault {
-                Some(NetCode::Internal)
-            } else if self.m.fence > 0 {
-                Some(NetCode::Busy)
-            } else if run.generation != self.m.generation {
-                Some(NetCode::Cancelled)
-            } else {
-                None
-            };
+        let code = if self.gates.fenced() {
+            Some(NetCode::Busy)
+        } else if self.rt.closing()
+            || run.work.blocked()
+            || run.reply.is_closed()
+            || !self.m.login_current(run.attempt)
+        {
+            Some(NetCode::Cancelled)
+        } else if !self.rt.listed() || self.m.retire.is_some_and(|r| r.startup) {
+            Some(NetCode::Busy)
+        } else if self.m.fault {
+            Some(NetCode::Internal)
+        } else if run.generation != self.m.generation {
+            Some(NetCode::Cancelled)
+        } else {
+            None
+        };
         if let Some(code) = code {
             self.login_finish(Err(code));
             return false;
@@ -208,21 +237,17 @@ impl Actor {
                 return;
             }
             let run = self.login.as_ref().unwrap();
+            let work = run.work.clone();
             let control = run.config.control().unwrap_or_default().to_owned();
             let id = self.id.clone();
             match run.stage {
                 Stage::Retire => {
                     if self.m.retire.is_some() {
-                        if !self
-                            .retire
-                            .waiters
-                            .iter()
-                            .any(|(w, _)| matches!(w, super::retire::Waiter::Login))
-                        {
-                            self.retire
-                                .waiters
-                                .push((super::retire::Waiter::Login, None));
-                            self.retire_budget();
+                        let attempt = run.attempt;
+                        if !self.retire.waiters.iter().any(
+                            |(w, _)| matches!(w, super::retire::Waiter::Login(a) if *a==attempt),
+                        ) {
+                            self.wait_retire(super::retire::Waiter::Login(attempt));
                         }
                         self.drive_retire();
                         return;
@@ -270,7 +295,7 @@ impl Actor {
                                 self.sample(&id);
                             }
                             let generation = self.m.generation;
-                            let due = self.call(
+                            let due = self.call_for(
                                 Purpose::MarkerRead {
                                     generation,
                                     control: control.clone(),
@@ -278,6 +303,7 @@ impl Actor {
                                 NetCall::MarkerRead {
                                     network: id.clone(),
                                 },
+                                Some(work),
                             );
                             self.login.as_mut().unwrap().due = Some(due);
                             return;
@@ -304,7 +330,7 @@ impl Actor {
                     run.switched = true;
                     run.switch = generation;
                     if self.m.instance(&id).is_some() {
-                        let due = self.stop(&id);
+                        let due = self.stop_for(&id, Some(work));
                         let run = self.login.as_mut().unwrap();
                         run.due = Some(due);
                         run.stage = Stage::Stopping;
@@ -332,7 +358,7 @@ impl Actor {
                         None => {
                             let config = run.config.clone();
                             let key = run.auth_key.clone();
-                            let (_, due) = self.start(&config, key, false);
+                            let (_, due) = self.start(&config, key, false, work);
                             let run = self.login.as_mut().unwrap();
                             run.due = Some(due);
                             run.stage = Stage::Starting;
@@ -351,17 +377,22 @@ impl Actor {
                     }
                     let (due, stage) = if run.stage == Stage::RequestUrl {
                         (
-                            self.call(Purpose::LoginUrl, NetCall::LoginUrl { instance: id }),
+                            self.call_for(
+                                Purpose::LoginUrl,
+                                NetCall::LoginUrl { instance: id },
+                                Some(work),
+                            ),
                             Stage::Url,
                         )
                     } else {
                         self.m.logout_sent(&id);
                         (
-                            self.call(
+                            self.call_for(
                                 Purpose::Logout {
                                     instance: id.clone(),
                                 },
                                 NetCall::Logout { instance: id },
+                                Some(work),
                             ),
                             Stage::Logout,
                         )
@@ -471,8 +502,12 @@ impl Actor {
         }
     }
 
-    pub(super) fn login_retire_done(&mut self, result: Retired) {
-        if self.login.as_ref().is_none_or(|r| r.stage != Stage::Retire) {
+    pub(super) fn login_retire_done(&mut self, attempt: u64, result: Retired) {
+        if self
+            .login
+            .as_ref()
+            .is_none_or(|r| r.attempt != attempt || r.stage != Stage::Retire)
+        {
             return;
         }
         match result {
@@ -600,6 +635,15 @@ impl Actor {
     pub(super) fn login_revoked(&mut self) {
         if self.login.is_some() {
             self.login_finish(Err(NetCode::Cancelled));
+        }
+    }
+
+    pub(super) fn login_left(&mut self, op: u64) {
+        if self.parked.as_ref().is_some_and(|p| p.work.id == op) {
+            self.parked = None;
+        }
+        if let Some(run) = self.login.as_ref().filter(|r| r.work.id == op) {
+            self.login_end_event(run.attempt);
         }
     }
 

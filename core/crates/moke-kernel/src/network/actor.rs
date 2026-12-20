@@ -8,7 +8,7 @@
 //! fences, settlements, lease events and reviews never queue behind them.
 
 use super::bridge::{NetAnswer, NetCall, NetReply, Secret, Settle, Settled};
-use super::due::{Holder, Lease, RelayLease};
+use super::due::{Gates, Holder, Lease, RelayLease, Work};
 use super::login::{LoginOp, LoginRun};
 use super::retire::RetireRun;
 use super::{Config, Grant, Live, Retired, Runtime, Setup};
@@ -36,11 +36,13 @@ pub(crate) enum Op {
     Probe(oneshot::Sender<usize>),
     Login(LoginOp),
     DialError {
+        work: Arc<Work>,
         username: String,
         generation: u64,
         reply: oneshot::Sender<Option<NetError>>,
     },
     StartRelay {
+        work: Arc<Work>,
         due: u64,
         port: u16,
         key: Secret,
@@ -57,6 +59,7 @@ pub(crate) enum Use {
 }
 
 pub(crate) struct UseOp {
+    pub work: Arc<Work>,
     pub op: u64,
     pub what: Use,
     pub grant: Grant,
@@ -95,7 +98,7 @@ pub(crate) enum Now {
         attempt: u64,
         fresh: Result<u64, NetCode>,
     },
-    Fence(bool),
+    Fence,
     Left {
         op: u64,
     },
@@ -116,9 +119,11 @@ pub(crate) enum Now {
         round: u64,
     },
     Reclaim {
+        _slot: tokio::sync::OwnedSemaphorePermit,
         reply: oneshot::Sender<()>,
     },
     Refresh {
+        _slot: tokio::sync::OwnedSemaphorePermit,
         config: Option<Config>,
         reply: oneshot::Sender<Live>,
     },
@@ -132,8 +137,10 @@ pub(crate) enum Now {
 
 #[derive(Clone)]
 pub(crate) struct ActorRef {
+    pub(super) gates: Arc<Gates>,
     pub ops: mpsc::Sender<Op>,
     pub slots: Arc<tokio::sync::Semaphore>,
+    pub control_slots: Arc<tokio::sync::Semaphore>,
     pub now: mpsc::UnboundedSender<Now>,
     pub live: watch::Receiver<Live>,
 }
@@ -184,7 +191,6 @@ pub(super) enum Purpose {
     MarkerWrite {
         generation: u64,
     },
-    MarkerClear,
     Retire(super::retire::Call),
     DialError {
         generation: u64,
@@ -207,6 +213,7 @@ pub(super) struct Rec {
 
 /// A use waiting for its instance, its call or its review.
 pub(super) struct Pending {
+    pub work: Arc<Work>,
     pub what: Use,
     pub grant: Grant,
     pub config: Config,
@@ -216,6 +223,7 @@ pub(super) struct Pending {
     pub generation: u64,
     pub instance: Option<String>,
     pub due: Option<u64>,
+    ready_until: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -248,6 +256,7 @@ pub(crate) struct Actor {
     pub(super) settle: mpsc::UnboundedSender<Settled>,
     pub(super) to_self: mpsc::UnboundedSender<Now>,
     pub(super) ops_tx: mpsc::Sender<Op>,
+    pub(super) gates: Arc<Gates>,
     slots: Arc<tokio::sync::Semaphore>,
     pub(super) records: HashMap<u64, Rec>,
     pub(super) uses: HashMap<u64, Pending>,
@@ -267,7 +276,7 @@ pub(crate) struct Actor {
     /// Reclaims waiting for a sample or a stop.
     reclaims: Vec<oneshot::Sender<()>>,
     reclaim_stop: Option<u64>,
-    reclaim_sample: bool,
+    reclaim_sample: Option<(String, u64)>,
     refreshes: Vec<oneshot::Sender<Live>>,
     refresh_calls: HashSet<u64>,
     pub(super) state: Option<NodeState>,
@@ -281,7 +290,9 @@ pub(crate) fn spawn(rt: Arc<Runtime>, id: String) -> (ActorRef, tokio::task::Joi
     let (live, live_rx) = watch::channel(Live::new(&id));
     let handle = rt.handle.clone();
     let slots = Arc::new(tokio::sync::Semaphore::new(MAILBOX));
+    let gates = Arc::new(Gates::default());
     let actor = Actor {
+        gates: gates.clone(),
         slots: slots.clone(),
         id,
         m: Machine::new(NetKind::Tailnet),
@@ -303,7 +314,7 @@ pub(crate) fn spawn(rt: Arc<Runtime>, id: String) -> (ActorRef, tokio::task::Joi
         round: None,
         reclaims: Vec::new(),
         reclaim_stop: None,
-        reclaim_sample: false,
+        reclaim_sample: None,
         refreshes: Vec::new(),
         refresh_calls: HashSet::new(),
         state: None,
@@ -312,6 +323,8 @@ pub(crate) fn spawn(rt: Arc<Runtime>, id: String) -> (ActorRef, tokio::task::Joi
     let task = handle.spawn(actor.run(ops, now, settle));
     (
         ActorRef {
+            control_slots: Arc::new(tokio::sync::Semaphore::new(MAILBOX)),
+            gates,
             ops: ops_tx,
             slots,
             now: now_tx,
@@ -449,20 +462,34 @@ impl Actor {
         );
     }
 
-    pub(super) fn send(&mut self, due: u64, call: NetCall) {
+    fn send(&mut self, due: u64, call: NetCall, work: Option<Arc<Work>>) {
         self.rt
             .table
             .lock()
             .unwrap()
-            .send(&*self.rt.bridge, due, call, &self.settle);
+            .send(&*self.rt.bridge, due, call, &self.settle, work);
     }
 
-    /// A call without a resource.
     pub(super) fn call(&mut self, purpose: Purpose, call: NetCall) -> u64 {
+        self.call_for(purpose, call, None)
+    }
+
+    pub(super) fn call_for(
+        &mut self,
+        purpose: Purpose,
+        call: NetCall,
+        work: Option<Arc<Work>>,
+    ) -> u64 {
         let lifecycle = call.lifecycle();
         let due = self.open(Kind::Call { lifecycle }, purpose, None, Resource::None);
-        self.send(due, call);
+        self.send(due, call, work);
         due
+    }
+
+    pub(super) fn writing_marker(&self) -> bool {
+        self.records
+            .values()
+            .any(|r| matches!(r.purpose, Purpose::MarkerWrite { .. }))
     }
 
     /// Outstanding records of `generation` or older.
@@ -569,7 +596,7 @@ impl Actor {
                 let purpose = match rec {
                     Some(rec) => {
                         if let Some(root) = rec.holder {
-                            self.rt.table.lock().unwrap().release(root, due);
+                            self.rt.release_record(root, due);
                         }
                         rec.purpose
                     }
@@ -617,8 +644,7 @@ impl Actor {
                     Resource::Relay { id, port } => UseReply::Relay(RelayLease::new(
                         due,
                         self.to_self.clone(),
-                        self.ops_tx.clone(),
-                        self.slots.clone(),
+                        (Arc::downgrade(&self.rt), rec.holder.expect("relay owner")),
                         self.id.clone(),
                         id,
                         port,
@@ -665,7 +691,7 @@ impl Actor {
     fn settled(&mut self, due: u64) {
         if let Some(rec) = self.records.remove(&due) {
             if let Some(root) = rec.holder {
-                self.rt.table.lock().unwrap().release(root, due);
+                self.rt.release_record(root, due);
             }
             if let Purpose::Use { op } = rec.purpose
                 && let Some(p) = self.uses.get(&op)
@@ -700,7 +726,13 @@ impl Actor {
 
     pub(super) fn finish_use(&mut self, op: u64, reply: UseReply) {
         self.waiting.retain(|o| *o != op);
+        if self.waiting.is_empty() {
+            self.ready = None;
+        }
         if let Some(p) = self.uses.remove(&op) {
+            if matches!(reply, UseReply::Failed(_)) {
+                self.rt.cancel(&p.work);
+            }
             let _ = p.reply.send(reply);
         }
     }
@@ -717,17 +749,12 @@ impl Actor {
             Resource::Relay { id, .. } => NetCall::CloseRelay { relay: id.clone() },
             Resource::None => return,
         };
-        self.send(due, call);
+        self.send(due, call, None);
     }
 
     fn delivery(&self, p: &Pending) -> Verdict {
-        if p.reply.is_closed()
-            || self.rt.closing()
-            || p.holder
-                .as_ref()
-                .is_some_and(|h| self.rt.table.lock().unwrap().sealed(h.root))
-        {
-            return Verdict::Forbid(NetCode::Cancelled);
+        if let Gate::Refuse(code) = self.barrier(p) {
+            return Verdict::Forbid(code);
         }
         self.m.verdict(&self.check(p))
     }
@@ -793,7 +820,7 @@ impl Actor {
                 }
                 let result = match (how, reply) {
                     (Settlement::Done(_), Some(NetReply::Text(t) | NetReply::Json(t))) => {
-                        match self.uses.get(&op).map(|p| self.m.verdict(&self.check(p))) {
+                        match self.uses.get(&op).map(|p| self.delivery(p)) {
                             Some(Verdict::Deliver) => UseReply::Text(t),
                             Some(Verdict::Review) => UseReply::Stale,
                             Some(Verdict::Forbid(code)) => UseReply::Failed(code),
@@ -826,16 +853,13 @@ impl Actor {
                 self.refresh_done(due);
             }
             Purpose::MarkerWrite { generation } => {
-                if how != Settlement::Overdue && self.m.marker_written(generation, ok) {
-                    self.call(
-                        Purpose::MarkerClear,
-                        NetCall::MarkerClear {
-                            network: self.id.clone(),
-                        },
-                    );
+                // A generation change already owns a retirement. Its drain
+                // waits for this write and its file step clears the marker.
+                if how != Settlement::Overdue {
+                    self.m.marker_written(generation, ok);
+                    self.drive_retire();
                 }
             }
-            Purpose::MarkerClear => {}
             Purpose::Retire(call) => {
                 if !discard
                     || !matches!(
@@ -896,24 +920,33 @@ impl Actor {
             Op::Use(u) => self.begin_use(u),
             Op::Login(l) => self.begin_login(l),
             Op::DialError {
+                work,
                 username,
                 generation,
                 reply,
             } => {
-                self.call(
+                if reply.is_closed() || work.blocked() {
+                    return;
+                }
+                self.call_for(
                     Purpose::DialError {
                         generation,
                         reply: Some(reply),
                     },
                     NetCall::DialError { username },
+                    Some(work),
                 );
             }
             Op::StartRelay {
+                work,
                 due,
                 port,
                 key,
                 reply,
             } => {
+                if reply.is_closed() || work.blocked() {
+                    return;
+                }
                 let relay = match self.records.get(&due) {
                     Some(Rec {
                         r,
@@ -925,9 +958,10 @@ impl Actor {
                         return;
                     }
                 };
-                self.call(
+                self.call_for(
                     Purpose::StartRelay { reply: Some(reply) },
                     NetCall::StartRelay { relay, port, key },
+                    Some(work),
                 );
             }
         }
@@ -950,6 +984,29 @@ impl Actor {
         }
     }
 
+    fn barrier(&self, p: &Pending) -> Gate {
+        if p.work
+            .root
+            .is_some_and(|root| self.rt.table.lock().unwrap().sealed(root))
+        {
+            return Gate::Refuse(NetCode::Cancelled);
+        }
+        if self.gates.fenced() {
+            return Gate::Refuse(NetCode::Busy);
+        }
+        if self.rt.closing() || p.work.blocked() || p.reply.is_closed() {
+            return Gate::Refuse(NetCode::Cancelled);
+        }
+        Gate::Pass
+    }
+
+    fn admission(&self, p: &Pending) -> Gate {
+        if let Gate::Refuse(code) = self.barrier(p) {
+            return Gate::Refuse(code);
+        }
+        self.m.admit(&self.check(p))
+    }
+
     fn begin_use(&mut self, u: UseOp) {
         if u.reply.is_closed() {
             return;
@@ -959,6 +1016,7 @@ impl Actor {
             return;
         }
         let p = Pending {
+            work: u.work,
             instance: self.target(&u.config),
             what: u.what,
             grant: u.grant,
@@ -967,8 +1025,9 @@ impl Actor {
             reply: u.reply,
             generation: self.m.generation,
             due: None,
+            ready_until: None,
         };
-        match self.m.admit(&self.check(&p)) {
+        match self.admission(&p) {
             Gate::Refuse(code) => {
                 let _ = p.reply.send(UseReply::Failed(code));
                 return;
@@ -986,7 +1045,12 @@ impl Actor {
         match instance.as_deref().and_then(|i| self.m.instance(i)) {
             None => {
                 let config = self.uses[&op].config.clone();
-                let (id, _) = self.start(&config, Secret::default(), false);
+                let (id, _) = self.start(
+                    &config,
+                    Secret::default(),
+                    false,
+                    self.uses[&op].work.clone(),
+                );
                 self.uses.get_mut(&op).unwrap().instance = Some(id);
                 self.waiting.push(op);
             }
@@ -1013,7 +1077,7 @@ impl Actor {
         if p.reply.is_closed() || self.rt.closing() {
             return self.finish_use(op, UseReply::Failed(NetCode::Cancelled));
         }
-        match self.m.admit(&self.check(p)) {
+        match self.admission(p) {
             Gate::Refuse(code) => return self.finish_use(op, UseReply::Failed(code)),
             Gate::Stale => return self.finish_use(op, UseReply::Stale),
             Gate::Pass => {}
@@ -1022,9 +1086,16 @@ impl Actor {
             return self.finish_use(op, UseReply::Failed(NetCode::Internal));
         };
         let due = self.rt.next_due();
+        let work = p.work.clone();
         let holder = match &p.holder {
             Some(h) if matches!(p.what, Use::Dial { .. } | Use::Relay { .. }) => {
-                if !self.rt.table.lock().unwrap().hold(h, &self.id, due) {
+                let held = {
+                    let mut table = self.rt.table.lock().unwrap();
+                    work.candidate
+                        .store(due, std::sync::atomic::Ordering::SeqCst);
+                    !work.blocked() && table.hold(h, &self.id, due)
+                };
+                if !held {
                     return self.finish_use(op, UseReply::Failed(NetCode::Cancelled));
                 }
                 Some(h.root)
@@ -1069,7 +1140,7 @@ impl Actor {
         }
         self.open_as(due, kind, Purpose::Use { op }, holder, resource);
         self.uses.get_mut(&op).unwrap().due = Some(due);
-        self.send(due, call);
+        self.send(due, call, Some(work));
     }
 
     /// Uses waiting for readiness or a start fail if they no longer pass.
@@ -1082,7 +1153,12 @@ impl Actor {
             // Readiness is still to come; only the barrier and the
             // generation matter here.
             check.instance = None;
-            if let Gate::Refuse(code) = self.m.admit(&check) {
+            let gate = if self.gates.fenced() {
+                Gate::Refuse(NetCode::Busy)
+            } else {
+                self.m.admit(&check)
+            };
+            if let Gate::Refuse(code) = gate {
                 self.finish_use(op, UseReply::Failed(code));
             }
         }
@@ -1096,6 +1172,7 @@ impl Actor {
         config: &Config,
         auth_key: Secret,
         retried: bool,
+        work: Arc<Work>,
     ) -> (String, u64) {
         let due = self.rt.next_due();
         let id = match self.m.kind {
@@ -1121,7 +1198,7 @@ impl Actor {
             None,
             Resource::None,
         );
-        self.send(due, call);
+        self.send(due, call, Some(work));
         (id, due)
     }
 
@@ -1187,7 +1264,12 @@ impl Actor {
             Start::Collision => {
                 let config = self.config.clone();
                 if let (Some(config), false) = (config, waiters.is_empty()) {
-                    let (id, _) = self.start(&config, Secret::default(), true);
+                    let (id, _) = self.start(
+                        &config,
+                        Secret::default(),
+                        true,
+                        self.uses[&waiters[0]].work.clone(),
+                    );
                     for op in waiters {
                         self.uses.get_mut(&op).unwrap().instance = Some(id.clone());
                     }
@@ -1215,14 +1297,25 @@ impl Actor {
 
     /// Stops `instance`.
     pub(super) fn stop(&mut self, instance: &str) -> u64 {
+        self.stop_for(instance, None)
+    }
+
+    pub(super) fn stop_for(&mut self, instance: &str, work: Option<Arc<Work>>) -> u64 {
         self.m.stop_sent(instance);
-        self.call(
+        for op in self.waiting_on(instance) {
+            self.finish_use(op, UseReply::Failed(NetCode::Busy));
+        }
+        if self.waiting.is_empty() {
+            self.ready = None;
+        }
+        self.call_for(
             Purpose::Stop {
                 instance: instance.into(),
             },
             NetCall::Stop {
                 instance: instance.into(),
             },
+            work,
         )
     }
 
@@ -1230,9 +1323,7 @@ impl Actor {
         let result = self.m.stop_settled(instance, how);
         if self.reclaim_stop == Some(due) {
             self.reclaim_stop = None;
-            for tx in self.reclaims.drain(..) {
-                let _ = tx.send(());
-            }
+            self.end_reclaims();
         }
         self.login_stopped(due, result);
         if result == Stop::Stopped {
@@ -1311,6 +1402,12 @@ impl Actor {
                 .is_some_and(|i| i.phase == Phase::Running && i.generation == generation)
             {
                 self.sample(instance);
+                if let Some((id, prior)) = &mut self.reclaim_sample
+                    && id == instance
+                    && *prior == due
+                {
+                    *prior = self.sampling[instance];
+                }
                 if self.refresh_calls.remove(&due) {
                     self.refresh_calls.insert(self.sampling[instance]);
                 }
@@ -1337,7 +1434,8 @@ impl Actor {
             && self.m.retire.is_none()
             && self.m.generation == generation
         {
-            if self.m.observe(generation, s, unix) == Sample::WriteMarker {
+            if self.m.observe(generation, s, unix) == Sample::WriteMarker && !self.writing_marker()
+            {
                 self.call(
                     Purpose::MarkerWrite { generation },
                     NetCall::MarkerWrite {
@@ -1348,7 +1446,8 @@ impl Actor {
             if generation == self.m.generation {
                 self.state = Some(s.state);
             }
-            self.m.login_sampled(ticket, s, unix);
+            let ended = self.gates.ended.load(std::sync::atomic::Ordering::SeqCst);
+            self.m.login_sampled(ticket.filter(|a| *a > ended), s, unix);
         }
         self.m.sampled(instance, leases, now);
         // The round counts only samples sent after it began.
@@ -1368,7 +1467,7 @@ impl Actor {
             self.ready_eval(status.as_ref(), how);
             self.login_sampled_status(due, status.as_ref(), how);
         }
-        self.reclaim_eval(instance, leases);
+        self.reclaim_eval(instance, due, leases);
         self.refresh_done(due);
         if !recovering {
             self.idle_eval(instance);
@@ -1378,8 +1477,16 @@ impl Actor {
 
     /// Uses wait for the tailnet instance to be ready.
     fn await_ready(&mut self) {
+        let now = self.runnable();
+        for op in self.waiting_on(&self.id) {
+            self.uses
+                .get_mut(&op)
+                .unwrap()
+                .ready_until
+                .get_or_insert(now + READY_BUDGET);
+        }
+        self.arm_ready(now);
         if self.ready.is_none() {
-            self.after(READY_BUDGET, Timer::ReadyDeadline);
             self.ready = Some(ReadyPoll {
                 since: self.runnable(),
             });
@@ -1388,26 +1495,40 @@ impl Actor {
         }
     }
 
+    fn arm_ready(&mut self, now: Duration) {
+        if let Some(until) = self
+            .waiting
+            .iter()
+            .filter_map(|op| self.uses.get(op)?.ready_until)
+            .min()
+        {
+            self.after(until.saturating_sub(now), Timer::ReadyDeadline);
+        }
+    }
+
     fn ready_eval(&mut self, status: Option<&NodeStatus>, how: Settlement) {
         let Some(poll) = &self.ready else { return };
         let since = poll.since;
-        let waiters: Vec<u64> = self
-            .waiting_on(&self.id.clone())
-            .into_iter()
-            .filter(|op| {
-                self.m
-                    .instance(&self.id)
-                    .is_some_and(|i| i.phase == Phase::Running)
-                    && self.uses[op].due.is_none()
-            })
-            .collect();
+        let now = self.runnable();
+        let usable = self.m.instance(&self.id).is_some_and(|i| !i.unsettled());
+        let mut waiters = Vec::new();
+        for op in self.waiting_on(&self.id) {
+            let Some(until) = self.uses[&op].ready_until else {
+                continue;
+            };
+            if now >= until {
+                self.finish_use(op, UseReply::Failed(NetCode::NotReady));
+            } else if !usable {
+                self.finish_use(op, UseReply::Failed(NetCode::Busy));
+            } else {
+                waiters.push(op);
+            }
+        }
         if waiters.is_empty() {
             self.ready = None;
             return;
         }
-        let expired = self.runnable().saturating_sub(since) >= READY_BUDGET;
         let verdict = match (status, how) {
-            _ if expired => Ready::Fail(NetCode::NotReady),
             (Some(s), _) => machine::ready(s, Self::unix_now()),
             (None, Settlement::Error(code)) => Ready::Fail(code),
             _ => Ready::Wait,
@@ -1426,15 +1547,8 @@ impl Actor {
                 }
             }
             Ready::Wait => {
-                let waited = self.runnable().saturating_sub(since);
-                if waited >= READY_BUDGET {
-                    self.ready = None;
-                    for op in waiters {
-                        self.finish_use(op, UseReply::Failed(NetCode::NotReady));
-                    }
-                } else {
-                    self.after(machine::poll_delay(waited), Timer::Poll);
-                }
+                self.arm_ready(now);
+                self.after(machine::poll_delay(now.saturating_sub(since)), Timer::Poll);
             }
         }
     }
@@ -1535,6 +1649,11 @@ impl Actor {
     }
 
     fn lost_instance(&mut self, instance: &str) {
+        if let Some((id, due)) = &self.reclaim_sample
+            && id == instance
+        {
+            self.reclaim_eval(instance, *due, None);
+        }
         if let Some(r) = self.round.as_mut()
             && r.pending.remove(instance)
         {
@@ -1572,8 +1691,13 @@ impl Actor {
     }
 
     fn reclaim(&mut self, reply: oneshot::Sender<()>) {
+        self.reclaims.retain(|tx| !tx.is_closed());
+        if self.reclaims.len() >= MAILBOX {
+            let _ = reply.send(());
+            return;
+        }
         self.reclaims.push(reply);
-        if self.reclaim_stop.is_some() || self.reclaim_sample {
+        if self.reclaim_stop.is_some() || self.reclaim_sample.is_some() {
             return;
         }
         let now = self.elapsed();
@@ -1583,16 +1707,19 @@ impl Actor {
             .iter()
             .find(|i| self.candidate(i.id.as_str(), now, true).reclaimable())
             .map(|i| i.id.clone());
-        match candidate {
-            Some(id) => {
-                self.reclaim_sample = true;
-                self.sample(&id);
+        if let Some(id) = candidate {
+            self.sample(&id);
+            if let Some(&due) = self.sampling.get(&id) {
+                self.reclaim_sample = Some((id, due));
+                return;
             }
-            None => {
-                for tx in self.reclaims.drain(..) {
-                    let _ = tx.send(());
-                }
-            }
+        }
+        self.end_reclaims();
+    }
+
+    fn end_reclaims(&mut self) {
+        for tx in self.reclaims.drain(..) {
+            let _ = tx.send(());
         }
     }
 
@@ -1615,18 +1742,20 @@ impl Actor {
         }
     }
 
-    fn reclaim_eval(&mut self, instance: &str, leases: Option<u32>) {
-        if !self.reclaim_sample {
+    fn reclaim_eval(&mut self, instance: &str, due: u64, leases: Option<u32>) {
+        if self
+            .reclaim_sample
+            .as_ref()
+            .is_none_or(|(id, request)| id != instance || *request != due)
+        {
             return;
         }
-        self.reclaim_sample = false;
+        self.reclaim_sample = None;
         let now = self.elapsed();
         if leases == Some(0) && self.candidate(instance, now, false).reclaimable() {
             self.reclaim_stop = Some(self.stop(instance));
         } else {
-            for tx in self.reclaims.drain(..) {
-                let _ = tx.send(());
-            }
+            self.end_reclaims();
         }
     }
 
@@ -1717,16 +1846,6 @@ impl Actor {
 
     // ---- immediate events and timers
 
-    fn cancel_queued_open(&self, due: u64) {
-        if self
-            .records
-            .get(&due)
-            .is_some_and(|r| r.r.stage == Stage::Registered)
-        {
-            self.rt.table.lock().unwrap().cancel_queued(due);
-        }
-    }
-
     fn on_now(&mut self, event: Now) {
         match event {
             Now::Retire {
@@ -1737,13 +1856,9 @@ impl Actor {
             } => self.begin_retire(config, epoch, local_only, reply),
             Now::LoginEnd { attempt } => self.login_end_event(attempt),
             Now::LoginReviewed { attempt, fresh } => self.login_reviewed(attempt, fresh),
-            Now::Fence(on) => {
-                self.m.fence(on);
-                if on {
-                    self.recheck_waiting();
-                }
-            }
+            Now::Fence => self.recheck_waiting(),
             Now::Left { op } => {
+                self.login_left(op);
                 self.waiting.retain(|o| *o != op);
                 if self.waiting.is_empty() {
                     self.ready = None;
@@ -1751,7 +1866,6 @@ impl Actor {
                 if let Some(p) = self.uses.remove(&op)
                     && let Some(due) = p.due
                 {
-                    self.cancel_queued_open(due);
                     self.step(due, Event::Revoke { waiter_left: true }, None, None);
                 }
             }
@@ -1774,6 +1888,15 @@ impl Actor {
                 self.step(due, event, None, None);
             }
             Now::Seal { root } => {
+                for op in self.waiting.clone() {
+                    if self
+                        .uses
+                        .get(&op)
+                        .is_some_and(|p| p.work.root == Some(root))
+                    {
+                        self.finish_use(op, UseReply::Failed(NetCode::Cancelled));
+                    }
+                }
                 let registered: Vec<u64> = self
                     .records
                     .iter()
@@ -1784,14 +1907,24 @@ impl Actor {
                     .map(|(due, _)| *due)
                     .collect();
                 for due in registered {
-                    self.cancel_queued_open(due);
                     self.step(due, Event::Revoke { waiter_left: false }, None, None);
                 }
             }
             Now::Tick => self.tick(),
             Now::Resume { round } => self.resume(round),
-            Now::Reclaim { reply } => self.reclaim(reply),
-            Now::Refresh { config, reply } => {
+            Now::Reclaim { reply, _slot } => {
+                if !reply.is_closed() {
+                    self.reclaim(reply)
+                }
+            }
+            Now::Refresh {
+                config,
+                reply,
+                _slot,
+            } => {
+                if reply.is_closed() {
+                    return;
+                }
                 if self.rt.closing() {
                     let _ = reply.send(self.live.borrow().clone());
                 } else {
@@ -1890,7 +2023,6 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
         Purpose::MarkerWrite { generation } => Purpose::MarkerWrite {
             generation: *generation,
         },
-        Purpose::MarkerClear => Purpose::MarkerClear,
         Purpose::Retire(c) => Purpose::Retire(*c),
         Purpose::Evicted(epoch) => Purpose::Evicted(*epoch),
     };

@@ -16,7 +16,42 @@ use moke_domain::network::due::{Channel, Quota};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Weak;
-use tokio::sync::{mpsc::UnboundedSender, watch};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use tokio::sync::{OwnedSemaphorePermit, mpsc::UnboundedSender, watch};
+
+#[derive(Default)]
+pub(super) struct Gates {
+    pub fences: AtomicU32,
+    pub ended: AtomicU64,
+}
+
+impl Gates {
+    pub fn fenced(&self) -> bool {
+        self.fences.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// The caller, mailbox and any unsubmitted bridge call share one permit.
+/// None of these fields owns a callback or a runtime.
+pub(crate) struct Work {
+    pub id: u64,
+    pub root: Option<OperationId>,
+    pub attempt: Option<u64>,
+    pub(super) gates: Arc<Gates>,
+    pub cancelled: AtomicBool,
+    pub candidate: AtomicU64,
+    pub _permit: OwnedSemaphorePermit,
+}
+
+impl Work {
+    pub fn blocked(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+            || self.gates.fenced()
+            || self
+                .attempt
+                .is_some_and(|a| a <= self.gates.ended.load(Ordering::SeqCst))
+    }
+}
 
 /// What a holder of tickets or relays is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +94,7 @@ struct Association {
 type Submission = (Channel, Expected);
 
 struct Queued {
+    work: Option<Arc<Work>>,
     due: u64,
     call: NetCall,
     settle: UnboundedSender<Settled>,
@@ -68,6 +104,7 @@ struct Queued {
 /// [Table::send]; every message about it passes [Table::account] once.
 pub(crate) struct Table {
     quota: Quota,
+    closed: bool,
     queue: [VecDeque<Queued>; 3],
     /// Channels of submissions not yet admitted or refused, per record, in
     /// submission order.
@@ -82,6 +119,7 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             quota: Quota::default(),
+            closed: false,
             queue: Default::default(),
             admitting: HashMap::new(),
             inflight: HashMap::new(),
@@ -100,42 +138,93 @@ impl Table {
         due: u64,
         call: NetCall,
         settle: &UnboundedSender<Settled>,
+        work: Option<Arc<Work>>,
     ) {
         let channel = call.channel();
-        if self.queue[channel as usize].is_empty() && self.quota.take(channel) {
-            self.submit(bridge, due, call, settle.clone(), channel);
+        let q = Queued {
+            due,
+            call,
+            settle: settle.clone(),
+            work,
+        };
+        if self.blocked(&q) {
+            Self::reject(&q);
+        } else if self.queue[channel as usize].is_empty() && self.quota.take(channel) {
+            self.submit(bridge, q, channel);
         } else {
-            self.queue[channel as usize].push_back(Queued {
-                due,
-                call,
-                settle: settle.clone(),
-            });
-        }
-    }
-
-    /// A call waiting for a slot has not entered the ledger.
-    pub(crate) fn cancel_queued(&mut self, due: u64) {
-        for queue in &mut self.queue {
-            if let Some(pos) = queue.iter().position(|q| q.due == due) {
-                let q = queue.remove(pos).unwrap();
-                let _ = q.settle.send(Settled {
-                    due,
-                    serial: 0,
-                    settle: Settle::Refused,
-                });
-                break;
+            // Background calls have no caller permit. Bound their waiting
+            // room separately per executor and lane, including retries.
+            let queue = &mut self.queue[channel as usize];
+            if q.work.is_none()
+                && queue
+                    .iter()
+                    .filter(|e| e.work.is_none() && e.settle.same_channel(&q.settle))
+                    .count()
+                    >= super::actor::MAILBOX
+            {
+                Self::reject(&q);
+            } else {
+                queue.push_back(q);
             }
         }
     }
 
-    fn submit(
-        &mut self,
-        bridge: &dyn NetBridge,
-        due: u64,
-        call: NetCall,
-        settle: UnboundedSender<Settled>,
-        channel: Channel,
-    ) {
+    fn blocked(&self, q: &Queued) -> bool {
+        q.work.as_ref().is_some_and(|w| {
+            self.closed || w.blocked() || w.root.is_some_and(|root| self.sealed(root))
+        })
+    }
+
+    fn reject(q: &Queued) {
+        let _ = q.settle.send(Settled {
+            due: q.due,
+            serial: 0,
+            settle: Settle::Refused,
+        });
+    }
+
+    pub(super) fn close(&mut self) {
+        self.closed = true;
+        self.cancel_blocked();
+    }
+
+    /// Retirement has taken ownership of this network. Leave the submitted
+    /// calls alone and reject only the caller work still waiting for a slot.
+    pub(super) fn cancel_network(&mut self, gates: &Arc<Gates>) {
+        for q in self.queue.iter().flatten() {
+            if let Some(work) = &q.work
+                && Arc::ptr_eq(&work.gates, gates)
+            {
+                work.cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+        self.cancel_blocked();
+    }
+
+    pub(super) fn cancel_blocked(&mut self) {
+        for i in 0..self.queue.len() {
+            let mut queue = std::mem::take(&mut self.queue[i]);
+            queue.retain(|q| {
+                if self.blocked(q) {
+                    Self::reject(q);
+                    false
+                } else {
+                    true
+                }
+            });
+            self.queue[i] = queue;
+        }
+    }
+
+    fn submit(&mut self, bridge: &dyn NetBridge, q: Queued, channel: Channel) {
+        // A different network can be the one returning this slot.
+        if self.blocked(&q) {
+            self.quota.give(channel);
+            return Self::reject(&q);
+        }
+        let Queued {
+            due, call, settle, ..
+        } = q;
         self.admitting
             .entry(due)
             .or_default()
@@ -175,7 +264,7 @@ impl Table {
         self.quota.give(channel);
         while !self.queue[channel as usize].is_empty() && self.quota.take(channel) {
             let q = self.queue[channel as usize].pop_front().unwrap();
-            self.submit(bridge, q.due, q.call, q.settle, channel);
+            self.submit(bridge, q, channel);
         }
     }
 
@@ -223,6 +312,12 @@ impl Table {
         self.holders.get(&root).is_some_and(|h| h.sealed)
     }
 
+    pub(super) fn linked(&self, root: OperationId, due: u64) -> bool {
+        self.holders
+            .get(&root)
+            .is_some_and(|h| h.links.contains_key(&due))
+    }
+
     fn connected(&mut self, root: OperationId, due: u64) {
         if let Some(link) = self
             .holders
@@ -233,11 +328,10 @@ impl Table {
         }
     }
 
-    fn disconnected(&mut self, root: OperationId, due: u64) {
-        if let Some(h) = self.holders.get_mut(&root) {
-            h.links.remove(&due);
-        }
+    pub(super) fn disconnected(&mut self, root: OperationId, due: u64) -> Option<Holder> {
+        let removed = self.holders.get_mut(&root)?.links.remove(&due);
         self.prune(root);
+        removed.map(|link| link.holder)
     }
 
     fn prune(&mut self, root: OperationId) {
@@ -250,22 +344,26 @@ impl Table {
         }
     }
 
-    pub(crate) fn release(&mut self, root: OperationId, due: u64) {
+    pub(crate) fn release(&mut self, root: OperationId, due: u64) -> Option<Holder> {
+        let mut removed = None;
         if let Some(held) = self.holders.get_mut(&root) {
             held.outstanding -= 1;
             if held.links.get(&due).is_some_and(|l| !l.connected) {
-                held.links.remove(&due);
+                removed = held.links.remove(&due);
             }
         }
         self.prune(root);
         self.changed.send_modify(|v| *v += 1);
+        removed.map(|link| link.holder)
     }
 
-    pub(crate) fn seal(&mut self, root: OperationId) {
+    pub(crate) fn seal(&mut self, root: OperationId) -> Vec<Holder> {
         let held = self.holders.entry(root).or_default();
         held.sealed = true;
-        held.links.clear();
+        let removed = held.links.drain().map(|(_, link)| link.holder).collect();
+        self.cancel_blocked();
         self.changed.send_modify(|v| *v += 1);
+        removed
     }
 
     /// Whether `root` has no record still outstanding.
@@ -285,13 +383,9 @@ impl Table {
     ) -> Vec<(HolderKind, Arc<dyn Fn() + Send + Sync>)> {
         let mut revoke = Vec::new();
         self.holders.retain(|_, h| {
-            h.links.retain(|_, link| {
-                if link.network != network {
-                    return true;
-                }
-                revoke.push((link.holder.kind, link.holder.revoke.clone()));
-                false
-            });
+            for (_, link) in h.links.extract_if(|_, link| link.network == network) {
+                revoke.push((link.holder.kind, link.holder.revoke));
+            }
             h.sealed || h.outstanding > 0 || !h.links.is_empty()
         });
         revoke
@@ -303,11 +397,15 @@ struct Link {
     due: u64,
     to: UnboundedSender<Now>,
     done: bool,
+    owner: (Weak<super::Runtime>, OperationId),
 }
 
 impl Link {
     fn finish(&mut self, consume: bool) {
         if !std::mem::replace(&mut self.done, true) {
+            if !consume && let Some(rt) = self.owner.0.upgrade() {
+                rt.disconnect(self.owner.1, self.due);
+            }
             let _ = self.to.send(Now::Lease {
                 due: self.due,
                 consume,
@@ -333,8 +431,21 @@ pub struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         if let Some(rt) = self.runtime.upgrade() {
-            rt.table.lock().unwrap().disconnected(self.root, self.due);
+            rt.disconnect(self.root, self.due);
         }
+    }
+}
+
+// A callback can own a connection whose destructor takes the table lock.
+impl super::Runtime {
+    fn disconnect(&self, root: OperationId, due: u64) {
+        let removed = self.table.lock().unwrap().disconnected(root, due);
+        drop(removed);
+    }
+
+    pub(super) fn release_record(&self, root: OperationId, due: u64) {
+        let removed = self.table.lock().unwrap().release(root, due);
+        drop(removed);
     }
 }
 
@@ -348,7 +459,6 @@ pub struct Lease {
     pub password: Secret,
     pub(crate) network: String,
     pub(crate) generation: u64,
-    owner: (Weak<super::Runtime>, OperationId),
     link: Link,
 }
 
@@ -369,8 +479,8 @@ impl Lease {
             password,
             network,
             generation,
-            owner,
             link: Link {
+                owner,
                 due,
                 to,
                 done: false,
@@ -383,7 +493,7 @@ impl Lease {
     /// On success retain the returned guard for the lifetime of the connection.
     pub fn complete(mut self, used: bool) -> Option<Connection> {
         let connection = used.then(|| {
-            let (runtime, root) = self.owner;
+            let (runtime, root) = self.link.owner.clone();
             let due = self.link.due;
             if let Some(rt) = runtime.upgrade() {
                 rt.table.lock().unwrap().connected(root, due);
@@ -392,6 +502,10 @@ impl Lease {
         });
         self.link.finish(used);
         connection
+    }
+
+    pub(super) fn root(&self) -> OperationId {
+        self.link.owner.1
     }
 
     pub fn network(&self) -> &str {
@@ -414,8 +528,6 @@ pub struct RelayLease {
     pub port: u16,
     pub(crate) due: u64,
     pub(crate) network: String,
-    pub(crate) slots: Arc<tokio::sync::Semaphore>,
-    pub(crate) ops: tokio::sync::mpsc::Sender<super::actor::Op>,
     _link: Link,
 }
 
@@ -423,8 +535,7 @@ impl RelayLease {
     pub(crate) fn new(
         due: u64,
         to: UnboundedSender<Now>,
-        ops: tokio::sync::mpsc::Sender<super::actor::Op>,
-        slots: Arc<tokio::sync::Semaphore>,
+        owner: (Weak<super::Runtime>, OperationId),
         network: String,
         relay: String,
         port: u16,
@@ -434,9 +545,8 @@ impl RelayLease {
             port,
             due,
             network,
-            ops,
-            slots,
             _link: Link {
+                owner,
                 due,
                 to,
                 done: false,
@@ -446,6 +556,12 @@ impl RelayLease {
 }
 
 impl RelayLease {
+    pub(super) fn root(&self) -> OperationId {
+        self._link.owner.1
+    }
+    pub(super) fn runtime(&self) -> Option<Arc<super::Runtime>> {
+        self._link.owner.0.upgrade()
+    }
     pub fn network(&self) -> &str {
         &self.network
     }
