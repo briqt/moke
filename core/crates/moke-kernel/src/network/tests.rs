@@ -185,6 +185,10 @@ const DONE: Settle = Settle::Answer(NetAnswer::Reply(NetReply::Done));
 
 #[tokio::test(start_paused = true)]
 async fn the_ledger_settles_each_network_request_once() {
+    within(the_ledger_settles_each_network_request_once_steps()).await;
+}
+
+async fn the_ledger_settles_each_network_request_once_steps() {
     let clock = Arc::new(ManualClock::default());
     let port = Port::start(&tokio::runtime::Handle::current(), 21, clock.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1801,6 +1805,10 @@ impl LedgerRig {
 /// record or slot is left and the network is usable.
 #[tokio::test(start_paused = true)]
 async fn e4_a_start_past_its_deadline_settles_as_it_really_ended() {
+    within(e4_a_start_past_its_deadline_settles_as_it_really_ended_steps()).await;
+}
+
+async fn e4_a_start_past_its_deadline_settles_as_it_really_ended_steps() {
     let rig = LedgerRig::new().await;
     rig.put(proxy("p", 1));
     let start = |c: &NetCall| matches!(c, NetCall::StartProxy { .. });
@@ -1876,6 +1884,10 @@ async fn e4_a_start_past_its_deadline_settles_as_it_really_ended() {
 /// the start really happened either way, so the next ticket uses it.
 #[tokio::test(start_paused = true)]
 async fn e4_an_answer_next_to_the_deadline_counts_either_way() {
+    within(e4_an_answer_next_to_the_deadline_counts_either_way_steps()).await;
+}
+
+async fn e4_an_answer_next_to_the_deadline_counts_either_way_steps() {
     for answer_first in [true, false] {
         let rig = LedgerRig::new().await;
         rig.put(proxy("p", 1));
@@ -1911,6 +1923,10 @@ async fn e4_an_answer_next_to_the_deadline_counts_either_way() {
 /// late settles nothing more; retiring meanwhile is unfinished.
 #[tokio::test(start_paused = true)]
 async fn e6_returns_are_sent_again_until_one_succeeds() {
+    within(e6_returns_are_sent_again_until_one_succeeds_steps()).await;
+}
+
+async fn e6_returns_are_sent_again_until_one_succeeds_steps() {
     let rig = LedgerRig::new().await;
     rig.put(proxy("p", 1));
     let lease = rig.lease("p", 10).await;

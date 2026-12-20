@@ -8,7 +8,7 @@
 
 use super::Config;
 use super::Retired;
-use super::actor::{Access, Actor, Purpose, Timer};
+use super::actor::{Access, Actor, Claim, Purpose, Timer};
 use super::bridge::{NetCall, NetReply, Secret};
 use super::due::Work;
 use moke_domain::network::codes::NetCode;
@@ -51,8 +51,8 @@ enum Stage {
     Start,
     Starting,
     BeginSampling,
-    RequestUrl,
-    RequestLogout,
+    Decide,
+    AfterLogout,
     /// Sampling the attempt's node until it needs login or runs.
     Sampling,
     Url,
@@ -60,6 +60,13 @@ enum Stage {
     /// After logging out an expired node: it must need login now.
     Reread,
     Deliver,
+}
+
+#[derive(Clone, Copy)]
+struct Subscription {
+    attempt: u64,
+    claim: Claim,
+    fresh_after: bool,
 }
 
 pub(super) struct LoginRun {
@@ -77,15 +84,13 @@ pub(super) struct LoginRun {
     switched: bool,
     switch: u64,
     due: Option<u64>,
-    status: Option<NodeStatus>,
-    leases: Option<u32>,
+    observed: Option<Claim>,
     /// The login marker on disk; `Some(None)` when it could not be read.
     marker: Option<Option<bool>>,
     /// The switch check asked for its facts.
     asked: bool,
     reclaimed: bool,
-    /// Ignore a status already in flight at the start of this phase.
-    prior_sample: Option<u64>,
+    subscription: Option<Subscription>,
     result: Option<String>,
     completion: Option<NodeStatus>,
 }
@@ -130,13 +135,15 @@ impl Actor {
                 .as_ref()
                 .is_some_and(|p| op.attempt <= p.attempt)
         {
-            let _ = op.reply.send(LoginReply::Done(Err(NetCode::Cancelled)));
+            let _ = op
+                .reply
+                .send(op.work.terminal(LoginReply::Done(Err(NetCode::Cancelled))));
             return;
         }
         match self.login_access(&op.work, op.lineage, self.m.generation) {
             Gate::Pass => {}
             Gate::Refuse(code) => {
-                let _ = op.reply.send(LoginReply::Done(Err(code)));
+                let _ = op.reply.send(op.work.terminal(LoginReply::Done(Err(code))));
                 return;
             }
             Gate::Stale => {
@@ -146,7 +153,9 @@ impl Actor {
         }
         if self.login.is_some() {
             if let Some(old) = self.parked.replace(op) {
-                let _ = old.reply.send(LoginReply::Done(Err(NetCode::Cancelled)));
+                let _ = old
+                    .reply
+                    .send(old.work.terminal(LoginReply::Done(Err(NetCode::Cancelled))));
             }
         } else {
             self.start_login(op)
@@ -155,7 +164,7 @@ impl Actor {
 
     fn start_login(&mut self, op: LoginOp) {
         let done = |code| {
-            let _ = op.reply.send(LoginReply::Done(Err(code)));
+            let _ = op.reply.send(op.work.terminal(LoginReply::Done(Err(code))));
         };
         if op.config.kind() != NetKind::Tailnet {
             return done(NetCode::InvalidArgument);
@@ -184,12 +193,11 @@ impl Actor {
             switched: false,
             switch: 0,
             due: None,
-            status: None,
-            leases: None,
+            observed: None,
             marker: None,
             asked: false,
             reclaimed: false,
-            prior_sample: None,
+            subscription: None,
             result: None,
             completion: None,
         });
@@ -222,7 +230,7 @@ impl Actor {
                 self.m
                     .login_sampled(Some(run.attempt), &status, Self::unix_now());
             }
-            let _ = run.reply.send(LoginReply::Done(result));
+            let _ = run.reply.send(run.work.terminal(LoginReply::Done(result)));
         }
         if let Some(next) = self.parked.take() {
             self.begin_login(next);
@@ -322,31 +330,17 @@ impl Actor {
                         return self.login_finish(Err(NetCode::Busy));
                     }
                     let run = self.login.as_ref().unwrap();
-                    match (run.status, run.marker) {
-                        (Some(status), Some(Some(marker))) => {
-                            let leases = run.leases.unwrap_or(1);
-                            let known = self.m.marker == Marker::Present;
-                            if let Err(code) =
-                                machine::may_switch_control(true, leases, &status, marker, known)
-                            {
-                                return self.login_finish(Err(code));
-                            }
-                            self.login.as_mut().unwrap().stage = Stage::Switch;
+                    match (run.observed, run.marker) {
+                        (Some(_), Some(Some(_))) => {
+                            self.login.as_mut().unwrap().stage = Stage::Switch
                         }
-                        (_, Some(None)) => {
-                            // The marker could not be read: keep the binding.
-                            return self.login_finish(Err(NetCode::ControlChanged));
-                        }
+                        (_, Some(None)) => return self.login_finish(Err(NetCode::ControlChanged)),
                         _ => {
-                            if self.login.as_ref().unwrap().asked
-                                || !self.login_slot(Channel::File, op)
-                            {
+                            if run.asked || !self.login_slot(Channel::File, op) {
                                 return;
                             }
                             self.login.as_mut().unwrap().asked = true;
-                            if !self.sampling.contains_key(&id) {
-                                self.sample(&id);
-                            }
+                            self.login_subscription(false);
                             let generation = self.m.generation;
                             let due = self.foreground(
                                 Purpose::MarkerRead {
@@ -370,6 +364,24 @@ impl Actor {
                     }
                     if self.m.instance(&id).is_some_and(|i| i.unsettled()) {
                         return self.login_finish(Err(NetCode::Busy));
+                    }
+                    if self.m.changes_control(&control) {
+                        if run.subscription.is_some() {
+                            return;
+                        }
+                        let Some(status) = self.current_status(run) else {
+                            return self.login_finish(Err(NetCode::ControlChanged));
+                        };
+                        let leases = self.m.instance(&id).and_then(|i| i.leases).unwrap_or(1);
+                        if let Err(code) = machine::may_switch_control(
+                            true,
+                            leases,
+                            &status,
+                            run.marker.flatten().unwrap_or(true),
+                            self.m.marker == Marker::Present || self.writing_marker(),
+                        ) {
+                            return self.login_finish(Err(code));
+                        }
                     }
                     let attempt = run.attempt;
                     if self.m.instance(&id).is_some() && !self.login_slot(Channel::Normal, op) {
@@ -399,6 +411,9 @@ impl Actor {
                     run.stage = Stage::Retire;
                 }
                 Stage::Start => {
+                    if self.m.changes_control(&control) {
+                        return self.login_finish(Err(NetCode::ControlChanged));
+                    }
                     let attempt = run.attempt;
                     if self.m.instance(&id).is_some_and(|i| i.unsettled()) {
                         return self.login_finish(Err(NetCode::Busy));
@@ -429,11 +444,41 @@ impl Actor {
                     self.login_sample();
                     return;
                 }
-                Stage::RequestUrl | Stage::RequestLogout => {
+                Stage::Decide | Stage::AfterLogout => {
+                    if self.runnable().saturating_sub(run.since) >= READY_BUDGET {
+                        return self.login_finish(Err(NetCode::NotReady));
+                    }
                     if self.m.instance(&id).is_none_or(|i| i.unsettled()) {
                         return self.login_finish(Err(NetCode::Busy));
                     }
-                    let url = run.stage == Stage::RequestUrl;
+                    if run.subscription.is_some() {
+                        return;
+                    }
+                    let status = self.current_status(run);
+                    let url = if run.stage == Stage::AfterLogout {
+                        if let Err(code) = status
+                            .as_ref()
+                            .map(machine::after_logout)
+                            .unwrap_or(Err(NetCode::NotReady))
+                        {
+                            return self.login_finish(Err(code));
+                        }
+                        true
+                    } else {
+                        match machine::login_step(status.as_ref(), Self::unix_now()) {
+                            LoginStep::FetchUrl => true,
+                            LoginStep::Relogin => false,
+                            LoginStep::Done | LoginStep::AwaitApproval => {
+                                return self.login_finish(Ok(String::new()));
+                            }
+                            LoginStep::Sample => {
+                                let waited = self.runnable().saturating_sub(run.since);
+                                self.login.as_mut().unwrap().stage = Stage::Sampling;
+                                self.after(machine::poll_delay(waited), Timer::Login);
+                                return;
+                            }
+                        }
+                    };
                     if !self.login_slot(Channel::Normal, op) {
                         return;
                     }
@@ -480,18 +525,58 @@ impl Actor {
         };
         run.stage = Stage::Sampling;
         run.since = since;
-        run.prior_sample = self.sampling.get(&self.id).map(|c| c.due);
         self.after(READY_BUDGET, Timer::LoginDeadline);
-        let id = self.id.clone();
-        if !self.sampling.contains_key(&id) {
-            self.sample(&id);
+        self.login_subscription(true);
+    }
+
+    fn current_status(&self, run: &LoginRun) -> Option<NodeStatus> {
+        let c = run.observed?;
+        (self.latest.get(&self.id) == Some(&c) && self.births.get(&self.id) == Some(&c.birth))
+            .then_some(self.observation)
+            .flatten()
+    }
+
+    fn login_subscription(&mut self, fresh: bool) {
+        if let Some(&claim) = self.sampling.get(&self.id) {
+            self.bind_sample(claim, fresh);
+        } else {
+            self.subscribe_sample();
         }
+    }
+
+    pub(super) fn bind_sample(&mut self, claim: Claim, fresh_after: bool) {
+        if let Some(run) = &mut self.login
+            && (matches!(
+                run.stage,
+                Stage::Sampling | Stage::Reread | Stage::Decide | Stage::AfterLogout
+            ) || (run.asked && matches!(run.stage, Stage::Check | Stage::Switch)))
+        {
+            // A poll timer cannot make a pre-login or pre-logout sample fresh.
+            let fresh_after = fresh_after
+                || run
+                    .subscription
+                    .is_some_and(|s| s.claim == claim && s.fresh_after);
+            run.subscription = Some(Subscription {
+                attempt: run.attempt,
+                claim,
+                fresh_after,
+            });
+        }
+    }
+
+    pub(super) fn login_subscribed(&self, claim: Claim) -> bool {
+        self.login.as_ref().is_some_and(|r| {
+            r.subscription
+                .is_some_and(|s| s.attempt == r.attempt && s.claim == claim)
+        })
     }
 
     pub(super) fn login_deadline(&mut self) {
         if self.login.as_ref().is_some_and(|run| {
-            matches!(run.stage, Stage::Sampling | Stage::Reread)
-                && self.runnable().saturating_sub(run.since) >= READY_BUDGET
+            matches!(
+                run.stage,
+                Stage::Sampling | Stage::Reread | Stage::Decide | Stage::AfterLogout
+            ) && self.runnable().saturating_sub(run.since) >= READY_BUDGET
         }) {
             self.login_finish(Err(NetCode::NotReady));
         }
@@ -503,8 +588,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|r| matches!(r.stage, Stage::Sampling | Stage::Reread))
         {
-            let id = self.id.clone();
-            self.sample(&id);
+            self.login_subscription(false);
         }
     }
 
@@ -592,71 +676,35 @@ impl Actor {
     /// A status sample of the tailnet node returned.
     pub(super) fn login_sampled_status(
         &mut self,
-        due: u64,
+        claim: Claim,
         status: Option<&NodeStatus>,
         how: Settlement,
     ) {
-        let now = self.runnable();
-        let Some(run) = self.login.as_mut() else {
-            return;
-        };
-        if run.prior_sample == Some(due) {
-            run.prior_sample = None;
-            self.sample(&self.id.clone());
+        if !self.login_subscribed(claim) {
             return;
         }
-        if matches!(run.stage, Stage::Sampling | Stage::Reread)
-            && now.saturating_sub(run.since) >= READY_BUDGET
-        {
-            return self.login_finish(Err(NetCode::NotReady));
+        let run = self.login.as_mut().unwrap();
+        if run.subscription.take().unwrap().fresh_after {
+            self.login_subscription(false);
+            return;
         }
+        run.observed = Some(claim);
         match run.stage {
-            Stage::Check => {
-                if let Some(s) = status {
-                    run.status = Some(*s);
-                    run.leases = self.m.instance(&self.id).and_then(|i| i.leases);
-                    self.login_advance();
+            Stage::Check | Stage::Switch if status.is_none() => {
+                let code = super::actor::failure(how);
+                self.login_finish(Err(if code == NetCode::Internal {
+                    NetCode::ControlChanged
                 } else {
-                    let code = super::actor::failure(how);
-                    self.login_finish(Err(if code == NetCode::Internal {
-                        NetCode::ControlChanged
-                    } else {
-                        code
-                    }));
-                }
+                    code
+                }));
+                return;
             }
-            Stage::Sampling => {
-                let step = machine::login_step(status, Self::unix_now());
-                match step {
-                    LoginStep::Sample => {
-                        let waited = now.saturating_sub(run.since);
-                        if waited >= READY_BUDGET {
-                            self.login_finish(Err(NetCode::NotReady));
-                        } else {
-                            self.after(machine::poll_delay(waited), Timer::Login);
-                        }
-                    }
-                    LoginStep::FetchUrl => {
-                        run.stage = Stage::RequestUrl;
-                        self.login_advance();
-                    }
-                    LoginStep::Relogin => {
-                        run.stage = Stage::RequestLogout;
-                        self.login_advance();
-                    }
-                    LoginStep::Done | LoginStep::AwaitApproval => self.login_success(String::new()),
-                }
-            }
-            Stage::Reread => match status.map(machine::after_logout) {
-                Some(Ok(())) => {
-                    run.stage = Stage::RequestUrl;
-                    self.login_advance();
-                }
-                Some(Err(code)) => self.login_finish(Err(code)),
-                None => self.login_finish(Err(NetCode::NotReady)),
-            },
-            _ => {}
+            Stage::Sampling => run.stage = Stage::Decide,
+            Stage::Reread => run.stage = Stage::AfterLogout,
+            Stage::Check | Stage::Switch | Stage::Decide | Stage::AfterLogout => {}
+            _ => return,
         }
+        self.login_advance();
     }
 
     pub(super) fn login_logged_out(&mut self, due: u64, how: Settlement) {
@@ -670,10 +718,10 @@ impl Actor {
             return self.login_finish(Err(super::actor::failure(how)));
         }
         run.stage = Stage::Reread;
-        run.prior_sample = self.sampling.get(&self.id).map(|c| c.due);
+        run.observed = None;
         run.since = self.rt.sample().runnable;
         self.after(READY_BUDGET, Timer::LoginDeadline);
-        self.sample(&self.id.clone());
+        self.login_subscription(true);
     }
 
     fn login_success(&mut self, url: String) {
@@ -716,6 +764,15 @@ impl Actor {
 
     pub(super) fn login_end_event(&mut self, attempt: u64) {
         let now = self.elapsed();
+        if let Some(covered) = self
+            .m
+            .hold
+            .as_ref()
+            .map(|h| h.attempt)
+            .filter(|&a| a < attempt)
+        {
+            self.m.login_end(covered, now);
+        }
         self.m.login_end(attempt, now);
         if self
             .login

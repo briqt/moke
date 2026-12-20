@@ -536,7 +536,10 @@ impl Network {
                 reply: tx,
             })
             .map_err(|_| NetCode::Busy)?;
-        rx.await.unwrap_or(Err(NetCode::Cancelled))
+        let answer = rx.await;
+        #[cfg(test)]
+        caller.assert_answered();
+        answer.unwrap_or(Err(NetCode::Cancelled))
     }
 
     /// The literal address of `host` inside the network of `grant`.
@@ -576,11 +579,14 @@ impl Network {
             .post(Op::DialError {
                 work: caller.work.clone(),
                 username: lease.username.clone(),
-                generation: lease.generation,
+                due: lease.due,
                 reply: tx,
             })
             .ok()?;
-        rx.await.ok().flatten()
+        let answer = rx.await;
+        #[cfg(test)]
+        caller.assert_answered();
+        answer.ok().flatten()
     }
 
     /// `root` registers no new record from now on; its registered records
@@ -889,7 +895,12 @@ impl Runtime {
                 .map_err(|_| NetCode::Busy)?;
 
             loop {
-                match rx.recv().await.ok_or(NetCode::Cancelled)? {
+                let next = rx.recv().await;
+                #[cfg(test)]
+                if matches!(next, None | Some(login::LoginReply::Done(_))) {
+                    caller.assert_answered();
+                }
+                match next.ok_or(NetCode::Cancelled)? {
                     login::LoginReply::Retry => {
                         reviews += 1;
                         if reviews > REVIEWS {
@@ -998,6 +1009,13 @@ impl Runtime {
                 }))
                 .map_err(|_| NetCode::Busy)?;
             while let Some(reply) = rx.recv().await {
+                #[cfg(test)]
+                if !matches!(
+                    reply,
+                    UseReply::Stale | UseReply::Limit | UseReply::Review { .. }
+                ) {
+                    caller.assert_answered();
+                }
                 match reply {
                     UseReply::Stale => {
                         stale(&mut grant, review, &mut reviews).await?;
@@ -1029,6 +1047,8 @@ impl Runtime {
                     }
                 }
             }
+            #[cfg(test)]
+            caller.assert_answered();
             return Err(NetCode::Cancelled);
         }
     }
@@ -1053,12 +1073,28 @@ impl Runtime {
                 id: self.op.fetch_add(1, Ordering::Relaxed),
                 root,
                 cancelled: AtomicBool::new(false),
+                #[cfg(test)]
+                terminals: Default::default(),
                 _permit: permit,
             }),
             to: actor.now.clone(),
         })
     }
 }
+#[cfg(test)]
+impl Caller {
+    fn assert_answered(&self) {
+        if !self.to.is_closed() {
+            assert_eq!(
+                self.work.terminals.load(Ordering::SeqCst),
+                1,
+                "missing answer for {}",
+                self.work.id
+            );
+        }
+    }
+}
+
 impl Drop for Caller {
     fn drop(&mut self) {
         self.work.cancelled.store(true, Ordering::SeqCst);

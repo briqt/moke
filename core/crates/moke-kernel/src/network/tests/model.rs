@@ -25,13 +25,32 @@ fn begin<T>(f: impl Future<Output = T> + 'static) -> Job<T> {
     job
 }
 
+#[derive(Default)]
+struct ModelClock(AtomicU64, AtomicU64);
+impl ModelClock {
+    fn set(&self, seconds: u64) {
+        self.0.store(seconds, Ordering::SeqCst);
+    }
+}
+impl crate::clock::Clock for ModelClock {
+    fn sample(&self) -> crate::clock::Sample {
+        let runnable = Duration::from_secs(self.0.load(Ordering::SeqCst));
+        crate::clock::Sample {
+            runnable,
+            elapsed: runnable + Duration::from_secs(self.1.load(Ordering::SeqCst)),
+        }
+    }
+}
+
 struct Lab {
     net: Network,
     bridge: Arc<FakeBridge>,
     catalog: Arc<TestCatalog>,
     lanes: [(Actor, Inbox); 2],
     answered: HashSet<u64>,
-    clock: Arc<ManualClock>,
+    clock: Arc<ModelClock>,
+    issued: Vec<usize>,
+    returns: HashMap<u64, usize>,
     sent: tokio::sync::watch::Receiver<usize>,
     stages: HashMap<u64, u8>,
 }
@@ -47,7 +66,7 @@ impl Lab {
             ])),
             lineage: lineage.clone(),
         });
-        let clock = Arc::new(ManualClock::default());
+        let clock = Arc::new(ModelClock::default());
         let (rt, _) = Runtime::build(
             Bind {
                 root: NET_ROOT,
@@ -77,6 +96,8 @@ impl Lab {
             answered: HashSet::new(),
             clock,
             stages: HashMap::new(),
+            issued: vec![],
+            returns: HashMap::new(),
         }
     }
     fn step(&mut self, lane: usize, receipt: bool) -> bool {
@@ -86,6 +107,15 @@ impl Lab {
             let Ok(msg) = rx.settle.try_recv() else {
                 return false;
             };
+            if let Some(rec) = a.records.get(&msg.due)
+                && rec.r.stage == Stage::Returning
+                && rec.r.call == Some(msg.serial)
+                && matches!(msg.settle, Settle::Answer(NetAnswer::Reply(NetReply::Done)))
+            {
+                let count = self.returns.entry(msg.due).or_default();
+                *count += 1;
+                assert_eq!(*count, 1, "multiple successful returns for {}", msg.due);
+            }
             a.receive(Ok(msg));
         } else if let Ok(msg) = rx.now.try_recv() {
             a.receive(Err(msg))
@@ -93,7 +123,14 @@ impl Lab {
             return false;
         }
 
+        self.after_step(lane, before);
+        true
+    }
+    fn after_step(&mut self, lane: usize, before: usize) {
+        let a = &self.lanes[lane].0;
         for serial in before + 1..=*self.sent.borrow() {
+            assert_eq!(serial, self.issued.len() + 1);
+            self.issued.push(lane);
             let call = self.bridge.call(serial as u64).unwrap();
             if matches!(call, NetCall::StartNode { .. } | NetCall::Logout { .. })
                 && a.m.retire.is_none()
@@ -117,7 +154,6 @@ impl Lab {
             }
         }
         self.audit();
-        true
     }
     fn audit(&mut self) {
         let mut live = HashSet::new();
@@ -145,6 +181,13 @@ impl Lab {
         }
         for (id, rank) in &mut self.stages {
             if !live.contains(id) {
+                if *rank == 6 {
+                    assert_eq!(
+                        self.returns.get(id),
+                        Some(&1),
+                        "disappeared without a confirmed return: {id}"
+                    );
+                }
                 *rank = 7;
             }
         }
@@ -222,11 +265,21 @@ impl Lab {
         self.pump();
         self.ok("CancelDial");
     }
-    fn advance_clock(&mut self, secs: u64) {
-        self.clock.0.fetch_add(secs, Ordering::SeqCst);
-        for (actor, _) in &mut self.lanes {
-            actor.fire_due();
+    fn advance(&mut self, seconds: u64, suspended: bool) {
+        let clock = if suspended {
+            &self.clock.1
+        } else {
+            &self.clock.0
+        };
+        clock.fetch_add(seconds, Ordering::SeqCst);
+        for lane in 0..self.lanes.len() {
+            let before = *self.sent.borrow();
+            self.lanes[lane].0.fire_due();
+            self.after_step(lane, before);
         }
+    }
+    fn advance_clock(&mut self, secs: u64) {
+        self.advance(secs, false);
         self.pump()
     }
     fn full(&mut self) -> Vec<Job<Result<Lease, NetCode>>> {
@@ -395,6 +448,10 @@ impl Walk {
         else {
             return false;
         };
+        self.answer_request(id, outcome)
+    }
+    fn answer_request(&mut self, id: u64, outcome: u8) -> bool {
+        let l = &mut self.lab;
         if outcome == 1 && self.late.insert(id) {
             return l.bridge.settle(id, Settle::Overdue);
         }
@@ -418,6 +475,7 @@ impl Walk {
                     NetCall::Status { .. } if outcome == 7 => node("NeedsLogin", false),
                     NetCall::Status { .. } if outcome == 8 => node("Starting", false),
                     NetCall::Status { .. } if outcome == 9 => running(1),
+                    NetCall::Status { .. } if outcome == 10 => grants::expired(),
                     NetCall::StateExists { .. } if outcome == 7 => NetReply::Exists(true),
                     _ => routine(&call).unwrap(),
                 };
@@ -426,7 +484,7 @@ impl Walk {
         }
     }
     fn step(&mut self, word: u64) {
-        let action = (word % 40) as u8;
+        let action = (word % 45) as u8;
         self.trace.push(action);
         let lane = (word >> 8) as usize % 2;
         let id = ["t", "q"][lane];
@@ -440,7 +498,7 @@ impl Walk {
                 self.lab.step(lane, action < 4);
             }
             8..=14 => {
-                self.answer(i, if action < 12 { 0 } else { 1 + (i % 9) as u8 });
+                self.answer(i, if action < 12 { 0 } else { 1 + (i % 10) as u8 });
             }
             15 => self.lab.pump(),
             16 if !self.jobs.is_empty() => {
@@ -529,15 +587,30 @@ impl Walk {
             }),
             35 => net.seal_holder(ROOT),
             36 => net.path_changed(),
-            37..=39 => {
-                self.lab
-                    .clock
-                    .0
-                    .fetch_add([1, 5, 20, 600][i as usize % 4], Ordering::SeqCst);
-                for (a, _) in &mut self.lab.lanes {
-                    a.fire_due();
+            37..=39 => self.lab.advance([1, 5, 20, 600][i as usize % 4], false),
+            40 => self.lab.change_control(),
+            41 => self.lab.advance([60, 600, 1800][i as usize % 3], true),
+            42 if self.jobs.len() < 12 => {
+                if let Some(s) = self
+                    .lab
+                    .bridge
+                    .find(is("Status"))
+                    .into_iter()
+                    .find(|s| !self.lab.answered.contains(s))
+                {
+                    self.answer_request(s, 10);
                 }
             }
+            43 if self.jobs.len() < 12 => {
+                for _ in 0..9 {
+                    let job = self.lab.dial("q");
+                    self.add(async move {
+                        let _ = job.await;
+                    });
+                    self.lab.pump();
+                }
+            }
+            44 => self.lab.advance(20, false),
             _ => {}
         }
         self.lab.audit();
@@ -548,7 +621,24 @@ impl Walk {
         }
     }
     fn finish(&mut self) {
-        self.jobs.clear();
+        // Keep all live subscriptions until each actually answers. Dropping
+        // them here would let a lost sender masquerade as a clean shutdown.
+        for _ in 0..160 {
+            self.lab.pump();
+            self.jobs.retain_mut(|f| poll(f).is_pending());
+            if self.jobs.is_empty() {
+                break;
+            }
+            self.lab.pump();
+            if !self.answer(0, 0) {
+                self.lab.advance(1, false);
+            }
+        }
+        assert!(
+            self.jobs.is_empty(),
+            "{} subscribers never answered",
+            self.jobs.len()
+        );
         self.fences.clear();
         self.lab.net.login_end("t", self.attempt);
         for _ in 0..96 {
@@ -561,9 +651,8 @@ impl Walk {
             {
                 return;
             }
-            self.lab.clock.0.fetch_add(601, Ordering::SeqCst);
+            self.lab.advance(601, false);
             for (actor, _) in &mut self.lab.lanes {
-                actor.fire_due();
                 let _ = actor.to_self.send(Now::Tick);
             }
             self.lab.pump();
@@ -609,17 +698,167 @@ async fn replay_bounded_walks() {
     .await
 }
 
-// All shuffles preserving each participant's own order. A word chooses
-// an action and a lane, as in the longer walks below.
+#[derive(Clone, Copy, Debug)]
+enum Lane {
+    T,
+    Q,
+}
+impl Lane {
+    fn id(self) -> &'static str {
+        match self {
+            Self::T => "t",
+            Self::Q => "q",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+enum Action {
+    Dial(Lane),
+    Login(&'static str),
+    End,
+    Retire,
+    Fence(Lane),
+    Unfence,
+    Seal,
+    Answer(Lane, &'static str, usize),
+    Receipt(Lane),
+    Inbox(Lane),
+    Advance(u64),
+    Suspend(u64),
+    Revise,
+    Resume,
+    Reclaim,
+    PollJobs,
+    Pump,
+}
+impl Walk {
+    fn act(&mut self, a: Action) {
+        use Action::*;
+        let net = self.lab.net.clone();
+        match a {
+            Dial(lane) => {
+                let job = self.lab.dial(lane.id());
+                self.add(async move {
+                    let _ = job.await;
+                });
+            }
+            Login(key) => {
+                self.attempt += 1;
+                let job = self.lab.login(self.attempt, key);
+                self.add(async move {
+                    let _ = job.await;
+                });
+            }
+            End => net.login_end("t", self.attempt),
+            Retire => {
+                let job = self.lab.retire(true);
+                self.add(async move {
+                    let _ = job.await;
+                });
+            }
+            Fence(lane) => self.fences.push(net.fence(lane.id())),
+            Unfence => {
+                self.fences.pop();
+            }
+            Seal => net.seal_holder(ROOT),
+            Answer(lane, name, index) => {
+                if let Some(id) = self
+                    .lab
+                    .bridge
+                    .find(is(name))
+                    .into_iter()
+                    .filter(|s| self.lab.issued[*s as usize - 1] == lane as usize)
+                    .nth(index)
+                    && !self.lab.answered.contains(&id)
+                {
+                    self.answer_request(id, 0);
+                }
+            }
+            Receipt(lane) => {
+                self.lab.step(lane as usize, true);
+            }
+            Inbox(lane) => {
+                self.lab.step(lane as usize, false);
+            }
+            Advance(seconds) => self.lab.advance(seconds, false),
+            Suspend(seconds) => self.lab.advance(seconds, true),
+            Revise => self.lab.change_control(),
+            Resume => self.add(async move {
+                net.resumed(vec!["t".into(), "q".into()]).await;
+            }),
+            Reclaim => self.add(async move {
+                crate::network::reap::reclaim(&net.runtime().unwrap(), "q").await;
+            }),
+            PollJobs => self.jobs.retain_mut(|job| poll(job).is_pending()),
+            Pump => self.lab.pump(),
+        }
+        self.lab.audit();
+    }
+}
+
+// All ten-step shuffles preserving both participants' internal order.
+// An action whose specified request has not been sent yet is a no-op.
 #[tokio::test(start_paused = true)]
 async fn enumerate_mailbox_and_receipt_orders() {
+    use Action::*;
+    use Lane::*;
     tokio::task::unconstrained(async {
         for (start, left, right) in [
-            (0, [20, 0, 4, 15, 17], [26, 28, 0, 27, 35]),
-            (1, [28, 0, 38, 20, 0], [8, 4, 24, 15, 18]),
-            (2, [24, 0, 29, 25, 15], [288, 284, 0, 4, 17]),
-            (3, [24, 0, 25, 24, 15], [8, 4, 39, 4, 19]),
-            (4, [300, 280, 288, 284, 15], [20, 0, 32, 33, 18]),
+            (
+                0,
+                [
+                    Dial(T),
+                    Inbox(T),
+                    Answer(T, "Status", 1),
+                    Receipt(T),
+                    PollJobs,
+                ],
+                [Fence(T), Retire, Inbox(T), Unfence, Seal],
+            ),
+            (
+                1,
+                [Retire, Inbox(T), Advance(5), Dial(T), Inbox(T)],
+                [
+                    Answer(T, "StateExists", 0),
+                    Receipt(T),
+                    Login(""),
+                    Pump,
+                    PollJobs,
+                ],
+            ),
+            (
+                2,
+                [Login("key"), Inbox(T), Revise, End, Pump],
+                [
+                    Answer(Q, "OpenDial", 0),
+                    Receipt(Q),
+                    Inbox(T),
+                    Receipt(T),
+                    PollJobs,
+                ],
+            ),
+            (
+                3,
+                [Login(""), Inbox(T), End, Login(""), Pump],
+                [
+                    Answer(T, "StartNode", 0),
+                    Receipt(T),
+                    Advance(20),
+                    Receipt(T),
+                    PollJobs,
+                ],
+            ),
+            (
+                4,
+                [
+                    Dial(Q),
+                    Inbox(Q),
+                    Answer(Q, "StartProxy", 0),
+                    Receipt(Q),
+                    Pump,
+                ],
+                [Dial(T), Inbox(T), Suspend(600), Resume, Reclaim],
+            ),
         ] {
             for mut mask in (0..1024u16).filter(|m| m.count_ones() == 5) {
                 let mut w = Walk::new();
@@ -643,7 +882,7 @@ async fn enumerate_mailbox_and_receipt_orders() {
                         full = w.lab.full();
                     }
                     3 => {
-                        w.step(24);
+                        w.act(Login(""));
                         w.lab.pump();
                     }
                     _ => w.lab.running(),
@@ -651,7 +890,7 @@ async fn enumerate_mailbox_and_receipt_orders() {
                 let mut a = left.into_iter();
                 let mut b = right.into_iter();
                 for _ in 0..10 {
-                    w.step(if mask & 1 == 0 { a.next() } else { b.next() }.unwrap());
+                    w.act(if mask & 1 == 0 { a.next() } else { b.next() }.unwrap());
                     mask >>= 1;
                 }
                 drop((full, ticket));
@@ -1033,4 +1272,259 @@ async fn abandoned_diagnostics_return_their_permits() {
     }
     l.reply("OpenDial", dial("free"));
     assert_eq!(l.count("DialError"), 0);
+}
+
+mod grants {
+    use super::*;
+
+    pub(super) fn expired() -> NetReply {
+        NetReply::Json(r#"{"state":"Running","expired":true,"haveNodeKey":true,"leases":0}"#.into())
+    }
+
+    impl Lab {
+        fn browser(&mut self) {
+            let mut job = self.login(1, "");
+            self.pump();
+            self.ok("StartNode");
+            self.reply("Status", node("NeedsLogin", false));
+            self.reply("LoginUrl", NetReply::Text("url".into()));
+            assert_eq!(poll(&mut job), Poll::Ready(Ok("url".into())));
+            self.pump();
+        }
+        fn refresh(&self) -> Job<Vec<crate::network::Live>> {
+            let net = self.net.clone();
+            begin(async move { net.live(vec!["t".into()], true).await })
+        }
+        fn tick_t(&mut self) {
+            self.lanes[0].0.to_self.send(Now::Tick).ok().unwrap();
+            self.pump();
+        }
+        pub(super) fn change_control(&self) {
+            let mut records = self.catalog.records.lock().unwrap();
+            let c = records.get_mut("t").unwrap();
+            if let Setup::Tailnet { control, .. } = &mut c.setup {
+                control.push_str("/next");
+            }
+            c.revision += 1;
+            self.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_rechecks_registration_after_waiting_for_room() {
+        let mut l = Lab::new();
+        l.browser();
+        l.change_control();
+        let mut change = l.login(2, "");
+        l.pump();
+        l.reply("Status", node("NeedsLogin", false));
+        let _full = l.full();
+        l.tick_t();
+        let _extra = l.dial("q");
+        l.pump();
+        l.reply("MarkerRead", NetReply::Exists(false));
+        l.reply("OpenDial", dial("one"));
+        l.reply("Status", running(0));
+        l.ok("MarkerWrite");
+        l.reply("OpenDial", dial("two"));
+        assert_eq!(l.count("Stop"), 0);
+        assert_eq!(l.count("StateDelete"), 0);
+        assert_eq!(poll(&mut change), Poll::Ready(Err(NetCode::ControlChanged)));
+    }
+
+    #[tokio::test]
+    async fn a_resume_sample_never_belongs_to_a_successor() {
+        for reply in [expired(), running(0)] {
+            let mut l = Lab::new();
+            let _first = l.login(1, "");
+            l.pump();
+            l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+            l.ok("StartNode");
+            let mut next = l.login(2, "");
+            l.pump();
+            l.clock.set(599);
+            let net = l.net.clone();
+            let _resume = begin(async move { net.resumed(vec!["t".into()]).await });
+            l.pump();
+            l.clock.set(601);
+            l.reply("Status", reply);
+            assert_eq!(l.count("Status"), 2);
+            assert_eq!(l.count("Logout") + l.count("LoginUrl"), 0);
+            assert!(poll(&mut next).is_pending());
+            l.reply("Status", node("NeedsLogin", false));
+            l.reply("LoginUrl", NetReply::Text("new".into()));
+            assert_eq!(poll(&mut next), Poll::Ready(Ok("new".into())));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ready_dial_keeps_its_deadline_and_checks_new_samples() {
+        for timeout in [false, true] {
+            let mut l = Lab::new();
+            l.running();
+            let mut use_t = l.dial("t");
+            l.pump();
+            let _full = l.full();
+            l.reply("Status", running(0));
+            let opens = l.count("OpenDial");
+            if timeout {
+                l.advance_clock(21);
+                l.reply("OpenDial", dial("free"));
+            } else {
+                let _refresh = l.refresh();
+                l.pump();
+                l.net.seal_holder(OperationId {
+                    instance: 30,
+                    serial: 999,
+                });
+                l.pump();
+                l.reply("OpenDial", dial("free"));
+                l.reply("Status", node("NeedsLogin", true));
+            }
+            assert_eq!(l.count("OpenDial"), opens);
+            assert!(
+                matches!(poll(&mut use_t),Poll::Ready(Err(c)) if c==if timeout{NetCode::NotReady}else{NetCode::LoginExpired})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn coalesced_ends_release_the_covered_hold() {
+        for split in [false, true] {
+            let mut l = Lab::new();
+            l.browser();
+            l.clock.set(7);
+            l.net.login_end("t", 1);
+            if split {
+                l.pump();
+            }
+            l.net.login_end("t", 2);
+            l.pump();
+            let m = &l.lanes[0].0.m;
+            assert!(m.hold.is_none());
+            assert_eq!(m.login_floor, 2);
+            assert_eq!(m.instance("t").unwrap().busy_at, Duration::from_secs(7));
+            let _new = l.login(3, "");
+            l.pump();
+            l.net.login_end("t", 2);
+            l.pump();
+            assert!(l.lanes[0].0.m.login_current(3));
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_requires_its_running_instance_at_submit_and_delivery() {
+        for submitted in [false, true] {
+            let mut l = Lab::new();
+            let (net, mut route, h) = (l.net.clone(), l.route("t"), l.holder());
+            let mut open = begin(async move {
+                net.open_relay(h, route.grant.clone(), "target".into(), &mut route)
+                    .await
+            });
+            l.pump();
+            l.ok("StartNode");
+            l.reply("Status", running(0));
+            l.reply("OpenRelay", NetReply::Port(1234));
+            let Poll::Ready(Ok(lease)) = poll(&mut open) else {
+                panic!()
+            };
+            let relay = Arc::new(lease);
+            let start = |net: Network| {
+                let r = relay.clone();
+                begin(async move { net.start_relay(&r, 1234, Secret::default()).await })
+            };
+            let mut early = submitted.then(|| start(l.net.clone()));
+            l.pump();
+            let _change = l.login(1, "key");
+            l.pump();
+            let mut job = early.take().unwrap_or_else(|| start(l.net.clone()));
+            l.pump();
+            assert_eq!(l.count("StartRelay"), usize::from(submitted));
+            if submitted {
+                l.ok("StartRelay");
+            }
+            assert_eq!(poll(&mut job), Poll::Ready(Err(NetCode::Busy)));
+            l.bridge.error(l.next("Stop"), "BUSY");
+            l.pump();
+            let mut retry = start(l.net.clone());
+            l.pump();
+            l.ok("StartRelay");
+            assert_eq!(poll(&mut retry), Poll::Ready(Ok(())));
+            drop(relay);
+            l.pump();
+            assert_eq!(l.count("CloseRelay"), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn last_old_receipt_drives_drain_without_a_tick() {
+        let mut l = Lab::new();
+        l.running();
+        let _refresh = l.refresh();
+        l.pump();
+        let mut retire = l.retire(true);
+        l.pump();
+        l.ok("Evicted");
+        l.ok("RetireWrite");
+        assert_eq!(l.count("Leases"), 0);
+        l.reply("Status", running(0));
+        assert_eq!(l.count("Leases"), 1);
+        l.reply("Leases", NetReply::Count(0));
+        for name in ["Stop", "MarkerClear", "StateDelete", "RetireClear"] {
+            l.ok(name);
+        }
+        assert!(matches!(
+            poll(&mut retire),
+            Poll::Ready(Retired::Cleared { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_new_sample_replaces_both_login_decisions() {
+        for initial in [expired(), node("NeedsLogin", false)] {
+            let mut l = Lab::new();
+            let mut login = l.login(1, "");
+            l.pump();
+            l.ok("StartNode");
+            let _full = l.full();
+            l.reply("Status", initial);
+            l.tick_t();
+            l.reply("OpenDial", dial("free"));
+            l.reply("Status", running(0));
+            assert_eq!(l.count("LoginUrl") + l.count("Logout"), 0);
+            assert_eq!(poll(&mut login), Poll::Ready(Ok(String::new())));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_user_invalidates_an_idle_stop_before_its_grant() {
+        let mut l = Lab::new();
+        l.running();
+        l.clock.set(61);
+        l.tick_t();
+        let _full = l.full();
+        l.reply("Status", running(0));
+        let _new = l.dial("t");
+        l.pump();
+        l.reply("OpenDial", dial("free"));
+        assert_eq!(l.count("Stop"), 0);
+        assert_eq!(l.count("Status"), 3);
+    }
+
+    #[tokio::test]
+    async fn withdraw_only_an_unshared_queued_sample() {
+        for shared in [false, true] {
+            let mut l = Lab::new();
+            l.running();
+            let _full = l.full();
+            let d = l.dial("t");
+            l.pump();
+            let _refresh = shared.then(|| l.refresh());
+            l.pump();
+            drop(d);
+            l.pump();
+            l.reply("OpenDial", dial("free"));
+            assert_eq!(l.count("Status"), 1 + usize::from(shared));
+        }
+    }
 }

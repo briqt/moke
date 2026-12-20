@@ -31,7 +31,24 @@ pub(crate) struct Work {
     pub id: u64,
     pub root: Option<OperationId>,
     pub cancelled: AtomicBool,
+    #[cfg(test)]
+    pub terminals: AtomicU32,
     pub _permit: OwnedSemaphorePermit,
+}
+
+impl Work {
+    /// Reviews, capacity retries and stale views keep the same operation.
+    pub(super) fn terminal<T>(&self, answer: T) -> T {
+        #[cfg(test)]
+        assert_eq!(
+            self.terminals
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            0,
+            "second terminal answer for {}",
+            self.id
+        );
+        answer
+    }
 }
 
 /// What a holder of tickets or relays is.
@@ -375,7 +392,7 @@ pub struct Lease {
     pub username: String,
     pub password: Secret,
     pub(crate) network: String,
-    pub(crate) generation: u64,
+    pub(crate) due: u64,
     link: Link,
 }
 
@@ -384,7 +401,6 @@ impl Lease {
         due: u64,
         to: UnboundedSender<Now>,
         network: String,
-        generation: u64,
         owner: (Weak<super::Runtime>, OperationId),
         dial: (String, u16, String, Secret),
     ) -> Self {
@@ -395,7 +411,7 @@ impl Lease {
             username,
             password,
             network,
-            generation,
+            due,
             link: Link {
                 owner,
                 due,

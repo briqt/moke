@@ -60,6 +60,22 @@ pub(super) struct RetireRun {
 }
 
 impl Actor {
+    pub(super) fn retire_owns(&self, call: Call, due: u64) -> bool {
+        let Some(r) = self.m.retire else { return false };
+        if matches!(call, Call::ProbeMarker | Call::ProbeState) {
+            return self.retire.probe.is_some();
+        }
+        self.retire.inflight.is_none_or(|d| d == due)
+            && match call {
+                Call::WriteMarker => r.stage == RStage::Marker,
+                Call::CheckState => r.stage == RStage::Logout,
+                Call::ClearLogin => r.stage == RStage::Delete && !r.login_cleared,
+                Call::DeleteState => r.stage == RStage::Delete && r.login_cleared,
+                Call::ClearMarker => r.stage == RStage::Clear,
+                _ => false,
+            }
+    }
+
     pub(super) fn retire_pending(&self) -> bool {
         self.retire.probe.is_some() || self.retire.inflight.is_some()
     }
