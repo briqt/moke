@@ -50,9 +50,12 @@ internal class NetworkActions(private val app: MokeApplication) {
     }
 
     suspend fun end(serial: ULong) {
-        val action = active.remove(serial) ?: return
+        val action = active[serial] ?: return
         action.lock.withLock {
+            if (active[serial] !== action) return
             action.paused.forEach { app.networks.resumeAfterRemoval(it, serial) }
+            // A repeated acknowledgement must not overtake the original release.
+            active.remove(serial, action)
         }
     }
 

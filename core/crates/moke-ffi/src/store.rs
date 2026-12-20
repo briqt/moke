@@ -279,6 +279,9 @@ pub enum SyncCall {
         language: Option<String>,
     },
     DeviceInfo,
+    NetworkRemovalsFinished {
+        operation: u64,
+    },
     NetworkLoggedIn {
         entry: StoreBytes,
     },

@@ -39,6 +39,10 @@ internal class SyncHost(
                     }.getOrNull() ?: "0"
                     SyncReply.Device(version, BackupName.PLATFORM_ANDROID, device, OffsetDateTime.now().toString())
                 }
+                is SyncCall.NetworkRemovalsFinished -> {
+                    app.kernelHost.networkActions.end(call.operation)
+                    SyncReply.Done
+                }
                 is SyncCall.NetworkLoggedIn -> {
                     val entry = NetworkEntry.fromJson(call.entry.obj())
                     SyncReply.LoggedIn(app.networks.hasLoggedIn(entry.summary()))

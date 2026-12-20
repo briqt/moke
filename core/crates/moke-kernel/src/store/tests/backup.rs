@@ -22,6 +22,10 @@ struct Disk {
     lose_network: bool,
     fail_layout: bool,
     lose_layout: bool,
+    layout_reload: Option<oneshot::Sender<oneshot::Sender<()>>>,
+    released: Vec<u64>,
+    released_signal: Option<oneshot::Sender<()>>,
+    lose_release: bool,
     busy_layout: bool,
     after_keys: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -38,6 +42,14 @@ impl Blobs for Backend {
     async fn request(&self, call: StoreCall) -> Result<StoreReply> {
         Ok(match call {
             StoreCall::Read { name, .. } => {
+                if name == Block::Layout {
+                    let gate = self.disk.lock().unwrap().layout_reload.take();
+                    if let Some(gate) = gate {
+                        let (tx, rx) = oneshot::channel();
+                        gate.send(tx).unwrap();
+                        let _ = rx.await;
+                    }
+                }
                 let d = self.disk.lock().unwrap();
                 if d.unreadable && name == Block::Hosts {
                     StoreReply::Unreadable
@@ -114,6 +126,17 @@ impl Blobs for Backend {
         }
     }
     async fn sync(&self, call: SyncCall) -> Result<SyncReply> {
+        if let SyncCall::NetworkRemovalsFinished { operation } = call {
+            let mut disk = self.disk.lock().unwrap();
+            disk.released.push(operation);
+            if std::mem::take(&mut disk.lose_release) {
+                return Err(StoreStatus::Unknown);
+            }
+            if let Some(signal) = disk.released_signal.take() {
+                let _ = signal.send(());
+            }
+            return Ok(SyncReply::Done);
+        }
         if std::matches!(call, SyncCall::NetworkLoggedIn { .. }) {
             return Ok(SyncReply::LoggedIn { value: false });
         }
@@ -1083,12 +1106,12 @@ async fn flow_steps_reject_restored_values_with_a_new_revision() {
             let original = f.flow.read_backup(&names, false).await.unwrap();
             let stale = original.document(name, bytes(other)).unwrap();
             f.flow
-                .write_restore(&original, name, second, vec![])
+                .write_restore(&original, name, second, None)
                 .await
                 .unwrap();
             let live = f.flow.read_backup(&names, false).await.unwrap();
             f.flow
-                .write_restore(&live, name, first, vec![])
+                .write_restore(&live, name, first, None)
                 .await
                 .unwrap();
             let latest = f.flow.read_backup(&names, false).await.unwrap();
@@ -1187,4 +1210,63 @@ async fn cancelled_restore_holds_removal_until_physical_resolution() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_releases_removals_at_the_network_decision() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for abandon in [true, false] {
+            let mut f = Fixture::new(
+                [(Block::Networks, json!([{"id":"a","name":"A","kind":"PROXY"},{"id":"b","name":"B","kind":"PROXY"}]))],
+                json!({"hosts":{"items":[{"id":"h"}]}}),
+            );
+            f.preview().await;
+            let disk=f.flow.backend.disk.clone();
+            let store=&f.flow.store;
+            let (result,())=tokio::join!(
+                f.flow.backup(apply(), &mut f.session, Serial::default()),
+                async {
+                    let (a,tx)=f.cleanup.recv().await.unwrap();
+                    assert_eq!(a,"a");
+                    tx.send(NetworkCleanupResult::Absent).unwrap();
+                    let (b,tx)=f.cleanup.recv().await.unwrap();
+                    assert_eq!(b,"b");
+                    assert!(disk.lock().unwrap().released.is_empty());
+                    if abandon {
+                        let rename=StoreEdit::NetworkPut {
+                            entry:bytes(json!({"id":"a","name":"renamed","kind":"PROXY"})),editing:true,
+                        };
+                        assert_eq!(store.submit(id(1),id(3),rename), Admission::Accepted);
+                        assert_eq!(store.result(id(1),id(3)).await.unwrap().status,StoreStatus::Saved);
+                        disk.lock().unwrap().lose_layout=true;
+                        let fold=StoreEdit::LayoutSet {order:None,collapsed:Some(vec!["g".into()]),cleared:false};
+                        assert_eq!(store.submit(id(1),id(4),fold),Admission::Accepted);
+                        let resolve=f.resolve.recv().await.unwrap();
+                        let (gate,reload)=oneshot::channel();
+                        disk.lock().unwrap().layout_reload=Some(gate);
+                        resolve.send(()).unwrap();
+                        let resume=reload.await.unwrap();
+                        let (signal, released) = oneshot::channel();
+                        disk.lock().unwrap().released_signal = Some(signal);
+                        disk.lock().unwrap().lose_release=true;
+                        tx.send(NetworkCleanupResult::Absent).unwrap();
+                        // Neither a lost acknowledgement nor a parked host step can retain A.
+                        tokio::time::timeout(Duration::from_secs(3),released).await.expect("still paused behind layout").unwrap();
+                        assert_eq!(disk.lock().unwrap().released,[2,2]);
+                        resume.send(()).unwrap();
+                    } else {
+                        disk.lock().unwrap().lose_network=true;
+                        tx.send(NetworkCleanupResult::Absent).unwrap();
+                        let physical=f.resolve.recv().await.unwrap();
+                        assert!(disk.lock().unwrap().released.is_empty());
+                        physical.send(()).unwrap();
+                    }
+                }
+            );
+            let steps=steps(result);
+            assert_eq!(steps["networks"]["step"],if abandon {"Partial"} else {"Committed"});
+            if !abandon {assert_eq!(disk.lock().unwrap().released,[2]);}
+            f.finish().await;
+        }
+    }).await.unwrap();
 }

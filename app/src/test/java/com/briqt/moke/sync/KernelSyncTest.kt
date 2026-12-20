@@ -8,6 +8,8 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.ui.finishTerminalApplication
@@ -118,29 +120,7 @@ class KernelSyncTest {
                 for (id in retired) {
                     check(stores.putNetwork(NetworkEntry(id = id, name = id), false) is EditResult.Saved)
                 }
-                val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
-                val paused = CompletableDeferred<Boolean>()
-                host.networkActions.register(scope) { id ->
-                    if (id == retired.last()) {
-                        val blocked = runCatching { app.networks.pauseForRemoval(retired.first(), 0u) }.isFailure
-                        app.networks.resumeAfterRemoval(retired.first(), 0u)
-                        paused.complete(blocked)
-                    }
-                    cancelled.add(id)
-                }
-                val replace = (sync.plan(file, setOf(RestoreCategory.NETWORKS), RestoreMode.REPLACE) as SyncOutcome.Ok).value
-                val applying = async { sync.apply(replace) }
-                while (!applying.isCompleted) {
-                    shadowOf(app.mainLooper).idle()
-                    yield()
-                }
-                assertEquals(StepOutcome.Committed, applying.await().outcomes[RestoreCategory.NETWORKS])
-                assertEquals(retired, cancelled.toList())
-                assertTrue(paused.await())
-                for (id in retired) {
-                    app.networks.pauseForRemoval(id, 0u)
-                    app.networks.resumeAfterRemoval(id, 0u)
-                }
+                checkRemovalLifetime(sync, file, retired)
                 val slots = List(64) {
                     host.admission { kernel, id ->
                         assertEquals(Admission.ACCEPTED, kernel.storeSubmit(file.root, id, StoreEdit.EpochAdvance("other")))
@@ -171,6 +151,105 @@ class KernelSyncTest {
                 host.storeRequests = null
                 host.syncRequests = original
                 scope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    private suspend fun checkRemovalLifetime(sync: KernelSync, file: BackupFile, retired: List<String>) = coroutineScope {
+        val host = app.kernelHost
+        val adapter = checkNotNull(host.storeRequests)
+        val syncHost = checkNotNull(host.syncRequests)
+        val first = NetworkEntry(id = retired.first(), name = "renamed")
+        fun canStart(): Boolean = try {
+            app.networks.holdLogin(first.summary(), 1L)
+            app.networks.endLogin(first.summary(), 1L)
+            true
+        } catch (e: com.briqt.moke.net.NetworkRuntime.Failure) {
+            if (e.code != "BUSY") throw e
+            false
+        }
+        suspend fun until(ready: () -> Boolean) = withTimeout(5000) {
+            while (!ready()) {
+                shadowOf(app.mainLooper).idle()
+                yield()
+            }
+        }
+
+        for (abandon in listOf(true, false)) {
+            val categories = if (abandon) setOf(RestoreCategory.NETWORKS, RestoreCategory.HOSTS)
+                else setOf(RestoreCategory.NETWORKS)
+            val plan = (sync.plan(file, categories, RestoreMode.REPLACE) as SyncOutcome.Ok).value
+            val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val listener = CoroutineScope(SupervisorJob())
+            val second = CompletableDeferred<Unit>()
+            val proceed = CompletableDeferred<Unit>()
+            val blocked = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val released = CompletableDeferred<Unit>()
+            val lose = if (abandon) Block.LAYOUT else Block.NETWORKS
+            host.networkActions.register(listener) { id ->
+                cancelled.add(id)
+                if (id == retired.last()) {
+                    second.complete(Unit)
+                    runBlocking { withTimeout(10_000) { proceed.await() } }
+                }
+            }
+            host.storeRequests = object : KernelHost.StoreRequests {
+                @Volatile var lost = false
+                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                    if (request is StoreCall.Write && request.name == lose) {
+                        check(adapter.answer(request, authorize) is StoreReply.Durable)
+                        lost = true
+                        error("lost receipt")
+                    }
+                    if (lost && (abandon && request is StoreCall.Read && request.name == lose ||
+                            !abandon && request is StoreCall.Resolve && request.name == lose)) {
+                        blocked.complete(Unit)
+                        withTimeout(10_000) { resume.await() }
+                    }
+                    return adapter.answer(request, authorize)
+                }
+            }
+            host.syncRequests = SyncRequests { call, waiter ->
+                syncHost.answer(call, waiter).also {
+                    if (call is SyncCall.NetworkRemovalsFinished) released.complete(Unit)
+                }
+            }
+            val applying = async { sync.apply(plan) }
+            try {
+                until { second.isCompleted }
+                assertFalse(canStart())
+                if (abandon) {
+                    assertTrue(app.kernelStores.putNetwork(first, true) is EditResult.Saved)
+                    assertFalse(app.kernelStores.setLayout(null, listOf("group")))
+                    until { blocked.isCompleted }
+                }
+                proceed.complete(Unit)
+                if (abandon) {
+                    until { released.isCompleted }
+                    assertFalse(applying.isCompleted)
+                    assertTrue("paused behind layout reload", canStart())
+                } else {
+                    until { blocked.isCompleted }
+                    assertFalse(released.isCompleted)
+                    assertFalse(canStart())
+                }
+                resume.complete(Unit)
+                until { applying.isCompleted }
+                val outcome = applying.await().outcomes[RestoreCategory.NETWORKS]
+                assertEquals(if (abandon) StepOutcome.Partial(StepReason.STALE) else StepOutcome.Committed, outcome)
+                assertEquals(retired, cancelled.toList())
+                assertTrue(canStart())
+                for (id in retired) {
+                    app.networks.pauseForRemoval(id, 0u)
+                    app.networks.resumeAfterRemoval(id, 0u)
+                }
+            } finally {
+                proceed.complete(Unit)
+                resume.complete(Unit)
+                listener.cancel()
+                host.syncRequests = syncHost
+                host.storeRequests = adapter
             }
         }
     }

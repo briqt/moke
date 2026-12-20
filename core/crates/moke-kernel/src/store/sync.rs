@@ -84,6 +84,9 @@ pub enum SyncCall {
         language: Option<String>,
     },
     DeviceInfo,
+    NetworkRemovalsFinished {
+        operation: u64,
+    },
     NetworkLoggedIn {
         entry: StoreBytes,
     },
@@ -139,6 +142,7 @@ impl SyncCall {
             Self::PrefsExport => matches!(reply, Exported { .. }),
             Self::PrefsImport { .. } => matches!(reply, Imported { .. }),
             Self::DeviceInfo => matches!(reply, Device { .. }),
+            Self::NetworkRemovalsFinished { .. } => matches!(reply, Done),
             Self::NetworkLoggedIn { .. } => matches!(reply, LoggedIn { .. }),
         }
     }
@@ -690,8 +694,19 @@ impl<B: Blobs> Flow<B> {
             let outcome = if stale {
                 skip()
             } else {
-                self.restore_networks(plan, p, gates, &mut progress.cleared_identities)
-                    .await
+                let mut pending = !p.removed.is_empty();
+                let result = self
+                    .restore_networks(
+                        plan,
+                        p,
+                        gates,
+                        &mut progress.cleared_identities,
+                        &mut pending,
+                    )
+                    .await;
+                // Early abandonment must not leave starts waiting on an unrelated category.
+                self.finish_removals(&mut pending).await?;
+                result
             };
             progress.record(progress.at, outcome)?;
         }
@@ -749,6 +764,24 @@ impl<B: Blobs> Flow<B> {
         Ok((expected, change))
     }
 
+    // An acknowledgement can be lost. Only repeat the idempotent release, never the cleanup.
+    async fn finish_removals(&self, pending: &mut bool) -> Result<()> {
+        while *pending {
+            let call = SyncCall::NetworkRemovalsFinished {
+                operation: self.operation,
+            };
+            match self.sync_call(call).await {
+                Ok(SyncReply::Done) => *pending = false,
+                Err(StoreStatus::Cancelled) => return Err(StoreStatus::Cancelled),
+                _ => tokio::select! {
+                    _ = self.stopped() => return Err(StoreStatus::Cancelled),
+                    _ = tokio::time::sleep(crate::platform::RETRY) => {},
+                },
+            }
+        }
+        Ok(())
+    }
+
     // The decision covers every dependency in the same view. On a lost
     // receipt, wait outside the transaction and compare the actual record.
     async fn write_restore(
@@ -756,14 +789,23 @@ impl<B: Blobs> Flow<B> {
         v: &StoreView,
         name: Block,
         next: Value,
-        proofs: Vec<Prepared>,
+        network: Option<(Vec<Prepared>, &mut bool)>,
     ) -> Result<bool> {
         let (expected, mut change) = self.prepare_restore(v, name, next)?;
-        if let Some(doc) = &mut change {
-            doc.cleaned = proofs
-        }
+        let pending = network.map(|(proofs, pending)| {
+            if let Some(doc) = &mut change {
+                doc.cleaned = proofs;
+            }
+            pending
+        });
         let changed = change.is_some();
-        match self.step(v, None, change).await {
+        let result = self.step(v, None, change).await;
+        if let Some(pending) = pending {
+            // A removal step waits for the physical answer. A subsequent reload
+            // can take arbitrarily long and no longer needs the pause.
+            self.finish_removals(pending).await?;
+        }
+        match result {
             Ok(_) => Ok(changed),
             Err(e @ (StoreStatus::Conflict | StoreStatus::Busy | StoreStatus::Cancelled)) => Err(e),
             Err(e) => {
@@ -790,6 +832,7 @@ impl<B: Blobs> Flow<B> {
         p: &RestoreNetworkPlan,
         gates: Serial,
         cleared: &mut Vec<String>,
+        pending: &mut bool,
     ) -> Result<Outcome> {
         let removed = p.removed.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
         let mut proofs = HashMap::new();
@@ -823,6 +866,7 @@ impl<B: Blobs> Flow<B> {
                 }
                 Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
                 Err(StoreStatus::Unknown) => {
+                    self.finish_removals(pending).await?;
                     self.read_backup(&[Block::Networks, Block::Hosts], false)
                         .await?;
                     return Err(StoreStatus::Io);
@@ -872,7 +916,12 @@ impl<B: Blobs> Flow<B> {
             None
         };
         match self
-            .write_restore(&v, Block::Networks, rows_value(&next), checked)
+            .write_restore(
+                &v,
+                Block::Networks,
+                rows_value(&next),
+                Some((checked, pending)),
+            )
             .await
         {
             Ok(written) => Ok(grade(written || !cleared.is_empty(), reason)),
@@ -890,7 +939,7 @@ impl<B: Blobs> Flow<B> {
         let removed = p.removed.iter().map(|k| k.id.clone()).collect::<Vec<_>>();
         let next = reconcile_keys(&current.keys, &p.result, &removed);
         let changed = self
-            .write_restore(&v, Block::Keys, rows_value(&next), vec![])
+            .write_restore(&v, Block::Keys, rows_value(&next), None)
             .await?;
         Ok(grade(changed, None))
     }
@@ -928,7 +977,7 @@ impl<B: Blobs> Flow<B> {
         let removed = p.removed.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
         let next = reconcile_hosts(&live.hosts, &planned, &removed);
         let changed = self
-            .write_restore(&v, Block::Hosts, rows_value(&next), vec![])
+            .write_restore(&v, Block::Hosts, rows_value(&next), None)
             .await?;
         let reason = (!blocked.is_empty()).then_some(StepReason::Dependency);
         progress.at = "layout";
@@ -986,7 +1035,7 @@ impl<B: Blobs> Flow<B> {
                 }
                 layout["groupOrder"] = json!(order);
             }
-            match self.write_restore(&v, Block::Layout, layout, vec![]).await {
+            match self.write_restore(&v, Block::Layout, layout, None).await {
                 Err(StoreStatus::Conflict) if !plan.options.replace && attempt < 2 => continue,
                 r => return r,
             }
@@ -1020,7 +1069,7 @@ impl<B: Blobs> Flow<B> {
                 None
             };
             match self
-                .write_restore(&v, Block::Trust, json!(next.result), vec![])
+                .write_restore(&v, Block::Trust, json!(next.result), None)
                 .await
             {
                 Err(StoreStatus::Conflict) if attempt < 2 => continue,
