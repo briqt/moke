@@ -63,6 +63,7 @@ internal class KernelFiles(
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
+    internal val networkId = network?.id
     /** The attempt of the admitted root, or the one the next admission uses. */
     @Volatile private var attempt = HostAttempt(app, access, binding) {}
     internal val authentication: HostAttempt get() = attempt

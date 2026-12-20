@@ -1113,9 +1113,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         _uploadConflict.value = null
     }
     fun closeFiles() { invalidateUploadSelection(); filesController.close() }
-    suspend fun filesPauseForRecovery(): Boolean {
+    suspend fun filesPauseForRecovery(networkId: String? = null): Boolean {
         invalidateUploadSelection()
-        val ready = filesController.pauseForRecovery()
+        val ready = filesController.pauseForRecovery(networkId = networkId)
         if (!ready) _networkNotice.value = str(R.string.files_recovery_pending)
         return ready
     }

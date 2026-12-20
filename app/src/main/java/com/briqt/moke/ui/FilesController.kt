@@ -145,7 +145,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private val _viewerState = MutableStateFlow(FileViewerUiState())
     val viewerState: StateFlow<FileViewerUiState> = _viewerState.asStateFlow()
     private val work = FilesWork<KernelFiles>()
-    private val pendingRecovery = mutableSetOf<FilesWork.Page<KernelFiles>>()
+    private val pendingRecovery = java.util.concurrent.ConcurrentHashMap.newKeySet<FilesWork.Page<KernelFiles>>()
     /** Copies handed to other applications, each with the page that made it; deleted when this page closes. */
     private val sharedCopies = mutableListOf<Pair<KernelFiles, File>>()
     private var job: Job? = null
@@ -994,23 +994,33 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         // prompts end here.
         return work.detachPage()?.also { it.connection.close() }
     }
-    private fun disconnect() {
-        detach()
+
+    /** Refresh can replace a page before its last connection has returned its lease. */
+    private fun disconnect(): FilesWork.Page<KernelFiles>? {
+        val old = detach() ?: return null
+        pendingRecovery.add(old)
+        scope.launch {
+            work.closeAndDrain(old)
+            if (old.connection.retired.await()) pendingRecovery.remove(old)
+        }
+        return old
     }
 
     /** A timeout leaves the page available to the next recovery request. Its cleanup keeps running. */
-    suspend fun pauseForRecovery(timeoutMillis: Long = FILE_RETIREMENT_MILLIS): Boolean {
-        val detached = detach()
-        if (detached != null) pendingRecovery.add(detached)
+    suspend fun pauseForRecovery(timeoutMillis: Long = FILE_RETIREMENT_MILLIS, networkId: String? = null): Boolean {
+        val detached = disconnect()
+        val target = networkId ?: configuration?.recovery?.network?.id ?: configuration?.network?.id
+            ?: detached?.connection?.networkId
         _state.update { it.copy(loading = false, browsingActive = false) }
-        val pending = pendingRecovery.toList()
+        val pending = pendingRecovery.filter { it.connection.networkId == target }
         val complete = withTimeoutOrNull(timeoutMillis) {
             pending.all { old ->
                 work.closeAndDrain(old)
-                old.connection.awaitRetirement(retry = old !== detached)
+                val ready = old.connection.awaitRetirement(retry = old !== detached)
+                if (ready) pendingRecovery.remove(old)
+                ready
             }
         } == true
-        if (complete) pendingRecovery.removeAll(pending.toSet())
         return complete && !work.isAttached()
     }
 
@@ -1018,7 +1028,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun close() {
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState()
-        disconnect()
+        detach()
         pendingRecovery.clear()
         configuration = null
         terminalPreviewSessionId = null

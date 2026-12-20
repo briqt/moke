@@ -4,8 +4,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.summary
 import com.briqt.moke.localized
+import com.briqt.moke.net.NetworkRecovery
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.finishTerminalApplication
@@ -111,6 +115,44 @@ class KernelFilesLifecycleTest {
             done.complete(Unit)
             assertTrue(withTimeout(5_000) { recovering.await() })
             assertTrue(controller.pauseForRecovery())
+        } finally {
+            done.complete(Unit)
+            controller.close()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun recoveryAfterRefreshWaitsForTheReplacedRootOnItsNetworkOnly(): Unit = runBlocking {
+        val network = NetworkEntry(kind = NetworkKind.TAILSCALE).summary()
+        val target = host.copy(networkId = network.id)
+        val checking = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val first = KernelFiles(target, null, app, network, dialsDrained = {
+            checking.complete(Unit)
+            withTimeout(15_000) { done.await() }
+            true
+        }).also { pages += it }
+        assertTrue(admits(first))
+        val controller = controller(first)
+        try {
+            // The replacement has no lease. Its listing cannot start in the cancelled page scope.
+            controller.retry(target, null, network)
+            withTimeout(5_000) { checking.await() }
+            assertFalse(controller.pauseForRecovery(500))
+            assertFalse(first.retired.isCompleted)
+
+            // Another network can recover without waiting for this one.
+            val other = NetworkEntry().summary()
+            controller.resume(host.copy(networkId = other.id), null, other)
+            assertTrue(controller.pauseForRecovery(2_000))
+
+            // A refused binding has no attached page but still needs the old network for login.
+            controller.retry(target, null, null, "expired", NetworkRecovery(RecoveryKind.LOGIN_NETWORK, network))
+            assertFalse(controller.pauseForRecovery(500))
+            val retry = async(start = CoroutineStart.UNDISPATCHED) { controller.pauseForRecovery() }
+            assertFalse(retry.isCompleted)
+            done.complete(Unit)
+            assertTrue(withTimeout(5_000) { retry.await() })
         } finally {
             done.complete(Unit)
             controller.close()
