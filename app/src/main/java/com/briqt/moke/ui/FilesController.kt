@@ -124,7 +124,7 @@ data class FileViewerUiState(
     val pendingSave: EditorSave? = null,
     val editRevision: Long = 0,
     val reviewRequired: Boolean = false,
-    val sharingExternal: Boolean = false,
+    val sharingId: Long? = null,
     val cleanCount: Int = 0,
     val documentRevision: Int = 0,
     val savedCount: Int = 0,
@@ -135,6 +135,7 @@ data class FileViewerUiState(
     val totalBytes: Long = -1L,
 ) {
     val saving: Boolean get() = savingId != null
+    val sharingExternal: Boolean get() = sharingId != null
 }
 
 /** One independent SFTP connection per open page. Transfers own separate connections. */
@@ -820,7 +821,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             job?.cancel()
             job = null
             val ticket = work.begin() ?: return@withContext null
-            _viewerState.update { if (it.active) it.copy(sharingExternal = true) else it }
+            _viewerState.update { if (it.active) it.copy(sharingId = ticket.operation) else it }
             // Keep ownership across the return from IO. Only the current page can take the copy.
             val accepted = AtomicReference<File?>(null)
             try {
@@ -843,9 +844,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
                 }
                 null
             } finally {
-                work.commit(ticket) {
-                    _viewerState.update { if (it.active) it.copy(sharingExternal = false) else it }
-                }
+                // Refresh can invalidate delivery while the same viewer still owns this share.
+                _viewerState.update { if (it.sharingId == ticket.operation) it.copy(sharingId = null) else it }
                 accepted.getAndSet(null)?.let { file ->
                     withContext(NonCancellable + Dispatchers.IO) { (appContext as MokeApplication).viewerFiles.discard(file) }
                 }
@@ -988,7 +988,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         viewerJob?.cancel()
         viewerJob = null
         _viewerState.update {
-            it.copy(pendingSave = null, savingId = null, sharingExternal = false, reviewRequired = it.reviewRequired || it.saving)
+            it.copy(pendingSave = null, savingId = null, sharingId = null, reviewRequired = it.reviewRequired || it.saving)
         }
         // Closing never blocks and runs on without this controller's scope, which may be gone already; its
         // prompts end here.
