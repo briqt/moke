@@ -6,12 +6,14 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
 import java.net.ConnectException
 import java.net.Socket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -23,6 +25,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelForwardTest {
+    @After fun finishApplication() = finishTerminalApplication()
+
     private suspend fun until(label: String, condition: () -> Boolean) {
         val limit = System.nanoTime() + 20_000_000_000L
         while (!condition()) {
@@ -57,38 +61,35 @@ class KernelForwardTest {
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
             forwardPorts = "$remote")
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
-        val old = HostKeyPrompt.autoTrust
-        HostKeyPrompt.autoTrust = true
-        val ts = app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true)
-        try {
-            ts.session.updateSize(80, 24, 8, 16)
-            val forwards = checkNotNull(ts.forwards)
-            // The automatic forward comes with the session.
-            until("automatic forward") { forwards.entries.value.singleOrNull()?.state == PortForwards.State.ACTIVE }
-            val automatic = forwards.entries.value.single()
-            assertEquals(PortForwards.Target(remote), automatic.target)
-            get(automatic.localPort)
-            // A forward to an explicit address is its own listener.
-            val manual = PortForwards.Target(remote, "127.0.0.1")
-            val port = checkNotNull(forwards.start(manual))
-            assertNotEquals(automatic.localPort, port)
-            assertEquals(listOf(automatic.target, manual), forwards.entries.value.map { it.target })
-            get(port)
-            // Stopping one leaves the other serving.
-            forwards.stop(manual)
-            refused(port)
-            assertEquals(listOf(automatic), forwards.entries.value)
-            get(automatic.localPort)
-            app.sessions.close(ts.id)
-            until("forwards closed with the session") { forwards.entries.value.isEmpty() }
-            until("listener closed with the session") {
-                runCatching { Socket("127.0.0.1", automatic.localPort).close() }.isFailure
+        withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
+            val ts = app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true)
+            try {
+                ts.session.updateSize(80, 24, 8, 16)
+                val forwards = checkNotNull(ts.forwards)
+                // The automatic forward comes with the session.
+                until("automatic forward") { forwards.entries.value.singleOrNull()?.state == PortForwards.State.ACTIVE }
+                val automatic = forwards.entries.value.single()
+                assertEquals(PortForwards.Target(remote), automatic.target)
+                get(automatic.localPort)
+                // A forward to an explicit address is its own listener.
+                val manual = PortForwards.Target(remote, "127.0.0.1")
+                val port = checkNotNull(forwards.start(manual))
+                assertNotEquals(automatic.localPort, port)
+                assertEquals(listOf(automatic.target, manual), forwards.entries.value.map { it.target })
+                get(port)
+                // Stopping one leaves the other serving.
+                forwards.stop(manual)
+                refused(port)
+                assertEquals(listOf(automatic), forwards.entries.value)
+                get(automatic.localPort)
+                app.sessions.close(ts.id)
+                until("forwards closed with the session") { forwards.entries.value.isEmpty() }
+                until("listener closed with the session") {
+                    runCatching { Socket("127.0.0.1", automatic.localPort).close() }.isFailure
+                }
+            } finally {
+                app.sessions.close(ts.id)
             }
-        } finally {
-            app.sessions.close(ts.id)
-            HostKeyPrompt.autoTrust = old
-            until("application work reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
         }
     }
 }
