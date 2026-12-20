@@ -11,7 +11,11 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.ui.PreviewTestStorage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -73,6 +77,49 @@ class HostAttemptTest {
         assertTrue(TailscaleSshAuth.pending.value.any { it.id == late.id })
         attempt.withdraw(40u)
         assertTrue(TailscaleSshAuth.pending.value.none { it.id == late.id })
+
+        // A dial passes its checks and stops just before its prompt is shown. It is abandoned, and the next dial
+        // shows its prompt first; the late one may not replace it, and the kernel then refuses the late answer.
+        fun pausing(serial: ULong): Pair<CountDownLatch, CountDownLatch> {
+            val paused = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            attempt.onPromptForTest = { if (it == serial) { paused.countDown(); check(resume.await(5, TimeUnit.SECONDS)) } }
+            return paused to resume
+        }
+        fun authenticate(serial: ULong, waiter: TailscaleSshAuth.Owner) = async(Dispatchers.IO) {
+            attempt.answer(HostWork(HostRequest.Authenticate(false), ULong.MAX_VALUE), waiter, serial, {}, relays) {}
+        }
+        val (paused, resume) = pausing(50u)
+        val stale = TailscaleSshAuth.Owner()
+        val abandoned = authenticate(50u, stale)
+        assertTrue(paused.await(5, TimeUnit.SECONDS))
+        stale.cancel()
+        val current = prompt(60u, "https://login.example/e")
+        resume.countDown()
+        assertEquals(HostAnswer.Failed, abandoned.await())
+        attempt.withdraw(50u)
+        assertEquals(current, TailscaleSshAuth.pending.value.single { it.id == current.id })
+        assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Again https://login.example/f", 60u), 61u))
+        assertEquals("https://login.example/f", TailscaleSshAuth.pending.value.single { it.id == current.id }.url)
+        TailscaleSshAuth.cancel(current.id)
+        assertEquals(2, cancelled.get())
+        assertEquals(2, dismissed.get())
+        // Taking a prompt down keeps its number, so an older dial still may not show one afterwards.
+        val (held, release) = pausing(55u)
+        val older = authenticate(55u, TailscaleSshAuth.Owner())
+        assertTrue(held.await(5, TimeUnit.SECONDS))
+        val taken = prompt(65u, "https://login.example/g")
+        attempt.withdraw(65u)
+        assertTrue(TailscaleSshAuth.pending.value.none { it.id == taken.id })
+        release.countDown()
+        assertEquals(HostAnswer.Failed, older.await())
+        // A prompt about to be shown when the attempt ends is not shown.
+        val (stopping, proceed) = pausing(70u)
+        val ending = authenticate(70u, TailscaleSshAuth.Owner())
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
         attempt.cancel()
+        proceed.countDown()
+        assertEquals(HostAnswer.Failed, ending.await())
+        attempt.onPromptForTest = null
     }
 }

@@ -13,7 +13,6 @@ import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -402,12 +401,39 @@ internal class HostAttempt(
     @Volatile var failure: Throwable? = null
     /** The prompt on show and the request whose answer showed it. */
     private class Shown(val request: ULong, val approval: TailscaleSshAuth.Approval)
-    private val shown = AtomicReference<Shown?>()
+    // The kernel numbers requests in the order it makes them, so a later dial's prompt has the higher number.
+    private val prompts = Any()
+    private var shown: Shown? = null
+    /** The highest request that showed a prompt. Taking a prompt down does not lower it. */
+    private var newest = 0uL
+    private var ended = false
     @Volatile private var ticket: DialTicket? = null
+    /** Runs just before a prompt is shown for the request. */
+    @Volatile internal var onPromptForTest: ((ULong) -> Unit)? = null
 
     override fun cancel() {
         owner.cancel()
-        shown.getAndSet(null)?.approval?.close()
+        val taken = synchronized(prompts) {
+            ended = true
+            shown.also { shown = null }
+        }
+        taken?.approval?.close()
+    }
+
+    /**
+     * Shows [approval] for [request] unless a later request already showed one or the attempt ended, and closes the
+     * prompt it replaces. A refused prompt is closed and nothing on show changes.
+     */
+    private fun show(request: ULong, approval: TailscaleSshAuth.Approval): Boolean {
+        var accepted = false
+        val replaced = synchronized(prompts) {
+            if (ended || request <= newest) return@synchronized null
+            accepted = true
+            newest = request
+            shown.also { shown = Shown(request, approval) }
+        }
+        if (accepted) replaced?.approval?.close() else approval.close()
+        return accepted
     }
 
     /**
@@ -415,8 +441,15 @@ internal class HostAttempt(
      * earlier dial names an earlier prompt and leaves the current one alone.
      */
     fun withdraw(request: ULong?) {
-        val current = shown.get() ?: return
-        if (request != null && current.request == request && shown.compareAndSet(current, null)) current.approval.close()
+        if (request == null) return
+        val taken = synchronized(prompts) { shown?.takeIf { it.request == request }?.also { shown = null } }
+        taken?.approval?.close()
+    }
+
+    /** Text for the prompt that [request]'s answer showed, if it is still the one on show. */
+    private fun banner(request: ULong?, text: String) {
+        val current = synchronized(prompts) { shown?.takeIf { request != null && it.request == request } }
+        current?.approval?.banner(text)
     }
 
     fun failed(cause: Throwable): HostAnswer {
@@ -510,14 +543,16 @@ internal class HostAttempt(
                                 cancelApproval()
                                 dismissed()
                             }
-                            shown.getAndSet(Shown(resource, pending))?.approval?.close()
-                            if (!live()) pending.close()
-                            HostAnswer.Approval
+                            onPromptForTest?.invoke(resource)
+                            if (!show(resource, pending)) HostAnswer.Failed else {
+                                if (!live()) withdraw(resource)
+                                HostAnswer.Approval
+                            }
                         }
                     }
                 }
                 is HostRequest.Banner -> {
-                    shown.get()?.takeIf { it.request == request.approval }?.approval?.banner(request.text)
+                    banner(request.approval, request.text)
                     HostAnswer.Done
                 }
                 is HostRequest.Authenticated -> {
