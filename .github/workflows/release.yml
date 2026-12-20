@@ -83,12 +83,17 @@ jobs:
           go-version-file: netbridge/go.mod
           cache: false
 
-      - name: Download pinned Go modules
+      - name: Download and verify pinned Go modules
         working-directory: netbridge
-        run: go mod download
+        run: |
+          go mod download
+          go mod verify
+          git diff --exit-code HEAD -- go.mod go.sum
 
       - name: Build netbridge AAR
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
+        run: |
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
+          git diff --exit-code HEAD -- netbridge/go.mod netbridge/go.sum
 
       - name: Build mosh native (arm64-v8a)
         run: |

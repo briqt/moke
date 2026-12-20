@@ -55,17 +55,23 @@ jobs:
             ~/.cache/go-build
           key: ci-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netbridge/go.mod', 'netbridge/go.sum', 'scripts/build-netbridge.sh') }}
 
+      - name: Download and verify pinned Go modules
+        working-directory: netbridge
+        run: |
+          go mod download
+          go mod verify
+          git diff --exit-code HEAD -- go.mod go.sum
+
       - name: Go tests
         working-directory: netbridge
-        run: go test -race -count=1 ./...
-
-      - name: Download pinned Go modules
-        working-directory: netbridge
-        run: go mod download
+        run: |
+          go test -race -count=1 ./...
+          git diff --exit-code HEAD -- go.mod go.sum
 
       - name: Build netbridge AAR
         run: |
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
+          git diff --exit-code HEAD -- netbridge/go.mod netbridge/go.sum
           tar -cf netbridge.tar app/libs/netbridge.aar app/libs/netbridge-artifacts
 
       - name: Upload network bridge and fingerprint
