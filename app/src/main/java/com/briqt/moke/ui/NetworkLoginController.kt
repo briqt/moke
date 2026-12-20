@@ -5,6 +5,7 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.net.NetworkRuntime
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +64,7 @@ internal class NetworkLoginController(
         cancel(entry.summary())
         val attempt = synchronized(lock) { sequence.incrementAndGet().also { attempts[entry.id] = it } }
         var heldEntry: NetworkSummary? = null
-        var started = false
+        var published = false
         try {
             val result = save(entry, editing)
             if (result !is StoreResult.Saved) return result
@@ -71,13 +72,23 @@ internal class NetworkLoginController(
             val job = synchronized(lock) {
                 if (!scope.isActive || attempts[entry.id] != attempt) throw CancellationException("login superseded")
                 // Install the hold, flow and worker together; preparation cannot run before cancel owns its job.
-                backend.hold(saved, attempt)
+                try {
+                    backend.hold(saved, attempt)
+                } catch (e: NetworkRuntime.Failure) {
+                    if (e.code != "BUSY") throw e
+                    // The save has committed. No hold, worker or deferred sign-in owns the key.
+                    entries[saved.id] = saved
+                    val failure = MokeViewModel.LoginFlow(error = describe(e), busy = false, attempt = attempt)
+                    _flows.update { it + (saved.id to failure) }
+                    published = true
+                    return result
+                }
                 heldEntry = saved
                 entries[saved.id] = saved
                 _flows.update { it + (saved.id to MokeViewModel.LoginFlow(attempt = attempt)) }
                 scope.launch(start = CoroutineStart.LAZY) { runAttempt(saved, authKey, attempt) }.also {
                     jobs[saved.id] = it
-                    started = true
+                    published = true
                 }
             }
             job.invokeOnCompletion { if (it is CancellationException) complete(saved, attempt) }
@@ -85,7 +96,7 @@ internal class NetworkLoginController(
             // Background preparation / registration failures belong to the login flow, not the successful save.
             return result
         } finally {
-            if (!started) {
+            if (!published) {
                 synchronized(lock) {
                     if (attempts[entry.id] == attempt) {
                         attempts.remove(entry.id)

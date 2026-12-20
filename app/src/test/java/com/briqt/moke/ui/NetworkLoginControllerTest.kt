@@ -31,7 +31,11 @@ class NetworkLoginControllerTest {
         val holds = ConcurrentHashMap<String, Long>()
         val keys = ConcurrentHashMap<Long, String>()
         @Volatile var finishing = false
-        override fun hold(entry: NetworkSummary, attempt: Long) { holds[entry.id] = attempt }
+        var paused = false
+        override fun hold(entry: NetworkSummary, attempt: Long) {
+            if (paused) throw com.briqt.moke.net.NetworkRuntime.Failure("BUSY", "paused")
+            holds[entry.id] = attempt
+        }
         override fun end(entry: NetworkSummary, attempt: Long) { holds.remove(entry.id, attempt) }
         override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String {
             val gate = gates.computeIfAbsent(attempt) { Gate() }
@@ -108,6 +112,24 @@ class NetworkLoginControllerTest {
         }
         suspend fun settle() { withTimeout(5_000) { root.children.toList().joinAll() } }
         fun close() { backend.finish(); scope.cancel() }
+    }
+
+    @Test fun pausedLoginKeepsTheSuccessfulSaveWithoutStartingAWorker() = runBlocking {
+        val saved = entry.copy(name = "renamed", revision = 2)
+        val f = Fixture { _, _ -> StoreResult.Saved(saved) }
+        try {
+            f.backend.paused = true
+            assertEquals(StoreResult.Saved(saved), f.controller.login(entry, "key", true))
+            f.backend.paused = false
+            f.settle()
+            val flow = f.controller.flows.value.getValue(entry.id)
+            assertFalse(flow.busy)
+            assertEquals("Unable to log in", flow.error)
+            assertTrue(f.backend.holds.isEmpty() && f.backend.entered.isEmpty())
+            assertNull(f.controller.url.value)
+            f.controller.cancel(entry.summary())
+            assertTrue(f.controller.flows.value.isEmpty())
+        } finally { f.close() }
     }
 
     @Test fun `failed persistence never starts or holds a login`() = runBlocking {

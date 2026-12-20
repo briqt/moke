@@ -485,6 +485,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             override fun begin(entry: NetworkSummary, authKey: String, attempt: Long): String = networkManager.beginLogin(entry, authKey, attempt)
             override fun end(entry: NetworkSummary, attempt: Long) = networkManager.endLogin(entry, attempt)
         }) { t -> when (t) {
+            is com.briqt.moke.net.NetworkRuntime.Failure -> str(R.string.network_login_paused)
             is NetworkLoginPreparationException -> str(storeFailureMessage(t.reason))
             is NetworkException -> t.describe(getApplication())
             else -> str(R.string.store_failure_io)

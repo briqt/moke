@@ -571,6 +571,7 @@
     <string name="net_state_waiting_browser">Awaiting authorization</string>
     <string name="net_state_waiting_approval">Awaiting approval</string>
     <string name="net_state_expired">Login expired</string>
+    <string name="network_login_paused">Network saved. Sign-in is temporarily unavailable. Try again later.</string>
     <string name="net_state_connecting">Preparing login…</string>
     <plurals name="net_connections">
         <item quantity="one">%1$d connection</item>
