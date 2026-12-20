@@ -55,7 +55,7 @@ class TransferRecovery internal constructor(val discarded: Int?) {
 internal class TransferStore(
     private val dataStore: DataStore<Preferences>,
     private val file: File? = null,
-) : TransferManager.BackingStore {
+) : TransferBacking {
     constructor(context: Context) : this(context.preferencesDataStoreFile("moke_transfers"))
 
     private constructor(file: File) : this(

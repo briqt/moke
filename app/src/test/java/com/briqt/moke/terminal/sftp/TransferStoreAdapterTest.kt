@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 
-internal object TransferTestStrings : TransferManager.Strings {
+internal object TransferTestStrings : TransferStrings {
         override fun interrupted(): String = "interrupted"
         override fun hostGone(): String = "host_gone"
         override fun routeRefusal(route: Route): String = "refused"
@@ -39,7 +39,7 @@ internal fun testRow(id: String) = TransferTask(
 )
 
 class TransferStoreAdapterTest {
-    private class Store : TransferManager.BackingStore {
+    private class Store : TransferBacking {
         var rows = listOf(testRow("old"))
         var fail = false
         var saving: suspend () -> Unit = {}

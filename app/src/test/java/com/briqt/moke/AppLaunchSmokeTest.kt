@@ -196,21 +196,12 @@ class AppLaunchSmokeTest {
             "syncConfigStore" to app.syncConfigStore, "knownHosts" to app.knownHosts)) {
             assertSame(value, field(vm, name))
         }
-        val legacy = app.transfers is com.briqt.moke.terminal.sftp.ManagedTransfers
-        val queue = if (legacy) field(app.transfers, "queue") else app.transfers
-        if (!legacy) assertSame(app.kernelHost, field(queue, "host"))
+        assertSame(app.kernelHost, field(app.transfers, "host"))
+        assertSame(app, field(app.transfers, "app"))
         for ((name, value) in mapOf("hostStore" to app.hostStore, "networkStore" to app.networkStore, "keyStore" to app.keyStore)) {
             assertSame(value, field(app.sessions, name))
-            if (legacy) {
-                val route = field(queue, "routeResolver")
-                assertTrue(route.javaClass.declaredFields.any {
-                    it.isAccessible = true
-                    it.get(route) === value
-                })
-            }
         }
-        val events = (if (legacy) field(queue, "_uploadCompletions") else field(field(queue, "commands"), "events"))
-            as kotlinx.coroutines.flow.MutableSharedFlow<*>
+        val events = field(field(app.transfers, "commands"), "events") as kotlinx.coroutines.flow.MutableSharedFlow<*>
         Shadows.shadowOf(app.mainLooper).idle()
         assertEquals(1, events.subscriptionCount.value)
         activity.pause().stop().destroy()

@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.withLock
 /** A single command stream. Before acknowledging a command, publish its snapshot
  * or a later one, even when the observer is behind the command worker. */
 internal class TransferCommands(
-    private val strings: TransferManager.Strings,
+    private val strings: TransferStrings,
 ) {
     private class Message(val call: suspend (TransferQueueInterface) -> Unit, val done: CompletableDeferred<Unit>?)
     private val messages = Channel<Message>(Channel.UNLIMITED)
@@ -100,11 +100,11 @@ internal class TransferCommands(
 
 internal class KernelTransfers(
     private val app: MokeApplication,
-    store: TransferManager.BackingStore,
+    store: TransferBacking,
     override val onTreeUnusable: () -> Unit,
     adapter: FileRequests? = null,
 ) : Transfers {
-    private val strings = TransferManager.ContextStrings(app)
+    private val strings = TransferMessages(app)
     private val documents = TransferDocuments(app.contentResolver, strings, onTreeUnusable)
     private val commands = TransferCommands(strings)
     override val tasks = commands.tasks

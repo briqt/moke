@@ -17,7 +17,7 @@ internal fun TransferTask.row(target: UploadDestination? = destination) = Transf
     sourceVerified, remoteUid, remoteGid, appendSupported, createdAt, target?.toCore(), null,
 )
 
-internal fun TransferRow.task(strings: TransferManager.Strings) = TransferTask(
+internal fun TransferRow.task(strings: TransferStrings) = TransferTask(
     id, host, label, if (upload) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD, path, name,
     uri, tree, total ?: -1L, done, TransferState.valueOf(state.name),
     when (val issue = error) {
@@ -38,8 +38,8 @@ internal fun TransferRow.task(strings: TransferManager.Strings) = TransferTask(
 
 /** The durable write and the next run's first read always take the same lock. */
 internal class TransferStoreAdapter(
-    private val store: TransferManager.BackingStore,
-    private val strings: TransferManager.Strings,
+    private val store: TransferBacking,
+    private val strings: TransferStrings,
     private val beforeLock: suspend (TransferCall) -> Unit = {},
 ) {
     private val mutex = Mutex()

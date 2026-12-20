@@ -2,6 +2,8 @@ package com.briqt.moke.terminal.sftp
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import com.briqt.moke.core.uniffi.TransferSource
+import kotlinx.coroutines.CancellationException
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -10,7 +12,7 @@ import android.provider.OpenableColumns
 
 internal class TransferDocuments(
     private val resolver: ContentResolver,
-    private val strings: TransferManager.Strings,
+    private val strings: TransferStrings,
     private val onTreeUnusable: () -> Unit,
 ) {
     fun createTarget(name: String, tree: String?): Uri {
@@ -79,4 +81,24 @@ internal class TransferDocuments(
         /** 默认下载子目录（系统「下载」之下）。 */
         const val DEFAULT_SUBDIR = "Moke"
     }
+}
+
+internal fun ContentResolver.uploadSource(uri: Uri): TransferSource {
+    val source = TransferSource(uri.toString(), null, null, null, null)
+    try {
+        query(uri, arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
+            ?.use { c ->
+                if (c.moveToFirst()) {
+                    fun field(name: String) = c.getColumnIndex(name).takeIf { it >= 0 && !c.isNull(it) }
+                        ?.let { c.getLong(it).knownLength() }
+                    source.size = field(OpenableColumns.SIZE)
+                    source.modified = field(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                }
+            }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Some providers support streams but no metadata.
+    }
+    return source
 }

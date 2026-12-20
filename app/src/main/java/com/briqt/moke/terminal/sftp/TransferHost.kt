@@ -15,7 +15,7 @@ internal class TransferOwner(val host: TransferHost) : KernelOwner()
 internal class TransferHost(
     private val app: MokeApplication,
     private val documents: TransferDocuments,
-    private val strings: TransferManager.Strings,
+    private val strings: TransferStrings,
     val store: TransferStoreAdapter,
     private val adapter: FileRequests?,
 ) {

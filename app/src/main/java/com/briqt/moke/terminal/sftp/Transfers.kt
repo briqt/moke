@@ -33,22 +33,3 @@ internal interface Transfers {
     fun remove(id: String)
     fun clearFinished()
 }
-
-internal class ManagedTransfers(private val queue: TransferManager) : Transfers {
-    override val onTreeUnusable get() = queue.onTreeUnusable
-    override val tasks get() = queue.tasks
-    override val storage get() = queue.storage
-    override val uploadCompletions get() = queue.uploadCompletions
-    override suspend fun enqueueUpload(
-        host: HostSummary, uris: List<Uri>, remoteDir: String, names: List<String>?, destination: UploadDestination,
-        confirmed: Map<String, SftpAttributes>, current: () -> Boolean,
-    ) = queue.enqueueUpload(host, uris, remoteDir, names, destination, confirmed, current)
-    override suspend fun enqueueDownload(host: HostSummary, entry: RemoteEntry, treeUri: Uri?, destination: UploadDestination) =
-        queue.enqueueDownload(host, entry, treeUri, destination)
-    override suspend fun retry(id: String, restartId: Long?) = queue.retry(id, restartId)
-    override fun retryStorage() = queue.retryStorage()
-    override fun cancel(id: String) = queue.cancel(id)
-    override fun interruptActive() = queue.interruptActive()
-    override fun remove(id: String) = queue.remove(id)
-    override fun clearFinished() = queue.clearFinished()
-}
