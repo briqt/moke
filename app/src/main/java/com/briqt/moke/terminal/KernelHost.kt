@@ -216,6 +216,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     suspend fun <T> submitOwned(owner: HostAttempt, block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
         return producer.withLock {
+            check(shutdown == Shutdown.OPEN && running === kernel)
             val op = OperationId(kernel.instance(), ++serial)
             owner.fileRoot = "${op.instance}:${op.serial}"
             owners[op.serial] = owner
@@ -240,9 +241,13 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     /** A retry may find the root already drained. It still waits for the original attempt's work.
      * After this point no request can open another dial for the root. */
     suspend fun closeOwned(root: OperationId, owner: HostAttempt) {
-        val kernel = start()
-        if (kernel.filesCancel(root) != null) check(kernel.filesDrain(root))
-        forget(root)
+        // The admitted owner pins its kernel until the page has drained. A retry
+        // after that point only waits for the original attempt's remaining work.
+        if (owners[root.serial] === owner) {
+            val kernel = checkNotNull(running)
+            if (kernel.filesCancel(root) != null) check(kernel.filesDrain(root))
+            forget(root)
+        }
         withTimeout(FILE_RETIREMENT_MILLIS) {
             reclaimedWork.first { work.values.none { it.owner === owner } }
         }

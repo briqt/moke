@@ -5,6 +5,9 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.Route
+import com.briqt.moke.data.routeSpec
+import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.data.summary
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -64,18 +67,35 @@ class StoreEpochTest {
     }
 
     @Test(timeout = 15_000) fun teardownResumesAfterTheStoreWasUnbound(): Unit = runBlocking {
-        val bridge = ApplicationProvider.getApplicationContext<MokeApplication>().kernelHost
-        val owner = bridge.submit(com.briqt.moke.terminal.KernelOwner()) { _, id -> id }
-        try {
-            assertTrue(runCatching { bridge.finishApplication() }.exceptionOrNull() is IllegalStateException)
-            assertTrue(runCatching { bridge.start() }.isFailure)
-            assertTrue(runCatching { bridge.admission { _, _ -> Unit } }.isFailure)
-        } finally {
-            bridge.forget(owner)
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val bridge = app.kernelHost
+        val host = Host().summary()
+        val access = app.connectionAccess
+        val owner = HostAttempt(app, access, access.bind(Route.Ok(host, null, null))) {}
+        withTimeout(10_000) {
+            val kernel = bridge.start()
+            val (root, page) = bridge.submitOwned(owner) { _, id ->
+                id to openFilePage(id, EffectiveTarget(host.routeSpec(), null, null), 0u)
+            }
+            try {
+                assertTrue(runCatching { bridge.finishApplication() }.exceptionOrNull() is IllegalStateException)
+                assertTrue(runCatching { bridge.start() }.isFailure)
+                assertTrue(runCatching { bridge.admission { _, _ -> Unit } }.isFailure)
+                bridge.closeOwned(root, owner)
+                assertTrue(bridge.idle)
+            } finally {
+                page.close()
+                if (!bridge.idle) {
+                    kernel.filesCancel(root)
+                    kernel.filesDrain(root)
+                    bridge.forget(root)
+                }
+                bridge.finishApplication()
+            }
+            bridge.start()
+            bridge.closeOwned(root, owner)
             bridge.finishApplication()
         }
-        bridge.start()
-        bridge.finishApplication()
     }
 
     @Test(timeout = 20_000) fun delayedInvalidationCannotReachTheNextHub(): Unit = runBlocking {
