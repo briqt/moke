@@ -29,6 +29,7 @@ import org.junit.Test
 class KernelBridgeTest {
     @Test(timeout = 30_000)
     fun cancellationAndRebindingDoNotLoseALateHandle() = runBlocking {
+        checkSharedKernel()
         applicationKernel().use { kernel ->
             val instance = kernel.instance()
             val producer = Mutex()

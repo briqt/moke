@@ -11,6 +11,7 @@ import com.briqt.moke.core.uniffi.PlatformReply
 import com.briqt.moke.core.uniffi.ReplyKind
 import com.briqt.moke.core.uniffi.RequestId
 import com.briqt.moke.core.uniffi.applicationKernel
+import com.briqt.moke.kernel.checkSharedKernel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -78,6 +79,7 @@ class ReclaimsTest {
     }
 
     private fun withKernel(test: suspend Fixture.() -> Unit) = runBlocking {
+        checkSharedKernel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             applicationKernel().use { Fixture(it, it.instance(), scope).test() }

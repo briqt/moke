@@ -5,23 +5,18 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Notice
 import com.briqt.moke.core.uniffi.applicationKernel
+import com.briqt.moke.kernel.markKernelUnavailable
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.robolectric.Shadows.shadowOf
 
-/**
- * The native runtime outlives each test application. Drain its only reader
- * before the next one can acknowledge deliveries from the same kernel, and
- * fall back to cancelling the host scope and clearing unacknowledged native
- * state if draining fails so later tests in the same JVM do not inherit it.
- */
+/** A failed shutdown leaves the process-wide kernel unsafe to reuse. */
 internal fun finishTerminalApplication(timeoutMs: Long = 5_000L, advanceMain: Boolean = true) = runBlocking {
     val app = ApplicationProvider.getApplicationContext<MokeApplication>()
     try {
@@ -35,9 +30,9 @@ internal fun finishTerminalApplication(timeoutMs: Long = 5_000L, advanceMain: Bo
         }
         shadowOf(Looper.getMainLooper()).idle()
     } catch (failure: Throwable) {
-        withContext(NonCancellable) {
-            runCatching { abortLeakedApplication(app) }.exceptionOrNull()?.let(failure::addSuppressed)
-        }
+        markKernelUnavailable(failure)
+        runCatching { app.kernelHost.scope.cancel() }.exceptionOrNull()?.let(failure::addSuppressed)
+        runCatching { shadowOf(Looper.getMainLooper()).idle() }.exceptionOrNull()?.let(failure::addSuppressed)
         throw failure
     }
 }

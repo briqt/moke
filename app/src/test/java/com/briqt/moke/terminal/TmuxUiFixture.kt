@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.kernel.checkSharedKernel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -27,6 +28,7 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
     }
     private fun <T> turn(action: suspend () -> T): T = runBlocking { withTimeout(5_000) { action() } }
     private val kernel = turn {
+        checkSharedKernel()
         if (bridge == null) applicationKernel() else {
             check(bridge.multiplexer == null)
             bridge.multiplexer = this@TmuxUiFixture
