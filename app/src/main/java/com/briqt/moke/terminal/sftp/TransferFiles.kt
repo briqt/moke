@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import android.content.ContentResolver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -21,6 +22,7 @@ internal class TransferFiles(
 ) : FileRequests {
     val upload get() = attempt.upload
     private val sources = app.attachmentSources
+    private val downloads = DownloadFiles(app.contentResolver, sources.copies, root.serial)
     private val idle = CompletableDeferred<Unit>()
     private var active = 0
     private var sealed = false
@@ -68,16 +70,16 @@ internal class TransferFiles(
                         val info = app.contentResolver.uploadSource(selected)
                         HostAnswer.Stat(info.size?.toULong(), info.modified, null)
                     } else {
-                        val size = app.contentResolver.openFileDescriptor(selected, "r")?.use { it.statSize.knownLength() }
+                        val size = downloads.length(selected)
                         HostAnswer.Stat(null, null, size?.toULong())
                     }
                 }
                 is HostRequest.FileOpen -> if (request.mode == OpenMode.READ) sources.open(source, resource, request, hand)
-                    else output(selected, resource, append = true, hand)
+                    else downloads.output(selected, resource, append = true, hand)
                 is HostRequest.FileCreate -> {
                     val target = documents.createTarget(attempt.name, attempt.tree.ifEmpty { null })
                     if (!Attachments.acceptable(app, target)) return denied()
-                    output(target, resource, append = false, hand)
+                    downloads.output(target, resource, append = false, hand)
                 }
                 else -> return denied()
             }
@@ -98,9 +100,17 @@ internal class TransferFiles(
     }
 
     private fun denied() = HostAnswer.Refused(LocalRefusal.DENIED)
+}
 
-    private fun output(target: Uri, id: ULong, append: Boolean, hand: (AutoCloseable) -> Unit): HostAnswer {
-        val asset = app.contentResolver.openAssetFileDescriptor(target, if (append) "rw" else "w")
+internal class DownloadFiles(
+    private val resolver: ContentResolver,
+    private val copies: CopyResults,
+    private val root: ULong,
+) {
+    fun length(uri: Uri) = resolver.openFileDescriptor(uri, "r")?.use { it.statSize.knownLength() }
+
+    fun output(target: Uri, id: ULong, append: Boolean, hand: (AutoCloseable) -> Unit): HostAnswer {
+        val asset = resolver.openAssetFileDescriptor(target, if (append) "rw" else "w")
             ?: return HostAnswer.Refused(LocalRefusal.UNREADABLE)
         var transferred = false
         try {
@@ -115,7 +125,7 @@ internal class TransferFiles(
                 val input = ParcelFileDescriptor.AutoCloseInputStream(pipe[0])
                 try {
                     val output = asset.createOutputStream()
-                    if (!sources.copies.start(root.serial, id, input, output, outputCapacity = asset.declaredLength) {
+                    if (!copies.start(root, id, input, output, outputCapacity = asset.declaredLength) {
                             if (descriptor.canDetectErrors()) descriptor.checkError()
                         }) return HostAnswer.Refused(LocalRefusal.BUSY)
                     transferred = true
