@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
-class KernelStoresTest {
+class KernelStoresTest : PreferencesStoreFixture() {
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val host = Host(id = "source", host = "test", persistence = SessionPersistence.TMUX)
     private val stamp get() = TmuxTargetStamp.of(host.summary(), null, null)
@@ -30,10 +30,12 @@ class KernelStoresTest {
     private suspend fun withHost(
         failure: StoreFailure? = null,
         writing: suspend () -> Unit = {},
-        test: suspend (TmuxUiFixture, HostStore) -> Unit,
+        test: suspend (TmuxUiFixture, HostStore, suspend () -> String) -> Unit,
     ) {
         val bridge = app.kernelHost
-        val files = app.legacyBlobs.stores
+        val files = listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS).associateWith {
+            preferences(it.name.lowercase() + "_json", "[]")
+        }
         var editing = false
         val seal: (String) -> String = {
             check(!editing || failure != StoreFailure.ENCRYPTION)
@@ -56,9 +58,10 @@ class KernelStoresTest {
             TmuxUiFixture(TmuxScope(stamp, "session"), host.id, bridge).use { terminal ->
                 terminal.refresh()
                 editing = true
-                test(terminal, hosts)
+                test(terminal, hosts) { raw(files.getValue(Block.HOSTS), "hosts_json") }
             }
         } finally {
+            withContext(NonCancellable) { withTimeout(5_000) { bridge.finishApplication() } }
             bridge.storeRequests = null
         }
     }
@@ -67,8 +70,8 @@ class KernelStoresTest {
         withTimeout(15_000) {
             for (failure in listOf(null, StoreFailure.CONFLICT, StoreFailure.ENCRYPTION, StoreFailure.UNREADABLE)) {
                 var writes = 0
-                withHost(failure, { writes++ }) { terminal, hosts ->
-                    val before = app.dataStore.data.first()
+                withHost(failure, { writes++ }) { terminal, hosts, snapshot ->
+                    val before = snapshot()
                     terminal.remember { evidence ->
                         if (failure == StoreFailure.CONFLICT) terminal.issue()
                         app.kernelStores.remember(evidence, host.summary(), null)
@@ -80,7 +83,7 @@ class KernelStoresTest {
                         assertEquals("first", saved.tmuxSessionName)
                         assertEquals(stamp, saved.tmuxTargetStamp)
                     } else {
-                        assertEquals(before, app.dataStore.data.first())
+                        assertEquals(before, snapshot())
                         if (failure == StoreFailure.CONFLICT) assertEquals(0, writes)
                     }
                 }
@@ -95,7 +98,7 @@ class KernelStoresTest {
             withHost(writing = {
                 entered.complete(Unit)
                 withTimeout(5_000) { release.await() }
-            }) { terminal, hosts ->
+            }) { terminal, hosts, _ ->
                 coroutineScope {
                     val memory = async(Dispatchers.Default) {
                         terminal.remember { app.kernelStores.remember(it, host.summary(), null) }

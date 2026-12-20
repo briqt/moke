@@ -142,16 +142,15 @@ class MokeApplication : Application() {
         appScope.launch(Dispatchers.IO) {
             storeMutex.withLock {
                 val saved = hostStore.state.first() as? ListState.Ready ?: return@withLock
-                if (saved.items.isEmpty()) {
-                    if (!settingsStore.danglingJumpsCleared.first()) settingsStore.setDanglingJumpsCleared()
-                    return@withLock
+                if (saved.items.any { Tmux.isLegacyInjectedLoginCommand(it.loginCommand) }) {
+                    kernelStores.updateHosts { current ->
+                        current.map { host ->
+                            if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
+                        }.takeIf { it != current }
+                    }
                 }
-                kernelStores.updateHosts { current ->
-                    current.map { host ->
-                        if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
-                    }.takeIf { it != current }
-                }
-                if (!settingsStore.danglingJumpsCleared.first() && kernelStores.updateHosts(::clearDanglingJumps)) {
+                if (!settingsStore.danglingJumpsCleared.first() &&
+                    (saved.items.none { it.jumpHostId.isNotBlank() } || kernelStores.updateHosts(::clearDanglingJumps))) {
                     settingsStore.setDanglingJumpsCleared()
                 }
             }

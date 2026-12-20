@@ -1,5 +1,7 @@
 package com.briqt.moke
 
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.data.kernel.LegacyBlobs
 import android.content.Intent
 import android.view.ViewGroup
 import android.widget.TextView
@@ -225,9 +227,11 @@ class AppLaunchSmokeTest {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(id = "retired", host = "host.example")
         val sessions = app.sessions
-        app.kernelHost.storeRequests = com.briqt.moke.data.kernel.LegacyBlobs(
-            app.legacyBlobs.stores, app.knownHosts, { it }, { it },
-        )
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val files = listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS).associateWith { name ->
+            PreferenceDataStoreFactory.create(scope = io) { File(app.cacheDir, "refused-$name.preferences_pb") }
+        }
+        app.kernelHost.storeRequests = LegacyBlobs(files, app.knownHosts, { it }, { it })
         val source = sessions.open(host.summary(), refusal = "unavailable", networkEpoch = 0, ephemeral = true)
         try {
             source.session.updateSize(80, 24, 8, 16)
@@ -257,7 +261,9 @@ class AppLaunchSmokeTest {
         } finally {
             sessions.close(source.id)
             until("refused terminal reclaimed") { app.kernelHost.idle }
+            app.kernelHost.finishApplication()
             app.kernelHost.storeRequests = null
+            io.cancel()
         }
     }
 
