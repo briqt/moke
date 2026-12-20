@@ -14,10 +14,16 @@ import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** One application reader. Views may disappear while a prompt or ticket is outstanding. */
+/** How long closing a file owner waits for the host to close what its requests held. */
+private const val SETTLE_MILLIS = 30_000L
+
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
     @Volatile var multiplexer: KernelTmuxBackend? = null
     private val startup = Mutex()
@@ -174,15 +180,20 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
-    /** Revokes the file owner of [root], waits until it reclaimed everything, then forgets the root. */
-    suspend fun closeOwned(root: OperationId) {
+    /**
+     * Revokes the file owner of [root], waits until it reclaimed everything, then forgets the root. It returns once
+     * the host also closed what that owner's requests held, such as a network dial, or after [settle] at most.
+     */
+    suspend fun closeOwned(root: OperationId, settle: Long = SETTLE_MILLIS) {
         val kernel = start()
+        val owner = owners[root.serial]
         try {
             kernel.filesCancel(root)
             kernel.filesDrain(root)
         } finally {
             forget(root)
         }
+        if (owner != null) withTimeoutOrNull(settle) { reclaimedWork.first { work.values.none { it.owner === owner } } }
     }
 
     /** Waits until a guard has ended by itself, then releases it. */
@@ -204,7 +215,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         if (kernel.dispose(root)) forget(root)
     }
 
-    private class Work(val owner: HostAttempt?) {
+    private class Work(val owner: KernelOwner?) {
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
@@ -212,11 +223,13 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         @Volatile var handed: AutoCloseable? = null
     }
     private val work = ConcurrentHashMap<OperationId, Work>()
+    /** Counts reclaimed requests, so a waiter rechecks [work] after each. */
+    private val reclaimedWork = MutableStateFlow(0L)
     private val reclaims = Reclaims(
         scope,
         owns = { it.serial shr 63 != 0uL },
         dispose = { op -> checkNotNull(running).dispose(op) },
-        reclaimed = { op -> work.remove(op) },
+        reclaimed = { op -> work.remove(op); reclaimedWork.update { it + 1 } },
     )
 
     /** Returns what a request holds off the control reader; its disposal waits for that. */
@@ -249,10 +262,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     private fun launchWork(kernel: Kernel, item: Notice.Request) {
         val op = item.id.owner
-        val task = Work(owners[item.source] as? HostAttempt)
+        val task = Work(owners[item.source])
         if (work.putIfAbsent(op, task) != null) return
         scope.launch {
-            val owner = task.owner
+            val owner = task.owner as? HostAttempt
             var file = false
             val response = try {
                 val job = checkNotNull(kernel.hostWork(item.id))
@@ -540,6 +553,19 @@ internal class HostAttempt(
 
     fun revalidate() = access.check(binding)
 
+    /**
+     * Shows the approval prompt that [request]'s answer asks for; a later prompt, its withdrawal or [cancel] closes
+     * it. Null when a later request already showed one or the attempt ended.
+     */
+    internal fun prompt(request: ULong, name: String, dismissed: () -> Unit): TailscaleSshAuth.Approval? {
+        val pending = TailscaleSshAuth.approval(name) {
+            cancelApproval()
+            dismissed()
+        }
+        onPromptForTest?.invoke(request)
+        return pending.takeIf { show(request, it) }
+    }
+
     private fun host(jump: Boolean) = if (jump) requireNotNull(route.jump) else route.host
 
     /**
@@ -617,12 +643,7 @@ internal class HostAttempt(
                         is AuthenticationMaterial.Key -> HostAnswer.Key(material.pem, material.passphrase)
                         is AuthenticationMaterial.Password -> HostAnswer.Password(material.value)
                         AuthenticationMaterial.None -> {
-                            val pending = TailscaleSshAuth.approval(host(request.jump).displayName) {
-                                cancelApproval()
-                                dismissed()
-                            }
-                            onPromptForTest?.invoke(resource)
-                            if (!show(resource, pending)) HostAnswer.Failed else {
+                            if (prompt(resource, host(request.jump).displayName, dismissed) == null) HostAnswer.Failed else {
                                 if (!live()) withdraw(resource)
                                 HostAnswer.Approval
                             }
