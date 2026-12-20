@@ -19,6 +19,7 @@ import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkStore
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
@@ -33,6 +34,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -49,7 +51,7 @@ class RestoreApplyTest {
     private val dir = Files.createTempDirectory("restore").toFile()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = mutableListOf<String>()
-    private var cleanupFailure = StoreFailure.IO
+    private var cleanup: suspend (NetworkEntry) -> StoreResult<Prepared> = { StoreResult.Failed(StoreFailure.IO) }
     private var nextPreferenceFailure: Exception? = null
     private lateinit var writes: KernelStores
     private lateinit var networks: NetworkStore
@@ -60,6 +62,8 @@ class RestoreApplyTest {
     private lateinit var controller: SyncController
     private val emptyBundle = SyncBundle(BundleMeta("1", "android", "", ""), emptyList(), emptyList(),
         emptyList(), emptyList(), emptyMap(), emptyMap(), null)
+
+    private fun bounded(block: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(15_000, block) }
 
     @Before
     fun setUp() {
@@ -79,11 +83,11 @@ class RestoreApplyTest {
             override suspend fun <T> withStoreLock(block: suspend () -> T) = block()
             override suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Prepared> {
                 calls += entry.id
-                return StoreResult.Failed(cleanupFailure)
+                return cleanup(entry)
             }
             override suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Prepared> {
                 calls += entry.id
-                return StoreResult.Failed(cleanupFailure)
+                return cleanup(entry)
             }
             override suspend fun hasLoggedIn(entry: NetworkEntry) = true
             override fun refreshNetworks() {}
@@ -102,15 +106,18 @@ class RestoreApplyTest {
                 return writes.mergeLayout(incoming)
             }
         }
-        runBlocking { check(writes.updateKeys { emptyList() }) }
+        bounded { check(writes.updateKeys { emptyList() }) }
         controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, updates, ops)
     }
 
     @After
     fun tearDown() {
-        finishTerminalApplication()
-        runBlocking { scope.coroutineContext.job.cancelAndJoin() }
-        dir.deleteRecursively()
+        try {
+            finishTerminalApplication()
+        } finally {
+            bounded { scope.coroutineContext.job.cancelAndJoin() }
+            dir.deleteRecursively()
+        }
     }
 
     private suspend fun preview(bundle: SyncBundle, mode: RestoreMode, vararg categories: RestoreCategory) =
@@ -119,7 +126,7 @@ class RestoreApplyTest {
     private suspend fun savedNetworks() = (networks.state.first() as ListState.Ready).items
 
     @Test
-    fun `failed cleanup preserves current networks and reports partial failure`() = runBlocking {
+    fun `failed cleanup preserves current networks and reports partial failure`() = bounded {
         val reset = NetworkEntry(id = "reset", kind = NetworkKind.TAILSCALE, controlUrl = "old", revision = 3)
         val remove = NetworkEntry(id = "remove")
         val imported = NetworkEntry(id = "new", name = "New")
@@ -135,7 +142,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `merge writes only backup fingerprints and retains later local edits`() = runBlocking {
+    fun `merge writes only backup fingerprints and retains later local edits`() = bounded {
         trust.store("changed", "original")
         trust.store("forgotten", "original")
         trust.store("imported", "original")
@@ -152,7 +159,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `merge preserves current group order and folding while replace installs both backup fields`() = runBlocking {
+    fun `merge preserves current group order and folding while replace installs both backup fields`() = bounded {
         assertTrue(writes.setLayout(listOf("removed", "keep"), listOf("removed")))
         val bundle = emptyBundle.copy(hostGroupOrder = listOf("backup", "keep"), hostCollapsedGroups = listOf("backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.HOSTS)
@@ -171,7 +178,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `layout IO failure does not interrupt fingerprint and preference restore`() = runBlocking {
+    fun `layout IO failure does not interrupt fingerprint and preference restore`() = bounded {
         val bundle = emptyBundle.copy(hostGroupOrder = listOf("group"), knownHosts = mapOf("host" to "backup"),
             settings = mapOf("include_prerelease" to PrefValue.B(true)))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.HOSTS, RestoreCategory.FINGERPRINTS, RestoreCategory.SETTINGS)
@@ -182,7 +189,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `layout cancellation propagates and stops subsequent restore steps`() = runBlocking {
+    fun `layout cancellation propagates and stops subsequent restore steps`() = bounded {
         val bundle = emptyBundle.copy(knownHosts = mapOf("host" to "backup"))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.HOSTS, RestoreCategory.FINGERPRINTS)
         val cancellation = CancellationException("cancelled")
@@ -192,21 +199,63 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `reset and removal of already missing networks are idempotent`() = runBlocking {
-        cleanupFailure = StoreFailure.MISSING
-        val reset = NetworkEntry(id = "reset", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "old")
+    fun `a missing removal is complete but a missing reset cannot be recreated`() = bounded {
         val remove = NetworkEntry(id = "remove", name = "proxy")
-        writes.updateNetworks { listOf(reset, remove) }
-        val replacement = reset.copy(controlUrl = "new")
-        val bundle = emptyBundle.copy(networks = listOf(replacement))
-        val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
-        assertTrue(controller.apply(plan, bundle).failed.isEmpty())
-        assertEquals(listOf("reset", "remove"), calls)
-        assertEquals(listOf(replacement), savedNetworks())
+        val reset = NetworkEntry(id = "reset", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "old")
+        cleanup = {
+            assertTrue(writes.updateNetworks { emptyList() })
+            StoreResult.Failed(StoreFailure.MISSING)
+        }
+        assertTrue(writes.updateNetworks { listOf(remove) })
+        val imported = NetworkEntry(id = "new", name = "new")
+        val add = emptyBundle.copy(networks = listOf(imported))
+        assertTrue(controller.apply(preview(add, RestoreMode.REPLACE, RestoreCategory.NETWORKS), add).failed.isEmpty())
+        assertEquals(listOf(imported), savedNetworks())
+
+        assertTrue(writes.updateNetworks { listOf(reset) })
+        val change = emptyBundle.copy(networks = listOf(reset.copy(controlUrl = "new")))
+        assertTrue(controller.apply(preview(change, RestoreMode.REPLACE, RestoreCategory.NETWORKS), change).stale)
+        assertTrue(savedNetworks().isEmpty())
     }
 
     @Test
-    fun `a concurrent eighth tailnet is preserved and a skipped import is reported`() = runBlocking {
+    fun `a missing target that returns under the same ID cannot be changed or removed`() = bounded {
+        val reset = NetworkEntry(id = "reset", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "old")
+        val remove = NetworkEntry(id = "remove", name = "proxy")
+        for (target in listOf(reset, remove)) {
+            val returned = target.copy(revision = target.revision + 1)
+            assertTrue(writes.updateNetworks { listOf(target) })
+            val bundle = if (target == reset) emptyBundle.copy(networks = listOf(reset.copy(controlUrl = "new"))) else emptyBundle
+            val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
+            cleanup = {
+                assertTrue(writes.updateNetworks { emptyList() })
+                assertTrue(writes.updateNetworks { listOf(returned) })
+                StoreResult.Failed(StoreFailure.MISSING)
+            }
+            assertEquals(StepOutcome.Skipped(StepReason.STALE), controller.apply(plan, bundle).outcomes[RestoreCategory.NETWORKS])
+            assertEquals(listOf(returned), savedNetworks())
+        }
+    }
+
+    @Test
+    fun `a removal completed elsewhere after cleanup allows the other changes`() = bounded {
+        val remove = NetworkEntry(id = "remove", name = "proxy")
+        assertTrue(writes.updateNetworks { listOf(remove) })
+        val imported = NetworkEntry(id = "new", name = "new")
+        val bundle = emptyBundle.copy(networks = listOf(imported))
+        val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
+        cleanup = {
+            val proof = writes.prepareNetwork(it.summary())
+            assertTrue(proof is StoreResult.Saved)
+            assertTrue(writes.updateNetworks { emptyList() })
+            proof
+        }
+        assertTrue(controller.apply(plan, bundle).failed.isEmpty())
+        assertEquals(listOf(imported), savedNetworks())
+    }
+
+    @Test
+    fun `a concurrent eighth tailnet is preserved and a skipped import is reported`() = bounded {
         fun network(i: Int) = NetworkEntry(id = "id$i", name = "network$i", kind = NetworkKind.TAILSCALE)
         val original = (1..7).map(::network)
         writes.updateNetworks { original }
@@ -218,7 +267,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `a key deleted after the preview does not come back`() = runBlocking {
+    fun `a key deleted after the preview does not come back`() = bounded {
         val kept = KeyEntry(id = "local", name = "Local", privateKeyPem = "pem-local")
         val imported = KeyEntry(id = "file", name = "File", privateKeyPem = "pem-file")
         assertTrue(writes.updateKeys { listOf(kept) })
@@ -232,7 +281,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `a fingerprint trusted again after the preview is kept`() = runBlocking {
+    fun `a fingerprint trusted again after the preview is kept`() = bounded {
         trust.store("b", "original")
         val bundle = emptyBundle.copy(knownHosts = mapOf("b" to "backup", "c" to "backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
@@ -244,7 +293,7 @@ class RestoreApplyTest {
     }
 
     @Test
-    fun `a failed control plane switch holds back the hosts and fingerprints that use it`() = runBlocking {
+    fun `a failed control plane switch holds back the hosts and fingerprints that use it`() = bounded {
         val old = NetworkEntry(id = "n", name = "tail", kind = NetworkKind.TAILSCALE, controlUrl = "https://old")
         assertTrue(writes.updateNetworks { listOf(old) })
         val behind = Host(id = "h", host = "h.example", networkId = "n")

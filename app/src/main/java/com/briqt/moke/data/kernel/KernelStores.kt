@@ -106,9 +106,10 @@ internal class KernelStores(
     }
 
     override suspend fun updateNetworks(cleaned: List<Prepared>, transform: (List<NetworkEntry>) -> List<NetworkEntry>?) =
-        replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, dependencies = false, cleaned = cleaned) {
-            rows, _, _ -> transform(rows)
-        }
+        replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, dependencies = false, proofs = { rows ->
+            // A concurrent removal needs no proof. Recompute against the revision used by this attempt.
+            cleaned.filter { proof -> rows.any { it.id == proof.id } }
+        }) { rows, _, _ -> transform(rows) }
 
     override suspend fun restoreHosts(transform: HostRestore) =
         replace(Block.HOSTS, Host::fromJson, Host::toJson, dependencies = true, transform = transform)
@@ -121,7 +122,7 @@ internal class KernelStores(
     /** Recompute only after a definite conflict. A revision is local to its binding. */
     private suspend fun <T> replace(
         name: Block, decode: (JSONObject) -> T, encode: (T) -> JSONObject,
-        dependencies: Boolean, cleaned: List<Prepared> = emptyList(),
+        dependencies: Boolean, proofs: (List<T>) -> List<Prepared> = { emptyList() },
         transform: (List<T>, List<NetworkEntry>, List<KeyEntry>) -> List<T>?,
     ): Boolean = withContext(Dispatchers.Default) {
         val (kernel, root) = host.storeBinding()
@@ -137,7 +138,7 @@ internal class KernelStores(
                 ?: return@withContext false else emptyList()
             val next = transform(records, networks, keys) ?: return@withContext true
             val doc = JSONArray(next.map(encode)).toString().encodeToByteArray()
-            val status = submit(StoreEdit.Replace(cleaned, name, current.revision, doc), root).status
+            val status = submit(StoreEdit.Replace(proofs(records), name, current.revision, doc), root).status
             if (status != StoreStatus.CONFLICT) return@withContext status.saved
         }
         false

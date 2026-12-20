@@ -295,40 +295,49 @@ class SyncController internal constructor(
     }
 
     private suspend fun applyNetworks(np: NetworkPlan, base: RestoreBaseline): StepOutcome {
-        val cleaned = mutableListOf<Prepared>()
-        fun StoreResult<Prepared>.cleanupFailed(): Boolean = when (this) {
-            is StoreResult.Saved -> { cleaned += value; false }
-            is StoreResult.Failed -> reason != StoreFailure.MISSING
-        }
-        val failedResetIds = np.identityReset.filter { ops.resetTailnetIdentity(it).cleanupFailed() }.map { it.id }.toSet()
-        val failedRemoveIds = np.diff.removed.filter { ops.deleteNetwork(it).cleanupFailed() }.map { it.id }.toSet()
-        // Cleanup moved these records on purpose; every other network must still be the previewed one.
-        val touched = np.identityReset.mapTo(HashSet()) { it.id } + np.diff.removed.map { it.id }
+        val cleaned = mutableMapOf<String, Prepared>()
+        val missing = mutableSetOf<String>()
+        val failed = mutableSetOf<String>()
         val removedIds = np.diff.removed.mapTo(HashSet()) { it.id }
+        val targets = np.identityReset + np.diff.removed
+        fun staleOutcome() = if (cleaned.isEmpty()) StepOutcome.Skipped(StepReason.STALE) else StepOutcome.Partial(StepReason.STALE)
+        for (entry in targets) {
+            val result = if (entry.id in removedIds) ops.deleteNetwork(entry) else ops.resetTailnetIdentity(entry)
+            when (result) {
+                is StoreResult.Saved -> {
+                    if (result.value.id != entry.id) return staleOutcome()
+                    cleaned[entry.id] = result.value
+                }
+                is StoreResult.Failed -> when (result.reason) {
+                    StoreFailure.CONFLICT -> return staleOutcome()
+                    StoreFailure.MISSING -> missing += entry.id
+                    else -> failed += entry.id
+                }
+            }
+        }
+        val touched = targets.mapTo(HashSet()) { it.id }
+        val previewById = base.local.networks.associateBy { it.id }
         var stale = false
         var skipped = false
-        var changed = touched.size > failedResetIds.size + failedRemoveIds.size
+        var changed = cleaned.isNotEmpty()
         val written = ops.withStoreLock {
-            updates.updateNetworks(cleaned) { current ->
-                // Others must be untouched; a record being reset or removed may only have moved its revision,
-                // and a reset one must still exist, so an edit or deletion during cleanup is never overwritten.
-                fun NetworkEntry.content() = copy(revision = 0)
-                val previewById = base.local.networks.associateBy { it.id }
+            updates.updateNetworks(cleaned.values.toList()) { current ->
                 val currentById = current.associateBy { it.id }
                 val touchedMoved = touched.any { id ->
                     val now = currentById[id]
                     val was = previewById[id]
                     when {
                         now == null -> id !in removedIds
-                        was == null -> true
-                        else -> now.content() != was.content()
+                        id in missing || was == null -> true
+                        id in failed -> now.copy(revision = was.revision) != was
+                        else -> now != was.copy(revision = cleaned.getValue(id).revision)
                     }
                 }
                 if (touchedMoved || current.filter { it.id !in touched } != base.local.networks.filter { it.id !in touched }) {
                     stale = true
                     return@updateNetworks null
                 }
-                val next = reconcileNetworks(current, np.result, removedIds, failedResetIds, failedRemoveIds)
+                val next = reconcileNetworks(current, np.result, removedIds, failed - removedIds, failed intersect removedIds)
                 val kept = next.mapTo(HashSet()) { it.id }
                 skipped = np.skipped.isNotEmpty() || np.result.any { it.id !in kept }
                 if (next != current) changed = true
@@ -336,12 +345,12 @@ class SyncController internal constructor(
             }
         }
         val reason = when {
-            failedResetIds.isNotEmpty() || failedRemoveIds.isNotEmpty() -> StepReason.CLEANUP
+            failed.isNotEmpty() -> StepReason.CLEANUP
             skipped -> StepReason.CAPACITY
             else -> null
         }
         return when {
-            stale -> if (changed) StepOutcome.Partial(StepReason.STALE) else StepOutcome.Skipped(StepReason.STALE)
+            stale -> staleOutcome()
             !written -> StepOutcome.Failed
             reason != null -> if (changed) StepOutcome.Partial(reason) else StepOutcome.Skipped(reason)
             changed -> StepOutcome.Committed
