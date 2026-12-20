@@ -17,7 +17,6 @@ public interface TerminalEngine {
         long getHistoryShift();
         long getHistoryGeneration();
         String getTranscriptText();
-        boolean getLineWrap(int row);
     }
 
     interface Search {
@@ -41,7 +40,7 @@ public interface TerminalEngine {
         int row(Object target);
     }
 
-    int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32, MOUSE_WHEELUP_BUTTON = 64, MOUSE_WHEELDOWN_BUTTON = 65;
+    int MOUSE_LEFT_BUTTON = 0, MOUSE_LEFT_BUTTON_MOVED = 32;
     int KEYMOD_ALT = 0x80000000, KEYMOD_CTRL = 0x40000000, KEYMOD_SHIFT = 0x20000000, KEYMOD_NUM_LOCK = 0x10000000;
     int MODE_SMART = 0, MODE_WHEEL = 1, MODE_ARROWS = 2;
     int ACTION_ARROWS = 0, ACTION_WHEEL = 1, ACTION_LOCAL = 2, ACTION_NONE = 3;
@@ -54,20 +53,14 @@ public interface TerminalEngine {
     default void transportStarted() {}
     default void visibilityChanged() {}
     default void viewport(long binding, int top, float fraction) {}
-    default boolean failed() { return false; }
     default boolean needsSearchRefresh() { return true; }
     default void clearSearch() {}
-    default int route(int mode, boolean selecting, boolean running) {
-        int action = selecting ? ACTION_LOCAL : scrollRoute(mode);
-        return running || action == ACTION_LOCAL ? action : ACTION_NONE;
-    }
+    int route(int mode, boolean selecting, boolean running);
     /** Drag from the current view selection, which may not have been drawn yet. Returns inclusive row/column pairs. */
     default int[] dragSelection(boolean startHandle, int row, int column,
                                 int y1, int y2, int x1, int x2, int[] spans) { return null; }
     void resize(int columns, int rows, int cellWidth, int cellHeight);
-    void reset();
     void resetPalette();
-    void updateTerminalSessionClient(TerminalSessionClient client);
     void setResizeAnchor(int row, int column);
     int[] takeResizeAnchor();
 
@@ -80,7 +73,6 @@ public interface TerminalEngine {
     String getTitle();
     boolean isAlternateBufferActive();
     int getCursorRow();
-    int getCursorCol();
     boolean isCursorEnabled();
     void setCursorStyle();
     void setCursorBlinkingEnabled(boolean enabled);
@@ -88,11 +80,8 @@ public interface TerminalEngine {
 
     boolean isMouseTrackingActive();
     boolean isBracketedPasteMode();
-    int scrollRoute(int mode);
     /** Write one scalar and optional escape to a borrowed five-byte destination. */
     int encodeCharacter(int codePoint, boolean physical, boolean controlDown, boolean altDown, byte[] destination);
-    String encodeKey(int keyCode, int modifiers);
-    byte[] encodeMouseEvent(int button, int x, int y, boolean pressed);
     void sendMouseEvent(int button, int x, int y, boolean pressed);
     void paste(String text);
 
@@ -104,7 +93,6 @@ public interface TerminalEngine {
     /** Prepare the complete candidate, then acknowledge before exposing it to the renderer. */
     DrawSource frame(long binding, int top, float fraction, int y1, int y2, int x1, int x2,
                      int[] selection, int[] tap);
-    void publishFrame(DrawSource frame);
     void detachView(long binding);
     void close();
 }

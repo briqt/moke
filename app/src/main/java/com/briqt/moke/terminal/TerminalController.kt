@@ -1186,7 +1186,7 @@ class TerminalController(
     }
     override fun onEmulatorSet() { view?.setTerminalCursorBlinkerState(cursorBlink, false) }
 
-    // ---------- 日志（两个接口共用同签名，单实现即可）----------
+    // ---------- TerminalViewClient 日志 ----------
     override fun logError(tag: String?, message: String?) { Log.e(tag ?: TAG, message ?: "") }
     override fun logWarn(tag: String?, message: String?) { Log.w(tag ?: TAG, message ?: "") }
     override fun logInfo(tag: String?, message: String?) { Log.i(tag ?: TAG, message ?: "") }

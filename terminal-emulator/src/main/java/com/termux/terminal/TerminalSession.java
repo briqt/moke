@@ -1,5 +1,7 @@
 package com.termux.terminal;
 
+import android.util.Log;
+
 import java.util.UUID;
 
 /**
@@ -98,11 +100,6 @@ public class TerminalSession extends TerminalOutput {
 
     public double getMokeWheelLineHeights() { return DEFAULT_WHEEL_LINE_HEIGHTS; }
 
-    public void updateTerminalSessionClient(TerminalSessionClient client) {
-        mClient = client;
-        if (mEmulator != null) mEmulator.updateTerminalSessionClient(client);
-    }
-
     /** 首次调用时初始化 emulator 并启动传输；之后调用则 resize 并通知远端。 */
     public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
         if (mDisposed) return;
@@ -114,7 +111,7 @@ public class TerminalSession extends TerminalOutput {
                 try {
                     mTransport.updateSize(columns, rows, cellWidthPixels, cellHeightPixels);
                 } catch (Exception e) {
-                    Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport updateSize error", e);
+                    Log.e(LOG_TAG, "transport updateSize error", e);
                 }
             }
         }
@@ -140,7 +137,7 @@ public class TerminalSession extends TerminalOutput {
             mTransport.start(this, columns, rows, cellWidthPixels, cellHeightPixels);
         } catch (Exception e) {
             // Transports report their own failures; one that throws ends the session once.
-            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport start failed", e);
+            Log.e(LOG_TAG, "transport start failed", e);
             onEngineFailure();
         }
     }
@@ -152,7 +149,7 @@ public class TerminalSession extends TerminalOutput {
         try {
             mTransport.write(data, offset, count);
         } catch (Exception e) {
-            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport write error", e);
+            Log.e(LOG_TAG, "transport write error", e);
         }
     }
 
@@ -167,26 +164,13 @@ public class TerminalSession extends TerminalOutput {
         return mEmulator;
     }
 
-    /** 通知客户端屏幕已更新。 */
-    protected void notifyScreenUpdate() {
-        if (mClient != null) mClient.onTextChanged(this);
-    }
-
-    /** 重置终端状态。 */
-    public void reset() {
-        if (mEmulator != null) {
-            mEmulator.reset();
-            notifyScreenUpdate();
-        }
-    }
-
     /** 结束会话：关闭底层传输（幂等）。真正的结束状态由传输的所有者经 {@link #onProjectedEnd} 置位。 */
     public void finishIfRunning() {
         if (!mFinished) {
             try {
                 mTransport.close();
             } catch (Exception e) {
-                Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport close error", e);
+                Log.e(LOG_TAG, "transport close error", e);
             }
         }
     }
@@ -260,7 +244,7 @@ public class TerminalSession extends TerminalOutput {
         try {
             mTransport.close();
         } catch (Exception e) {
-            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport close error", e);
+            Log.e(LOG_TAG, "transport close error", e);
         }
         if (mClient != null) {
             mClient.onEngineFailure(this);

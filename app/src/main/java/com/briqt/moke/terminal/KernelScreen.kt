@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 internal class KernelScreen(
     private val transport: KernelTerminal,
     private val session: TerminalSession,
-    private var client: TerminalSessionClient,
+    private val client: TerminalSessionClient,
     var size: VtSize,
 ) : TerminalEngine {
     val id = client.engineSessionId() ?: session.mHandle
@@ -68,12 +68,6 @@ internal class KernelScreen(
     }
     override fun transportStarted() = client.observeTerminalVisibility(::visibilityChanged)
     override fun visibilityChanged() { epoch++; publishContext() }
-    override fun updateTerminalSessionClient(client: TerminalSessionClient) {
-        this.client.observeTerminalVisibility(null)
-        this.client = client
-        transportStarted()
-        visibilityChanged()
-    }
 
     fun project(native: TerminalHandle, next: TerminalProjection) {
         if (dead || next.update.sessionId != id) return
@@ -214,7 +208,6 @@ internal class KernelScreen(
         image.phase = !blink || blinkOn
         return image
     }
-    override fun publishFrame(frame: DrawSource) = Unit
     override fun displayed(frame: DrawSource) {
         val image = base?.takeIf { it === frame } ?: return
         val previous = shown
@@ -272,7 +265,6 @@ internal class KernelScreen(
     override fun setCursorBlinkState(visible: Boolean) { blinkOn = visible }
     override fun setCursorBlinkingEnabled(enabled: Boolean) { blink = enabled }
     override fun getCursorRow() = shown?.cursorRow() ?: 0
-    override fun getCursorCol() = shown?.cursorColumn() ?: 0
     override fun getScreen(): Screen = screens[if (isAlternateBufferActive) 1 else 0]
     private inner class History : Screen {
         override fun getActiveTranscriptRows() = state?.history ?: 0
@@ -280,7 +272,6 @@ internal class KernelScreen(
         override fun getHistoryShift() = state?.shift ?: 0
         override fun getHistoryGeneration() = state?.historyGeneration ?: 0
         override fun getTranscriptText() = visibleText(top)
-        override fun getLineWrap(row: Int) = shown?.let { it.lines.getOrNull(row - it.firstRow())?.bytes?.u8(0)?.and(1) == 1 } ?: false
     }
     override fun visibleText(firstRow: Int): String {
         val image = shown?.takeIf { it.firstRow() == firstRow } ?: return ""
@@ -291,7 +282,6 @@ internal class KernelScreen(
         transport.control(kind) { it.control(mutation) }
     }
     override fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
-    override fun reset() = change(ScreenCommand.RESET, VtMutation.Reset)
     override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalColors.COLOR_SCHEME.mDefaultColors.toList()))
     override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
     override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
@@ -672,7 +662,6 @@ internal class KernelScreen(
         }
     }
 
-    override fun scrollRoute(mode: Int) = route(mode,false,state?.eof == false)
     override fun route(mode: Int, selecting: Boolean, running: Boolean): Int {
         if (selecting) return TerminalEngine.ACTION_LOCAL
         return when (routes.getOrNull(mode)) {
@@ -705,8 +694,6 @@ internal class KernelScreen(
         transport.send(VtInput.Character(codePoint.toUInt(),physical,mask.toUByte()))
         return 0
     }
-    override fun encodeKey(keyCode: Int, modifiers: Int): String? = null
-    override fun encodeMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean): ByteArray? = null
     override fun sendMouseEvent(button: Int, x: Int, y: Int, pressed: Boolean) =
         transport.send(VtInput.Mouse(button.toUByte(),x,y,pressed))
     override fun paste(text: String) = transport.send(VtInput.Paste(text))

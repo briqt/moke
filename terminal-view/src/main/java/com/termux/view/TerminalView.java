@@ -1285,11 +1285,7 @@ public final class TerminalView extends View {
             mokePrepareForUserInput();
             return true;
         }
-        String code = mEmulator.encodeKey(keyCode, keyMod);
-        if (code == null) return false;
-        mokePrepareForUserInput();
-        mTermSession.write(code);
-        return true;
+        return false;
     }
 
     public boolean handleKeyCodeAction(int keyCode, int keyMod) {
@@ -1425,7 +1421,7 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (mEmulator == null || mEmulator.failed() || mDetached) {
+        if (mEmulator == null || mDetached) {
             canvas.drawColor(0XFF000000);
         } else {
             checkInputContext();
@@ -1446,7 +1442,6 @@ public final class TerminalView extends View {
                 DrawSource frame = mEmulator.frame(mBindingGeneration, mTopRow, (float) mViewport.fraction(),
                     sel[0], sel[1], sel[2], sel[3], selSpans, tap);
                 if (frame == null) return;
-                mEmulator.publishFrame(frame);
                 boolean discarded = frame.overlayDiscarded();
                 mRenderer.render(frame, canvas, glyphPainter);
                 mEmulator.displayed(frame);
