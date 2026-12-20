@@ -39,11 +39,36 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
-      - name: Gradle cache
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
-          cache-read-only: ${{ !inputs.cold_build }}
-          cache-disabled: ${{ inputs.cold_build || false }}
+          cache-provider: external
+
+      - name: Restore Gradle dependencies and transforms
+        id: gradle_deps
+        if: ${{ !inputs.cold_build }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
+            ~/.gradle/caches/[0-9]*/transforms
+            ~/.gradle/caches/[0-9]*/kotlin-dsl
+            ~/.gradle/caches/[0-9]*/groovy-dsl
+            ~/.gradle/caches/[0-9]*/generated-gradle-jars
+            ~/.gradle/caches/[0-9]*/dependencies-accessors
+          key: ci-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+          restore-keys: ci-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
+
+      - name: Restore Gradle build cache
+        id: gradle_build
+        if: ${{ !inputs.cold_build }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts', 'app/src/**', 'terminal-emulator/src/**', 'terminal-view/src/**') }}
+          restore-keys: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
 
       - name: Enable KVM permissions
         run: |
@@ -126,6 +151,8 @@ jobs:
       - name: Report restored caches
         if: ${{ !inputs.cold_build }}
         run: |
+          echo "Gradle deps: ${{ steps.gradle_deps.outputs.cache-hit == 'true' && 'exact' || steps.gradle_deps.outputs.cache-matched-key && 'fallback' || 'miss' }}"
+          echo "Gradle build: ${{ steps.gradle_build.outputs.cache-hit == 'true' && 'exact' || steps.gradle_build.outputs.cache-matched-key && 'fallback' || 'miss' }}"
           echo "Go: ${{ steps.go_cache.outputs.cache-hit == 'true' && 'exact' || steps.go_cache.outputs.cache-matched-key && 'fallback' || 'miss' }}"
           echo "Inputs: ${{ steps.inputs.outputs.cache-hit == 'true' && 'exact' || steps.inputs.outputs.cache-matched-key && 'fallback' || 'miss' }}"
           echo "Terminal: ${{ steps.native.outputs.cache-hit == 'true' && 'exact' || steps.native.outputs.cache-matched-key && 'fallback' || 'miss' }}"

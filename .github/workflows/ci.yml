@@ -270,10 +270,36 @@ jobs:
       - *checkout
       - *java
       - *sdk
-      - name: Gradle cache
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+          cache-provider: external
+
+      # Preserve full Gradle module metadata and artifacts without cleanup pruning.
+      - name: Restore Gradle dependencies and transforms
+        id: gradle_deps
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: &gradle_deps_paths |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
+            ~/.gradle/caches/[0-9]*/transforms
+            ~/.gradle/caches/[0-9]*/kotlin-dsl
+            ~/.gradle/caches/[0-9]*/groovy-dsl
+            ~/.gradle/caches/[0-9]*/generated-gradle-jars
+            ~/.gradle/caches/[0-9]*/dependencies-accessors
+          key: ci-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts') }}
+          restore-keys: ci-gradle-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-
+
+      # Main builds only reuse exact build-cache matches so saved entries stay minimal.
+      - name: Restore Gradle build cache
+        id: gradle_build
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: &gradle_build_paths ~/.gradle/caches/build-cache-1
+          key: ci-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/verification-metadata.xml', 'gradle.properties', 'settings.gradle.kts', '**/build.gradle.kts', 'app/src/**', 'terminal-emulator/src/**', 'terminal-view/src/**') }}
+          restore-keys: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && format('ci-gradle-build-v1-{0}-{1}-{2}-', runner.os, runner.arch, hashFiles('gradle/wrapper/gradle-wrapper.properties')) || '' }}
 
       - *download_core
       - *unpack_core
@@ -368,3 +394,25 @@ jobs:
           name: moke-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Prepare Gradle caches for saving
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.gradle_deps.outputs.cache-hit != 'true' || steps.gradle_build.outputs.cache-hit != 'true')
+        run: |
+          ./gradlew --stop
+          rm -f ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          rm -f ~/.gradle/caches/build-cache-1/build-cache-1.lock ~/.gradle/caches/build-cache-1/gc.properties
+          rm -f ~/.gradle/caches/jars-*/*.lock ~/.gradle/caches/jars-*/gc.properties
+
+      - name: Save Gradle dependencies and transforms
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle_deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *gradle_deps_paths
+          key: ${{ steps.gradle_deps.outputs.cache-primary-key }}
+
+      - name: Save Gradle build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle_build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *gradle_build_paths
+          key: ${{ steps.gradle_build.outputs.cache-primary-key }}
