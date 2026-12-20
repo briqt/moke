@@ -14,6 +14,9 @@ use std::{
     sync::Arc,
 };
 
+mod paint;
+pub use paint::Scroll;
+
 pub const WORK_LIMIT: usize = 8 << 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -381,3 +384,6 @@ mod tests {
         assert!(good.freeze(None).is_err());
     }
 }
+
+mod surface;
+pub use surface::{Budget, Delivery, Gap, Layout, Operation, Paint, Surface, Title};
