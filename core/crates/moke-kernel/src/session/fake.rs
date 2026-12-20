@@ -839,6 +839,74 @@ async fn release(
 }
 
 #[tokio::test(start_paused = true)]
+async fn resize_burst_sends_the_first_change_then_the_latest_at_fixed_intervals() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        let start = tokio::time::Instant::now();
+        resize(&session, 81).await;
+        assert_eq!(fake.wait_writes(2).await[1], size(81, false));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        for cols in 82..=90 {
+            tokio::time::advance(Duration::from_millis(10)).await;
+            resize(&session, cols).await;
+            assert_eq!(session.turn(|d| d.size.cols).await.unwrap(), cols);
+        }
+        assert_eq!(fake.writes().len(), 2);
+        assert_eq!(fake.wait_writes(3).await[2], size(90, false));
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        resize(&session, 91).await;
+        resize(&session, 92).await;
+        // No more screen changes or input to wake the writer.
+        assert_eq!(fake.wait_writes(4).await[3], size(92, false));
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn resize_burst_keeps_input_and_negotiation_in_order_without_delaying_them() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        let start = tokio::time::Instant::now();
+        resize(&session, 81).await;
+        fake.wait_writes(2).await;
+        resize(&session, 82).await;
+        resize(&session, 83).await;
+        press(&session, b'i').await;
+        resize(&session, 84).await;
+        fake.chunk(b"", b"R", true);
+        assert_eq!(
+            fake.wait_writes(7).await,
+            [
+                size(80, false),
+                size(81, false),
+                size(83, false),
+                typed(b'i'),
+                size(84, false),
+                Write::Wire(b"R".to_vec()),
+                size(84, true),
+            ]
+        );
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn sizes_keep_their_place_among_writes_and_only_adjacent_ones_merge() {
     bounded(async {
         let port = port();

@@ -70,6 +70,10 @@ struct Sample {
     due: Notify,
 }
 impl Link for Sample {
+    // A marker redraws the sample locally. There is no peer to notify.
+    fn resize_interval(&self) -> Duration {
+        Duration::ZERO
+    }
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             self.due.notified().await;

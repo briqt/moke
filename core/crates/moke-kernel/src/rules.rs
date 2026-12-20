@@ -94,6 +94,15 @@ impl Writes {
     pub fn resize(&mut self, size: Pty, forced: bool) {
         settle(&mut self.items, Write::Resize { size, forced });
     }
+    /// Only a lone ordinary size can wait. Any following bytes need it written first.
+    #[cfg(feature = "vt")]
+    pub(crate) fn can_defer_resize(&self) -> bool {
+        self.data == 0
+            && matches!(
+                self.items.front(),
+                Some(Write::Resize { forced: false, .. })
+            )
+    }
     fn open(stage: Stage) -> Result<(), InputResult> {
         if stage == Stage::Ready {
             return Ok(());

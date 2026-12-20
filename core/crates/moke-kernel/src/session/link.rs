@@ -60,6 +60,10 @@ impl From<SshError> for WriteError {
 pub trait Link: Send + Sync + 'static {
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>>;
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>>;
+    /// Minimum spacing within a run of ordinary window changes.
+    fn resize_interval(&self) -> Duration {
+        Duration::from_millis(100)
+    }
     fn close(&self);
 }
 

@@ -580,6 +580,8 @@ async fn serve(
     let mut writing: Option<Io<Result<(), WriteError>>> = None;
     let mut reading: Option<Io<Result<Received, SshError>>> = None;
     let mut broken = false;
+    let mut initial_size = true;
+    let mut next_resize = Duration::ZERO;
     loop {
         if *inbox.cancel.borrow() {
             d.stage = Stage::Closing;
@@ -594,10 +596,21 @@ async fn serve(
         {
             d.generated(bytes, Source::Login);
         }
-        if !broken
-            && writing.is_none()
+        // Leave the marker in place so adjacent changes replace it without moving
+        // the deadline. Input, replies and forced reports end the wait immediately.
+        let writable = !broken && writing.is_none();
+        let defer = writable && d.queue.can_defer_resize() && d.now() < next_resize;
+        if writable
+            && !defer
             && let Some(item) = d.queue.take(d.context)
         {
+            if let Write::Resize { forced, .. } = item {
+                // Neither the ready size nor negotiation consumes the first change.
+                if !initial_size && !forced {
+                    next_resize = d.now() + live.link.resize_interval();
+                }
+                initial_size = false;
+            }
             if let Write::Data(_, Source::Attachment(expected)) = item {
                 let Some(receipt) = d.insert.take() else {
                     continue;
@@ -629,6 +642,9 @@ async fn serve(
             .login
             .deadline
             .filter(|_| authorized == Some(true))
+            .into_iter()
+            .chain(defer.then_some(next_resize))
+            .min()
             .map(|v| v.saturating_sub(d.now()));
         let read = reading.get_or_insert_with(|| live.link.clone().read());
         tokio::select! {
