@@ -7,7 +7,8 @@ import com.briqt.moke.core.uniffi.UniffiLib
 import com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
-import com.briqt.moke.terminal.HostKeyPrompt
+import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.withTrustedHostKey
 import com.briqt.moke.terminal.sftp.RemoteFileContent
 import com.briqt.moke.terminal.sftp.KernelFiles
 import com.briqt.moke.terminal.sftp.TextCodec
@@ -44,50 +45,49 @@ class SftpSaveIntegrationTest {
         )
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val files = FilesController(app, this)
-        val trust = HostKeyPrompt.autoTrust
-        HostKeyPrompt.autoTrust = true
         try {
-            files.open(host.summary(), null, null, null)
-            withTimeout(15_000) { files.state.first { it.path.isNotEmpty() || it.error.isNotEmpty() } }
-            assertEquals("", files.state.value.error)
-            val name = "save-${UUID.randomUUID()}.txt"
-            assertTrue(files.createFile(name))
-            val path = files.viewerState.value.path
-            // A second writer is a page the kernel runs.
-            KernelFiles(host.summary(), null, app).use { other ->
-                suspend fun replace(body: String) {
-                    val expected = checkNotNull(other.inspectSnapshot(path).evidence)
-                    val result = other.saveTextFile(path, expected, body, TextCodec.decodeText(byteArrayOf()), false)
-                    assertTrue(result is SaveResult.Committed)
-                }
-                suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
-                try {
-                    replace("first")
-                    files.updateViewerEditorState(true, true, false)
-                    files.saveViewerText("draft\n")
-                    val first = checkNotNull(settled().pendingSave)
-                    replace("second version")
-                    files.confirmViewerConflictOverwrite(first.id)
-                    val next = checkNotNull(settled().pendingSave)
-                    files.confirmViewerConflictOverwrite(first.id)
-                    files.dismissViewerConflict(first.id)
-                    assertSame(next, files.viewerState.value.pendingSave)
-                    assertEquals(14L, next.expected.attributes?.size)
-                    files.confirmViewerConflictOverwrite(next.id)
-                    files.confirmViewerConflictOverwrite(next.id)
-                    val saved = settled()
-                    assertEquals(1, saved.savedCount)
-                    assertFalse(saved.dirty)
-                    assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
-                    val loaded = other.inspectAndRead(path)
-                    assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
-                } finally {
-                    other.deleteEntry(path, isDir = false, isLink = false)
+            withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
+                files.open(host.summary(), null, null, null)
+                withTimeout(15_000) { files.state.first { it.path.isNotEmpty() || it.error.isNotEmpty() } }
+                assertEquals("", files.state.value.error)
+                val name = "save-${UUID.randomUUID()}.txt"
+                assertTrue(files.createFile(name))
+                val path = files.viewerState.value.path
+                // A second writer is a page the kernel runs.
+                KernelFiles(host.summary(), null, app).use { other ->
+                    suspend fun replace(body: String) {
+                        val expected = checkNotNull(other.inspectSnapshot(path).evidence)
+                        val result = other.saveTextFile(path, expected, body, TextCodec.decodeText(byteArrayOf()), false)
+                        assertTrue(result is SaveResult.Committed)
+                    }
+                    suspend fun settled() = withTimeout(15_000) { files.viewerState.first { !it.saving } }
+                    try {
+                        replace("first")
+                        files.updateViewerEditorState(true, true, false)
+                        files.saveViewerText("draft\n")
+                        val first = checkNotNull(settled().pendingSave)
+                        replace("second version")
+                        files.confirmViewerConflictOverwrite(first.id)
+                        val next = checkNotNull(settled().pendingSave)
+                        files.confirmViewerConflictOverwrite(first.id)
+                        files.dismissViewerConflict(first.id)
+                        assertSame(next, files.viewerState.value.pendingSave)
+                        assertEquals(14L, next.expected.attributes?.size)
+                        files.confirmViewerConflictOverwrite(next.id)
+                        files.confirmViewerConflictOverwrite(next.id)
+                        val saved = settled()
+                        assertEquals(1, saved.savedCount)
+                        assertFalse(saved.dirty)
+                        assertEquals(6L, files.state.value.entries.single { it.path == path }.size)
+                        val loaded = other.inspectAndRead(path)
+                        assertEquals("draft\n", (loaded as RemoteFileContent.Text).decoded.text)
+                    } finally {
+                        other.deleteEntry(path, isDir = false, isLink = false)
+                    }
                 }
             }
         } finally {
             files.close()
-            HostKeyPrompt.autoTrust = trust
         }
     }
 }
