@@ -20,20 +20,10 @@ class PrereleasePickTest {
     )
 
     @Test
-    fun `off keeps stable only`() {
-        assertEquals("v0.1.16", UpdateChecker.pickLatest(feed, includePrerelease = false)?.tag)
-    }
-
-    @Test
-    fun `on prefers the newest prerelease`() {
-        assertEquals("v0.1.17-rc.4", UpdateChecker.pickLatest(feed, includePrerelease = true)?.tag)
-    }
-
-    @Test
-    fun `drafts never count`() {
+    fun `includePrerelease toggles between stable and prerelease while ignoring drafts`() {
         val withDraft = listOf(r("v0.2.0", draft = true)) + feed
-        assertEquals("v0.1.16", UpdateChecker.pickLatest(withDraft, false)?.tag)
-        assertEquals("v0.1.17-rc.4", UpdateChecker.pickLatest(withDraft, true)?.tag)
+        assertEquals(r("v0.1.16"), UpdateChecker.pickLatest(withDraft, includePrerelease = false))
+        assertEquals(r("v0.1.17-rc.4", pre = true), UpdateChecker.pickLatest(withDraft, includePrerelease = true))
     }
 
     @Test

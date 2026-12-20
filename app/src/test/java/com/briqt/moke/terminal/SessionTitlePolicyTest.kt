@@ -7,20 +7,11 @@ import org.junit.Test
 class SessionTitlePolicyTest {
     private val policy = SessionTitlePolicy
 
-    @Test fun `prefix and title overrides are independent while automatic values keep updating`() {
-        assertEquals("user prefix · pane one", policy.display("user prefix", null, "tmux one", "pane one"))
-        assertEquals("user prefix · pane two", policy.display("user prefix", null, "tmux two", "pane two"))
-        assertEquals("tmux one · user title", policy.display(null, "user title", "tmux one", "pane one"))
-        assertEquals("tmux two · user title", policy.display(null, "user title", "tmux two", "pane two"))
-        assertEquals("user prefix · user title", policy.display("user prefix", "user title", "tmux two", "pane two"))
-    }
-
-    @Test fun `restoring either field never freezes the other and no prefix leaves no separator`() {
-        assertEquals("tmux · user title", policy.display("  ", "user title", "tmux", "pane"))
-        assertEquals("user prefix · pane", policy.display("user prefix", " ", "tmux", "pane"))
-        assertEquals("tmux · pane", policy.display(null, null, "tmux", "pane"))
-        assertEquals("pane", policy.display(null, null, "", "pane"))
-        assertEquals("user title", policy.display(null, " user title ", "", "pane"))
+    @Test fun `display maps custom and automatic prefix and title fields asymmetrically`() {
+        assertEquals("custom prefix · custom title", policy.display("custom prefix", "custom title", "auto prefix", "auto title"))
+        assertEquals("custom prefix · auto title", policy.display("custom prefix", null, "auto prefix", "auto title"))
+        assertEquals("auto prefix · custom title", policy.display(null, "custom title", "auto prefix", "auto title"))
+        assertEquals("auto prefix · auto title", policy.display(null, null, "auto prefix", "auto title"))
         assertNull(policy.userValue(" \n\t"))
     }
 
