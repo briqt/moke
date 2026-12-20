@@ -1,7 +1,10 @@
 package com.briqt.moke.terminal
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /** The short-command contract against the narrow interface alone, with no SSH backend. */
@@ -15,6 +18,7 @@ class SshExecContractTest {
             if (openFails) error("open failed")
             return object : SshExecChannel {
                 override fun run(command: String, timeoutSeconds: Long, readStderr: Boolean): SshExecOutcome {
+                    assertFalse(readStderr)
                     runs += command to timeoutSeconds
                     return outcome()
                 }
@@ -47,12 +51,13 @@ class SshExecContractTest {
     }
 
     @Test fun `failures propagate without replay and release what was opened`() {
-        val failing = FakeExec({ error("broken stream") })
-        assertNull(runCatching { execTmuxChannel(failing, "operation") }.getOrNull())
+        val error = InterruptedException("broken stream")
+        val failing = FakeExec({ throw error })
+        assertSame(error, assertThrows(InterruptedException::class.java) { execTmuxChannel(failing, "operation") })
         assertEquals(1, failing.runs.size)
         assertEquals(1, failing.closed)
         val unopened = FakeExec({ SshExecOutcome.Closed(0, "", null) }, openFails = true)
-        assertNull(runCatching { execTmuxChannel(unopened, "operation") }.getOrNull())
+        assertThrows(IllegalStateException::class.java) { execTmuxChannel(unopened, "operation") }
         assertEquals(0, unopened.closed)
     }
 }
