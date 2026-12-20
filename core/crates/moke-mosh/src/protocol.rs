@@ -286,6 +286,18 @@ impl Peer {
         self.screens.latest
     }
 
+    /// Elapsed time since the missing progress, not time since the hint appeared.
+    pub fn status_with_age(&self, now: Time) -> (Status, u64) {
+        let status = self.status(now);
+        let since = match status {
+            Status::Waiting => self.start,
+            Status::NoContact => self.contact,
+            Status::NoReply => self.replied,
+            Status::Connecting | Status::Online | Status::Closing => now.elapsed,
+        };
+        (status, now.elapsed.saturating_sub(since))
+    }
+
     pub fn status(&self, now: Time) -> Status {
         if self.phase != Phase::Active {
             return Status::Closing;
@@ -967,7 +979,8 @@ mod tests {
         let mut p = peer();
         sent(&mut p, at(0));
         assert_eq!(p.delay_ms(at(0)), Some(250));
-        assert_eq!(p.status(at(250)), Status::Waiting);
+        assert_eq!(p.status_with_age(at(249)), (Status::Connecting, 0));
+        assert_eq!(p.status_with_age(at(250)), (Status::Waiting, 250));
         assert_eq!(p.delay_ms(at(250)), Some(850));
         sent(&mut p, at(1100));
         p.tick(at(15000));
@@ -986,10 +999,11 @@ mod tests {
         p.accept(at(3030), packet(0, 1, 3), &mut |_| panic!())
             .unwrap();
         assert_eq!(p.replied, 3030);
-        assert_eq!(p.status(at(6601)), Status::NoContact);
+        assert_eq!(p.status_with_age(at(6600)), (Status::Online, 0));
+        assert_eq!(p.status_with_age(at(6601)), (Status::NoContact, 6501));
         p.accept(at(14000), packet(1, 2, 3), &mut |_| Receipt::Stored)
             .unwrap();
-        assert_eq!(p.status(at(14000)), Status::NoReply);
+        assert_eq!(p.status_with_age(at(14000)), (Status::NoReply, 10970));
         p.tick(Time {
             elapsed: IDLE + 13999,
             runnable: 14000,

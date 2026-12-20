@@ -38,6 +38,7 @@ fn charge_frame(
 }
 
 pub struct Snapshot {
+    pub mosh: Option<crate::udp::MoshHealth>,
     pub routes: Vec<moke_vt::engine::VtScrollRoute>,
     pub established: bool,
     pub through: u64,
@@ -157,6 +158,7 @@ pub struct Display {
     pub(super) before_claim: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub(super) established: bool,
     pub(super) presentation: Option<crate::udp::Control>,
+    pub(super) mosh: Option<crate::udp::MoshHealth>,
     layout_epoch: u64,
     deferred_size: Option<Size>,
     pub(super) access: Option<super::borrow::Access>,
@@ -209,6 +211,7 @@ impl Display {
             before_claim: None,
             established: false,
             presentation: None,
+            mosh: None,
             layout_epoch: 1,
             deferred_size: None,
             access: None,
@@ -268,6 +271,7 @@ impl Display {
             })
             .collect();
         Snapshot {
+            mosh: if self.stage == Stage::Ready { self.mosh } else { None },
             routes,
             established: self.established,
             through,

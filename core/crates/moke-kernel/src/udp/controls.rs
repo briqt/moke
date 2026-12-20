@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::path::Request;
+use super::{MoshHealth, path::Request};
 use crate::executor::Guard;
 use moke_mosh::{Error, Grid, Status};
 use moke_vt::replica::{Confirmation, Delivery, Layout, Paint};
@@ -56,9 +56,13 @@ pub(super) struct Facts {
 }
 
 #[derive(Clone)]
-pub struct Control(pub(super) watch::Sender<Facts>);
+pub struct Control(pub(super) watch::Sender<Facts>, watch::Receiver<MoshHealth>);
 
 impl Control {
+    pub fn health(&self) -> watch::Receiver<MoshHealth> {
+        self.1.clone()
+    }
+
     pub fn view(&self, layout: Layout, visible: Option<u64>) {
         self.0.send_modify(|s| {
             s.layout = layout;
@@ -195,13 +199,12 @@ pub struct Client {
     pub writer: Writer,
     pub reader: Reader,
     pub control: Control,
-    pub status: watch::Receiver<Status>,
 }
 
 pub(super) struct Ports {
     pub writes: mpsc::Receiver<Entry>,
     pub facts: watch::Receiver<Facts>,
-    pub status: watch::Sender<Status>,
+    pub status: watch::Sender<MoshHealth>,
     pub draining: Option<oneshot::Sender<()>>,
     pub paint: mpsc::Sender<Offer>,
     pub end: Option<oneshot::Sender<Result<(), Error>>>,
@@ -222,7 +225,12 @@ impl Ports {
         let (draining, drain) = oneshot::channel();
         let (paint, offers) = mpsc::channel(1);
         let (end, completion) = oneshot::channel();
-        let (status, health) = watch::channel(Status::Connecting);
+        let (status, health) = watch::channel(MoshHealth {
+            status: Status::Connecting,
+            age_seconds: 0,
+            path: 0,
+            resumes: 0,
+        });
         (
             Self {
                 writes,
@@ -240,8 +248,7 @@ impl Ports {
                     paint: offers,
                     end: completion,
                 },
-                control: Control(control),
-                status: health,
+                control: Control(control, health),
             },
         )
     }

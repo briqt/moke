@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Pending kinds of screen and link commands; a newer command of a kind replaces an older one under pressure. */
 internal enum class ScreenCommand { CONTEXT, DETACH, RESIZE, RESET, PALETTE, CURSOR, LINK }
@@ -40,6 +42,15 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     protected val bridge: KernelHost by lazy { app.kernelHost }
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
+    private val health = MutableStateFlow<MoshHealth?>(null)
+    internal val moshHealth = health.asStateFlow()
+
+    internal fun projectHealth(value: MoshHealth?) {
+        synchronized(health) {
+            health.value = if (closed.get()) null else value
+        }
+    }
+
     @Volatile private var handle: TerminalHandle? = null
     @Volatile private var admittedRoot: OperationId? = null
     @Volatile private var ready = false
@@ -157,6 +168,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
                     if (!closed.get()) failed(session, failure)
                 }
             } finally {
+                projectHealth(null)
                 ready = false
                 commandPump?.cancel()
                 exit()
@@ -317,6 +329,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     override fun updateSize(columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) = Unit
     final override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        projectHealth(null)
         ready = false
         owner.cancel()
         synchronized(pendingControl) {

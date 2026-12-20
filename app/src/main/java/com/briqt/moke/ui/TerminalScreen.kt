@@ -8,6 +8,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.text.style.TextOverflow
+import com.briqt.moke.core.uniffi.MoshHealth
+import com.briqt.moke.core.uniffi.MoshStatus
 import com.briqt.moke.core.uniffi.TextAction
 import com.briqt.moke.core.uniffi.TextEntity
 import androidx.compose.ui.draw.clipToBounds
@@ -796,6 +798,14 @@ fun TerminalScreen(
                     hasAttachment = hasAttachment,
                     terminal = {
                         TerminalCanvas(view, controller, Modifier.fillMaxSize())
+                        if (alive && ts.usesMosh && !searchOpen && !hasAttachment && zoomHintSp == null && entityMenu == null) {
+                            androidx.compose.runtime.key(ts.transport) {
+                                val health = (ts.transport as? KernelTerminal)?.moshHealth?.collectAsState()?.value
+                                val below = swipeMode != ScrollMode.SMART && !panelOpen && !showComposer
+                                MoshHint(health, Modifier.align(if (below) Alignment.BottomCenter else Alignment.TopCenter)
+                                    .padding(horizontal = if (below) 56.dp else 12.dp, vertical = 10.dp))
+                            }
+                        }
                         // 缩放提示浮层：字号 + 百分比，非默认给「恢复默认」。
                         if (!searchOpen && !hasAttachment) {
                             zoomHintSp?.let { sp ->
@@ -1614,6 +1624,24 @@ private fun JumpToBottomButton(visible: Boolean, onClick: () -> Unit, modifier: 
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MoshHint(health: MoshHealth?, modifier: Modifier) {
+    val message = when (health?.status) {
+        MoshStatus.WAITING -> stringResource(R.string.mosh_waiting_first)
+        MoshStatus.NO_CONTACT -> stringResource(R.string.mosh_waiting_server, health.ageSeconds.toLong())
+        MoshStatus.NO_REPLY -> stringResource(R.string.mosh_waiting_ack, health.ageSeconds.toLong())
+        MoshStatus.CONNECTING, MoshStatus.ONLINE, MoshStatus.CLOSING, null -> return
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shape = MokeShapes.floating,
+        modifier = modifier,
+    ) {
+        Text(message, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
     }
 }
 

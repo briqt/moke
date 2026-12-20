@@ -733,3 +733,48 @@ async fn a_permanent_admission_error_wakes_the_reader() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn health_tracks_elapsed_progress_and_resume_even_without_a_paint_receipt() {
+    use MoshStatus::*;
+    bounded(async {
+        let (pools, socket, driver, mut client, _) = setup(None).await;
+        let mut health = client.control.health();
+        let scenario = async {
+            let first = packet(&socket, 0).await;
+            assert_eq!(health.borrow().status, Connecting);
+            advance(Duration::from_millis(250)).await;
+            health.wait_for(|s| s.status == Waiting).await.unwrap();
+            advance(Duration::from_millis(750)).await;
+            health.wait_for(|s| s.age_seconds == 1).await.unwrap();
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, first).await.unwrap();
+            }
+            let Event::Paint(_held) = client.reader.next().await else {
+                panic!("missing screen")
+            };
+            assert_eq!(health.borrow().status, Online);
+            advance(Duration::from_millis(6501)).await;
+            health
+                .wait_for(|s| s.status == NoContact && s.age_seconds == 6)
+                .await
+                .unwrap();
+            client.control.suspend();
+            client.control.path_changed();
+            advance(Duration::from_secs(2)).await;
+            assert_eq!(health.borrow().resumes, 0);
+            client.control.resume();
+            let resumed = *health.wait_for(|s| s.resumes == 1).await.unwrap();
+            assert_eq!(
+                (resumed.path, resumed.status, resumed.age_seconds),
+                (1, NoContact, 8)
+            );
+            client.control.revoke();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            client.control.close();
+        };
+        let (_, result) = tokio::join!(scenario, driver.run(&pools));
+        assert!(result.is_err());
+    })
+    .await;
+}

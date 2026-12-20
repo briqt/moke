@@ -6,6 +6,7 @@ use crate::{Kernel, KernelError, SshError};
 use moke_domain::{EffectiveTarget, TmuxCapability};
 use moke_kernel::{
     control::{Admission, OperationId},
+    udp::{MoshHealth, MoshStatus},
     rules::{Context as TerminalContext, InputResult, Source, Stage},
     session::{Connector, Input, Membership, Seed, Session, SshOptions, Text as TerminalText},
 };
@@ -75,6 +76,24 @@ pub struct TerminalOpen {
     pub forwards: Vec<u16>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum MoshStatus {
+    Connecting,
+    Waiting,
+    Online,
+    NoContact,
+    NoReply,
+    Closing,
+}
+
+#[uniffi::remote(Record)]
+pub struct MoshHealth {
+    pub status: MoshStatus,
+    pub age_seconds: u64,
+    pub path: u64,
+    pub resumes: u64,
+}
+
 #[derive(uniffi::Record)]
 pub struct TerminalProjection {
     pub routes: Vec<VtScrollRoute>,
@@ -89,6 +108,7 @@ pub struct TerminalProjection {
     pub nonce: Option<String>,
     pub capability: Option<TmuxCapability>,
     pub failure_key: String,
+    pub mosh: Option<MoshHealth>,
 }
 
 #[derive(uniffi::Object)]
@@ -200,6 +220,7 @@ impl TerminalHandle {
             nonce: s.nonce,
             capability: s.capability,
             failure_key: s.failure_key,
+            mosh: s.mosh,
         })
     }
     pub async fn cancel_approval(&self) -> Result<(), KernelError> {

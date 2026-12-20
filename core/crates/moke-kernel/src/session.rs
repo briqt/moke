@@ -634,6 +634,8 @@ async fn serve(
         d.apply(Mutation::PrimaryOnly(true))?;
     }
     d.presentation = live.link.presentation();
+    let mut health = d.presentation.as_ref().map(crate::udp::Control::health);
+    d.mosh = health.as_mut().map(|rx| *rx.borrow_and_update());
     if d.presentation.is_some() {
         d.enter_drawn_mode()?;
     }
@@ -754,6 +756,15 @@ async fn serve(
         tokio::select! {
             _=inbox.cancel.changed()=>{d.stage=Stage::Closing;break;}
             _=inbox.review.changed()=>{},
+            result = async { health.as_mut().unwrap().changed().await }, if health.is_some() => {
+                if result.is_err() {
+                    health = None;
+                    d.mosh = None;
+                } else {
+                    d.mosh = health.as_mut().map(|rx| *rx.borrow_and_update());
+                }
+                d.dirty();
+            }
             Some(job)=inbox.rx.recv()=>job(d),
             _=async {if let Some(left)=wait {tokio::time::sleep(left).await}else{std::future::pending().await}}=>{},
             result=async{writing.as_mut().unwrap().await}, if writing.is_some()=>{
@@ -767,6 +778,8 @@ async fn serve(
                     Ok(Received::Draining) => {
                         if !draining {
                             draining = true;
+                            health = None;
+                            d.mosh = None;
                             broken = true;
                             writing = None;
                             live.login = Login::default();

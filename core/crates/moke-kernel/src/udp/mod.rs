@@ -10,8 +10,18 @@ mod path;
 mod relay;
 
 pub use controls::{Client, Control, Event, Offer, Reader, Refresh, Write, Writer};
+pub use moke_mosh::Status as MoshStatus;
 pub use path::Request;
 pub use relay::LocalAuth;
+
+/// Latest observation only. A path change or wake is not a server reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoshHealth {
+    pub status: MoshStatus,
+    pub age_seconds: u64,
+    pub path: u64,
+    pub resumes: u64,
+}
 
 use crate::{
     clock::Clock,
@@ -596,12 +606,6 @@ impl Driver {
             {
                 backend.pending = None;
             }
-            let status = self.peer.status(now);
-            self.ports.status.send_if_modified(|s| {
-                let changed = *s != status;
-                *s = status;
-                changed
-            });
             let phase = self.peer.phase();
             let stopped = matches!(phase, Phase::Finished | Phase::Interrupted);
             let final_screen = stopped || phase == Phase::Linger || self.peer.latest() == u64::MAX;
@@ -670,6 +674,21 @@ impl Driver {
                     delay = delay.min(batch.until.saturating_sub(now.runnable));
                 }
             }
+            let (status, age) = self.peer.status_with_age(now);
+            if age > 0 {
+                delay = delay.min(1000 - age % 1000);
+            }
+            let health = MoshHealth {
+                status,
+                age_seconds: age / 1000,
+                path: self.path,
+                resumes: self.resume,
+            };
+            self.ports.status.send_if_modified(|value| {
+                let changed = *value != health;
+                *value = health;
+                changed
+            });
             let draw = self.wants_draw(now, final_screen);
             // Keep one queued decode and one receive slot. Both groups
             // stay charged while a worker or its permit is outstanding.
@@ -801,13 +820,17 @@ pub(crate) fn offered(
 
 #[cfg(test)]
 pub(crate) fn test_control() -> Control {
-    Ports::new(Layout {
+    test_health().0
+}
+
+#[cfg(test)]
+pub(crate) fn test_health() -> (Control, tokio::sync::watch::Sender<MoshHealth>) {
+    let (ports, client) = Ports::new(Layout {
         cols: 80,
         rows: 24,
         epoch: 1,
-    })
-    .1
-    .control
+    });
+    (client.control, ports.status)
 }
 
 #[cfg(test)]

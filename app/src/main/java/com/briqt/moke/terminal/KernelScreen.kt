@@ -74,6 +74,10 @@ internal class KernelScreen(
         handle = native
         val previous = state
         val update = next.update
+        transport.projectHealth(next.mosh)
+        // A new age alone does not invalidate the terminal or its selection.
+        if (next.mosh != null && !next.gap && update.events.isEmpty() && update == previous &&
+            routes == next.routes && title == next.title) return
         state = update
         routes = next.routes
         // A lost event changes nothing for search: the flag holds until a pass completes, and passes survive output.

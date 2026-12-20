@@ -14,6 +14,7 @@ pub(super) struct Fake {
     held: watch::Sender<bool>,
     taken: watch::Sender<usize>,
     fail: std::sync::Mutex<Option<WriteError>>,
+    presentation: std::sync::OnceLock<crate::udp::Control>,
     closes: AtomicUsize,
 }
 impl Fake {
@@ -26,6 +27,7 @@ impl Fake {
             held: watch::Sender::new(false),
             taken: watch::Sender::new(0),
             fail: std::sync::Mutex::new(None),
+            presentation: Default::default(),
             closes: AtomicUsize::new(0),
         })
     }
@@ -91,6 +93,9 @@ impl Fake {
     }
 }
 impl Link for Fake {
+    fn presentation(&self) -> Option<crate::udp::Control> {
+        self.presentation.get().cloned()
+    }
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             let mut reads = self.reads.lock().await;
@@ -1483,4 +1488,47 @@ async fn both_terminal_outcomes_restore_local_modes_after_the_last_drawing() {
             finish(&port,op(1),&session).await;
         }
     }).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_is_replayable_without_text_and_clears_at_drain() {
+    use crate::udp::{MoshHealth, MoshStatus::*};
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        let (control, health) = crate::udp::test_health();
+        assert!(fake.presentation.set(control).is_ok());
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        let start = session.next(0).await.unwrap();
+        assert_eq!(start.mosh.unwrap().status, Connecting);
+        let original = text(&session).await;
+        let mut after = start.through;
+        for (status, age_seconds) in [(Waiting, 1), (NoContact, 8), (NoReply, 13), (Online, 0)] {
+            let sample = MoshHealth {
+                status,
+                age_seconds,
+                path: 2,
+                resumes: 1,
+            };
+            health.send_replace(sample);
+            let snap = session.next(after).await.unwrap();
+            after = snap.through;
+            assert_eq!(snap.mosh, Some(sample));
+            assert_eq!(session.next(0).await.unwrap().mosh, Some(sample));
+            assert_eq!(snap.title, start.title);
+            assert_eq!(text(&session).await, original);
+            assert!(snap.update.events.is_empty());
+        }
+        fake.push(Ok(Received::Draining));
+        let draining = session.next(after).await.unwrap();
+        assert_eq!(draining.stage, Stage::Draining);
+        assert!(draining.mosh.is_none());
+        health.send_modify(|v| v.status = NoReply);
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert!(session.next(0).await.unwrap().mosh.is_none());
+        finish(&port, op(1), &session).await;
+    })
+    .await;
 }
