@@ -181,7 +181,7 @@ class SessionManager internal constructor(
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private var epochRoot: OperationId? = null
     private val networkEpochs = mutableMapOf<String, Long>()
-    internal val connectionAccess = ConnectionAccess { names ->
+    internal val connectionAccess = ConnectionAccess(::networkEpoch) { names ->
         (appContext as MokeApplication).kernelStores.view(*names, wait = true)
     }
     val attachmentUploads = AttachmentUploads(appContext, scope) { get(it.id) === it }

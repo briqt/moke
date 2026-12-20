@@ -9,7 +9,7 @@ import android.util.Base64
 import com.briqt.moke.BuildConfig
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.ProxyMaterial
-import com.briqt.moke.MokeApplication
+import kotlinx.coroutines.CancellationException
 import com.briqt.moke.core.uniffi.generatedDeviceName
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
@@ -130,13 +130,21 @@ class NetworkManager(context: Context) {
         controlUrl = if (e.kind == NetworkKind.TAILSCALE) e.controlUrl else "",
     )
     private fun configured(e: NetworkSummary, authKey: String = ""): NetworkRuntime.Network {
-        if (e.invalidControl) throw NetworkRuntime.Failure("INVALID_ARGUMENT", "Invalid control URL")
-        val configuration = when (e.kind) {
-            NetworkKind.TAILSCALE -> nodeConfig(e, authKey)
-            NetworkKind.PROXY -> (app as MokeApplication).connectionAccess.proxy(e) { proxyConfig(e, it) }
+        if (e.kind != NetworkKind.TAILSCALE || e.invalidControl) {
+            throw NetworkRuntime.Failure("INVALID_ARGUMENT", "Invalid control URL")
         }
-        return ref(e).copy(configuration = configuration)
+        return ref(e).copy(configuration = nodeConfig(e, authKey))
     }
+
+    internal class Authorization(val live: () -> Boolean, val read: suspend () -> ProxyMaterial?)
+
+    private suspend fun <T> acquire(
+        e: NetworkSummary, auth: Authorization, discard: (T) -> Unit = {}, action: () -> T,
+    ): T = runtime.withAuthorizedStart(ref(e), authorize = {
+        val proxy = auth.read()
+        if (e.kind == NetworkKind.PROXY) proxyConfig(e, checkNotNull(proxy)) else configured(e).configuration
+    }, live = auth.live, discard = discard, action = action)
+
     private fun loginMarker(id: String) = identityPath("tailnet-login", id)
     private fun identityPath(directory: String, id: String): File {
         require(id.isNotEmpty() && id.length <= 64 && id.all { it.isLetterOrDigit() || it in "-_." } &&
@@ -154,8 +162,6 @@ class NetworkManager(context: Context) {
         })
     }
 
-    /** 启动当前配置对应的实例；运行中的设备名改动只在下次真正启动节点时生效。 */
-    fun ensureStarted(e: NetworkSummary) = guard(e) { runtime.ensureStarted(configured(e)) }
     fun isRunning(e: NetworkSummary): Boolean = runtime.isRunning(ref(e))
     fun isKnownExpired(e: NetworkSummary): Boolean = runtime.isKnownExpired(ref(e))
 
@@ -172,8 +178,8 @@ class NetworkManager(context: Context) {
     fun refreshLeases(e: NetworkSummary): Int = guard(e) { runtime.refreshLeases(ref(e)) }
 
     /** 启动与取票共用同一网络的 IO gate，空闲回收不能插到二者之间。 */
-    fun openDial(e: NetworkSummary, fileRoot: String? = null): DialTicket = guard(e) {
-        runtime.withStarted(configured(e), discard = { cancelDial(it) }) {
+    internal suspend fun openDial(e: NetworkSummary, auth: Authorization, fileRoot: String?): DialTicket = guard(e) {
+        acquire(e, auth, discard = { cancelDial(it) }) {
             val id = instanceId(e)
             val o = JSONObject(if (fileRoot == null) Netbridge.openDial(id) else Netbridge.openFileDial(id, fileRoot))
             val (h, p) = o.getString("addr").split(":")
@@ -191,16 +197,16 @@ class NetworkManager(context: Context) {
     }
 
     /** 只查选定 tailnet 的节点，不走系统 DNS。 */
-    fun resolveTarget(e: NetworkSummary, host: String, port: Int): String = guard(e) {
-        runtime.withStarted(configured(e)) {
+    internal suspend fun resolveTarget(e: NetworkSummary, auth: Authorization, host: String, port: Int): String = guard(e) {
+        acquire(e, auth) {
             val hostPort = if (host.contains(':')) "[$host]:$port" else "$host:$port"
             Netbridge.resolveTarget(instanceId(e), hostPort).substringBeforeLast(':').removePrefix("[").removeSuffix("]")
         }
     }
 
     /** 中继从创建起占一份 Go 租约，用完必须 [closeRelay]。 */
-    fun openRelay(e: NetworkSummary, targetHost: String): UdpRelay = guard(e) {
-        runtime.withStarted(configured(e), discard = { closeRelay(it) }) {
+    internal suspend fun openRelay(e: NetworkSummary, auth: Authorization, targetHost: String): UdpRelay = guard(e) {
+        acquire(e, auth, discard = { closeRelay(it) }) {
             val id = "mosh-" + java.util.UUID.randomUUID().toString().take(8)
             val o = JSONObject(Netbridge.openUDPRelay(
                 JSONObject().put("id", id).put("networkID", instanceId(e)).put("targetHost", targetHost).toString(),
@@ -251,6 +257,7 @@ class NetworkManager(context: Context) {
     internal fun retirementPending(id: String) = runtime.retirementPending(id)
 
     private inline fun <T> guard(e: NetworkSummary, action: () -> T): T = try { action() } catch (t: Throwable) {
+        if (t is CancellationException || t is com.briqt.moke.data.RouteUnavailable) throw t
         throw NetworkException.from(t, e)
     }
     private inline fun <T> go(action: () -> T): T = try { action() } catch (t: Throwable) {

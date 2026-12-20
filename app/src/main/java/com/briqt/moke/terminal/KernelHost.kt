@@ -7,6 +7,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
 import com.briqt.moke.net.DialTicket
+import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
@@ -180,7 +181,11 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     terminal.beginResume(epoch)
                     val valid = runCatching {
                         withContext(storage) { owner.revalidate() }
-                        owner.binding.route.network?.let { withContext(network) { app.networks.refreshLeases(it) } }
+                        owner.binding.route.network?.let { entry ->
+                            withContext(network) {
+                                if (!owner.owner.isCancelled) app.networks.refreshLeases(entry)
+                            }
+                        }
                         !owner.owner.isCancelled
                     }.getOrDefault(false)
                     terminal.reconcileResume(epoch, valid && owners[serial] === owner)
@@ -750,7 +755,29 @@ internal class HostAttempt(
         return HostAnswer.Failure(line, network?.code)
     }
 
-    fun revalidate() = access.check(binding)
+    // Cancel only the read. The worker must still answer and settle any resources.
+    private suspend fun <T> read(
+        waiter: TailscaleSshAuth.Owner, deadline: ULong, block: suspend () -> T,
+    ): T = coroutineScope {
+        val reading = coroutineContext.job
+        val detach = waiter.onCancel { reading.cancel() }
+        try {
+            reading.ensureActive()
+            val now = SystemClock.elapsedRealtime().toULong()
+            if (now >= deadline) throw CancellationException()
+            val remaining = (deadline - now).coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+            val result = withTimeout(remaining) { block() }
+            reading.ensureActive()
+            if (owner.isCancelled || waiter.isCancelled || SystemClock.elapsedRealtime().toULong() >= deadline) {
+                throw CancellationException()
+            }
+            result
+        } finally {
+            detach()
+        }
+    }
+
+    suspend fun revalidate() = read(owner, ULong.MAX_VALUE) { access.check(binding) }
 
     /**
      * Shows the approval prompt that [request]'s answer asks for; a later prompt, its withdrawal or [cancel] closes
@@ -771,10 +798,15 @@ internal class HostAttempt(
      * [resource] is this request's serial, which names what its answer hands over, a prompt included. [dismissed] tells
      * the kernel which request's approval prompt the user dismissed.
      */
-    fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
+    suspend fun answer(job: HostWork, waiter: TailscaleSshAuth.Owner, resource: ULong, offer: (DialTicket) -> Unit,
                relays: RelayBook, dismissed: () -> Unit = {}): HostAnswer {
         val release = owner.onCancel(waiter::cancel)
-        fun live() = !waiter.isCancelled && SystemClock.elapsedRealtime().toULong() < job.deadlineMs
+        val worker = currentCoroutineContext().job
+        fun live() = worker.isActive && !owner.isCancelled && !waiter.isCancelled &&
+            SystemClock.elapsedRealtime().toULong() < job.deadlineMs
+        fun authorization() = NetworkManager.Authorization(::live) {
+            read(waiter, job.deadlineMs) { access.network(binding) }
+        }
         try {
             // Each preparation starts the record of a new dial, which keeps even its own failure.
             if (job.request is HostRequest.Prepare) dials.open(resource)
@@ -793,27 +825,30 @@ internal class HostAttempt(
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
                     check(jump == null || validTailscaleSshRoute(jump, null, route.network))
-                    val commands = access.commands(binding)
-                    HostAnswer.Commands(null, commands.login, jump != null && app.knownHosts.awaitsTrust(jump, route.network))
+                    val commands = read(waiter, job.deadlineMs) { access.commands(binding) }
+                    val trust = jump != null && app.knownHosts.awaitsTrust(jump, route.network)
+                    check(live())
+                    HostAnswer.Commands(null, commands.login, trust)
                 } else {
                     check(validTailscaleSshRoute(route.host, route.jump, route.network))
-                    val commands = access.commands(binding)
+                    val commands = read(waiter, job.deadlineMs) { access.commands(binding) }
                     val trust = app.knownHosts.awaitsTrust(route.host, route.network.takeIf { route.jump == null }) ||
                         route.jump?.let { app.knownHosts.awaitsTrust(it, route.network) } == true
+                    check(live())
                     HostAnswer.Commands(commands.startup, commands.login, trust)
                 }
                 is HostRequest.Route -> {
                     // A later hop ends the prompt of an earlier hop of the same dial.
                     withdraw(request.approval)
-                    access.check(binding)
+                    read(waiter, job.deadlineMs) { access.check(binding) }
+                    check(live())
                     HostAnswer.Route(EffectiveTarget(route.host.routeSpec(), route.jump?.routeSpec(), route.network?.routeSpec()),
                         binding.networkEpoch.toULong())
                 }
                 is HostRequest.Gateway -> {
-                    access.check(binding)
-                    check(live())
-                    val opened = app.networks.openDial(requireNotNull(route.network), fileRoot)
+                    val opened = app.networks.openDial(requireNotNull(route.network), authorization(), fileRoot)
                     offer(opened)
+                    check(live())
                     ticket = opened
                     HostAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
                 }
@@ -844,7 +879,8 @@ internal class HostAttempt(
                     }
                     HostAnswer.Verified(verdict == SshHostKeyVerdict.TRUST, verdict == SshHostKeyVerdict.CHANGED, notice)
                 }
-                is HostRequest.Authenticate -> access.authenticate(binding, request.jump) { material ->
+                is HostRequest.Authenticate -> {
+                    val material = read(waiter, job.deadlineMs) { access.authenticate(binding, request.jump) { it } }
                     check(live())
                     when (material) {
                         is AuthenticationMaterial.Key -> HostAnswer.Key(material.pem, material.passphrase)
@@ -866,7 +902,7 @@ internal class HostAttempt(
                     withdraw(request.approval)
                     HostAnswer.Done
                 }
-                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)
+                HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays, authorization())
                 is HostRequest.Transfer -> HostAnswer.Failed
                 HostRequest.AttachSettle -> HostAnswer.Settled(false)
                 // The file owner's host answers these.
@@ -900,23 +936,25 @@ internal class DialRecords {
 }
 
 /** Platform answers for a datagram link through a network. */
-private fun HostAttempt.answerMosh(request: HostRequest, resource: ULong, relays: RelayBook): HostAnswer {
+private suspend fun HostAttempt.answerMosh(
+    request: HostRequest, resource: ULong, relays: RelayBook, auth: NetworkManager.Authorization,
+): HostAnswer {
     val network = requireNotNull(binding.route.network)
     return when (request) {
         HostRequest.Resolve -> {
-            revalidate()
             check(network.kind == NetworkKind.TAILSCALE)
             val target = binding.route.host
-            HostAnswer.Resolved(app.networks.resolveTarget(network, target.host, target.port))
+            HostAnswer.Resolved(app.networks.resolveTarget(network, auth, target.host, target.port))
         }
         is HostRequest.RelayOpen -> {
-            revalidate()
-            val relay = app.networks.openRelay(network, request.target)
+            val relay = app.networks.openRelay(network, auth, request.target)
             relays.keep(relay)
+            check(auth.live())
             HostAnswer.Relay(resource, relay.localPort.toUShort())
         }
         is HostRequest.RelayStart -> {
             val relay = checkNotNull(relays.find(request.resource))
+            check(auth.live())
             app.networks.startRelay(relay, network, request.port.toInt(), request.key)
             HostAnswer.Done
         }

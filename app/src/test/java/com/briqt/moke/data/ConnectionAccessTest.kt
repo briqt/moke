@@ -7,6 +7,7 @@ import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.core.uniffi.BlockView
 import com.briqt.moke.core.uniffi.ReadState
 import com.briqt.moke.core.uniffi.StoreView
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,18 +41,22 @@ class ConnectionAccessTest {
     private fun bind() = access.bind(resolve(target.id) as Route.Ok, epoch)
     private val routeBlocks = listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)
 
-    @Test fun pendingRecordsCannotAuthorizeOrSupplyCommands() {
+    private suspend fun refused(block: suspend () -> Unit) {
+        assertTrue(runCatching { block() }.exceptionOrNull() is RouteUnavailable)
+    }
+
+    @Test fun pendingRecordsCannotAuthorizeOrSupplyCommands(): Unit = runBlocking {
         val binding = bind()
         for (block in routeBlocks) {
             pending = block
-            assertThrows(RouteUnavailable::class.java) { access.authenticate(binding, false) { fail() } }
-            assertThrows(RouteUnavailable::class.java) { access.commands(binding) }
+            refused { access.authenticate(binding, false) { fail() } }
+            refused { access.commands(binding) }
         }
         pending = null
         assertEquals(target.loginCommand, access.commands(binding).login)
     }
 
-    @Test fun preflightRetainsNoMaterialAndEachHandshakeUsesOneSnapshot() {
+    @Test fun preflightRetainsNoMaterialAndEachHandshakeUsesOneSnapshot(): Unit = runBlocking {
         val binding = bind()
         access.check(binding)
         val route = binding.route
@@ -63,7 +68,7 @@ class ConnectionAccessTest {
             assertFalse(display.contains(secret))
         }
         assertEquals(listOf(routeBlocks), reads)
-        fun authenticate() {
+        suspend fun authenticate() {
             access.authenticate(binding, true) {
                 assertEquals(jump.password, (it as AuthenticationMaterial.Password).value)
             }
@@ -78,17 +83,15 @@ class ConnectionAccessTest {
         jump = jump.copy(password = "new-password")
         authenticate()
         repeat(2) {
-            access.proxy(requireNotNull(route.network)) {
-                assertEquals(network.password, it.password)
-            }
+            assertEquals(network.password, access.network(binding)?.password)
         }
-        assertEquals(List(5) { routeBlocks } + List(2) { listOf(Block.NETWORKS) }, reads)
+        assertEquals(List(7) { routeBlocks }, reads)
     }
 
-    @Test fun failedRechecksNeverDeliverCredentialsToChangedEndpoints() {
+    @Test fun failedRechecksNeverDeliverCredentialsToChangedEndpoints(): Unit = runBlocking {
         val binding = bind()
         val old = target
-        fun denied() { assertThrows(RouteUnavailable::class.java) { access.authenticate(binding, false) { fail() } } }
+        suspend fun denied() { refused { access.authenticate(binding, false) { fail() } } }
         for (change in listOf(old.copy(username = "different"), old.copy(port = 2222),
             old.copy(keyId = "deleted"), old.copy(authType = AuthType.PASSWORD), old.copy(jumpHostId = ""))) {
             target = change
@@ -101,12 +104,15 @@ class ConnectionAccessTest {
         epoch++
         denied()
         epoch--
-        network = network.copy(revision = network.revision + 1)
+        val original = network
+        network = network.copy(proxyHost = "replacement.example")
+        refused { access.network(binding) }
+        network = original.copy(revision = original.revision + 1)
         denied()
         assertTrue(reads.all { it == routeBlocks })
     }
 
-    @Test fun storedLegacyMaterialAndPasswordAreOnlyReadAtAuthentication() {
+    @Test fun storedLegacyMaterialAndPasswordAreOnlyReadAtAuthentication(): Unit = runBlocking {
         target = target.copy(keyId = "", privateKeyPem = "legacy-inline", passphrase = " legacy-pass ")
         access.authenticate(bind(), false) {
             assertEquals(target.passphrase, (it as AuthenticationMaterial.Key).passphrase)
@@ -119,7 +125,7 @@ class ConnectionAccessTest {
         assertEquals(List(3) { routeBlocks }, reads)
     }
 
-    @Test fun importedPrivateUrlsAreRedactedAndRefusedOnlyOnTheEffectiveRoute() {
+    @Test fun importedPrivateUrlsAreRedactedAndRefusedOnlyOnTheEffectiveRoute(): Unit = runBlocking {
         val binding = bind()
         for (url in listOf("https://sensitive@control.example", "https://control.example/?sensitive", "https://control.example/#sensitive")) {
             network = network.copy(kind = NetworkKind.TAILSCALE, controlUrl = url)
@@ -127,7 +133,7 @@ class ConnectionAccessTest {
             assertEquals(RecoveryKind.EDIT_NETWORK, denied.recovery?.kind)
             assertEquals(network.id, denied.recovery?.network?.id)
             assertFalse(denied.toString().contains("sensitive"))
-            assertThrows(RouteUnavailable::class.java) { access.authenticate(binding, true) { fail() } }
+            refused { access.authenticate(binding, true) { fail() } }
         }
         target = target.copy(networkId = network.id)
         jump = jump.copy(networkId = "")

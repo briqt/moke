@@ -7,7 +7,8 @@ import com.briqt.moke.core.uniffi.ReadState
 import com.briqt.moke.core.uniffi.StoreView
 import com.briqt.moke.data.kernel.catalog
 import com.briqt.moke.data.kernel.routeOf
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
 
 internal sealed interface AuthenticationMaterial {
@@ -26,22 +27,19 @@ internal class SessionCommands(val startup: String?, val login: String)
 
 /** All checks and material for a single use come from the same short-lived view. */
 internal class ConnectionAccess(
+    private val epoch: (String?) -> Long = { 0L },
     private val read: suspend (Array<Block>) -> StoreView?,
 ) {
     private fun Route.Ok.identity() = EffectiveTarget(host.routeSpec(), jump?.routeSpec(), network?.routeSpec())
 
-    fun bind(route: Route.Ok, expectedEpoch: Long? = null): ConnectionBinding {
-        val epoch = expectedEpoch ?: route.network?.let { network ->
-            val view = runBlocking { read(arrayOf(Block.NETWORKS)) } ?: throw RouteUnavailable(route.host.id)
-            view.epochs[network.id]?.toLong() ?: 0L
-        } ?: 0L
-        return ConnectionBinding(route, epoch)
-    }
+    fun bind(route: Route.Ok, expectedEpoch: Long? = null) =
+        ConnectionBinding(route, expectedEpoch ?: epoch(route.network?.id))
 
-    private fun <T> authorized(binding: ConnectionBinding, use: (StoreView, Route.Ok) -> T): T {
+    private suspend fun <T> authorized(binding: ConnectionBinding, use: (StoreView, Route.Ok) -> T): T {
         val expected = binding.route
         val id = expected.host.id
-        val view = runBlocking { read(arrayOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) }
+        val view = read(arrayOf(Block.HOSTS, Block.NETWORKS, Block.KEYS))
+        currentCoroutineContext().ensureActive()
         if (view == null || view.blocks.any { it.state == ReadState.PENDING }) {
             throw RouteUnavailable(id, Route.Loading)
         }
@@ -57,14 +55,14 @@ internal class ConnectionAccess(
         catalog(Block.HOSTS, Host::fromJson).readyItems().singleOrNull { it.id == hop.id }
             ?.takeIf { it.summary().routeSpec() == hop.routeSpec() } ?: throw RouteUnavailable(hop.id)
 
-    fun check(binding: ConnectionBinding) = authorized(binding) { _, _ -> Unit }
+    suspend fun check(binding: ConnectionBinding) = authorized(binding) { _, _ -> Unit }
 
-    fun commands(binding: ConnectionBinding): SessionCommands = authorized(binding) { view, route ->
+    suspend fun commands(binding: ConnectionBinding): SessionCommands = authorized(binding) { view, route ->
         val record = view.host(route.host)
         SessionCommands(record.effectiveStartupCommand.ifBlank { null }, record.loginCommand)
     }
 
-    fun <T> authenticate(binding: ConnectionBinding, viaJump: Boolean, perform: (AuthenticationMaterial) -> T): T {
+    suspend fun <T> authenticate(binding: ConnectionBinding, viaJump: Boolean, perform: (AuthenticationMaterial) -> T): T {
         val material = authorized(binding) { view, route ->
             val hop = if (viaJump) route.jump ?: throw RouteUnavailable(route.host.id) else route.host
             when {
@@ -86,12 +84,13 @@ internal class ConnectionAccess(
         return perform(material)
     }
 
-    fun <T> proxy(expected: NetworkSummary, configure: (ProxyMaterial) -> T): T {
-        val view = runBlocking { read(arrayOf(Block.NETWORKS)) }
-        val record = view?.catalog(Block.NETWORKS, NetworkEntry::fromJson)?.readyItems()
-            ?.singleOrNull { it.id == expected.id }
-            ?.takeIf { it.kind == NetworkKind.PROXY && it.summary().routeSpec() == expected.routeSpec() }
-            ?: throw IOException("Proxy configuration changed or is unavailable")
-        return configure(ProxyMaterial(record.username, record.password, record.extraCaPem))
+    /** Resolve proxy material in the same view that revalidates the complete binding. */
+    suspend fun network(binding: ConnectionBinding): ProxyMaterial? = authorized(binding) { view, route ->
+        val expected = checkNotNull(route.network)
+        if (expected.kind != NetworkKind.PROXY) return@authorized null
+        val record = view.catalog(Block.NETWORKS, NetworkEntry::fromJson).readyItems()
+            .singleOrNull { it.id == expected.id && it.summary().routeSpec() == expected.routeSpec() }
+            ?: throw RouteUnavailable(route.host.id)
+        ProxyMaterial(record.username, record.password, record.extraCaPem)
     }
 }

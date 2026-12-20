@@ -11,6 +11,7 @@ import com.briqt.moke.core.uniffi.StoreReply
 import com.briqt.moke.core.uniffi.StoreStatus
 import com.briqt.moke.data.*
 import com.briqt.moke.terminal.KernelHost
+import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
@@ -96,6 +97,18 @@ class StoreMaintenanceTest {
                     assertFalse(cancelled.isCompleted)
                     val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
                     assertTrue(stores.putKey(key, false, null) is StoreResult.Saved)
+                }
+                // An owner leaving during a real pending view does not wait for recovery.
+                val access = app.connectionAccess
+                val route = Route.Ok(Host(id = "pending", networkId = network.id).summary(), null, network.summary())
+                val attempt = HostAttempt(app, access, access.bind(route)) {}
+                val waiting = async(start = CoroutineStart.UNDISPATCHED) { runCatching { attempt.revalidate() } }
+                try {
+                    assertFalse(waiting.isCompleted)
+                    attempt.cancel()
+                    assertTrue(withTimeout(3000) { waiting.await() }.exceptionOrNull() is CancellationException)
+                } finally {
+                    attempt.cancel()
                 }
                 // A different operation can now claim this identity.
                 app.networks.pauseForRemoval(network.id, 0uL)

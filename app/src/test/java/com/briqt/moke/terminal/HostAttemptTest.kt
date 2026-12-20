@@ -35,6 +35,50 @@ class HostAttemptTest {
         override fun find(resource: ULong): UdpRelay? = null
     }
 
+    @Test(timeout = 20_000)
+    fun interruptedReadsEndBeforeTheStoreRecovers(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val network = NetworkEntry(id = "n", name = "network")
+        val host = Host(id = "h", networkId = network.id)
+        val route = Route.Ok(host.summary(), null, network.summary())
+        for (kind in listOf("interrupt", "gateway", "deadline", "resume")) {
+            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val recover = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val access = com.briqt.moke.data.ConnectionAccess {
+                entered.complete(Unit)
+                recover.await()
+                null
+            }
+            val attempt = HostAttempt(app, access, access.bind(route, 0L)) {}
+            val waiter = TailscaleSshAuth.Owner()
+            val work = async(Dispatchers.IO) {
+                runCatching {
+                    if (kind == "resume") attempt.revalidate() else {
+                        val request = if (kind == "gateway") HostRequest.Gateway(false) else HostRequest.Prepare
+                        val deadline = if (kind == "deadline") android.os.SystemClock.elapsedRealtime().toULong() + 500u
+                            else ULong.MAX_VALUE
+                        attempt.answer(HostWork(request, deadline), waiter, 1u, { fail("late ticket") }, relays)
+                    }
+                }
+            }
+            try {
+                kotlinx.coroutines.withTimeout(3000) {
+                    entered.await()
+                    when (kind) {
+                        "resume" -> attempt.cancel()
+                        "deadline" -> Unit
+                        else -> waiter.cancel()
+                    }
+                    val result = work.await()
+                    assertTrue(kind, result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+                }
+            } finally {
+                recover.complete(Unit)
+                attempt.cancel()
+            }
+        }
+    }
+
     @Test(timeout = 30_000)
     fun verificationReadsTheRightHopAndCannotWriteWithoutARequest(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
@@ -91,9 +135,9 @@ class HostAttemptTest {
         val cancelled = AtomicInteger()
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) { cancelled.incrementAndGet() }
         val dismissed = AtomicInteger()
-        fun ask(request: HostRequest, serial: ULong) = attempt.answer(
+        suspend fun ask(request: HostRequest, serial: ULong) = attempt.answer(
             HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays) { dismissed.incrementAndGet() }
-        fun prompt(serial: ULong, url: String): TailscaleSshAuth.Request {
+        suspend fun prompt(serial: ULong, url: String): TailscaleSshAuth.Request {
             assertEquals(HostAnswer.Approval, ask(HostRequest.Authenticate(false), serial))
             assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Approve $url", serial), serial + 1u))
             return TailscaleSshAuth.pending.value.single { it.url == url }

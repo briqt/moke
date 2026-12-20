@@ -723,6 +723,34 @@ class NetworkRuntimeTest {
         private fun running() = NetworkRuntime.Status("Running", emptyList(), "", "", false, true, 0)
     }
 
+    @Test fun replacementCannotStartWithThePreviousProxyConfiguration(): Unit = kotlinx.coroutines.runBlocking {
+        val f = Fixture()
+        val old = NetworkRuntime.Network("a", "a.r1", false, "old")
+        val fresh = old.copy(configuration = "new")
+        val retired = f.runtime.invalidateIdentity(old)
+        assertTrue(f.runtime.forget(old, retired))
+        val refused = runCatching {
+            f.runtime.withAuthorizedStart(old, { error("stale binding") }, { true }) { "ticket" }
+        }
+        assertEquals("stale binding", refused.exceptionOrNull()?.message)
+        assertEquals(0, f.bridge.startCalls.get())
+        val changed = runCatching {
+            f.runtime.withAuthorizedStart(old, {
+                f.runtime.invalidateIdentity(old)
+                old.configuration
+            }, { true }) { "ticket" }
+        }
+        assertEquals("CANCELLED", (changed.exceptionOrNull() as NetworkRuntime.Failure).code)
+        assertEquals(0, f.bridge.startCalls.get())
+        val expired = runCatching {
+            f.runtime.withAuthorizedStart(old, { old.configuration }, { false }) { "ticket" }
+        }
+        assertTrue(expired.isFailure)
+        assertEquals(0, f.bridge.startCalls.get())
+        assertEquals("ticket", f.runtime.withAuthorizedStart(fresh, { fresh.configuration }, { true }) { "ticket" })
+        assertEquals("new", f.bridge.starts[fresh.instanceId])
+    }
+
     @Test fun removalKeepsStartsPausedUntilItsOwnResult() {
         val f = Fixture()
         f.runtime.ensureStarted(a)

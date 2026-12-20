@@ -51,7 +51,7 @@ class TmuxRouteTrackTest {
                 assertEquals("new", (it as com.briqt.moke.data.AuthenticationMaterial.Password).value)
             }
             check(vm.saveHost(host.copy(port = 2223), true) is Saved)
-            assertThrows(com.briqt.moke.data.RouteUnavailable::class.java) { access.check(binding) }
+            assertTrue(runCatching { access.check(binding) }.exceptionOrNull() is com.briqt.moke.data.RouteUnavailable)
         }
         app.storeMutex.withLock { withTimeout(5000) { job.await() } }
     }

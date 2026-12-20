@@ -233,36 +233,59 @@ internal class NetworkRuntime(
         ) controlChanged()
     }
 
+    suspend fun <T> withAuthorizedStart(
+        network: Network, authorize: suspend () -> String, live: () -> Boolean,
+        discard: (T) -> Unit = {}, action: () -> T,
+    ): T {
+        // Read the binding after capturing the generation, without holding the IO gate.
+        val generation = capture(network)
+        val configured = network.copy(configuration = authorize())
+        return acquire(configured, generation, live, discard, action)
+    }
+
     fun ensureStarted(network: Network) { withStarted(network) {} }
 
-    /** The IO gate spans startup, readiness AND acquisition of the Go-owned connection/relay lease. */
-    fun <T> withStarted(network: Network, discard: (T) -> Unit = {}, action: () -> T): T {
-        // An operation queued before retirement must not borrow the replacement's generation.
+    fun <T> withStarted(network: Network, discard: (T) -> Unit = {}, action: () -> T): T =
+        acquire(network, capture(network), { true }, discard, action)
+
+    private fun capture(network: Network): Long {
         val generation = synchronized(lock) {
             checkStarting(network.id)
             identity(network.id).generation
         }
         onGenerationCaptured?.invoke()
-        return gate(network.id).withLock {
-            checkGeneration(network, generation)
-            ensureInitialized()
-            checkGeneration(network, generation)
-            cleanupPending(network)
-            checkGeneration(network, generation)
-            val run = start(network)
-            if (network.tailnet) awaitReady(run)
-            if (!current(run)) cancelled()
-            val value = action()
-            if (!current(run)) {
-                discard(value)
-                cancelled()
-            }
-            refreshLeases(run)
-            value
-        }
+        return generation
     }
 
-    private fun start(network: Network, allowAlreadyStarted: Boolean = true): Run {
+    /** The IO gate spans startup, readiness and acquisition of the connection or relay lease. */
+    private fun <T> acquire(
+        network: Network, generation: Long, live: () -> Boolean, discard: (T) -> Unit, action: () -> T,
+    ): T = gate(network.id).withLock {
+        fun checkRequest() {
+            if (!live()) cancelled()
+            checkGeneration(network, generation)
+        }
+        checkRequest()
+        ensureInitialized()
+        checkRequest()
+        cleanupPending(network)
+        checkRequest()
+        val run = start(network, expectedGeneration = generation, live = live)
+        if (network.tailnet) awaitReady(run, live)
+        if (!current(run) || !live()) cancelled()
+        val value = action()
+        refreshLeases(run)
+        if (!current(run) || !live()) {
+            discard(value)
+            cancelled()
+        }
+        value
+    }
+
+    private fun start(
+        network: Network, allowAlreadyStarted: Boolean = true, expectedGeneration: Long? = null,
+        live: () -> Boolean = { true },
+    ): Run {
         synchronized(lock) {
             if (!matchesBinding(identity(network.id), network)) controlChanged()
         }
@@ -272,7 +295,9 @@ internal class NetworkRuntime(
             synchronized(lock) { it.lastBusy = now() }
             return it // Hostname still changes only on the next actual startup, not a live connection.
         }
-        val generation = synchronized(lock) { identity(network.id).generation }
+        val generation = expectedGeneration ?: synchronized(lock) { identity(network.id).generation }
+        checkGeneration(network, generation)
+        if (!live()) cancelled()
         try {
             bridge.start(network)
         } catch (e: Failure) {
@@ -294,9 +319,10 @@ internal class NetworkRuntime(
         return run
     }
 
-    private fun awaitReady(run: Run) {
+    private fun awaitReady(run: Run, live: () -> Boolean) {
         val deadline = now() + READY_TIMEOUT_MS
         while (true) {
+            if (!live()) cancelled()
             val status = readStatus(run) ?: cancelled()
             when (status.state) {
                 "Running" -> if (!status.expired) return else expired(run)
