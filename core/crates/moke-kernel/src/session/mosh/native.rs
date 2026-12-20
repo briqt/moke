@@ -222,9 +222,13 @@ impl Setup {
         let mut backend = 1;
         while let Some(mut pending) = requests.recv().await {
             let request = pending.request.id;
-            let work = async {
-                loop {
-                    match lease
+            let mut retry = false;
+            let usable = loop {
+                let attempt = async {
+                    if retry {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    lease
                         .refresh_local(
                             backend,
                             request,
@@ -232,35 +236,67 @@ impl Setup {
                             &mut self.route,
                         )
                         .await
-                    {
-                        Ok(
-                            RelayResult::Backend(0) | RelayResult::Unknown | RelayResult::NotSent,
-                        ) => {
-                            // No terminal bridge result. Keep the same backend and number.
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
-                        result => break result,
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = pending.cancelled() => return,
+                    result = attempt => result,
+                };
+                match refresh_action(result, backend, self.session.stopped()) {
+                    // Both paths retain the original request and backend.
+                    RefreshAction::Check | RefreshAction::RetryAdmission => retry = true,
+                    RefreshAction::Advance(next) => {
+                        backend = next;
+                        break true;
                     }
+                    RefreshAction::Fail => break false,
+                    RefreshAction::Revoke => {
+                        control.revoke();
+                        return;
+                    }
+                    RefreshAction::Stop => return,
                 }
             };
-            let result = tokio::select! {
-                biased;
-                _=pending.cancelled()=>return,
-                result=work=>result,
-            };
-            match result {
-                Ok(RelayResult::Backend(next)) if next > backend => {
-                    backend = next;
-                    pending.finish(true);
-                }
-                Err(NetCode::Cancelled) if self.session.stopped() => return,
-                Err(NetCode::RouteChanged | NetCode::Cancelled | NetCode::InvalidArgument) => {
-                    control.revoke();
-                    return;
-                }
-                _ => pending.finish(false),
-            }
+            pending.finish(usable);
         }
+    }
+}
+
+enum RefreshAction {
+    Check,
+    RetryAdmission,
+    Advance(u64),
+    Fail,
+    Revoke,
+    Stop,
+}
+
+// A refusal at the gate says nothing about a previous submission. A bridge
+// error is a final answer for this number, even when its code is BUSY.
+fn refresh_action(
+    result: Result<RelayResult, NetCode>,
+    backend: u64,
+    stopped: bool,
+) -> RefreshAction {
+    use NetCode::*;
+    use RefreshAction::*;
+    let from_gate = result.is_err();
+    match result {
+        Ok(RelayResult::Backend(0) | RelayResult::Unknown) => Check,
+        Ok(RelayResult::NotSent) => RetryAdmission,
+        Ok(RelayResult::Backend(next)) if next > backend => Advance(next),
+        Ok(RelayResult::Backend(_)) => Fail,
+        Err(code) | Ok(RelayResult::Failed(code)) => match code {
+            Busy if from_gate => RetryAdmission,
+            Cancelled if from_gate && stopped => Stop,
+            Cancelled | RouteChanged if from_gate => Revoke,
+            InvalidArgument => Revoke,
+            Busy | Timeout | Cancelled | RouteChanged | NotInitialized | NotStarted
+            | AlreadyStarted | Limit | NeedsLogin | NeedsMachineAuth | LoginExpired | NotReady
+            | NotInTailnet | NameNotFound | ProxyUnreachable | ProxyAuth | ProxyRefused
+            | ProxyTls | ProxyNoUdp | TargetRefused | TargetUnreachable | PeerCapMismatch
+            | Internal | ControlChanged => Fail,
+        },
     }
 }
 

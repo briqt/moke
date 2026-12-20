@@ -46,7 +46,22 @@ async fn abandoned_preopen_keeps_guard_until_the_late_relay_is_closed() {
 
 #[tokio::test(start_paused = true)]
 async fn confirmed_timeout_ends_the_request_and_the_next_can_recover() {
-    exercise(Scenario::Timeout).await;
+    exercise(Scenario::Failure("TIMEOUT")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_busy_ends_the_request_like_other_bridge_failures() {
+    exercise(Scenario::Failure("BUSY")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_temporary_fence_preserves_an_unresolved_refresh() {
+    exercise(Scenario::Fence).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invalid_relay_revokes_and_drops_queued_refreshes() {
+    exercise(Scenario::Invalid).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -57,9 +72,15 @@ async fn unrelated_writes_recheck_without_restarting_or_losing_a_refresh() {
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Pending,
-    Timeout,
+    Failure(&'static str),
+    Fence,
+    Invalid,
     Abandon,
     Stale,
+}
+
+fn refreshes(bridge: &FakeBridge) -> Vec<u64> {
+    bridge.find(|c| matches!(c, NetCall::RefreshLocalRelay { .. }))
 }
 
 async fn exercise(case: Scenario) {
@@ -85,8 +106,10 @@ async fn exercise(case: Scenario) {
         });
         let mut updates = bridge.subscribe();
         let (terminal, mut ended) = mpsc::unbounded_channel();
+        let checks = std::cell::Cell::new(0);
         let serving = async {
             let mut count = 0;
+            let mut fence = None;
             loop {
                 tokio::select! {
                     _=updates.changed()=>{
@@ -121,6 +144,16 @@ async fn exercise(case: Scenario) {
                             }
                             if let Notice::Request{id,..}=item {
                                 assert!(matches!(port.host_request(id).await.unwrap(),Some((HostRequest::Route{jump:false,..},_))));
+                                // Only fence the review after the first pending receipt.
+                                // The next route request proves that admission was retried.
+                                if case == Scenario::Fence && refreshes(&bridge).len() == 1 {
+                                    checks.set(checks.get()+1);
+                                    match checks.get() {
+                                        1 => fence = Some(net.fence("proxy")),
+                                        2 => drop(fence.take().unwrap()),
+                                        _ => panic!("fence already gone"),
+                                    }
+                                }
                                 port.host_answer(id,HostAnswer::Route{target:target.clone(),epoch:1}).await.unwrap();
                             }
                         }
@@ -258,18 +291,36 @@ async fn exercise(case: Scenario) {
                 let (one, mut reply) = udp::Refresh::test_request(1);
                 assert!(tx.send(one).await.is_ok());
                 let first = call(1).await;
+                if case == Scenario::Invalid {
+                    let (next, queued) = udp::Refresh::test_request(2);
+                    assert!(tx.send(next).await.is_ok());
+                    assert!(bridge.error(first, "INVALID_ARGUMENT"));
+                    assert!(reply.await.is_err(), "invalid relay returned a retry");
+                    assert!(queued.await.is_err());
+                    assert!(tx.is_closed());
+                    return None;
+                }
+                let before = tokio::time::Instant::now();
                 bridge.reply(first, NetReply::Backend(0));
-                let second = call(2).await;
+                let second = tokio::select! {
+                    biased;
+                    result = &mut reply => panic!("unresolved request finished: {result:?}"),
+                    second = call(2) => second,
+                };
+                if case == Scenario::Fence {
+                    assert_eq!(checks.get(), 2);
+                    assert!(before.elapsed() >= Duration::from_millis(1000));
+                }
                 assert_eq!(bridge.call(first), bridge.call(second));
                 assert!(matches!(
                     reply.try_recv(),
                     Err(oneshot::error::TryRecvError::Empty)
                 ));
-                if case == Scenario::Timeout {
-                    bridge.error(second, "TIMEOUT");
+                if let Scenario::Failure(code) = case {
+                    assert!(bridge.error(second, code));
                     tokio::select! {
                         result=reply=>assert_eq!(result,Ok(false)),
-                        _=call(3)=>panic!("queried a terminal timeout again"),
+                        _=call(3)=>panic!("queried a terminal failure again"),
                     }
                     let (next, recovered) = udp::Refresh::test_request(2);
                     assert!(tx.send(next).await.is_ok());
@@ -288,7 +339,7 @@ async fn exercise(case: Scenario) {
                     assert!(tx.send(last).await.is_ok());
                     let late = call(4).await;
                     drop(receipt);
-                    return late;
+                    return Some(late);
                 }
                 if case == Scenario::Stale {
                     port.lineage.fetch_add(1, Ordering::SeqCst);
@@ -312,10 +363,13 @@ async fn exercise(case: Scenario) {
                 } else {
                     drop(reply);
                 }
-                third
+                Some(third)
             };
             let (_, late) = tokio::join!(setup.refresh(rx, control.clone()), join);
-            assert!(!control.revoked(), "normal close is not revocation");
+            assert_eq!(control.revoked(), case == Scenario::Invalid);
+            if case == Scenario::Invalid {
+                assert_eq!(refreshes(&bridge).len(), 1);
+            }
             drop(setup);
             drop(cell);
             net.seal_holder(guard);
@@ -326,7 +380,9 @@ async fn exercise(case: Scenario) {
                     .len(),
                 1
             );
-            bridge.reply(late, NetReply::Backend(4));
+            if let Some(late) = late {
+                bridge.reply(late, NetReply::Backend(4));
+            }
             session.stop();
             assert!(net.finish(root).await);
         };
