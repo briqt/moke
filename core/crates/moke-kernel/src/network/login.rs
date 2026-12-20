@@ -1,0 +1,555 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A login attempt while the login flow itself still runs on the platform:
+//! the attempt number and the prepared identity decide, every irreversible
+//! step checks them again, and the attempt records its generation only when
+//! its turn comes.
+
+use super::Config;
+use super::Retired;
+use super::actor::{Actor, Purpose, Timer};
+use super::bridge::{NetCall, NetReply, Secret};
+use moke_domain::network::codes::NetCode;
+use moke_domain::network::due::Settlement;
+use moke_domain::network::machine::{
+    self, LoginStep, Marker, NetKind, NodeStatus, Phase, Prepared, READY_BUDGET, Start, Stop,
+};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub(crate) struct LoginOp {
+    pub attempt: u64,
+    pub prepared: Prepared,
+    pub auth_key: Secret,
+    pub config: Config,
+    pub lineage: u64,
+    pub reply: mpsc::UnboundedSender<LoginReply>,
+}
+
+pub(crate) enum LoginReply {
+    /// The route lineage moved: read the record again and compare.
+    Review,
+    Done(Result<String, NetCode>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Finish a retirement still under way.
+    Retire,
+    /// A new control server: is the old node observably unregistered?
+    Check,
+    /// A new key or control server replaces the identity.
+    Switch,
+    Stopping,
+    Start,
+    Starting,
+    /// Sampling the attempt's node until it needs login or runs.
+    Sampling,
+    Url,
+    Logout,
+    /// After logging out an expired node: it must need login now.
+    Reread,
+}
+
+pub(super) struct LoginRun {
+    attempt: u64,
+    generation: u64,
+    lineage: u64,
+    config: Config,
+    auth_key: Secret,
+    reply: mpsc::UnboundedSender<LoginReply>,
+    stage: Stage,
+    /// Waiting for a review of the route before going on.
+    paused: bool,
+    since: Duration,
+    switched: bool,
+    switch: u64,
+    due: Option<u64>,
+    status: Option<NodeStatus>,
+    leases: Option<u32>,
+    /// The login marker on disk; `Some(None)` when it could not be read.
+    marker: Option<Option<bool>>,
+    /// The switch check asked for its facts.
+    asked: bool,
+}
+
+impl LoginRun {
+    /// The attempt is using this instance.
+    pub(super) fn uses(&self, _instance: &str) -> bool {
+        true
+    }
+}
+
+impl Actor {
+    pub(super) fn begin_login(&mut self, op: LoginOp) {
+        if self.login.is_some() {
+            if let Some(old) = self.parked.replace(op) {
+                let _ = old.reply.send(LoginReply::Done(Err(NetCode::Cancelled)));
+            }
+            return;
+        }
+        self.start_login(op);
+    }
+
+    fn start_login(&mut self, op: LoginOp) {
+        let done = |code| {
+            let _ = op.reply.send(LoginReply::Done(Err(code)));
+        };
+        if op.config.kind() != NetKind::Tailnet {
+            return done(NetCode::InvalidArgument);
+        }
+        if self.m.kind != NetKind::Tailnet && !self.m.instances.is_empty() {
+            return done(NetCode::Busy);
+        }
+        self.m.kind = NetKind::Tailnet;
+        self.config = Some(op.config.clone());
+        let now = self.elapsed();
+        if let Err(code) = self.m.login_begin(op.attempt, op.prepared.clone(), now) {
+            return done(code);
+        }
+        self.login = Some(LoginRun {
+            attempt: op.attempt,
+            // Recorded now that its turn came, not when it was queued.
+            generation: self.m.generation,
+            lineage: op.lineage,
+            config: op.config,
+            auth_key: op.auth_key,
+            reply: op.reply,
+            stage: Stage::Retire,
+            paused: false,
+            since: Duration::ZERO,
+            switched: false,
+            switch: 0,
+            due: None,
+            status: None,
+            leases: None,
+            marker: None,
+            asked: false,
+        });
+        self.login_advance();
+    }
+
+    fn login_finish(&mut self, result: Result<String, NetCode>) {
+        if let Some(run) = self.login.take() {
+            let _ = run.reply.send(LoginReply::Done(result));
+        }
+        if let Some(next) = self.parked.take() {
+            self.start_login(next);
+        }
+    }
+
+    /// Checks before any step: the attempt still owns the hold, the network
+    /// may be used, and the authority is current. `false` when the attempt
+    /// ended or waits for a review.
+    fn login_gate(&mut self) -> bool {
+        let Some(run) = self.login.as_mut() else {
+            return false;
+        };
+        if run.paused {
+            return false;
+        }
+        let code = if !self.m.login_current(run.attempt) {
+            Some(NetCode::Cancelled)
+        } else if !self.rt.listed() || self.m.retire.is_some_and(|r| r.startup) {
+            Some(NetCode::Busy)
+        } else if self.m.fault {
+            Some(NetCode::Internal)
+        } else if self.m.fence > 0 {
+            Some(NetCode::Busy)
+        } else if run.generation != self.m.generation {
+            Some(NetCode::Cancelled)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            self.login_finish(Err(code));
+            return false;
+        }
+        if self.rt.lineage() != run.lineage {
+            run.paused = true;
+            let _ = run.reply.send(LoginReply::Review);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn login_reviewed(&mut self, attempt: u64, fresh: Result<u64, NetCode>) {
+        let Some(run) = self
+            .login
+            .as_mut()
+            .filter(|r| r.attempt == attempt && r.paused)
+        else {
+            return;
+        };
+        match fresh {
+            Ok(lineage) => {
+                run.lineage = lineage;
+                run.paused = false;
+                self.login_advance();
+            }
+            Err(code) => self.login_finish(Err(code)),
+        }
+    }
+
+    fn login_advance(&mut self) {
+        loop {
+            if !self.login_gate() {
+                return;
+            }
+            let run = self.login.as_ref().unwrap();
+            let control = run.config.control().unwrap_or_default().to_owned();
+            let id = self.id.clone();
+            match run.stage {
+                Stage::Retire => {
+                    if self.m.retire.is_some() {
+                        if !self
+                            .retire
+                            .waiters
+                            .iter()
+                            .any(|w| matches!(w, super::retire::Waiter::Login))
+                        {
+                            self.retire.waiters.push(super::retire::Waiter::Login);
+                            self.retire_budget();
+                        }
+                        self.drive_retire();
+                        return;
+                    }
+                    let run = self.login.as_mut().unwrap();
+                    run.stage = if run.switched {
+                        Stage::Start
+                    } else {
+                        Stage::Check
+                    };
+                }
+                Stage::Check => {
+                    if !self.m.changes_control(&control) {
+                        self.login.as_mut().unwrap().stage = Stage::Switch;
+                        continue;
+                    }
+                    // Only a running node can show that it never registered.
+                    let Some(inst) = self.m.instance(&id) else {
+                        return self.login_finish(Err(NetCode::ControlChanged));
+                    };
+                    if inst.unsettled() {
+                        return self.login_finish(Err(NetCode::Busy));
+                    }
+                    let run = self.login.as_ref().unwrap();
+                    match (run.status, run.marker) {
+                        (Some(status), Some(Some(marker))) => {
+                            let leases = run.leases.unwrap_or(1);
+                            let known = self.m.marker == Marker::Present;
+                            if let Err(code) =
+                                machine::may_switch_control(true, leases, &status, marker, known)
+                            {
+                                return self.login_finish(Err(code));
+                            }
+                            self.login.as_mut().unwrap().stage = Stage::Switch;
+                        }
+                        (_, Some(None)) => {
+                            // The marker could not be read: keep the binding.
+                            return self.login_finish(Err(NetCode::ControlChanged));
+                        }
+                        _ => {
+                            if std::mem::replace(&mut self.login.as_mut().unwrap().asked, true) {
+                                return;
+                            }
+                            if !self.sampling.contains_key(&id) {
+                                self.sample(&id);
+                            }
+                            let generation = self.m.generation;
+                            self.call(
+                                Purpose::MarkerRead {
+                                    generation,
+                                    control: control.clone(),
+                                },
+                                NetCall::MarkerRead {
+                                    network: id.clone(),
+                                },
+                            );
+                            return;
+                        }
+                    }
+                }
+                Stage::Switch => {
+                    let fresh = !run.auth_key.expose().is_empty();
+                    if run.switched || !(fresh || self.m.changes_control(&control)) {
+                        self.login.as_mut().unwrap().stage = Stage::Start;
+                        continue;
+                    }
+                    if self.m.instance(&id).is_some_and(|i| i.unsettled()) {
+                        return self.login_finish(Err(NetCode::Busy));
+                    }
+                    let attempt = run.attempt;
+                    // Recording the intent and sending the stop are one
+                    // step: no tick can stop the instance in between.
+                    let generation = match self.m.switch_begin(attempt) {
+                        Ok(g) => g,
+                        Err(code) => return self.login_finish(Err(code)),
+                    };
+                    let run = self.login.as_mut().unwrap();
+                    run.switched = true;
+                    run.switch = generation;
+                    if self.m.instance(&id).is_some() {
+                        let due = self.stop(&id);
+                        let run = self.login.as_mut().unwrap();
+                        run.due = Some(due);
+                        run.stage = Stage::Stopping;
+                        return;
+                    }
+                    if let Err(code) = self.m.switch_finish(attempt, generation) {
+                        return self.login_finish(Err(code));
+                    }
+                    let run = self.login.as_mut().unwrap();
+                    run.generation = self.m.generation;
+                    run.stage = Stage::Retire;
+                }
+                Stage::Start => {
+                    let attempt = run.attempt;
+                    match self.m.instance(&id).map(|i| i.phase) {
+                        Some(Phase::Running) if !run.switched => {
+                            self.m.login_sampling(attempt);
+                            self.login_sample();
+                            return;
+                        }
+                        Some(_) => return self.login_finish(Err(NetCode::Busy)),
+                        None => {
+                            let config = run.config.clone();
+                            let key = run.auth_key.clone();
+                            let (_, due) = self.start(&config, key, false);
+                            let run = self.login.as_mut().unwrap();
+                            run.due = Some(due);
+                            run.stage = Stage::Starting;
+                            return;
+                        }
+                    }
+                }
+                Stage::Stopping
+                | Stage::Starting
+                | Stage::Sampling
+                | Stage::Url
+                | Stage::Logout
+                | Stage::Reread => return,
+            }
+        }
+    }
+
+    fn login_sample(&mut self) {
+        let since = self.runnable();
+        let Some(run) = self.login.as_mut() else {
+            return;
+        };
+        run.stage = Stage::Sampling;
+        run.since = since;
+        let id = self.id.clone();
+        if !self.sampling.contains_key(&id) {
+            self.sample(&id);
+        }
+    }
+
+    pub(super) fn login_timer(&mut self) {
+        if self
+            .login
+            .as_ref()
+            .is_some_and(|r| matches!(r.stage, Stage::Sampling | Stage::Reread))
+        {
+            let id = self.id.clone();
+            self.sample(&id);
+        }
+    }
+
+    pub(super) fn login_started(&mut self, due: u64, result: Start) {
+        let Some(run) = self.login.as_ref() else {
+            return;
+        };
+        if run.due != Some(due) || run.stage != Stage::Starting {
+            return;
+        }
+        let attempt = run.attempt;
+        match result {
+            Start::Running => {
+                if self.login_gate() {
+                    self.m.login_sampling(attempt);
+                    self.login_sample();
+                }
+            }
+            Start::NotCreated(code) => self.login_finish(Err(code)),
+            Start::Fault | Start::Collision => self.login_finish(Err(NetCode::Internal)),
+            Start::Rejected | Start::Unsettled => self.login_finish(Err(NetCode::Busy)),
+        }
+    }
+
+    pub(super) fn login_stopped(&mut self, due: u64, result: Stop) {
+        let Some(run) = self.login.as_ref() else {
+            return;
+        };
+        if run.due != Some(due) || run.stage != Stage::Stopping {
+            return;
+        }
+        let (attempt, switch) = (run.attempt, run.switch);
+        match result {
+            Stop::Stopped => match self.m.switch_finish(attempt, switch) {
+                Ok(()) => {
+                    let generation = self.m.generation;
+                    let run = self.login.as_mut().unwrap();
+                    run.generation = generation;
+                    run.stage = Stage::Retire;
+                    self.login_advance();
+                }
+                Err(code) => self.login_finish(Err(code)),
+            },
+            Stop::Unsettled => {}
+            Stop::Fault => self.login_finish(Err(NetCode::Internal)),
+            _ => self.login_finish(Err(NetCode::Busy)),
+        }
+    }
+
+    pub(super) fn login_retire_done(&mut self, result: Retired) {
+        if self.login.as_ref().is_none_or(|r| r.stage != Stage::Retire) {
+            return;
+        }
+        match result {
+            Retired::Cleared { .. } | Retired::Absent => self.login_advance(),
+            Retired::Failed => self.login_finish(Err(NetCode::Internal)),
+            Retired::Unfinished => self.login_finish(Err(NetCode::Busy)),
+        }
+    }
+
+    pub(super) fn login_marker(&mut self, present: Option<bool>) {
+        let Some(run) = self.login.as_mut() else {
+            return;
+        };
+        if run.stage != Stage::Check {
+            return;
+        }
+        run.marker = Some(present);
+        self.login_advance();
+    }
+
+    /// A status sample of the tailnet node returned.
+    pub(super) fn login_sampled_status(&mut self, status: Option<&NodeStatus>, how: Settlement) {
+        let now = self.runnable();
+        let Some(run) = self.login.as_mut() else {
+            return;
+        };
+        match run.stage {
+            Stage::Check => {
+                if let Some(s) = status {
+                    run.status = Some(*s);
+                    run.leases = self.m.instance(&self.id).and_then(|i| i.leases);
+                    self.login_advance();
+                } else {
+                    let code = super::actor::failure(how);
+                    self.login_finish(Err(if code == NetCode::Internal {
+                        NetCode::ControlChanged
+                    } else {
+                        code
+                    }));
+                }
+            }
+            Stage::Sampling => {
+                let step = machine::login_step(status, Self::unix_now());
+                match step {
+                    LoginStep::Sample => {
+                        let waited = now.saturating_sub(run.since);
+                        if waited >= READY_BUDGET {
+                            self.login_finish(Err(NetCode::NotReady));
+                        } else {
+                            self.after(machine::poll_delay(waited), Timer::Login);
+                        }
+                    }
+                    LoginStep::FetchUrl => {
+                        if self.login_gate() {
+                            let id = self.id.clone();
+                            self.call(Purpose::LoginUrl, NetCall::LoginUrl { instance: id });
+                            self.login.as_mut().unwrap().stage = Stage::Url;
+                        }
+                    }
+                    LoginStep::Relogin => {
+                        if self.login_gate() {
+                            let id = self.id.clone();
+                            self.m.logout_sent(&id);
+                            self.call(
+                                Purpose::Logout {
+                                    instance: id.clone(),
+                                },
+                                NetCall::Logout { instance: id },
+                            );
+                            self.login.as_mut().unwrap().stage = Stage::Logout;
+                        }
+                    }
+                    LoginStep::Done | LoginStep::AwaitApproval => {
+                        self.login_finish(Ok(String::new()))
+                    }
+                }
+            }
+            Stage::Reread => match status.map(machine::after_logout) {
+                Some(Ok(())) => {
+                    if self.login_gate() {
+                        let id = self.id.clone();
+                        self.call(Purpose::LoginUrl, NetCall::LoginUrl { instance: id });
+                        self.login.as_mut().unwrap().stage = Stage::Url;
+                    }
+                }
+                Some(Err(code)) => self.login_finish(Err(code)),
+                None => self.login_finish(Err(NetCode::NotReady)),
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) fn login_logged_out(&mut self, how: Settlement) {
+        let Some(run) = self.login.as_mut() else {
+            return;
+        };
+        if run.stage != Stage::Logout {
+            return;
+        }
+        if !matches!(how, Settlement::Done(_)) {
+            return self.login_finish(Err(super::actor::failure(how)));
+        }
+        run.stage = Stage::Reread;
+        let id = self.id.clone();
+        // A sample still in flight was sent before the logout: sample again
+        // once it returns.
+        if self.sampling.contains_key(&id) {
+            self.after(Duration::from_millis(200), Timer::Login);
+        } else {
+            self.sample(&id);
+        }
+    }
+
+    pub(super) fn login_url(&mut self, how: Settlement, reply: Option<NetReply>) {
+        if self.login.as_ref().is_none_or(|r| r.stage != Stage::Url) {
+            return;
+        }
+        match (how, reply) {
+            (Settlement::Done(_), Some(NetReply::Text(url))) => self.login_finish(Ok(url)),
+            (how, _) => self.login_finish(Err(super::actor::failure(how))),
+        }
+    }
+
+    /// Revocation ended every attempt.
+    pub(super) fn login_revoked(&mut self) {
+        if self.login.is_some() {
+            self.login_finish(Err(NetCode::Cancelled));
+        }
+    }
+
+    pub(super) fn login_end_event(&mut self, attempt: u64) {
+        let now = self.elapsed();
+        self.m.login_end(attempt, now);
+        if self
+            .login
+            .as_ref()
+            .is_some_and(|r| !self.m.login_current(r.attempt))
+        {
+            self.login_finish(Err(NetCode::Cancelled));
+        }
+    }
+
+    /// The hold of `attempt` expired.
+    pub(super) fn end_login(&mut self, attempt: u64) {
+        self.login_end_event(attempt);
+    }
+}

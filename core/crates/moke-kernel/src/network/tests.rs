@@ -206,7 +206,9 @@ async fn the_ledger_settles_each_network_request_once() {
     // Delivered, closed before the host read it: the host's "not executed"
     // is the final answer.
     let op = admit(&port, 2, &tx).await;
-    let [id] = pull(&port).await[..] else { panic!() };
+    let [id] = pull(&port).await[..] else {
+        panic!()
+    };
     expire(&clock).await;
     assert!(port.host_request(id).await.unwrap().is_none());
     let late = HostAnswer::Net {
@@ -225,7 +227,9 @@ async fn the_ledger_settles_each_network_request_once() {
     // The bridge ran it and answered late: the late success is the answer,
     // once; a repeated answer settles nothing more.
     let op = admit(&port, 3, &tx).await;
-    let [id] = pull(&port).await[..] else { panic!() };
+    let [id] = pull(&port).await[..] else {
+        panic!()
+    };
     assert!(port.host_request(id).await.unwrap().is_some());
     expire(&clock).await;
     for _ in 0..2 {
@@ -239,7 +243,9 @@ async fn the_ledger_settles_each_network_request_once() {
 
     // An answer just before the deadline: no overdue.
     let op = admit(&port, 4, &tx).await;
-    let [id] = pull(&port).await[..] else { panic!() };
+    let [id] = pull(&port).await[..] else {
+        panic!()
+    };
     let done = HostAnswer::Net {
         reply: NetReply::Done,
     };
@@ -250,10 +256,1310 @@ async fn the_ledger_settles_each_network_request_once() {
 
     // The generic failure is final too.
     let op = admit(&port, 5, &tx).await;
-    let [id] = pull(&port).await[..] else { panic!() };
+    let [id] = pull(&port).await[..] else {
+        panic!()
+    };
     port.host_answer(id, HostAnswer::Failed).await.unwrap();
     assert_eq!(drain(&mut rx), [Settle::Answer(NetAnswer::Failed)]);
     reclaim(&port, op).await;
     // Every message named its record.
     drop(tx);
+}
+
+// ---- executor rig
+
+use super::{Bind, Catalog, Config, Grant, Holder, HolderKind, Network, Retired, Review, Setup};
+use crate::network::scope::GoScope;
+use moke_domain::network::machine::Prepared;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+/// Suspend-inclusive time jumps by hand; runnable time is the runtime's.
+pub(super) struct TestClock {
+    base: tokio::time::Instant,
+    jump: AtomicU64,
+}
+
+impl TestClock {
+    fn new() -> Self {
+        Self {
+            base: tokio::time::Instant::now(),
+            jump: AtomicU64::new(0),
+        }
+    }
+    fn jump(&self, by: Duration) {
+        self.jump.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+    }
+}
+
+impl crate::clock::Clock for TestClock {
+    fn sample(&self) -> crate::clock::Sample {
+        let runnable = self.base.elapsed();
+        crate::clock::Sample {
+            elapsed: runnable + Duration::from_millis(self.jump.load(Ordering::SeqCst)),
+            runnable,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TestCatalog {
+    records: Mutex<HashMap<String, Config>>,
+    lineage: Arc<AtomicU64>,
+}
+
+impl Catalog for TestCatalog {
+    fn read(&self, network: &str) -> super::Boxed<'_, Option<(Config, u64)>> {
+        let found = self.records.lock().unwrap().get(network).cloned();
+        let lineage = self.lineage.load(Ordering::SeqCst);
+        Box::pin(async move { found.map(|c| (c, lineage)) })
+    }
+}
+
+/// A route review: the stored record must still be what the grant was
+/// checked against, unless the test changed the route itself.
+pub(super) struct Route {
+    catalog: Arc<TestCatalog>,
+    grant: Grant,
+    changed: Arc<AtomicBool>,
+    reviews: Arc<AtomicUsize>,
+}
+
+impl Review for Route {
+    fn review(&mut self) -> super::Boxed<'_, Result<Grant, NetCode>> {
+        self.reviews.fetch_add(1, Ordering::SeqCst);
+        let changed = self.changed.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if changed {
+                return Err(NetCode::RouteChanged);
+            }
+            match self.catalog.read(&self.grant.network).await {
+                Some((c, lineage)) if c.grants(&self.grant) => Ok(Grant {
+                    lineage,
+                    ..self.grant.clone()
+                }),
+                _ => Err(NetCode::RouteChanged),
+            }
+        })
+    }
+}
+
+type Policy = Box<dyn Fn(&NetCall) -> Option<NetReply> + Send + Sync>;
+
+pub(super) struct Rig {
+    net: Network,
+    bridge: Arc<FakeBridge>,
+    catalog: Arc<TestCatalog>,
+    clock: Arc<TestClock>,
+    lineage: Arc<AtomicU64>,
+    handled: Arc<Mutex<HashSet<u64>>>,
+    policy: Arc<Mutex<Policy>>,
+    poke: Arc<tokio::sync::Notify>,
+    revoked: Arc<Mutex<Vec<OperationId>>>,
+    changed: Arc<AtomicBool>,
+}
+
+const NET_ROOT: OperationId = OperationId {
+    instance: 30,
+    serial: 5,
+};
+const LIMIT: Duration = Duration::from_secs(600);
+
+fn running(leases: u32) -> NetReply {
+    NetReply::Json(format!(
+        r#"{{"state":"Running","ips":["100.64.0.2"],"tailnet":"t","loginName":"u","haveNodeKey":true,"leases":{leases}}}"#
+    ))
+}
+
+fn node(state: &str, have_key: bool) -> NetReply {
+    NetReply::Json(format!(
+        r#"{{"state":"{state}","haveNodeKey":{have_key},"leases":0}}"#
+    ))
+}
+
+fn dial(user: &str) -> NetReply {
+    NetReply::Dial {
+        host: "127.0.0.1".into(),
+        port: 1080,
+        username: user.into(),
+        password: Secret::new("p"),
+    }
+}
+
+/// Answers the routine calls; tests leave the rest pending and settle them.
+fn routine(call: &NetCall) -> Option<NetReply> {
+    use NetCall::*;
+    Some(match call {
+        StartNode { .. } | StartProxy { .. } | Stop { .. } | Logout { .. } => NetReply::Done,
+        Status { .. } => running(0),
+        Leases { .. } => NetReply::Count(0),
+        SweepTickets | Evicted { .. } | CancelDial { .. } | CloseRelay { .. } => NetReply::Done,
+        MarkerRead { .. } | StateExists { .. } => NetReply::Exists(false),
+        MarkerWrite { .. } | MarkerClear { .. } | StateDelete { .. } => NetReply::Done,
+        RetireWrite { .. } | RetireClear { .. } => NetReply::Done,
+        RetireList => NetReply::Ids(vec![]),
+        StartRelay { .. } => NetReply::Done,
+        _ => return None,
+    })
+}
+
+fn tailnet(id: &str) -> Config {
+    Config {
+        network: id.into(),
+        revision: 1,
+        epoch: 1,
+        setup: Setup::Tailnet {
+            control: "https://control.example".into(),
+            device_name: String::new(),
+            invalid_control: false,
+        },
+    }
+}
+
+fn proxy(id: &str, revision: i32) -> Config {
+    Config {
+        network: id.into(),
+        revision,
+        epoch: 1,
+        setup: Setup::Proxy {
+            kind: "socks5".into(),
+            host: format!("proxy{revision}.example"),
+            port: 1080,
+            username: Secret::new("u"),
+            password: Secret::new("p"),
+            ca: String::new(),
+        },
+    }
+}
+
+impl Rig {
+    async fn new() -> Self {
+        Self::with(routine).await
+    }
+
+    async fn with(policy: fn(&NetCall) -> Option<NetReply>) -> Self {
+        let bridge = Arc::new(FakeBridge::new());
+        let lineage = Arc::new(AtomicU64::new(1));
+        let catalog = Arc::new(TestCatalog {
+            records: Mutex::default(),
+            lineage: lineage.clone(),
+        });
+        let clock = Arc::new(TestClock::new());
+        let net = Network::with_scope(GoScope::new());
+        let admitted = net.open(Bind {
+            root: NET_ROOT,
+            bridge: bridge.clone(),
+            catalog: catalog.clone(),
+            clock: clock.clone(),
+            lineage: lineage.clone(),
+            handle: tokio::runtime::Handle::current(),
+            model: "Phone".into(),
+            instance: 0xab,
+        });
+        assert_eq!(admitted, crate::control::Admission::Accepted);
+        let rig = Self {
+            net,
+            bridge,
+            catalog,
+            clock,
+            lineage,
+            handled: Arc::default(),
+            policy: Arc::new(Mutex::new(Box::new(policy))),
+            poke: Arc::default(),
+            revoked: Arc::default(),
+            changed: Arc::default(),
+        };
+        rig.respond();
+        if policy(&NetCall::RetireList).is_some() {
+            rig.listed().await;
+        }
+        rig
+    }
+
+    /// Waits until the startup listing is in.
+    async fn listed(&self) {
+        let mut listed = self.net.runtime().unwrap().listed.subscribe();
+        tokio::time::timeout(LIMIT, listed.wait_for(|l| *l))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Answers every unhandled call the policy covers, as calls arrive.
+    fn respond(&self) {
+        let bridge = self.bridge.clone();
+        let handled = self.handled.clone();
+        let policy = self.policy.clone();
+        let poke = self.poke.clone();
+        let mut sent = bridge.subscribe();
+        tokio::spawn(async move {
+            loop {
+                for (serial, call) in bridge.calls() {
+                    if handled.lock().unwrap().contains(&serial) {
+                        continue;
+                    }
+                    let reply = (policy.lock().unwrap())(&call);
+                    if let Some(reply) = reply {
+                        handled.lock().unwrap().insert(serial);
+                        bridge.reply(serial, reply);
+                    }
+                }
+                tokio::select! {
+                    r = sent.changed() => if r.is_err() { return },
+                    _ = poke.notified() => {}
+                }
+            }
+        });
+    }
+
+    fn set_policy(&self, policy: impl Fn(&NetCall) -> Option<NetReply> + Send + Sync + 'static) {
+        *self.policy.lock().unwrap() = Box::new(policy);
+        self.poke.notify_one();
+    }
+
+    fn put(&self, config: Config) {
+        self.catalog
+            .records
+            .lock()
+            .unwrap()
+            .insert(config.network.clone(), config);
+    }
+
+    fn grant(&self, id: &str) -> Grant {
+        let c = self.catalog.records.lock().unwrap()[id].clone();
+        c.grant(self.lineage.load(Ordering::SeqCst))
+    }
+
+    fn route(&self, id: &str) -> Route {
+        Route {
+            catalog: self.catalog.clone(),
+            grant: self.grant(id),
+            changed: self.changed.clone(),
+            reviews: Arc::default(),
+        }
+    }
+
+    fn holder(&self, serial: u64, kind: HolderKind) -> Holder {
+        let root = OperationId {
+            instance: 30,
+            serial,
+        };
+        let revoked = self.revoked.clone();
+        Holder {
+            root,
+            kind,
+            revoke: Arc::new(move || revoked.lock().unwrap().push(root)),
+        }
+    }
+
+    /// The next unhandled call matching `pick`, now handled by the test.
+    async fn next(&self, pick: impl Fn(&NetCall) -> bool) -> u64 {
+        let mut sent = self.bridge.subscribe();
+        let wait = async {
+            loop {
+                let found = self
+                    .bridge
+                    .calls()
+                    .into_iter()
+                    .find(|(s, c)| !self.handled.lock().unwrap().contains(s) && pick(c));
+                if let Some((serial, _)) = found {
+                    self.handled.lock().unwrap().insert(serial);
+                    return serial;
+                }
+                sent.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(LIMIT, wait)
+            .await
+            .expect("the call never came")
+    }
+
+    /// Waits until `n` calls matching `pick` were sent, answered or not;
+    /// the last one's request number.
+    async fn seen(&self, n: usize, pick: impl Fn(&NetCall) -> bool) -> u64 {
+        let found = self
+            .bridge
+            .wait(n, LIMIT, pick)
+            .await
+            .expect("too few calls");
+        found[n - 1]
+    }
+
+    fn count(&self, pick: impl Fn(&NetCall) -> bool) -> usize {
+        self.bridge.find(pick).len()
+    }
+
+    fn bump_lineage(&self) {
+        self.lineage.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Lets every task run until all wait for something.
+    async fn settle(&self) {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn dial(&self, id: &str, holder: u64) -> Result<super::Lease, NetCode> {
+        let mut route = self.route(id);
+        self.net
+            .open_dial(
+                self.holder(holder, HolderKind::Session),
+                self.grant(id),
+                None,
+                &mut route,
+            )
+            .await
+    }
+
+    fn spawn_dial(
+        &self,
+        id: &str,
+        holder: u64,
+    ) -> tokio::task::JoinHandle<Result<super::Lease, NetCode>> {
+        let net = self.net.clone();
+        let grant = self.grant(id);
+        let mut route = self.route(id);
+        let holder = self.holder(holder, HolderKind::Session);
+        tokio::spawn(async move { net.open_dial(holder, grant, None, &mut route).await })
+    }
+
+    fn spawn_retire(&self, id: &str, local_only: bool) -> tokio::task::JoinHandle<Retired> {
+        let net = self.net.clone();
+        let config = self.catalog.records.lock().unwrap().get(id).cloned();
+        let id = id.to_owned();
+        tokio::spawn(async move { net.retire(&id, config, 2, local_only).await })
+    }
+}
+
+/// Every wait in these tests has an upper bound.
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(LIMIT, f).await.expect("timed out")
+}
+
+fn is<'a>(name: &'a str) -> impl Fn(&NetCall) -> bool + 'a {
+    move |c| call_name(c) == name
+}
+
+fn call_name(c: &NetCall) -> &'static str {
+    use NetCall::*;
+    match c {
+        StartNode { .. } => "StartNode",
+        StartProxy { .. } => "StartProxy",
+        Stop { .. } => "Stop",
+        Logout { .. } => "Logout",
+        LoginUrl { .. } => "LoginUrl",
+        Status { .. } => "Status",
+        Peers { .. } => "Peers",
+        Resolve { .. } => "Resolve",
+        Leases { .. } => "Leases",
+        SweepTickets => "SweepTickets",
+        DialError { .. } => "DialError",
+        OpenDial { .. } => "OpenDial",
+        OpenRelay { .. } => "OpenRelay",
+        StartRelay { .. } => "StartRelay",
+        CancelDial { .. } => "CancelDial",
+        CloseRelay { .. } => "CloseRelay",
+        MarkerRead { .. } => "MarkerRead",
+        MarkerWrite { .. } => "MarkerWrite",
+        MarkerClear { .. } => "MarkerClear",
+        StateExists { .. } => "StateExists",
+        StateDelete { .. } => "StateDelete",
+        RetireList => "RetireList",
+        RetireWrite { .. } => "RetireWrite",
+        RetireClear { .. } => "RetireClear",
+        Evicted { .. } => "Evicted",
+    }
+}
+
+/// The names of the calls sent so far that are not routine noise.
+fn trail(rig: &Rig, skip: &[&str]) -> Vec<&'static str> {
+    rig.bridge
+        .calls()
+        .iter()
+        .map(|(_, c)| call_name(c))
+        .filter(|n| !skip.contains(n))
+        .collect()
+}
+
+const NOISE: [&str; 4] = ["RetireList", "SweepTickets", "Evicted", "MarkerWrite"];
+
+/// Routine answers, but tickets and relays stay pending for the test.
+fn manual_open(call: &NetCall) -> Option<NetReply> {
+    match call {
+        NetCall::OpenDial { .. } | NetCall::OpenRelay { .. } => None,
+        c => routine(c),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ticket_goes_through_start_readiness_and_delivery() {
+    let rig = Rig::with(manual_open).await;
+    rig.put(tailnet("t"));
+    let dialing = rig.spawn_dial("t", 10);
+    let open = rig.next(is("OpenDial")).await;
+    assert_eq!(trail(&rig, &NOISE), ["StartNode", "Status", "OpenDial"]);
+    rig.bridge.reply(open, dial("ticket-1"));
+    let lease = within(dialing).await.unwrap().unwrap();
+    assert_eq!(
+        (lease.username.as_str(), lease.network()),
+        ("ticket-1", "t")
+    );
+    // A completed ticket belongs to the bridge's own count: nothing returns it.
+    lease.complete(true);
+    rig.settle().await;
+    assert_eq!(rig.count(is("CancelDial")), 0);
+    // The next ticket reuses the running node after checking it is ready.
+    rig.put(proxy("p", 1));
+    let again = rig.spawn_dial("t", 11);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("ticket-2"));
+    drop(within(again).await.unwrap().unwrap());
+    let cancel = rig.seen(1, is("CancelDial")).await;
+    assert_eq!(
+        rig.bridge.call(cancel),
+        Some(NetCall::CancelDial {
+            username: "ticket-2".into()
+        })
+    );
+    assert_eq!(rig.count(is("StartNode")), 1);
+}
+
+/// E1: a waiter that leaves before readiness opens nothing; one that leaves
+/// with the opening call in flight gets its ticket returned exactly once.
+#[tokio::test(start_paused = true)]
+async fn e1_a_waiter_that_leaves_opens_nothing_or_returns_once() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Status { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let dialing = rig.spawn_dial("t", 10);
+    let status = rig.next(is("Status")).await;
+    dialing.abort();
+    let _ = within(dialing).await;
+    rig.bridge.reply(status, running(0));
+    rig.settle().await;
+    assert_eq!(rig.count(is("OpenDial")), 0);
+    // The executor is free: retiring does not wait for the readiness budget.
+    rig.set_policy(routine);
+    let before = tokio::time::Instant::now();
+    let retired = within(rig.spawn_retire("t", true)).await.unwrap();
+    assert_eq!(retired, Retired::Cleared { logged_out: true });
+    assert!(before.elapsed() < Duration::from_secs(5));
+
+    // With the opening call in flight.
+    let rig = Rig::with(manual_open).await;
+    rig.put(proxy("p", 1));
+    let dialing = rig.spawn_dial("p", 10);
+    let open = rig.next(is("OpenDial")).await;
+    dialing.abort();
+    let _ = within(dialing).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("CancelDial")), 0);
+    rig.bridge.reply(open, dial("late"));
+    rig.seen(1, is("CancelDial")).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("CancelDial")), 1);
+}
+
+/// E3: retiring while a ticket is being opened returns it exactly once;
+/// a new ticket is refused until the retirement settles.
+#[tokio::test(start_paused = true)]
+async fn e3_retiring_returns_a_ticket_in_flight_once() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("p", 1));
+    let dialing = rig.spawn_dial("p", 10);
+    let open = rig.next(is("OpenDial")).await;
+    let retiring = rig.spawn_retire("p", true);
+    rig.settle().await;
+    // The holder was asked to finish.
+    assert_eq!(rig.revoked.lock().unwrap().len(), 1);
+    assert_eq!(within(rig.dial("p", 11)).await.unwrap_err(), NetCode::Busy);
+    rig.bridge.reply(open, dial("raced"));
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    rig.seen(1, is("CancelDial")).await;
+    let stop = rig.next(is("Stop")).await;
+    assert_eq!(within(rig.dial("p", 12)).await.unwrap_err(), NetCode::Busy);
+    rig.bridge.reply(stop, NetReply::Done);
+    assert_eq!(
+        within(retiring).await.unwrap(),
+        Retired::Cleared { logged_out: true }
+    );
+    rig.settle().await;
+    assert_eq!(rig.count(is("CancelDial")), 1);
+    assert_eq!(rig.count(is("Stop")), 1);
+}
+
+/// E9: relays close only once opened, exactly once, whoever drops them.
+#[tokio::test(start_paused = true)]
+async fn e9_relays_close_once_and_only_after_opening() {
+    let rig = Rig::with(manual_open).await;
+    rig.put(proxy("p", 1));
+    let relay = |rig: &Rig, holder: u64, kind| {
+        let net = rig.net.clone();
+        let grant = rig.grant("p");
+        let mut route = rig.route("p");
+        let holder = rig.holder(holder, kind);
+        tokio::spawn(async move {
+            net.open_relay(holder, grant, "100.64.0.9".into(), &mut route)
+                .await
+        })
+    };
+    // Revoked while opening: no close before the receipt, one after.
+    let opening = relay(&rig, 10, HolderKind::Session);
+    let open = rig.next(is("OpenRelay")).await;
+    opening.abort();
+    let _ = within(opening).await;
+    rig.settle().await;
+    assert_eq!(rig.count(is("CloseRelay")), 0);
+    rig.bridge.reply(open, NetReply::Port(40000));
+    rig.seen(1, is("CloseRelay")).await;
+
+    // A guard keeps its relay through revocation and closes it when it is done.
+    let opening = relay(&rig, 11, HolderKind::Guard);
+    let open = rig.next(is("OpenRelay")).await;
+    rig.bridge.reply(open, NetReply::Port(40001));
+    let lease = within(opening).await.unwrap().unwrap();
+    assert_eq!(lease.port, 40001);
+    let started = rig.net.start_relay(&lease, 60001, Secret::new("key")).await;
+    assert_eq!(started, Ok(()));
+    rig.set_policy(|c| match c {
+        NetCall::CloseRelay { .. } => None,
+        c => manual_open(c),
+    });
+    let retiring = rig.spawn_retire("p", true);
+    rig.settle().await;
+    assert!(rig.revoked.lock().unwrap().iter().any(|r| r.serial == 11));
+    assert_eq!(rig.count(is("CloseRelay")), 1);
+    drop(lease);
+    let close = rig.next(is("CloseRelay")).await;
+    // A socket error on close: the same relay is closed again.
+    rig.bridge.error(close, "INTERNAL");
+    let again = rig.next(is("CloseRelay")).await;
+    assert_eq!(rig.bridge.call(close), rig.bridge.call(again));
+    rig.bridge.reply(again, NetReply::Done);
+    assert_eq!(
+        within(retiring).await.unwrap(),
+        Retired::Cleared { logged_out: true }
+    );
+    rig.settle().await;
+    assert_eq!(rig.count(is("CloseRelay")), 3);
+}
+
+const STEPS: [&str; 8] = [
+    "RetireWrite",
+    "Logout",
+    "Stop",
+    "MarkerClear",
+    "StateDelete",
+    "RetireClear",
+    "StartNode",
+    "StateExists",
+];
+
+fn steps(rig: &Rig) -> Vec<&'static str> {
+    trail(rig, &[])
+        .into_iter()
+        .filter(|n| STEPS.contains(n))
+        .collect()
+}
+
+/// Starts the tailnet `t` with a ticket its session holds; the lease.
+async fn running_tailnet(rig: &Rig) -> super::Lease {
+    rig.put(tailnet("t"));
+    let dialing = rig.spawn_dial("t", 10);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("held"));
+    within(dialing).await.unwrap().unwrap()
+}
+
+/// E2: retirement runs revoke, marker, drain, logout, stop, delete, clear,
+/// in that order; a failed or overdue step is resumed where it stopped.
+#[tokio::test(start_paused = true)]
+async fn e2_retirement_follows_its_order_and_resumes_where_it_stopped() {
+    let rig = Rig::with(|c| match c {
+        NetCall::RetireWrite { .. } | NetCall::StateDelete { .. } | NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    let lease = running_tailnet(&rig).await;
+    let retiring = rig.spawn_retire("t", false);
+    // The marker cannot be written: holders are revoked, nothing else runs.
+    let write = rig.next(is("RetireWrite")).await;
+    rig.bridge.error(write, "INTERNAL");
+    assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
+    assert_eq!(rig.revoked.lock().unwrap().len(), 1);
+    assert_eq!(steps(&rig), ["StartNode", "RetireWrite"]);
+    // Again: the marker is written, and draining waits for the session.
+    let retiring = rig.spawn_retire("t", false);
+    let write = rig.next(is("RetireWrite")).await;
+    rig.bridge.reply(write, NetReply::Done);
+    assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
+    assert_eq!(steps(&rig), ["StartNode", "RetireWrite", "RetireWrite"]);
+    // The session returns its ticket: logout, then a stop that is overdue.
+    let retiring = rig.spawn_retire("t", false);
+    drop(lease);
+    let stop = rig.next(is("Stop")).await;
+    rig.bridge.settle(stop, Settle::Overdue);
+    assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
+    // The late answer is the real result; deleting fails once.
+    rig.bridge.reply(stop, NetReply::Done);
+    let delete = rig.next(is("StateDelete")).await;
+    rig.bridge.error(delete, "INTERNAL");
+    let retiring = rig.spawn_retire("t", false);
+    let delete = rig.next(is("StateDelete")).await;
+    rig.bridge.reply(delete, NetReply::Done);
+    assert_eq!(
+        within(retiring).await.unwrap(),
+        Retired::Cleared { logged_out: true }
+    );
+    assert_eq!(
+        steps(&rig),
+        [
+            "StartNode",
+            "RetireWrite",
+            "RetireWrite",
+            "Logout",
+            "Stop",
+            "MarkerClear",
+            "StateDelete",
+            "StateDelete",
+            "RetireClear"
+        ]
+    );
+    assert_eq!(rig.count(is("CancelDial")), 1);
+}
+
+/// E2: until the retire directory is listed nothing starts; afterwards only
+/// the listed networks wait for their own cleanup.
+#[tokio::test(start_paused = true)]
+async fn e2_startup_cleanup_holds_listed_networks_until_cleared() {
+    let rig = Rig::with(|c| match c {
+        NetCall::RetireList | NetCall::RetireClear { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("a", 1));
+    rig.put(proxy("b", 1));
+    let list = rig.next(is("RetireList")).await;
+    assert_eq!(within(rig.dial("b", 10)).await.unwrap_err(), NetCode::Busy);
+    // A listing that fails is not an empty directory.
+    rig.bridge.error(list, "INTERNAL");
+    assert_eq!(within(rig.dial("b", 11)).await.unwrap_err(), NetCode::Busy);
+    let list = rig.next(is("RetireList")).await;
+    rig.bridge
+        .reply(list, NetReply::Ids(vec!["a".into(), "../x".into()]));
+    rig.listed().await;
+    let clear = rig.next(is("RetireClear")).await;
+    assert_eq!(rig.count(is("StartProxy")), 0);
+    // `a` cleans up first; `b` may start now.
+    let dialing = rig.spawn_dial("b", 12);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("b"));
+    within(dialing).await.unwrap().unwrap();
+    assert_eq!(within(rig.dial("a", 13)).await.unwrap_err(), NetCode::Busy);
+    assert_eq!(steps(&rig), ["MarkerClear", "StateDelete", "RetireClear"]);
+    rig.bridge.reply(clear, NetReply::Done);
+    rig.settle().await;
+    let dialing = rig.spawn_dial("a", 14);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("a"));
+    within(dialing).await.unwrap().unwrap();
+}
+
+/// E2: with nothing running but node state on disk, retirement starts the
+/// node only to log it out, stops it again after a BUSY stop, logs out
+/// once, and deletes nothing before the stop is confirmed.
+#[tokio::test(start_paused = true)]
+async fn e2_a_temporary_start_logs_out_once_and_stops_before_deleting() {
+    let rig = Rig::new().await;
+    rig.put(tailnet("t"));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let counted = stops.clone();
+    rig.set_policy(move |c| match c {
+        NetCall::StateExists { .. } => Some(NetReply::Exists(true)),
+        NetCall::Stop { .. } if counted.fetch_add(1, Ordering::SeqCst) == 0 => {
+            Some(NetReply::Error {
+                raw: r#"{"code":"BUSY","detail":"leases"}"#.into(),
+            })
+        }
+        c => routine(c),
+    });
+    let retired = within(rig.spawn_retire("t", false)).await.unwrap();
+    assert_eq!(retired, Retired::Cleared { logged_out: true });
+    assert_eq!(
+        steps(&rig),
+        [
+            "StateExists",
+            "RetireWrite",
+            "StartNode",
+            "Logout",
+            "Stop",
+            "Stop",
+            "MarkerClear",
+            "StateDelete",
+            "RetireClear"
+        ]
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+}
+
+/// Nothing to retire: no instance, no record, nothing on disk.
+#[tokio::test(start_paused = true)]
+async fn a_network_with_nothing_left_is_absent() {
+    let rig = Rig::new().await;
+    rig.put(tailnet("t"));
+    rig.put(proxy("p", 1));
+    assert_eq!(
+        within(rig.spawn_retire("t", false)).await.unwrap(),
+        Retired::Absent
+    );
+    assert_eq!(
+        within(rig.spawn_retire("p", false)).await.unwrap(),
+        Retired::Absent
+    );
+    assert_eq!(steps(&rig), ["StateExists"]);
+}
+
+fn prepared_of(config: &Config) -> Prepared {
+    config.prepared()
+}
+
+/// E5: after a resume every running instance is sampled once in one round
+/// shared by every caller; a failed sample is not a lease count of zero; a
+/// login hold that expired during the suspend ends once; missed ticks are
+/// not replayed.
+#[tokio::test(start_paused = true)]
+async fn e5_a_resume_samples_once_per_round_and_settles_after_checking() {
+    let rig = Rig::with(manual_open).await;
+    rig.put(tailnet("a"));
+    rig.put(proxy("b", 1));
+    // `a` runs for a login that holds it; `b` runs for a ticket.
+    let url = rig
+        .net
+        .login_begin("a", 1, prepared_of(&tailnet("a")), Secret::default());
+    assert_eq!(within(url).await, Ok(String::new()));
+    let dialing = rig.spawn_dial("b", 10);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("b"));
+    within(dialing).await.unwrap().unwrap().complete(true);
+    rig.settle().await;
+    let status_before = rig.count(is("Status"));
+    rig.set_policy(|c| match c {
+        NetCall::Leases { .. } => Some(NetReply::Error {
+            raw: r#"{"code":"NOT_STARTED","detail":""}"#.into(),
+        }),
+        c => manual_open(c),
+    });
+    rig.clock.jump(Duration::from_secs(30 * 60));
+    let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let rounds = [
+        rig.net.resumed(ids.clone()),
+        rig.net.resumed(ids.clone()),
+        rig.net.resumed(ids.clone()),
+    ];
+    let results = within(futures_join(rounds)).await;
+    for r in results {
+        assert_eq!(r, [true, false, true]);
+    }
+    assert_eq!(rig.count(is("Status")) - status_before, 1);
+    assert_eq!(rig.count(is("Leases")), 1);
+    // `b` was not judged idle on a failed sample; `a` just lost its hold
+    // and gets the full idle time before it stops, once.
+    assert_eq!(rig.count(is("Stop")), 0);
+    rig.set_policy(manual_open);
+    tokio::time::sleep(Duration::from_secs(45)).await;
+    assert_eq!(
+        rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "a")),
+        0
+    );
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(
+        rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "a")),
+        1
+    );
+}
+
+async fn futures_join<F: std::future::Future>(futures: [F; 3]) -> Vec<F::Output> {
+    let [a, b, c] = futures;
+    let (a, b, c) = tokio::join!(a, b, c);
+    vec![a, b, c]
+}
+
+/// E7: networks do not wait for each other.
+#[tokio::test(start_paused = true)]
+async fn e7_a_stuck_network_does_not_hold_up_another() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("a", 1));
+    rig.put(proxy("b", 1));
+    let dialing = rig.spawn_dial("a", 10);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("a"));
+    drop(within(dialing).await.unwrap().unwrap());
+    let stuck = rig.spawn_retire("a", true);
+    rig.next(is("Stop")).await;
+    let dialing = rig.spawn_dial("b", 11);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("b"));
+    within(dialing).await.unwrap().unwrap();
+    let live = within(rig.net.live(vec!["b".into(), "a".into()], false)).await;
+    assert!(live[0].running && live[1].retiring);
+    stuck.abort();
+}
+
+/// A review that waits until the test lets it finish.
+struct Held {
+    inner: Route,
+    go: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl Review for Held {
+    fn review(&mut self) -> super::Boxed<'_, Result<Grant, NetCode>> {
+        Box::pin(async move {
+            if let Some(go) = self.go.take() {
+                let _ = go.await;
+            }
+            self.inner.review().await
+        })
+    }
+}
+
+/// E8: authority and fences interleaved with storage writes.
+#[tokio::test(start_paused = true)]
+async fn e8_authority_and_fences_decide_what_is_delivered() {
+    let rig = Rig::with(manual_open).await;
+    rig.put(proxy("p", 1));
+
+    // 1. A grant read before the network was deleted and made again under
+    //    the same ID is refused; nothing starts.
+    let old = rig.grant("p");
+    let mut route = rig.route("p");
+    rig.put(Config {
+        epoch: 2,
+        ..proxy("p", 1)
+    });
+    rig.bump_lineage();
+    let refused = rig
+        .net
+        .open_dial(rig.holder(10, HolderKind::Session), old, None, &mut route);
+    assert_eq!(within(refused).await.unwrap_err(), NetCode::RouteChanged);
+    assert_eq!(rig.count(is("StartProxy")), 0);
+
+    // 2. An unrelated write moved the lineage: one review and it goes on.
+    let grant = rig.grant("p");
+    let mut route = rig.route("p");
+    rig.bump_lineage();
+    let net = rig.net.clone();
+    let holder = rig.holder(11, HolderKind::Session);
+    let dialing = tokio::spawn(async move {
+        let result = net.open_dial(holder, grant, None, &mut route).await;
+        (result, route.reviews.load(Ordering::SeqCst))
+    });
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("two"));
+    let (lease, reviews) = within(dialing).await.unwrap();
+    assert_eq!((lease.unwrap().username, reviews), ("two".into(), 1));
+
+    // 7. The proxy changed its configuration after the route was checked:
+    //    refused, and nothing opens with the new configuration.
+    let grant = rig.grant("p");
+    let mut route = rig.route("p");
+    rig.put(Config {
+        epoch: 2,
+        ..proxy("p", 2)
+    });
+    rig.bump_lineage();
+    let refused = rig
+        .net
+        .open_dial(rig.holder(12, HolderKind::Session), grant, None, &mut route);
+    assert_eq!(within(refused).await.unwrap_err(), NetCode::RouteChanged);
+    assert_eq!(rig.count(is("OpenDial")), 1);
+
+    // 3, 4. A fence installed before the generation moves refuses even a
+    //    current grant; once it drops, tickets open again.
+    let fence = rig.net.fence("p");
+    assert_eq!(within(rig.dial("p", 13)).await.unwrap_err(), NetCode::Busy);
+    drop(fence);
+    let dialing = rig.spawn_dial("p", 14);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("four"));
+    within(dialing).await.unwrap().unwrap();
+
+    // 9. A relay opening when a fence goes up: never delivered, closed once.
+    let net = rig.net.clone();
+    let grant = rig.grant("p");
+    let mut route = rig.route("p");
+    let holder = rig.holder(15, HolderKind::Guard);
+    let opening = tokio::spawn(async move {
+        net.open_relay(holder, grant, "100.64.0.9".into(), &mut route)
+            .await
+    });
+    let open = rig.next(is("OpenRelay")).await;
+    let fence = rig.net.fence("p");
+    rig.settle().await;
+    rig.bridge.reply(open, NetReply::Port(40002));
+    assert_eq!(within(opening).await.unwrap().unwrap_err(), NetCode::Busy);
+    rig.seen(1, is("CloseRelay")).await;
+    drop(fence);
+
+    // 10. Under review when a fence goes up: not delivered, returned once,
+    //     and no review opens another ticket.
+    let (go, wait) = tokio::sync::oneshot::channel();
+    let mut held = Held {
+        inner: rig.route("p"),
+        go: Some(wait),
+    };
+    let net = rig.net.clone();
+    let grant = rig.grant("p");
+    let holder = rig.holder(16, HolderKind::Session);
+    let dialing = tokio::spawn(async move { net.open_dial(holder, grant, None, &mut held).await });
+    let open = rig.next(is("OpenDial")).await;
+    rig.bump_lineage();
+    rig.bridge.reply(open, dial("ten"));
+    rig.settle().await;
+    let fence = rig.net.fence("p");
+    rig.settle().await;
+    go.send(()).unwrap();
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    rig.settle().await;
+    assert_eq!(
+        rig.count(|c| matches!(c, NetCall::CancelDial { username } if username == "ten")),
+        1
+    );
+    assert_eq!(rig.count(is("OpenDial")), 3);
+    drop(fence);
+}
+
+/// E8: a host route that changed while the node became ready is reviewed
+/// again and refused before anything resolves or opens.
+#[tokio::test(start_paused = true)]
+async fn e8_a_route_changed_during_readiness_opens_nothing() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Status { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(tailnet("t"));
+    let net = rig.net.clone();
+    let grant = rig.grant("t");
+    let mut route = rig.route("t");
+    let resolving = tokio::spawn(async move { net.resolve(grant, "host", 22, &mut route).await });
+    let status = rig.next(is("Status")).await;
+    // The host moved behind a jump host: the network itself is unchanged.
+    rig.changed.store(true, Ordering::SeqCst);
+    rig.bump_lineage();
+    rig.bridge.reply(status, running(0));
+    assert_eq!(
+        within(resolving).await.unwrap().unwrap_err(),
+        NetCode::RouteChanged
+    );
+    assert_eq!(rig.count(is("Resolve")) + rig.count(is("OpenDial")), 0);
+}
+
+/// E8: fences held while a network is retired and until the restore that
+/// asked for it ends: nothing restarts it; afterwards the same ID starts a
+/// fresh identity.
+#[tokio::test(start_paused = true)]
+async fn e8_a_held_fence_keeps_a_retired_network_from_restarting() {
+    let rig = Rig::with(manual_open).await;
+    let lease = running_tailnet(&rig).await;
+    lease.complete(true);
+    let fence = rig.net.fence("t");
+    let retired = within(rig.spawn_retire("t", true)).await.unwrap();
+    assert_eq!(retired, Retired::Cleared { logged_out: true });
+    assert_eq!(within(rig.dial("t", 11)).await.unwrap_err(), NetCode::Busy);
+    assert_eq!(rig.count(is("StartNode")), 1);
+    drop(fence);
+    let dialing = rig.spawn_dial("t", 12);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("fresh"));
+    within(dialing).await.unwrap().unwrap();
+    assert_eq!(rig.count(is("StartNode")), 2);
+    assert_eq!(rig.count(is("StateDelete")), 1);
+}
+
+/// A registration with a new key stops the old node in the same step that
+/// records the switch: while that stop is in flight no idle tick stops the
+/// node again.
+#[tokio::test(start_paused = true)]
+async fn a_key_switch_stops_the_old_node_in_one_step() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    let config = tailnet("t");
+    rig.put(config.clone());
+    let first = rig
+        .net
+        .login_begin("t", 1, config.prepared(), Secret::default());
+    assert_eq!(within(first).await, Ok(String::new()));
+    let net = rig.net.clone();
+    let prepared = config.prepared();
+    let switching =
+        tokio::spawn(async move { net.login_begin("t", 2, prepared, Secret::new("key")).await });
+    let stop = rig.next(is("Stop")).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(rig.count(is("Stop")), 1);
+    assert_eq!(steps(&rig), ["StartNode", "Stop"]);
+    rig.bridge.reply(stop, NetReply::Done);
+    assert_eq!(within(switching).await.unwrap(), Ok(String::new()));
+    assert_eq!(
+        steps(&rig),
+        [
+            "StartNode",
+            "Stop",
+            "RetireWrite",
+            "MarkerClear",
+            "StateDelete",
+            "RetireClear",
+            "StartNode"
+        ]
+    );
+    let keys: Vec<String> = rig
+        .bridge
+        .calls()
+        .into_iter()
+        .filter_map(|(_, c)| match c {
+            NetCall::StartNode { auth_key, .. } => Some(auth_key.expose().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys, ["", "key"]);
+}
+
+/// A login queued behind another records its generation when its turn
+/// comes, so a switch made by the attempt before it does not cancel it.
+#[tokio::test(start_paused = true)]
+async fn a_queued_login_records_its_generation_when_its_turn_comes() {
+    let rig = Rig::with(|c| match c {
+        NetCall::Stop { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    let config = tailnet("t");
+    rig.put(config.clone());
+    let first = rig
+        .net
+        .login_begin("t", 1, config.prepared(), Secret::default());
+    assert_eq!(within(first).await, Ok(String::new()));
+    let login = |attempt, key: &str| {
+        let net = rig.net.clone();
+        let prepared = config.prepared();
+        let key = Secret::new(key);
+        tokio::spawn(async move { net.login_begin("t", attempt, prepared, key).await })
+    };
+    let switching = login(2, "key");
+    let stop = rig.next(is("Stop")).await;
+    let next = login(3, "");
+    rig.settle().await;
+    rig.bridge.reply(stop, NetReply::Done);
+    assert_eq!(within(switching).await.unwrap(), Ok(String::new()));
+    assert_eq!(within(next).await.unwrap(), Ok(String::new()));
+    // An attempt that already ended is cancelled at its turn.
+    rig.net.login_end("t", 4);
+    assert_eq!(within(login(4, "")).await.unwrap(), Err(NetCode::Cancelled));
+}
+
+/// The login fetches a URL once the node needs one, and logs an expired
+/// node out before asking again.
+#[tokio::test(start_paused = true)]
+async fn a_login_fetches_its_url_or_logs_an_expired_node_out_first() {
+    let rig = Rig::new().await;
+    let config = tailnet("t");
+    rig.put(config.clone());
+    rig.set_policy(|c| match c {
+        NetCall::Status { .. } => Some(node("NeedsLogin", false)),
+        NetCall::LoginUrl { .. } => Some(NetReply::Text("https://login.example/a".into())),
+        c => routine(c),
+    });
+    let url = rig
+        .net
+        .login_begin("t", 1, config.prepared(), Secret::default());
+    assert_eq!(within(url).await, Ok("https://login.example/a".into()));
+    // Running with a key already past its expiry.
+    let statuses = Arc::new(AtomicUsize::new(0));
+    let seen = statuses.clone();
+    rig.set_policy(move |c| match c {
+        NetCall::Status { .. } => Some(if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            NetReply::Json(r#"{"state":"Running","keyExpiry":1,"haveNodeKey":true}"#.into())
+        } else {
+            node("NeedsLogin", true)
+        }),
+        NetCall::LoginUrl { .. } => Some(NetReply::Text("https://login.example/b".into())),
+        c => routine(c),
+    });
+    let url = rig
+        .net
+        .login_begin("t", 2, config.prepared(), Secret::default());
+    assert_eq!(within(url).await, Ok("https://login.example/b".into()));
+    assert_eq!(rig.count(is("Logout")), 1);
+    assert_eq!(rig.count(is("LoginUrl")), 2);
+    // A stored record that no longer matches what was prepared is refused.
+    let mut moved = config.clone();
+    moved.revision = 2;
+    rig.put(moved);
+    let url = rig
+        .net
+        .login_begin("t", 3, config.prepared(), Secret::default());
+    assert_eq!(within(url).await, Err(NetCode::RouteChanged));
+}
+
+/// B1: starting and opening a ticket are never split by an idle stop; a
+/// reclaim for another network's start leaves a node with a login hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b1_reclaim_never_lands_between_start_and_ticket() {
+    let rig = Rig::with(|c| match c {
+        NetCall::StartProxy { .. } => None,
+        // The connection through `p` keeps a lease in the bridge.
+        NetCall::Leases { .. } => Some(NetReply::Count(1)),
+        c => manual_open(c),
+    })
+    .await;
+    let config = tailnet("t");
+    rig.put(config.clone());
+    rig.put(proxy("p", 1));
+    rig.put(proxy("q", 1));
+    // `t` waits for its browser login.
+    let url = rig
+        .net
+        .login_begin("t", 1, config.prepared(), Secret::default());
+    assert_eq!(within(url).await, Ok(String::new()));
+    // `p` starts; meanwhile ticks and a reclaim run.
+    let dialing = rig.spawn_dial("p", 10);
+    let start = rig.next(is("StartProxy")).await;
+    let reclaiming = {
+        let rt = rig.net.runtime().unwrap();
+        tokio::spawn(async move { super::reap::reclaim(&rt, "q").await })
+    };
+    for actor in rig.net.runtime().unwrap().actors() {
+        let _ = actor.now.send(super::actor::Now::Tick);
+    }
+    rig.bridge.reply(start, NetReply::Done);
+    let open = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(open, dial("p"));
+    within(dialing).await.unwrap().unwrap().complete(true);
+    within(reclaiming).await.unwrap();
+    let order: Vec<&str> = trail(&rig, &[])
+        .into_iter()
+        .filter(|n| matches!(*n, "StartProxy" | "OpenDial" | "Stop"))
+        .collect();
+    assert_eq!(order, ["StartProxy", "OpenDial"]);
+    // `q` finds no room: the reclaim leaves `t` alone, and `q` is busy.
+    rig.set_policy(|c| match c {
+        NetCall::StartProxy { instance, .. } if instance.contains("-") => Some(NetReply::Error {
+            raw: r#"{"code":"LIMIT","detail":"16"}"#.into(),
+        }),
+        c => manual_open(c),
+    });
+    assert_eq!(within(rig.dial("q", 11)).await.unwrap_err(), NetCode::Busy);
+    assert_eq!(
+        rig.count(|c| matches!(c, NetCall::Stop { instance } if instance == "t")),
+        0
+    );
+}
+
+/// B2: a revocation takes effect before a start returns: its waiter is not
+/// given the result, but the late success is registered and then stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b2_a_start_that_returns_after_revocation_is_still_stopped() {
+    let rig = Rig::with(|c| match c {
+        NetCall::StartProxy { .. } => None,
+        c => manual_open(c),
+    })
+    .await;
+    rig.put(proxy("p", 1));
+    let dialing = rig.spawn_dial("p", 10);
+    let start = rig.next(is("StartProxy")).await;
+    let retiring = rig.spawn_retire("p", true);
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    rig.bridge.reply(start, NetReply::Done);
+    assert_eq!(
+        within(retiring).await.unwrap(),
+        Retired::Cleared { logged_out: true }
+    );
+    assert_eq!(rig.count(is("Stop")), 1);
+    assert_eq!(rig.count(is("OpenDial")), 0);
+}
+
+/// E6 (slots): held relays occupy no call slot; with every normal slot in
+/// use a return still goes out on its own channel, and a later normal call
+/// waits for a slot instead of failing.
+#[tokio::test(start_paused = true)]
+async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
+    let rig = Rig::with(manual_open).await;
+    rig.put(proxy("p", 1));
+    let used = |rig: &Rig| {
+        rig.net
+            .runtime()
+            .unwrap()
+            .table
+            .lock()
+            .unwrap()
+            .used(Channel::Normal)
+    };
+    let relay = |rig: &Rig, holder: u64| {
+        let net = rig.net.clone();
+        let grant = rig.grant("p");
+        let mut route = rig.route("p");
+        let holder = rig.holder(holder, HolderKind::Guard);
+        tokio::spawn(async move {
+            net.open_relay(holder, grant, "100.64.0.9".into(), &mut route)
+                .await
+        })
+    };
+    let mut relays = Vec::new();
+    for n in 0..9 {
+        let opening = relay(&rig, 100 + n);
+        let open = rig.next(is("OpenRelay")).await;
+        rig.bridge.reply(open, NetReply::Port(40000 + n as u16));
+        relays.push(within(opening).await.unwrap().unwrap());
+        rig.settle().await;
+        assert_eq!(used(&rig), 0);
+    }
+    let started = rig
+        .net
+        .start_relay(&relays[8], 60001, Secret::new("k"))
+        .await;
+    assert_eq!(started, Ok(()));
+    // Every normal slot taken by tickets being opened.
+    let lease = {
+        let dialing = rig.spawn_dial("p", 200);
+        let open = rig.next(is("OpenDial")).await;
+        rig.bridge.reply(open, dial("spare"));
+        within(dialing).await.unwrap().unwrap()
+    };
+    let mut pending = Vec::new();
+    for n in 0..8 {
+        pending.push(rig.spawn_dial("p", 300 + n));
+    }
+    rig.settle().await;
+    assert_eq!(used(&rig), 8);
+    assert_eq!(rig.count(is("OpenDial")), 9);
+    // A return goes out regardless; a ninth opening waits for a slot.
+    drop(lease);
+    rig.seen(1, is("CancelDial")).await;
+    let waiting = rig.spawn_dial("p", 400);
+    rig.settle().await;
+    assert_eq!(rig.count(is("OpenDial")), 9);
+    let first = rig.next(is("OpenDial")).await;
+    rig.bridge.reply(first, dial("first"));
+    let tenth = rig.seen(10, is("OpenDial")).await;
+    assert_ne!(first, tenth);
+    rig.bridge.reply(tenth, dial("tenth"));
+    within(waiting).await.unwrap().unwrap();
+    for dialing in pending {
+        dialing.abort();
+    }
 }

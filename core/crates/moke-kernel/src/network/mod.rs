@@ -2,13 +2,991 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The network runtime: one executor per network owns its state machine,
-//! instances and retirement; a coordinator holds the responsibility and
-//! holder tables, call quotas, ticks and recovery rounds. Calls into the
-//! network bridge go through [bridge::NetBridge].
+//! instances, responsibility records and retirement; the runtime shares
+//! call slots, holders, ticks, recovery rounds and the path sequence. Calls
+//! into the network bridge go through [bridge::NetBridge]. Callers read the
+//! stored network outside the executors, which never wait for storage or
+//! for each other.
 
+pub(crate) mod actor;
 pub mod bridge;
+pub mod due;
 pub mod fake;
+mod login;
+mod reap;
+mod retire;
 pub mod scope;
+
+pub use due::{Holder, HolderKind, Lease, RelayLease};
+
+use crate::clock::Clock;
+use crate::control::{Admission, OperationId};
+use actor::{ActorRef, Now, Op, Use, UseOp, UseReply};
+use bridge::{NetBridge, Secret};
+use moke_domain::network::codes::{NetCode, NetError};
+use moke_domain::network::devices::{Device, parse_devices};
+use moke_domain::network::machine::{Completion, Marker, NetKind, NodeState, Prepared};
+use scope::{GoScope, ScopeHold};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What a route binds a network to, without credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Tailnet {
+        control: String,
+    },
+    Proxy {
+        kind: String,
+        host: String,
+        port: u16,
+    },
+}
+
+/// The authority an operation runs under: the network of the route it was
+/// checked against, and the lineage of the view that check read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub network: String,
+    pub revision: i32,
+    pub binding: Binding,
+    pub epoch: u64,
+    pub lineage: u64,
+}
+
+impl Grant {
+    /// The same network, revision, binding and epoch; only the lineage may differ.
+    fn same(&self, other: &Self) -> bool {
+        self.network == other.network
+            && self.revision == other.revision
+            && self.binding == other.binding
+            && self.epoch == other.epoch
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setup {
+    Tailnet {
+        control: String,
+        device_name: String,
+        invalid_control: bool,
+    },
+    Proxy {
+        kind: String,
+        host: String,
+        port: u16,
+        username: Secret,
+        password: Secret,
+        ca: String,
+    },
+}
+
+/// A stored network record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub network: String,
+    pub revision: i32,
+    pub epoch: u64,
+    pub setup: Setup,
+}
+
+impl Config {
+    pub fn kind(&self) -> NetKind {
+        match self.setup {
+            Setup::Tailnet { .. } => NetKind::Tailnet,
+            Setup::Proxy { .. } => NetKind::Proxy,
+        }
+    }
+
+    pub fn binding(&self) -> Binding {
+        match &self.setup {
+            Setup::Tailnet { control, .. } => Binding::Tailnet {
+                control: control.clone(),
+            },
+            Setup::Proxy {
+                kind, host, port, ..
+            } => Binding::Proxy {
+                kind: kind.clone(),
+                host: host.clone(),
+                port: *port,
+            },
+        }
+    }
+
+    pub fn control(&self) -> Option<&str> {
+        match &self.setup {
+            Setup::Tailnet { control, .. } => Some(control),
+            Setup::Proxy { .. } => None,
+        }
+    }
+
+    /// This record is what `grant` was checked against.
+    pub fn grants(&self, grant: &Grant) -> bool {
+        self.network == grant.network
+            && self.revision == grant.revision
+            && self.epoch == grant.epoch
+            && self.binding() == grant.binding
+    }
+
+    /// The grant of an operation that is not bound to a host.
+    pub fn grant(&self, lineage: u64) -> Grant {
+        Grant {
+            network: self.network.clone(),
+            revision: self.revision,
+            binding: self.binding(),
+            epoch: self.epoch,
+            lineage,
+        }
+    }
+
+    /// What a login prepared against this record must equal.
+    pub fn prepared(&self) -> Prepared {
+        let (control, invalid_control) = match &self.setup {
+            Setup::Tailnet {
+                control,
+                invalid_control,
+                ..
+            } => (control.clone(), *invalid_control),
+            Setup::Proxy { .. } => (String::new(), false),
+        };
+        Prepared {
+            network: self.network.clone(),
+            revision: self.revision,
+            epoch: self.epoch,
+            tailnet: self.kind() == NetKind::Tailnet,
+            control,
+            invalid_control,
+        }
+    }
+}
+
+/// Reads stored network records.
+pub trait Catalog: Send + Sync + 'static {
+    /// The record of `network` and the lineage of the view it was read from;
+    /// `None` when there is no such record or it cannot be read.
+    fn read(&self, network: &str) -> Boxed<'_, Option<(Config, u64)>>;
+}
+
+/// No record is readable.
+pub struct NoCatalog;
+
+impl Catalog for NoCatalog {
+    fn read(&self, _: &str) -> Boxed<'_, Option<(Config, u64)>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Reviews the whole route of a host-bound operation again from an
+/// authoritative view.
+pub trait Review: Send {
+    /// The route's grant with the lineage of the view reviewed, or why the
+    /// route changed.
+    fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>>;
+}
+
+/// Reviews by reading the stored record again: for operations that are not
+/// bound to a host.
+struct CatalogReview<'a> {
+    catalog: &'a dyn Catalog,
+    grant: Grant,
+}
+
+impl Review for CatalogReview<'_> {
+    fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>> {
+        Box::pin(async move {
+            match self.catalog.read(&self.grant.network).await {
+                Some((config, lineage)) if config.grants(&self.grant) => Ok(config.grant(lineage)),
+                _ => Err(NetCode::RouteChanged),
+            }
+        })
+    }
+}
+
+/// How a retirement ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retired {
+    Cleared {
+        logged_out: bool,
+    },
+    /// Still in progress; ticks carry it on.
+    Unfinished,
+    /// The network's bridge state is unknown until the process restarts.
+    Failed,
+    /// Nothing to retire.
+    Absent,
+}
+
+/// What a network looks like now, without waiting for the bridge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub network: String,
+    pub running: bool,
+    pub marker: Marker,
+    pub expired: bool,
+    pub leases: u32,
+    pub state: Option<NodeState>,
+    pub fault: bool,
+    pub retiring: bool,
+    pub completed: Option<Completion>,
+}
+
+impl Live {
+    fn new(network: &str) -> Self {
+        Self {
+            network: network.into(),
+            running: false,
+            marker: Marker::Unread,
+            expired: false,
+            leases: 0,
+            state: None,
+            fault: false,
+            retiring: false,
+            completed: None,
+        }
+    }
+}
+
+/// What the runtime needs from the platform at binding.
+pub struct Bind {
+    pub root: OperationId,
+    pub bridge: Arc<dyn NetBridge>,
+    pub catalog: Arc<dyn Catalog>,
+    pub clock: Arc<dyn Clock>,
+    pub lineage: Arc<AtomicU64>,
+    pub handle: Handle,
+    /// The device model, for generated device names.
+    pub model: String,
+    /// The kernel's instance number, from which proxy instance IDs derive.
+    pub instance: u64,
+}
+
+/// Stops the network's admissions until dropped.
+pub struct Fence {
+    to: Option<mpsc::UnboundedSender<Now>>,
+}
+
+impl Drop for Fence {
+    fn drop(&mut self) {
+        if let Some(to) = self.to.take() {
+            let _ = to.send(Now::Fence(false));
+        }
+    }
+}
+
+/// The application's network runtime; unbound until a network root opens.
+#[derive(Clone)]
+pub struct Network {
+    hub: Arc<Hub>,
+}
+
+struct Hub {
+    scope: GoScope,
+    bound: Mutex<Option<Arc<Runtime>>>,
+    last: Mutex<Option<OperationId>>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self::with_scope(GoScope::process_scope())
+    }
+}
+
+/// Retries after a stale view or lineage, the first review included.
+const REVIEWS: u32 = 3;
+/// How long [Network::finish] tries before it reports that it is not done.
+const FINISH_BUDGET: Duration = Duration::from_secs(5);
+
+impl Network {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_scope(scope: GoScope) -> Self {
+        Self {
+            hub: Arc::new(Hub {
+                scope,
+                bound: Mutex::new(None),
+                last: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// Binds the runtime to a network root. Returns at once; cleaning up
+    /// what an earlier process left runs in the background, and every start
+    /// waits for its listing.
+    pub fn open(&self, bind: Bind) -> Admission {
+        let mut bound = self.hub.bound.lock().unwrap();
+        if bind.root.serial == 0 || bind.root.serial >= 1 << 63 {
+            return Admission::Invalid;
+        }
+        if bound.is_some() {
+            return Admission::Busy;
+        }
+        let mut last = self.hub.last.lock().unwrap();
+        if last.is_some_and(|l| bind.root.serial <= l.serial) {
+            return Admission::Retired;
+        }
+        let Some(hold) = self.hub.scope.take() else {
+            return Admission::Busy;
+        };
+        *last = Some(bind.root);
+        *bound = Some(Runtime::start(bind, hold));
+        Admission::Accepted
+    }
+
+    fn runtime(&self) -> Option<Arc<Runtime>> {
+        self.hub.bound.lock().unwrap().clone()
+    }
+
+    fn bound(&self, root: OperationId) -> Option<Arc<Runtime>> {
+        self.runtime().filter(|rt| rt.root == root)
+    }
+
+    /// Stops new admissions from outside: tickets, relays, logins, device
+    /// lists. Retirements the storage flows start go on.
+    pub fn seal(&self, root: OperationId) -> bool {
+        self.bound(root).inspect(|rt| rt.seal()).is_some()
+            || self.hub.last.lock().unwrap().is_some_and(|l| l == root)
+    }
+
+    /// Stops every admission, waits for every record to settle and every
+    /// instance to stop, and only then gives the process scope back.
+    /// `false` while anything is left; the binding stays and this may be
+    /// called again.
+    pub async fn finish(&self, root: OperationId) -> bool {
+        let Some(rt) = self.bound(root) else {
+            return self.hub.last.lock().unwrap().is_some_and(|l| l == root);
+        };
+        if !rt.finish().await {
+            return false;
+        }
+        let mut bound = self.hub.bound.lock().unwrap();
+        if bound.as_ref().is_some_and(|b| Arc::ptr_eq(b, &rt)) {
+            *bound = None;
+        }
+        drop(bound);
+        rt.release();
+        true
+    }
+
+    /// The network paths changed.
+    pub fn path_changed(&self) {
+        if let Some(rt) = self.runtime() {
+            rt.path_changed();
+        }
+    }
+
+    /// A monotonic path sequence; `None` while unbound.
+    pub fn paths(&self) -> Option<watch::Receiver<u64>> {
+        self.runtime().map(|rt| rt.paths.subscribe())
+    }
+
+    /// Waits for the recovery round after a resume to check these networks:
+    /// `true` when every instance of the network was sampled.
+    pub async fn resumed(&self, ids: Vec<String>) -> Vec<bool> {
+        match self.runtime() {
+            Some(rt) => rt.resumed(ids).await,
+            None => vec![false; ids.len()],
+        }
+    }
+
+    /// Each network as it is now. With `refresh`, unread login markers are
+    /// read and running nodes sampled first.
+    pub async fn live(&self, ids: Vec<String>, refresh: bool) -> Vec<Live> {
+        match self.runtime() {
+            Some(rt) => rt.live(ids, refresh).await,
+            None => ids.iter().map(|id| Live::new(id)).collect(),
+        }
+    }
+
+    /// The devices a tailnet node sees.
+    pub async fn devices(&self, id: &str) -> Result<Vec<Device>, NetCode> {
+        self.runtime().ok_or(NetCode::Internal)?.devices(id).await
+    }
+
+    /// Starts a login attempt prepared by the storage step whose result was
+    /// `prepared`; the URL to open, empty when there is none.
+    pub async fn login_begin(
+        &self,
+        id: &str,
+        attempt: u64,
+        prepared: Prepared,
+        auth_key: Secret,
+    ) -> Result<String, NetCode> {
+        self.runtime()
+            .ok_or(NetCode::Internal)?
+            .login_begin(id, attempt, prepared, auth_key)
+            .await
+    }
+
+    /// Ends login attempt `attempt` and every earlier one. Need not wait.
+    pub fn login_end(&self, id: &str, attempt: u64) {
+        if let Some(rt) = self.runtime()
+            && let Ok(actor) = rt.actor(id)
+        {
+            let _ = actor.now.send(Now::LoginEnd { attempt });
+        }
+    }
+
+    /// Revokes the network and retires its identity: `local_only` skips the
+    /// logout. Resumes a retirement already under way. `config` is the
+    /// stored record, if any, which a temporary start for the logout needs.
+    pub async fn retire(
+        &self,
+        id: &str,
+        config: Option<Config>,
+        epoch: u64,
+        local_only: bool,
+    ) -> Retired {
+        let Some(rt) = self.runtime() else {
+            return Retired::Unfinished;
+        };
+        rt.retire(id, config, epoch, local_only).await
+    }
+
+    /// Stops admissions to `id` until the returned fence drops.
+    pub fn fence(&self, id: &str) -> Fence {
+        let to = self
+            .runtime()
+            .and_then(|rt| rt.actor(id).ok())
+            .map(|actor| actor.now);
+        if let Some(to) = &to {
+            let _ = to.send(Now::Fence(true));
+        }
+        Fence { to }
+    }
+
+    /// A dial ticket through the network of `grant` for `holder`.
+    pub async fn open_dial(
+        &self,
+        holder: Holder,
+        grant: Grant,
+        file_root: Option<u64>,
+        review: &mut dyn Review,
+    ) -> Result<Lease, NetCode> {
+        let rt = self.runtime().ok_or(NetCode::Internal)?;
+        match rt
+            .using(Use::Dial { file_root }, Some(holder), grant, review)
+            .await?
+        {
+            UseReply::Dial(lease) => Ok(lease),
+            _ => Err(NetCode::Internal),
+        }
+    }
+
+    /// A datagram relay through the network of `grant` to `target`.
+    pub async fn open_relay(
+        &self,
+        holder: Holder,
+        grant: Grant,
+        target: String,
+        review: &mut dyn Review,
+    ) -> Result<RelayLease, NetCode> {
+        let rt = self.runtime().ok_or(NetCode::Internal)?;
+        match rt
+            .using(Use::Relay { target }, Some(holder), grant, review)
+            .await?
+        {
+            UseReply::Relay(lease) => Ok(lease),
+            _ => Err(NetCode::Internal),
+        }
+    }
+
+    /// Starts relaying to the server's `port`; `key` authenticates its packets.
+    pub async fn start_relay(
+        &self,
+        relay: &RelayLease,
+        port: u16,
+        key: Secret,
+    ) -> Result<(), NetCode> {
+        let (tx, rx) = oneshot::channel();
+        relay
+            .ops
+            .try_send(Op::StartRelay {
+                due: relay.due,
+                port,
+                key,
+                reply: tx,
+            })
+            .map_err(|_| NetCode::Busy)?;
+        rx.await.unwrap_or(Err(NetCode::Cancelled))
+    }
+
+    /// The literal address of `host` inside the network of `grant`.
+    pub async fn resolve(
+        &self,
+        grant: Grant,
+        host: &str,
+        port: u16,
+        review: &mut dyn Review,
+    ) -> Result<String, NetCode> {
+        let rt = self.runtime().ok_or(NetCode::Internal)?;
+        let target = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        match rt
+            .using(Use::Resolve { target }, None, grant, review)
+            .await?
+        {
+            UseReply::Text(text) => {
+                let address = text.rsplit_once(':').map_or(text.as_str(), |(a, _)| a);
+                Ok(address.trim_start_matches('[').trim_end_matches(']').into())
+            }
+            _ => Err(NetCode::Internal),
+        }
+    }
+
+    /// Why the dial through `lease` failed, as the bridge recorded it for
+    /// this ticket.
+    pub async fn dial_error(&self, lease: &Lease) -> Option<NetError> {
+        let rt = self.runtime()?;
+        let actor = rt.actor(&lease.network).ok()?;
+        let (tx, rx) = oneshot::channel();
+        actor
+            .ops
+            .try_send(Op::DialError {
+                username: lease.username.clone(),
+                generation: lease.generation,
+                reply: tx,
+            })
+            .ok()?;
+        rx.await.ok().flatten()
+    }
+
+    /// `root` registers no new record from now on; its registered records
+    /// are revoked.
+    pub fn seal_holder(&self, root: OperationId) {
+        if let Some(rt) = self.runtime() {
+            rt.table.lock().unwrap().seal(root);
+            for actor in rt.actors() {
+                let _ = actor.now.send(Now::Seal { root });
+            }
+        }
+    }
+
+    /// Waits up to `limit` for `root` to have no record outstanding.
+    pub async fn settled(&self, root: OperationId, limit: Duration) -> bool {
+        let Some(rt) = self.runtime() else {
+            return true;
+        };
+        let mut changed = rt.table.lock().unwrap().watch();
+        let wait = async {
+            loop {
+                if rt.table.lock().unwrap().settled(root) {
+                    return;
+                }
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(limit, wait).await.is_ok()
+    }
+}
+
+/// The runtime of one binding.
+pub(crate) struct Runtime {
+    pub(crate) root: OperationId,
+    pub(crate) bridge: Arc<dyn NetBridge>,
+    pub(crate) catalog: Arc<dyn Catalog>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) lineage: Arc<AtomicU64>,
+    pub(crate) handle: Handle,
+    pub(crate) model: String,
+    pub(crate) instance: u64,
+    pub(crate) table: Mutex<Table>,
+    actors: Mutex<HashMap<String, ActorRef>>,
+    due: AtomicU64,
+    op: AtomicU64,
+    /// The retire directory has been listed since binding.
+    pub(crate) listed: watch::Sender<bool>,
+    sealed: AtomicBool,
+    closing: AtomicBool,
+    pub(crate) paths: watch::Sender<u64>,
+    pub(crate) rounds: Mutex<reap::Rounds>,
+    pub(crate) round_done: watch::Sender<u64>,
+    pub(crate) hub: mpsc::UnboundedSender<reap::HubMsg>,
+    scope: Mutex<Option<ScopeHold>>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+use due::Table;
+
+impl Runtime {
+    fn start(bind: Bind, hold: ScopeHold) -> Arc<Self> {
+        let (hub, hub_rx) = mpsc::unbounded_channel();
+        let rt = Arc::new(Self {
+            root: bind.root,
+            bridge: bind.bridge,
+            catalog: bind.catalog,
+            clock: bind.clock,
+            lineage: bind.lineage,
+            handle: bind.handle,
+            model: bind.model,
+            instance: bind.instance,
+            table: Mutex::new(Table::default()),
+            actors: Mutex::new(HashMap::new()),
+            due: AtomicU64::new(1),
+            op: AtomicU64::new(1),
+            listed: watch::Sender::new(false),
+            sealed: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            paths: watch::Sender::new(0),
+            rounds: Mutex::default(),
+            round_done: watch::Sender::new(0),
+            hub,
+            scope: Mutex::new(Some(hold)),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
+        rt.tasks.lock().unwrap().push(task);
+        rt
+    }
+
+    pub(crate) fn next_due(&self) -> u64 {
+        self.due.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn sample(&self) -> crate::clock::Sample {
+        self.clock.sample()
+    }
+
+    pub(crate) fn lineage(&self) -> u64 {
+        self.lineage.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn listed(&self) -> bool {
+        *self.listed.borrow()
+    }
+
+    pub(crate) fn admitting(&self) -> bool {
+        !self.sealed.load(Ordering::SeqCst) && !self.closing.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    fn seal(&self) {
+        self.sealed.store(true, Ordering::SeqCst);
+    }
+
+    fn release(&self) {
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+        if let Some(hold) = self.scope.lock().unwrap().take() {
+            hold.release();
+        }
+    }
+
+    pub(crate) fn actors(&self) -> Vec<ActorRef> {
+        self.actors.lock().unwrap().values().cloned().collect()
+    }
+
+    pub(crate) fn actors_by_id(&self) -> Vec<(String, ActorRef)> {
+        self.actors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, a)| (id.clone(), a.clone()))
+            .collect()
+    }
+
+    /// The executor of `id`, started on first use.
+    pub(crate) fn actor(self: &Arc<Self>, id: &str) -> Result<ActorRef, NetCode> {
+        if !valid_id(id) {
+            return Err(NetCode::InvalidArgument);
+        }
+        let mut actors = self.actors.lock().unwrap();
+        if let Some(actor) = actors.get(id) {
+            return Ok(actor.clone());
+        }
+        let (actor, task) = actor::spawn(self.clone(), id.into());
+        self.tasks.lock().unwrap().push(task);
+        actors.insert(id.into(), actor.clone());
+        Ok(actor)
+    }
+
+    pub(crate) fn path_changed(&self) {
+        self.paths.send_modify(|v| *v += 1);
+        for actor in self.actors() {
+            let _ = actor.now.send(Now::PathChanged);
+        }
+    }
+
+    async fn finish(self: &Arc<Self>) -> bool {
+        self.closing.store(true, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + FINISH_BUDGET;
+        let mut pause = Duration::from_millis(50);
+        loop {
+            let mut done = self.table.lock().unwrap().idle();
+            for actor in self.actors() {
+                let (tx, rx) = oneshot::channel();
+                let _ = actor.now.send(Now::Finish { reply: tx });
+                done &= rx.await.unwrap_or(false);
+            }
+            if done {
+                return true;
+            }
+            if tokio::time::Instant::now() + pause > deadline {
+                return false;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(500));
+        }
+    }
+
+    async fn resumed(self: &Arc<Self>, ids: Vec<String>) -> Vec<bool> {
+        let round = reap::begin_round(self);
+        let mut done = self.round_done.subscribe();
+        loop {
+            if let Some(results) = reap::round_results(self, round, &ids) {
+                return results;
+            }
+            if done.changed().await.is_err() {
+                return vec![false; ids.len()];
+            }
+        }
+    }
+
+    async fn live(self: &Arc<Self>, ids: Vec<String>, refresh: bool) -> Vec<Live> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let existing = self.actors.lock().unwrap().get(&id).cloned();
+            if !refresh {
+                out.push(existing.map_or_else(|| Live::new(&id), |a| a.live.borrow().clone()));
+                continue;
+            }
+            let config = self.catalog.read(&id).await.map(|(c, _)| c);
+            let actor = match (existing, &config) {
+                (Some(a), _) => a,
+                (None, Some(_)) => match self.actor(&id) {
+                    Ok(a) => a,
+                    Err(_) => {
+                        out.push(Live::new(&id));
+                        continue;
+                    }
+                },
+                (None, None) => {
+                    out.push(Live::new(&id));
+                    continue;
+                }
+            };
+            let (tx, rx) = oneshot::channel();
+            let _ = actor.now.send(Now::Refresh { config, reply: tx });
+            out.push(rx.await.unwrap_or_else(|_| actor.live.borrow().clone()));
+        }
+        out
+    }
+
+    async fn devices(self: &Arc<Self>, id: &str) -> Result<Vec<Device>, NetCode> {
+        let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
+        if config.kind() != NetKind::Tailnet {
+            return Err(NetCode::InvalidArgument);
+        }
+        let grant = config.grant(lineage);
+        let mut review = CatalogReview {
+            catalog: &*self.catalog,
+            grant: grant.clone(),
+        };
+        match self.using(Use::Peers, None, grant, &mut review).await? {
+            UseReply::Text(json) => parse_devices(&json).ok_or(NetCode::Internal),
+            _ => Err(NetCode::Internal),
+        }
+    }
+
+    async fn login_begin(
+        self: &Arc<Self>,
+        id: &str,
+        attempt: u64,
+        prepared: Prepared,
+        auth_key: Secret,
+    ) -> Result<String, NetCode> {
+        if !self.admitting() {
+            return Err(NetCode::Busy);
+        }
+        let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
+        moke_domain::network::machine::check_prepared(&prepared, &config.prepared())?;
+        let actor = self.actor(id)?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        actor
+            .ops
+            .try_send(Op::Login(login::LoginOp {
+                attempt,
+                prepared: prepared.clone(),
+                auth_key,
+                config,
+                lineage,
+                reply: tx,
+            }))
+            .map_err(|_| NetCode::Busy)?;
+        let mut reviews = 0;
+        while let Some(reply) = rx.recv().await {
+            match reply {
+                login::LoginReply::Review => {
+                    reviews += 1;
+                    let fresh = match self.catalog.read(id).await {
+                        Some((config, lineage)) if reviews <= REVIEWS => {
+                            moke_domain::network::machine::check_prepared(
+                                &prepared,
+                                &config.prepared(),
+                            )
+                            .map(|_| lineage)
+                        }
+                        Some(_) => Err(NetCode::Busy),
+                        None => Err(NetCode::RouteChanged),
+                    };
+                    let _ = actor.now.send(Now::LoginReviewed { attempt, fresh });
+                }
+                login::LoginReply::Done(result) => return result,
+            }
+        }
+        Err(NetCode::Cancelled)
+    }
+
+    async fn retire(
+        self: &Arc<Self>,
+        id: &str,
+        config: Option<Config>,
+        epoch: u64,
+        local_only: bool,
+    ) -> Retired {
+        if self.closing() {
+            return Retired::Unfinished;
+        }
+        let Ok(actor) = self.actor(id) else {
+            return Retired::Absent;
+        };
+        let (tx, rx) = oneshot::channel();
+        let _ = actor.now.send(Now::Retire {
+            config,
+            epoch,
+            local_only,
+            reply: tx,
+        });
+        rx.await.unwrap_or(Retired::Unfinished)
+    }
+
+    /// Runs a use of the network: admission, start, readiness, the call and
+    /// its delivery, reviewing the route whenever its lineage moved.
+    async fn using(
+        self: &Arc<Self>,
+        what: Use,
+        holder: Option<Holder>,
+        grant: Grant,
+        review: &mut dyn Review,
+    ) -> Result<UseReply, NetCode> {
+        if !self.admitting() {
+            return Err(NetCode::Busy);
+        }
+        let actor = self.actor(&grant.network)?;
+        let op = self.op.fetch_add(1, Ordering::Relaxed);
+        let _leave = Leave {
+            to: actor.now.clone(),
+            op,
+        };
+        let mut grant = grant;
+        let mut reviews = 0;
+        let mut reclaimed = false;
+        let stale = async |grant: &mut Grant, review: &mut dyn Review, reviews: &mut u32| {
+            *reviews += 1;
+            if *reviews > REVIEWS {
+                return Err(NetCode::Busy);
+            }
+            let fresh = review.review().await?;
+            if !fresh.same(grant) {
+                return Err(NetCode::RouteChanged);
+            }
+            *grant = fresh;
+            Ok(())
+        };
+        'submit: loop {
+            let Some((config, lineage)) = self.catalog.read(&grant.network).await else {
+                return Err(NetCode::RouteChanged);
+            };
+            if lineage != grant.lineage || !config.grants(&grant) {
+                stale(&mut grant, review, &mut reviews).await?;
+                continue;
+            }
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            actor
+                .ops
+                .try_send(Op::Use(UseOp {
+                    op,
+                    what: what.clone(),
+                    grant: grant.clone(),
+                    config,
+                    holder: holder.clone(),
+                    reply: tx,
+                }))
+                .map_err(|_| NetCode::Busy)?;
+            while let Some(reply) = rx.recv().await {
+                match reply {
+                    UseReply::Stale => {
+                        stale(&mut grant, review, &mut reviews).await?;
+                        continue 'submit;
+                    }
+                    UseReply::Limit => {
+                        if reclaimed {
+                            return Err(NetCode::Busy);
+                        }
+                        reclaimed = true;
+                        reap::reclaim(self, &grant.network).await;
+                        continue 'submit;
+                    }
+                    UseReply::Review { round } => {
+                        let fresh = review.review().await?;
+                        if !fresh.same(&grant) {
+                            return Err(NetCode::RouteChanged);
+                        }
+                        grant = fresh.clone();
+                        let _ = actor.now.send(Now::Reviewed {
+                            op,
+                            round,
+                            grant: fresh,
+                        });
+                    }
+                    UseReply::Failed(code) => return Err(code),
+                    done => return Ok(done),
+                }
+            }
+            return Err(NetCode::Cancelled);
+        }
+    }
+}
+
+/// Tells the executor that the caller of `op` stopped waiting.
+struct Leave {
+    to: mpsc::UnboundedSender<Now>,
+    op: u64,
+}
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        let _ = self.to.send(Now::Left { op: self.op });
+    }
+}
+
+/// Network and instance IDs the bridge accepts and that name a file safely.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().any(|b| b != b'.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
 
 #[cfg(test)]
 mod tests;

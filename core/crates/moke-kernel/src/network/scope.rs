@@ -9,22 +9,32 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// An occupancy bit. Production uses [GoScope::process]; each test kernel
-/// gets its own.
+/// An occupancy bit. Production uses [GoScope::process_scope]; each test
+/// kernel gets its own.
 #[derive(Clone, Debug, Default)]
-pub struct GoScope(Arc<AtomicBool>);
+pub struct GoScope(Option<Arc<AtomicBool>>);
 
 static PROCESS: AtomicBool = AtomicBool::new(false);
 
 impl GoScope {
+    /// A scope of its own, for tests.
     pub fn new() -> Self {
-        Self::default()
+        Self(Some(Arc::default()))
+    }
+
+    /// The scope of this process.
+    pub fn process_scope() -> Self {
+        Self(None)
     }
 
     /// Takes the scope; `None` while another binding holds it.
     pub fn take(&self) -> Option<ScopeHold> {
-        self.claim(&self.0)
-            .then(|| ScopeHold(Some(Holder::Shared(self.0.clone()))))
+        match &self.0 {
+            None => Self::process(),
+            Some(bit) => self
+                .claim(bit)
+                .then(|| ScopeHold(Some(Holder::Shared(bit.clone())))),
+        }
     }
 
     /// The scope of this process.
