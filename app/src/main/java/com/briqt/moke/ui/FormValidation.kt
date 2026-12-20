@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.formControlUrl
 import com.briqt.moke.core.uniffi.formHost
 import com.briqt.moke.core.uniffi.formPort
 import com.briqt.moke.core.uniffi.formUsername
@@ -7,7 +8,6 @@ import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
-import java.net.URI
 import java.security.cert.CertificateFactory
 import java.util.Base64
 
@@ -33,14 +33,7 @@ internal object FormValidation {
             value.none { it in " /\\@\u0000\r\n" }
     }
 
-    fun controlUrl(text: String): Boolean {
-        val value = text.trim()
-        if (value.toByteArray(Charsets.UTF_8).size > 4096) return false
-        val uri = runCatching { URI(value) }.getOrNull() ?: return false
-        return uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.rawUserInfo == null &&
-            uri.rawQuery == null && uri.rawFragment == null &&
-            (uri.port == -1 || uri.port in 1..65535) && !uri.rawAuthority.endsWith(":")
-    }
+    fun controlUrl(text: String): Boolean = formControlUrl(text)
 
     fun deviceName(text: String, default: String): Boolean = text.trim().ifEmpty { default }.let { value ->
         value.toByteArray(Charsets.UTF_8).size in 1..63 && value.none { it in "\u0000\r\n\t ./\\" }

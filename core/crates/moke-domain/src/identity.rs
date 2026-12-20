@@ -24,28 +24,6 @@ pub(crate) fn address(raw: &str) -> String {
     }
 }
 
-fn control_url(raw: &str, parsed: Option<&RouteUriParts>) -> String {
-    let Some(uri) = parsed else {
-        return raw.trim_matches(whitespace).to_owned();
-    };
-    let scheme = uri.scheme.to_ascii_lowercase();
-    let mut result = format!("{scheme}://{}", address(&uri.host));
-    if !matches!(
-        (scheme.as_str(), uri.port),
-        (_, -1) | ("https", 443) | ("http", 80)
-    ) {
-        write!(result, ":{}", uri.port).unwrap();
-    }
-    if uri.path != "/" {
-        result.push_str(&uri.path);
-    }
-    if let Some(query) = &uri.query {
-        result.push('?');
-        result.push_str(query);
-    }
-    result
-}
-
 pub fn tmux_target_stamp(
     host: &RouteHost,
     jump: Option<&RouteHost>,
@@ -104,9 +82,8 @@ pub fn tmux_target_stamp(
                     field(&port.to_string());
                 }
                 RouteNetworkConfig::Tailscale {
-                    control_url: raw,
-                    parts,
-                } => field(&control_url(raw, parts.as_ref())),
+                    control_url: raw, ..
+                } => field(&crate::network::url::normalize(raw)),
             }
         } else {
             field("missing-network");

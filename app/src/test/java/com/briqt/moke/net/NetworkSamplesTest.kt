@@ -7,6 +7,7 @@ import com.briqt.moke.core.uniffi.RouteNetwork
 import com.briqt.moke.core.uniffi.RouteNetworkConfig
 import com.briqt.moke.core.uniffi.RouteUriParts
 import com.briqt.moke.core.uniffi.controlUrlHasPrivateParts
+import com.briqt.moke.core.uniffi.generatedDeviceName
 import com.briqt.moke.core.uniffi.tmuxTargetStamp
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
@@ -52,7 +53,7 @@ class NetworkSamplesTest {
             assertEquals(raw, row.getBoolean("form"), FormValidation.controlUrl(raw))
             val parts = uri?.let { u -> u.scheme?.let { s -> u.host?.let { RouteUriParts(s, it, u.port, u.rawPath.orEmpty(), u.rawQuery) } } }
             val route = NetworkEntry(id = "n", kind = NetworkKind.TAILSCALE, controlUrl = raw).summary().routeSpec().config
-            assertEquals(raw, if (private) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(raw, parts), route)
+            assertEquals(raw, if (private) RouteNetworkConfig.InvalidControl else RouteNetworkConfig.Tailscale(raw, null), route)
             // Without parts the address is compared trimmed and verbatim, so equal stamps mean equal normalized forms.
             assertEquals(raw, stamp(row.getString("normalized"), null), stamp(raw, parts))
         }
@@ -97,6 +98,13 @@ class NetworkSamplesTest {
         for (line in lines("device-names.jsonl")) {
             val row = JSONObject(line)
             assertEquals(line, row.getString("name"), defaultDeviceNameForModel(row.getString("model")))
+        }
+    }
+
+    @Test fun generatedDeviceNames() {
+        for (line in lines("device-names.jsonl")) {
+            val row = JSONObject(line)
+            assertEquals(line, row.getString("name"), generatedDeviceName(row.getString("model")))
         }
     }
 

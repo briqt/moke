@@ -10,6 +10,7 @@ import com.briqt.moke.BuildConfig
 import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.ProxyMaterial
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.generatedDeviceName
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.ProxyType
 import com.briqt.moke.go.netbridge.Netbridge
@@ -279,7 +280,7 @@ class NetworkManager(context: Context) {
         private const val IDLE_CHECK_S = 15L
 
         /** 默认本设备名：`moke-<机型>`，只留控制面接受的字符。 */
-        fun defaultDeviceName(): String = defaultDeviceNameForModel(android.os.Build.MODEL)
+        fun defaultDeviceName(): String = generatedDeviceName(android.os.Build.MODEL)
 
         /** Android 的系统 + 用户信任锚（AndroidCAStore），PEM。 */
         fun systemTrustAnchors(): String {

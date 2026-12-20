@@ -12,6 +12,7 @@ mod host_trust;
 mod kernel;
 mod legacy;
 mod lists;
+mod network;
 mod preview;
 mod restore;
 mod route;

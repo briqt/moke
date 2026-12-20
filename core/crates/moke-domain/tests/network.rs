@@ -132,6 +132,51 @@ fn device_listings_and_generated_names_match_the_samples() {
         assert_eq!(name, row["name"], "{row}");
         assert!(name.len() <= DEVICE_NAME_BYTES, "{row}");
     }
+    // A capital sigma lowercases by its context, here by the Unicode rule.
+    // The previous implementation used other context rules; the third column
+    // is what it produced. Only the choice between σ and ς differs, and both
+    // take two bytes, so the length limit cuts the same way.
+    let sigma = [
+        ("A1Σ", "moke-a1σ", "moke-a1ς"),
+        ("AΣ", "moke-aς", "moke-aς"),
+        ("A Σ", "moke-a-σ", "moke-a-σ"),
+        ("A-Σ", "moke-a-σ", "moke-a-ς"),
+        ("A_Σ", "moke-a-σ", "moke-a-ς"),
+        ("A.Σ", "moke-a-ς", "moke-a-ς"),
+        ("A:Σ", "moke-a-ς", "moke-a-σ"),
+        ("A'Σ", "moke-a-ς", "moke-a-ς"),
+        ("AΣ1B", "moke-aς1b", "moke-aσ1b"),
+        ("AΣ B", "moke-aς-b", "moke-aς-b"),
+        ("AΣ_B", "moke-aς-b", "moke-aσ-b"),
+        ("AΣ.B", "moke-aσ-b", "moke-aσ-b"),
+        ("1Σ", "moke-1σ", "moke-1σ"),
+        ("Σ", "moke-σ", "moke-ς"),
+        ("ΣΑΣ", "moke-σας", "moke-σας"),
+        ("Α1Σ2", "moke-α1σ2", "moke-α1ς2"),
+        ("AΣΣ", "moke-aσς", "moke-aσς"),
+        ("X3Σ", "moke-x3σ", "moke-x3ς"),
+        ("Ab12Σ", "moke-ab12σ", "moke-ab12ς"),
+        ("AΣ1", "moke-aς1", "moke-aς1"),
+    ];
+    let fold = |s: &str| s.replace('ς', "σ");
+    for (model, name, before) in sigma {
+        assert_eq!(default_device_name(model), name, "{model}");
+        assert_eq!(fold(name), fold(before), "{model}");
+        assert_eq!(name.len(), before.len(), "{model}");
+    }
+    // Characters Unicode counts as alphanumeric but the previous
+    // implementation did not (superscript and fraction digits, circled
+    // letters) are now kept; before, they became a dash, so `Model²` gave
+    // `moke-model`.
+    let kept = [
+        ("Model²", "moke-model²"),
+        ("Rev½", "moke-rev½"),
+        ("Xⓐ", "moke-xⓐ"),
+        ("A²B", "moke-a²b"),
+    ];
+    for (model, name) in kept {
+        assert_eq!(default_device_name(model), name, "{model}");
+    }
 }
 
 // ---- U4: state machine, responsibility records, outcomes, retirement, login ----
