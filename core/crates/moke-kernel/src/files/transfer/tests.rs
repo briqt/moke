@@ -181,6 +181,46 @@ impl Fixture {
         self.files.retry(1, "id", Some(approval), None);
     }
 
+    async fn cancel_replacement_at(
+        &self,
+        op: &'static str,
+        replacement: Option<Node>,
+    ) -> (Job, String, Duration) {
+        let (job, owner) = self.next(2);
+        let conn = connect_owned(&owner, &self.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let attempt = self.attempt(&job, &owner);
+        let before = self.fs.paths();
+        let next = self.fs.calls(op) + 1;
+        self.fs.hold(op);
+        let ((result, _), (tmp, cancelled)) = tokio::join!(
+            self.drive(Change::NewSource, attempt.execute(&*conn)),
+            async {
+                self.fs.entered(op, next).await;
+                let tmp = self
+                    .fs
+                    .paths()
+                    .into_iter()
+                    .find(|p| !before.contains(p))
+                    .unwrap();
+                if let Some(node) = replacement {
+                    assert!(
+                        matches!(self.fs.node(&tmp), Some(Node::File { bytes, mode:0o600, mtime:200 }) if bytes == fs::read(&self.path).unwrap())
+                    );
+                    self.fs.put(&tmp, node);
+                }
+                self.files
+                    .command(1, super::super::queue::Command::Cancel { id: "id".into() });
+                (tmp, Instant::now())
+            }
+        );
+        self.fs.release(op);
+        assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
+        assert!(matches!(self.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+        (job, tmp, cancelled.elapsed())
+    }
+
     async fn drive<T>(&self, change: Change, work: impl Future<Output = T>) -> T {
         let port = &self.local.port;
         let serve = async {
@@ -619,54 +659,25 @@ async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
 #[tokio::test(start_paused = true)]
 async fn cancelling_a_replacement_cleans_only_an_uncommitted_temporary() {
     bounded(async {
-        for (op, replace) in [
-            ("write", false),
-            ("chmod", false),
-            ("chmod", true),
-            ("rename", false),
-        ] {
+        for op in ["write", "chmod", "rename"] {
             let f = Fixture::new();
             f.approve_new_source().await;
-            let (job, owner) = f.next(2);
-            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
-                .await
-                .unwrap();
-            let attempt = f.attempt(&job, &owner);
-            let before = f.fs.paths();
-            let next = f.fs.calls(op) + 1;
-            f.fs.hold(op);
-            let ((result, _), ()) =
-                tokio::join!(f.drive(Change::NewSource, attempt.execute(&*conn)), async {
-                    f.fs.entered(op, next).await;
-                    assert_ne!(f.fs.paths(), before);
-                    if replace {
-                        // The handle is closed and a different file now occupies the name.
-                        let tmp =
-                            f.fs.paths()
-                                .into_iter()
-                                .find(|p| !before.contains(p))
-                                .unwrap();
-                        f.fs.file(&tmp, b"another file");
-                    }
-                    f.files
-                        .command(1, super::super::queue::Command::Cancel { id: "id".into() });
-                });
-            f.fs.release(op);
-            assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
-            assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+            let (job, tmp, _) = f.cancel_replacement_at(op, None).await;
             if op == "rename" {
                 let mut b = f.files.book.lock().unwrap();
                 b.targets.exit(&job.ticket);
                 let key = Key::remote(job.row.destination.clone().unwrap(), "/item");
                 b.targets.claim(&key, &job.ticket).unwrap();
                 let source = b.targets.held(&job.ticket).unwrap().rename().unwrap();
+                assert_eq!(source, tmp);
                 assert!(f.fs.node(source).is_some());
                 assert_eq!(f.fs.calls("remove"), 0);
-            } else if replace {
+            } else if op == "write" {
+                // No complete content evidence was collected for a partial upload.
+                assert!(f.fs.node(&tmp).is_some());
                 assert_eq!(f.fs.calls("remove"), 0);
-                assert_ne!(f.fs.paths(), before);
             } else {
-                assert_eq!(f.fs.paths(), before, "cancelled at {op}");
+                assert_eq!(f.fs.node(&tmp), None);
                 assert_eq!(f.fs.calls("remove"), 1);
             }
         }
@@ -675,26 +686,67 @@ async fn cancelling_a_replacement_cleans_only_an_uncommitted_temporary() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn cancellation_preserves_replacements_even_with_matching_attributes() {
+    bounded(async {
+        let mut removals = Vec::new();
+        for (bytes, mode, mtime) in [
+            (b"another file".as_slice(), 0o644, 100),
+            (b"cccc", 0o600, 200),
+            (b"cccc", 0o644, 200),
+        ] {
+            let f = Fixture::new();
+            f.approve_new_source().await;
+            let replacement = Node::File {
+                bytes: bytes.to_vec(),
+                mode,
+                mtime,
+            };
+            let (_, tmp, _) = f
+                .cancel_replacement_at("chmod", Some(replacement.clone()))
+                .await;
+            removals.push((f.fs.calls("remove"), f.fs.node(&tmp) == Some(replacement)));
+        }
+        assert_eq!(removals, [(0, true); 3]);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stalled_temporary_removal_has_a_deadline() {
     bounded(async {
-        let f = Fixture::new();
-        f.approve_new_source().await;
-        let (job, owner) = f.next(2);
-        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
-            .await
-            .unwrap();
-        let attempt = f.attempt(&job, &owner);
-        f.fs.hold("write");
-        f.fs.hold("remove");
-        let ((result, _), cancelled) =
-            tokio::join!(f.drive(Change::NewSource, attempt.execute(&*conn)), async {
-                f.fs.entered("write", 2).await;
-                f.files.command(1, super::super::queue::Command::Interrupt);
-                Instant::now()
+        for op in ["read", "remove"] {
+            let f = Fixture::new();
+            f.approve_new_source().await;
+            f.fs.hold(op);
+            let (_, tmp, elapsed) = f.cancel_replacement_at("chmod", None).await;
+            f.fs.release(op);
+            assert_eq!(f.fs.calls(op), 1);
+            assert_eq!(f.fs.calls("remove"), usize::from(op == "remove"));
+            assert_eq!(elapsed, Duration::from_secs(3));
+            assert!(f.fs.node(&tmp).is_some());
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn temporary_cleanup_checks_the_last_byte_across_multiple_batches() {
+    bounded(async {
+        for replace in [false, true] {
+            let f = Fixture::new();
+            f.approve_new_source().await;
+            let mut bytes = vec![b'b'; UPLOAD_BATCH_BYTES as usize + 1];
+            fs::write(&f.path, &bytes).unwrap();
+            *bytes.last_mut().unwrap() = b'c';
+            let replacement = replace.then_some(Node::File {
+                bytes,
+                mode: 0o600,
+                mtime: 200,
             });
-        assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
-        assert_eq!(f.fs.calls("remove"), 1);
-        assert_eq!(cancelled.elapsed(), Duration::from_secs(3));
+            let (_, tmp, _) = f.cancel_replacement_at("chmod", replacement).await;
+            assert_eq!(f.fs.calls("remove"), usize::from(!replace));
+            assert_eq!(f.fs.node(&tmp).is_some(), replace);
+        }
     })
     .await;
 }

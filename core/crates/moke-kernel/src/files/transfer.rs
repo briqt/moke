@@ -21,8 +21,8 @@ use crate::{
     port::Unanswered,
 };
 use moke_domain::{
-    EffectiveTarget, TransferAction, TransferEffect, TransferFacts, TransferInput, TransferPlan,
-    TransferResult as ResultKind, TransferSource, TransferStage, UPLOAD_BATCH_BYTES,
+    EffectiveTarget, TransferAction, TransferDigest, TransferEffect, TransferFacts, TransferInput,
+    TransferPlan, TransferResult as ResultKind, TransferSource, TransferStage, UPLOAD_BATCH_BYTES,
     finish_transfer, plan_transfer, transfer_authorized,
 };
 use moke_ssh::{SftpAttrs, SshError};
@@ -742,28 +742,25 @@ fn temporary(path: &str) -> ResultOf<String> {
     ))
 }
 
-/// Keep the exclusive handle beyond cancellation. Once it closes, only
-/// matching metadata from that handle can authorize cleanup by name.
-struct Temporary<F> {
+/// Only a complete, closed upload can supply evidence for removal by name.
+struct Temporary {
     path: String,
-    file: F,
-    before_close: Option<SftpAttrs>,
+    before_close: SftpAttrs,
+    digest: [u8; 32],
     chmod: Option<u32>,
 }
 
-impl<F: RemoteFile> Temporary<F> {
-    async fn discard(self, remote: &impl Remote) {
-        let Some(mut expected) = (match self.before_close {
-            Some(attrs) => Some(attrs),
-            None => self.file.stat().await.ok(),
-        }) else {
-            return;
+impl Temporary {
+    async fn discard(self, remote: &impl Remote) -> ResultOf<()> {
+        let mut expected = self.before_close;
+        let Some(size) = expected.size else {
+            return Ok(());
         };
         if expected.uid.zip(expected.gid).is_none() || expected.mode.is_none() {
-            return;
+            return Ok(());
         }
-        let Ok(Some(current)) = inspect(remote, &self.path).await else {
-            return;
+        let Some(current) = inspect(remote, &self.path).await? else {
+            return Ok(());
         };
         // A cancelled chmod may have succeeded without returning its reply.
         if let Some(mode) = self.chmod
@@ -771,9 +768,39 @@ impl<F: RemoteFile> Temporary<F> {
         {
             expected.mode = current.mode;
         }
-        if current == expected {
-            let _ = remote.remove(&self.path).await;
+        if current != expected {
+            return Ok(());
         }
+
+        // Equal attributes alone do not identify the temporary. Read the
+        // entire file through one handle and recheck both the handle and name.
+        let file = remote.open(&self.path, 1, None).await?;
+        if file.stat().await? != expected {
+            return Ok(());
+        }
+        let mut digest = TransferDigest::default();
+        let mut pos = 0;
+        while pos < size {
+            let length = (size - pos).min(64 * 1024) as u32;
+            let data = file.read_at(pos, length).await?;
+            if data.is_empty() || data.len() > length as usize {
+                return Ok(());
+            }
+            digest.update(&data);
+            pos += data.len() as u64;
+            tokio::task::yield_now().await;
+        }
+        if !file.read_at(pos, 1).await?.is_empty()
+            || digest.finish() != self.digest
+            || file.stat().await? != expected
+        {
+            return Ok(());
+        }
+        file.close().await?;
+        if remote.lstat(&self.path).await? == expected {
+            remote.remove(&self.path).await?;
+        }
+        Ok(())
     }
 }
 
@@ -835,10 +862,10 @@ impl Attempt<'_> {
         result
     }
 
-    async fn upload_inner<R: Remote>(
+    async fn upload_inner(
         &self,
-        remote: &R,
-        staged: &mut Option<Temporary<R::File>>,
+        remote: &impl Remote,
+        staged: &mut Option<Temporary>,
     ) -> ResultOf<i64> {
         let row = &self.job.row;
         let path = &row.path;
@@ -947,27 +974,34 @@ impl Attempt<'_> {
             let tmp = temporary(path)?;
             self.evidence(|e| Ok(e.guard(self.ticket(), purpose)?))?;
             let file = remote.open(&tmp, 2 | 8 | 32, Some(0o600)).await?;
-            let temp = staged.insert(Temporary {
-                path: tmp,
-                file,
-                before_close: None,
-                chmod: None,
-            });
-            let pos = self.send(&temp.file, input, &plan, purpose, &[]).await?;
-            temp.before_close = temp.file.stat().await.ok();
-            temp.file
-                .close()
+            let mut digest = TransferDigest::default();
+            let pos = self
+                .send(&file, input, &plan, purpose, &[], Some(&mut digest))
+                .await?;
+            let attrs = file.stat().await.ok();
+            file.close()
                 .await
                 .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
-            let n = self
-                .check_upload(remote, &temp.path, &source, &plan, pos)
-                .await?;
+            if let Some(before_close) = attrs
+                && before_close.size == Some(pos as u64)
+                && plan.total.is_none_or(|total| total == pos)
+            {
+                *staged = Some(Temporary {
+                    path: tmp.clone(),
+                    before_close,
+                    digest: digest.finish(),
+                    chmod: None,
+                });
+            }
+            let n = self.check_upload(remote, &tmp, &source, &plan, pos).await?;
             if let Some(mode) = expected.and_then(|a| a.mode) {
                 self.destination().await?;
-                temp.chmod = Some(mode & 0o7777);
-                remote.chmod(&temp.path, mode & 0o7777).await?;
+                if let Some(temp) = staged {
+                    temp.chmod = Some(mode & 0o7777);
+                }
+                remote.chmod(&tmp, mode & 0o7777).await?;
             }
-            self.commit(remote, &temp.path, path, expected).await?;
+            self.commit(remote, &tmp, path, expected).await?;
             return Ok(n);
         }
         let offset = plan.offset as u64;
@@ -1015,7 +1049,9 @@ impl Attempt<'_> {
                 Err(e) => return Err(e.into()),
             }
         };
-        let pos = self.send(&file, input, &plan, purpose, &batches).await?;
+        let pos = self
+            .send(&file, input, &plan, purpose, &batches, None)
+            .await?;
         let size = bounded_size(file.stat().await?.size)?;
         file.close()
             .await
@@ -1094,6 +1130,7 @@ impl Attempt<'_> {
         plan: &TransferPlan,
         purpose: Purpose,
         batches: &[(u64, Arc<[u8]>)],
+        mut digest: Option<&mut TransferDigest>,
     ) -> ResultOf<i64> {
         let mut pos = plan.offset;
         for (offset, bytes) in batches {
@@ -1142,6 +1179,9 @@ impl Attempt<'_> {
                     expected,
                     actual: next,
                 })));
+            }
+            if let Some(digest) = &mut digest {
+                digest.update(&bytes);
             }
             self.write_batch(file, purpose, pos, bytes.into(), false)
                 .await?;

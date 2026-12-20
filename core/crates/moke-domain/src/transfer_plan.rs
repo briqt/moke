@@ -1,6 +1,8 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use sha2::{Digest, Sha256};
+
 use crate::{
     RouteEndpoint, RouteNetwork, RouteNetworkConfig, TransferDestination,
     control_url_has_private_parts, transfer_destination,
@@ -35,6 +37,20 @@ pub fn transfer_authorized(
 
 pub const UPLOAD_BATCH_BYTES: i64 = 512 * 1024;
 pub const TRANSFER_SAMPLE: i64 = 64 * 1024;
+
+/// Incremental evidence for a temporary upload, independent of batch boundaries.
+#[derive(Default)]
+pub struct TransferDigest(Sha256);
+
+impl TransferDigest {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish(self) -> [u8; 32] {
+        self.0.finalize().into()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferSource {
