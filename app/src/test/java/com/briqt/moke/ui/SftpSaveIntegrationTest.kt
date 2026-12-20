@@ -29,6 +29,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class SftpSaveIntegrationTest {
+    @org.junit.After fun closeKernel() = finishTerminalApplication()
+
     @Test fun kernelPageSaveRechecksTheVersion(): Unit = runBlocking {
         val server = System.getenv("MOKE_SSH_IT")
         assumeTrue(server != null)
