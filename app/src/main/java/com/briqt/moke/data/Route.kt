@@ -4,7 +4,6 @@ import com.briqt.moke.core.uniffi.RouteDecision
 import com.briqt.moke.core.uniffi.RouteKey
 import com.briqt.moke.core.uniffi.countKeyUsers
 import com.briqt.moke.core.uniffi.countNetworkUsers
-import com.briqt.moke.core.uniffi.danglingJumpRows
 import com.briqt.moke.core.uniffi.resolveHostRoute
 import com.briqt.moke.core.uniffi.routeUsesKeyStore
 
@@ -66,14 +65,3 @@ fun hostsUsingNetwork(networkId: String, hosts: ListState<HostSummary>, networks
 
 fun hostsUsingKey(keyId: String, hosts: ListState<HostSummary>): Int =
     countKeyUsers(keyId, hosts.readyItems().map(HostSummary::routeSpec))
-
-fun clearDanglingJumps(hosts: List<Host>): List<Host>? {
-    val rows = danglingJumpRows(hosts.map { it.summary().routeSpec() })
-    if (rows.isEmpty()) return null
-    return hosts.toMutableList().apply {
-        for (row in rows) {
-            val index = row.toInt()
-            this[index] = this[index].copy(jumpHostId = "")
-        }
-    }
-}

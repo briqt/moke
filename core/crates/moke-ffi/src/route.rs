@@ -157,11 +157,6 @@ pub fn count_key_users(key_id: String, hosts: Vec<RouteHost>) -> i32 {
 }
 
 #[uniffi::export]
-pub fn dangling_jump_rows(hosts: Vec<RouteHost>) -> Vec<u32> {
-    domain::dangling_jump_rows(&hosts)
-}
-
-#[uniffi::export]
 pub fn fingerprint_namespace(telnet: bool, jump_id: String, network_id: String) -> Option<String> {
     domain::fingerprint_namespace(telnet, &jump_id, &network_id)
 }

@@ -273,7 +273,7 @@ class SettingsStore internal constructor(
         prefs[filesShowHiddenKey] ?: false
     }
 
-    /** 存量失效跳板引用是否已一次性清理（见 `clearDanglingJumps`）。 */
+    /** 存量失效跳板引用是否已一次性清理。 */
     val danglingJumpsCleared: Flow<Boolean> = safeData.map { prefs ->
         prefs[danglingJumpsClearedKey] ?: false
     }

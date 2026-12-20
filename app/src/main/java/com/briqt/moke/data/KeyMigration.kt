@@ -1,12 +1,8 @@
 package com.briqt.moke.data
 
-import com.briqt.moke.data.kernel.RecordUpdates
 import com.briqt.moke.terminal.KeyParseResult
 import com.briqt.moke.terminal.SshKeys
 import java.util.UUID
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 internal data class KeyMigrationPlan(
     val keys: List<KeyEntry>,
@@ -112,52 +108,3 @@ internal fun planInlineKeyMigration(
 
 private fun KeyEntry.matches(pem: String, pass: String): Boolean =
     normalizeKeyPem(privateKeyPem) == pem && passphrase == pass
-
-/**
- * Crash-safe, idempotent two-store migration (`KeyStore` first, `HostStore` second) guarded by
- * [mutex] and requiring both stores to be [ListState.Ready]. Inline host keys are cleared only
- * after verifying both the target ID and its material in the persisted [keyStore].
- */
-internal suspend fun migrateInlineKeysIfNeeded(
-    hostStore: HostStore,
-    keyStore: KeyStore,
-    mutex: Mutex,
-    updates: RecordUpdates,
-    now: Long = System.currentTimeMillis(),
-): Boolean = mutex.withLock {
-    migrateInlineKeysLocked(hostStore, keyStore, updates, now)
-}
-
-internal suspend fun migrateInlineKeysLocked(
-    hostStore: HostStore,
-    keyStore: KeyStore,
-    updates: RecordUpdates,
-    now: Long = System.currentTimeMillis(),
-): Boolean {
-    val hostState = hostStore.state.first() as? ListState.Ready ?: return false
-    val keyState = keyStore.state.first() as? ListState.Ready ?: return false
-    if (hostState.items.none { it.privateKeyPem.isNotEmpty() || it.passphrase.isNotEmpty() }) return true
-
-    val snapshotHosts = hostState.items
-    val keysOk = updates.updateKeys { currentKeys ->
-        val plan = planInlineKeyMigration(snapshotHosts, currentKeys, now) ?: return@updateKeys null
-        plan.keys.takeIf { it != currentKeys }
-    }
-    if (!keysOk) return false
-
-    val durableKeys = (keyStore.state.first() as? ListState.Ready)?.items ?: return false
-    val durable = durableKeys.associateBy { it.id }
-
-    return updates.updateHosts { currentHosts ->
-        val plan = planInlineKeyMigration(currentHosts, durableKeys, now) ?: return@updateHosts null
-        val next = currentHosts.zip(plan.hosts) { old, proposed ->
-            val pem = normalizeKeyPem(old.privateKeyPem)
-            when {
-                old == proposed || pem.isEmpty() -> proposed
-                durable[proposed.keyId]?.matches(pem, old.passphrase) == true -> proposed
-                else -> old
-            }
-        }
-        next.takeIf { it != currentHosts }
-    }
-}

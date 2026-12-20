@@ -46,10 +46,6 @@ data class TmuxUiState(
 }
 
 object Tmux {
-    private val LEGACY_LOGIN_COMMAND = Regex(
-        """^\s*tmux\s+attach-session\s+-t\s+['"]?\$\d+['"]?\s*$"""
-    )
-
     /**
      * 由连接名派生默认会话名（选择器预填）。tmux 的会话名不允许含 `:`（目标语法分隔符）与 `.`，
      * 空白也会给 `-t` 带来歧义，统一折叠成 `-`；全部不可用时回落 `moke`。
@@ -60,11 +56,4 @@ object Tmux {
             .trim('-')
             .take(32)
             .ifBlank { "moke" }
-
-    /**
-     * rc.1 曾把运行时 attach 命令误写回 Host.loginCommand。稳定数字 ID 由 tmux server 临时分配，
-     * 跨 server 生命周期无效；只清理这一精确的旧版生成形态，不碰按名称或包含其它逻辑的用户命令。
-     */
-    fun isLegacyInjectedLoginCommand(command: String): Boolean =
-        LEGACY_LOGIN_COMMAND.matches(command)
 }

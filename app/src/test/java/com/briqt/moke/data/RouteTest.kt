@@ -1,7 +1,6 @@
 package com.briqt.moke.data
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** 失效引用一律拒连、加载中等待、解不开不当成「已删除」；跳板机在时第一跳用跳板机的网络。 */
@@ -116,15 +115,5 @@ class RouteTest {
         assertEquals(0, hostsUsingKey("unused", state.project { it.summary() }))
         // Network usage count remains accurate even when keys are not passed or deleted.
         assertEquals(4, hostsUsingNetwork("tail", state.project { it.summary() }, nets.project { it.summary() }))
-    }
-
-    @Test fun `dangling jumps are cleared once and valid ones kept`() {
-        val j = Host(id = "j")
-        val keep = Host(id = "a", jumpHostId = "j")
-        val dangling = Host(id = "b", jumpHostId = "deleted")
-        val self = Host(id = "c", jumpHostId = "c")
-        val out = clearDanglingJumps(listOf(j, keep, dangling, self))!!
-        assertEquals(listOf("", "j", "", ""), out.map { it.jumpHostId })
-        assertNull(clearDanglingJumps(out))
     }
 }
