@@ -12,12 +12,14 @@
 #
 # 流程：
 #   1. 在写设备之前核对两包可解析、包名一致（与 --package 一致）、签名证书一致，且目标设备上
-#      尚未安装该包；已安装或无法确认时直接停止，脚本从不卸载既有安装。随后安装旧版 APK；
+#      任何用户都没有安装该包、也没有卸载后保留的数据；任一项不满足或无法确认即停止，不写设备。
+#      随后以禁止替换的方式（pm install -R）首装旧版 APK，必须得到明确的 Success；
 #   2. 写入标准合法的 Preferences DataStore（含最新时间戳 last_update_check_at 与非空 latest_seen_tag）；
 #   3. 冷启动旧版确认正常就绪并强停；
 #   4. 不清数据原位覆盖安装新版 APK（pm install -r）；
 #   5. 冷启动新版，校验进程持续存活、logcat 零 Java/Native 崩溃、files/crashes/ 无新增报告且存量种子键留存；
-#   6. 只卸载本脚本成功安装的包（--keep-installed 时跳过）。
+#   6. 首装成功后，退出时卸载该包（--keep-installed 时保留）；首装未成功则不卸载任何东西。
+# 请在专用的隔离设备上运行：运行期间被他人替换的同名包无法被识别。
 set -euo pipefail
 
 SERIAL=""
@@ -28,6 +30,7 @@ SEED_TAG="v9.9.9"
 USE_ROOT=false
 KEEP_INSTALLED=false
 INSTALLED_BY_SCRIPT=false
+PKG_GIVEN=false
 
 usage() {
   cat <<'EOF' >&2
@@ -41,7 +44,7 @@ while [ "$#" -gt 0 ]; do
     --serial) [ "$#" -ge 2 ] || usage; SERIAL="$2"; shift 2 ;;
     --from) [ "$#" -ge 2 ] || usage; FROM_APK="$2"; shift 2 ;;
     --to) [ "$#" -ge 2 ] || usage; TO_APK="$2"; shift 2 ;;
-    --package) [ "$#" -ge 2 ] || usage; PKG="$2"; shift 2 ;;
+    --package) [ "$#" -ge 2 ] || usage; PKG="$2"; PKG_GIVEN=true; shift 2 ;;
     --seed-tag) [ "$#" -ge 2 ] || usage; SEED_TAG="$2"; shift 2 ;;
     --root) USE_ROOT=true; shift ;;
     --keep-installed) KEEP_INSTALLED=true; shift ;;
@@ -59,26 +62,39 @@ AAPT2="${AAPT2:-$(build_tool aapt2)}"
 APKSIGNER="${APKSIGNER:-$(build_tool apksigner)}"
 [ -n "$AAPT2" ] && [ -n "$APKSIGNER" ] || { echo "❌ 找不到 aapt2 或 apksigner，无法在写设备前核对两个 APK" >&2; exit 1; }
 
-apk_package() { "$AAPT2" dump badging "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1; }
-apk_signers() { "$APKSIGNER" verify --print-certs "$1" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort; }
+# Each reader takes a tool's whole output only when the tool succeeded, and fails on an empty or
+# ambiguous answer instead of guessing.
+apk_package() {
+  local out names
+  out="$("$AAPT2" dump badging "$1")" || return 1
+  names="$(printf '%s\n' "$out" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+  [ -n "$names" ] && [ "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" = 1 ] || return 1
+  printf '%s\n' "$names"
+}
+apk_signers() {
+  local out digests
+  out="$("$APKSIGNER" verify --print-certs "$1")" || return 1
+  digests="$(printf '%s\n' "$out" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort)"
+  [ -n "$digests" ] || return 1
+  if printf '%s\n' "$digests" | grep -Evq '^[0-9a-f]{64}$'; then return 1; fi
+  printf '%s\n' "$digests"
+}
 
-FROM_PKG="$(apk_package "$FROM_APK" || true)"
-TO_PKG="$(apk_package "$TO_APK" || true)"
-[ -n "$FROM_PKG" ] && [ -n "$TO_PKG" ] || { echo "❌ 无法解析旧版或候选 APK 的包名" >&2; exit 1; }
+FROM_PKG="$(apk_package "$FROM_APK")" || { echo "❌ 无法解析旧版 APK 的包名" >&2; exit 1; }
+TO_PKG="$(apk_package "$TO_APK")" || { echo "❌ 无法解析候选 APK 的包名" >&2; exit 1; }
 if [ "$FROM_PKG" != "$TO_PKG" ]; then
   echo "❌ 旧版包名 ($FROM_PKG) 与候选包名 ($TO_PKG) 不一致，无法原位覆盖升级" >&2
   exit 1
 fi
-if [ -n "$PKG" ] && [ "$PKG" != "$TO_PKG" ]; then
+if [ "$PKG_GIVEN" = true ] && [ "$PKG" != "$TO_PKG" ]; then
   echo "❌ --package ($PKG) 与 APK 包名 ($TO_PKG) 不一致" >&2
   exit 1
 fi
 PKG="$TO_PKG"
 [[ "$PKG" =~ ^[A-Za-z0-9._]+$ ]] || { echo "❌ 非法包名：$PKG" >&2; exit 1; }
 
-FROM_CERTS="$(apk_signers "$FROM_APK" || true)"
-TO_CERTS="$(apk_signers "$TO_APK" || true)"
-[ -n "$FROM_CERTS" ] && [ -n "$TO_CERTS" ] || { echo "❌ 无法读取旧版或候选 APK 的签名证书" >&2; exit 1; }
+FROM_CERTS="$(apk_signers "$FROM_APK")" || { echo "❌ 无法读取旧版 APK 的签名证书" >&2; exit 1; }
+TO_CERTS="$(apk_signers "$TO_APK")" || { echo "❌ 无法读取候选 APK 的签名证书" >&2; exit 1; }
 [ "$FROM_CERTS" = "$TO_CERTS" ] || { echo "❌ 旧版与候选 APK 的签名证书不同，无法原位覆盖升级" >&2; exit 1; }
 [[ "$SEED_TAG" =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "❌ 非法种子标签：$SEED_TAG" >&2; exit 1; }
 
@@ -93,15 +109,23 @@ sh_priv() {
   fi
 }
 
-# The device must be reachable and must not already hold the package: this script never removes
-# an installation it did not make, so an existing one (or an unanswered query) stops the run here.
-[ "$(adb_cmd get-state 2>/dev/null | tr -d '\r\n')" = "device" ] || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
-PM_LIST="$(sh_priv "pm list packages $PKG; echo rc=\$?" 2>/dev/null | tr -d '\r' || true)"
-if printf '%s\n' "$PM_LIST" | grep -qx "package:$PKG"; then
-  echo "❌ 设备上已安装 $PKG。脚本不会卸载既有安装，请换一台没有该包的隔离设备" >&2
-  exit 1
+# The device must be reachable and must not know the package for any user, installed or kept
+# after an uninstall: this script never touches an installation or data it did not create, so a
+# known package or an answer that is not clean stops the run before the first write.
+refuse_unknown() { echo "❌ 无法确认设备上是否已有 $PKG（$1），未做任何改动" >&2; exit 1; }
+STATE="$(adb_cmd get-state 2>/dev/null)" || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
+[ "$(printf '%s' "$STATE" | tr -d '\r\n')" = "device" ] || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
+PM_LIST="$(sh_priv "pm list packages -u --user all '$PKG'; echo rc=\$?" 2>/dev/null)" || refuse_unknown "查询未完成"
+PM_LIST="$(printf '%s\n' "$PM_LIST" | tr -d '\r')"
+[ "$(printf '%s\n' "$PM_LIST" | tail -n 1)" = "rc=0" ] || refuse_unknown "查询失败"
+PM_RECORDS="$(printf '%s\n' "$PM_LIST" | sed '$d')"
+if [ -n "$PM_RECORDS" ]; then
+  if printf '%s\n' "$PM_RECORDS" | grep -Evq '^package:[A-Za-z0-9._]+$'; then refuse_unknown "回答异常"; fi
+  if printf '%s\n' "$PM_RECORDS" | grep -Fxq "package:$PKG"; then
+    echo "❌ 设备上已有 $PKG（某个用户已安装或卸载后保留了数据）。脚本不会动既有安装，请换一台没有该包的隔离设备" >&2
+    exit 1
+  fi
 fi
-printf '%s\n' "$PM_LIST" | grep -qx 'rc=0' || { echo "❌ 无法确认设备上是否已安装 $PKG，未做任何改动" >&2; exit 1; }
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/moke-upgrade-smoke.XXXXXXXX")"
 REMOTE_TMP="/data/local/tmp/moke-upgrade-smoke-$$"
@@ -167,7 +191,12 @@ adb_cmd shell "mkdir -p '$REMOTE_TMP'"
 adb_cmd push "$FROM_APK" "$REMOTE_TMP/from.apk" >/dev/null
 adb_cmd push "$TO_APK" "$REMOTE_TMP/to.apk" >/dev/null
 adb_cmd push "$SEED_PB" "$REMOTE_TMP/moke_settings.preferences_pb" >/dev/null
-sh_priv "pm install '$REMOTE_TMP/from.apk'"
+# -R refuses to replace: if the package appeared since the check, the install fails and nothing
+# is claimed. Only an explicit Success makes the package ours to remove later.
+FIRST_INSTALL="$(sh_priv "pm install -R '$REMOTE_TMP/from.apk'")" || {
+  echo "❌ 旧版安装失败，未改动设备上的既有安装：$FIRST_INSTALL" >&2; exit 1; }
+printf '%s\n' "$FIRST_INSTALL" | tr -d '\r' | grep -qx 'Success' || {
+  echo "❌ 旧版安装没有明确的成功回执：$FIRST_INSTALL" >&2; exit 1; }
 INSTALLED_BY_SCRIPT=true
 
 echo "==> [2/5] 注入满载存量 DataStore（含 latest_seen_tag=$SEED_TAG）"
