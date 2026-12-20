@@ -16,45 +16,6 @@ import java.util.UUID;
  */
 public class TerminalSession extends TerminalOutput {
 
-    /**
-     * [moke] 会话状态行的文案。
-     *
-     * <p>「连接失败」「会话结束」这两句是 moke 加的（上游只写死一句 {@code [Process completed]}），
-     * 而它们会**直接写进终端画面**，属于用户可见文案。这个模块是 vendored 的、拿不到 Android
-     * 资源，所以做成注入点：默认英文，app 层在启动时换成按应用内语言取资源的实现。
-     *
-     * <p>做成 provider 而不是缓存两个字符串，是因为应用内可以随时切语言，缓存会留下旧语言的串。
-     */
-    public interface StatusText {
-        /** 传输启动失败。[reason] 为底层异常消息。 */
-        String connectFailed(String reason);
-
-        /** 会话结束。[exitCode] &gt;0=退出码，&lt;0=信号（取负），0=正常结束。 */
-        String sessionEnded(int exitCode);
-    }
-
-    /**
-     * 本会话专用的结束文案（可空）。
-     *
-     * 全局 {@link #statusText} 说的是"会话结束"这件事本身；但同一件事在不同会话里含义不同——
-     * 附加在 tmux 上的会话正常 detach 后，远端程序仍在跑，说"会话结束"就与界面上「已离开 tmux，
-     * 远端会话仍在运行」自相矛盾。产品层按会话装一个覆盖实现即可，vendored 层不必知道 tmux。
-     */
-    public volatile StatusText sessionStatusText;
-
-    /** 默认英文实现；app 层可替换（见 {@link #statusText}）。 */
-    public static volatile StatusText statusText = new StatusText() {
-        @Override public String connectFailed(String reason) {
-            return "[connect failed: " + reason + "]";
-        }
-
-        @Override public String sessionEnded(int exitCode) {
-            if (exitCode > 0) return "[session ended (code " + exitCode + ")]";
-            if (exitCode < 0) return "[session ended (signal " + (-exitCode) + ")]";
-            return "[session ended]";
-        }
-    };
-
     public final String mHandle = UUID.randomUUID().toString();
 
     private final TerminalEngine.Factory engineFactory;
@@ -257,7 +218,6 @@ public class TerminalSession extends TerminalOutput {
         if (mDisposed || mFinished) return;
         mFinished = true;
         mExitStatus = code;
-        if (code < 0 && sessionStatusText != null) sessionStatusText.connectFailed("");
         notifyFinished();
     }
 
