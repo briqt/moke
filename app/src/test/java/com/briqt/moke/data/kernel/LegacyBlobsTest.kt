@@ -1,5 +1,7 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.sync.SyncSettings
+import com.briqt.moke.sync.WebDavConfig
 import androidx.datastore.preferences.core.*
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -172,7 +174,6 @@ class LegacyBlobsTest {
                         """{"id":"n","name":"saved","controlUrl":""}""".encodeToByteArray(), true),
                         StoreEdit.KeyPut("""{"id":"other","name":"other","privateKeyPem":"sample"}""".encodeToByteArray(), false, null),
                         StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
-                        StoreEdit.SyncRecord("""{"url":"sample"}""".encodeToByteArray(), 6789),
                         StoreEdit.TrustSet("record", "sample", null))
                     for (edit in edits) assertEquals(StoreStatus.SAVED, stores.submit(edit).status)
                     assertEquals(42L, hosts.hosts.first().single().lastConnectedAt)
@@ -180,7 +181,16 @@ class LegacyBlobsTest {
                     assertEquals(123, org.json.JSONArray(decrypt(doc)).getJSONObject(0).getInt("future"))
                     assertEquals("saved", (NetworkStore(data.getValue(Block.NETWORKS), encrypt, decrypt).state.first() as ListState.Ready).items.single().name)
                     assertEquals(2, (KeyStore(data.getValue(Block.KEYS), encrypt, decrypt).state.first() as ListState.Ready).items.size)
-                    assertEquals(6789L, SyncConfigStore(data.getValue(Block.SYNC), encrypt, decrypt).settings.first()?.lastBackupMillis)
+                    val sync = SyncConfigStore(data.getValue(Block.SYNC), encrypt, decrypt)
+                    val destination = WebDavConfig("sample", "", "changed")
+                    val settingsDraft = SyncSettings(destination, "new")
+                    assertTrue(stores.saveSync(settingsDraft))
+                    assertEquals(1234567890123L, sync.settings.first()?.lastBackupMillis)
+                    stores.recordBackup(destination, 6789)
+                    stores.recordBackup(destination.copy(directory = "different"), 9000)
+                    assertEquals(settingsDraft.copy(lastBackupMillis = 6789), sync.settings.first())
+                    assertTrue(stores.clearSync())
+                    assertNull(sync.settings.first())
                     assertNull(app.knownHosts.stored("record"))
                     val settings = SettingsStore(tmp.root, data.getValue(Block.LAYOUT))
                     assertEquals(listOf("new"), settings.hostGroupOrder.first())

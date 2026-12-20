@@ -297,7 +297,7 @@ private fun SyncEmpty(padding: PaddingValues, onSetup: () -> Unit) {
 fun WebDavEditScreen(
     initial: SyncSettings?,
     onSave: suspend (WebDavConfig, String?) -> SyncOutcome<Unit>,
-    onRemove: suspend () -> Unit,
+    onRemove: suspend () -> Boolean,
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -399,7 +399,14 @@ fun WebDavEditScreen(
             destructive = true,
             onConfirm = {
                 confirmRemove = false
-                scope.launch { onRemove(); onClose() }
+                submitting = true
+                scope.launch {
+                    try {
+                        if (onRemove()) onClose() else error = SyncError.Storage
+                    } finally {
+                        submitting = false
+                    }
+                }
             },
             onDismiss = { confirmRemove = false },
         )

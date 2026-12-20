@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.MokeApplication
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -137,6 +138,7 @@ class SyncController(
         fun defaultDeviceName(): String
     }
 
+    private val writes get() = (context.applicationContext as MokeApplication).kernelStores
     val settings: Flow<SyncSettings?> = configStore.settings
 
     fun deviceName(): String =
@@ -150,10 +152,10 @@ class SyncController(
     suspend fun testAndSave(webDav: WebDavConfig, syncPassword: String?): SyncOutcome<Unit> = guard {
         val password = syncPassword ?: configStore.settings.first()?.syncPassword ?: return@guard SyncOutcome.Failed(SyncError.NotConfigured)
         WebDavClient(webDav).ensureDirectory()
-        if (configStore.save(SyncSettings(webDav, password))) SyncOutcome.Ok(Unit) else SyncOutcome.Failed(SyncError.Storage)
+        if (writes.saveSync(SyncSettings(webDav, password))) SyncOutcome.Ok(Unit) else SyncOutcome.Failed(SyncError.Storage)
     }
 
-    suspend fun clearSettings() = configStore.clear()
+    suspend fun clearSettings() = writes.clearSync()
 
     suspend fun list(): SyncOutcome<List<RemoteBackup>> = withClient { client ->
         SyncOutcome.Ok(client.list().map { f -> RemoteBackup(f, BackupName.parse(f.name)) }.sortedWith(compareByDescending<RemoteBackup> { it.sortKey }.thenByDescending { it.name }))
@@ -172,7 +174,7 @@ class SyncController(
             val name = BackupName.build(now, deviceName(), appVersion, suffix = suffix)
             if (client.create(name, blob)) {
                 try {
-                    configStore.recordBackup(cfg.webDav, System.currentTimeMillis())
+                    writes.recordBackup(cfg.webDav, System.currentTimeMillis())
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {

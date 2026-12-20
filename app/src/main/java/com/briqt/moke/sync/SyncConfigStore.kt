@@ -63,7 +63,7 @@ class SyncConfigStore internal constructor(
         var saved = false
         dataStore.edit { prefs ->
             val next = transform(read(prefs)) ?: return@edit
-            prefs[key] = runCatching { encrypt(toJson(next)) }.getOrNull() ?: return@edit
+            prefs[key] = runCatching { encrypt(next.configJson()) }.getOrNull() ?: return@edit
             saved = true
         }
         return saved
@@ -72,15 +72,6 @@ class SyncConfigStore internal constructor(
     suspend fun clear() {
         dataStore.edit { it.remove(key) }
     }
-
-    private fun toJson(s: SyncSettings): String = JSONObject().apply {
-        put("url", s.webDav.url)
-        put("username", s.webDav.username)
-        put("password", s.webDav.password)
-        put("directory", s.webDav.directory)
-        put("syncPassword", s.syncPassword)
-        s.lastBackupMillis?.let { put("lastBackupMillis", it) }
-    }.toString()
 
     private fun parse(json: String): SyncSettings? {
         val o = JSONObject(json)
@@ -93,3 +84,12 @@ class SyncConfigStore internal constructor(
         )
     }
 }
+
+internal fun SyncSettings.configJson(): String = JSONObject().apply {
+    put("url", webDav.url)
+    put("username", webDav.username)
+    put("password", webDav.password)
+    put("directory", webDav.directory)
+    put("syncPassword", syncPassword)
+    lastBackupMillis?.let { put("lastBackupMillis", it) }
+}.toString()
