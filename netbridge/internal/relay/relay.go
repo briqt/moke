@@ -412,8 +412,11 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 // that outcome and never opens another socket, the same number with another
 // backend is refused, and so is an older number. A replacement started by a
 // failed read and one asked for here are the same, run once at a time per
-// relay; closing the relay ends it and any wait for it. A request that finds
-// its time already spent starts nothing. Only relays started with StartLocal
+// relay; closing the relay ends it and any wait for it. A request for an
+// earlier backend is answered with the current one only while that one is
+// attached; while it is being replaced after a failed read, the request waits
+// for the replacement. A request that finds its time already spent starts
+// nothing. Only relays started with StartLocal
 // can be refreshed.
 func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 	deadline := time.Now().Add(refreshWait)
@@ -456,10 +459,14 @@ func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 			call.err = fmt.Errorf("refresh began after its deadline; nothing was opened: %w", context.DeadlineExceeded)
 		case backend > s.backend:
 			call.err = fmt.Errorf("%w: unknown UDP backend", ErrRefused)
-		case backend < s.backend:
+		case backend < s.backend && s.remote != nil:
 			call.answer = s.backend
 		default:
-			call.r = s.beginReplace(backend, false)
+			// The expected backend is current, or an earlier one while the
+			// current backend is detached after a failed read: wait for the
+			// replacement of the current one. The call keeps its own backend
+			// for checking a repeated request.
+			call.r = s.beginReplace(s.backend, false)
 		}
 		s.last = call
 	}

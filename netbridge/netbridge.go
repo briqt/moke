@@ -241,7 +241,8 @@ func StartLocalRelay(id string, port int, localAuth []byte) error {
 // the same request and backend waits for or repeats that outcome and never
 // opens another socket; the same request with another backend, or an older
 // request, is refused. A backend already replaced, also after a failed read, is
-// not replaced again. It returns the sequence of the backend in use once
+// not replaced again; while the current one is itself being replaced, the
+// request waits for that replacement. It returns the sequence of the backend in use once
 // settled, or 0 while the replacement is still in progress (ask again with the
 // same request); an error means the request settled without a new backend, and
 // INVALID_ARGUMENT that it no longer applies and nothing was opened. The wait

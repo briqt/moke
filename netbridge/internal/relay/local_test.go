@@ -610,6 +610,52 @@ func TestARefreshThatFindsItsTimeSpentOpensNothing(t *testing.T) {
 	})
 }
 
+func TestARefreshWaitsWhileTheCurrentBackendIsDetached(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := failingConn("100.64.0.1:33000"), failingConn("100.64.0.1:33001")
+		third := fakeConn("100.64.0.1:33002")
+		installed, entered, gate := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var opens atomic.Int32
+		m, local, key := openLocal(t, reopenable(first, func(context.Context) (net.PacketConn, error) {
+			if opens.Add(1) == 1 {
+				close(installed)
+				return second, nil
+			}
+			close(entered)
+			<-gate
+			return third, nil
+		}))
+		unblock := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(unblock)
+
+		// The caller last saw backend 1. Reads fail on 1, then on 2, and
+		// the replacement of 2 is still opening.
+		close(first.fail)
+		<-installed
+		synctest.Wait()
+		close(second.fail)
+		synctest.Wait()
+
+		// A new request for backend 1 must not be told 2 is usable.
+		start := time.Now()
+		if b, err := m.Refresh("l", 1, 1); b != 0 || err != nil || time.Since(start) != refreshWait {
+			t.Fatalf("refresh while detached = %d, %v after %v", b, err, time.Since(start))
+		}
+		<-entered
+		unblock()
+		synctest.Wait()
+		if b, err := m.Refresh("l", 1, 1); b != 3 || err != nil {
+			t.Fatalf("same request after the replacement = %d, %v", b, err)
+		}
+		if opens.Load() != 2 || m.Reopens() != 2 {
+			t.Fatalf("opens = %d, reopens = %d", opens.Load(), m.Reopens())
+		}
+		d := clientDatagram(1, false)
+		sendFrame(local, key, 40000, d)
+		receivePacket(t, third, d, "100.64.0.2:60000")
+	})
+}
+
 func TestAFailedReadReleasesItsBackendBeforeTheBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first, second := failingConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
