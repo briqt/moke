@@ -3,6 +3,8 @@
 
 //! A flow never owns the storage executor while it waits for a host or CPU work.
 //! Each step is conditional on all the records used to make its decision.
+//! Its caller may hold the application's store lock until it returns, so a flow
+//! never waits for a block to reload. A pending block ends it instead.
 
 use super::{exec::Cache, host::Blobs, *};
 use crate::{
@@ -28,6 +30,17 @@ impl StoreEdit {
             | Self::NetworkLogout { expected, .. }
             | Self::NetworkDelete { expected } => Some(&expected.id),
             _ => None,
+        }
+    }
+    /// Every block the flow reads. Admission refuses the flow while any is pending.
+    pub(super) fn flow_reads(&self) -> &'static [Block] {
+        match self {
+            Self::KeysMigrate { .. } => &[Block::Hosts, Block::Keys],
+            Self::Maintain { .. } => &[Block::Hosts, Block::Layout, Block::Keys],
+            Self::NetworkPrepare { .. }
+            | Self::NetworkLogout { .. }
+            | Self::NetworkDelete { .. } => &[Block::Networks, Block::Hosts],
+            _ => &[],
         }
     }
 }
@@ -148,7 +161,7 @@ impl<B: Blobs> Flow<B> {
         let view = tokio::select! {
             biased;
             _=self.stopped()=>return Err(StoreStatus::Cancelled),
-            reply=self.store.view(self.root,names.to_vec(),true,refresh)=>reply.ok_or(StoreStatus::Busy)?,
+            reply=self.store.view(self.root,names.to_vec(),false,refresh)=>reply.ok_or(StoreStatus::Busy)?,
         };
         for block in &view.blocks {
             match block.state {
@@ -227,14 +240,9 @@ impl<B: Blobs> Flow<B> {
             .spawn_blocking(move || prepare_keys(&input, now))
             .await
             .map_err(|_| StoreStatus::Io)??;
-        let writing = edit.is_some();
-        let commit = self.step(&original, None, edit).await;
-        // An unknown write may have completed. Never repeat adoption.
-        if let Err(status) = commit
-            && (status != StoreStatus::Unknown || !writing)
-        {
-            return Err(status);
-        }
+        // An unknown write may have completed. The next run reuses any key it
+        // finds with the same material instead of adopting it again.
+        self.step(&original, None, edit).await?;
         if !selected.is_empty() {
             self.view(&[Block::Keys], true).await?;
             let initial = hosts(&original)?;
@@ -357,18 +365,13 @@ impl<B: Blobs> Flow<B> {
         let epoch = advanced.epoch.ok_or(StoreStatus::Io)?;
         if tailnet {
             let current = self.check(&row, epoch).await?;
-            let bumped = self
-                .step(
-                    &current,
-                    Some(id),
-                    Some(StoreEdit::NetworkAdvance { id: id.to_owned() }),
-                )
-                .await;
-            if let Err(status) = bumped
-                && status != StoreStatus::Unknown
-            {
-                return Err(status);
-            }
+            // An unknown advance leaves the block pending. Do not wait for it to reload.
+            self.step(
+                &current,
+                Some(id),
+                Some(StoreEdit::NetworkAdvance { id: id.to_owned() }),
+            )
+            .await?;
             row.record.revision = next;
         }
         self.view(&[Block::Hosts], false).await?;

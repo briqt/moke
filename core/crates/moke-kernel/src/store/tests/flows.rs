@@ -13,7 +13,7 @@ fn present(version: u64, bytes: &[u8]) -> StoreReply {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_key() {
+async fn a_lost_adoption_receipt_ends_the_flow_and_never_recreates_a_deleted_key() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let (store, p, root) = (Storage::default(), port(), id(1));
         let mut rx = start(&store, &p, root);
@@ -46,6 +46,12 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
             .record
             .id;
         drop(tx);
+        // The flow ends before the write is resolved or the block reloads.
+        let lost = tokio::time::timeout(Duration::from_secs(1), store.result(root, id(2)))
+            .await
+            .expect("waited for a reload")
+            .unwrap();
+        assert_eq!(lost.status, StoreStatus::Unknown);
         let (call, tx) = next(&mut rx).await;
         assert!(matches!(
             call,
@@ -65,17 +71,32 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
         );
         assert!(rx.try_recv().is_err());
         answer(tx, StoreReply::Durable { version: 2 });
-        for _ in 0..2 {
-            let (call, tx) = next(&mut rx).await;
-            assert!(matches!(
-                call,
-                StoreCall::Read {
-                    name: Block::Keys,
-                    ..
-                }
-            ));
-            answer(tx, present(2, bytes.as_ref()));
-        }
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        answer(tx, present(2, bytes.as_ref()));
+        let reloaded = store.view(root, vec![Block::Keys], true, false).await;
+        assert_eq!(reloaded.unwrap().blocks[0].state, ReadState::Values);
+
+        // The next run finds the durable key and only links the host.
+        assert_eq!(
+            store.submit(root, id(3), StoreEdit::KeysMigrate { now: 11 }),
+            Admission::Accepted
+        );
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        answer(tx, present(2, bytes.as_ref()));
         let (call, tx) = next(&mut rx).await;
         assert!(matches!(
             call,
@@ -86,7 +107,7 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
         ));
         answer(tx, StoreReply::Durable { version: 2 });
         assert_eq!(
-            store.result(root, id(2)).await.unwrap().status,
+            store.result(root, id(3)).await.unwrap().status,
             StoreStatus::Saved
         );
 
@@ -103,7 +124,7 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
         });
         assert!(v.is_some());
         assert_eq!(
-            store.submit(root, id(3), StoreEdit::KeysMigrate { now: 11 }),
+            store.submit(root, id(4), StoreEdit::KeysMigrate { now: 12 }),
             Admission::Accepted
         );
         let (call, tx) = next(&mut rx).await;
@@ -115,7 +136,7 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
             }
         ));
         assert_eq!(
-            store.submit(root, id(4), StoreEdit::KeyRemove { id: key }),
+            store.submit(root, id(5), StoreEdit::KeyRemove { id: key }),
             Admission::Accepted
         );
         answer(tx, present(2, bytes.as_ref()));
@@ -129,10 +150,10 @@ async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_
         ));
         answer(tx, StoreReply::Durable { version: 3 });
         assert_eq!(
-            store.result(root, id(4)).await.unwrap().status,
+            store.result(root, id(5)).await.unwrap().status,
             StoreStatus::Saved
         );
-        assert_eq!(store.result(root, id(3)).await.unwrap().conflicts, ["h"]);
+        assert_eq!(store.result(root, id(4)).await.unwrap().conflicts, ["h"]);
         let v = store
             .view(root, vec![Block::Hosts, Block::Keys], true, false)
             .await
@@ -487,4 +508,151 @@ async fn intents() {
         current.epochs
     );
     finish(&store, root, &mut rx).await;
+}
+
+// A flow's caller holds the application's store lock until it returns, so a
+// block that is still being reloaded must end the flow instead of holding it.
+#[tokio::test(start_paused = true)]
+async fn flows_end_instead_of_waiting_for_a_block_that_keeps_failing_to_reload() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let (writes, mut rx) = mpsc::unbounded_channel();
+        let (calls, mut host) = mpsc::unbounded_channel();
+        assert_eq!(
+            store.bind(&p, root, NetworkBackend(Fake(writes), calls)),
+            Admission::Accepted
+        );
+        let proxy = RouteNetwork {
+            id: "n".into(),
+            revision: 1,
+            config: RouteNetworkConfig::Proxy {
+                proxy_type: "SOCKS5".into(),
+                host: "proxy".into(),
+                port: 1080,
+            },
+        };
+        let submit =
+            |serial, edit| assert_eq!(store.submit(root, id(serial), edit), Admission::Accepted);
+        let status = async |serial| {
+            tokio::time::timeout(Duration::from_secs(1), store.result(root, id(serial)))
+                .await
+                .unwrap_or_else(|_| panic!("operation {serial} did not return"))
+                .unwrap()
+                .status
+        };
+
+        // Another writer loses its receipt after a flow has been admitted.
+        submit(
+            2,
+            StoreEdit::NetworkPrepare {
+                expected: proxy.clone(),
+            },
+        );
+        let (call, networks) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Networks,
+                ..
+            }
+        ));
+        submit(
+            3,
+            StoreEdit::HostTouch {
+                id: "h".into(),
+                at: 5,
+            },
+        );
+        answer(networks, present(1, br#"[{"id":"n","name":"proxy"}]"#));
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        answer(tx, present(1, br#"[{"id":"h","host":"example"}]"#));
+        let (call, write) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        drop(write);
+        let (call, resolve) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Resolve {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        answer(resolve, StoreReply::NotApplied);
+        let (call, reload) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        answer(reload, StoreReply::Unreadable);
+        // The next reload attempt stays unanswered for the rest of the test.
+        let (call, reload) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        assert_eq!(status(3).await, StoreStatus::Unknown);
+        assert_eq!(status(2).await, StoreStatus::Unknown);
+
+        // New flows are refused before they cancel a login or read anything.
+        submit(
+            4,
+            StoreEdit::NetworkDelete {
+                expected: proxy.clone(),
+            },
+        );
+        submit(5, StoreEdit::KeysMigrate { now: 10 });
+        submit(6, StoreEdit::Maintain { now: 10 });
+        for serial in [4, 5, 6] {
+            assert_eq!(status(serial).await, StoreStatus::Busy);
+        }
+        assert!(host.try_recv().is_err());
+        assert!(rx.try_recv().is_err());
+
+        // Unrelated edits continue.
+        let (view, ()) = tokio::join!(store.view(root, vec![Block::Keys], false, false), async {
+            let (_, tx) = next(&mut rx).await;
+            answer(tx, StoreReply::Missing { version: 1 });
+        });
+        submit(7, replace(Block::Keys, view.unwrap().blocks[0].revision));
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        answer(tx, StoreReply::Durable { version: 2 });
+        assert_eq!(status(7).await, StoreStatus::Saved);
+
+        // A successful reload restores admission.
+        answer(reload, StoreReply::Missing { version: 2 });
+        let ready = store.view(root, vec![Block::Hosts], true, false).await;
+        assert_eq!(ready.unwrap().blocks[0].state, ReadState::Missing);
+        submit(8, StoreEdit::NetworkPrepare { expected: proxy });
+        assert_eq!(status(8).await, StoreStatus::Saved);
+        assert!(host.try_recv().is_err());
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
 }

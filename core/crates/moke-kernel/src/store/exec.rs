@@ -224,15 +224,12 @@ impl<B: Blobs> Executor<B> {
         match msg {
             Message::Cancelled => {}
             Message::Submit(id, edit, Some(cancel)) => {
-                // A new network intent must not cancel login or hold the caller's
-                // store lock while a previous write is still being reloaded.
-                if self.cache.pending.contains(&Block::Networks)
-                    && matches!(
-                        *edit,
-                        StoreEdit::NetworkPrepare { .. }
-                            | StoreEdit::NetworkLogout { .. }
-                            | StoreEdit::NetworkDelete { .. }
-                    )
+                // A new flow must not cancel login or start any step while a
+                // block it reads is still being reloaded.
+                if edit
+                    .flow_reads()
+                    .iter()
+                    .any(|name| self.cache.pending.contains(name))
                 {
                     self.registry.publish(
                         id,

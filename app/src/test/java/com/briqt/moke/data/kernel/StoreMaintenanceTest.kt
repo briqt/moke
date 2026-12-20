@@ -80,21 +80,7 @@ class StoreMaintenanceTest {
         withTimeout(12_000) {
             app.maintenance?.join()
             assertTrue(stores.updateNetworks { listOf(network) })
-            app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
-                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
-                    if (request is StoreCall.Write && request.name == Block.NETWORKS) error("lost receipt")
-                    if (request is StoreCall.Resolve && request.name == Block.NETWORKS) {
-                        val reply = app.legacyBlobs.answer(request, authorize)
-                        check(reply == StoreReply.NotApplied)
-                        return reply
-                    }
-                    if (request is StoreCall.Read && request.name == Block.NETWORKS && !recover.isCompleted) {
-                        reloading.complete(Unit)
-                        return StoreReply.Unreadable
-                    }
-                    return app.legacyBlobs.answer(request, authorize)
-                }
-            }
+            loseNetworkWrites(app, reloading, recover)
             val deletion = async {
                 app.storeMutex.withLock { stores.retireNetwork(network.summary(), delete = true) }
             }
@@ -125,6 +111,58 @@ class StoreMaintenanceTest {
             }
             assertEquals(ReadState.VALUES, checkNotNull(stores.view(Block.NETWORKS, wait = true)).blocks.single().state)
             assertEquals(listOf(network), (app.networkStore.state.first() as ListState.Ready).items)
+        }
+    }
+
+    @Test(timeout = 20_000) fun unknownTailnetAdvanceReleasesTheStoreLockWhileReloadKeepsFailing(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val stores = app.kernelStores
+        val network = NetworkEntry(id = "n", name = "network", kind = NetworkKind.TAILSCALE)
+        val reloading = CompletableDeferred<Unit>()
+        val recover = CompletableDeferred<Unit>()
+        withTimeout(12_000) {
+            app.maintenance?.join()
+            assertTrue(stores.updateNetworks { listOf(network) })
+            loseNetworkWrites(app, reloading, recover)
+            // The first network write of this removal advances the tailnet revision.
+            val deletion = async {
+                app.storeMutex.withLock { stores.retireNetwork(network.summary(), delete = true) }
+            }
+            try {
+                while (!reloading.isCompleted) {
+                    shadowOf(app.mainLooper).idle()
+                    yield()
+                }
+                withTimeout(3_000) {
+                    assertEquals(StoreResult.Failed(StoreFailure.UNKNOWN), deletion.await())
+                    val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
+                    app.storeMutex.withLock { assertTrue(stores.updateKeys { listOf(key) }) }
+                }
+                assertEquals(ReadState.PENDING, checkNotNull(stores.view(Block.NETWORKS)).blocks.single().state)
+            } finally {
+                recover.complete(Unit)
+            }
+            assertEquals(ReadState.VALUES, checkNotNull(stores.view(Block.NETWORKS, wait = true)).blocks.single().state)
+            assertEquals(listOf(network), (app.networkStore.state.first() as ListState.Ready).items)
+        }
+    }
+
+    /** Network writes lose their receipts and are never applied. Reloads fail until [recover]. */
+    private fun loseNetworkWrites(app: MokeApplication, reloading: CompletableDeferred<Unit>, recover: CompletableDeferred<Unit>) {
+        app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+            override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                if (request is StoreCall.Write && request.name == Block.NETWORKS) error("lost receipt")
+                if (request is StoreCall.Resolve && request.name == Block.NETWORKS) {
+                    val reply = app.legacyBlobs.answer(request, authorize)
+                    check(reply == StoreReply.NotApplied)
+                    return reply
+                }
+                if (request is StoreCall.Read && request.name == Block.NETWORKS && !recover.isCompleted) {
+                    reloading.complete(Unit)
+                    return StoreReply.Unreadable
+                }
+                return app.legacyBlobs.answer(request, authorize)
+            }
         }
     }
 }
