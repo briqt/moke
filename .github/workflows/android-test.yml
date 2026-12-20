@@ -353,6 +353,16 @@ jobs:
               fi
               if timeout -k 15s 20m ./gradlew :app:connectedDebugAndroidTest --stacktrace --info > "$log" 2>&1; then
                 tail -n 8 "$log"
+                python3 -I - "$results" <<'PYTHON'
+            import sys
+            import xml.etree.ElementTree as ET
+            from pathlib import Path
+
+            for report in Path(sys.argv[1]).rglob("TEST-*.xml"):
+                for suite in ET.parse(report).getroot().iter("testsuite"):
+                    print(suite.get("name"), "tests", suite.get("tests"), "skipped", suite.get("skipped"),
+                          "failures", suite.get("failures"), "errors", suite.get("errors"))
+            PYTHON
                 exit 0
               else
                 status=$?
