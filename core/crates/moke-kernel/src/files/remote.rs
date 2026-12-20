@@ -217,17 +217,6 @@ impl<H: Handshake> Dialer<H> {
             let platform = platform.clone();
             let prepared = &prepared;
             async move {
-                // A question to the host holds nothing: halting drops it.
-                let ask = |request| {
-                    let platform = platform.clone();
-                    let halting = halting.clone();
-                    async move {
-                        tokio::select! {
-                            answer = platform.ask(request) => answer,
-                            _ = halted(halting) => Err(SshError::Cancelled),
-                        }
-                    }
-                };
                 // The host keeps what it records for this dial by the number of
                 // this request.
                 let prepare = platform.exchange_noting(HostRequest::Prepare, |op| {
@@ -244,7 +233,10 @@ impl<H: Handshake> Dialer<H> {
                     .handshake
                     .connect(platform.clone(), trust_wait, halting.clone())
                     .await?;
-                ask(platform.authenticated()).await?;
+                tokio::select! {
+                    answer = platform.ask(platform.authenticated()) => { answer?; }
+                    _ = halted(halting.clone()) => return Err(SshError::Cancelled),
+                }
                 self.handshake.open(route, halting).await
             }
         };
@@ -276,13 +268,11 @@ impl<H: Handshake> Dialer<H> {
             record(line, &mut host);
         }
         if result.is_err() && approval.shown() {
-            // The prompt this dial showed ends with it.
-            let close = platform.ask(platform.authenticated());
-            let drain = async { while progress.recv().await.is_some() {} };
-            tokio::select! {
-                _ = close => {}
-                _ = drain => {}
-            }
+            // The file registry gave us this owner. A reader can leave
+            // without revoking it, so a lost withdrawal must still retry.
+            platform
+                .withdraw_while(|| std::future::ready(owner.phase() == Phase::Open))
+                .await;
         }
         result.map_err(|error| Dialed {
             error: match error {
@@ -514,9 +504,14 @@ mod tests {
         assert_eq!(owner.phase(), Phase::Open);
     }
 
-    /// Shows an approval prompt, then waits for a halt or fails.
+    enum AfterPrompt {
+        Proceed,
+        Wait,
+        Fail,
+    }
+
     struct Prompting {
-        wait: bool,
+        after: AfterPrompt,
         fs: Arc<Fs>,
     }
     impl Handshake for Prompting {
@@ -531,11 +526,14 @@ mod tests {
             platform
                 .credentials(Hop::Target, Box::new(|| false))
                 .await?;
-            if self.wait {
-                let _ = halt.wait_for(|v| *v).await;
-                return Err(SshError::Cancelled);
+            match self.after {
+                AfterPrompt::Proceed => Ok(()),
+                AfterPrompt::Wait => {
+                    let _ = halt.wait_for(|v| *v).await;
+                    Err(SshError::Cancelled)
+                }
+                AfterPrompt::Fail => Err(SshError::AuthFailed),
             }
-            Err(SshError::AuthFailed)
         }
         async fn open(&self, _: (), _: watch::Receiver<bool>) -> Result<FakeRemote, SshError> {
             self.fs
@@ -617,6 +615,117 @@ mod tests {
         })
     }
 
+    /// Answer up to the next end of authentication, leaving that request in flight.
+    async fn hold_end(port: &Port, shown: &mut Option<OperationId>) -> RequestId {
+        loop {
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+            for item in batch.items {
+                let Notice::Request { id, .. } = item else {
+                    continue;
+                };
+                let (request, _) = port.host_request(id).await.unwrap().unwrap();
+                let answer = match request {
+                    HostRequest::Prepare => HostAnswer::Commands {
+                        startup: None,
+                        login: String::new(),
+                        trust_wait: false,
+                    },
+                    HostRequest::Authenticate { .. } => {
+                        *shown = Some(id.owner);
+                        HostAnswer::Approval
+                    }
+                    HostRequest::Authenticated { approval } => {
+                        assert_eq!(approval, Some(shown.unwrap().serial));
+                        return id;
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                port.host_answer(id, answer).await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_dial_retries_its_own_withdrawal_while_the_page_is_open() {
+        use crate::control::Decision;
+        use crate::files::{Registry, registry::Kind};
+        let port = Port::start(
+            &tokio::runtime::Handle::current(),
+            11,
+            Arc::new(SystemClock(tokio::time::Instant::now())),
+        );
+        let root = OperationId {
+            instance: 11,
+            serial: 1,
+        };
+        let files = Registry::default();
+        let owner = files.admit(root, Kind::Page).unwrap();
+        let dial = |stop| {
+            let dialer = Dialer {
+                port: port.clone(),
+                root,
+                target: target(),
+                epoch: 0,
+                handshake: Prompting {
+                    after: AfterPrompt::Proceed,
+                    fs: Fs::new(),
+                },
+                notice: Arc::default(),
+            };
+            let owner = owner.clone();
+            tokio::spawn(async move {
+                connect_owned(&owner, &dialer, &stop)
+                    .await
+                    .err()
+                    .unwrap()
+                    .error
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let (leave, left) = watch::channel(false);
+            let first = dial(Stop::on(left));
+            let mut shown = None;
+            let late = hold_end(&port, &mut shown).await;
+            let a = shown.unwrap();
+            // The reader leaves after the host fetched the normal end. Even
+            // if the first replacement times out, this page is still open.
+            leave.send_replace(true);
+            let unanswered = hold_end(&port, &mut shown).await;
+            let retry = hold_end(&port, &mut shown).await;
+            assert_ne!(unanswered, retry);
+            assert_eq!(
+                port.host_answer(retry, HostAnswer::Done).await.unwrap(),
+                Decision::Accepted
+            );
+            assert_eq!(first.await.unwrap(), SshError::Cancelled);
+
+            let second = dial(Stop::default());
+            hold_end(&port, &mut shown).await;
+            let b = shown.unwrap();
+            assert_ne!(a, b);
+            assert_eq!(
+                port.host_answer(late, HostAnswer::Done).await.unwrap(),
+                Decision::Rejected
+            );
+            assert!(!port.dismiss_approval(a));
+            assert!(port.dismiss_approval(b));
+            hold_end(&port, &mut shown).await;
+            // Once the page closes, another timeout must not hold up draining.
+            assert_eq!(files.cancel(root), Some(Phase::Revoked));
+            assert!(matches!(
+                second.await.unwrap(),
+                SshError::TailscaleAuth {
+                    kind: TailscaleAuthKind::Cancelled,
+                    ..
+                }
+            ));
+            assert!(files.drain(root).await);
+        })
+        .await
+        .expect("file prompt did not settle");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn each_dial_settles_its_own_approval() {
         let port = Port::start(
@@ -625,7 +734,7 @@ mod tests {
             Arc::new(SystemClock(tokio::time::Instant::now())),
         );
         let fs = Fs::new();
-        let dialer = |wait| Dialer {
+        let dialer = |after| Dialer {
             port: port.clone(),
             root: OperationId {
                 instance: 11,
@@ -634,7 +743,7 @@ mod tests {
             target: target(),
             epoch: 0,
             handshake: Prompting {
-                wait,
+                after,
                 fs: fs.clone(),
             },
             notice: Arc::default(),
@@ -643,7 +752,7 @@ mod tests {
         let server = tokio::spawn(serve(port.clone(), host.clone(), false));
 
         // A dial that showed a prompt and failed dismisses that prompt.
-        let failed = dialer(false)
+        let failed = dialer(AfterPrompt::Fail)
             .connect(Owner::default(), Stop::default())
             .await
             .err()
@@ -666,7 +775,7 @@ mod tests {
 
         // A dismissal halts only the dial whose prompt it answers.
         let waiting = tokio::spawn({
-            let dialer = dialer(true);
+            let dialer = dialer(AfterPrompt::Wait);
             async move {
                 dialer
                     .connect(Owner::default(), Stop::default())
@@ -699,7 +808,7 @@ mod tests {
         // A requester that leaves stops its dial, which still settles its prompt.
         let (leave, left) = watch::channel(false);
         let leaving = tokio::spawn({
-            let dialer = dialer(true);
+            let dialer = dialer(AfterPrompt::Wait);
             async move { dialer.connect(Owner::default(), Stop::on(left)).await.err() }
         });
         while host.lock().unwrap().prompts.len() < 3 {
@@ -721,7 +830,7 @@ mod tests {
         // A host failure is recorded with the dial it belongs to.
         let host = Arc::new(Mutex::new(Host::default()));
         let server = tokio::spawn(serve(port.clone(), host.clone(), true));
-        let refused = dialer(false)
+        let refused = dialer(AfterPrompt::Fail)
             .connect(Owner::default(), Stop::default())
             .await
             .err()
@@ -764,7 +873,7 @@ mod tests {
                 }
             }
         }
-        let refused = dialer(false)
+        let refused = dialer(AfterPrompt::Fail)
             .connect(Owner::default(), Stop::default())
             .await
             .err()

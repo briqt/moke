@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class HostAttemptTest {
-    @Test
+    @Test(timeout = 60_000)
     fun aLateEndOfOneDialLeavesThePromptOfTheNextDial(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(host = "approval.example", username = "u", authType = AuthType.TAILSCALE_SSH)
@@ -47,13 +47,37 @@ class HostAttemptTest {
             return TailscaleSshAuth.pending.value.single { it.url == url }
         }
 
-        // The first dial's own end is held while its abandonment takes the prompt back.
+        fun pausing(serial: ULong): Pair<CountDownLatch, CountDownLatch> {
+            val paused = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            attempt.beforePromptChangeForTest = {
+                if (it == serial) {
+                    paused.countDown()
+                    check(resume.await(5, TimeUnit.SECONDS))
+                }
+            }
+            return paused to resume
+        }
+
+        // A file reader leaves after its normal end passed the liveness check. The replacement end
+        // runs first and the same page admits a new dial before the original worker continues.
         val first = prompt(10u, "https://login.example/a")
-        assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(10u), 13u))
-        assertTrue(TailscaleSshAuth.pending.value.none { it.id == first.id })
-        // The next dial shows its prompt, then the first dial's held end, route and banner arrive.
-        val next = prompt(20u, "https://login.example/b")
-        assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(10u), 12u))
+        val (endingPaused, resumeEnd) = pausing(12u)
+        val leaving = TailscaleSshAuth.Owner()
+        val lateEnd = async(Dispatchers.IO) {
+            attempt.answer(HostWork(HostRequest.Authenticated(10u), ULong.MAX_VALUE), leaving, 12u, {}, relays)
+        }
+        val next = try {
+            assertTrue(endingPaused.await(5, TimeUnit.SECONDS))
+            leaving.cancel()
+            assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(10u), 13u))
+            assertTrue(TailscaleSshAuth.pending.value.none { it.id == first.id })
+            prompt(20u, "https://login.example/b")
+        } finally {
+            resumeEnd.countDown()
+        }
+        assertEquals(HostAnswer.Done, lateEnd.await())
+        assertEquals(next, TailscaleSshAuth.pending.value.single { it.id == next.id })
         assertEquals(HostAnswer.Done, ask(HostRequest.Authenticated(null), 14u))
         assertTrue(ask(HostRequest.Route(false, 10u), 15u) is HostAnswer.Route)
         assertEquals(HostAnswer.Done, ask(HostRequest.Banner(false, "Late https://login.example/late", 10u), 16u))
@@ -80,12 +104,6 @@ class HostAttemptTest {
 
         // A dial passes its checks and stops just before its prompt is shown. It is abandoned, and the next dial
         // shows its prompt first; the late one may not replace it, and the kernel then refuses the late answer.
-        fun pausing(serial: ULong): Pair<CountDownLatch, CountDownLatch> {
-            val paused = CountDownLatch(1)
-            val resume = CountDownLatch(1)
-            attempt.onPromptForTest = { if (it == serial) { paused.countDown(); check(resume.await(5, TimeUnit.SECONDS)) } }
-            return paused to resume
-        }
         fun authenticate(serial: ULong, waiter: TailscaleSshAuth.Owner) = async(Dispatchers.IO) {
             attempt.answer(HostWork(HostRequest.Authenticate(false), ULong.MAX_VALUE), waiter, serial, {}, relays) {}
         }
@@ -120,6 +138,6 @@ class HostAttemptTest {
         attempt.cancel()
         proceed.countDown()
         assertEquals(HostAnswer.Failed, ending.await())
-        attempt.onPromptForTest = null
+        attempt.beforePromptChangeForTest = null
     }
 }

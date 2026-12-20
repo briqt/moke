@@ -487,8 +487,8 @@ internal class HostAttempt(
     private var newest = 0uL
     private var ended = false
     @Volatile private var ticket: DialTicket? = null
-    /** Runs just before a prompt is shown for the request. */
-    @Volatile internal var onPromptForTest: ((ULong) -> Unit)? = null
+    /** Runs just before an authentication request shows or withdraws a prompt. */
+    @Volatile internal var beforePromptChangeForTest: ((ULong) -> Unit)? = null
 
     override fun cancel() {
         owner.cancel()
@@ -562,7 +562,7 @@ internal class HostAttempt(
             cancelApproval()
             dismissed()
         }
-        onPromptForTest?.invoke(request)
+        beforePromptChangeForTest?.invoke(request)
         return pending.takeIf { show(request, it) }
     }
 
@@ -655,6 +655,7 @@ internal class HostAttempt(
                     HostAnswer.Done
                 }
                 is HostRequest.Authenticated -> {
+                    beforePromptChangeForTest?.invoke(resource)
                     withdraw(request.approval)
                     HostAnswer.Done
                 }

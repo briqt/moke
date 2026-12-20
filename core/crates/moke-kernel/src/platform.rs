@@ -366,7 +366,18 @@ impl Platform {
     /// Takes back the prompt this dial showed. A copy the host never answered,
     /// because no slot was free or it timed out, goes again while the root is
     /// open. The host closes an ended root's prompts itself.
+    #[cfg(feature = "vt")]
     pub(crate) async fn withdraw(&self) {
+        self.withdraw_while(|| async {
+            matches!(self.port.operation(self.root).await,
+                Ok(Some(state)) if state.phase == crate::executor::Phase::Open)
+        })
+        .await;
+    }
+
+    /// The caller checks the owner that admitted this dial. Only session
+    /// roots have an operation in the ledger.
+    pub(crate) async fn withdraw_while<F: Future<Output = bool>>(&self, open: impl Fn() -> F) {
         let request = self.authenticated();
         loop {
             match self.port.try_ask(self.root, request.clone()).await {
@@ -374,9 +385,8 @@ impl Platform {
                 Err(Unanswered::Refused) => tokio::time::sleep(RETRY).await,
                 Err(Unanswered::Dropped) => {}
             }
-            match self.port.operation(self.root).await {
-                Ok(Some(state)) if state.phase == crate::executor::Phase::Open => {}
-                _ => return,
+            if !open().await {
+                return;
             }
         }
     }
