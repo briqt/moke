@@ -1,0 +1,72 @@
+package com.briqt.moke.terminal.sftp
+
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.MissingKind
+import com.briqt.moke.data.Route
+import com.briqt.moke.terminal.FileRequests
+import com.briqt.moke.terminal.HostAttempt
+import com.briqt.moke.terminal.KernelOwner
+import com.briqt.moke.terminal.RustSshHooks
+
+internal class TransferOwner(val host: TransferHost) : KernelOwner()
+
+/** Only attempt roots dial. Their request's release retires the exact host owner offered. */
+internal class TransferHost(
+    private val app: MokeApplication,
+    private val documents: TransferDocuments,
+    private val strings: TransferManager.Strings,
+    val store: TransferStoreAdapter,
+    private val adapter: FileRequests?,
+) {
+    suspend fun answer(call: TransferCall, hand: (AutoCloseable) -> Unit): HostAnswer = when (call) {
+        is TransferCall.Restore, is TransferCall.Checkpoint -> store.answer(call)
+        is TransferCall.Attempt -> offer(call, hand)
+        else -> HostAnswer.Failed
+    }
+
+    private suspend fun offer(call: TransferCall.Attempt, hand: (AutoCloseable) -> Unit): HostAnswer {
+        val saved = app.fileRoute(call.host)
+        val binding = saved.binding ?: return HostAnswer.Failure(
+            if (saved.route == Route.Missing(MissingKind.HOST)) strings.hostGone() else strings.routeRefusal(saved.route), null,
+        )
+        val host = app.kernelHost
+        val owner = HostAttempt(app, app.connectionAccess, binding) {}
+        return host.submitOwned(owner) { _, root ->
+            val files = TransferFiles(app, call, root, documents, adapter)
+            owner.transferFiles = files
+            owner.transferHost = this
+            hand(AutoCloseable {
+                files.forget()
+                host.forget(root)
+            })
+            HostAnswer.Attempt(root.serial, checkNotNull(saved.target), binding.networkEpoch.toULong(), saved.root)
+        }
+    }
+
+    suspend fun answer(call: TransferCall, owner: HostAttempt): HostAnswer = when (call) {
+        is TransferCall.Destination -> {
+            val saved = app.fileRoute(call.host)
+            if (saved.target == null || saved.binding == null) HostAnswer.Failed
+            else HostAnswer.Destination(saved.target, saved.binding.networkEpoch.toULong(), saved.root)
+        }
+        is TransferCall.Explain -> {
+            try {
+                transferIssue(call.root)
+                HostAnswer.Failed
+            } catch (failure: FileException) {
+                val recorded = (failure as? FileException.Connect)?.dial?.let(owner::dialRecord)
+                val local = if (owner.transferFiles?.upload == true) strings.localUnreadable() else strings.localUnwritable()
+                val error = fileFailure(failure, recorded, local) {
+                    RustSshHooks(app, app.connectionAccess, owner.binding, app.knownHosts) {}.translate(it)
+                }
+                HostAnswer.Explained(strings.describeFailure(error, call.notice))
+            }
+        }
+        TransferCall.Drain -> {
+            checkNotNull(owner.transferFiles).drain()
+            HostAnswer.Done
+        }
+        else -> HostAnswer.Failed
+    }
+}

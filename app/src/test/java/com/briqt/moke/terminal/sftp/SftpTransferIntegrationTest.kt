@@ -1,39 +1,88 @@
 package com.briqt.moke.terminal.sftp
 
+import android.content.pm.ProviderInfo
 import android.net.Uri
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
-import com.briqt.moke.core.uniffi.UniffiLib
-import com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks
+import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
+import com.briqt.moke.terminal.FileRequests
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.withTrustedHostKey
 import com.briqt.moke.ui.PreviewTestStorage
+import com.sun.jna.NativeLibrary
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
+import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** Optional round trip through the host bindings and a disposable server. */
+/** A provider backed by real descriptors. The queue, host reader and network are the application's. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class SftpTransferIntegrationTest {
     @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
 
-    @Test fun staleReplacementRequiresFreshApprovalAndBothDirectionsPreserveBytes(): Unit = runBlocking(Dispatchers.IO) {
+    private class Provider(val dir: File) : FileRequests {
+        val pending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val input = dir.resolve("input")
+        val output = dir.resolve("output")
+        val original = dir.resolve("original")
+        val upload = "content://documents/input"
+        val download = "content://documents/output"
+        var swap = false
+        var hold = false
+        override suspend fun answer(source: ULong, resource: ULong, job: HostWork, hand: (AutoCloseable) -> Unit): HostAnswer {
+            val request = job.request
+            val uri = when (request) {
+                is HostRequest.FileStat -> request.uri
+                is HostRequest.FileOpen -> request.uri
+                is HostRequest.FileCreate -> download
+                else -> error("unexpected provider call")
+            }
+            val file = when (uri) {
+                upload -> input
+                download -> output
+                else -> error("unexpected document")
+            }
+            if (request is HostRequest.FileStat) {
+                return HostAnswer.Stat(file.length().toULong(), 9, file.length().toULong())
+            }
+            if (request is HostRequest.FileCreate) check(output.createNewFile())
+            val writable = request is HostRequest.FileCreate || (request as HostRequest.FileOpen).mode == OpenMode.READ_WRITE
+            val swapping = swap && writable
+            if (hold) {
+                hold = false
+                pending.complete(Unit)
+                withTimeout(15_000) { release.await() }
+            }
+            val lib = NativeLibrary.getProcess()
+            val fd = lib.getFunction("open").invokeInt(arrayOf<Any>(file.path, if (writable) 2 else 0))
+            check(fd >= 0)
+            hand(AutoCloseable { lib.getFunction("close").invokeInt(arrayOf(fd)) })
+            if (swapping) {
+                swap = false
+                check(output.renameTo(original))
+                output.writeText("different")
+            }
+            return HostAnswer.File(resource, fd, uri, 0u, true, true, false, null, null)
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun kernelTransferNeedsFreshApprovalAndResumesThroughTheSameDescriptor(): Unit = runBlocking(Dispatchers.IO) {
         val server = System.getenv("MOKE_SSH_IT")
-        assumeTrue(server != null)
-        uniffiCallbackInterfaceSshHooks.register(UniffiLib)
+        assumeNotNull(server)
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(
             host = server!!.substringBeforeLast(':').removeSurrounding("[", "]"),
@@ -43,59 +92,84 @@ class SftpTransferIntegrationTest {
         )
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val name = "transfer-${UUID.randomUUID()}"
-        val source = File(app.cacheDir, name)
-        val sink = File(app.cacheDir, "$name-out")
-        val queue = app.transfers
+        val provider = Provider(File(app.cacheDir, name).apply { check(mkdir()) })
+        shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+            authority = "documents"
+            packageName = "documents"
+            this.name = "documents.Provider"
+        })
+        val job = SupervisorJob()
+        val store = TransferStore(PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO),
+            produceFile = { provider.dir.resolve("queue.preferences_pb") }))
+        var queue = KernelTransfers(app, store, {}, provider)
+        val target = UploadDestination.from(host.summary(), null, null)
+        val digest = MessageDigest.getInstance("SHA-256")
+        suspend fun settled(id: String) = withTimeout(20_000) {
+            queue.tasks.first { list -> list.any { it.id == id && !it.active } }.single { it.id == id }
+        }
         try {
             withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
-                source.writeBytes(ByteArray(524_305) { (it % 251).toByte() })
-                SftpSession(host.summary(), null, app).use { peer ->
+                provider.input.writeBytes(ByteArray(524_305) { (it % 251).toByte() })
+                KernelFiles(host.summary(), null, app).use { peer ->
                     val dir = peer.homePath()
-                    val path = peer.createEmptyFile(dir, name).path
+                    val empty = peer.createEmptyFile(dir, name)
+                    val path = empty.path
                     try {
                         val stale = checkNotNull(peer.inspectUpload(path))
-                        checkNotNull(peer.transferClient().open(path, setOf(SftpOpenMode.WRITE))).use {
-                            it.write(0, byteArrayOf(1))
-                        }
+                        peer.saveTextFile(path, checkNotNull(empty.evidence), "x", DecodedText("", TextCharset.UTF_8, false, LineEnding.LF), false)
+                        assertEquals(1L, peer.inspectUpload(path)?.size)
                         assertEquals(EnqueueResult.Added, queue.enqueueUpload(
-                            host.summary(), listOf(Uri.fromFile(source)), dir, listOf(name),
-                            UploadDestination.from(host.summary(), null, null), mapOf(name to stale),
+                            host.summary(), listOf(Uri.parse(provider.upload)), dir, listOf(name), target, mapOf(name to stale),
                         ))
-                        suspend fun settled() = withTimeout(10_000) {
-                            queue.tasks.first { rows -> rows.any { it.name == name && !it.active } }.single { it.name == name }
-                        }
-                        val conflict = settled()
+                        val id = queue.tasks.value.single().id
+                        val conflict = settled(id)
                         assertEquals(conflict.error, TransferState.FAILED, conflict.state)
                         val ticket = checkNotNull(conflict.restartId) { conflict.error }
-                        queue.retry(conflict.id, ticket + 1)
-                        assertEquals(conflict, settled())
+                        queue.retry(id, ticket + 1)
+                        assertEquals(conflict, settled(id))
                         assertEquals(1L, peer.inspectUpload(path)?.size)
-                        queue.retry(conflict.id, ticket)
-                        val done = settled()
+                        queue.retry(id, ticket)
+                        val done = settled(id)
                         assertEquals(done.error, TransferState.DONE, done.state)
-                        assertEquals(source.length(), done.done)
-                        val download = done.copy(direction = TransferDirection.DOWNLOAD, done = 0, localUri = "")
-                        val callbacks = object : TransferManager.AttemptCallbacks {
-                            override val isAborted = false
-                            override fun updateTask(transform: (TransferTask) -> TransferTask) {}
-                            override fun reportProgress(done: Long) {}
-                            override fun currentTask() = download
-                            override fun attachCloseable(resource: AutoCloseable, abortAsync: (AutoCloseable) -> Unit) {}
-                            override fun detachCloseable(resource: AutoCloseable) = true
-                        }
-                        val io = TransferIo(app.contentResolver, peer, download, callbacks) {}
-                        assertEquals(source.length(), io.download { Uri.fromFile(sink) })
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        assertArrayEquals(digest.digest(source.readBytes()), digest.digest(sink.readBytes()))
-                        queue.remove(done.id)
-                    } finally {
-                        peer.deleteEntry(path, isDir = false, isLink = false)
-                    }
+                        assertEquals(provider.input.length(), done.done)
+                        val attrs = checkNotNull(peer.inspectUpload(path))
+                        val entry = RemoteEntry(name, path, false, false, done.done, checkNotNull(attrs.mtime), "")
+                        assertEquals(EnqueueResult.Added, queue.enqueueDownload(host.summary(), entry, null, target))
+                        val download = settled(queue.tasks.value.last().id)
+                        assertEquals(download.error, TransferState.DONE, download.state)
+                        assertEquals(provider.download, download.localUri)
+                        assertArrayEquals(digest.digest(provider.input.readBytes()), digest.digest(provider.output.readBytes()))
+                        // Recover a partial document. Interrupt before the provider hands it over.
+                        withTimeout(20_000) { queue.stop() }
+                        provider.output.writeBytes(provider.input.readBytes().copyOf(100_000))
+                        store.save(listOf(download.copy(state = TransferState.RUNNING, done = 100_000)))
+                        provider.hold = true
+                        queue = KernelTransfers(app, store, {}, provider)
+                        assertEquals(TransferState.FAILED, settled(download.id).state)
+                        queue.retry(download.id)
+                        withTimeout(10_000) { provider.pending.await() }
+                        queue.interruptActive()
+                        assertEquals(100_000L, settled(download.id).done)
+                        provider.swap = true
+                        provider.release.complete(Unit)
+                        queue.retry(download.id)
+                        assertEquals(TransferState.FAILED, settled(download.id).state)
+                        assertEquals("different", provider.output.readText())
+                        assertArrayEquals(digest.digest(provider.input.readBytes()), digest.digest(provider.original.readBytes()))
+                        assertTrue(provider.output.delete())
+                        assertTrue(provider.original.renameTo(provider.output))
+                        queue.retry(download.id)
+                        val verified = settled(download.id)
+                        assertEquals(verified.error, TransferState.DONE, verified.state)
+                    } finally { peer.deleteEntry(path, isDir = false, isLink = false) }
                 }
             }
         } finally {
-            source.delete()
-            sink.delete()
+            provider.release.complete(Unit)
+            try { withTimeout(20_000) { queue.stop() } } finally {
+                withTimeout(5_000) { job.cancelAndJoin() }
+                provider.dir.deleteRecursively()
+            }
         }
     }
 }

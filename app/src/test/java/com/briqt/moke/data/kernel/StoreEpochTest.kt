@@ -78,7 +78,7 @@ class StoreEpochTest {
         withTimeout(10_000) {
             val kernel = bridge.start()
             val (root, page) = bridge.submitOwned(owner) { _, id ->
-                id to openFilePage(id, EffectiveTarget(host.routeSpec(), null, null), 0u)
+                id to openFilePage(id, EffectiveTarget(host.routeSpec(), null, null), 0u, bridge.storeRoot)
             }
             try {
                 assertTrue(runCatching { bridge.finishApplication() }.exceptionOrNull() is IllegalStateException)

@@ -1211,3 +1211,9 @@ impl Attempt<'_> {
 
 #[cfg(test)]
 mod tests;
+
+impl Registry {
+    pub fn issue(&self,root:OperationId)->Option<FileError>{
+        self.book.lock().unwrap().errors.get(&root).cloned()
+    }
+}

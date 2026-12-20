@@ -58,15 +58,6 @@ internal class TransferAttempt(
     val resources = mutableSetOf<AutoCloseable>()
 }
 
-internal sealed interface EnqueueResult {
-    data object Added : EnqueueResult
-    data object InvalidNames : EnqueueResult
-    data object TargetChanged : EnqueueResult
-    data class Refused(val route: Route) : EnqueueResult
-}
-
-data class UploadCompletion(val hostId: String, val remoteDir: String)
-
 /**
  * 传输队列：**串行**执行，一次一个文件。
  *
@@ -141,7 +132,7 @@ class TransferManager internal constructor(
         ): Pair<Long, String?>
     }
 
-    private class ContextStrings(private val context: Context) : Strings {
+    internal class ContextStrings(private val context: Context) : Strings {
         override fun interrupted(): String = context.localized(R.string.transfer_interrupted)
         override fun hostGone(): String = context.localized(R.string.transfer_host_gone)
         override fun routeRefusal(route: Route): String = route.refusalText(context).orEmpty()

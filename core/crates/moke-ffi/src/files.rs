@@ -253,9 +253,10 @@ pub async fn open_file_page(
     root: OperationId,
     target: EffectiveTarget,
     epoch: u64,
+    binding: OperationId,
 ) -> Result<Arc<FilePage>, FileError> {
     let kernel = crate::legacy::kernel();
-    let owner = kernel.files.admit(root, Kind::Page, None).map_err(|r| match r {
+    let owner = kernel.files.admit(root, Kind::Page, files::transfer::stamp(binding,&target,epoch)).map_err(|r| match r {
         Refusal::Busy | Refusal::Duplicate => FileError::Busy,
         Refusal::Revoked => FileError::Cancelled,
     })?;
@@ -513,12 +514,13 @@ mod batches {
         insert: Option<TerminalContext>,
         target: EffectiveTarget,
         epoch: u64,
+        binding: OperationId,
     ) -> Result<Arc<AttachBatch>, FileError> {
         let kernel = crate::legacy::kernel();
         let owner = kernel
             .files
-            .admit(root, Kind::Attachment { session }, None)
-            .map_err(|_| FileError::Busy)?;
+            .admit(root, Kind::Attachment { session }, files::transfer::stamp(binding,&target,epoch))
+            .map_err(|e| if e == Refusal::Revoked { FileError::Cancelled } else { FileError::Busy })?;
         let (progress, receiver) = watch::channel(0);
         let target = Arc::new(target);
         let job = Attachment {

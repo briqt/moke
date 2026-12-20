@@ -103,7 +103,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val syncConfigStore = application.syncConfigStore
     private val knownHosts = application.knownHosts
     val sessions = application.sessions
-    val transfers = application.transfers
+    internal val transfers = application.transfers
     val fonts = FontRepository(app)
 
     /** 本机版本号（versionName）：必须在所有依赖它的 StateFlow（如 [updateInfo]）之前完成初始化。 */
@@ -1271,8 +1271,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resumeTransfer(id: String, restartId: Long?) {
-        transfers.retry(id, restartId)
-        ensureTransferService()
+        viewModelScope.launch {
+            transfers.retry(id, restartId)
+            ensureTransferService()
+        }
     }
 
     fun cancelTransfer(id: String) = transfers.cancel(id)
@@ -1393,7 +1395,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     init {
         transfers.uploadCompletions.onEach { (hostId, dir) ->
             val state = filesState.value
-            if (state.host?.id == hostId && state.path == dir && filesController.canAutoRefresh &&
+            if ((hostId.isEmpty() || state.host?.id == hostId && state.path == dir) && filesController.canAutoRefresh &&
                 pendingUploadTarget == null && _uploadConflict.value == null) refreshFiles(auto = true)
         }.launchIn(viewModelScope)
         sessions.sessions.onEach { current ->

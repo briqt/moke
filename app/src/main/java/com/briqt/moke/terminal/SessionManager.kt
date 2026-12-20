@@ -72,6 +72,7 @@ class TermSession internal constructor(
     val copyMark: String? = null,
     val customPrefix: MutableStateFlow<String?> = MutableStateFlow(null),
     val keepAliveEligible: Boolean = true,
+    internal val fileBinding: OperationId? = null,
     /** The host is set to mosh, but this session was opened over SSH because the server has no mosh-server. */
     val sshInsteadOfMosh: Boolean = false,
 ) {
@@ -283,7 +284,7 @@ class SessionManager internal constructor(
             startedAt = System.currentTimeMillis(),
             bindTmux = { tmux.bind(it, rememberEpoch) },
             copyMark = carryFrom?.takeIf { sameTarget }?.let { nextCopyMark(host.id) },
-            customPrefix = prefix, keepAliveEligible = keepAliveEligible,
+            customPrefix = prefix, keepAliveEligible = keepAliveEligible, fileBinding = fileBinding(),
         )
         created = ts
         val onUp: () -> Unit = {
@@ -362,6 +363,8 @@ class SessionManager internal constructor(
         epochRoot = root
         networkEpochs.clear()
     }
+
+    internal fun fileBinding(): OperationId? = synchronized(networkEpochs) { epochRoot }
 
     fun networkEpoch(id: String?): Long = synchronized(networkEpochs) { networkEpochs[id] ?: 0L }
 

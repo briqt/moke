@@ -75,6 +75,10 @@ data class UploadDestination private constructor(
         fun from(host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?): UploadDestination {
             require(network?.invalidControl != true) { "Invalid control URL" }
             val target = transferDestination(host.routeEndpoint(), jumpHost?.routeEndpoint(), network?.routeSpec())
+            return fromCore(target)
+        }
+
+        internal fun fromCore(target: TransferDestination): UploadDestination {
             return UploadDestination(
                 target.endpoint.address, target.endpoint.port, target.endpoint.username,
                 target.jump?.address, target.jump?.port, target.jump?.username,

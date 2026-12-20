@@ -22,6 +22,8 @@ import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.sftp.AttachmentSources
 import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.TransferManager
+import com.briqt.moke.terminal.sftp.ManagedTransfers
+import com.briqt.moke.terminal.sftp.Transfers
 import com.briqt.moke.terminal.sftp.ViewerFiles
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -65,10 +67,10 @@ class MokeApplication : Application() {
     val knownHosts by lazy { KnownHosts(this) }
     internal val connectionAccess get() = sessions.connectionAccess
     val sessions by lazy { SessionManager(this, hostStore, networkStore, keyStore, settingsStore, storeMutex) }
-    val transfers by lazy {
-        TransferManager(this, hostStore, networkStore, keyStore, onTreeUnusable = {
+    internal val transfers: Transfers by lazy {
+        ManagedTransfers(TransferManager(this, hostStore, networkStore, keyStore, onTreeUnusable = {
             appScope.launch(Dispatchers.IO) { settingsStore.setDownloadTreeUri("") }
-        })
+        }))
     }
 
     /** 网络（tailnet / 代理）运行时：第一次有连接走网络时才加载 Go。 */

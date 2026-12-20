@@ -37,6 +37,7 @@ internal suspend fun uploadAttachments(
     sources: List<AttachSource>,
     insert: TerminalContext? = null,
     barrier: ((withdraw: () -> Unit) -> AttachmentBarrier?)? = null,
+    storageRoot: OperationId? = null,
     progress: (Long) -> Unit,
 ): AttachResult.Uploaded {
     val host = app.kernelHost
@@ -52,7 +53,8 @@ internal suspend fun uploadAttachments(
                 if (barrier != null) owner.attachmentBarrier = {
                     barrier { host.scope.launch { kernel.filesCancel(id) } }
                 }
-                openAttachment(id, session, insert, target, epoch.toULong()).also { root = id }
+                val storage = if (route.network == null) host.storeRoot else checkNotNull(storageRoot)
+                openAttachment(id, session, insert, target, epoch.toULong(), storage).also { root = id }
             }
         }
         return batch.use {

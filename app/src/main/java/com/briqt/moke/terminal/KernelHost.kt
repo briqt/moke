@@ -11,6 +11,9 @@ import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
 import com.briqt.moke.terminal.attach.AttachmentBarrier
+import com.briqt.moke.terminal.sftp.TransferFiles
+import com.briqt.moke.terminal.sftp.TransferHost
+import com.briqt.moke.terminal.sftp.TransferOwner
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -101,7 +104,14 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     }
 
     /** A failed drain keeps its reader and completed phases for the next attempt. */
-    internal suspend fun finishApplication() = producer.withLock {
+    @Volatile internal var stopTransfers: (suspend () -> Unit)? = null
+
+    internal suspend fun finishApplication() {
+        stopTransfers?.invoke()
+        finishAfterTransfers()
+    }
+
+    private suspend fun finishAfterTransfers() = producer.withLock {
         startup.withLock close@{
             val kernel = running ?: return@close
             if (shutdown == Shutdown.OPEN) shutdown = Shutdown.DRAINING
@@ -127,7 +137,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
-    internal val idle get() = owners.isEmpty() && work.isEmpty() && reclaims.idle && multiplexer?.busy != true
+    internal val idle get() = owners.values.all { it is TransferOwner } && work.isEmpty() && reclaims.idle && multiplexer?.busy != true
 
     suspend fun <T> admission(block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
@@ -355,8 +365,15 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     HostAnswer.Done
                 } else if (job.request == HostRequest.AttachSettle) {
                     owner?.settleAttachment(task.waiter) ?: HostAnswer.Settled(false)
+                } else if (job.request is HostRequest.Transfer) withContext(storage) {
+                    val call = (job.request as HostRequest.Transfer).call
+                    when (val source = task.owner) {
+                        is TransferOwner -> source.host.answer(call) { task.handed = it }
+                        is HostAttempt -> source.transferHost?.answer(call, source) ?: HostAnswer.Failed
+                        else -> HostAnswer.Failed
+                    }
                 } else if (file) withContext(local) {
-                    val files = fileRequests ?: return@withContext HostAnswer.Failed
+                    val files = owner?.transferFiles ?: fileRequests ?: return@withContext HostAnswer.Failed
                     files.answer(item.source, op.serial, job) { task.handed = it }
                 } else if (call != null) {
                     withContext(if (call is StoreCall.Resolve) resolution else records) {
@@ -393,7 +410,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
             if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
             // Only an accepted or refused offer leads to a handoff notice.
-            if (task.handed != null && (response !is HostAnswer.File || decision == Decision.INVALID)) release(item.id)
+            if (task.handed != null && (decision == Decision.INVALID ||
+                    response !is HostAnswer.File && response !is HostAnswer.Attempt)) release(item.id)
             reclaims.answered(op, response, decision)
         }
     }
@@ -501,7 +519,7 @@ internal class Reclaims(
      * reader registers the close. Any other answer tries once.
      */
     suspend fun answered(op: OperationId, answer: HostAnswer, decision: Decision) {
-        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket || answer is HostAnswer.File
+        val handedOver = answer is HostAnswer.Relay || answer is HostAnswer.Ticket || answer is HostAnswer.File || answer is HostAnswer.Attempt
         if (!handedOver || decision == Decision.INVALID) attempt(op)
     }
 
@@ -582,6 +600,8 @@ internal class HostAttempt(
     private val route = binding.route
     /** Set before publishing a file owner. Terminal dials have no file root. */
     internal var fileRoot: String? = null
+    internal var transferFiles: TransferFiles? = null
+    internal var transferHost: TransferHost? = null
     internal val cleanupFailed = AtomicBoolean()
     internal var attachmentBarrier: (() -> AttachmentBarrier?)? = null
 

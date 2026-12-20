@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 
 /** Only the selected sources of the current batch may be opened. */
 internal class AttachmentSources(private val context: Context, private val scope: CoroutineScope) {
-    private val copies = CopyResults()
+    internal val copies = CopyResults()
 
     fun register(root: ULong, uris: Set<String>) = copies.register(root, uris)
 
@@ -143,6 +143,17 @@ internal class CopyResults {
             copy?.result
         }
         return result?.await() ?: HostAnswer.Refused(LocalRefusal.OTHER)
+    }
+
+    /** A cancelled transfer still owns the destination until its copy worker exits. */
+    suspend fun drain(root: ULong) = kotlinx.coroutines.coroutineScope {
+        val pending = synchronized(this@CopyResults) { roots[root]?.pending?.values?.toList().orEmpty() }
+        for (copy in pending) {
+            if (!copy.result.isCompleted) {
+                for (stream in listOf(copy.output, copy.input)) launch(Dispatchers.IO) { runCatching { stream.close() } }
+            }
+        }
+        for (copy in pending) copy.result.await()
     }
 
     @Synchronized fun forget(root: ULong): List<Closeable> = roots.remove(root)?.pending?.values.orEmpty()

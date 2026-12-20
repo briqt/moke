@@ -62,6 +62,8 @@ internal class KernelFiles(
 ) : Closeable {
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
+    private val expectedBinding = app.sessions.fileBinding()
+    private val resolveBeforeAdmission = expectedEpoch != null
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     internal val networkId = network?.id
     /** The attempt of the admitted root, or the one the next admission uses. */
@@ -85,7 +87,15 @@ internal class KernelFiles(
         page?.let { return@withLock it }
         val admitting = attempt
         val (op, opened) = try {
-            app.kernelHost.submitOwned(admitting) { _, op -> op to openFilePage(op, target, binding.networkEpoch.toULong()) }
+            val route = if (resolveBeforeAdmission) app.fileRoute(binding.route.host.id) else null
+            if (route != null && (route.target != target || route.binding?.networkEpoch != binding.networkEpoch ||
+                    (networkId != null && expectedBinding != null && expectedBinding != route.root))) {
+                throw com.briqt.moke.data.RouteUnavailable(binding.route.host.id, route.route)
+            }
+            app.kernelHost.submitOwned(admitting) { _, op ->
+                val storage = route?.root ?: expectedBinding ?: app.kernelHost.storeRoot
+                op to openFilePage(op, target, binding.networkEpoch.toULong(), storage)
+            }
         } catch (failure: Throwable) {
             // The refused admission forgot its root and retired its attempt; the next one starts afresh.
             if (!closed) attempt = HostAttempt(app, access, binding) {}

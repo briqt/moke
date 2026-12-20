@@ -229,7 +229,12 @@ impl Kernel {
         if !self.0.set_default_control(default_control) {
             return Admission::Invalid;
         }
-        crate::legacy::kernel().store.open(&self.0, root)
+        let kernel = crate::legacy::kernel();
+        let result = kernel.store.open(&self.0, root);
+        if result == Admission::Accepted {
+            kernel.files.rebind(root);
+        }
+        result
     }
     pub async fn store_finish(&self, root: OperationId) -> bool {
         crate::legacy::kernel().store.finish(root).await

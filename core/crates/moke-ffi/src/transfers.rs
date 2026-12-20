@@ -72,3 +72,125 @@ pub enum TransferCall {
     },
     Drain,
 }
+
+use crate::{FileError, legacy::kernel};
+use moke_kernel::files::{
+    queue::{
+        Command as TransferCommand, Completion as TransferCompletion, Snapshot as TransferUpdate,
+        Storage as CheckpointStorage,
+    },
+    registry::Stamp as FileStamp,
+    transfer::Transfers,
+};
+use std::sync::Arc;
+
+#[uniffi::remote(Enum)]
+pub enum TransferCommand {
+    Cancel { id: String },
+    Interrupt,
+    Remove { id: String },
+    Clear,
+    RetryStorage,
+}
+#[uniffi::remote(Enum)]
+pub enum CheckpointStorage {
+    Loading,
+    ReadFailed,
+    Ready(u64),
+    Pending { seq: u64, io: bool },
+}
+#[uniffi::remote(Record)]
+pub struct TransferCompletion {
+    pub sequence: u64,
+    pub host: String,
+    pub directory: String,
+}
+#[uniffi::remote(Record)]
+pub struct TransferUpdate {
+    pub revision: u64,
+    pub storage: CheckpointStorage,
+    pub rows: Vec<TransferRow>,
+    pub discarded: Option<u64>,
+    pub reset: bool,
+    pub completed: u64,
+    pub events: Vec<TransferCompletion>,
+}
+
+#[derive(uniffi::Record)]
+pub struct TransferStamp {
+    pub binding: OperationId,
+    pub network: String,
+    pub epoch: u64,
+}
+impl From<TransferStamp> for FileStamp {
+    fn from(value: TransferStamp) -> Self {
+        Self {
+            binding: value.binding,
+            network: value.network,
+            epoch: moke_kernel::identity::SessionNetworkEpoch(value.epoch),
+        }
+    }
+}
+#[derive(uniffi::Record)]
+pub struct TransferItem {
+    pub row: TransferRow,
+    pub approval: Option<moke_ssh::SftpAttrs>,
+}
+#[derive(uniffi::Object)]
+pub struct TransferQueue(Arc<Transfers>);
+
+#[uniffi::export]
+pub async fn start_transfers(root: OperationId) -> Result<Arc<TransferQueue>, FileError> {
+    let k = kernel();
+    if root.instance != k.port.instance() || root.serial == 0 || root.serial >= 1 << 63 {
+        return Err(FileError::Gone);
+    }
+    Transfers::start(k, root)
+        .map(|q| Arc::new(TransferQueue(q)))
+        .ok_or(FileError::Busy)
+}
+#[uniffi::export]
+pub async fn transfer_issue(root: OperationId) -> Result<(), FileError> {
+    Err(kernel()
+        .files
+        .issue(root)
+        .map(Into::into)
+        .unwrap_or(FileError::Gone))
+}
+
+#[uniffi::export]
+impl TransferQueue {
+    pub async fn enqueue(
+        &self,
+        items: Vec<TransferItem>,
+        stamp: Option<TransferStamp>,
+    ) -> Result<(), FileError> {
+        let rows = items.into_iter().map(|v| (v.row, v.approval)).collect();
+        kernel()
+            .files
+            .enqueue(self.0.run, rows, stamp.map(Into::into))
+            .map_err(|_| FileError::Busy)
+    }
+    pub async fn retry(&self, id: String, restart: Option<u64>, stamp: Option<TransferStamp>) {
+        kernel()
+            .files
+            .retry(self.0.run, &id, restart, stamp.map(Into::into));
+    }
+    pub async fn command(&self, command: TransferCommand) {
+        kernel().files.command(self.0.run, command)
+    }
+    pub async fn snapshot(&self) -> Option<TransferUpdate> {
+        kernel().files.snapshot(self.0.run)
+    }
+    pub async fn after(&self, revision: u64) -> Option<TransferUpdate> {
+        let files = &kernel().files;
+        let mut watch = files.changes();
+        if *watch.borrow_and_update() <= revision && files.snapshot(self.0.run).is_some() {
+            watch.changed().await.ok()?;
+        }
+        files.snapshot(self.0.run)
+    }
+    pub async fn stop(&self) {
+        self.0.stop().await
+    }
+}

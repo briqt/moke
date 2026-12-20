@@ -303,7 +303,7 @@ class AttachmentUploads(
         if (!isCurrent(ts)) throw CancellationException("session closed")
         return uploadAttachments(
             appContext as MokeApplication, Route.Ok(ts.host, ts.jumpHost, ts.network), ts.scopeKey.networkEpoch,
-            batch.session, sources, batch.expected,
+            batch.session, sources, batch.expected, storageRoot = ts.fileBinding,
             barrier = { withdraw -> barrier(ts, batch, withdraw) },
         ) { bytes ->
             batch.reportProgress(scope, AttachmentStatus.Uploading(sources.size, bytes, total), ts.attachments) { batches[ts.id] }
