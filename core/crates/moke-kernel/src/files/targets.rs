@@ -83,6 +83,9 @@ impl Evidence {
     pub fn rename(&self) -> Option<&str> {
         self.rename.as_deref()
     }
+    pub(super) fn can_discard_temporary(&self) -> bool {
+        self.pending.is_none() && self.rename.is_none()
+    }
     pub fn dirty(&self) -> bool {
         self.destructive || self.rename.is_some() || self.covered != 0 || !self.batches.is_empty()
     }

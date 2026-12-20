@@ -402,31 +402,7 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
             })),
             None,
         ),
-        Ok(connection) => {
-            let work = async {
-                let result = if row.upload {
-                    attempt.upload(&*connection).await
-                } else {
-                    attempt.download(&*connection).await
-                };
-                if row.upload
-                    && matches!(
-                        result,
-                        Err(Error::Reason(Failure::Result(
-                            ResultKind::NeedsConfirmation
-                        )))
-                    )
-                {
-                    match inspect(&*connection, &row.path).await {
-                        Ok(attrs) => (result, attrs),
-                        Err(_) => (Err(unverified()), None),
-                    }
-                } else {
-                    (result, None)
-                }
-            };
-            tokio::select! {biased; _=owner.cancelled()=>(Err(interrupted()),None), value=work=>value}
-        }
+        Ok(connection) => attempt.execute(&*connection).await,
     };
     let result = match result {
         Ok(pos) => Ok(pos),
@@ -765,8 +741,105 @@ fn temporary(path: &str) -> ResultOf<String> {
         u128::from_ne_bytes(bytes)
     ))
 }
+
+/// Keep the exclusive handle beyond cancellation. Once it closes, only
+/// matching metadata from that handle can authorize cleanup by name.
+struct Temporary<F> {
+    path: String,
+    file: F,
+    before_close: Option<SftpAttrs>,
+    chmod: Option<u32>,
+}
+
+impl<F: RemoteFile> Temporary<F> {
+    async fn discard(self, remote: &impl Remote) {
+        let Some(mut expected) = (match self.before_close {
+            Some(attrs) => Some(attrs),
+            None => self.file.stat().await.ok(),
+        }) else {
+            return;
+        };
+        if expected.uid.zip(expected.gid).is_none() || expected.mode.is_none() {
+            return;
+        }
+        let Ok(Some(current)) = inspect(remote, &self.path).await else {
+            return;
+        };
+        // A cancelled chmod may have succeeded without returning its reply.
+        if let Some(mode) = self.chmod
+            && current.mode == Some(0o100000 | mode)
+        {
+            expected.mode = current.mode;
+        }
+        if current == expected {
+            let _ = remote.remove(&self.path).await;
+        }
+    }
+}
+
 impl Attempt<'_> {
+    async fn execute(&self, remote: &impl Remote) -> (ResultOf<i64>, Option<SftpAttrs>) {
+        if !self.job.row.upload {
+            let result = tokio::select! {
+                biased;
+                _ = self.owner.cancelled() => Err(interrupted()),
+                result = self.download(remote) => result,
+            };
+            return (result, None);
+        }
+        let result = self.upload(remote).await;
+        if matches!(
+            result,
+            Err(Error::Reason(Failure::Result(
+                ResultKind::NeedsConfirmation
+            )))
+        ) {
+            tokio::select! {
+                biased;
+                _ = self.owner.cancelled() => (Err(interrupted()), None),
+                observed = inspect(remote, &self.job.row.path) => match observed {
+                    Ok(attrs) => (result, attrs),
+                    Err(_) => (Err(unverified()), None),
+                },
+            }
+        } else {
+            (result, None)
+        }
+    }
+
     async fn upload(&self, remote: &impl Remote) -> ResultOf<i64> {
+        let mut staged = None;
+        let result = tokio::select! {
+            biased;
+            _ = self.owner.cancelled() => Err(interrupted()),
+            value = self.upload_inner(remote, &mut staged) => value,
+        };
+        // The queue may already have cancelled the task, but the target
+        // remains held until this worker exits. An unresolved rename owns
+        // its source until the next replacement isolates it.
+        if result.is_err()
+            && let Some(tmp) = staged
+        {
+            let discard = self
+                .files
+                .book
+                .lock()
+                .unwrap()
+                .targets
+                .held(self.ticket())
+                .is_ok_and(|e| e.can_discard_temporary());
+            if discard {
+                let _ = tokio::time::timeout(Duration::from_secs(3), tmp.discard(remote)).await;
+            }
+        }
+        result
+    }
+
+    async fn upload_inner<R: Remote>(
+        &self,
+        remote: &R,
+        staged: &mut Option<Temporary<R::File>>,
+    ) -> ResultOf<i64> {
         let row = &self.job.row;
         let path = &row.path;
         self.claim(Key::remote(
@@ -872,24 +945,28 @@ impl Attempt<'_> {
             let tmp = temporary(path)?;
             self.evidence(|e| Ok(e.guard(self.ticket(), purpose)?))?;
             let file = remote.open(&tmp, 2 | 8 | 32, Some(0o600)).await?;
-            let result = async {
-                let pos = self.send(&file, input, &plan, purpose, &[]).await?;
-                file.close()
-                    .await
-                    .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
-                let n = self.check_upload(remote, &tmp, &source, &plan, pos).await?;
-                if let Some(mode) = expected.and_then(|a| a.mode) {
-                    self.destination().await?;
-                    remote.chmod(&tmp, mode & 0o7777).await?;
-                }
-                self.commit(remote, &tmp, path, expected).await?;
-                Ok(n)
+            let temp = staged.insert(Temporary {
+                path: tmp,
+                file,
+                before_close: None,
+                chmod: None,
+            });
+            let pos = self.send(&temp.file, input, &plan, purpose, &[]).await?;
+            temp.before_close = temp.file.stat().await.ok();
+            temp.file
+                .close()
+                .await
+                .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
+            let n = self
+                .check_upload(remote, &temp.path, &source, &plan, pos)
+                .await?;
+            if let Some(mode) = expected.and_then(|a| a.mode) {
+                self.destination().await?;
+                temp.chmod = Some(mode & 0o7777);
+                remote.chmod(&temp.path, mode & 0o7777).await?;
             }
-            .await;
-            if result.is_err() && self.evidence(|e| Ok(e.rename().is_none())).unwrap_or(false) {
-                let _ = remote.remove(&tmp).await;
-            }
-            return result;
+            self.commit(remote, &temp.path, path, expected).await?;
+            return Ok(n);
         }
         let offset = plan.offset as u64;
         let proof = self.evidence(|e| Ok(e.proof(offset)))?;

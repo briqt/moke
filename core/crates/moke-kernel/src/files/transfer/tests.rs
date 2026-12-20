@@ -123,18 +123,13 @@ impl Fixture {
         let conn = connect_owned(&owner, &self.fs.connector(), &Stop::default())
             .await
             .unwrap();
-        let result = self
-            .drive(change, self.attempt(&job, &owner).upload(&*conn))
+        let (result, observed) = self
+            .drive(change, self.attempt(&job, &owner).execute(&*conn))
             .await;
         let result = result.map_err(|e| match e {
             Error::Reason(reason) => reason,
             Error::File(_) => Failure::Interrupted,
         });
-        let observed = if matches!(result, Err(Failure::Result(ResultKind::NeedsConfirmation))) {
-            inspect(&*conn, "/item").await.unwrap()
-        } else {
-            None
-        };
         settle(&self.files, &job.ticket, result, observed);
         self.files.cancel(root(2));
         assert!(self.files.drain(root(2)).await);
@@ -558,6 +553,89 @@ async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
         assert_eq!(f.fs.calls("read"), 1);
         assert_eq!(f.fs.calls("set_len"), 1);
         assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_replacement_cleans_only_an_uncommitted_temporary() {
+    bounded(async {
+        for (op, replace) in [
+            ("write", false),
+            ("chmod", false),
+            ("chmod", true),
+            ("rename", false),
+        ] {
+            let f = Fixture::new();
+            f.approve_new_source().await;
+            let (job, owner) = f.next(2);
+            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let attempt = f.attempt(&job, &owner);
+            let before = f.fs.paths();
+            let next = f.fs.calls(op) + 1;
+            f.fs.hold(op);
+            let ((result, _), ()) =
+                tokio::join!(f.drive(Change::NewSource, attempt.execute(&*conn)), async {
+                    f.fs.entered(op, next).await;
+                    assert_ne!(f.fs.paths(), before);
+                    if replace {
+                        // The handle is closed and a different file now occupies the name.
+                        let tmp =
+                            f.fs.paths()
+                                .into_iter()
+                                .find(|p| !before.contains(p))
+                                .unwrap();
+                        f.fs.file(&tmp, b"another file");
+                    }
+                    f.files
+                        .command(1, super::super::queue::Command::Cancel { id: "id".into() });
+                });
+            f.fs.release(op);
+            assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
+            assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
+            if op == "rename" {
+                let mut b = f.files.book.lock().unwrap();
+                b.targets.exit(&job.ticket);
+                let key = Key::remote(job.row.destination.clone().unwrap(), "/item");
+                b.targets.claim(&key, &job.ticket).unwrap();
+                let source = b.targets.held(&job.ticket).unwrap().rename().unwrap();
+                assert!(f.fs.node(source).is_some());
+                assert_eq!(f.fs.calls("remove"), 0);
+            } else if replace {
+                assert_eq!(f.fs.calls("remove"), 0);
+                assert_ne!(f.fs.paths(), before);
+            } else {
+                assert_eq!(f.fs.paths(), before, "cancelled at {op}");
+                assert_eq!(f.fs.calls("remove"), 1);
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_temporary_removal_has_a_deadline() {
+    bounded(async {
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        let (job, owner) = f.next(2);
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let attempt = f.attempt(&job, &owner);
+        f.fs.hold("write");
+        f.fs.hold("remove");
+        let ((result, _), cancelled) =
+            tokio::join!(f.drive(Change::NewSource, attempt.execute(&*conn)), async {
+                f.fs.entered("write", 2).await;
+                f.files.command(1, super::super::queue::Command::Interrupt);
+                Instant::now()
+            });
+        assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
+        assert_eq!(f.fs.calls("remove"), 1);
+        assert_eq!(cancelled.elapsed(), Duration::from_secs(3));
     })
     .await;
 }
