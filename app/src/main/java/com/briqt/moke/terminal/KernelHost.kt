@@ -768,8 +768,9 @@ internal class HostAttempt(
                 else -> true
             })
             return when (request) {
+                is HostRequest.Sync -> HostAnswer.Failed
                 is HostRequest.NetworkCancelLogin, is HostRequest.NetworkCleanup,
-                is HostRequest.NetworkRevoked, is HostRequest.Sync, is HostRequest.Storage, is HostRequest.Net -> HostAnswer.Failed
+                is HostRequest.NetworkRevoked, is HostRequest.Storage, is HostRequest.Net -> HostAnswer.Failed
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
                     check(jump == null || validTailscaleSshRoute(jump, null, route.network))
