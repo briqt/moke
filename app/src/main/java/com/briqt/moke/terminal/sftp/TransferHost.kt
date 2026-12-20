@@ -63,8 +63,8 @@ internal class TransferHost(
                 HostAnswer.Explained(strings.describeFailure(error, call.notice))
             }
         }
-        TransferCall.Drain -> {
-            checkNotNull(owner.transferFiles).drain()
+        TransferCall.DrainPipes, TransferCall.Drain -> {
+            checkNotNull(owner.transferFiles).drain(pipesOnly = call == TransferCall.DrainPipes)
             HostAnswer.Done
         }
         else -> HostAnswer.Failed

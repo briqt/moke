@@ -387,6 +387,100 @@ async fn seekable_downloads_still_require_the_provider_receipt() {
     .await;
 }
 
+#[tokio::test]
+async fn cancelled_download_notifies_after_the_write_and_descriptor_close() {
+    use super::super::local::Descriptor;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use tokio::sync::oneshot;
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let f = Fixture::new();
+        let (job, owner) = f.start(f.task(false));
+        let attempt = f.attempt(&job, &owner);
+        let (writing, entered) = oneshot::channel();
+        let (release_write, write_gate) = mpsc::channel();
+        let (closing, mut close_entered) = tokio::sync::mpsc::unbounded_channel();
+        let (release_close, close_gate) = mpsc::channel();
+        let close_gate = std::sync::Mutex::new(close_gate);
+        let closes = Arc::new(AtomicUsize::new(0));
+        let count = closes.clone();
+        let lane = Lane::with(
+            f.pools.cleanup().clone(),
+            1,
+            Arc::new(move |fd| {
+                closing.send(()).unwrap();
+                close_gate
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                drop(fd);
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let original = fs::File::create(&f.path).unwrap();
+        let descriptor = Descriptor::adopt(
+            original.try_clone().unwrap().into(),
+            lane.reserve(&owner).unwrap(),
+            lane,
+        );
+        // Drop the waiting future on cancellation while the blocking writer still owns the dup.
+        tokio::select! {
+            _ = attempt.blocking(move || {
+                writing.send(()).unwrap();
+                write_gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                descriptor.file().write_all(b"end").unwrap();
+                Ok(())
+            }) => panic!("write escaped its gate"),
+            started = entered => {
+                started.unwrap();
+                f.files.command(1, super::super::queue::Command::Cancel { id: "id".into() });
+            }
+        }
+        let notices = std::cell::Cell::new(0);
+        let pipes = std::cell::Cell::new(0);
+        let mut original = Some(original);
+        let mut drain = std::pin::pin!(drain_attempt(&owner, |call| {
+            match call {
+                TransferCall::DrainPipes => pipes.set(pipes.get() + 1),
+                TransferCall::Drain => {
+                    notices.set(notices.get() + 1);
+                    drop(original.take().unwrap());
+                }
+                _ => unreachable!(),
+            }
+            std::future::ready(())
+        }));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let pending = drain.as_mut().poll(&mut cx).is_pending();
+        let before_write = notices.get();
+        let pipes_before_write = pipes.get();
+        release_write.send(()).unwrap();
+        close_entered.recv().await.unwrap();
+        let before_close = if pending {
+            assert!(drain.as_mut().poll(&mut cx).is_pending());
+            notices.get()
+        } else {
+            before_write
+        };
+        release_close.send(()).unwrap();
+        if pending {
+            drain.await;
+        }
+        owner.reclaimed().await;
+        assert_eq!((before_write, before_close, notices.get()), (0, 0, 1));
+        assert_eq!((pipes_before_write, pipes.get()), (1, 1));
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(&f.path).unwrap(), b"end");
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn interrupted_read_only_verification_never_grants_append_on_restore() {
     bounded(async {

@@ -32,13 +32,13 @@ internal class TransferFiles(
     init { sources.register(root.serial, setOf(uri)) }
 
     /** Seal before checking for outstanding opens so a late provider cannot start another copy. */
-    suspend fun drain() {
+    suspend fun drain(pipesOnly: Boolean) {
         synchronized(this) {
             sealed = true
             if (active == 0) idle.complete(Unit)
         }
         idle.await()
-        sources.copies.drain(root.serial)
+        sources.copies.drain(root.serial, pipesOnly)
     }
 
     fun forget() = sources.forget(root.serial)

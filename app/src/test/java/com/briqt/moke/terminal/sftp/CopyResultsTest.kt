@@ -31,6 +31,8 @@ class CopyResultsTest {
             assertEquals(1, checked)
             assertEquals(1, closed)
             assertTrue(copies.retain(1u, 3u, descriptor) { checked++ })
+            copies.drain(1u, pipesOnly = true)
+            assertEquals(1, closed)
             copies.drain(1u)
             assertEquals(2, closed)
             copies.forget(1u).forEach { it.close() }
@@ -165,7 +167,7 @@ class CopyResultsTest {
             assertTrue(copies.start(1u, 2u, "x".byteInputStream(), sink))
             try {
                 entered.await()
-                val drain = async { copies.drain(1u) }
+                val drain = async { copies.drain(1u, pipesOnly = true) }
                 closed.await()
                 assertFalse(drain.isCompleted)
                 resume.countDown()

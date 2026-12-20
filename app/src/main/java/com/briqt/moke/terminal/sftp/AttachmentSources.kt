@@ -184,8 +184,10 @@ internal class CopyResults {
     }
 
     /** A cancelled transfer still owns the destination until its copy worker exits. */
-    suspend fun drain(root: ULong) = kotlinx.coroutines.coroutineScope {
-        val pending = synchronized(this@CopyResults) { roots[root]?.pending?.values?.toList().orEmpty() }
+    suspend fun drain(root: ULong, pipesOnly: Boolean = false) = kotlinx.coroutines.coroutineScope {
+        val pending = synchronized(this@CopyResults) {
+            roots[root]?.pending?.values.orEmpty().filter { !pipesOnly || it.receipt == null }
+        }
         for (copy in pending) {
             if (!copy.result.isCompleted) {
                 val receipt = copy.receipt

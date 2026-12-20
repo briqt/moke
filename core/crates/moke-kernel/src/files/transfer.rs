@@ -60,6 +60,7 @@ pub enum TransferCall {
         root: OperationId,
         notice: Option<String>,
     },
+    DrainPipes,
     Drain,
 }
 impl TransferCall {
@@ -75,7 +76,7 @@ impl TransferCall {
                     Answer::Done | Answer::WriteFailed { .. }
                 )
                 | (Self::Explain { .. }, Answer::Explained { .. })
-                | (Self::Drain, Answer::Done)
+                | (Self::DrainPipes | Self::Drain, Answer::Done)
         )
     }
     fn request(self) -> HostRequest {
@@ -423,23 +424,34 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
     };
     settle(registry, t, result, observed);
     owner.revoke();
-    // The host seals the copy group before it waits. A lost answer can
-    // safely be requested again, and never grants the next writer a turn.
-    loop {
-        match kernel
-            .port
-            .try_ask(root, TransferCall::Drain.request())
-            .await
-        {
-            Ok((Answer::Done, _)) | Err(Unanswered::Closed) => break,
-            _ => tokio::time::sleep(crate::platform::RETRY).await,
-        }
-    }
     drop(worker);
+    drain_attempt(&owner, |call| drain_host(&kernel.port, root, call)).await;
     registry.drain(root).await;
     registry.book.lock().unwrap().targets.exit(t);
     registry.notify();
     drop(child);
+}
+
+async fn drain_attempt<F: Future<Output = ()>>(
+    owner: &Owner,
+    mut send: impl FnMut(TransferCall) -> F,
+) {
+    // Pipes must unblock workers first. A direct provider must not see a
+    // close until both the writer and the duplicate's cleanup have exited.
+    send(TransferCall::DrainPipes).await;
+    owner.reclaimed().await;
+    send(TransferCall::Drain).await;
+}
+
+async fn drain_host(port: &crate::port::Port, root: OperationId, call: TransferCall) {
+    // The host seals the copy group before it waits. A lost answer can
+    // safely be requested again, and never grants the next writer a turn.
+    loop {
+        match port.try_ask(root, call.clone().request()).await {
+            Ok((Answer::Done, _)) | Err(Unanswered::Closed) => break,
+            _ => tokio::time::sleep(crate::platform::RETRY).await,
+        }
+    }
 }
 
 #[derive(Debug)]

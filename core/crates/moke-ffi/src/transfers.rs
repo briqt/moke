@@ -70,6 +70,7 @@ pub enum TransferCall {
         root: OperationId,
         notice: Option<String>,
     },
+    DrainPipes,
     Drain,
 }
 

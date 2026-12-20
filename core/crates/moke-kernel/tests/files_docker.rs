@@ -83,7 +83,7 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                                 HostAnswer::Destination{target:target(),epoch:0,binding:id.owner}
                             }
                             TransferCall::Restore{..}=>HostAnswer::Restored{rows:vec![],discarded:None,reset:false},
-                            TransferCall::Checkpoint{..}|TransferCall::Drain=>HostAnswer::Done,
+                            TransferCall::Checkpoint{..}|TransferCall::DrainPipes|TransferCall::Drain=>HostAnswer::Done,
                             TransferCall::Explain{..}=>HostAnswer::Explained{text:"transfer failed".into()},
                         },
                         HostRequest::FileStat{uri}=>{
