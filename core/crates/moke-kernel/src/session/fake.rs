@@ -1248,6 +1248,57 @@ async fn automatic_forwards_are_in_place_for_a_ready_that_ends_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_pane_change_before_claim_prevents_the_attachment_write() {
+    bounded(change_before_claim(false)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_before_claim_prevents_the_attachment_write() {
+    bounded(change_before_claim(true)).await;
+}
+
+async fn change_before_claim(stop: bool) {
+    let port = port();
+    let (fake, session) = held(&port, 1).await;
+    let expected = Context {
+        visible: true,
+        epoch: 1,
+        ..Context::default()
+    };
+    let (entered, paused) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    session
+        .turn(move |d| {
+            d.context(expected, 0).unwrap();
+            d.before_claim = Some((entered, resume));
+        })
+        .await
+        .unwrap();
+    let claim = AttachClaim::new();
+    fake.hold(false);
+    let (result, ()) = tokio::join!(
+        session.attach_insert("file".into(), expected, claim.clone()),
+        async {
+            paused.await.unwrap();
+            if stop {
+                session.stop();
+            } else {
+                session.publish_pane(1);
+            }
+            release.send(()).unwrap();
+        }
+    );
+    assert_eq!(result, InputResult::Stale);
+    assert!(!claim.claimed());
+    if !stop {
+        fake.end(None);
+    }
+    until(&port, op(1), terminal(op(1))).await;
+    assert_eq!(fake.writes(), [size(80, false)]);
+    finish(&port, op(1), &session).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
     bounded(async {
         use crate::files::{Registry, registry::Kind};

@@ -31,7 +31,7 @@ use moke_vt::{Size, Terminal, engine::Mutation};
 pub use mosh::{MoshClient, MoshOptions, MoshText};
 pub use ssh::{SshOptions, Start};
 pub(crate) use ssh::{address, command};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, atomic::Ordering};
 use std::{pin::Pin, sync::Arc, time::Duration};
 pub use telnet::{TelnetCoding, TelnetOptions};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -88,7 +88,7 @@ fn pty(size: Size) -> Pty {
 type Job = Box<dyn FnOnce(&mut Display) + Send>;
 #[derive(Clone)]
 pub struct Session {
-    pub(crate) pane: Arc<AtomicU64>,
+    pane: Arc<Mutex<u64>>,
     tx: mpsc::Sender<Job>,
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
@@ -131,6 +131,13 @@ impl Session {
             _=stop.wait_for(|v|*v)=>{},
             _=review.wait_for(|v|v.1.is_some())=>{},
         }
+    }
+    pub(crate) fn publish_pane(&self, sample: u64) {
+        *self.pane.lock().unwrap() = sample;
+    }
+    #[cfg(test)]
+    pub(crate) fn pane_sample(&self) -> u64 {
+        *self.pane.lock().unwrap()
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
@@ -301,7 +308,7 @@ impl Port {
             let (changed, updates) = watch::channel(0);
             let (resume, review) = watch::channel((0, Some(true)));
             let (settings, configured) = watch::channel(None);
-            let pane = Arc::new(AtomicU64::new(0));
+            let pane = Arc::new(Mutex::new(0));
             // Ready may follow at once, so the automatic forwards are in place first.
             let forwards =
                 crate::forward::Registry::new(port.handle.clone(), std::mem::take(&mut seed.forwards));
@@ -405,7 +412,7 @@ async fn run_screen(
 }
 
 struct Inbox {
-    pane: Arc<AtomicU64>,
+    pane: Arc<Mutex<u64>>,
     rx: mpsc::Receiver<Job>,
     cancel: watch::Receiver<bool>,
     review: watch::Receiver<(u64, Option<bool>)>,
@@ -678,13 +685,20 @@ async fn serve(
                     continue;
                 };
                 let claim = d.claim.take();
-                if expected.sample != d.pane.load(Ordering::Acquire) {
-                    let _ = receipt.send(InputResult::Stale);
-                    continue;
+                #[cfg(test)]
+                if let Some((entered, resume)) = d.before_claim.take() {
+                    let _ = entered.send(());
+                    let _ = tokio::time::timeout(Duration::from_secs(10), resume).await;
                 }
-                // Claiming before the receipt is the point of no return: a
-                // claimed insert is written whether or not anyone still waits.
-                if claim.as_ref().is_some_and(|c| !c.claim()) {
+                // Keep both guards through the claim. Neither publish_pane
+                // nor stop's send_replace can change the sample or stop flag
+                // until the writer has competed with withdrawal.
+                let accepted = {
+                    let pane = d.pane.lock().unwrap();
+                    let stopped = inbox.cancel.borrow();
+                    !*stopped && expected.sample == *pane && claim.as_ref().is_none_or(|c| c.claim())
+                };
+                if !accepted {
                     let _ = receipt.send(InputResult::Stale);
                     continue;
                 }

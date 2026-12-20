@@ -153,6 +153,8 @@ pub struct Display {
     pub(super) insert: Option<oneshot::Sender<InputResult>>,
     /// Decides the queued insert once, between its dequeue and a withdrawal.
     pub(super) claim: Option<Arc<AttachClaim>>,
+    #[cfg(test)]
+    pub(super) before_claim: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub(super) established: bool,
     pub(super) access: Option<super::borrow::Access>,
     pub(super) extension: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -161,7 +163,7 @@ pub struct Display {
     pub(crate) size: Size,
     pub(crate) queue: Writes,
     pub(crate) context: Context,
-    pub(super) pane: Arc<AtomicU64>,
+    pub(super) pane: Arc<Mutex<u64>>,
     pub(crate) token: u64,
     pub(crate) nonce: Option<String>,
     pub(crate) capability: Option<TmuxCapability>,
@@ -199,6 +201,8 @@ impl Display {
             approval_cancelled: false,
             insert: None,
             claim: None,
+            #[cfg(test)]
+            before_claim: None,
             established: false,
             access: None,
             extension: None,
@@ -404,7 +408,7 @@ impl Display {
         if let Source::Attachment(context) = source
             && (!context.visible
                 || self.context != context
-                || context.sample != self.pane.load(Ordering::Acquire))
+                || context.sample != *self.pane.lock().unwrap())
         {
             return InputResult::Stale;
         }

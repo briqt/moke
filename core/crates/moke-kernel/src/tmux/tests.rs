@@ -432,7 +432,6 @@ async fn attachment_key_edges_advance_the_pane_sample() {
     use moke_domain::{
         TmuxSessionRef, TmuxWireClientId, TmuxWireOwner, TmuxWirePane, TmuxWireServer,
     };
-    use std::sync::atomic::Ordering;
     tokio::time::timeout(Duration::from_secs(10), async {
         let target = TmuxSessionRef {
             server: TmuxWireServer {
@@ -511,7 +510,7 @@ async fn attachment_key_edges_advance_the_pane_sample() {
             moke_ssh::runtime::SshExecutor::new(port.handle.clone()),
             true,
         );
-        assert_eq!(session.pane.load(Ordering::Acquire), 3);
+        assert_eq!(session.pane_sample(), 3);
         let mut sample = TmuxPaneSample {
             binding,
             generation: 1,
@@ -533,7 +532,7 @@ async fn attachment_key_edges_advance_the_pane_sample() {
         sample.pane.id = "%2".into();
         view.pane = Some(sample);
         assert_eq!(publish(&mut driver, &view), 5);
-        assert_eq!(session.pane.load(Ordering::Acquire), 5);
+        assert_eq!(session.pane_sample(), 5);
         session.stop();
     })
     .await

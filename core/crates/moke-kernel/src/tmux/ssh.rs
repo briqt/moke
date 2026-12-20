@@ -55,7 +55,7 @@ impl Driver {
             && link.native.is_none()
         {
             // Registration can publish changes before this terminal is attached.
-            session.pane.store(link.sample, std::sync::atomic::Ordering::Release);
+            session.publish_pane(link.sample);
             link.native = Some(Native {
                 op,
                 session,

@@ -177,9 +177,7 @@ impl Link {
             self.sample += 1;
             #[cfg(feature = "vt")]
             if let Some(n) = &self.native {
-                n.session
-                    .pane
-                    .store(self.sample, std::sync::atomic::Ordering::Release);
+                n.session.publish_pane(self.sample);
             }
         }
     }
