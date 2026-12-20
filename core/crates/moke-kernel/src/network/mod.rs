@@ -384,13 +384,16 @@ impl Network {
     }
 
     /// Waits until what an earlier process left behind was listed, so
-    /// starts are no longer held for it; false when nothing is bound.
+    /// starts are no longer held for it; false when closing or unbound.
     pub async fn listed(&self) -> bool {
         let Some(rt) = self.runtime() else {
             return false;
         };
         let mut listed = rt.listed.subscribe();
-        listed.wait_for(|l| *l).await.is_ok()
+        listed
+            .wait_for(|l| *l != Listing::Pending)
+            .await
+            .is_ok_and(|state| *state == Listing::Ready && !rt.closing())
     }
 
     /// The network paths changed.
@@ -625,6 +628,13 @@ impl Network {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Pending,
+    Ready,
+    Closed,
+}
+
 /// The runtime of one binding.
 pub(crate) struct Runtime {
     pub(crate) root: OperationId,
@@ -640,7 +650,7 @@ pub(crate) struct Runtime {
     due: AtomicU64,
     op: AtomicU64,
     /// The retire directory has been listed since binding.
-    pub(crate) listed: watch::Sender<bool>,
+    listed: watch::Sender<Listing>,
     sealed: AtomicBool,
     closing: AtomicBool,
     stopping: AtomicBool,
@@ -676,7 +686,7 @@ impl Runtime {
             actors: Mutex::new(HashMap::new()),
             due: AtomicU64::new(1),
             op: AtomicU64::new(1),
-            listed: watch::Sender::new(false),
+            listed: watch::Sender::new(Listing::Pending),
             sealed: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -702,7 +712,7 @@ impl Runtime {
     }
 
     pub(crate) fn listed(&self) -> bool {
-        *self.listed.borrow()
+        *self.listed.borrow() == Listing::Ready
     }
 
     pub(crate) fn admitting(&self) -> bool {
@@ -767,6 +777,14 @@ impl Runtime {
 
     async fn finish(self: &Arc<Self>) -> bool {
         self.closing.store(true, Ordering::SeqCst);
+        // Keep completed startup available to internal retirement during shutdown.
+        self.listed.send_if_modified(|state| {
+            if *state != Listing::Pending {
+                return false;
+            }
+            *state = Listing::Closed;
+            true
+        });
         self.rounds.lock().unwrap().close();
         let deadline = tokio::time::Instant::now() + FINISH_BUDGET;
         let mut pause = Duration::from_millis(50);
@@ -1073,6 +1091,8 @@ impl Runtime {
                 id: self.op.fetch_add(1, Ordering::Relaxed),
                 root,
                 cancelled: AtomicBool::new(false),
+                generation: Default::default(),
+                ready_until: Default::default(),
                 #[cfg(test)]
                 terminals: Default::default(),
                 _permit: permit,

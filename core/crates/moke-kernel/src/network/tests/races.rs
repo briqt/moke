@@ -335,3 +335,14 @@ async fn a_fence_does_not_recall_a_sent_ticket() {
     ));
     assert_eq!(r.count(is("CancelDial")), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_ends_a_pending_listing() {
+    let r = Rig::with(|_| None).await;
+    let mut listed = Box::pin(r.net.listed());
+    pending(listed.as_mut());
+    let list = r.next(is("RetireList")).await;
+    r.bridge.error(list, "INTERNAL");
+    assert!(within(r.net.finish(NET_ROOT)).await);
+    assert_eq!(tokio::time::timeout(SHORT, listed).await, Ok(false));
+}

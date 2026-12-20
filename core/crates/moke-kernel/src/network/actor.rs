@@ -247,6 +247,7 @@ pub(super) enum Purpose {
     },
     Stop {
         instance: String,
+        maintenance: Option<Claim>,
     },
     Logout {
         instance: String,
@@ -273,6 +274,8 @@ pub(super) enum Purpose {
     Retire(super::retire::Call),
     DialError {
         source: u64,
+        generation: u64,
+        owner: (String, u64),
         reply: Option<Borrowed<Option<NetError>>>,
     },
     StartRelay {
@@ -310,10 +313,18 @@ pub(super) struct Pending {
     pub generation: u64,
     pub instance: Option<String>,
     pub due: Option<u64>,
-    ready_until: Option<Duration>,
     ready: Option<Claim>,
     birth: Option<u64>,
     retried: bool,
+}
+
+impl Pending {
+    fn readiness_deadline(&self) -> Option<Duration> {
+        if self.due.is_some() {
+            return None;
+        }
+        self.work.ready_until.get().copied()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -766,7 +777,7 @@ impl Actor {
                 Purpose::MarkerRead { generation, .. } | Purpose::MarkerWrite { generation } => {
                     *generation == self.m.generation && self.m.retire.is_none()
                 }
-                Purpose::Stop { instance } => {
+                Purpose::Stop { instance, .. } => {
                     self.m
                         .instance(instance)
                         .is_some_and(|i| i.phase == Phase::Stopping)
@@ -1197,7 +1208,7 @@ impl Actor {
         }
         match purpose {
             Purpose::Start { instance, retried } => self.started(due, &instance, how, retried),
-            Purpose::Stop { instance } => self.stopped(due, &instance, how),
+            Purpose::Stop { instance, .. } => self.stopped(due, &instance, how),
             Purpose::Logout { instance } => {
                 self.m.logout_settled(&instance, how);
                 self.login_logged_out(due, how);
@@ -1278,19 +1289,27 @@ impl Actor {
                     self.retire_ended(due, call, how, reply);
                 }
             }
-            Purpose::DialError { source, reply: tx } => {
-                if let Some(tx) = tx {
-                    let error = match (self.borrow_access(&tx.work, source), how, reply) {
-                        (Ok(()), Settlement::Done(_), Some(NetReply::Text(raw)))
-                            if !raw.trim().is_empty() =>
-                        {
-                            let e = NetError::parse(&raw);
-                            self.m.dial_failed(self.records[&source].generation, e.code);
-                            Some(e)
+            Purpose::DialError {
+                source,
+                generation,
+                owner: (instance, birth),
+                reply: tx,
+            } => {
+                // The bridge consumes this diagnostic once. Losing the waiter
+                // or returning the ticket cannot undo the observation.
+                let error = match (how, reply) {
+                    (Settlement::Done(_), Some(NetReply::Text(raw))) if !raw.trim().is_empty() => {
+                        let error = NetError::parse(&raw);
+                        if self.births.get(&instance) == Some(&birth) {
+                            self.m.dial_failed(generation, error.code);
                         }
-                        _ => None,
-                    };
-                    let _ = tx.reply.send(tx.work.terminal(error));
+                        Some(error)
+                    }
+                    _ => None,
+                };
+                if let Some(tx) = tx {
+                    let allowed = self.borrow_access(&tx.work, source).is_ok();
+                    let _ = tx.reply.send(tx.work.terminal(error.filter(|_| allowed)));
                 }
             }
             Purpose::StartRelay { source, reply: tx } => {
@@ -1382,6 +1401,11 @@ impl Actor {
                         self.foreground(
                             Purpose::DialError {
                                 source,
+                                generation: self.records[&source].generation,
+                                owner: self.records[&source]
+                                    .source
+                                    .clone()
+                                    .expect("validated ticket owner"),
                                 reply: Some(Borrowed { work, reply }),
                             },
                             NetCall::DialError { username },
@@ -1473,6 +1497,7 @@ impl Actor {
     }
 
     fn begin_use(&mut self, u: UseOp) {
+        let generation = *u.work.generation.get_or_init(|| self.m.generation);
         let p = Pending {
             work: u.work,
             instance: self.target(&u.config),
@@ -1481,24 +1506,12 @@ impl Actor {
             config: u.config,
             holder: u.holder,
             reply: u.reply,
-            generation: self.m.generation,
+            generation,
             due: None,
-            ready_until: None,
             ready: None,
             birth: None,
             retried: false,
         };
-        match self.admission(&p) {
-            Gate::Refuse(code) => {
-                let _ = p.reply.send(p.work.terminal(UseReply::Failed(code)));
-                return;
-            }
-            Gate::Stale => {
-                let _ = p.reply.send(UseReply::Stale);
-                return;
-            }
-            Gate::Pass => {}
-        }
         let op = u.op;
         self.uses.insert(op, p);
         self.advance_use(op);
@@ -1507,15 +1520,17 @@ impl Actor {
     fn advance_use(&mut self, op: u64) {
         self.waiting.retain(|o| *o != op);
         let Some(p) = self.uses.get(&op) else { return };
+        if p.readiness_deadline()
+            .is_some_and(|until| self.runnable() >= until)
+        {
+            return self.finish_use(op, UseReply::Failed(NetCode::NotReady));
+        }
         match self.admission(p) {
             Gate::Refuse(code) => return self.finish_use(op, UseReply::Failed(code)),
             Gate::Stale => return self.finish_use(op, UseReply::Stale),
             Gate::Pass => {}
         }
         let config = p.config.clone();
-        if p.ready_until.is_some_and(|until| self.runnable() >= until) {
-            return self.finish_use(op, UseReply::Failed(NetCode::NotReady));
-        }
         let ready = p.ready;
         let retried = p.retried;
         let target = self.target(&config);
@@ -1636,7 +1651,6 @@ impl Actor {
         self.records.get_mut(&due).unwrap().source = source;
         let p = self.uses.get_mut(&op).unwrap();
         p.due = Some(due);
-        p.ready_until = None;
         self.submit(due, call);
     }
 
@@ -1790,10 +1804,15 @@ impl Actor {
 
     /// Stops `instance`.
     pub(super) fn stop(&mut self, instance: &str) -> u64 {
-        self.stop_for(instance, false)
+        self.stop_for(instance, false, None)
     }
 
-    pub(super) fn stop_for(&mut self, instance: &str, foreground: bool) -> u64 {
+    pub(super) fn stop_for(
+        &mut self,
+        instance: &str,
+        foreground: bool,
+        maintenance: Option<Claim>,
+    ) -> u64 {
         self.m.stop_sent(instance);
         let waiting: Vec<_> = self
             .uses
@@ -1810,6 +1829,7 @@ impl Actor {
         }
         let purpose = Purpose::Stop {
             instance: instance.into(),
+            maintenance,
         };
         let call = NetCall::Stop {
             instance: instance.into(),
@@ -1823,9 +1843,10 @@ impl Actor {
 
     fn stopped(&mut self, due: u64, instance: &str, how: Settlement) {
         let result = self.m.stop_settled(instance, how);
-        if self
-            .reclaim_stop
-            .is_some_and(|c| c.due == due && self.births.get(instance) == Some(&c.birth))
+        if how.final_for_call()
+            && self
+                .reclaim_stop
+                .is_some_and(|c| c.due == due && self.births.get(instance) == Some(&c.birth))
         {
             self.reclaim_stop = None;
             self.end_reclaims();
@@ -1916,7 +1937,7 @@ impl Actor {
             || self.waiting.iter().any(|op| {
                 self.uses.get(op).is_some_and(|p| {
                     p.birth == Some(c.birth)
-                        && p.ready_until.is_some_and(|t| self.runnable() < t)
+                        && p.readiness_deadline().is_some_and(|t| self.runnable() < t)
                         && self.admission(p) == Gate::Pass
                 })
             })
@@ -2052,11 +2073,10 @@ impl Actor {
     fn await_ready(&mut self) {
         let now = self.runnable();
         for op in self.waiting_on(&self.id) {
-            self.uses
-                .get_mut(&op)
-                .unwrap()
+            self.uses[&op]
+                .work
                 .ready_until
-                .get_or_insert(now + READY_BUDGET);
+                .get_or_init(|| now + READY_BUDGET);
         }
         self.arm_ready(now);
         if self.ready.is_none() {
@@ -2068,7 +2088,12 @@ impl Actor {
     }
 
     fn arm_ready(&mut self, now: Duration) {
-        if let Some(until) = self.uses.values().filter_map(|p| p.ready_until).min() {
+        if let Some(until) = self
+            .uses
+            .values()
+            .filter_map(Pending::readiness_deadline)
+            .min()
+        {
             self.after(until.saturating_sub(now), Timer::ReadyDeadline);
         }
     }
@@ -2080,7 +2105,7 @@ impl Actor {
         let usable = self.m.instance(&self.id).is_some_and(|i| !i.unsettled());
         let mut waiters = Vec::new();
         for op in self.waiting_on(&self.id) {
-            let Some(until) = self.uses[&op].ready_until else {
+            let Some(until) = self.uses[&op].readiness_deadline() else {
                 continue;
             };
             if now >= until {
@@ -2217,7 +2242,7 @@ impl Actor {
                 reclaim,
             },
         ) {
-            let due = self.stop_for(instance, true);
+            let due = self.stop_for(instance, true, Some(claim));
             if reclaim {
                 self.reclaim_stop = Some(Claim {
                     birth: claim.birth,
@@ -2384,12 +2409,44 @@ impl Actor {
         }
     }
 
+    /// Resume can have acted on this exact sample before the reclaim
+    /// subscriber is visited. Follow that stop through admission and settlement.
+    fn join_maintenance(&mut self, claim: Claim) -> bool {
+        for intent in self.pending.values_mut() {
+            if let Intent::Maintenance {
+                claim: sample,
+                reclaim,
+                ..
+            } = intent
+                && *sample == claim
+            {
+                *reclaim = true;
+                self.reclaim_stop = Some(claim);
+                return true;
+            }
+        }
+        for (&due, record) in &self.records {
+            if matches!(record.purpose,Purpose::Stop{maintenance:Some(sample),..} if sample==claim)
+            {
+                self.reclaim_stop = Some(Claim {
+                    birth: claim.birth,
+                    due,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     fn reclaim_eval(&mut self, instance: &str, claim: Claim, leases: Option<u32>) {
         if self.reclaim_sample != Some(claim) {
             return;
         }
         self.reclaim_sample = None;
         if leases == Some(0) {
+            if self.join_maintenance(claim) {
+                return;
+            }
             self.reclaim_stop = Some(claim);
             self.maintain(instance, claim, true);
         } else {
@@ -2625,7 +2682,9 @@ impl Actor {
                     let expired: Vec<_> = self
                         .uses
                         .iter()
-                        .filter_map(|(&op, p)| p.ready_until.filter(|&t| now >= t).map(|_| op))
+                        .filter_map(|(&op, p)| {
+                            p.readiness_deadline().filter(|&t| now >= t).map(|_| op)
+                        })
                         .collect();
                     for op in expired {
                         self.finish_use(op, UseReply::Failed(NetCode::NotReady));
@@ -2654,8 +2713,15 @@ impl Actor {
 
 fn take_purpose(p: &mut Purpose) -> Purpose {
     let copy = match &*p {
-        Purpose::DialError { source, .. } => Purpose::DialError {
+        Purpose::DialError {
+            source,
+            generation,
+            owner,
+            ..
+        } => Purpose::DialError {
             source: *source,
+            generation: *generation,
+            owner: owner.clone(),
             reply: None,
         },
         Purpose::StartRelay { source, .. } => Purpose::StartRelay {
@@ -2679,8 +2745,12 @@ fn take_purpose(p: &mut Purpose) -> Purpose {
             instance: instance.clone(),
             retried: *retried,
         },
-        Purpose::Stop { instance } => Purpose::Stop {
+        Purpose::Stop {
+            instance,
+            maintenance,
+        } => Purpose::Stop {
             instance: instance.clone(),
+            maintenance: *maintenance,
         },
         Purpose::Logout { instance } => Purpose::Logout {
             instance: instance.clone(),

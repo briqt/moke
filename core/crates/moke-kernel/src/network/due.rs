@@ -31,6 +31,10 @@ pub(crate) struct Work {
     pub id: u64,
     pub root: Option<OperationId>,
     pub cancelled: AtomicBool,
+    /// Set by the owning executor only. Reviews reuse this operation but
+    /// must obtain fresh instance and sample claims on every submission.
+    pub generation: std::sync::OnceLock<u64>,
+    pub ready_until: std::sync::OnceLock<std::time::Duration>,
     #[cfg(test)]
     pub terminals: AtomicU32,
     pub _permit: OwnedSemaphorePermit,

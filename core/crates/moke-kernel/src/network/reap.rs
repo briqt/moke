@@ -224,5 +224,11 @@ async fn startup(rt: &Arc<Runtime>, ids: Vec<String>) {
             return;
         }
     }
-    rt.listed.send_replace(true);
+    rt.listed.send_if_modified(|state| {
+        if *state != super::Listing::Pending {
+            return false;
+        }
+        *state = super::Listing::Ready;
+        true
+    });
 }

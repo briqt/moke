@@ -397,7 +397,7 @@ impl Actor {
                     run.switched = true;
                     run.switch = generation;
                     if self.m.instance(&id).is_some() {
-                        let due = self.stop_for(&id, true);
+                        let due = self.stop_for(&id, true, None);
                         let run = self.login.as_mut().unwrap();
                         run.due = Some(due);
                         run.stage = Stage::Stopping;

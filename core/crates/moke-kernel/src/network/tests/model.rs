@@ -48,6 +48,8 @@ struct Lab {
     catalog: Arc<TestCatalog>,
     lanes: [(Actor, Inbox); 2],
     answered: HashSet<u64>,
+    admissions: HashSet<u64>,
+    processed: HashSet<u64>,
     clock: Arc<ModelClock>,
     issued: Vec<usize>,
     returns: HashMap<u64, usize>,
@@ -80,7 +82,7 @@ impl Lab {
             },
             net.hub.scope.take().unwrap(),
         );
-        rt.listed.send_replace(true);
+        rt.listed.send_replace(crate::network::Listing::Ready);
         *net.hub.bound.lock().unwrap() = Some(rt.clone());
         let lanes = ["t", "q"].map(|id| {
             let (a, r, rx) = actor::build(rt.clone(), id.into());
@@ -94,6 +96,8 @@ impl Lab {
             catalog,
             lanes,
             answered: HashSet::new(),
+            admissions: HashSet::new(),
+            processed: HashSet::new(),
             clock,
             stages: HashMap::new(),
             issued: vec![],
@@ -116,7 +120,17 @@ impl Lab {
                 *count += 1;
                 assert_eq!(*count, 1, "multiple successful returns for {}", msg.due);
             }
+            let serial = msg.serial;
+            let admitted = msg.settle == Settle::Admitted;
+            let answer = matches!(msg.settle, Settle::Answer(_));
             a.receive(Ok(msg));
+            if admitted {
+                self.admissions.insert(serial);
+            }
+            if answer {
+                assert!(self.admissions.contains(&serial));
+                self.processed.insert(serial);
+            }
         } else if let Ok(msg) = rx.now.try_recv() {
             a.receive(Err(msg))
         } else {
@@ -720,8 +734,9 @@ enum Action {
     Fence(Lane),
     Unfence,
     Seal,
-    Answer(Lane, &'static str, usize),
-    Receipt(Lane),
+    Admit,
+    Answer,
+    Final,
     Inbox(Lane),
     Advance(u64),
     Suspend(u64),
@@ -732,7 +747,16 @@ enum Action {
     Pump,
 }
 impl Walk {
-    fn act(&mut self, a: Action) {
+    fn target(&self, (lane, name, index): (Lane, &str, usize)) -> Option<u64> {
+        self.lab
+            .bridge
+            .find(is(name))
+            .into_iter()
+            .filter(|s| self.lab.issued[*s as usize - 1] == lane as usize)
+            .nth(index)
+    }
+
+    fn act(&mut self, a: Action, target: (Lane, &str, usize)) {
         use Action::*;
         let net = self.lab.net.clone();
         match a {
@@ -761,21 +785,29 @@ impl Walk {
                 self.fences.pop();
             }
             Seal => net.seal_holder(ROOT),
-            Answer(lane, name, index) => {
-                if let Some(id) = self
-                    .lab
-                    .bridge
-                    .find(is(name))
-                    .into_iter()
-                    .filter(|s| self.lab.issued[*s as usize - 1] == lane as usize)
-                    .nth(index)
+            Answer => {
+                if let Some(id) = self.target(target)
                     && !self.lab.answered.contains(&id)
                 {
-                    self.answer_request(id, 0);
+                    assert!(self.answer_request(id, 0));
                 }
             }
-            Receipt(lane) => {
-                self.lab.step(lane as usize, true);
+            Admit | Final => {
+                if let Some(id) = self.target(target) {
+                    // Preserve FIFO. An answer can have admissions ahead of it.
+                    let lane = target.0 as usize;
+                    for _ in 0..self.lab.lanes[lane].1.settle.len() {
+                        if match a {
+                            Admit => self.lab.admissions.contains(&id),
+                            _ => {
+                                self.lab.processed.contains(&id) || !self.lab.answered.contains(&id)
+                            }
+                        } {
+                            break;
+                        }
+                        assert!(self.lab.step(lane, true));
+                    }
+                }
             }
             Inbox(lane) => {
                 self.lab.step(lane as usize, false);
@@ -803,66 +835,39 @@ async fn enumerate_mailbox_and_receipt_orders() {
     use Action::*;
     use Lane::*;
     tokio::task::unconstrained(async {
-        for (start, left, right) in [
+        let mut hits = [0u32; 5];
+        for (start, (target, left, right)) in [
             (
-                0,
-                [
-                    Dial(T),
-                    Inbox(T),
-                    Answer(T, "Status", 1),
-                    Receipt(T),
-                    PollJobs,
-                ],
+                (T, "Status", 1),
+                [Dial(T), Inbox(T), Admit, Answer, Final],
                 [Fence(T), Retire, Inbox(T), Unfence, Seal],
             ),
             (
-                1,
+                (T, "StateExists", 0),
                 [Retire, Inbox(T), Advance(5), Dial(T), Inbox(T)],
-                [
-                    Answer(T, "StateExists", 0),
-                    Receipt(T),
-                    Login(""),
-                    Pump,
-                    PollJobs,
-                ],
+                [Admit, Answer, Final, Login(""), Pump],
             ),
             (
-                2,
+                (Q, "OpenDial", 0),
                 [Login("key"), Inbox(T), Revise, End, Pump],
-                [
-                    Answer(Q, "OpenDial", 0),
-                    Receipt(Q),
-                    Inbox(T),
-                    Receipt(T),
-                    PollJobs,
-                ],
+                [Admit, Answer, Final, Inbox(T), PollJobs],
             ),
             (
-                3,
+                (T, "StartNode", 0),
                 [Login(""), Inbox(T), End, Login(""), Pump],
-                [
-                    Answer(T, "StartNode", 0),
-                    Receipt(T),
-                    Advance(20),
-                    Receipt(T),
-                    PollJobs,
-                ],
+                [Admit, Answer, Final, Advance(20), PollJobs],
             ),
             (
-                4,
-                [
-                    Dial(Q),
-                    Inbox(Q),
-                    Answer(Q, "StartProxy", 0),
-                    Receipt(Q),
-                    Pump,
-                ],
+                (Q, "StartProxy", 0),
+                [Dial(Q), Inbox(Q), Admit, Answer, Final],
                 [Dial(T), Inbox(T), Suspend(600), Resume, Reclaim],
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for mut mask in (0..1024u16).filter(|m| m.count_ones() == 5) {
                 let mut w = Walk::new();
-                let mut full = vec![];
                 let mut ticket = None;
                 match start {
                     0 => {
@@ -879,24 +884,39 @@ async fn enumerate_mailbox_and_receipt_orders() {
                     1 => {}
                     2 => {
                         w.lab.running();
-                        full = w.lab.full();
+                        for job in w.lab.full() {
+                            w.add(async move {
+                                let _ = job.await;
+                            });
+                        }
                     }
                     3 => {
-                        w.act(Login(""));
+                        w.act(Login(""), target);
                         w.lab.pump();
                     }
                     _ => w.lab.running(),
                 }
+                w.lab.pump();
                 let mut a = left.into_iter();
                 let mut b = right.into_iter();
                 for _ in 0..10 {
-                    w.act(if mask & 1 == 0 { a.next() } else { b.next() }.unwrap());
+                    w.act(
+                        if mask & 1 == 0 { a.next() } else { b.next() }.unwrap(),
+                        target,
+                    );
                     mask >>= 1;
                 }
-                drop((full, ticket));
+                if w.target(target)
+                    .is_some_and(|id| w.lab.processed.contains(&id))
+                {
+                    hits[start] += 1;
+                }
+                drop(ticket);
                 w.finish();
             }
         }
+        eprintln!("processed target replies before cleanup: {hits:?}");
+        assert!(hits.into_iter().all(|n| n > 0));
     })
     .await
 }
@@ -1097,12 +1117,12 @@ async fn admission_failure_and_overflow_do_not_lose_revocation() {
 async fn startup_fault_and_closing_are_barriers() {
     let mut l = Lab::new();
     let rt = l.net.runtime().unwrap();
-    rt.listed.send_replace(false);
+    rt.listed.send_replace(crate::network::Listing::Pending);
     let mut r = l.retire(false);
     l.pump();
     assert_eq!(poll(&mut r), Poll::Ready(Retired::Unfinished));
     assert_eq!(l.count("StateExists"), 0);
-    rt.listed.send_replace(true);
+    rt.listed.send_replace(crate::network::Listing::Ready);
     let mut login = l.login(1, "");
     l.pump();
     l.reply("StartNode", NetReply::Count(0));
@@ -1526,5 +1546,193 @@ mod grants {
             l.reply("OpenDial", dial("free"));
             assert_eq!(l.count("Status"), 1 + usize::from(shared));
         }
+    }
+}
+
+#[tokio::test]
+async fn reviewed_peers_cannot_follow_a_replaced_identity() {
+    let mut l = Lab::new();
+    l.running();
+    let net = l.net.clone();
+    let mut peers = begin(async move { net.devices("t").await });
+    l.pump();
+    l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+    l.reply("Status", running(0));
+    let mut login = l.login(1, "key");
+    l.pump();
+    for call in [
+        "Stop",
+        "RetireWrite",
+        "MarkerClear",
+        "StateDelete",
+        "RetireClear",
+        "StartNode",
+    ] {
+        l.ok(call);
+    }
+    l.reply("Status", running(0));
+    assert_eq!(poll(&mut login), Poll::Ready(Ok(String::new())));
+    let before = l.count("Status");
+    assert!(poll(&mut peers).is_pending());
+    l.pump();
+    if l.count("Status") > before {
+        l.reply("Status", running(0));
+    }
+    assert_eq!(l.count("Peers"), 0);
+    assert!(matches!(
+        poll(&mut peers),
+        Poll::Ready(Err(NetCode::Cancelled))
+    ));
+}
+
+#[tokio::test]
+async fn reviewed_dial_keeps_the_original_readiness_budget() {
+    for at in [19, 21] {
+        let mut l = Lab::new();
+        l.running();
+        let mut job = l.dial("t");
+        l.pump();
+        let _full = l.full();
+        l.reply("Status", running(0));
+        let before = l.count("OpenDial");
+        l.advance_clock(19);
+        l.catalog.lineage.fetch_add(1, Ordering::SeqCst);
+        l.reply("OpenDial", dial("free"));
+        assert!(poll(&mut job).is_pending());
+        l.pump();
+        assert_eq!(l.count("Status"), 3);
+        l.advance_clock(at - 19);
+        l.reply("Status", running(0));
+        assert_eq!(l.count("OpenDial") - before, usize::from(at < 20));
+        if at < 20 {
+            let last = *l.bridge.find(is("OpenDial")).last().unwrap();
+            l.bridge.reply(last, dial("reviewed"));
+            l.pump();
+            assert!(matches!(poll(&mut job), Poll::Ready(Ok(_))));
+        } else {
+            assert!(matches!(
+                poll(&mut job),
+                Poll::Ready(Err(NetCode::NotReady))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn reclaim_waits_for_the_same_stop_as_resume() {
+    for (queued, busy) in [(false, false), (true, false), (true, true)] {
+        let mut l = Lab::new();
+        l.running();
+        l.advance(61, true);
+        let net = l.net.clone();
+        let mut resume = begin(async move { net.resumed(vec!["t".into()]).await });
+        l.pump();
+        let rt = l.net.runtime().unwrap();
+        let mut reclaim = begin(async move { crate::network::reap::reclaim(&rt, "q").await });
+        l.pump();
+        assert_eq!(l.count("Status"), 2);
+        let _full = queued.then(|| l.full());
+        l.reply("Status", running(0));
+        assert_eq!(poll(&mut resume), Poll::Ready(vec![true]));
+        if queued {
+            assert_eq!(l.count("Stop"), 0);
+            assert!(poll(&mut reclaim).is_pending());
+            let _new = busy.then(|| l.dial("t"));
+            l.pump();
+            l.reply("OpenDial", dial("free"));
+            if busy {
+                assert_eq!(l.count("Stop"), 0);
+                assert!(poll(&mut reclaim).is_ready());
+                continue;
+            }
+        }
+        assert_eq!(l.count("Stop"), 1);
+        assert!(poll(&mut reclaim).is_pending());
+        if queued {
+            l.bridge.settle(l.next("Stop"), Settle::Overdue);
+            l.pump();
+            assert!(poll(&mut reclaim).is_pending());
+        }
+        l.ok("Stop");
+        assert!(poll(&mut reclaim).is_ready());
+        assert_eq!(l.count("Stop"), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_submitted_diagnostic_belongs_to_its_instance() {
+    enum After {
+        Cancel,
+        Return,
+        Revoke,
+        Replace,
+        Fence,
+        Overdue,
+    }
+    use After::*;
+    for after in [Cancel, Return, Revoke, Replace, Fence, Overdue] {
+        let mut l = Lab::new();
+        let mut job = l.dial("t");
+        l.pump();
+        l.ok("StartNode");
+        l.reply("Status", running(0));
+        l.ok("MarkerWrite");
+        l.reply("OpenDial", dial("ticket"));
+        let Poll::Ready(Ok(ticket)) = poll(&mut job) else {
+            panic!()
+        };
+        let net = l.net.clone();
+        let mut diagnostic = Box::pin(net.dial_error(&ticket));
+        super::races::pending(diagnostic.as_mut());
+        l.pump();
+        assert_eq!(l.count("DialError"), 1);
+        let answer = || NetReply::Text(r#"{"code":"LOGIN_EXPIRED"}"#.into());
+        if matches!(after, Fence) {
+            let _fence = l.net.fence("t");
+            l.reply("DialError", answer());
+            assert!(matches!(
+                diagnostic
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(None)
+            ));
+            assert!(l.lanes[0].0.m.expired);
+            continue;
+        }
+        if matches!(after, Overdue) {
+            l.bridge.settle(l.next("DialError"), Settle::Overdue);
+            l.pump();
+            assert!(matches!(
+                diagnostic
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(None)
+            ));
+        }
+        drop(diagnostic);
+        if matches!(after, Return | Revoke | Replace) {
+            drop(ticket);
+            l.pump();
+            l.ok("CancelDial");
+        }
+        let _retire = matches!(after, Revoke).then(|| l.retire(true));
+        l.pump();
+        let _next = if matches!(after, Replace) {
+            l.advance_clock(61);
+            l.lanes[0].0.to_self.send(Now::Tick).ok().unwrap();
+            l.pump();
+            l.reply("Status", running(0));
+            l.ok("Stop");
+            let d = l.dial("t");
+            l.pump();
+            l.ok("StartNode");
+            l.reply("Status", running(0));
+            Some(d)
+        } else {
+            None
+        };
+        assert!(!l.lanes[0].0.m.expired);
+        l.reply("DialError", answer());
+        assert_eq!(l.lanes[0].0.m.expired, !matches!(after, Revoke | Replace));
     }
 }

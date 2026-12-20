@@ -483,11 +483,7 @@ impl Rig {
 
     /// Waits until the startup listing is in.
     async fn listed(&self) {
-        let mut listed = self.net.runtime().unwrap().listed.subscribe();
-        tokio::time::timeout(LIMIT, listed.wait_for(|l| *l))
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(within(self.net.listed()).await);
     }
 
     /// Answers every unhandled call the policy covers, as calls arrive.
