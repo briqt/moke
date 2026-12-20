@@ -1422,6 +1422,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "moke-mosh"
+version = "0.1.0"
+
+[[package]]
 name = "moke-pty"
 version = "0.1.0"
 dependencies = [

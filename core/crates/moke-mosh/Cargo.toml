@@ -1,0 +1,6 @@
+[package]
+name = "moke-mosh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
