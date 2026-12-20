@@ -439,6 +439,111 @@ async fn a_failed_silent_refresh_blocks_resume_until_the_next_success() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopping_releases_the_lease_key_while_a_final_receipt_is_held() {
+    bounded(async {
+        let (tx, _rx) = mpsc::channel(1);
+        let (pools, socket, mut driver, mut client, budget) = setup(Some(tx)).await;
+        let remote = socket.local_addr().unwrap();
+        let facts = *driver.ports.facts.borrow();
+        for bytes in [P1_0, P1_1] {
+            driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+        }
+        let first = tokio::select! {
+            event = client.reader.next() => event,
+            _ = driver.drive(&pools) => panic!("early exit"),
+        };
+        let Event::Paint(held) = first else {
+            panic!("missing paint")
+        };
+        assert!(driver.seal.is_some());
+        // Revoked while the screen's receipt is out: the driver keeps
+        // waiting for it, but the transport and its key go at once.
+        client.control.revoke();
+        let stopped = tokio::select! {
+            event = client.reader.next() => event,
+            _ = driver.drive(&pools) => panic!("exited before the receipt"),
+        };
+        assert!(matches!(stopped, Event::Draining));
+        assert!(driver.view.receipt.is_some());
+        assert!(driver.sockets.is_none() && driver.backend.is_none());
+        assert!(
+            driver.seal.is_none(),
+            "the lease key outlived the transport"
+        );
+        assert!(held.present(GRID, None, |_| Ok(())).unwrap());
+        let finish = async {
+            loop {
+                match client.reader.next().await {
+                    Event::Paint(offer) => assert!(offer.present(GRID, None, |_| Ok(())).unwrap()),
+                    Event::Draining => {}
+                    Event::Ended(result) => break result,
+                }
+            }
+        };
+        let (result, ended) = tokio::join!(driver.run(&pools), finish);
+        assert_eq!((result, ended), (Err(Error::Closed), Err(Error::Closed)));
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_key_stays_while_the_driver_may_still_answer() {
+    bounded(async {
+        let (tx, _rx) = mpsc::channel(1);
+        let (pools, socket, driver, mut client, budget) = setup(Some(tx)).await;
+        let remote = socket.local_addr().unwrap();
+        let sealed = |bytes: &[u8], from: SocketAddr| {
+            local_relay::open(&LEASE, from.port(), remote.port(), bytes).is_some()
+        };
+        let scenario = async {
+            let mut buf = [0; 2049];
+            let (len, local) = socket.recv_from(&mut buf).await.unwrap();
+            assert!(sealed(&buf[..len], local));
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, local).await.unwrap();
+            }
+            let Event::Paint(screen) = client.reader.next().await else {
+                panic!("missing paint")
+            };
+            // The server shuts down: writing stops, answering does not.
+            socket.send_to(P2_0, local).await.unwrap();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert!(screen.present(GRID, None, |_| Ok(())).unwrap());
+            loop {
+                match client.reader.next().await {
+                    Event::Paint(offer) => {
+                        assert!(offer.present(GRID, None, |_| Ok(())).unwrap())
+                    }
+                    Event::Draining => {}
+                    Event::Ended(result) => {
+                        assert_eq!(result, Ok(()));
+                        break;
+                    }
+                }
+            }
+            // Lingering after the end, a repeated shutdown is still answered
+            // wrapped for the lease.
+            client.control.close();
+            while let Ok(len) = socket.try_recv(&mut buf) {
+                assert!(sealed(&buf[..len], local));
+            }
+            socket.send_to(P3_0, local).await.unwrap();
+            let (len, from) = socket.recv_from(&mut buf).await.unwrap();
+            assert!(
+                sealed(&buf[..len], from),
+                "a lingering answer left unwrapped"
+            );
+            advance(Duration::from_millis(1001)).await;
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Ok(()));
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn cpu_timeout_preserves_the_offer_and_requires_a_final_receipt() {
     for abandon in [false, true] {
         bounded(async {

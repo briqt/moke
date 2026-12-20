@@ -560,6 +560,9 @@ impl Driver {
                 self.batch = None;
                 self.assembly = None;
                 self.backend = None;
+                // The lease key goes with the transport; a final receipt or
+                // a held screen keeps neither.
+                self.seal = None;
             }
             let result = if phase == Phase::Interrupted {
                 Err(self.peer.fault().unwrap_or(Error::Closed))
