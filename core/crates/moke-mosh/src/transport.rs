@@ -360,12 +360,17 @@ impl Transport {
         if g.visibility != visibility {
             g.visibility = Visibility(None);
         }
-        if g.insert(
+        let complete = match g.insert(
             usize::from(part & 0x7fff),
             part & 0x8000 != 0,
             &plain[14..],
             pool,
-        )? {
+        ) {
+            Ok(complete) => complete,
+            Err(Error::Malformed) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if complete {
             let visibility = g.visibility;
             return Ok(Some(Reception {
                 instruction: g.finish()?,

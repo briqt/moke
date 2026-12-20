@@ -41,6 +41,10 @@ pub struct Visibility(pub Option<u64>);
 /// A display candidate relative to an exact retained state.
 pub struct Update<'a> {
     pub base: u64,
+    /// On success release protocol references below this number.
+    pub discard: u64,
+    /// False for a late dependency that must not change the live display.
+    pub publish: bool,
     pub number: u64,
     pub visibility: Visibility,
     pub changes: &'a [Change],
@@ -61,7 +65,12 @@ pub enum Receipt {
 }
 
 mod codec;
+mod input;
+mod payload;
+mod protocol;
 mod transport;
+
+pub use protocol::{Peer, Phase, SendResult, Status};
 
 pub use codec::Instruction;
 pub use transport::{Reception, Transport};

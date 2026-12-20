@@ -1,10 +1,10 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An ephemeral test server prints its bootstrap on a private pipe. Replay
-//! the received vector in memory only. Never persist the bootstrap or packets.
+//! A fresh test server prints its bootstrap on a private pipe and writes
+//! a marker before waiting for input. Never persist the bootstrap or packets.
 
-use moke_mosh::{Instruction, Time, Transport, Visibility};
+use moke_mosh::{Change, Grid, Peer, Phase, Receipt, SendResult, Time, Transport, Visibility};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -19,7 +19,9 @@ fn server_vectors() {
     let port: u16 = words.next().unwrap().parse().unwrap();
     let key = Zeroizing::new(words.next().unwrap().as_bytes().to_vec());
     drop(line);
-    let mut link = Transport::new(key, Time::default()).unwrap();
+    let link = Transport::new(key, Time::default()).unwrap();
+    let grid = Grid { cols: 91, rows: 32 };
+    let mut peer = Peer::new(link, grid, Time::default()).unwrap();
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     socket.connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let start = Instant::now();
@@ -30,38 +32,25 @@ fn server_vectors() {
             elapsed: ms,
         }
     };
-    let deadline = start + Duration::from_secs(8);
-    let mut ack = 0;
     let mut marker = false;
-    let mut ending = false;
+    let mut sized = false;
+    let mut received = 0;
     let mut packet = [0u8; 2049];
     loop {
-        assert!(
-            Instant::now() < deadline,
-            "server did not acknowledge the vector"
-        );
-        let request = if ending {
-            Instruction {
-                old: 1,
-                new: u64::MAX,
-                ack,
-                discard: 1,
-                diff: vec![],
+        let time = now();
+        assert!(time.elapsed < 8000, "server did not acknowledge the vector");
+        if let Some(batch) = peer.poll(time, &[]).unwrap() {
+            for data in batch {
+                socket.send(&data).unwrap();
             }
-        } else {
-            Instruction {
-                old: 0,
-                new: 1,
-                ack,
-                discard: 0,
-                diff: vec![10, 6, 26, 4, 40, 80, 48, 24],
-            }
-        };
-        for data in link.seal(now(), &request, &[]).unwrap() {
-            socket.send(&data).unwrap();
+            peer.sent(now(), SendResult::Sent);
         }
+        if peer.phase() == Phase::Finished {
+            break;
+        }
+        let wait = peer.delay_ms(now()).unwrap().clamp(1, 500);
         socket
-            .set_read_timeout(Some(Duration::from_millis(300)))
+            .set_read_timeout(Some(Duration::from_millis(wait)))
             .unwrap();
         let n = match socket.recv(&mut packet) {
             Err(e)
@@ -74,22 +63,25 @@ fn server_vectors() {
             }
             r => r.unwrap(),
         };
-        let receive = |link: &mut Transport| {
-            link.receive(now(), true, Visibility(None), &packet[..n])
-                .unwrap()
-        };
-        let Some(reply) = receive(&mut link) else {
-            continue;
-        };
-        assert!(receive(&mut link).is_none());
-        let r = reply.instruction;
-        assert!(r.old == 0 || r.old <= ack);
-        ack = ack.max(r.new);
-        marker |= r.diff.windows(8).any(|s| s == b"screenOK");
-        if ending && r.ack == u64::MAX {
-            break;
+        received += 1;
+        peer.receive(now(), true, Visibility(None), &packet[..n], |u| {
+            for change in u.changes {
+                match change {
+                    Change::Draw(data) => marker |= data.windows(8).any(|s| s == b"screenOK"),
+                    Change::Resize(size) => sized |= *size == grid,
+                    Change::Echo(_) => {}
+                }
+            }
+            Receipt::Stored
+        })
+        .unwrap();
+        peer.receive(now(), true, Visibility(None), &packet[..n], |_| {
+            panic!("duplicate delivery")
+        })
+        .unwrap();
+        if marker && sized {
+            peer.close(now());
         }
-        ending |= marker && r.ack == 1;
     }
-    assert!(marker);
+    assert!(marker && sized && received >= 2);
 }
