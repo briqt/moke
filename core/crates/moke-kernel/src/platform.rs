@@ -14,7 +14,7 @@ use crate::{
     port::{Port, Unanswered},
 };
 use moke_domain::EffectiveTarget;
-use crate::files::{queue::Row as TransferRow,transfer::TransferCall};
+use crate::files::transfer::TransferCall;
 use moke_ssh::{
     Credential, DialTicket, Hop, HostKeyInfo, HostKeyVerdict, SshError,
     hooks::{AsyncHooks, GatewayLease, Hook},
@@ -206,9 +206,8 @@ pub enum HostAnswer {
     },
     Attempt { resource: u64, target: EffectiveTarget, epoch: u64, binding: OperationId },
     Destination { target: EffectiveTarget, epoch: u64, binding: OperationId },
-    Restored { rows: Vec<TransferRow>, discarded: Option<u64>, reset: bool },
+    Localized { messages: Vec<String> },
     Explained { text: String },
-    WriteFailed { io: bool },
 }
 
 impl HostRequest {

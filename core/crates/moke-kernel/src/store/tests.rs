@@ -886,3 +886,71 @@ async fn only_a_prewrite_conflict_preserves_the_verification() {
     .await
     .unwrap()
 }
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_receipt_loss_fences_only_that_block_and_stop_waits_for_seal() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &port, root);
+        let blocks = store.transfer_blocks().unwrap();
+        let name = Block::Transfers;
+        assert!(store.view(root, vec![name], false, false).await.is_none());
+        let save = || TransferBlock::Write {
+            seq: 3,
+            bytes: b"[]".to_vec().into(),
+        };
+        let (result, ()) = tokio::join!(blocks.request(7, save()), async {
+            let (call, tx) = next(&mut rx).await;
+            assert!(matches!(
+                call,
+                StoreCall::Transfers {
+                    round: 1,
+                    run: 7,
+                    commit: 1,
+                    ..
+                }
+            ));
+            drop(tx);
+        });
+        assert!(matches!(result, Err(StoreStatus::Unknown)));
+        let (resolve, tx) = next(&mut rx).await;
+        assert!(matches!(
+            resolve,
+            StoreCall::Resolve {
+                name: Block::Transfers,
+                commit: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            blocks.request(7, save()).await,
+            Err(StoreStatus::Unknown)
+        ));
+        assert!(store.view(root, vec![], false, false).await.is_some());
+        let seal = blocks.seal(7);
+        tokio::pin!(seal);
+        let (call, reply) = tokio::select! {
+            _=&mut seal=>panic!("early seal"),
+            job=next(&mut rx)=>job,
+        };
+        assert!(matches!(
+            call,
+            StoreCall::Transfers {
+                run: 7,
+                op: TransferBlock::Seal,
+                ..
+            }
+        ));
+        answer(tx, StoreReply::Durable { version: 1 });
+        tokio::select! {
+            biased;
+            _=&mut seal=>panic!("physical seal missing"),
+            _=std::future::ready(())=>{}
+        }
+        answer(reply, StoreReply::Sealed);
+        seal.await;
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap();
+}

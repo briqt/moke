@@ -22,7 +22,6 @@ import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.sftp.AttachmentSources
 import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.KernelTransfers
-import com.briqt.moke.terminal.sftp.TransferStore
 import com.briqt.moke.terminal.sftp.Transfers
 import com.briqt.moke.terminal.sftp.ViewerFiles
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -68,7 +67,7 @@ class MokeApplication : Application() {
     internal val connectionAccess get() = sessions.connectionAccess
     val sessions by lazy { SessionManager(this, hostStore, networkStore, keyStore, settingsStore, storeMutex) }
     internal val transfers: Transfers by lazy {
-        KernelTransfers(this, TransferStore(this), onTreeUnusable = {
+        KernelTransfers(this, onTreeUnusable = {
             appScope.launch(Dispatchers.IO) { settingsStore.setDownloadTreeUri("") }
         })
     }

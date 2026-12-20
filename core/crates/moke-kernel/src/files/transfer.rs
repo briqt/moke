@@ -6,6 +6,7 @@
 use super::{
     FileError, Registry,
     attach::Sources,
+    checkpoint,
     local::{CreateKind, HostFiles, OpenMode, Opened},
     queue::{Failure, Job, Row, Storage, Ticket},
     registry::Stamp,
@@ -19,6 +20,7 @@ use crate::{
     identity::SessionNetworkEpoch,
     platform::{HostAnswer as Answer, HostRequest},
     port::Unanswered,
+    store::{StoreReply, TransferBlock, TransferBlocks},
 };
 use moke_domain::{
     EffectiveTarget, TransferAction, TransferDigest, TransferEffect, TransferFacts, TransferInput,
@@ -48,13 +50,8 @@ pub enum TransferCall {
     Destination {
         host: String,
     },
-    Restore {
-        run: u64,
-    },
-    Checkpoint {
-        run: u64,
-        seq: u64,
-        rows: Vec<Row>,
+    Localize {
+        problems: Vec<Failure>,
     },
     Explain {
         root: OperationId,
@@ -70,11 +67,7 @@ impl TransferCall {
             (_, Answer::Failed | Answer::Failure { .. })
                 | (Self::Attempt { .. }, Answer::Attempt { .. })
                 | (Self::Destination { .. }, Answer::Destination { .. })
-                | (Self::Restore { .. }, Answer::Restored { .. })
-                | (
-                    Self::Checkpoint { .. },
-                    Answer::Done | Answer::WriteFailed { .. }
-                )
+                | (Self::Localize { .. }, Answer::Localized { .. })
                 | (Self::Explain { .. }, Answer::Explained { .. })
                 | (Self::DrainPipes | Self::Drain, Answer::Done)
         )
@@ -109,9 +102,16 @@ pub struct Transfers {
     pub run: u64,
     finished: watch::Sender<bool>,
     bulk: Owner,
+    blocks: TransferBlocks,
+    downloads: String,
 }
 impl Transfers {
-    pub fn start(kernel: &'static Kernel, root: OperationId) -> Option<Arc<Self>> {
+    pub fn start(
+        kernel: &'static Kernel,
+        root: OperationId,
+        downloads: String,
+    ) -> Option<Arc<Self>> {
+        let blocks = kernel.store.transfer_blocks()?;
         let run = kernel.files.start_queue()?;
         let this = Arc::new(Self {
             kernel,
@@ -119,10 +119,13 @@ impl Transfers {
             run,
             finished: watch::Sender::new(false),
             bulk: Owner::default(),
+            blocks,
+            downloads,
         });
         let worker = this.clone();
         kernel.handle().spawn(async move {
             tokio::join!(worker.checkpoints(), worker.pump());
+            worker.blocks.seal(worker.run).await;
             worker.finished.send_replace(true);
         });
         Some(this)
@@ -171,26 +174,108 @@ impl Transfers {
             .ok()
             .flatten()
     }
+    async fn restore_rows(&self) -> Result<checkpoint::Loaded, ()> {
+        let reply = self
+            .blocks
+            .request(self.run, TransferBlock::Read)
+            .await
+            .map_err(|_| ())?;
+        match reply {
+            StoreReply::Missing { .. } => Ok(checkpoint::Loaded::default()),
+            StoreReply::Present { bytes, version } => {
+                let downloads = self.downloads.clone();
+                let loaded = self
+                    .rows(bytes.as_ref().len(), move |_, _| {
+                        checkpoint::decode(bytes.as_ref(), &downloads)
+                    })
+                    .await
+                    .ok_or(())?;
+                if let Some(loaded) = loaded {
+                    return Ok(loaded);
+                }
+                // The original must have a durable backup before the queue can
+                // produce its first cleaned snapshot.
+                let backup = TransferBlock::Backup { version };
+                if !matches!(self.blocks.request(self.run, backup).await,
+                    Ok(StoreReply::Durable { version: saved }) if version == saved)
+                {
+                    return Err(());
+                }
+                Ok(checkpoint::Loaded {
+                    reset: true,
+                    ..Default::default()
+                })
+            }
+            StoreReply::TransferReset => Ok(checkpoint::Loaded {
+                reset: true,
+                ..Default::default()
+            }),
+            _ => Err(()),
+        }
+    }
+
+    async fn save_rows(&self, seq: u64, mut rows: Vec<Row>) -> Result<(), bool> {
+        // Keep error descriptions in the system language. The host only
+        // translates the pending messages, never the checkpoint rows.
+        let problems: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.error.as_ref())
+            .filter(|e| !matches!(e, Failure::Text(_)))
+            .cloned()
+            .collect();
+        if !problems.is_empty() {
+            let count = problems.len();
+            let call = TransferCall::Localize { problems };
+            let Ok((Answer::Localized { messages }, _)) =
+                self.kernel.port.ask(self.root, call.request()).await
+            else {
+                return Err(false);
+            };
+            if messages.len() != count {
+                return Err(false);
+            }
+            let issues = rows
+                .iter_mut()
+                .filter(|r| !matches!(r.error, None | Some(Failure::Text(_))));
+            for (row, text) in issues.zip(messages) {
+                row.error = Some(Failure::Text(text));
+            }
+        }
+        let bytes = self
+            .rows(rows.len(), move |_, _| {
+                checkpoint::encode(&rows).into_bytes().into()
+            })
+            .await
+            .ok_or(false)?;
+        if !self.kernel.files.running(self.run) {
+            return Err(false);
+        }
+        match self
+            .blocks
+            .request(self.run, TransferBlock::Write { seq, bytes })
+            .await
+        {
+            Ok(StoreReply::Durable { .. }) => Ok(()),
+            Ok(StoreReply::Io) => Err(true),
+            _ => Err(false),
+        }
+    }
+
     async fn checkpoints(&self) {
         let registry = &self.kernel.files;
         let mut signal = registry.changes();
         let mut delay = Duration::from_millis(500);
         loop {
             signal.borrow_and_update();
-            let Some((request, retry)) = self
-                .rows(0, |registry, run| {
+            let Some((loading, checkpoint, retry)) = self
+                .rows(0, |registry, _| {
                     let book = registry.book.lock().unwrap();
                     let q = &book.queue;
-                    let call = if matches!(q.storage, Storage::Loading | Storage::ReadFailed) {
-                        Some(TransferCall::Restore { run })
-                    } else {
-                        q.checkpoint().map(|(seq, rows)| TransferCall::Checkpoint {
-                            run,
-                            seq,
-                            rows,
-                        })
-                    };
-                    (call, q.retry_storage)
+                    (
+                        matches!(q.storage, Storage::Loading | Storage::ReadFailed),
+                        q.checkpoint(),
+                        q.retry_storage,
+                    )
                 })
                 .await
             else {
@@ -199,64 +284,41 @@ impl Transfers {
             if !registry.running(self.run) {
                 return;
             }
-            let Some(call) = request else {
-                let _ = signal.changed().await;
-                continue;
-            };
-            let writing = match &call {
-                TransferCall::Checkpoint { seq, .. } => Some(*seq),
-                _ => None,
-            };
-            let answer = self
-                .kernel
-                .port
-                .ask(self.root, call.request())
-                .await
-                .map(|v| v.0);
-            let count = match &answer {
-                Ok(Answer::Restored { rows, .. }) => rows.len(),
-                _ => 0,
-            };
-            let Some(failed) = self
-                .rows(count, move |registry, run| {
-                    let mut b = registry.book.lock().unwrap();
-                    let q = &mut b.queue;
-                    if !q.live(run) {
-                        return false;
-                    }
-                    match (writing, answer) {
-                        (
-                            None,
-                            Ok(Answer::Restored {
-                                rows,
-                                discarded,
-                                reset,
-                            }),
-                        ) => {
-                            q.restore(run, rows, discarded, reset);
-                            false
+            let failed = if loading {
+                let loaded = self.restore_rows().await;
+                let count = loaded.as_ref().map_or(0, |l| l.rows.len());
+                let Some(failed) = self
+                    .rows(count, move |registry, run| {
+                        let mut book = registry.book.lock().unwrap();
+                        let q = &mut book.queue;
+                        if !q.live(run) {
+                            return false;
                         }
-                        (None, _) => {
+                        if let Ok(loaded) = loaded {
+                            q.restore(run, loaded.rows, loaded.discarded, loaded.reset);
+                            false
+                        } else {
                             q.storage = Storage::ReadFailed;
                             true
                         }
-                        (Some(seq), Ok(Answer::Done)) => {
-                            q.saved(run, seq, Ok(()));
-                            false
-                        }
-                        (Some(seq), other) => {
-                            q.saved(
-                                run,
-                                seq,
-                                Err(matches!(other, Ok(Answer::WriteFailed { io: true }))),
-                            );
-                            true
-                        }
-                    }
-                })
-                .await
-            else {
-                return;
+                    })
+                    .await
+                else {
+                    return;
+                };
+                failed
+            } else if let Some((seq, rows)) = checkpoint {
+                let saved = self.save_rows(seq, rows).await;
+                registry
+                    .book
+                    .lock()
+                    .unwrap()
+                    .queue
+                    .saved(self.run, seq, saved);
+                saved.is_err()
+            } else {
+                let _ = signal.changed().await;
+                continue;
             };
             registry.notify();
             if !failed {

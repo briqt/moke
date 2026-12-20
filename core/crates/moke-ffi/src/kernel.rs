@@ -3,7 +3,7 @@
 
 //! Asynchronous application dispatch. Dropping an observer never cancels an operation.
 use moke_domain::EffectiveTarget;
-use moke_kernel::files::{queue::Row as TransferRow,transfer::TransferCall};
+use moke_kernel::files::transfer::TransferCall;
 use moke_kernel::files::{
     LocalRefusal,
     local::{CreateKind, HostFd, OpenMode},
@@ -194,9 +194,8 @@ pub enum HostAnswer {
     },
     Attempt { resource: u64, target: EffectiveTarget, epoch: u64, binding: OperationId },
     Destination { target: EffectiveTarget, epoch: u64, binding: OperationId },
-    Restored { rows: Vec<TransferRow>, discarded: Option<u64>, reset: bool },
+    Localized { messages: Vec<String> },
     Explained { text: String },
-    WriteFailed { io: bool },
 }
 
 impl HostAnswer {
@@ -286,9 +285,8 @@ impl HostAnswer {
             Self::Settled { insert } => K::Settled { insert },
             Self::Attempt {resource,target,epoch,binding} => K::Attempt {resource,target,epoch,binding},
             Self::Destination {target,epoch,binding} => K::Destination {target,epoch,binding},
-            Self::Restored {rows,discarded,reset} => K::Restored {rows,discarded,reset},
+            Self::Localized {messages} => K::Localized {messages},
             Self::Explained {text} => K::Explained {text},
-            Self::WriteFailed {io} => K::WriteFailed {io},
             Self::Net { reply } => K::Net { reply },
             Self::Done => K::Done,
             Self::Failed => K::Failed,

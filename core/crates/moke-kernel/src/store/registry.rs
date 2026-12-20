@@ -41,6 +41,15 @@ struct State {
 pub struct Storage(Arc<Mutex<State>>);
 
 impl Storage {
+    pub(crate) fn transfer_blocks(&self) -> Option<TransferBlocks> {
+        let state = self.0.lock().unwrap();
+        let b = state.binding.as_ref().filter(|b| !*b.stop.borrow())?;
+        Some(TransferBlocks {
+            tx: b.tx.clone(),
+            done: b.done.clone(),
+        })
+    }
+
     pub fn open(&self, port: &Port, root: OperationId) -> Admission {
         self.bind(
             port,
@@ -274,7 +283,7 @@ impl Storage {
         policy: ReadPolicy,
         refresh: bool,
     ) -> Option<StoreView> {
-        if names.len() > 6 {
+        if names.len() > 6 || names.contains(&Block::Transfers) {
             return None;
         }
         let (tx, rx) = oneshot::channel();
@@ -293,5 +302,36 @@ impl Storage {
             .ok()?;
         }
         rx.await.ok()
+    }
+}
+
+// This handle stays on the original executor even if the application is rebound.
+pub(crate) struct TransferBlocks {
+    tx: mpsc::Sender<Message>,
+    done: watch::Receiver<bool>,
+}
+
+impl TransferBlocks {
+    pub async fn request(&self, run: u64, op: TransferBlock) -> Result<StoreReply, StoreStatus> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Message::Transfers(run, op, tx))
+            .await
+            .map_err(|_| StoreStatus::Cancelled)?;
+        rx.await.unwrap_or(Err(StoreStatus::Cancelled))
+    }
+
+    pub async fn seal(&self, run: u64) {
+        loop {
+            match self.request(run, TransferBlock::Seal).await {
+                Ok(StoreReply::Sealed) => return,
+                _ if self.tx.is_closed() => {
+                    // Retirement also fences every subround. Channel close alone is insufficient.
+                    let _ = self.done.clone().wait_for(|done| *done).await;
+                    return;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
     }
 }

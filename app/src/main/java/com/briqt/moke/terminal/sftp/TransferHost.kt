@@ -16,11 +16,10 @@ internal class TransferHost(
     private val app: MokeApplication,
     private val documents: TransferDocuments,
     private val strings: TransferStrings,
-    val store: TransferStoreAdapter,
     private val adapter: FileRequests?,
 ) {
     suspend fun answer(call: TransferCall, hand: (AutoCloseable) -> Unit): HostAnswer = when (call) {
-        is TransferCall.Restore, is TransferCall.Checkpoint -> store.answer(call)
+        is TransferCall.Localize -> HostAnswer.Localized(call.problems.map { it.message(strings) })
         is TransferCall.Attempt -> offer(call, hand)
         else -> HostAnswer.Failed
     }

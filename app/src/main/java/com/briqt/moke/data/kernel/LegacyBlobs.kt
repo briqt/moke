@@ -1,6 +1,9 @@
 package com.briqt.moke.data.kernel
 
 import android.content.Context
+import java.io.File
+import androidx.datastore.preferences.preferencesDataStoreFile
+import com.briqt.moke.core.uniffi.TransferBlock
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import com.briqt.moke.core.uniffi.Block
@@ -26,14 +29,17 @@ internal class LegacyBlobs(
     private val known: KnownHosts,
     private val encrypt: (String) -> String,
     private val decrypt: (String) -> String,
+    private val transferFile: File? = null,
 ) : KernelHost.StoreRequests {
     constructor(context: Context, known: KnownHosts) : this(
         mapOf(Block.HOSTS to context.dataStore, Block.NETWORKS to context.networkDataStore,
             Block.KEYS to context.keyDataStore, Block.LAYOUT to context.settingsDataStore,
-            Block.SYNC to context.syncDataStore),
-        known, CredentialCrypto::encrypt, CredentialCrypto::decrypt,
+            Block.SYNC to context.syncDataStore,
+            Block.TRANSFERS to transferPreferences(context.preferencesDataStoreFile("moke_transfers"))),
+        known, CredentialCrypto::encrypt, CredentialCrypto::decrypt, context.preferencesDataStoreFile("moke_transfers"),
     )
 
+    private var transfers = TransferFile(transferFile)
     private class Slot {
         val mutex = Mutex()
         var last = 0uL
@@ -64,12 +70,14 @@ internal class LegacyBlobs(
             slot.fence = 0uL
             slot.outcome = StoreReply.NotApplied
         }
+        transfers = TransferFile(transferFile)
         synchronized(rounds) { active = 0uL }
         StoreReply.Sealed
     }
 
     override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply = withContext(NonCancellable) {
         val (name, round) = when (request) {
+            is StoreCall.Transfers -> Block.TRANSFERS to request.round
             is StoreCall.Read -> request.name to request.round
             is StoreCall.Resolve -> request.name to request.round
             is StoreCall.Write -> request.name to request.round
@@ -78,7 +86,17 @@ internal class LegacyBlobs(
         val slot = slots.getValue(name)
         slot.mutex.withLock {
             if (!enter(round)) return@withLock StoreReply.Refused
+            if (name == Block.TRANSFERS && request !is StoreCall.Transfers && request !is StoreCall.Resolve) {
+                return@withLock StoreReply.Refused
+            }
             when (request) {
+                is StoreCall.Transfers -> {
+                    suspend fun apply() = transfers.apply(request.run, request.op, stores[name])
+                    if (request.op is TransferBlock.Write) {
+                        if (!transfers.writable(request.run)) return@withLock StoreReply.Refused
+                        slot.commit(request.commit) { apply() }
+                    } else try { apply() } catch (_: Exception) { StoreReply.Io }
+                }
                 is StoreCall.Read -> try {
                     if (name == Block.TRUST) trust(null, authorize)
                     else read(name, stores.getValue(name).data.first())
@@ -90,17 +108,8 @@ internal class LegacyBlobs(
                         StoreReply.NotApplied
                     }
                 }
-                is StoreCall.Write -> when {
-                    request.commit <= slot.fence || request.commit < slot.last -> StoreReply.Refused
-                    request.commit == slot.last -> slot.outcome
-                    else -> {
-                        val result = try {
-                            if (name == Block.TRUST) trust(request, authorize) else write(request)
-                        } catch (_: Exception) { StoreReply.Io }
-                        slot.last = request.commit
-                        slot.outcome = result
-                        result
-                    }
+                is StoreCall.Write -> slot.commit(request.commit) {
+                    if (name == Block.TRUST) trust(request, authorize) else write(request)
                 }
                 is StoreCall.Seal -> error("Unexpected seal")
             }
@@ -113,19 +122,18 @@ internal class LegacyBlobs(
     private val collapsed = stringPreferencesKey("host_collapsed_groups")
     private val cleared = booleanPreferencesKey("dangling_jumps_cleared")
 
-    private fun version(vararg fields: String?): ULong {
-        val digest = MessageDigest.getInstance("SHA-256")
-        for (field in fields) {
-            val bytes = field?.encodeToByteArray()
-            digest.update(ByteBuffer.allocate(4).putInt(bytes?.size ?: -1).array())
-            if (bytes != null) digest.update(bytes)
-        }
-        return ByteBuffer.wrap(digest.digest()).long.toULong()
+    private suspend fun Slot.commit(id: ULong, write: suspend () -> StoreReply): StoreReply {
+        if (id <= fence || id < last) return StoreReply.Refused
+        if (id == last) return outcome
+        val result = try { write() } catch (_: Exception) { StoreReply.Io }
+        last = id
+        outcome = result
+        return result
     }
 
     private fun physical(name: Block, prefs: Preferences): ULong =
-        if (name == Block.LAYOUT) version(prefs[order], prefs[collapsed], prefs[cleared]?.toString())
-        else version(prefs[keys.getValue(name)])
+        if (name == Block.LAYOUT) physicalVersion(prefs[order], prefs[collapsed], prefs[cleared]?.toString())
+        else physicalVersion(prefs[keys.getValue(name)])
 
     private fun read(name: Block, prefs: Preferences): StoreReply {
         val v = physical(name, prefs)
@@ -182,14 +190,14 @@ internal class LegacyBlobs(
     private fun trust(call: StoreCall.Write?, authorize: () -> Boolean): StoreReply = known.withRecords { current, save ->
         fun encode(values: Map<String, String>) = JSONObject(values.toSortedMap()).toString()
         val old = encode(current)
-        val v = version(old)
+        val v = physicalVersion(old)
         when {
             call == null -> StoreReply.Present(v, old.encodeToByteArray())
             call.expected != v -> StoreReply.Conflict
             else -> {
                 val obj = JSONObject(requireNotNull(call.bytes).decodeToString(throwOnInvalidSequence = true))
                 val next = obj.keys().asSequence().associateWith { obj.getString(it) }
-                val nextVersion = version(encode(next))
+                val nextVersion = physicalVersion(encode(next))
                 if (call.waiter != null && !authorize()) return@withRecords StoreReply.Refused
                 when (save(next)) {
                     KnownHosts.SaveResult.DURABLE -> StoreReply.Durable(nextVersion)
@@ -200,4 +208,14 @@ internal class LegacyBlobs(
             }
         }
     }
+}
+
+internal fun physicalVersion(vararg fields: String?): ULong {
+    val digest = MessageDigest.getInstance("SHA-256")
+    for (field in fields) {
+        val bytes = field?.encodeToByteArray()
+        digest.update(ByteBuffer.allocate(4).putInt(bytes?.size ?: -1).array())
+        if (bytes != null) digest.update(bytes)
+    }
+    return ByteBuffer.wrap(digest.digest()).long.toULong()
 }

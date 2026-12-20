@@ -4,6 +4,9 @@ import com.briqt.moke.data.StoreResult.Saved
 import android.content.pm.ProviderInfo
 import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.briqt.moke.data.kernel.LegacyBlobs
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -100,9 +103,14 @@ class SftpTransferIntegrationTest {
             this.name = "documents.Provider"
         })
         val job = SupervisorJob()
-        val store = TransferStore(PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO),
-            produceFile = { provider.dir.resolve("queue.preferences_pb") }))
-        var queue = KernelTransfers(app, store, {}, provider)
+        val file = provider.dir.resolve("queue.preferences_pb")
+        val data = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
+        val previous = app.kernelHost.storeRequests
+        app.kernelHost.storeRequests = LegacyBlobs(
+            app.legacyBlobs.stores + (Block.TRANSFERS to data), app.knownHosts,
+            com.briqt.moke.data.CredentialCrypto::encrypt, com.briqt.moke.data.CredentialCrypto::decrypt, file,
+        )
+        var queue = KernelTransfers(app, {}, provider)
         val target = UploadDestination.from(host.summary(), null, null)
         val digest = MessageDigest.getInstance("SHA-256")
         suspend fun settled(id: String) = withTimeout(20_000) {
@@ -143,9 +151,10 @@ class SftpTransferIntegrationTest {
                         // Recover a partial document. Interrupt before the provider hands it over.
                         withTimeout(20_000) { queue.stop() }
                         provider.output.writeBytes(provider.input.readBytes().copyOf(100_000))
-                        store.save(listOf(download.copy(state = TransferState.RUNNING, done = 100_000)))
+                        val interrupted = download.copy(state = TransferState.RUNNING, done = 100_000)
+                        data.edit { it[stringPreferencesKey("tasks_json")] = "[${interrupted.toJson()}]" }
                         provider.hold = true
-                        queue = KernelTransfers(app, store, {}, provider)
+                        queue = KernelTransfers(app, {}, provider)
                         assertEquals(TransferState.FAILED, settled(download.id).state)
                         queue.retry(download.id)
                         withTimeout(10_000) { provider.pending.await() }
@@ -171,6 +180,7 @@ class SftpTransferIntegrationTest {
         } finally {
             provider.release.complete(Unit)
             try { withTimeout(20_000) { queue.stop() } } finally {
+                app.kernelHost.storeRequests = previous
                 withTimeout(5_000) { job.cancelAndJoin() }
                 provider.dir.deleteRecursively()
             }

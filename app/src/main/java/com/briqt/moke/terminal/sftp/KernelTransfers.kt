@@ -1,6 +1,7 @@
 package com.briqt.moke.terminal.sftp
 
 import android.net.Uri
+import android.provider.MediaStore
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.HostSummary
@@ -112,7 +113,6 @@ internal class TransferCommands(
 
 internal class KernelTransfers(
     private val app: MokeApplication,
-    store: TransferBacking,
     override val onTreeUnusable: () -> Unit,
     adapter: FileRequests? = null,
 ) : Transfers {
@@ -123,19 +123,18 @@ internal class KernelTransfers(
     override val storage = commands.storage
     override val uploadCompletions = commands.completions
     private val host = app.kernelHost
-    private val owner = TransferOwner(TransferHost(app, documents, strings, TransferStoreAdapter(store, strings), adapter))
+    private val owner = TransferOwner(TransferHost(app, documents, strings, adapter))
     private val shutdown: suspend () -> Unit = { stop() }
     private val worker = host.scope.async(start = CoroutineStart.LAZY) {
         try {
             val (root, queue) = withContext(NonCancellable) {
-                host.submit(owner) { _, root -> root to startTransfers(root) }
+                host.submit(owner) { _, root -> root to startTransfers(root, "${MediaStore.Downloads.EXTERNAL_CONTENT_URI}/") }
             }
             try {
                 commands.serve(queue)
             } finally {
                 withContext(NonCancellable) {
                     queue.stop()
-                    owner.host.store.seal()
                     host.forget(root)
                     queue.close()
                 }

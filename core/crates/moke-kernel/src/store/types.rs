@@ -27,10 +27,25 @@ pub enum Block {
     Trust,
     Layout,
     Sync,
+    Transfers,
+}
+
+#[derive(Clone)]
+pub enum TransferBlock {
+    Read,
+    Backup { version: u64 },
+    Write { seq: u64, bytes: StoreBytes },
+    Seal,
 }
 
 #[derive(Clone)]
 pub enum StoreCall {
+    Transfers {
+        round: u64,
+        run: u64,
+        commit: u64,
+        op: TransferBlock,
+    },
     Read {
         name: Block,
         round: u64,
@@ -55,6 +70,7 @@ pub enum StoreCall {
 
 #[derive(Clone)]
 pub enum StoreReply {
+    TransferReset,
     Present { version: u64, bytes: StoreBytes },
     Missing { version: u64 },
     Durable { version: u64 },
@@ -71,7 +87,22 @@ pub enum StoreReply {
 impl StoreCall {
     pub(crate) fn accepts(&self, reply: &StoreReply) -> bool {
         use StoreReply::*;
+        if let Self::Transfers { op, .. } = self {
+            return match reply {
+                Io | Refused => true,
+                Present { .. } | Missing { .. } | TransferReset => {
+                    matches!(op, TransferBlock::Read)
+                }
+                Durable { .. } | Conflict => matches!(
+                    op,
+                    TransferBlock::Write { .. } | TransferBlock::Backup { .. }
+                ),
+                Sealed => matches!(op, TransferBlock::Seal),
+                _ => false,
+            };
+        }
         match reply {
+            TransferReset => false,
             Io | Refused => true,
             TrustRolledBack | TrustUnconfirmed => matches!(
                 self,

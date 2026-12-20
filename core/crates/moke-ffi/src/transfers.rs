@@ -59,13 +59,8 @@ pub enum TransferCall {
     Destination {
         host: String,
     },
-    Restore {
-        run: u64,
-    },
-    Checkpoint {
-        run: u64,
-        seq: u64,
-        rows: Vec<TransferRow>,
+    Localize {
+        problems: Vec<TransferProblem>,
     },
     Explain {
         root: OperationId,
@@ -142,12 +137,15 @@ pub struct TransferItem {
 pub struct TransferQueue(Arc<Transfers>);
 
 #[uniffi::export]
-pub async fn start_transfers(root: OperationId) -> Result<Arc<TransferQueue>, FileError> {
+pub async fn start_transfers(
+    root: OperationId,
+    downloads: String,
+) -> Result<Arc<TransferQueue>, FileError> {
     let k = kernel();
     if root.instance != k.port.instance() || root.serial == 0 || root.serial >= 1 << 63 {
         return Err(FileError::Gone);
     }
-    Transfers::start(k, root)
+    Transfers::start(k, root, downloads)
         .map(|q| Arc::new(TransferQueue(q)))
         .ok_or(FileError::Busy)
 }

@@ -22,9 +22,24 @@ pub enum Block {
     Trust,
     Layout,
     Sync,
+    Transfers,
 }
 #[uniffi::remote(Enum)]
+pub enum TransferBlock {
+    Read,
+    Backup { version: u64 },
+    Write { seq: u64, bytes: StoreBytes },
+    Seal,
+}
+
+#[uniffi::remote(Enum)]
 pub enum StoreCall {
+    Transfers {
+        round: u64,
+        run: u64,
+        commit: u64,
+        op: TransferBlock,
+    },
     Read {
         name: Block,
         round: u64,
@@ -48,6 +63,7 @@ pub enum StoreCall {
 }
 #[uniffi::remote(Enum)]
 pub enum StoreReply {
+    TransferReset,
     Present { version: u64, bytes: StoreBytes },
     Missing { version: u64 },
     Durable { version: u64 },

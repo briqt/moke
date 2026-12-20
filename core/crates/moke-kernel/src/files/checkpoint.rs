@@ -1,0 +1,361 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The on-disk download list is independent of the queue's live tickets.
+use super::queue::{Failure, Row};
+use moke_domain::{
+    CheckpointState as State, RouteEndpoint, TransferDestination, control_url_has_private_parts,
+    store::{Object, Value, parse},
+};
+use std::collections::HashSet;
+use std::fmt::Write;
+
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub rows: Vec<Row>,
+    pub discarded: Option<u64>,
+    pub reset: bool,
+}
+
+pub(super) fn decode(bytes: &[u8], downloads: &str) -> Option<Loaded> {
+    let Value::Array(items) = parse(bytes).ok()? else {
+        return None;
+    };
+    let count = items.len();
+    let mut ids = HashSet::new();
+    let rows: Vec<_> = items
+        .iter()
+        .filter_map(|v| row(v.as_object()?, downloads))
+        .filter(|r| ids.insert(r.id.clone()))
+        .collect();
+    Some(Loaded {
+        discarded: (count > rows.len()).then_some((count - rows.len()) as u64),
+        rows,
+        reset: false,
+    })
+}
+
+fn row(o: &Object, downloads: &str) -> Option<Row> {
+    let required = |k| {
+        o.get(k)?
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let text = |k| o.get(k).map_or(Some(""), Value::as_str).map(str::to_owned);
+    let flag = |k, default| o.get(k).map_or(Some(default), Value::as_bool);
+    let length = |k| match o.get(k).map_or(Some(-1), Value::as_i64)? {
+        -1 => Some(None),
+        n if n >= 0 => Some(Some(n)),
+        _ => None,
+    };
+    let owner = |k| match o.get(k) {
+        None => Some(None),
+        Some(v) => Some(Some(v.as_u64()?.try_into().ok()?)),
+    };
+    let done = o
+        .get("done")
+        .map_or(Some(0), Value::as_i64)
+        .filter(|v| *v >= 0)?;
+    let uri = text("localUri")?;
+    let tree = text("treeUri")?;
+    let actual_tree = match o.get("actualTreeUri") {
+        Some(v) => Some(v.as_str()?.to_owned()),
+        // Legacy rows can prove the fallback from a requested tree to public downloads.
+        None if !tree.is_empty() && !downloads.is_empty() && uri.starts_with(downloads) => {
+            Some(String::new())
+        }
+        None => None,
+    };
+    let error = text("error")?;
+    Some(Row {
+        id: required("id")?,
+        host: required("hostId")?,
+        path: required("remotePath")?,
+        name: required("name")?,
+        label: text("hostLabel")?,
+        upload: match o.get("direction")?.as_str()? {
+            "UPLOAD" => true,
+            "DOWNLOAD" => false,
+            _ => return None,
+        },
+        state: match o.get("state")?.as_str()? {
+            "QUEUED" => State::Queued,
+            "RUNNING" => State::Running,
+            "DONE" => State::Done,
+            "FAILED" => State::Failed,
+            "CANCELLED" => State::Cancelled,
+            _ => return None,
+        },
+        uri,
+        tree,
+        actual_tree,
+        done,
+        total: length("total")?,
+        size: length("remoteSize")?,
+        modified: length("remoteMtime")?,
+        uid: owner("remoteUid")?,
+        gid: owner("remoteGid")?,
+        verified: flag("sourceVerified", false)?,
+        append: flag("appendSupported", true)?,
+        created: o
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        restart: None,
+        error: (!error.is_empty()).then_some(Failure::Text(error)),
+        destination: match o.get("destination") {
+            None => None,
+            Some(v) => destination(v.as_object()?)?,
+        },
+    })
+}
+
+fn destination(o: &Object) -> Option<Option<TransferDestination>> {
+    let string = |k| match o.get(k) {
+        None | Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(v.as_str()?.to_owned())),
+    };
+    let number = |k| match o.get(k) {
+        None | Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(i32::try_from(v.as_i64()?).ok()?)),
+    };
+    let endpoint = RouteEndpoint {
+        address: string("host")??,
+        port: number("port")??,
+        username: string("username")??,
+    };
+    let network_kind = string("networkKind")?;
+    let proxy_type = string("proxyType")?;
+    if !matches!(network_kind.as_deref(), None | Some("PROXY" | "TAILSCALE"))
+        || !matches!(
+            proxy_type.as_deref(),
+            None | Some("SOCKS4" | "SOCKS5" | "HTTP" | "HTTPS")
+        )
+    {
+        return None;
+    }
+    let jump = match (
+        string("jumpHost")?,
+        number("jumpPort")?,
+        string("jumpUsername")?,
+    ) {
+        (None, None, None) => None,
+        (Some(address), Some(port), Some(username)) => Some(RouteEndpoint {
+            address,
+            port,
+            username,
+        }),
+        // Keep the row but never interpret a partial jump as a direct route.
+        _ => return Some(None),
+    };
+    let target = TransferDestination {
+        endpoint,
+        jump,
+        network_kind,
+        proxy_type,
+        network_id: string("networkId")?,
+        network_revision: number("networkRevision")?,
+        proxy_host: string("proxyHost")?,
+        proxy_port: number("proxyPort")?,
+        control_url: string("controlUrl")?,
+    };
+    Some(persistable(&target).then_some(target))
+}
+
+fn persistable(d: &TransferDestination) -> bool {
+    !d.control_url
+        .as_deref()
+        .is_some_and(control_url_has_private_parts)
+}
+
+// Keep the legacy writer's stable field order. JSON values supply all escaping.
+fn field(out: &mut String, key: &str, value: impl Into<Value>) {
+    let value = value.into();
+    if !value.is_null() {
+        if !out.ends_with('{') {
+            out.push(',');
+        }
+        write!(out, r#""{key}":{value}"#).unwrap();
+    }
+}
+
+fn identity(out: &mut String, d: &TransferDestination) {
+    out.push('{');
+    field(out, "proxyPort", d.proxy_port);
+    field(out, "networkKind", d.network_kind.as_deref());
+    field(out, "jumpHost", d.jump.as_ref().map(|j| j.address.as_str()));
+    field(out, "port", d.endpoint.port);
+    field(out, "host", d.endpoint.address.as_str());
+    field(out, "proxyType", d.proxy_type.as_deref());
+    field(out, "jumpPort", d.jump.as_ref().map(|j| j.port));
+    field(
+        out,
+        "jumpUsername",
+        d.jump.as_ref().map(|j| j.username.as_str()),
+    );
+    field(out, "networkId", d.network_id.as_deref());
+    field(out, "networkRevision", d.network_revision);
+    field(out, "controlUrl", d.control_url.as_deref());
+    field(out, "proxyHost", d.proxy_host.as_deref());
+    field(out, "username", d.endpoint.username.as_str());
+    out.push('}');
+}
+
+pub(super) fn encode(rows: &[Row]) -> String {
+    let mut out = String::from("[");
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        field(&mut out, "remoteMtime", r.modified.unwrap_or(-1));
+        field(&mut out, "remotePath", r.path.as_str());
+        field(&mut out, "hostLabel", r.label.as_str());
+        if let Some(d) = r.destination.as_ref().filter(|d| persistable(d)) {
+            out.push_str(r#","destination":"#);
+            identity(&mut out, d);
+        }
+        field(&mut out, "hostId", r.host.as_str());
+        field(&mut out, "actualTreeUri", r.actual_tree.as_deref());
+        field(&mut out, "localUri", r.uri.as_str());
+        field(
+            &mut out,
+            "error",
+            match &r.error {
+                Some(Failure::Text(text)) => text.as_str(),
+                None => "",
+                _ => unreachable!("checkpoint errors must be localized"),
+            },
+        );
+        field(&mut out, "done", r.done);
+        field(&mut out, "remoteGid", r.gid);
+        field(&mut out, "createdAt", r.created);
+        field(&mut out, "total", r.total.unwrap_or(-1));
+        field(&mut out, "treeUri", r.tree.as_str());
+        field(&mut out, "remoteSize", r.size.unwrap_or(-1));
+        field(&mut out, "name", r.name.as_str());
+        field(&mut out, "sourceVerified", r.verified);
+        field(&mut out, "remoteUid", r.uid);
+        field(&mut out, "appendSupported", r.append);
+        field(&mut out, "id", r.id.as_str());
+        field(
+            &mut out,
+            "state",
+            match r.state {
+                State::Queued => "QUEUED",
+                State::Running => "RUNNING",
+                State::Failed => "FAILED",
+                State::Done => "DONE",
+                State::Cancelled => "CANCELLED",
+            },
+        );
+        field(
+            &mut out,
+            "direction",
+            if r.upload { "UPLOAD" } else { "DOWNLOAD" },
+        );
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moke_domain::store::json;
+
+    const DOWNLOADS: &str = "content://media/external/downloads/";
+    const CURRENT: &str = r#"[{"remoteMtime":0,"remotePath":"/item","hostLabel":"name","destination":{"port":22,"host":"","username":""},"hostId":"host","actualTreeUri":"","localUri":"content://documents/item","error":"","done":12,"remoteGid":2,"createdAt":0,"total":35,"treeUri":"selected","remoteSize":35,"name":"item","sourceVerified":true,"remoteUid":0,"appendSupported":true,"id":"one","state":"FAILED","direction":"DOWNLOAD"}]"#;
+    const OLD: &str = r#"[{"remoteMtime":0,"remotePath":"/item","hostLabel":"name","destination":{"port":22,"host":"","username":""},"hostId":"host","localUri":"content://documents/item","error":"","done":12,"remoteGid":2,"createdAt":0,"total":35,"treeUri":"","remoteSize":35,"name":"item","sourceVerified":false,"appendSupported":true,"id":"old","state":"FAILED","direction":"DOWNLOAD"}]"#;
+
+    #[test]
+    fn preserves_checkpoint_bytes_and_recovers_only_the_first_valid_id() {
+        let loaded = decode(CURRENT.as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(loaded.discarded, None);
+        let first = &loaded.rows[0];
+        assert_eq!(first.actual_tree.as_deref(), Some(""));
+        assert_eq!(first.uid, Some(0));
+        assert!(first.verified);
+        assert_eq!(encode(&loaded.rows), CURRENT);
+
+        let mut old = parse(OLD.as_bytes()).unwrap()[0].take();
+        for field in ["sourceVerified", "appendSupported"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        let mut duplicate = old.clone();
+        duplicate["done"] = json!(40);
+        let mixed = json!([old, null, {}, duplicate]);
+        let recovered = decode(mixed.to_string().as_bytes(), DOWNLOADS).unwrap();
+        assert_eq!(recovered.discarded, Some(3));
+        assert_eq!(encode(&recovered.rows), OLD);
+        assert!(recovered.rows[0].append);
+        assert!(!recovered.rows[0].verified);
+        assert_eq!(recovered.rows[0].actual_tree, None);
+        for bad in ["[", "[] garbage", "{}"] {
+            assert!(decode(bad.as_bytes(), DOWNLOADS).is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_destinations_preserve_all_hops_without_private_control_urls() {
+        let cases =
+            include_str!("../../../moke-domain/tests/fixtures/host-contract/destinations.jsonl");
+        for (index, line) in cases.lines().enumerate() {
+            let raw = parse(line.as_bytes()).unwrap();
+            let stored = destination(raw.as_object().unwrap()).unwrap();
+            if index == 6 {
+                assert!(stored.is_none());
+            } else {
+                let mut encoded = String::new();
+                identity(&mut encoded, &stored.unwrap());
+                assert_eq!(encoded, line);
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_receipts_distinct_from_requests_and_drops_unsafe_authority() {
+        let mut row = parse(CURRENT.as_bytes()).unwrap()[0].take();
+        row["localUri"] = json!(format!("{DOWNLOADS}7"));
+        row["appendSupported"] = json!(false);
+        row["remoteGid"] = json!(u32::MAX);
+        row["restartId"] = json!(123);
+        row.as_object_mut().unwrap().remove("actualTreeUri");
+        let read = |row: &Value| {
+            decode(json!([row]).to_string().as_bytes(), DOWNLOADS)
+                .unwrap()
+                .rows
+        };
+        let mut rows = read(&row);
+        assert_eq!(rows[0].actual_tree.as_deref(), Some(""));
+        assert_eq!(rows[0].gid, Some(u32::MAX));
+        assert!(!rows[0].append);
+        rows[0].restart = Some(456);
+        assert!(!encode(&rows).contains("restart"));
+        row["actualTreeUri"] = json!("actual");
+        assert_eq!(read(&row)[0].actual_tree.as_deref(), Some("actual"));
+        row["destination"]["jumpPort"] = json!(22);
+        assert!(read(&row)[0].destination.is_none());
+        row["destination"]
+            .as_object_mut()
+            .unwrap()
+            .remove("jumpPort");
+        row["destination"]["controlUrl"] = json!("https://private@control.example");
+        assert!(read(&row)[0].destination.is_none());
+        assert!(!encode(&read(&row)).contains("private"));
+        for (field, value) in [
+            ("remoteUid", json!(-1)),
+            ("done", json!(-1)),
+            ("total", json!(0.2)),
+            ("name", json!("")),
+            ("actualTreeUri", Value::Null),
+            ("sourceVerified", json!(0)),
+            ("state", json!("OTHER")),
+        ] {
+            let mut invalid = row.clone();
+            invalid[field] = value;
+            assert!(read(&invalid).is_empty(), "{field}");
+        }
+    }
+}

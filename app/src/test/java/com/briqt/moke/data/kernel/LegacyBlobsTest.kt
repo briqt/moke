@@ -52,7 +52,7 @@ class LegacyBlobsTest {
     private suspend fun files(plain: Boolean = false, run: suspend (LegacyBlobs) -> Unit) {
         val dir = tmp.newFolder()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val stores = (Block.entries - Block.TRUST).associateWith { name ->
+        val stores = (Block.entries - Block.TRUST - Block.TRANSFERS).associateWith { name ->
             val suffix = if (plain && name in listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) "-plain" else ""
             val file = dir.resolve(name.name.lowercase() + suffix + ".preferences_pb")
             file.writeBytes(fixture(file.name))
@@ -77,7 +77,7 @@ class LegacyBlobsTest {
                 assertSame(original, live[name])
             }
             files { adapter ->
-                for (name in Block.entries) {
+                for (name in Block.entries - Block.TRANSFERS) {
                     val old = adapter.answer(StoreCall.Read(name, 1u)) as StoreReply.Present
                     val write = StoreCall.Write(name, 1u, 1u, old.version, old.bytes, null)
                     if (name == Block.TRUST) {
@@ -164,7 +164,7 @@ class LegacyBlobsTest {
                 bridge.storeRequests = adapter
                 val stores = app.kernelStores
                 try {
-                    val snapshot = checkNotNull(stores.view(*Block.entries.toTypedArray()))
+                    val snapshot = checkNotNull(stores.view(*(Block.entries - Block.TRANSFERS).toTypedArray()))
                     assertTrue(snapshot.blocks.all { it.state == ReadState.VALUES })
                     val data = adapter.stores
                     val hosts = HostStore(data.getValue(Block.HOSTS), decrypt)

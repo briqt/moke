@@ -53,7 +53,7 @@ class KernelFilesLifecycleTest {
     fun oneBatchAdmitsOnlyOneDownloadPerSourceAndDirectory(): Unit = runBlocking {
         // A single admission keeps the worker from completing a row between requests.
         val kernel = app.kernelHost
-        val (root, queue) = kernel.submit(KernelOwner()) { _, op -> op to startTransfers(op) }
+        val (root, queue) = kernel.submit(KernelOwner()) { _, op -> op to startTransfers(op, "") }
         try {
             val row = testRow("first").copy(localUri = "", done = 0, state = TransferState.QUEUED).row()
             val rows = listOf(row, row.copy(id = "duplicate"), row.copy(id = "other", tree = "other"))

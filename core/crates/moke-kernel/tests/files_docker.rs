@@ -17,6 +17,7 @@ use moke_kernel::{
         remote::{Dialer, SshHandshake},
     },
     platform::{HostAnswer, HostRequest},
+    store::{StoreCall, StoreReply, TransferBlock},
 };
 use moke_ssh::save::{SaveRequest, SaveResult};
 use std::{
@@ -69,6 +70,14 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                     };
                     let mut interrupt=false;
                     let answer = match request {
+                        HostRequest::Storage { call } => HostAnswer::Storage {
+                            reply: match call {
+                                StoreCall::Transfers { op: TransferBlock::Read, .. } => StoreReply::Missing { version: 0 },
+                                StoreCall::Transfers { op: TransferBlock::Write { .. }, .. } => StoreReply::Durable { version: 1 },
+                                StoreCall::Transfers { op: TransferBlock::Seal, .. } | StoreCall::Seal { .. } => StoreReply::Sealed,
+                                _ => panic!("unexpected storage request"),
+                            }
+                        },
                         HostRequest::Transfer { call } => match call {
                             TransferCall::Attempt{attempt:sequence,..}=>{
                                 attempt=sequence;
@@ -82,8 +91,8 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                                 }
                                 HostAnswer::Destination{target:target(),epoch:0,binding:id.owner}
                             }
-                            TransferCall::Restore{..}=>HostAnswer::Restored{rows:vec![],discarded:None,reset:false},
-                            TransferCall::Checkpoint{..}|TransferCall::DrainPipes|TransferCall::Drain=>HostAnswer::Done,
+                            TransferCall::Localize{problems}=>HostAnswer::Localized{messages:vec!["failure".into();problems.len()]},
+                            TransferCall::DrainPipes|TransferCall::Drain=>HostAnswer::Done,
                             TransferCall::Explain{..}=>HostAnswer::Explained{text:"transfer failed".into()},
                         },
                         HostRequest::FileStat{uri}=>{
@@ -551,7 +560,9 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
         let home=fixture.page.home().await.unwrap();
         let path=format!("{home}/resume-{}",fixture.root.instance);
         let root=OperationId{serial:7,..fixture.root};
-        let queue=Transfers::start(kernel,root).unwrap();
+        let binding=OperationId{serial:8,..root};
+        assert_eq!(kernel.store.open(&kernel.port,binding),Admission::Accepted);
+        let queue=Transfers::start(kernel,root,String::new()).unwrap();
         let files=&kernel.files;
         let row=Row{
             id:"one".into(),host:"a".into(),label:String::new(),upload:true,path:path.clone(),
@@ -580,6 +591,7 @@ fn transfer_resumes_after_abort_through_the_same_descriptor(){
             }
         }
         queue.stop().await;
+        assert!(kernel.store.finish(binding).await);
         let hashes=remote(&fixture.page,format!("sha256sum {path}; head -c {len} /dev/zero | tr '\\000' a | sha256sum")).await;
         let digests:Vec<_>=hashes.lines().map(|line|line.split_whitespace().next().unwrap()).collect();
         assert_eq!(digests.len(),2);

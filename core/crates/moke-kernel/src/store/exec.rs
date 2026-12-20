@@ -21,6 +21,11 @@ pub(super) enum ReadPolicy {
 }
 
 pub(super) enum Message {
+    Transfers(
+        u64,
+        TransferBlock,
+        oneshot::Sender<Result<StoreReply, StoreStatus>>,
+    ),
     Cancelled,
     Backup(OperationId, BackupCommand, watch::Receiver<bool>),
     Submit(OperationId, Box<StoreEdit>, Option<watch::Receiver<bool>>),
@@ -164,6 +169,12 @@ impl<B: Blobs> Executor<B> {
                             if name == Block::Networks && let Some(tx) = self.removal.take() {
                                 let _ = tx.send(status.into());
                             }
+                            if name == Block::Transfers {
+                                // A new checkpoint uses the host's last durable sequence and
+                                // physical version. A second first read would violate its fence.
+                                self.cache.pending.remove(&name);
+                                continue;
+                            }
                             if name == Block::Trust {
                                 self.cache.trust_reserved = false;
                             }
@@ -229,6 +240,10 @@ impl<B: Blobs> Executor<B> {
     async fn receive(&mut self, msg: Message) {
         match msg {
             Message::Cancelled => {}
+            Message::Transfers(run, op, tx) => {
+                let result = self.transfer_block(run, op).await;
+                let _ = tx.send(result);
+            }
             Message::Backup(id, command, cancel) => {
                 let session = self.session.clone();
                 let available = session.clone().try_lock_owned().ok();
@@ -454,6 +469,45 @@ impl<B: Blobs> Executor<B> {
             _ => Err(error),
         }
     }
+    async fn transfer_block(
+        &mut self,
+        run: u64,
+        op: TransferBlock,
+    ) -> Result<StoreReply, StoreStatus> {
+        let name = Block::Transfers;
+        let writing = matches!(op, TransferBlock::Write { .. });
+        if writing && self.cache.pending.contains(&name) {
+            return Err(StoreStatus::Unknown);
+        }
+        let round = self.root.serial;
+        let commit = if writing {
+            self.commit += 1;
+            self.commit
+        } else {
+            0
+        };
+        let result = self
+            .backend
+            .request(StoreCall::Transfers {
+                round,
+                run,
+                commit,
+                op,
+            })
+            .await;
+        if writing && matches!(result, Err(StoreStatus::Unknown)) {
+            self.cache.pending.insert(name);
+            self.resolving.spawn(resolve(
+                self.backend.clone(),
+                self.port.clone(),
+                name,
+                round,
+                commit,
+            ));
+        }
+        result
+    }
+
     async fn apply(&mut self, edit: StoreEdit) -> StoreResult {
         let trust = matches!(
             edit,
@@ -476,6 +530,9 @@ impl<B: Blobs> Executor<B> {
     }
     async fn commit_edit(&mut self, edit: StoreEdit, retry: bool) -> StoreResult {
         let (reads, write) = edit.blocks();
+        if write == Some(Block::Transfers) || reads.contains(&Block::Transfers) {
+            return StoreStatus::Invalid.into();
+        }
         if self.cache.trust_reserved && write.is_none_or(Block::route) {
             return StoreStatus::Busy.into();
         }

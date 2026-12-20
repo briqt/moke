@@ -15,6 +15,7 @@ pub mod remote;
 pub use fault::{Dialed, FileError, LocalRefusal};
 pub use registry::Registry;
 
+mod checkpoint;
 pub mod queue;
 pub mod targets;
 pub mod transfer;

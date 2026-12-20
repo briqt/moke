@@ -62,6 +62,7 @@ pub use sync::{BackupCommand,SyncCall,SyncReply,DavOp};
 mod types;
 pub use host::{Proof, TrustGates};
 pub use registry::Storage;
+pub(crate) use registry::TransferBlocks;
 pub use types::*;
 #[cfg(test)]
 mod tests;
