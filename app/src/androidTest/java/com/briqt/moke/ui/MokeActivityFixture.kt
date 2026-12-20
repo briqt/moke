@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -45,6 +46,9 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
     companion object {
         private const val TASK_TIMEOUT_SECONDS = 5L
         private const val RESUME_TIMEOUT_MILLIS = 10_000L
+        private const val FOCUS_RECOVERY_MILLIS = 3_000L
+        private const val TAG = "MokeActivityFixture"
+        private val dumped = AtomicBoolean(false)
         private val mainHandler = Handler(Looper.getMainLooper())
         private val qualifiedName = Regex("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+")
 
@@ -66,26 +70,101 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
                 val monitor = ActivityLifecycleMonitorRegistry.getInstance()
                 Stage.values().flatMap { monitor.getActivitiesInStage(it) }.filterIsInstance<MainActivity>().toSet()
             }
-            val output = startTarget(instrumentation, component)
-            check(output.lineSequence().none { it.trimStart().startsWith("Error:") || it.contains("SecurityException") }) {
-                "The target launcher could not be started: ${output.take(1_000)}"
+            try {
+                val output = startTarget(instrumentation, component)
+                check(output.lineSequence().none { it.trimStart().startsWith("Error:") || it.contains("SecurityException") }) {
+                    "The target launcher could not be started: ${output.take(1_000)}"
+                }
+                return awaitWindow(instrumentation, packageName, existing, output)
+            } catch (failure: Throwable) {
+                dumpOnce(instrumentation, existing, failure.toString())
+                throw failure
             }
+        }
 
-            val deadline = SystemClock.uptimeMillis() + RESUME_TIMEOUT_MILLIS
-            do {
-                val resumed = onMain {
+        private fun awaitWindow(
+            instrumentation: Instrumentation,
+            packageName: String,
+            existing: Set<MainActivity>,
+            output: String,
+        ): MokeActivityFixture {
+            var deadline = SystemClock.uptimeMillis() + RESUME_TIMEOUT_MILLIS
+            var recovering: MainActivity? = null
+            var sawResumed = false
+            while (true) {
+                val windows = onMain(delayMillis = 25) {
                     ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
                         .filterIsInstance<MainActivity>()
-                        .singleOrNull {
-                            it !in existing && it.packageName == packageName && !it.isFinishing && !it.isDestroyed &&
-                                it.hasWindowFocus() && it.window.decorView.isShown &&
-                                it.window.decorView.width > 0 && it.window.decorView.height > 0
-                        }
+                        .filter { it !in existing && it.packageName == packageName && !it.isFinishing && !it.isDestroyed }
+                        .filter { recovering == null || it === recovering }
+                        .map { WindowState(it) }
                 }
-                if (resumed != null) return MokeActivityFixture(resumed)
-                SystemClock.sleep(25)
-            } while (SystemClock.uptimeMillis() < deadline)
-            throw AssertionError("No new RESUMED MainActivity for $packageName after am start: ${output.take(1_000)}")
+                windows.singleOrNull { it.visible && it.focused }?.let { return MokeActivityFixture(it.activity) }
+                if (windows.isNotEmpty()) sawResumed = true
+                if (SystemClock.uptimeMillis() < deadline) continue
+
+                val window = windows.singleOrNull()
+                val reason = when {
+                    !sawResumed -> "No new RESUMED MainActivity"
+                    windows.isEmpty() -> "MainActivity left RESUMED"
+                    window == null -> "Multiple new RESUMED MainActivity instances"
+                    !window.visible -> "RESUMED MainActivity without visible layout"
+                    else -> "RESUMED MainActivity without window focus"
+                }
+                val message = "$reason for $packageName after am start (recovery=${recovering != null}): ${output.take(1_000)}"
+                if (recovering != null || window == null || !window.visible) throw AssertionError(message)
+
+                // Keep the same instance. Closing all system dialogs here can force-close an unresponsive app.
+                dumpOnce(instrumentation, existing, message)
+                recovering = window.activity
+                shell(instrumentation, "wm dismiss-keyguard")
+                shell(instrumentation, "cmd statusbar collapse")
+                deadline = SystemClock.uptimeMillis() + FOCUS_RECOVERY_MILLIS
+            }
+        }
+
+        // Snapshot view properties on the main thread, including for partially created or destroyed activities.
+        private class WindowState(val activity: MainActivity) {
+            private val decor = activity.window?.peekDecorView()
+            val focused = decor != null && activity.hasWindowFocus()
+            private val shown = decor?.isShown == true
+            private val width = decor?.width ?: 0
+            private val height = decor?.height ?: 0
+            val visible = shown && width > 0 && height > 0
+
+            override fun toString() = "focus=$focused shown=$shown size=${width}x$height"
+        }
+
+        private fun dumpOnce(instrumentation: Instrumentation, existing: Set<MainActivity>, message: String) {
+            if (!dumped.compareAndSet(false, true)) return
+            Log.e(TAG, message)
+            runCatching {
+                onMain {
+                    val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+                    for (stage in Stage.values()) {
+                        val activities = monitor.getActivitiesInStage(stage).filterIsInstance<MainActivity>()
+                        Log.e(TAG, "$stage MainActivity count=${activities.size}")
+                        for (activity in activities) {
+                            Log.e(TAG, "$stage MainActivity@${System.identityHashCode(activity)} existing=${activity in existing} " +
+                                "finishing=${activity.isFinishing} destroyed=${activity.isDestroyed} ${WindowState(activity)}")
+                        }
+                    }
+                }
+            }.onFailure { Log.e(TAG, "Lifecycle snapshot failed: $it") }
+
+            val fields = Regex(
+                "mCurrentFocus|mFocusedApp|mTopFocusedDisplayId|mShowingLockscreen|KeyguardShowing|" +
+                    "KeyguardOccluded|mKeyguardLocked|topResumedActivity|ResumedActivity|topActivity|Hist #0",
+                RegexOption.IGNORE_CASE,
+            )
+            for (command in listOf("dumpsys window", "dumpsys activity activities")) {
+                runCatching {
+                    val lines = shell(instrumentation, command).lineSequence()
+                        .filter { fields.containsMatchIn(it) }.take(40).toList()
+                    Log.e(TAG, "$command (${lines.size} matching lines)")
+                    lines.forEach { Log.e(TAG, it.trim().take(512)) }
+                }.onFailure { Log.e(TAG, "$command failed: $it") }
+            }
         }
 
         private fun startTarget(instrumentation: Instrumentation, component: ComponentName): String {
@@ -93,28 +172,32 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
             // The only interpolated component is derived from our own validated target context.
             val command = "am start -a ${Intent.ACTION_MAIN} -c ${Intent.CATEGORY_LAUNCHER} " +
                 "-f 0x${flags.toString(16)} -n ${component.flattenToString()}"
+            return shell(instrumentation, command)
+        }
+
+        private fun shell(instrumentation: Instrumentation, command: String): String {
             val cancelled = AtomicBoolean(false)
             val descriptor = AtomicReference<ParcelFileDescriptor?>()
             val task = FutureTask(Callable {
-                if (cancelled.get()) throw CancellationException("Target launch was cancelled")
+                if (cancelled.get()) throw CancellationException("Fixture command was cancelled")
                 val opened = instrumentation.uiAutomation.executeShellCommand(command)
                 descriptor.set(opened)
                 if (cancelled.get()) {
                     descriptor.getAndSet(null)?.close()
-                    throw CancellationException("Target launch was cancelled")
+                    throw CancellationException("Fixture command was cancelled")
                 }
                 ParcelFileDescriptor.AutoCloseInputStream(opened).bufferedReader().use { it.readText() }
             })
-            Thread(task, "moke-fixture-target-launch").apply { isDaemon = true; start() }
+            Thread(task, "moke-fixture-shell").apply { isDaemon = true; start() }
             try {
                 return task.get(TASK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             } catch (error: ExecutionException) {
                 throw (error.cause ?: error)
             } catch (error: TimeoutException) {
-                throw AssertionError("Timed out starting the debuggable target launcher", error)
+                throw AssertionError("Timed out running $command", error)
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
-                throw AssertionError("Interrupted while starting the target launcher", error)
+                throw AssertionError("Interrupted while running $command", error)
             } finally {
                 cancelled.set(true)
                 task.cancel(true)
@@ -122,10 +205,10 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
             }
         }
 
-        private fun <T> onMain(action: () -> T): T {
+        private fun <T> onMain(delayMillis: Long = 0, action: () -> T): T {
             checkTestThread()
             val task = FutureTask(Callable { action() })
-            check(mainHandler.post(task)) { "Main looper rejected the fixture action" }
+            check(mainHandler.postDelayed(task, delayMillis)) { "Main looper rejected the fixture action" }
             try {
                 return task.get(TASK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             } catch (error: ExecutionException) {

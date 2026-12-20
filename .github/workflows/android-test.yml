@@ -105,6 +105,22 @@ jobs:
 
       - name: Run instrumented tests on API 35 KVM emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          WAIT_FOR_HOME: |
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
+            adb shell input keyevent KEYCODE_HOME
+            home=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1)
+            [[ "$home" == */* ]]
+            echo "Waiting for the launcher to receive input focus ($home)"
+            while true; do
+              focus=$(adb shell dumpsys window displays | grep -m1 'mCurrentFocus=' || true)
+              if [[ "$focus" == *" ${home%%/*}/"* ]]; then
+                echo "$focus"
+                break
+              fi
+            done
         with:
           api-level: 35
           target: google_apis
@@ -112,8 +128,11 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          # The runner executes each script line on its own, so the command stays on one line.
-          script: ./gradlew connectedDebugAndroidTest --stacktrace || { adb logcat -d -t 200; exit 1; }
+          # The runner executes each script line in a separate shell.
+          script: >-
+            { timeout 45s bash -eu -c "$WAIT_FOR_HOME" && ./gradlew connectedDebugAndroidTest --stacktrace; }
+            || { timeout 10s adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp|Keyguard';
+            timeout 15s adb logcat -d -b main -b system -b events -b crash > emulator-logcat.txt; exit 1; }
 
       - name: Upload instrumented test results
         if: failure()
@@ -123,5 +142,6 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/connected/
             app/build/reports/androidTests/connected/
+            emulator-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
