@@ -163,6 +163,13 @@ struct Retry {
     failed_at: u64,
 }
 
+// Probes always allocate a fresh state number. Keep their scheduling
+// separate from the ordinary input prefix awaiting retransmission.
+enum Probe {
+    Ready,
+    FailedAt(u64),
+}
+
 pub struct Peer {
     transport: Transport,
     input: Journal,
@@ -172,7 +179,7 @@ pub struct Peer {
     contact: u64,
     replied: u64,
     first_on_path: u64,
-    probe: bool,
+    probe: Option<Probe>,
     last_send: Option<u64>,
     dirty: Option<u64>,
     ack_due: Option<u64>,
@@ -205,7 +212,7 @@ impl Peer {
             contact: now.elapsed,
             replied: now.elapsed,
             first_on_path: 1,
-            probe: false,
+            probe: None,
             last_send: None,
             dirty: None,
             ack_due: None,
@@ -275,7 +282,7 @@ impl Peer {
         self.tick(now);
         self.transport.path_changed(now);
         if self.phase == Phase::Active {
-            self.probe = true;
+            self.probe = Some(Probe::Ready);
             self.first_on_path = FIN;
         }
     }
@@ -383,6 +390,7 @@ impl Peer {
         store: &mut impl FnMut(Update<'_>) -> Receipt,
     ) -> Result<()> {
         let msg = r.instruction;
+        let changes = payload::host(&msg.diff)?;
         let shutdown = msg.new == FIN;
         if self.local_close && self.request_sent && msg.ack == FIN {
             self.local_confirmed = true;
@@ -393,7 +401,6 @@ impl Peer {
             }
             return Ok(());
         }
-        let changes = payload::host(&msg.diff)?;
         if self.input.acknowledge(msg.ack) {
             if self
                 .retry
@@ -487,17 +494,19 @@ impl Peer {
         let last = self.last_send.unwrap_or(0);
         match self.phase {
             Phase::Active => {
-                if self.probe || self.last_send.is_none() {
-                    return 0;
-                }
+                let failed_at = match &self.probe {
+                    Some(Probe::Ready) => return 0,
+                    Some(Probe::FailedAt(at)) => Some(*at),
+                    None => self.retry.as_ref().map(|r| r.failed_at),
+                };
                 let stalled = now.elapsed.saturating_sub(self.replied) >= BUDGET;
-                if let Some(retry) = &self.retry {
+                if let Some(at) = failed_at {
                     let backoff = if stalled {
                         HEARTBEAT
                     } else {
                         self.transport.interval_ms()
                     };
-                    return ack.min(retry.failed_at.saturating_add(backoff));
+                    return ack.min(at.saturating_add(backoff));
                 }
                 let wait = if self.input.pending() && !stalled {
                     self.transport.rto_ms() + 100
@@ -568,7 +577,9 @@ impl Peer {
         let (frame, flight) = if self.phase == Phase::Active {
             let extend = now.runnable >= self.input_due();
             let retry = self.retry.as_ref().map(|r| r.batch);
-            let (frame, batch) = self.input.prepare(ack, extend, self.probe, retry)?;
+            let (frame, batch) = self
+                .input
+                .prepare(ack, extend, self.probe.is_some(), retry)?;
             (frame, Flight::State(batch))
         } else if self.local_close && self.remote_deadline.is_none() && ack != FIN {
             (self.input.closing(ack, true)?, Flight::Request)
@@ -584,7 +595,7 @@ impl Peer {
         self.ack_due = None;
         self.last_send = Some(now.runnable);
         match flight {
-            Flight::State(_) => self.probe = false,
+            Flight::State(_) => self.probe = None,
             Flight::Request => self.requests += 1,
             Flight::Reply { terminal: true } if self.phase == Phase::Draining => self.replies += 1,
             _ => {}
@@ -611,29 +622,32 @@ impl Peer {
         match flight {
             Flight::State(batch) => {
                 if success {
-                    if !self.probe && (batch.probe || self.first_on_path == FIN) {
+                    // A new path may have been requested while this batch
+                    // was in flight. Only its own probe or first-ever send
+                    // can establish the round-trip threshold.
+                    if self.probe.is_none() && (batch.probe || !self.input.has_sent()) {
                         self.first_on_path = batch.number();
                     }
                     if self.input.sent(batch) {
                         self.last_input = self.last_send;
                     }
                     // A probe may pass an unsent retry but cannot retire it.
-                    if !batch.probe || self.retry.as_ref().is_some_and(|r| r.batch.probe) {
+                    if !batch.probe {
                         self.retry = None;
                     }
                     if !self.input.changed() {
                         self.dirty = None;
                     }
-                } else if self.phase == Phase::Active && !self.input.covered(batch) {
-                    let reserved = if batch.probe {
-                        self.retry.take().map_or(batch, |r| r.batch)
-                    } else {
-                        batch
-                    };
-                    self.retry = Some(Retry {
-                        batch: reserved,
-                        failed_at: now.runnable,
-                    });
+                } else if self.phase == Phase::Active {
+                    if batch.probe {
+                        // A newer path change takes precedence over this failure.
+                        self.probe.get_or_insert(Probe::FailedAt(now.runnable));
+                    } else if !self.input.covered(batch) {
+                        self.retry = Some(Retry {
+                            batch,
+                            failed_at: now.runnable,
+                        });
+                    }
                 }
             }
             Flight::Request => {
@@ -1006,6 +1020,16 @@ mod tests {
             assert_eq!(reply.ack, FIN);
             assert_ne!(reply.new, FIN);
             assert_eq!(p.phase(), Phase::Linger);
+            let mut truncated = packet(0, FIN, FIN);
+            truncated.instruction.diff = vec![10, 4, 58, 2, 64];
+            let deadline = p.linger_until;
+            assert_eq!(
+                p.accept(at(3850), truncated, &mut |_| panic!("late screen")),
+                Err(Error::Malformed)
+            );
+            assert!(!p.local_confirmed);
+            assert_eq!((p.ack_due, p.linger_until), (None, deadline));
+            assert!(p.poll(at(3850), &[]).unwrap().is_none());
             p.accept(
                 at(3900),
                 packet(FIN, FIN, if confirmed { FIN } else { 0 }),
@@ -1033,6 +1057,63 @@ mod tests {
         assert_eq!(p.phase(), Phase::Draining);
         p.tick(at(13800));
         assert_eq!(p.phase(), Phase::Interrupted);
+    }
+
+    #[test]
+    fn failed_probe_never_credits_a_pre_change_retransmission() {
+        for successor in [false, true] {
+            let mut p = peer();
+            sent(&mut p, at(0));
+            p.accept(at(1), packet(0, 1, 1), &mut |_| Receipt::Stored)
+                .unwrap();
+            p.input(at(2), Input::Keys(b"A")).unwrap();
+            assert_eq!(emit(&mut p, 250, SendResult::Sent).new, 2);
+            assert_eq!(emit(&mut p, 1350, SendResult::Lost).new, 2);
+            p.path_changed(at(1351));
+            assert_eq!(emit(&mut p, 1351, SendResult::Lost).new, 3);
+            assert!(p.poll(at(1600), &[]).unwrap().is_none());
+            let probe = emit(&mut p, 1601, SendResult::Sent);
+            assert!(p.input.pending());
+            p.accept(at(1602), packet(0, 1, 2), &mut |_| panic!())
+                .unwrap();
+            assert!(!p.input.pending());
+            assert_eq!(p.replied, 1);
+            assert!(probe.new > 3);
+            assert_eq!(probe.diff, [10, 5, 18, 3, 34, 1, b'A']);
+            let ack = if successor {
+                p.input(at(1603), Input::Keys(b"B")).unwrap();
+                let next = emit(&mut p, 1604, SendResult::Sent);
+                assert!(next.new > probe.new);
+                assert_eq!(next.diff, [10, 5, 18, 3, 34, 1, b'B']);
+                next.new
+            } else {
+                probe.new
+            };
+            p.accept(at(1605), packet(0, 1, ack), &mut |_| panic!())
+                .unwrap();
+            assert_eq!(p.replied, 1605);
+        }
+
+        // The failed input can also be a never-sent prefix. Probing must
+        // neither publish it nor replace it with later input.
+        let mut p = failed_third();
+        p.input(at(401), Input::Keys(b"B")).unwrap();
+        p.path_changed(at(402));
+        assert!(emit(&mut p, 402, SendResult::Lost).diff.is_empty());
+        let probe = emit(&mut p, 652, SendResult::Sent);
+        assert!(probe.diff.is_empty());
+        p.accept(at(653), packet(0, 1, probe.new), &mut |_| panic!())
+            .unwrap();
+        let first = emit(&mut p, 653, SendResult::Sent);
+        assert_eq!(first.old, probe.new);
+        assert!(first.new > probe.new);
+        assert_eq!(first.diff, [10, 5, 18, 3, 34, 1, b'A']);
+        p.accept(at(654), packet(0, 1, first.new), &mut |_| panic!())
+            .unwrap();
+        assert_eq!(
+            emit(&mut p, 903, SendResult::Sent).diff,
+            [10, 5, 18, 3, 34, 1, b'B']
+        );
     }
 
     #[test]
