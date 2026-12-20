@@ -115,11 +115,13 @@ jobs:
             [[ "$home" == */* ]]
             echo "Waiting for the launcher to receive input focus ($home)"
             while true; do
-              focus=$(adb shell dumpsys window displays | grep -m1 'mCurrentFocus=' || true)
+              displays=$(adb shell dumpsys window displays) || exit 1
+              focus=$(grep -m1 'mCurrentFocus=' <<< "$displays" || true)
               if [[ "$focus" == *" ${home%%/*}/"* ]]; then
                 echo "$focus"
                 break
               fi
+              sleep 0.5
             done
         with:
           api-level: 35
