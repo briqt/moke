@@ -131,7 +131,7 @@ class TmuxSheetRefreshTest {
         val visible = mutableStateOf(true)
         private val requests = mutableListOf<CompletableJob>()
         @Volatile var currentPhase = "setup"
-        @Volatile var currentRequest: CompletableJob = newRequest()
+        @Volatile var currentRequest: CompletableJob? = null
             private set
         @Volatile var calls = 0
 
@@ -154,34 +154,43 @@ class TmuxSheetRefreshTest {
         try {
             MokeActivityFixture.open().use { window ->
                 val fixture = Fixture(window, scope)
-                window.onActivity { activity ->
-                    activity.setContent {
-                        MokeTheme {
-                            if (fixture.visible.value) {
-                                val refreshing by fixture.feedback.refreshing.collectAsState()
-                                DisposableEffect(fixture.feedback) { onDispose { fixture.feedback.dispose() } }
-                                TmuxSessionSheet(
-                                    state = fixture.state.value.copy(refreshing = refreshing),
-                                    targetLabel = "Component target",
-                                    defaultName = "sample",
-                                    onDismiss = { fixture.visible.value = false },
-                                    onOpen = { error("This fixture cannot open a remote session") },
-                                    onOpened = {},
-                                    onNew = { error("This fixture cannot create a remote session") },
-                                    onRefresh = { fixture.feedback.refresh { fixture.calls++; fixture.currentRequest } },
-                                )
+                var failure: Throwable? = null
+                try {
+                    window.onActivity { activity ->
+                        activity.setContent {
+                            MokeTheme {
+                                if (fixture.visible.value) {
+                                    val refreshing by fixture.feedback.refreshing.collectAsState()
+                                    DisposableEffect(fixture.feedback) { onDispose { fixture.feedback.dispose() } }
+                                    TmuxSessionSheet(
+                                        state = fixture.state.value.copy(refreshing = refreshing),
+                                        targetLabel = "Component target",
+                                        defaultName = "sample",
+                                        onDismiss = { fixture.visible.value = false },
+                                        onOpen = { error("This fixture cannot open a remote session") },
+                                        onOpened = {},
+                                        onNew = { error("This fixture cannot create a remote session") },
+                                        onRefresh = {
+                                            fixture.feedback.refresh {
+                                                fixture.calls++
+                                                checkNotNull(fixture.currentRequest) {
+                                                    "No refresh request configured for phase ${fixture.currentPhase}"
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                try {
                     test(fixture)
                 } catch (error: Throwable) {
+                    failure = error
                     capture("failure-${SystemClock.uptimeMillis()}.png")
                     val root = instrumentation.uiAutomation.rootInActiveWindow
                     val report = StringBuilder().appendLine(
                         "phase=${fixture.currentPhase} calls=${fixture.calls} " +
-                            "feedback=${fixture.feedback.refreshing.value} requestActive=${fixture.currentRequest.isActive}",
+                            "feedback=${fixture.feedback.refreshing.value} requestActive=${fixture.currentRequest?.isActive}",
                     )
                     fun visit(node: AccessibilityNodeInfo) {
                         report.appendLine("text=${node.text} desc=${node.contentDescription} state=${node.stateDescription} enabled=${node.isEnabled} clickable=${node.isClickable}")
@@ -194,7 +203,11 @@ class TmuxSheetRefreshTest {
                     throw error
                 } finally {
                     try {
-                        window.onActivity { fixture.feedback.dispose() }
+                        val cleanup = runCatching { window.onActivity { fixture.feedback.dispose() } }
+                        cleanup.exceptionOrNull()?.let { cleanupError ->
+                            val primary = failure
+                            if (primary != null) primary.addSuppressed(cleanupError) else throw cleanupError
+                        }
                     } finally {
                         fixture.cancelAllRequests()
                     }

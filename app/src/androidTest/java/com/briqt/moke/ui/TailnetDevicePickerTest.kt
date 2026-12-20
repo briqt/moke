@@ -27,9 +27,12 @@ import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.ui.theme.MokeTheme
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
@@ -93,7 +96,8 @@ class TailnetDevicePickerTest {
         val offlineSelected = AtomicReference<TailnetDevice?>()
         val firstStarted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
-        val firstFinished = CountDownLatch(1)
+        val firstCompleted = CountDownLatch(1)
+        val firstProducedResult = AtomicBoolean(false)
 
         MokeActivityFixture.open().use { fixture ->
             fixture.onActivity { activity ->
@@ -116,13 +120,13 @@ class TailnetDevicePickerTest {
                                                     }
                                                     listOf(peer)
                                                 }
-                                                cancelFirstNet.id -> withContext(Dispatchers.IO) {
-                                                    firstStarted.countDown()
-                                                    try {
-                                                        check(releaseFirst.await(10, TimeUnit.SECONDS))
+                                                cancelFirstNet.id -> {
+                                                    currentCoroutineContext().job.invokeOnCompletion { firstCompleted.countDown() }
+                                                    withContext(Dispatchers.IO) {
+                                                        firstStarted.countDown()
+                                                        check(releaseFirst.await(15, TimeUnit.SECONDS))
+                                                        firstProducedResult.set(true)
                                                         listOf(peer)
-                                                    } finally {
-                                                        firstFinished.countDown()
                                                     }
                                                 }
                                                 cancelNextNet.id -> withContext(Dispatchers.IO) { listOf(other) }
@@ -209,8 +213,10 @@ class TailnetDevicePickerTest {
                 fixture.onActivity { currentNetwork.value = cancelNextNet }
                 await("cancelledLoad: new network result") { hasText(cancelNextNet.name) && hasText(other.name) }
                 releaseFirst.countDown()
-                assertTrue("cancelledLoad: cancelled loader finished", firstFinished.await(5, TimeUnit.SECONDS))
+                assertTrue("cancelledLoad: cancelled loader coroutine completed", firstCompleted.await(5, TimeUnit.SECONDS))
+                assertTrue("cancelledLoad: cancelled loader timed out before producing late result", firstProducedResult.get())
                 inst.waitForIdleSync()
+                assertTrue("cancelledLoad: new network row must remain visible", hasText(cancelNextNet.name) && hasText(other.name))
                 assertFalse("cancelledLoad: Cancelled request must not replace the new network", hasText(peer.name))
 
                 // Phase 5: Search empty state and cancel do not select a device.
