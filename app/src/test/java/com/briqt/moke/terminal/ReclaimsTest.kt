@@ -111,29 +111,48 @@ class ReclaimsTest {
                     else registerOffer(DialTicket("example", 1, "", ""), offer, live)
                 }
                 val response = HostAnswer.Failed
-                var closing: Job? = null
-                fun release() {
-                    closing = reclaims.close(op) {
+                val reached = CompletableDeferred<Unit>()
+                val dispose = CompletableDeferred<Unit>()
+                assertNotNull(kernel.cancel(op))
+                val reader = async(Answering(reached, dispose)) { serve() }
+                fun release(): Job? =
+                    reclaims.close(op) {
                         finish.await()
                         assertEquals(relay, work.relay != null)
                         assertEquals(!relay, work.ticket != null)
                         closes.incrementAndGet()
                         leases.decrementAndGet()
                     }
-                }
-                try {
-                    val decision = work.respond(response, ::release) {
-                        assertNotNull("close missing before answer", closing)
-                        kernel.reply(id, PlatformReply.Abandoned)
+                val sending = CompletableDeferred<Unit>()
+                val answer = try {
+                    // The cancellation batch is acknowledged and disposal has passed
+                    // its local checks, but the kernel has not been called yet.
+                    reached.await()
+                    val worker = async(start = CoroutineStart.UNDISPATCHED) {
+                        val decision = work.respond(response, ::release) {
+                            sending.complete(Unit)
+                            kernel.reply(id, PlatformReply.Abandoned)
+                        }
+                        reclaims.answered(op, response, decision)
                     }
-                    reclaims.answered(op, response, decision)
-                    serve()
-                    assertTrue(alive(op))
+                    // A premature reply must reach the kernel before disposal resumes.
+                    if (sending.isCompleted) worker.await()
+                    dispose.complete(Unit)
+                    reader.await()
+                    assertTrue("disposed while closing", alive(op))
+                    assertNull(reclaimed[op])
+                    assertFalse(reclaims.idle)
+                    assertFalse(sending.isCompleted)
                     assertNull(reclaims.close(op) { fail("duplicate close") })
+                    worker
                 } finally {
+                    dispose.complete(Unit)
                     finish.complete(Unit)
                 }
-                checkNotNull(closing).join()
+                answer.await()
+                assertTrue(sending.isCompleted)
+                assertFalse(alive(op))
+                assertTrue(reclaims.idle)
                 assertEquals(1, closes.get())
                 assertEquals(0, leases.get())
                 assertTrue(returnedOnce(op))

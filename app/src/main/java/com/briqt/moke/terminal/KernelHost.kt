@@ -320,13 +320,13 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         /** A local descriptor an answer handed over, until the kernel takes it. */
         @Volatile var handed: AutoCloseable? = null
 
-        suspend fun respond(response: HostAnswer, release: () -> Unit, send: suspend () -> Decision): Decision {
-            // Abandonment can immediately make the request disposable. Register
-            // local cleanup first, since no handoff will return these resources.
+        suspend fun respond(response: HostAnswer, release: () -> Job?, send: suspend () -> Decision): Decision {
+            // A cancellation batch may already be disposing this request.
+            // Withhold abandonment until the unoffered resource is closed.
             val abandoned = ticket != null && response !is HostAnswer.Ticket ||
                 relay != null && response !is HostAnswer.Relay ||
                 handed != null && response !is HostAnswer.File && response !is HostAnswer.Attempt
-            if (abandoned) release()
+            if (abandoned) release()?.join()
             val decision = send()
             if (!abandoned && decision == Decision.INVALID && (handed != null || ticket != null || relay != null)) {
                 release()
@@ -374,9 +374,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     )
 
     /** Returns what a request holds off the control reader; its disposal waits for that. */
-    private fun release(id: RequestId) {
-        val item = work[id.owner] ?: return
-        reclaims.close(id.owner) {
+    private fun release(id: RequestId): Job? {
+        val item = work[id.owner] ?: return null
+        return reclaims.close(id.owner) {
             try {
                 release(item)
             } catch (failure: Throwable) {
