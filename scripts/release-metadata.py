@@ -9,17 +9,24 @@ def release_notes(tag, gradle, changelog):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?", tag):
         sys.exit("Invalid release tag")
     version = tag[1:]
-    names = re.findall(r'^[ \t]*versionName = "([^"\n]+)"[ \t]*$', gradle, re.MULTILINE)
-    if names != [version]:
-        sys.exit("Expected a single versionName matching the release tag")
+    # Reject ambiguous or computed versions instead of selecting one literal.
+    candidates = [line for line in gradle.splitlines() if re.search(r"\bversionName\b", line)]
+    assignment = rf'[ \t]*versionName[ \t]*=[ \t]*"{re.escape(version)}"[ \t]*'
+    if len(candidates) != 1 or not re.fullmatch(assignment, candidates[0]):
+        sys.exit("Expected a single literal versionName matching the release tag")
 
     lines = changelog.splitlines()
-    heading = f"## [{version}]"
-    matches = [i for i, line in enumerate(lines) if line.rstrip() == heading]
-    if len(matches) != 1:
-        sys.exit(f"Expected exactly one changelog heading {heading}")
+    headings = {}
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r" {0,3}##(?:[ \t]+(.*))?", line)
+        if match:
+            headings[index] = (match[1] or "").strip(" \t")
+    target = f"[{version}]"
+    matches = [index for index, title in headings.items() if title.startswith(target)]
+    if len(matches) != 1 or headings[matches[0]] != target:
+        sys.exit(f"Expected exactly one changelog heading ## {target}")
     start = matches[0] + 1
-    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    end = next((index for index in headings if index >= start), len(lines))
     body = "\n".join(lines[start:end]).strip()
     if not body:
         sys.exit(f"Empty release notes for {version}")
