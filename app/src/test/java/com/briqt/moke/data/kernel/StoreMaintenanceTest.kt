@@ -39,7 +39,7 @@ class StoreMaintenanceTest {
             assertTrue(stores.putHost(source, false) is StoreResult.Saved)
             assertTrue(stores.putNetwork(network, false) is StoreResult.Saved)
             assertEquals(StoreStatus.SAVED, stores.maintain().status)
-            val host = app.hostStore.hosts.first().single()
+            val host = app.hostStore.hosts.first().single { it.id == source.id }
             assertEquals("", host.loginCommand)
             assertEquals("", host.privateKeyPem)
             assertEquals(deterministicKeyId("inline", " p "), host.keyId)
@@ -51,7 +51,7 @@ class StoreMaintenanceTest {
                 assertEquals(1uL, prepared.epoch)
                 assertEquals(2, prepared.revision)
                 assertTrue(cancelled.isEmpty())
-                assertEquals("", app.hostStore.hosts.first().single().tmuxSessionName)
+                assertEquals("", app.hostStore.hosts.first().single { it.id == source.id }.tmuxSessionName)
                 val deletion = async { stores.submit(StoreEdit.NetworkDelete(network.summary().routeSpec())) }
                 while (!deletion.isCompleted) {
                     shadowOf(app.mainLooper).idle()

@@ -139,7 +139,7 @@ class TerminalPreviewTest {
     @Test fun previewReadsOnlyTheSelectedSessionPathAndRechecksTheSavedRoute(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val vm = MokeViewModel(app)
-        val network = NetworkEntry(id = "proxy", name = "network", proxyHost = "proxy.example")
+        val network = NetworkEntry(id = "preview", name = "preview", proxyHost = "proxy.example")
         val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
         assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
         assertTrue(app.kernelStores.putHost(host, false) is Saved)

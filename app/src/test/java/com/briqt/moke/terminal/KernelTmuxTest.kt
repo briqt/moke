@@ -35,6 +35,8 @@ class KernelTmuxTest {
         val sessions = app.sessions
         val host = Host(persistence = SessionPersistence.TMUX, host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
+        val other = Host(persistence = SessionPersistence.TMUX)
+        assertTrue(app.kernelStores.putHost(other, false) is Saved)
         assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
@@ -73,8 +75,12 @@ class KernelTmuxTest {
                 withTimeout(15_000) {
                     while (true) {
                         val block = app.kernelStores.view(Block.HOSTS, wait = true)?.blocks?.single()
-                        val saved = block?.records(Host::fromJson)?.singleOrNull()
-                        if (saved?.tmuxSessionName == expected && saved.tmuxTargetStamp == stamp) break
+                        val rows = block?.records(Host::fromJson)
+                        val saved = rows?.singleOrNull { it.id == host.id }
+                        if (saved?.tmuxSessionName == expected && saved.tmuxTargetStamp == stamp) {
+                            assertEquals(other, rows.single { it.id == other.id })
+                            break
+                        }
                         yield()
                     }
                 }
