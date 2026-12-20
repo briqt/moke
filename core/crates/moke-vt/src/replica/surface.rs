@@ -43,6 +43,13 @@ struct Charge {
 }
 
 impl Charge {
+    fn shrink(&mut self, next: usize) {
+        self.budget
+            .0
+            .fetch_sub(self.amount - next, Ordering::Relaxed);
+        self.amount = next;
+    }
+
     fn adjust(&mut self, next: usize) -> Result<()> {
         self.budget
             .0
@@ -72,11 +79,35 @@ pub enum Operation<'a> {
 struct Picture {
     grid: Arc<Checkpoint>,
     echo: u64,
-    base: u64,
+    // Aliases can outlive the number originally associated with a grid.
+    source: Weak<Checkpoint>,
     movement: Scroll,
 }
 
 type Pictures = BTreeMap<u64, Arc<Picture>>;
+
+// A conservative veto on inferring scroll across unrelated bases. Detection
+// spans Draw boundaries. Only the terminal interprets these commands.
+#[derive(Default)]
+struct EraseHint {
+    escape: bool,
+    csi: bool,
+    found: bool,
+}
+impl EraseHint {
+    fn observe(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.found {
+                return;
+            }
+            if self.csi && b == b'J' || self.escape && b == b'c' {
+                self.found = true;
+            }
+            self.csi = (self.escape && b == b'[') || (self.csi && b < 0x40 && b != 0x1b);
+            self.escape = b == 0x1b;
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
@@ -150,7 +181,6 @@ pub struct Delivery {
 pub struct Surface {
     states: Pictures,
     latest: u64,
-    working: Option<(u64, Replica)>,
     accepted: Option<Accepted>,
     flight: Option<Flight>,
     title: Option<Title>,
@@ -171,7 +201,7 @@ impl Surface {
         let initial = Arc::new(Picture {
             grid,
             echo: 0,
-            base: 0,
+            source: Weak::new(),
             movement: Scroll::None,
         });
         let states = BTreeMap::from([(0, initial)]);
@@ -179,7 +209,6 @@ impl Surface {
         Ok(Self {
             states,
             latest: 0,
-            working: Some((0, working)),
             accepted: None,
             flight: None,
             title: None,
@@ -211,16 +240,20 @@ impl Surface {
         if number <= base || discard > base || self.states.contains_key(&number) {
             return Err(Error::Stale);
         }
-        let source = self.states.get(&base).ok_or(Error::Stale)?.clone();
+        let source = self.states.get(&base).ok_or(Error::Stale)?;
         if self.states.range(discard..).count() >= 128 {
             return Err(Error::Limit);
         }
+        // Keep a full work slot charged through the atomic resident
+        // adjustment, even for metadata-only commits. Once this turn
+        // returns, at least one slot can be reused for painting or work.
+        let _work = self.charge.budget.reserve(WORK_LIMIT)?;
         let mut echo = source.echo;
         let mut clipboard = None;
         let mut resized = false;
+        let mut erase = EraseHint::default();
         let mut worker = None;
         let mut shift = 0;
-        let mut workspace = None;
         for operation in operations {
             if let Operation::Echo(value) = operation {
                 if value < echo {
@@ -230,17 +263,14 @@ impl Surface {
                 continue;
             }
             if worker.is_none() {
-                workspace = Some(self.charge.budget.reserve(WORK_LIMIT)?);
-                let replica = match self.working.take() {
-                    Some((id, work)) if id == base => work,
-                    _ => source.grid.restore()?,
-                };
+                let replica = source.grid.restore()?;
                 shift = replica.shift();
                 worker = Some(replica);
             }
             let t = worker.as_mut().unwrap();
             match operation {
                 Operation::Draw(bytes) => {
+                    erase.observe(bytes);
                     if let Some(value) = t.draw(bytes)? {
                         clipboard = Some(value);
                     }
@@ -252,15 +282,19 @@ impl Surface {
                 Operation::Echo(_) => unreachable!(),
             }
         }
-        let (grid, movement) = if let Some(t) = &mut worker {
-            let scroll = if resized {
+        let (grid, origin, movement) = if let Some(t) = &mut worker {
+            let scroll = if resized || erase.found {
                 Scroll::None
             } else {
                 Scroll::Observed(t.shift().saturating_sub(shift))
             };
-            (Arc::new(t.freeze(Some(&source.grid))?), scroll)
+            (
+                Arc::new(t.freeze(Some(&source.grid))?),
+                Arc::downgrade(&source.grid),
+                scroll,
+            )
         } else {
-            (source.grid.clone(), Scroll::Observed(0))
+            (source.grid.clone(), source.source.clone(), source.movement)
         };
         let mut next = self.states.clone();
         next.retain(|&n, _| n >= discard);
@@ -268,26 +302,34 @@ impl Surface {
             number,
             Arc::new(Picture {
                 grid: grid.clone(),
-                base,
+                source: origin,
                 echo,
                 movement,
             }),
         );
         let usage = retained(&next, self.accepted.as_ref(), self.flight.as_ref())?;
-        drop(workspace);
-        self.charge.adjust(usage)?;
+        // Grow while the work slot still exists. Do not return credit
+        // for discarded checkpoints until the old map has been dropped.
+        if usage > self.charge.amount {
+            self.charge.adjust(usage)?;
+        }
+        let missed = worker.as_mut().map_or(0, |t| std::mem::take(&mut t.missed));
         if number > self.latest {
+            if missed > 0 {
+                self.miss(self.sequence + 1);
+                self.sequence += missed;
+                self.miss(self.sequence);
+            }
             self.publish(number, &grid, visibility, clipboard);
             self.latest = number;
         }
         self.states = next;
-        if let Some(replica) = worker {
-            self.working = Some((number, replica));
-        } else if let Some((id, _)) = &mut self.working
-            && *id == base
-        {
-            *id = number;
+        if usage < self.charge.amount {
+            self.charge.shrink(usage);
         }
+        // The live native instance is temporary. Only its immutable
+        // checkpoint survives the work reservation.
+        drop(worker);
         Ok(())
     }
 
@@ -327,7 +369,8 @@ impl Surface {
             self.sequence += 1;
             self.effects.bell = Some(self.sequence);
         }
-        if signals.clipboard != previous.clipboard
+        if signals.clipboard.is_some()
+            && signals.clipboard != previous.clipboard
             && let Some(value) = clipboard
         {
             self.sequence += 1;
@@ -392,15 +435,22 @@ impl Surface {
             let before = self.accepted.as_ref();
             let scroll = match before {
                 None => Scroll::None,
-                Some(a) if a.number == picture.base => picture.movement,
+                Some(a) if picture.source.ptr_eq(&Arc::downgrade(&a.grid)) => picture.movement,
                 Some(_) if matches!(picture.movement, Scroll::None) => Scroll::None,
                 Some(_) => Scroll::Infer,
             };
-            bytes = grid.paint(
+            let room = usize::from(self.effects.bell.is_some())
+                + self
+                    .effects
+                    .clipboard
+                    .as_ref()
+                    .map_or(0, |clip| clip.wire.len());
+            bytes = grid.paint_with_room(
                 before.map(|a| a.grid.as_ref()),
                 scroll,
                 layout.cols,
                 layout.rows,
+                room,
             )?;
             target = Some(Accepted {
                 number: self.latest,
@@ -447,6 +497,9 @@ impl Surface {
             self.reject(flight);
             return Ok(false);
         }
+        // The single output allocation already includes the effect tail.
+        // Keep it charged during the copy and throughout the callback.
+        let _delivery_charge = paint._charge;
         let mut bytes = paint.bytes;
         if let Some(id) = paint.effects.bell {
             if bytes.len() < WORK_LIMIT {
@@ -492,8 +545,10 @@ fn retained(
 ) -> Result<usize> {
     let mut grids = HashSet::new();
     let mut rows = HashSet::new();
-    let mut sum =
-        states.len() * (size_of::<Picture>() + size_of::<u64>() + size_of::<Arc<Picture>>());
+    // Include the strong and weak reference counters for each allocation.
+    const COUNTERS: usize = 2 * size_of::<usize>();
+    let mut sum = states.len()
+        * (COUNTERS + size_of::<Picture>() + size_of::<u64>() + size_of::<Arc<Picture>>());
     for grid in states
         .values()
         .map(|p| &p.grid)
@@ -503,10 +558,10 @@ fn retained(
         if !grids.insert(Arc::as_ptr(grid)) {
             continue;
         }
-        sum += grid.private_bytes();
+        sum += COUNTERS + grid.private_bytes();
         for row in grid.rows() {
             if rows.insert(Arc::as_ptr(row)) {
-                sum += row_bytes(row);
+                sum += COUNTERS + row_bytes(row);
             }
         }
         if sum > SESSION_LIMIT {
@@ -736,5 +791,203 @@ mod tests {
         s.commit(5, 6, 5, None, [Draw(b"!")]).unwrap();
         drop(s);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn echo_and_retirement_do_not_make_an_erase_look_like_scroll() {
+        for (alias, erase) in [(true, true), (false, true), (true, false)] {
+            let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+            let mut t = term();
+            s.commit(0, 1, 0, None, [Draw(b"A\r\nB\r\nC\r\nD")])
+                .unwrap();
+            let paint = s.prepare(GRID, false).unwrap().unwrap();
+            s.deliver(paint, GRID, None, |d| {
+                submit(&mut t, d);
+                Ok(())
+            })
+            .unwrap();
+            if alias {
+                s.commit(1, 2, 1, None, [Echo(1)]).unwrap();
+            } else {
+                s.commit(0, 2, 0, None, [Draw(b"branch")]).unwrap();
+            }
+            // The alias case without ED isolates identity from the erase veto.
+            let start = if erase {
+                b"\x1b[H\x1b[2".as_slice()
+            } else {
+                b"\x1b[H".as_slice()
+            };
+            let end = if erase {
+                b"J".as_slice()
+            } else {
+                b"".as_slice()
+            };
+            s.commit(
+                2,
+                3,
+                2,
+                None,
+                [
+                    Draw(start),
+                    Draw(end),
+                    Draw(b"\x1b[1;1HB\x1b[2;1HC\x1b[3;1HD\x1b[4;1HE"),
+                ],
+            )
+            .unwrap();
+            let paint = s.prepare(GRID, false).unwrap().unwrap();
+            s.deliver(paint, GRID, None, |d| {
+                submit(&mut t, d);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(t.history(), Ok(0));
+            assert_eq!(
+                t.read_rows(t.version(), 0, 1).unwrap().rows[0].cells[0].text,
+                "B"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_budget_never_admits_a_grid_at_the_expense_of_all_delivery() {
+        let budget = Budget::default();
+        let mut screens: Vec<_> = (0..10)
+            .map(|_| Surface::new(budget.clone(), 300, 300).unwrap())
+            .collect();
+        let layout = Layout {
+            cols: 300,
+            rows: 300,
+            epoch: 1,
+        };
+        let before = budget.used();
+        let resize = [Resize(310, 300), Draw(b"\x1b[2Jnew")];
+        assert_eq!(screens[0].commit(0, 1, 0, None, resize), Err(Error::Limit));
+        assert_eq!(screens[0].latest(), 0);
+        assert_eq!(budget.used(), before);
+        for s in &mut screens {
+            let p = s.prepare(layout, false).unwrap().unwrap();
+            s.deliver(p, layout, None, |_| Ok(())).unwrap();
+        }
+        screens.pop();
+        screens[0]
+            .commit(0, 1, 0, None, [Resize(310, 300), Draw(b"\x1b[2Jnew")])
+            .unwrap();
+        let resized = Layout {
+            cols: 310,
+            ..layout
+        };
+        let p = screens[0].prepare(resized, false).unwrap().unwrap();
+        screens[0].deliver(p, resized, None, |_| Ok(())).unwrap();
+        drop(screens);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn shared_limit_preserves_one_delivery_slot_and_retryable_effects() {
+        let budget = Budget::default();
+        let mut a = Surface::new(budget.clone(), 8, 4).unwrap();
+        let mut b = Surface::new(budget.clone(), 8, 4).unwrap();
+        a.commit(0, 1, 0, Some(7), [Draw(b"\x1b]52;c;YQ==\x07a")])
+            .unwrap();
+        // Simulate other sessions holding all but exactly one work slot.
+        let pressure = budget
+            .reserve(GLOBAL_LIMIT - WORK_LIMIT - budget.used())
+            .unwrap();
+        assert_eq!(b.commit(0, 1, 0, None, [Echo(1)]), Err(Error::Limit));
+        assert_eq!(b.latest(), 0);
+        let held = b.prepare(GRID, false).unwrap().unwrap();
+        assert!(matches!(a.prepare(GRID, false), Err(Error::Limit)));
+        b.deliver(held, GRID, None, |_| Ok(())).unwrap();
+        assert_eq!(budget.used(), GLOBAL_LIMIT - WORK_LIMIT);
+        let p = a.prepare(GRID, false).unwrap().unwrap();
+        a.deliver(p, GRID, Some(7), |d| {
+            assert!(d.bytes.ends_with(b"\x1b]52;c;YQ==\x07"));
+            assert!(d.missed.is_none());
+            Ok(())
+        })
+        .unwrap();
+        drop(pressure);
+        b.commit(0, 1, 0, None, [Echo(1)]).unwrap();
+        drop((a, b));
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn clipboard_delivery_owns_the_full_buffer_charge_through_apply() {
+        let budget = Budget::default();
+        let mut s = Surface::new(budget.clone(), 8, 4).unwrap();
+        let command = format!("\x1b]52;c;{}\x07", "YWFh".repeat(2048));
+        s.commit(0, 1, 0, Some(1), [Draw(command.as_bytes())])
+            .unwrap();
+        let stable = s.charge.amount;
+        let p = s.prepare(GRID, false).unwrap().unwrap();
+        let capacity = p.bytes.capacity();
+        assert!(budget.used() >= stable + capacity + command.len());
+        s.deliver(p, GRID, Some(1), |d| {
+            assert_eq!(d.bytes.capacity(), capacity);
+            assert!(d.bytes.ends_with(command.as_bytes()));
+            assert!(
+                budget.used() >= stable + d.bytes.capacity(),
+                "charged {} stable {} capacity {}",
+                budget.used(),
+                stable,
+                d.bytes.capacity()
+            );
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn empty_clipboard_resets_deduplication_even_across_restore() {
+        for end_epoch in [1, 3] {
+            let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+            let mut t = term();
+            let a = b"\x1b]52;c;YQ==\x07".as_slice();
+            for (n, bytes, epoch, expected) in [
+                (1, a, 1, 1),
+                (2, b"\x1b]52;c;\x07".as_slice(), 1, 0),
+                (3, a, end_epoch, usize::from(end_epoch == 1)),
+            ] {
+                s.commit(n - 1, n, 0, Some(1), [Draw(bytes)]).unwrap();
+                let p = s.prepare(GRID, false).unwrap().unwrap();
+                s.deliver(p, GRID, Some(epoch), |d| {
+                    if epoch != 1 {
+                        assert!(d.missed.is_some());
+                    }
+                    let events = submit(&mut t, d);
+                    let copies = events
+                        .iter()
+                        .filter(|e| matches!(e,EngineEffect::Clipboard{text,..} if text=="a"))
+                        .count();
+                    assert_eq!(copies, expected, "update {n}");
+                    Ok(())
+                })
+                .unwrap();
+                if n == 2 {
+                    let mut restored = s.states[&n].grid.restore().unwrap();
+                    assert_eq!(restored.freeze(None).unwrap().signals().clipboard, None);
+                    assert_eq!(restored.draw(a).unwrap().as_deref(), Some("a"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_clipboard_leaves_a_gap_but_keeps_text() {
+        let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
+        let bytes = format!("\x1b]52;c;{}\x07ok", "YWFh".repeat(MAX_CLIPBOARD / 4));
+        s.commit(0, 1, 0, Some(1), [Draw(bytes.as_bytes())])
+            .unwrap();
+        let p = s.prepare(GRID, false).unwrap().unwrap();
+        s.deliver(p, GRID, Some(1), |d| {
+            assert!(d.bytes.windows(2).any(|w| w == b"ok"));
+            assert!(!d.bytes.windows(4).any(|w| w == b"]52;"));
+            assert_eq!(d.missed, Some(Gap { first: 1, last: 1 }));
+            Ok(())
+        })
+        .unwrap();
     }
 }

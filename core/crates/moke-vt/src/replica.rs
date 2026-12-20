@@ -60,6 +60,10 @@ impl Controls {
 
     /// Restore effective modes, independent of the prior mouse mode bits.
     pub fn modes(&self, out: &mut Vec<u8>) {
+        self.write_modes(out);
+    }
+
+    fn write_modes(&self, out: &mut impl Write) {
         for (id, enabled) in [
             (1, self.application_cursor),
             (66, self.keypad),
@@ -70,7 +74,8 @@ impl Controls {
         ] {
             write!(out, "\x1b[?{id}{}", if enabled { 'h' } else { 'l' }).unwrap();
         }
-        out.extend_from_slice(b"\x1b[?9;1000;1002;1003;1005;1006;1015;1016l");
+        out.write_all(b"\x1b[?9;1000;1002;1003;1005;1006;1015;1016l")
+            .unwrap();
         for id in [self.mouse, self.encoding] {
             if id != 0 {
                 write!(out, "\x1b[?{id}h").unwrap();
@@ -81,7 +86,11 @@ impl Controls {
 
 /// Emit a complete pen without relying on the terminal's previous attributes.
 pub fn rendition(out: &mut Vec<u8>, style: Style) {
-    out.extend_from_slice(b"\x1b[0");
+    write_pen(out, style);
+}
+
+fn write_pen(out: &mut impl Write, style: Style) {
+    out.write_all(b"\x1b[0").unwrap();
     for (i, id) in [1, 3, 2, 5, 7, 8, 9, 53].into_iter().enumerate() {
         if style.flags & (1 << i) != 0 {
             write!(out, ";{id}").unwrap();
@@ -91,16 +100,19 @@ pub fn rendition(out: &mut Vec<u8>, style: Style) {
     if underline != 0 {
         write!(out, ";4:{underline}").unwrap();
     }
+    // RGB components count as separate parameters. Group all attributes
+    // under one reset and emit the three colors separately.
+    out.write_all(b"m").unwrap();
     for (id, color) in [(38, style.fg), (48, style.bg), (58, style.underline)] {
         if color < 0 {
             continue;
         }
         if color <= 255 {
-            write!(out, ";{id};5;{color}").unwrap();
+            write!(out, "\x1b[{id};5;{color}m").unwrap();
         } else {
             write!(
                 out,
-                ";{id};2;{};{};{}",
+                "\x1b[{id};2;{};{};{}m",
                 (color >> 16) & 255,
                 (color >> 8) & 255,
                 color & 255
@@ -108,7 +120,6 @@ pub fn rendition(out: &mut Vec<u8>, style: Style) {
             .unwrap();
         }
     }
-    out.push(b'm');
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -159,6 +170,7 @@ impl Checkpoint {
             return Err(Error::Native);
         }
         Ok(Replica {
+            missed: 0,
             term,
             signals: self.signals.clone(),
         })
@@ -172,6 +184,7 @@ pub fn row_bytes(row: &Row) -> usize {
 }
 
 pub struct Replica {
+    pub(super) missed: u64,
     term: Terminal,
     signals: Signals,
 }
@@ -191,6 +204,7 @@ impl Replica {
         let mut term = Terminal::new(size, rows.into())?;
         term.primary_only(true)?;
         Ok(Self {
+            missed: 0,
             term,
             signals: Signals::default(),
         })
@@ -217,6 +231,7 @@ impl Replica {
         rendition(&mut setup, controls.pen);
         fresh.term.feed(&setup)?;
         fresh.signals = self.signals.clone();
+        fresh.missed = self.missed;
         *self = fresh;
         Ok(())
     }
@@ -226,7 +241,8 @@ impl Replica {
     pub fn draw(&mut self, bytes: &[u8]) -> Result<Option<String>> {
         let mut clipboard = None;
         for part in bytes.chunks(4096) {
-            for event in self.term.feed_with_visibility(part, true)?.events {
+            let mut report = crate::osc::ClipboardReport::default();
+            for event in self.term.feed_observed(part, true, &mut report)?.events {
                 match event.effect {
                     Effect::Bell => self.signals.bells = self.signals.bells.saturating_add(1),
                     Effect::Title(value) => self.signals.title = Some(value.into()),
@@ -239,6 +255,11 @@ impl Replica {
                     _ => {}
                 }
             }
+            if report.cleared {
+                self.signals.clipboard = None;
+                clipboard = None;
+            }
+            self.missed = self.missed.saturating_add(report.missed);
         }
         Ok(clipboard)
     }
@@ -257,24 +278,64 @@ impl Replica {
             .as_mut()
             .ok_or(Error::Closed)?
             .checkpoint(WORK_LIMIT)?;
-        let mut remaining = WORK_LIMIT - encoded.len();
-        let mut rows = Vec::with_capacity(size.rows.into());
-        let per_window = 256.min(65536 / usize::from(size.cols));
-        while rows.len() < usize::from(size.rows) {
-            let count = per_window.min(usize::from(size.rows) - rows.len());
-            let frame = self
-                .term
-                .read_rows(self.term.version(), rows.len() as i32, count)?;
-            if !frame.links.is_empty() {
+        // Read a row at a time: precharge the row table, cells and
+        // control blocks before materializing them. visit_row deducts
+        // four bytes per scalar before the text allocation below.
+        let height = usize::from(size.rows);
+        let cols = usize::from(size.cols);
+        let fixed = height
+            * (size_of::<Arc<Row>>()
+                + size_of::<Row>()
+                + 2 * size_of::<usize>()
+                + cols * size_of::<Cell>());
+        let mut remaining = WORK_LIMIT
+            .checked_sub(encoded.len() + fixed)
+            .ok_or(Error::Limit)?;
+        let mut rows = Vec::with_capacity(height);
+        let engine = self.term.engine()?;
+        let mut links = crate::native::Links::default();
+        for y in 0..height {
+            let mut cells = Vec::with_capacity(cols);
+            let wrapped = engine.visit_row(
+                y as u32,
+                size.cols,
+                &mut remaining,
+                Some(&mut links),
+                |col, width, style, link_index, chars| {
+                    if link_index.is_some() || style.protected {
+                        return Err(Error::Unavailable);
+                    }
+                    if width == crate::Width::Padding
+                        && (usize::from(col) + 1 != cols || y + 1 == height)
+                    {
+                        return Err(Error::Unavailable);
+                    }
+                    let mut text = String::with_capacity(size_of_val(chars));
+                    for &ch in chars {
+                        let c = char::from_u32(ch).ok_or(Error::Native)?;
+                        if c.is_control() {
+                            return Err(Error::Unavailable);
+                        }
+                        text.push(c);
+                    }
+                    cells.push(Cell {
+                        col,
+                        width,
+                        style,
+                        link_index,
+                        text,
+                    });
+                    Ok(())
+                },
+            )?;
+            if !wrapped && cells[cols - 1].width == crate::Width::Padding {
                 return Err(Error::Unavailable);
             }
-            for row in frame.rows {
-                remaining = remaining.checked_sub(row_bytes(&row)).ok_or(Error::Limit)?;
-                let shared = base
-                    .and_then(|old| old.rows.get(rows.len()))
-                    .filter(|r| r.as_ref() == &row);
-                rows.push(shared.cloned().unwrap_or_else(|| Arc::new(row)));
-            }
+            let row = Row { wrapped, cells };
+            let shared = base
+                .and_then(|old| old.rows.get(y))
+                .filter(|r| r.as_ref() == &row);
+            rows.push(shared.cloned().unwrap_or_else(|| Arc::new(row)));
         }
         Ok(Checkpoint {
             encoded,

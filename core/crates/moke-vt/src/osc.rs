@@ -29,12 +29,21 @@ fn clipboard(body: &str) -> Option<String> {
     String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
 }
 
+// Sideband facts for a replicated screen. Neither a clear nor a rejected
+// transfer is a host clipboard write.
+#[derive(Default)]
+pub(super) struct ClipboardReport {
+    pub cleared: bool,
+    pub missed: u64,
+}
+
 // The upstream start boundary has already consumed the introducer.
 // Keep malformed frames in discard mode through their own terminator.
 pub(super) struct Osc {
     bytes: Vec<u8>,
     escaped: bool,
     invalid: bool,
+    oversized_clipboard: bool,
     visible: bool,
 }
 
@@ -44,6 +53,7 @@ impl Osc {
             bytes: Vec::new(),
             escaped: false,
             invalid: false,
+            oversized_clipboard: false,
             visible,
         }
     }
@@ -65,6 +75,7 @@ impl Osc {
         visible: bool,
         native: &mut Native,
         events: &mut Vec<Signal>,
+        report: &mut ClipboardReport,
     ) -> bool {
         self.visible &= visible;
         while let Some((&b, rest)) = input.split_first() {
@@ -74,7 +85,7 @@ impl Osc {
             }
             if self.escaped {
                 if b == b'\\' {
-                    self.finish(b"\x1b\\", native, events);
+                    self.finish(b"\x1b\\", native, events, report);
                     return true;
                 }
                 self.invalid = true;
@@ -84,8 +95,14 @@ impl Osc {
                 continue;
             }
             if b == 7 {
-                self.finish(b"\x07", native, events);
+                self.finish(b"\x07", native, events, report);
                 return true;
+            }
+            if !self.invalid && self.bytes.len() >= MAX_CLIPBOARD && self.bytes.starts_with(b"52;")
+            {
+                self.oversized_clipboard = true;
+                self.invalid = true;
+                self.bytes = Vec::new();
             }
             if b < 32 || b == 127 || self.bytes.len() >= MAX_CLIPBOARD {
                 self.invalid = true;
@@ -96,7 +113,17 @@ impl Osc {
         false
     }
 
-    fn finish(&self, end: &[u8], native: &mut Native, events: &mut Vec<Signal>) {
+    fn finish(
+        &self,
+        end: &[u8],
+        native: &mut Native,
+        events: &mut Vec<Signal>,
+        report: &mut ClipboardReport,
+    ) {
+        if self.oversized_clipboard {
+            report.missed += 1;
+            return;
+        }
         let sep = self
             .bytes
             .iter()
@@ -156,9 +183,12 @@ impl Osc {
                 }
             }
             Some(52) => {
-                if self.visible
+                if body == "c;" {
+                    report.cleared = true;
+                } else if self.visible
                     && let Some(text) = clipboard(body)
                 {
+                    report.cleared = false;
                     events.push(Signal::Host(Effect::Clipboard(text)));
                 }
             }

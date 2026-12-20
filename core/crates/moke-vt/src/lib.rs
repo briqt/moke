@@ -284,7 +284,16 @@ impl Terminal {
 
     /// Clipboard requests require visibility throughout the frame. The host
     /// must check foreground ownership again when applying the event.
-    pub fn feed_with_visibility(&mut self, mut bytes: &[u8], visible: bool) -> Result<Change> {
+    pub fn feed_with_visibility(&mut self, bytes: &[u8], visible: bool) -> Result<Change> {
+        self.feed_observed(bytes, visible, &mut osc::ClipboardReport::default())
+    }
+
+    fn feed_observed(
+        &mut self,
+        mut bytes: &[u8],
+        visible: bool,
+        report: &mut osc::ClipboardReport,
+    ) -> Result<Change> {
         self.check_writer()?;
         let mut native = self.native.take().ok_or(Error::Closed)?;
         let layout = native.frame_revisions()[2];
@@ -293,7 +302,7 @@ impl Terminal {
         while !bytes.is_empty() {
             let start = effects.len();
             if let Some(osc) = self.osc.as_mut() {
-                if osc.consume(&mut bytes, visible, &mut native, &mut effects) {
+                if osc.consume(&mut bytes, visible, &mut native, &mut effects, report) {
                     self.osc = None;
                     if matches!(effects.get(start), Some(Signal::Host(Effect::Directory(_)))) {
                         let view = native.view()?;

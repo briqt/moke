@@ -4,7 +4,7 @@
 //! Generate terminal drawing commands from materialized rows. No peer
 //! command stream, clipboard payload, title or query is forwarded here.
 
-use super::{Checkpoint, Controls, WORK_LIMIT, rendition};
+use super::{Checkpoint, Controls, WORK_LIMIT, write_pen};
 use crate::{Cell, Error, Result, Row, Width};
 use std::io::Write;
 
@@ -67,27 +67,55 @@ fn movement(old: &Checkpoint, next: &Checkpoint, scroll: Scroll) -> usize {
     }
 }
 
-fn locate(out: &mut Vec<u8>, y: usize, x: usize) {
+// Count and then fill the same stream. Reserving the complete destination
+// up front prevents a second live drawing allocation when adding effects.
+#[derive(Default)]
+struct Output {
+    data: Option<Vec<u8>>,
+    len: usize,
+}
+impl Output {
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.len += bytes.len();
+        if let Some(out) = &mut self.data {
+            out.extend_from_slice(bytes);
+        }
+    }
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
+}
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn locate(out: &mut Output, y: usize, x: usize) {
     write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
 }
 
-fn glyph(out: &mut Vec<u8>, cell: &Cell) -> Result<()> {
+fn glyph(out: &mut Output, cell: &Cell) -> Result<()> {
     if cell.text.chars().any(char::is_control) || cell.style.protected || cell.link_index.is_some()
     {
         return Err(Error::Unavailable);
     }
-    if out.len() + cell.text.len() > WORK_LIMIT {
+    if out.len + cell.text.len() > WORK_LIMIT {
         return Err(Error::Limit);
     }
     out.extend_from_slice(cell.text.as_bytes());
     Ok(())
 }
 
-fn line(out: &mut Vec<u8>, row: &Row, width: usize, continued: bool, wrap: bool) -> Result<()> {
+fn line(out: &mut Output, row: &Row, width: usize, continued: bool, wrap: bool) -> Result<()> {
     let mut pen = None;
     let mut x = 0;
     while x < width.min(row.cells.len()) {
-        if out.len() > WORK_LIMIT {
+        if out.len > WORK_LIMIT {
             return Err(Error::Limit);
         }
         let cell = &row.cells[x];
@@ -110,7 +138,7 @@ fn line(out: &mut Vec<u8>, row: &Row, width: usize, continued: bool, wrap: bool)
             let first = continued && x == 0;
             let last = wrap && end == width;
             if first || last || cell.style.bg >= 0 {
-                rendition(out, cell.style);
+                write_pen(out, cell.style);
                 pen = Some(cell.style);
             }
             if first {
@@ -132,7 +160,7 @@ fn line(out: &mut Vec<u8>, row: &Row, width: usize, continued: bool, wrap: bool)
             continue;
         }
         if pen != Some(cell.style) {
-            rendition(out, cell.style);
+            write_pen(out, cell.style);
             pen = Some(cell.style);
         }
         glyph(out, cell)?;
@@ -141,7 +169,7 @@ fn line(out: &mut Vec<u8>, row: &Row, width: usize, continued: bool, wrap: bool)
     Ok(())
 }
 
-fn cursor(out: &mut Vec<u8>, next: &Checkpoint, cols: usize, rows: usize) -> Result<()> {
+fn cursor(out: &mut Output, next: &Checkpoint, cols: usize, rows: usize) -> Result<()> {
     let c = next.controls;
     let y = (c.cursor.row as usize).min(rows - 1);
     let x = usize::from(c.cursor.col).min(cols - 1);
@@ -154,7 +182,7 @@ fn cursor(out: &mut Vec<u8>, next: &Checkpoint, cols: usize, rows: usize) -> Res
         };
         let cell = &line.cells[start];
         locate(out, y, start);
-        rendition(out, cell.style);
+        write_pen(out, cell.style);
         if cell.text.is_empty() {
             out.push(b' ');
         } else {
@@ -163,7 +191,7 @@ fn cursor(out: &mut Vec<u8>, next: &Checkpoint, cols: usize, rows: usize) -> Res
     } else {
         locate(out, y, x);
     }
-    rendition(out, c.pen);
+    write_pen(out, c.pen);
     Ok(())
 }
 
@@ -177,21 +205,52 @@ impl Checkpoint {
         cols: u16,
         rows: u16,
     ) -> Result<Vec<u8>> {
+        self.paint_with_room(previous, scroll, cols, rows, 0)
+    }
+
+    pub(super) fn paint_with_room(
+        &self,
+        previous: Option<&Self>,
+        scroll: Scroll,
+        cols: u16,
+        rows: u16,
+        room: usize,
+    ) -> Result<Vec<u8>> {
         if cols < 2 || rows < 2 || usize::from(cols) * usize::from(rows) > 1 << 20 {
             return Err(Error::Bounds);
         }
+        let mut measure = Output::default();
+        self.render(previous, scroll, cols, rows, &mut measure)?;
+        let capacity = measure.len.saturating_add(room).min(WORK_LIMIT);
+        let mut out = Output {
+            data: Some(Vec::with_capacity(capacity)),
+            len: 0,
+        };
+        self.render(previous, scroll, cols, rows, &mut out)?;
+        Ok(out.data.unwrap())
+    }
+
+    fn render(
+        &self,
+        previous: Option<&Self>,
+        scroll: Scroll,
+        cols: u16,
+        rows: u16,
+        out: &mut Output,
+    ) -> Result<()> {
         let same_size = cols == self.size.cols && rows == self.size.rows;
         let previous = previous.filter(|old| same_size && old.size == self.size);
         let shift = previous.map_or(0, |old| movement(old, self, scroll));
         let (cols, rows) = (usize::from(cols), usize::from(rows));
-        let mut out = Vec::new();
         if previous.is_none() {
             out.extend_from_slice(b"\x1b[?6l\x1b[?7h\x1b[r");
         }
         if shift > 0 {
             out.extend_from_slice(b"\x1b[0m\x1b[r");
-            locate(&mut out, rows - 1, 0);
-            out.resize(out.len() + shift, b'\n');
+            locate(out, rows - 1, 0);
+            for _ in 0..shift {
+                out.push(b'\n');
+            }
         }
         let old_row = |y: usize| previous.and_then(|old| old.rows.get(y + shift));
         // Redraw entire logical lines on either side of changed wrap edges.
@@ -214,7 +273,7 @@ impl Checkpoint {
             out.extend_from_slice(b"\x1b[0m");
             for (y, &dirty) in changed.iter().enumerate() {
                 if dirty {
-                    locate(&mut out, y, 0);
+                    locate(out, y, 0);
                     out.extend_from_slice(b"\x1b[2K");
                 }
             }
@@ -222,12 +281,25 @@ impl Checkpoint {
                 if !changed[y] {
                     continue;
                 }
-                let continued = same_size && y > 0 && self.rows[y - 1].wrapped;
+                let mut continued = same_size && y > 0 && self.rows[y - 1].wrapped;
+                if continued {
+                    let last = &self.rows[y - 1].cells[cols - 1];
+                    if last.width == Width::Padding && row.cells[0].width != Width::Double {
+                        // The wide glyph that created the spacer was erased.
+                        // Recreate the wrap first, then clear its temporary
+                        // glyph on the continuation, never on the source row.
+                        write_pen(out, last.style);
+                        out.extend_from_slice("\u{3000}\x1b[0m".as_bytes());
+                        locate(out, y, 0);
+                        out.extend_from_slice(b"\x1b[2K");
+                        continued = false;
+                    }
+                }
                 if !continued {
-                    locate(&mut out, y, 0);
+                    locate(out, y, 0);
                 }
                 line(
-                    &mut out,
+                    out,
                     row,
                     cols,
                     continued,
@@ -250,15 +322,15 @@ impl Checkpoint {
                 ..old
             } != current
         }) {
-            current.modes(&mut out);
+            current.write_modes(out);
         }
-        if before != Some(current) || !out.is_empty() {
-            cursor(&mut out, self, cols, rows)?;
+        if before != Some(current) || out.len != 0 {
+            cursor(out, self, cols, rows)?;
         }
-        if out.len() > WORK_LIMIT {
+        if out.len > WORK_LIMIT {
             return Err(Error::Limit);
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -396,5 +468,41 @@ mod tests {
         dst.feed(&data).unwrap();
         verify(&mut dst, &c);
         assert_eq!(dst.history(), Ok(1));
+    }
+
+    #[test]
+    fn repaint_after_clearing_a_wide_continuation_preserves_the_previous_line() {
+        for replacement in ["", "q"] {
+            let mut source = Replica::new(8, 4).unwrap();
+            let mut terminal = display(8, 4);
+            let mut previous = None;
+            let edit = format!("\x1b[2;1H\x1b[K{replacement}");
+            for data in ["abcdefg界x", edit.as_str(), "\x1b[3;1Hthird"] {
+                source.draw(data.as_bytes()).unwrap();
+                let next = source.freeze(previous.as_ref()).unwrap();
+                let bytes = next.paint(previous.as_ref(), Scroll::None, 8, 4).unwrap();
+                terminal.feed(&bytes).unwrap();
+                verify(&mut terminal, &next);
+                assert_eq!(terminal.history(), Ok(0));
+                previous = Some(next);
+            }
+        }
+    }
+
+    #[test]
+    fn complete_pen_survives_resize_and_paint() {
+        let mut src = Replica::new(8, 4).unwrap();
+        src.draw(b"\x1b[1;2;3;4;5;7;8;9;53m\x1b[38;2;1;2;3;48;2;4;5;6;58;2;7;8;9m")
+            .unwrap();
+        let pen = src.freeze(None).unwrap().controls.pen;
+        assert_eq!(pen.flags, 511);
+        src.rebuild(9, 4).unwrap();
+        src.draw(b"X").unwrap();
+        let image = src.freeze(None).unwrap();
+        assert_eq!(image.controls.pen, pen);
+        let mut dst = display(9, 4);
+        dst.feed(&image.paint(None, Scroll::None, 9, 4).unwrap())
+            .unwrap();
+        verify(&mut dst, &image);
     }
 }
