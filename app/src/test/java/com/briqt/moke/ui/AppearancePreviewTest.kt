@@ -8,10 +8,9 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.PreviewTransport
 import com.briqt.moke.terminal.TerminalController
+import com.briqt.moke.terminal.TerminalPalette
 import com.briqt.moke.terminal.VtFrame
 import com.termux.terminal.DrawSource
-import com.termux.terminal.TerminalColorScheme
-import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import kotlinx.coroutines.runBlocking
@@ -31,10 +30,10 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [36], application = MokeApplication::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AppearancePreviewTest {
-    private val saved = TerminalColors.COLOR_SCHEME.mDefaultColors.copyOf()
+    private val saved = TerminalPalette.current()
 
     @After fun finishApplication() {
-        saved.copyInto(TerminalColors.COLOR_SCHEME.mDefaultColors)
+        TerminalPalette.replaceForTest(saved)
         finishTerminalApplication()
     }
 
@@ -50,10 +49,11 @@ class AppearancePreviewTest {
 
     /** Sixteen colors that differ from each other and from the default background. */
     private fun palette(base: Int) {
-        val colors = TerminalColors.COLOR_SCHEME.mDefaultColors
+        val colors = TerminalPalette.current()
         for (i in 0..15) colors[i] = 0xFF000000.toInt() or (base + i * 0x0A0B0C)
-        colors[TerminalColorScheme.COLOR_INDEX_BACKGROUND] = 0xFF010203.toInt()
-        colors[TerminalColorScheme.COLOR_INDEX_FOREGROUND] = 0xFFFEFDFC.toInt()
+        colors[TerminalPalette.BACKGROUND_INDEX] = 0xFF010203.toInt()
+        colors[TerminalPalette.FOREGROUND_INDEX] = 0xFFFEFDFC.toInt()
+        TerminalPalette.replaceForTest(colors)
     }
 
     private fun backgrounds(frame: VtFrame, row: Int): List<Int> {
@@ -76,8 +76,8 @@ class AppearancePreviewTest {
         val lines = screen.visibleText(0).lines()
         if (lines.take(5) != listOf("user@moke:~/app\$ ls", "src  README.md  deploy.sh  笔记.md",
                 "if x >= 0 && x != n { }  你好 0O1lI", "", "")) return false
-        val colors = TerminalColors.COLOR_SCHEME.mDefaultColors
-        val background = colors[TerminalColorScheme.COLOR_INDEX_BACKGROUND]
+        val colors = TerminalPalette.current()
+        val background = colors[TerminalPalette.BACKGROUND_INDEX]
         fun band(first: Int) = listOf(background) + (first until first + 8).flatMap { listOf(colors[it], colors[it]) }
         return backgrounds(frame, 3) == band(0) && backgrounds(frame, 4) == band(8)
     }

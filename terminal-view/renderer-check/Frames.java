@@ -1,5 +1,5 @@
 import android.graphics.Canvas;
-import com.termux.terminal.TerminalColors;
+import com.briqt.moke.terminal.TerminalPalette;
 import com.termux.view.TerminalRenderer;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -132,7 +132,7 @@ public final class Frames {
         try (PrintWriter out = new PrintWriter(args[1],StandardCharsets.UTF_8)) {
             Frames suite = new Frames(args[0],out);
             StringBuilder script = new StringBuilder("palette");
-            for (int color : TerminalColors.COLOR_SCHEME.mDefaultColors) script.append(' ').append(color);
+            for (int color : TerminalPalette.defaultColors()) script.append(' ').append(color);
             script.append('\n');
             for (Frame f : suite.frames) script.append(f.draw());
             Path file = dir.resolve("frames.script");

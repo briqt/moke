@@ -102,7 +102,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
 
     override fun start(session: TerminalSession, columns: Int, rows: Int, cellWidthPixels: Int, cellHeightPixels: Int) {
         if (closed.get() || !started.compareAndSet(false, true)) return
-        val seed = KernelSeed(engine.id, text(), engine.size, engine.cursor(), TerminalColors.COLOR_SCHEME.mDefaultColors.toList())
+        val seed = KernelSeed(engine.id, text(), engine.size, engine.cursor(), TerminalPalette.snapshot())
         bridge.scope.launch {
             var root: OperationId? = null
             var commandPump: Job? = null

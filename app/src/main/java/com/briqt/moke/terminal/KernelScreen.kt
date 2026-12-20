@@ -282,7 +282,7 @@ internal class KernelScreen(
         transport.control(kind) { it.control(mutation) }
     }
     override fun setCursorStyle() = change(ScreenCommand.CURSOR, VtMutation.CursorStyle(cursor()))
-    override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalColors.COLOR_SCHEME.mDefaultColors.toList()))
+    override fun resetPalette() = change(ScreenCommand.PALETTE, VtMutation.Palette(TerminalPalette.snapshot()))
     override fun setResizeAnchor(row: Int, column: Int) { anchor = VtPoint(row,column) }
     override fun takeResizeAnchor() = anchor?.let { anchor = null; intArrayOf(it.col, it.row) }
     override fun resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {

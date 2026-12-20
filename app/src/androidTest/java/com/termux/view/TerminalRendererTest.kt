@@ -16,9 +16,9 @@ import com.briqt.moke.core.uniffi.VtMutation
 import com.briqt.moke.terminal.FontRepository
 import com.briqt.moke.terminal.LocalFrames
 import com.briqt.moke.terminal.TerminalGlyphs
+import com.briqt.moke.terminal.TerminalPalette
 import com.briqt.moke.terminal.VtFrame
 import com.termux.terminal.DrawSource
-import com.termux.terminal.TerminalColors
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.coroutines.resume
@@ -746,10 +746,10 @@ class TerminalRendererTest {
 
         fun palette(foreground: Int, background: Int) {
             paper = background
-            colors = TerminalColors.COLOR_SCHEME.mDefaultColors.clone().apply {
-                this[256] = foreground
-                this[257] = background
-                this[258] = FG
+            colors = TerminalPalette.defaultColors().apply {
+                this[TerminalPalette.FOREGROUND_INDEX] = foreground
+                this[TerminalPalette.BACKGROUND_INDEX] = background
+                this[TerminalPalette.CURSOR_INDEX] = FG
             }.toList()
         }
 

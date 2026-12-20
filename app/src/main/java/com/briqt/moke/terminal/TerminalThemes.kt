@@ -1,7 +1,102 @@
 package com.briqt.moke.terminal
 
-import com.termux.terminal.TerminalColors
-import java.util.Properties
+import kotlin.math.sqrt
+
+/**
+ * 259-entry terminal color palette:
+ * - indices 0..15: 16 ANSI colors from the active theme
+ * - indices 16..231: 6x6x6 xterm RGB color cube with channel levels 00/5f/87/af/d7/ff
+ * - indices 232..255: 24-step grayscale ramp (8 + 10 * i)
+ * - index 256: default foreground
+ * - index 257: default background
+ * - index 258: cursor color chosen from background HSP brightness (< 130 -> white, else black)
+ */
+object TerminalPalette {
+    const val SIZE = 259
+    const val FOREGROUND_INDEX = 256
+    const val BACKGROUND_INDEX = 257
+    const val CURSOR_INDEX = 258
+
+    private const val BLACK = 0xFF000000.toInt()
+    private const val WHITE = 0xFFFFFFFF.toInt()
+    private const val BRIGHTNESS_THRESHOLD = 130.0
+    private val CUBE_LEVELS = intArrayOf(0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF)
+
+    private val defaultTable: IntArray = build(TerminalThemes.all.first())
+
+    @Volatile
+    private var active: IntArray = defaultTable
+
+    /** Returns a fresh copy of the built-in default 259-color palette. */
+    @JvmStatic
+    fun defaultColors(): IntArray = defaultTable.copyOf()
+
+    /** Returns a fresh copy of the currently active 259-color palette. */
+    @JvmStatic
+    fun current(): IntArray = active.copyOf()
+
+    /** Returns an immutable snapshot of the currently active 259-color palette. */
+    fun snapshot(): List<Int> = active.toList()
+
+    /** Computes the 259-color ARGB table for [scheme]. */
+    fun build(scheme: TermColorScheme): IntArray {
+        require(scheme.ansi.size == 16) { "Expected 16 ANSI colors, got ${scheme.ansi.size}" }
+        val table = IntArray(SIZE)
+        for (i in 0 until 16) {
+            table[i] = parseHexColor(scheme.ansi[i])
+        }
+        var index = 16
+        for (r in CUBE_LEVELS) {
+            for (g in CUBE_LEVELS) {
+                for (b in CUBE_LEVELS) {
+                    table[index++] = packOpaqueRgb(r, g, b)
+                }
+            }
+        }
+        for (step in 0 until 24) {
+            val level = 8 + 10 * step
+            table[index++] = packOpaqueRgb(level, level, level)
+        }
+        val foreground = parseHexColor(scheme.fg)
+        val background = parseHexColor(scheme.bg)
+        table[FOREGROUND_INDEX] = foreground
+        table[BACKGROUND_INDEX] = background
+        table[CURSOR_INDEX] = cursorForBackground(background)
+        return table
+    }
+
+    /** Activates [scheme] as the global default palette for new and reset terminals. */
+    fun apply(scheme: TermColorScheme) {
+        active = build(scheme)
+    }
+
+    internal fun cursorForBackground(background: Int): Int {
+        val r = (background ushr 16) and 0xFF
+        val g = (background ushr 8) and 0xFF
+        val b = background and 0xFF
+        val brightness = sqrt(0.241 * r * r + 0.691 * g * g + 0.068 * b * b)
+        return if (brightness < BRIGHTNESS_THRESHOLD) WHITE else BLACK
+    }
+
+    internal fun replaceForTest(colors: IntArray) {
+        require(colors.size == SIZE) { "Expected $SIZE colors, got ${colors.size}" }
+        active = colors.copyOf()
+    }
+
+    private fun packOpaqueRgb(r: Int, g: Int, b: Int): Int =
+        BLACK or (r shl 16) or (g shl 8) or b
+
+    private fun parseHexColor(hex: String): Int {
+        require(hex.length == 7 && hex[0] == '#') { "Expected #RRGGBB color, got $hex" }
+        var rgb = 0
+        for (i in 1..6) {
+            val digit = Character.digit(hex[i], 16)
+            require(digit >= 0) { "Invalid hex digit in $hex" }
+            rgb = (rgb shl 4) or digit
+        }
+        return BLACK or rgb
+    }
+}
 
 /**
  * 终端配色方案：16 个 ANSI 色 + 前景/背景 + 一个 UI accent（均为 #rrggbb）。
@@ -22,11 +117,7 @@ data class TermColorScheme(
      * 终端是长时间盯着看的正文区，彩色光标会一直抢眼（试过朱砂，太突兀）。
      */
     fun applyToTerminal() {
-        val p = Properties()
-        p["foreground"] = fg
-        p["background"] = bg
-        ansi.forEachIndexed { i, c -> p["color$i"] = c }
-        TerminalColors.COLOR_SCHEME.updateWith(p)
+        TerminalPalette.apply(this)
     }
 }
 
