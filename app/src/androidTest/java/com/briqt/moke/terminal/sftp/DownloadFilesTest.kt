@@ -62,6 +62,8 @@ class DownloadFilesTest {
                         assertEquals(bytes.size, Os.write(fd, bytes, 0, bytes.size))
                         if (answer.syncable) Os.fsync(fd)
                     }
+                    // An interrupted attempt drains without receiving a normal finish request.
+                    if (!append && answer.seekable) withTimeout(5_000) { copies.drain(root) }
                     if (answer.adapted) withTimeout(5_000) {
                         assertEquals(HostAnswer.Done, copies.finish(root, id, false))
                         assertEquals(HostAnswer.Done, copies.finish(root, id, true))

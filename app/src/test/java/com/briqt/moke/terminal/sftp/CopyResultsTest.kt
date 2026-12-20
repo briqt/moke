@@ -16,6 +16,30 @@ import org.junit.Test
 
 class CopyResultsTest {
     @Test(timeout = 15_000)
+    fun aRetainedDescriptorReportsErrorsOnceAndClosesOnInterruption(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val copies = CopyResults()
+            copies.register(1u, emptySet())
+            var closed = 0
+            var checked = 0
+            val descriptor = java.io.Closeable { closed++ }
+            assertTrue(copies.retain(1u, 2u, descriptor) { checked++; throw IOException() })
+            repeat(2) {
+                assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(1u, 2u, false))
+            }
+            assertEquals(HostAnswer.Done, copies.finish(1u, 2u, true))
+            assertEquals(1, checked)
+            assertEquals(1, closed)
+            assertTrue(copies.retain(1u, 3u, descriptor) { checked++ })
+            copies.drain(1u)
+            assertEquals(2, closed)
+            copies.forget(1u).forEach { it.close() }
+            assertEquals(2, closed)
+            assertFalse(copies.retain(1u, 4u, descriptor) { checked++ })
+        }
+    }
+
+    @Test(timeout = 15_000)
     fun aClippingProviderCannotAcknowledgeAnOversizedDownload(): Unit = runBlocking {
         withTimeout(10_000) {
             val copies = CopyResults()

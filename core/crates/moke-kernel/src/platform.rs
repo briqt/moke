@@ -107,7 +107,7 @@ pub enum HostRequest {
     },
     /// Ask the host to pass the terminal command barrier before an automatic insert.
     AttachSettle,
-    /// The result of the copy behind an adapted descriptor, once it ended.
+    /// The provider result after the kernel has closed its descriptor.
     FileFinish {
         resource: u64,
         ack: bool,
@@ -178,7 +178,7 @@ pub enum HostAnswer {
         token: u64,
         seekable: bool,
         syncable: bool,
-        /// A pipe the host copies through; its result comes with a finish.
+        /// Requires a host finish receipt for a copy or a retained error channel.
         adapted: bool,
         size: Option<u64>,
         modified: Option<i64>,

@@ -79,7 +79,7 @@ internal class AttachmentSources(private val context: Context, private val scope
 
 /** A copy holds one worker until both streams close. Its receipt lives until acknowledgement. */
 internal class CopyResults {
-    private class Copy(val input: InputStream, val output: OutputStream) {
+    private class Copy(val streams: List<Closeable>, val receipt: Lazy<HostAnswer>? = null) {
         val result = CompletableDeferred<HostAnswer>()
     }
     private class Batch(val allowed: Set<String>) {
@@ -110,13 +110,32 @@ internal class CopyResults {
         }
     }
 
+    // Keep the provider's close/error channel while the kernel owns a duplicate
+    // of the same open file. Finish and drain share one close and one receipt.
+    @Synchronized fun retain(root: ULong, id: ULong, provider: Closeable, checkProvider: () -> Unit): Boolean {
+        val batch = roots[root] ?: return false
+        if (batch.pending.size >= 16 || id in batch.pending) return false
+        val receipt = lazy {
+            try {
+                provider.use { checkProvider() }
+                HostAnswer.Done
+            } catch (_: SecurityException) {
+                HostAnswer.Refused(LocalRefusal.DENIED)
+            } catch (_: Exception) {
+                HostAnswer.Refused(LocalRefusal.UNREADABLE)
+            }
+        }
+        batch.pending[id] = Copy(listOf(Closeable { receipt.value }), receipt)
+        return true
+    }
+
     @Synchronized fun start(
         root: ULong, id: ULong, input: InputStream, output: OutputStream,
         declaredLength: Long = -1L, outputCapacity: Long = -1L, checkSource: () -> Unit = {},
     ): Boolean {
         val batch = roots[root] ?: return false
         if (batch.pending.size >= 16 || id in batch.pending || !slots.tryAcquire()) return false
-        val copy = Copy(input, output)
+        val copy = Copy(listOf(output, input))
         batch.pending[id] = copy
         try {
             workers.execute {
@@ -151,16 +170,17 @@ internal class CopyResults {
     }
 
     suspend fun finish(root: ULong, id: ULong, ack: Boolean): HostAnswer {
-        val result = synchronized(this) {
+        val entry = synchronized(this) {
             val pending = roots[root]?.pending
             val copy = pending?.get(id)
             if (ack) {
                 if (copy?.result?.isCompleted == true) pending.remove(id)
                 return HostAnswer.Done
             }
-            copy?.result
-        }
-        return result?.await() ?: HostAnswer.Refused(LocalRefusal.OTHER)
+            copy
+        } ?: return HostAnswer.Refused(LocalRefusal.OTHER)
+        entry.receipt?.let { entry.result.complete(it.value) }
+        return entry.result.await()
     }
 
     /** A cancelled transfer still owns the destination until its copy worker exits. */
@@ -168,7 +188,12 @@ internal class CopyResults {
         val pending = synchronized(this@CopyResults) { roots[root]?.pending?.values?.toList().orEmpty() }
         for (copy in pending) {
             if (!copy.result.isCompleted) {
-                for (stream in listOf(copy.output, copy.input)) launch(Dispatchers.IO) { runCatching { stream.close() } }
+                val receipt = copy.receipt
+                if (receipt != null) {
+                    launch(Dispatchers.IO) { copy.result.complete(receipt.value) }
+                } else {
+                    for (stream in copy.streams) launch(Dispatchers.IO) { runCatching { stream.close() } }
+                }
             }
         }
         for (copy in pending) copy.result.await()
@@ -176,5 +201,5 @@ internal class CopyResults {
 
     @Synchronized fun forget(root: ULong): List<Closeable> = roots.remove(root)?.pending?.values.orEmpty()
         .filter { it.result.complete(HostAnswer.Refused(LocalRefusal.OTHER)) }
-        .flatMap { listOf(it.output, it.input) }
+        .flatMap { it.streams }
 }

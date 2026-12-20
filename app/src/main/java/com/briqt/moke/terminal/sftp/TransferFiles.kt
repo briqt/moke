@@ -3,6 +3,7 @@ package com.briqt.moke.terminal.sftp
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import com.briqt.moke.MokeApplication
@@ -115,9 +116,20 @@ internal class DownloadFiles(
         var transferred = false
         try {
             val descriptor = asset.parcelFileDescriptor
-            val regular = !descriptor.canDetectErrors() && asset.startOffset == 0L && asset.declaredLength < 0 &&
+            val monitored = descriptor.canDetectErrors()
+            val regular = (!monitored || target.authority == MediaStore.AUTHORITY) &&
+                asset.startOffset == 0L && asset.declaredLength < 0 &&
                 OsConstants.S_ISREG(Os.fstat(descriptor.fileDescriptor).st_mode)
-            val fd = if (regular) {
+            val fd = if (regular && monitored) {
+                // Detaching the provider's own descriptor would discard its close notification.
+                ParcelFileDescriptor.dup(descriptor.fileDescriptor).use { duplicate ->
+                    if (!copies.retain(root, id, asset) { descriptor.checkError() }) {
+                        return HostAnswer.Refused(LocalRefusal.BUSY)
+                    }
+                    transferred = true
+                    duplicate.detachFd()
+                }
+            } else if (regular) {
                 descriptor.detachFd().also { transferred = true }
             } else {
                 if (append) return HostAnswer.Refused(LocalRefusal.UNREADABLE)
@@ -136,7 +148,7 @@ internal class DownloadFiles(
                 }
             }
             hand(AutoCloseable { PlatformDescriptors.close(fd) })
-            return HostAnswer.File(id, fd, target.toString(), 0u, regular, regular, !regular, null, null)
+            return HostAnswer.File(id, fd, target.toString(), 0u, regular, regular, monitored || !regular, null, null)
         } finally {
             if (!transferred) asset.close()
         }

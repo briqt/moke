@@ -712,14 +712,18 @@ fn finished(
     }
 }
 
+// A host receipt can guard a direct file as well as a copy. Only the former
+// supports seeking and synchronizing writes on the actual destination.
+fn can_position(opened: &Opened) -> bool {
+    opened.seekable && (!opened.adapted || opened.syncable)
+}
+
 // Sample and position the same descriptor used for the subsequent copy.
 fn position(opened: &Opened, length: i64, plan: &TransferPlan) -> ResultOf<Vec<u8>> {
     use std::os::unix::fs::FileExt;
     let mut fd = opened.descriptor.file();
-    if !opened.seekable
-        || opened.adapted
-        || fd.metadata().map_err(|_| confirm())?.len() != length as u64
-    {
+    let metadata = fd.metadata().map_err(|_| confirm())?;
+    if !can_position(opened) || !metadata.is_file() || metadata.len() != length as u64 {
         return Err(confirm());
     }
     let offset = plan.offset as u64;
@@ -1346,7 +1350,7 @@ impl Attempt<'_> {
             e.row.modified = source.modified;
             e.row.uid = source.uid;
             e.row.gid = source.gid;
-            e.row.append = output.seekable && !output.adapted;
+            e.row.append = can_position(&output);
         })?;
         self.destination().await?;
         if !remote

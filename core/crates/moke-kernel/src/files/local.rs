@@ -278,7 +278,7 @@ pub struct Opened {
     pub token: u64,
     pub seekable: bool,
     pub syncable: bool,
-    /// A pipe the host copies through; its result comes with a finish.
+    /// Requires a host finish receipt for a copy or a retained error channel.
     pub adapted: bool,
     pub size: Option<u64>,
     pub modified: Option<i64>,

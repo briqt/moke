@@ -58,6 +58,7 @@ enum Change {
     None,
     Swap,
     ShortOutput,
+    CloseError,
     NewSource,
     SameAttributes,
     Replace,
@@ -278,20 +279,20 @@ impl Fixture {
                                 token: 0,
                                 seekable: change != Change::ShortOutput,
                                 syncable: change != Change::ShortOutput,
-                                adapted: change == Change::ShortOutput,
+                                adapted: matches!(change, Change::ShortOutput | Change::CloseError),
                                 size: None,
                                 modified: None,
                             }
                         }
                         HostRequest::FileFinish { ack: false, .. }
-                            if change == Change::ShortOutput =>
+                            if matches!(change, Change::ShortOutput | Change::CloseError) =>
                         {
                             Answer::Refused {
                                 reason: crate::files::LocalRefusal::Unreadable,
                             }
                         }
                         HostRequest::FileFinish { ack: true, .. }
-                            if change == Change::ShortOutput =>
+                            if matches!(change, Change::ShortOutput | Change::CloseError) =>
                         {
                             Answer::Done
                         }
@@ -347,6 +348,41 @@ async fn unknown_final_length_cannot_hide_a_refused_download_copy() {
                 kind: crate::files::LocalRefusal::Unreadable,
             }))
         ));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn seekable_downloads_still_require_the_provider_receipt() {
+    bounded(async {
+        for resume in [false, true] {
+            let f = Fixture::new();
+            let mut row = f.task(false);
+            f.fs.file("/item", b"abcd");
+            if resume {
+                fs::write(&f.path, b"ab").unwrap();
+                row.uri = f.path.display().to_string();
+                row.done = 2;
+                row.size = Some(4);
+                row.modified = Some(100);
+                row.verified = true;
+            }
+            let (job, owner) = f.start(row);
+            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let result = f
+                .drive(Change::CloseError, f.attempt(&job, &owner).download(&*conn))
+                .await;
+            assert_eq!(fs::read(&f.path).unwrap(), b"abcd");
+            assert!(matches!(
+                result,
+                Err(Error::File(FileError::Local {
+                    kind: crate::files::LocalRefusal::Unreadable,
+                }))
+            ));
+            assert!(f.files.snapshot(1).unwrap().rows[0].append);
+        }
     })
     .await;
 }
