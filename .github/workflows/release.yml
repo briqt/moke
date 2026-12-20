@@ -17,6 +17,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate release metadata and extract notes
+        run: python3 -I scripts/release-metadata.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Set up JDK 25
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -28,17 +31,6 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
-
-      - name: Validate release metadata
-        run: |
-          TAG="${{ github.ref_name }}"
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] \
-            || { echo "❌ 非法版本标签：$TAG"; exit 1; }
-          EXPECTED_VERSION="${TAG#v}"
-          ACTUAL_VERSION="$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)"
-          [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] \
-            || { echo "❌ tag=$EXPECTED_VERSION，但 versionName=$ACTUAL_VERSION"; exit 1; }
-          echo "✅ release metadata: versionName=$ACTUAL_VERSION"
 
       # mosh native 产物（GPLv3 二进制不入库）——发布包必须自行构建，否则 APK 缺 libmosh-client.so，
       # 选 mosh 协议会因缺 native 库而不可用。见 scripts/build-mosh-native.sh。
@@ -79,6 +71,9 @@ jobs:
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Core layering
+        run: python3 -I scripts/verify-core-layering.py
+
       - name: Compare independently rebuilt core library, Kotlin bindings and notices
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/verify-core-distribution.sh rebuild
 
@@ -97,11 +92,8 @@ jobs:
 
       - name: Build mosh native (arm64-v8a)
         run: |
-          NDK_DIR="$ANDROID_HOME/ndk/30.0.16248370"
-          [ -d "$NDK_DIR" ] || NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/30.* 2>/dev/null | sort -V | tail -1)"
-          [ -d "$NDK_DIR" ] || NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
-          echo "Using NDK: $NDK_DIR"
-          export ANDROID_NDK="$NDK_DIR"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          grep -Fxq 'Pkg.Revision = 30.0.16248370' "$ANDROID_NDK_HOME/source.properties"
           bash scripts/build-mosh-native.sh arm64-v8a
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
@@ -164,20 +156,6 @@ jobs:
         with:
           subject-path: dist/moke-*.apk
 
-      - name: Extract changelog section
-        id: changelog
-        run: |
-          TAG="${{ github.ref_name }}"; VER="${TAG#v}"
-          # 抽出 CHANGELOG.md 里 "## [x.y.z]" 到下一个 "## [" 之间的内容；抽不到就留空（下游回退到静态说明）。
-          awk -v ver="$VER" '
-            $0 ~ "^## \\[" ver "\\]" {flag=1; next}
-            flag && /^## \[/ {exit}
-            flag {print}
-          ' CHANGELOG.md > /tmp/section.md || true
-          if [ -s /tmp/section.md ]; then echo "found=true" >> "$GITHUB_OUTPUT"; else echo "found=false" >> "$GITHUB_OUTPUT"; fi
-          { echo 'body<<CHANGELOG_EOF'; cat /tmp/section.md; echo 'CHANGELOG_EOF'; } >> "$GITHUB_OUTPUT"
-          echo "--- 提取结果 ---"; cat /tmp/section.md
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
@@ -187,5 +165,4 @@ jobs:
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           generate_release_notes: false
           files: dist/moke-*.apk
-          body: |
-            ${{ steps.changelog.outputs.body }}
+          body_path: ${{ runner.temp }}/release-notes.md
