@@ -1447,6 +1447,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn each_page_job_keeps_its_previous_retry_rule() {
+        crate::files::fake::bounded(check_retry_rules()).await;
+    }
+
+    async fn check_retry_rules() {
         let Harness {
             fs, page, local, ..
         } = harness();
@@ -1556,6 +1560,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn leaving_a_read_never_leaks_a_handle() {
+        crate::files::fake::bounded(check_read_cleanup()).await;
+    }
+
+    async fn check_read_cleanup() {
         let Harness {
             fs, page, local, ..
         } = harness();
@@ -1628,6 +1636,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn closing_during_a_save_reports_each_stage_as_the_save_does() {
+        crate::files::fake::bounded(close_during_save()).await;
+    }
+
+    async fn close_during_save() {
         let stages = [
             SaveResult::NotWritten {
                 stage: SaveStage::Write,
@@ -1706,6 +1718,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn delete_is_post_order_bounded_and_never_follows_links() {
+        crate::files::fake::bounded(delete_tree()).await;
+    }
+
+    async fn delete_tree() {
         let Harness { fs, page, .. } = harness();
         fs.dir("/etc");
         fs.file("/etc/passwd", b"x");
@@ -1853,6 +1869,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_closed_page_finishes_every_accepted_change() {
+        crate::files::fake::bounded(close_with_queued_changes()).await;
+    }
+
+    async fn close_with_queued_changes() {
         let Harness {
             fs, owner, page, ..
         } = harness();
@@ -1915,6 +1935,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_reader_that_leaves_lets_go_of_its_dial_and_its_permit_wait() {
+        crate::files::fake::bounded(cancel_reader()).await;
+    }
+
+    async fn cancel_reader() {
         let Harness {
             fs,
             page,
@@ -1984,6 +2008,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_text_that_grows_moves_to_disk_and_one_past_its_limit_is_never_named() {
+        crate::files::fake::bounded(grow_text()).await;
+    }
+
+    async fn grow_text() {
         let Harness {
             fs, page, local, ..
         } = harness();
@@ -2053,6 +2081,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_requester_that_left_is_seen_before_the_job_steps_again() {
+        crate::files::fake::bounded(leave_during_read()).await;
+    }
+
+    async fn leave_during_read() {
         let Harness {
             fs, page, local, ..
         } = harness();
@@ -2110,6 +2142,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_result_nobody_takes_retires_the_connection() {
+        crate::files::fake::bounded(leave_after_result()).await;
+    }
+
+    async fn leave_after_result() {
         let Harness { fs, page, .. } = harness();
         page.connect().await.unwrap();
         fs.file("/home/u/t.log", b"line\n");
@@ -2128,6 +2164,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_requester_that_left_is_not_retried_for() {
+        crate::files::fake::bounded(leave_before_retry()).await;
+    }
+
+    async fn leave_before_retry() {
         let Harness { fs, page, .. } = harness();
         page.connect().await.unwrap();
         fs.file("/home/u/t.log", b"line\n");
@@ -2147,6 +2187,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_large_listing_yields_while_it_is_converted() {
+        crate::files::fake::bounded(count_listing_polls()).await;
+    }
+
+    async fn count_listing_polls() {
         let Harness { fs, page, .. } = harness();
         fs.dir("/home/u/big");
         // Names a listing filters out still count toward the budget.
@@ -2169,6 +2213,7 @@ mod tests {
         let mut polls = 0;
         let entries = loop {
             polls += 1;
+            assert!(polls <= 3, "listing failed to complete in three polls");
             if let std::task::Poll::Ready(result) = listing
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))

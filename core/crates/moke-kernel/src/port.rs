@@ -49,7 +49,7 @@ pub struct Closed;
 #[cfg(feature = "vt")]
 pub(crate) const FRAME_BUDGET: usize = 128 << 20;
 
-const SLOTS: usize = 128;
+pub(crate) const SLOTS: usize = 128;
 const QUEUE: usize = 64;
 const MAX_TITLE: usize = 4096;
 

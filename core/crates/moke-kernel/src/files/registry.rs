@@ -213,6 +213,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_lost_admission_is_taken_over_by_its_root() {
+        crate::files::fake::bounded(recover_admission()).await;
+    }
+
+    async fn recover_admission() {
         let files = Registry::default();
         // Admission ran and work started, but its receipt never arrived.
         let owner = files.admit(root(1), Kind::Page).unwrap();
@@ -283,7 +287,10 @@ mod tests {
             panic!()
         };
         kept.finish(1, 7);
-        assert_eq!(waiter.await.unwrap(), 7);
+        let result = tokio::time::timeout(Duration::from_secs(10), waiter)
+            .await
+            .expect("duplicate request never received its result");
+        assert_eq!(result.unwrap(), 7);
         assert!(matches!(kept.claim(1), Claim::Done(7)));
         assert!(matches!(kept.outcome(1), Some(Claim::Done(7))));
         for serial in 2..=RETAINED as u64 {

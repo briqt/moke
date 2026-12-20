@@ -502,6 +502,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_descriptor_has_exactly_one_owner() {
+        crate::files::fake::bounded(check_handoffs()).await;
+    }
+
+    async fn check_handoffs() {
         let port = Port::start(
             &Handle::current(),
             12,
@@ -665,6 +669,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_created_file_comes_back_through_its_own_request() {
+        crate::files::fake::bounded(create_through_host()).await;
+    }
+
+    async fn create_through_host() {
         let port = Port::start(
             &Handle::current(),
             12,
@@ -713,6 +721,7 @@ mod tests {
             }
         });
         let (ours, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
         let fd = std::os::fd::AsRawFd::as_raw_fd(&ours);
         let handed = HostFd::from(OwnedFd::from(ours));
         let id = host(&port, &mut seen, |id, request| {

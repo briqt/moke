@@ -21,6 +21,13 @@ use std::{
 };
 use tokio::sync::watch;
 
+/// Bounds the whole scenario, including any wait that precedes an assertion.
+pub(super) async fn bounded(scenario: impl Future<Output = ()>) {
+    tokio::time::timeout(std::time::Duration::from_secs(120), scenario)
+        .await
+        .expect("file scenario did not finish");
+}
+
 pub(crate) const HOME: &str = "/home/u";
 pub(crate) const UID: u32 = 1000;
 pub(crate) const NO_SUCH_FILE: u32 = 2;
@@ -173,9 +180,13 @@ impl Fs {
     /// Waits until `op` was entered `count` times.
     pub(crate) async fn entered(&self, op: &'static str, count: usize) {
         let mut entered = self.entered.subscribe();
-        let _ = entered
-            .wait_for(|e| e.get(op).copied().unwrap_or(0) >= count)
-            .await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            entered.wait_for(|e| e.get(op).copied().unwrap_or(0) >= count),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("never reached {op} call {count}"))
+        .expect("file system stopped");
     }
     pub(crate) fn connector(self: &Arc<Self>) -> FakeConnector {
         FakeConnector(self.clone())

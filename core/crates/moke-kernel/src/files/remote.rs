@@ -454,6 +454,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn closing_during_connect_closes_a_late_connection_once() {
+        crate::files::fake::bounded(revoke_during_connect()).await;
+    }
+
+    async fn revoke_during_connect() {
         let fs = Fs::new();
         fs.hold("connect");
         let owner = Owner::default();
@@ -506,7 +510,7 @@ mod tests {
 
     enum AfterPrompt {
         Proceed,
-        Wait,
+        Wait(Arc<tokio::sync::Notify>),
         Fail,
     }
 
@@ -526,9 +530,10 @@ mod tests {
             platform
                 .credentials(Hop::Target, Box::new(|| false))
                 .await?;
-            match self.after {
+            match &self.after {
                 AfterPrompt::Proceed => Ok(()),
-                AfterPrompt::Wait => {
+                AfterPrompt::Wait(shown) => {
+                    shown.notify_one();
                     let _ = halt.wait_for(|v| *v).await;
                     Err(SshError::Cancelled)
                 }
@@ -728,6 +733,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn each_dial_settles_its_own_approval() {
+        crate::files::fake::bounded(check_dial_approvals()).await;
+    }
+
+    async fn check_dial_approvals() {
         let port = Port::start(
             &tokio::runtime::Handle::current(),
             11,
@@ -774,8 +783,9 @@ mod tests {
         assert!(!port.dismiss_approval(first.owner));
 
         // A dismissal halts only the dial whose prompt it answers.
+        let shown = Arc::new(tokio::sync::Notify::new());
         let waiting = tokio::spawn({
-            let dialer = dialer(AfterPrompt::Wait);
+            let dialer = dialer(AfterPrompt::Wait(shown.clone()));
             async move {
                 dialer
                     .connect(Owner::default(), Stop::default())
@@ -783,12 +793,8 @@ mod tests {
                     .err()
             }
         });
-        let second = loop {
-            if let Some(id) = host.lock().unwrap().prompts.get(1).copied() {
-                break id;
-            }
-            tokio::task::yield_now().await;
-        };
+        shown.notified().await;
+        let second = host.lock().unwrap().prompts[1];
         assert!(!port.dismiss_approval(first.owner));
         assert!(!waiting.is_finished());
         assert!(port.dismiss_approval(second.owner));
@@ -808,12 +814,10 @@ mod tests {
         // A requester that leaves stops its dial, which still settles its prompt.
         let (leave, left) = watch::channel(false);
         let leaving = tokio::spawn({
-            let dialer = dialer(AfterPrompt::Wait);
+            let dialer = dialer(AfterPrompt::Wait(shown.clone()));
             async move { dialer.connect(Owner::default(), Stop::on(left)).await.err() }
         });
-        while host.lock().unwrap().prompts.len() < 3 {
-            tokio::task::yield_now().await;
-        }
+        shown.notified().await;
         leave.send_replace(true);
         let stopped = tokio::time::timeout(Duration::from_secs(60), leaving)
             .await
@@ -853,7 +857,7 @@ mod tests {
             serial: 2,
         };
         let mut waiting = Vec::new();
-        loop {
+        for _ in 0..=crate::port::SLOTS {
             let (admitted, admission) = tokio::sync::oneshot::channel();
             let mut asking = tokio::spawn({
                 let port = port.clone();
@@ -873,6 +877,10 @@ mod tests {
                 }
             }
         }
+        assert!(
+            waiting.len() <= crate::port::SLOTS,
+            "table never refused a request"
+        );
         let refused = dialer(AfterPrompt::Fail)
             .connect(Owner::default(), Stop::default())
             .await
