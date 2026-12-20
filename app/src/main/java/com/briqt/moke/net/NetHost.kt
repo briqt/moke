@@ -121,8 +121,16 @@ internal class NetHost(
 ) {
     private val files by lazy { IdentityFiles(home().toPath()) }
     private val paths = Dispatchers.IO.limitedParallelism(1)
+    private class SnapshotUnavailable(cause: Throwable) : IOException("Interface snapshot unavailable", cause)
+
     private val initialized by lazy {
-        bridge.initialize(snapshot())
+        // Throwing leaves the lazy value unset for the next request.
+        val initial = try {
+            snapshot()
+        } catch (failure: Throwable) {
+            throw SnapshotUnavailable(failure)
+        }
+        bridge.initialize(initial)
         observe {
             scope.launch(paths) {
                 runCatching { bridge.replaceInterfaces(snapshot()) }
@@ -141,6 +149,8 @@ internal class NetHost(
     suspend fun answer(instance: ULong, call: NetCall): NetReply = withContext(NetworkLanes.forCall(call)) {
         try {
             execute(instance, call)
+        } catch (_: SnapshotUnavailable) {
+            NetReply.NotExecuted
         } catch (_: InvalidIdentity) {
             NetReply.Error("""{"code":"INVALID_ARGUMENT","detail":"invalid network id"}""")
         } catch (failure: Throwable) {
@@ -156,7 +166,8 @@ internal class NetHost(
         when (call) {
             is NetCall.StartNode -> {
                 val dir = files.path("tailnet", call.network)
-                checkId(call.instance)
+                // The state callback uses the bridge instance as its directory name.
+                files.path("tailnet-state", call.instance, requireDirectory = true)
                 initialized.startNode(JSONObject()
                     .put("id", call.instance).put("dir", dir.toString())
                     .put("controlURL", call.control).put("hostname", call.hostname)
@@ -249,10 +260,10 @@ private class IdentityFiles(private val home: Path) {
         return dir
     }
 
-    fun path(name: String, id: String): Path {
+    fun path(name: String, id: String, requireDirectory: Boolean = false): Path {
         checkId(id)
         val path = directory(name).resolve(id)
-        check(attributes(path)?.isSymbolicLink != true)
+        attributes(path)?.let { check(!it.isSymbolicLink && (!requireDirectory || it.isDirectory)) }
         return path
     }
 

@@ -7,6 +7,8 @@ import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.ui.PreviewTestStorage
 import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
+import java.net.SocketException
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -84,6 +86,7 @@ class NetHostTest {
         val raw = """{ "code" : "BUSY", "detail":"hold" }"""
         override fun initialize(snapshot: String) {
             setups.incrementAndGet()
+            if (snapshot == "reject") throw SocketException()
             calls["init"] = snapshot
         }
         override fun replaceInterfaces(snapshot: String) { calls["interfaces"] = snapshot }
@@ -130,7 +133,10 @@ class NetHostTest {
         suspend fun ask(call: NetCall?): NetReply = (submit(call).await() as HostAnswer.Net).reply
     }
 
-    private fun withReader(test: suspend Reader.() -> Unit) {
+    private fun withReader(
+        snapshot: (Int) -> String = { "interfaces-$it" },
+        test: suspend Reader.() -> Unit,
+    ) {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         // There must be only one reader of the process ledger.
         finishTerminalApplication(timeoutMs = 20_000L)
@@ -149,7 +155,7 @@ class NetHostTest {
                         app, scope,
                         pathChanged = { bridge.notified.complete(bridge.calls["interfaces"].orEmpty()) },
                         bridge = bridge, home = { temporary.root },
-                        snapshot = { "interfaces-" + snapshots.incrementAndGet() },
+                        snapshot = { snapshot(snapshots.incrementAndGet()) },
                         observe = {
                             bridge.watchers.incrementAndGet()
                             bridge.changed = it
@@ -179,6 +185,65 @@ class NetHostTest {
                 }
             }
         }
+    }
+
+    @Test(timeout = 65_000)
+    fun aMissingFirstSnapshotLeavesStartupAvailable() = withReader(snapshot = { attempt ->
+        if (attempt == 1) throw SocketException()
+        "interfaces-$attempt"
+    }) {
+        val call = NetCall.StartNode("node", "node", "https://control.example", "device", "key")
+        assertEquals(NetReply.NotExecuted, ask(call))
+        assertEquals(1, port.entries.values.single().answers.get())
+        assertEquals(0, bridge.setups.get())
+        assertEquals(0, bridge.watchers.get())
+        assertTrue(bridge.calls.isEmpty())
+
+        assertEquals(NetReply.Done, ask(call))
+        assertEquals("interfaces-2", bridge.calls["init"])
+        assertEquals(1, bridge.setups.get())
+        assertEquals(1, bridge.watchers.get())
+        assertEquals("node", JSONObject(bridge.calls.getValue("node")).getString("id"))
+    }
+
+    @Test(timeout = 65_000)
+    fun theSameFailureInsideInitializationIsAnError() = withReader(snapshot = { "reject" }) {
+        assertEquals(NetReply.Error(NetHost.INTERNAL),
+            ask(NetCall.StartProxy("p", "https", "proxy.example", 443u, "u", "p", "")))
+        assertEquals(1, bridge.setups.get())
+        assertFalse(bridge.calls.containsKey("proxy"))
+    }
+
+    @Test(timeout = 65_000)
+    fun nodeStartupChecksTheStateCallbackDirectory() = withReader {
+        val call = NetCall.StartNode("instance", "network", "https://control.example", "device", "")
+        val parent = temporary.newFolder("tailnet-state")
+        val state = File(parent, "instance")
+        val adjacent = temporary.newFolder("other", "instance")
+        val saved = File(adjacent, "state").apply { writeText("unchanged") }
+
+        suspend fun rejected() {
+            assertTrue(ask(call) is NetReply.Error)
+            assertEquals(0, bridge.setups.get())
+            assertFalse(bridge.calls.containsKey("node"))
+            assertEquals("unchanged", saved.readText())
+        }
+
+        Files.createSymbolicLink(state.toPath(), adjacent.toPath())
+        rejected()
+        Files.delete(state.toPath())
+        state.writeText("not a directory")
+        rejected()
+        Files.delete(state.toPath())
+        Files.delete(parent.toPath())
+        Files.createSymbolicLink(parent.toPath(), adjacent.toPath().parent)
+        rejected()
+        Files.delete(parent.toPath())
+
+        assertTrue(state.mkdirs())
+        assertEquals(NetReply.Done, ask(call))
+        assertEquals(1, bridge.setups.get())
+        assertEquals("unchanged", saved.readText())
     }
 
     @Test(timeout = 65_000)
@@ -268,10 +333,10 @@ class NetHostTest {
         repeat(2) { assertEquals(NetReply.Done, ask(NetCall.StateDelete("node"))) }
         assertFalse(state.exists() || dir.exists())
         assertTrue(other.exists())
-        java.nio.file.Files.createSymbolicLink(dir.toPath(), other.toPath())
+        Files.createSymbolicLink(dir.toPath(), other.toPath())
         assertTrue(ask(NetCall.StateDelete("node")) is NetReply.Error)
         assertTrue(other.exists())
-        java.nio.file.Files.delete(dir.toPath())
+        Files.delete(dir.toPath())
         assertEquals(NetReply.Ids(listOf("node")), ask(NetCall.RetireList))
         repeat(2) { assertEquals(NetReply.Done, ask(NetCall.RetireClear("node"))) }
         val markers = File(temporary.root, "tailnet-retire")
