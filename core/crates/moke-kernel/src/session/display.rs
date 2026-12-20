@@ -179,6 +179,7 @@ pub struct Display {
     pub(crate) changed: watch::Sender<u64>,
     root: String,
     title: String,
+    drawn_title: u64,
     update: EngineUpdate,
     effects: Effects,
     pub(super) rejected_writes: u64,
@@ -231,6 +232,7 @@ impl Display {
             display_code: 0,
             exit: None,
             title: String::new(),
+            drawn_title: 0,
             effects: Effects::default(),
             rejected_writes: 0,
             port,
@@ -357,7 +359,10 @@ impl Display {
 
     pub(super) fn paint(&mut self, offer: crate::udp::Offer) -> moke_vt::Result<()> {
         offer.present(self.layout(), self.visible(), |delivery| {
-            if let Some(title) = delivery.title {
+            if let Some(title) = delivery.title
+                && title.revision > self.drawn_title
+            {
+                self.drawn_title = title.revision;
                 self.title = title.text.chars().take(1024).collect();
             }
             if delivery.missed.is_some() {
@@ -720,5 +725,150 @@ mod tests {
                 Write::Data(b"u2".to_vec(), Source::User),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn paint_uses_the_original_focus_and_separate_receipts() {
+        use moke_vt::engine::VtInput;
+        use moke_vt::replica::{Operation, Surface};
+        let exercise = async {
+            let mut display = Display::new(
+                &super::fake::seed(),
+                super::fake::port(),
+                watch::channel(0).0,
+            )
+            .unwrap();
+            display.stage = Stage::Ready;
+            let ctx = |epoch, visible| Context {
+                visible,
+                epoch,
+                ..Default::default()
+            };
+            display.context(ctx(1, true), 1).unwrap();
+            display.enter_drawn_mode().unwrap();
+            let cursor = |d: &Display| {
+                d.terminal
+                    .encode_input(
+                        d.update.encoding_revision,
+                        VtInput::Physical {
+                            key: "DPAD_UP".into(),
+                            modifiers: 0,
+                        },
+                    )
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(cursor(&display), b"\x1bOA");
+            let mut surface = Surface::new(Default::default(), 80, 24).unwrap();
+            surface
+                .commit(
+                    0,
+                    1,
+                    0,
+                    Some(1),
+                    [Operation::Draw(b"first\x1b]2;A\x07\x1b]52;c;eA==\x07")],
+                )
+                .unwrap();
+            let layout = display.layout();
+            let (control, offer, receipt) =
+                crate::udp::offered(surface.prepare(layout, false).unwrap().unwrap(), layout, 1);
+            display.presentation = Some(control);
+            display.context(ctx(2, false), 2).unwrap();
+            display.context(ctx(3, true), 3).unwrap();
+            display.paint(offer).unwrap();
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            let first = display.snapshot(0);
+            assert_eq!(first.title, "A");
+            assert!(
+                first.gap
+                    && first
+                        .update
+                        .events
+                        .iter()
+                        .all(|e| !matches!(e.effect, EngineEffect::Clipboard { .. }))
+            );
+            assert!(
+                display
+                    .terminal
+                    .transcript_text()
+                    .unwrap()
+                    .contains("first")
+            );
+            surface
+                .commit(
+                    1,
+                    2,
+                    1,
+                    Some(3),
+                    [Operation::Draw(b"second\x1b]2;B\x07\x1b]52;c;eQ==\x07")],
+                )
+                .unwrap();
+            let (control, offer, receipt) =
+                crate::udp::offered(surface.prepare(layout, false).unwrap().unwrap(), layout, 3);
+            display.presentation = Some(control);
+            for cols in [81, 80] {
+                display
+                    .control(Mutation::Resize {
+                        size: Size {
+                            cols,
+                            ..display.size
+                        },
+                        anchor: None,
+                    })
+                    .unwrap();
+            }
+            display.paint(offer).unwrap();
+            assert!(receipt.await.is_none());
+            let layout = display.layout();
+            let (control, offer, receipt) =
+                crate::udp::offered(surface.prepare(layout, false).unwrap().unwrap(), layout, 3);
+            display.presentation = Some(control);
+            display.paint(offer).unwrap();
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            let next = display.snapshot(first.through);
+            assert_eq!(next.title, "B");
+            assert!(
+                next.gap
+                    && next
+                        .update
+                        .events
+                        .iter()
+                        .all(|e| !matches!(e.effect, EngineEffect::Clipboard { .. }))
+            );
+            surface
+                .commit(
+                    2,
+                    3,
+                    2,
+                    Some(3),
+                    [Operation::Draw(b"third\x1b]2;\x07\x1b]52;c;eg==\x07")],
+                )
+                .unwrap();
+            let (control, offer, receipt) =
+                crate::udp::offered(surface.prepare(layout, false).unwrap().unwrap(), layout, 3);
+            display.presentation = Some(control);
+            display.paint(offer).unwrap();
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            let current = display.snapshot(next.through);
+            assert_eq!(current.title, "");
+            assert_eq!(current.update.events.len(), 1);
+            assert!(
+                matches!(&current.update.events[0].effect,EngineEffect::Clipboard{text,visibility_epoch:3,..} if text=="z")
+            );
+            let mut late = Surface::new(Default::default(), 80, 24).unwrap();
+            late.commit(0, 1, 0, Some(3), [Operation::Draw(b"\x1b]2;old\x07")])
+                .unwrap();
+            let (_, offer, receipt) =
+                crate::udp::offered(late.prepare(layout, false).unwrap().unwrap(), layout, 3);
+            display.paint(offer).unwrap();
+            assert!(receipt.await.is_some());
+            assert_eq!(display.snapshot(current.through).title, "");
+            display.queue = Writes::default();
+            display.render(b"\x1b[5n\x1b[6n".to_vec(), None).unwrap();
+            assert!(display.queue.take(display.context).is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(5), exercise)
+            .await
+            .unwrap();
     }
 }

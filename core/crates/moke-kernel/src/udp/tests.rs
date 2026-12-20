@@ -709,3 +709,27 @@ const P3_0: &[u8] = &[
     239, 185, 250, 180, 92, 129, 184, 239, 78, 211, 90, 15, 47, 144, 238, 171, 27, 158, 138, 188,
     246, 19, 235, 23, 14, 155, 92, 26, 229, 207, 194, 201, 109, 64, 63, 142, 83,
 ];
+
+#[tokio::test(start_paused = true)]
+async fn a_permanent_admission_error_wakes_the_reader() {
+    bounded(async {
+        let (pools, _socket, driver, mut client, _) = setup(None).await;
+        let scenario = async {
+            assert_eq!(
+                client
+                    .writer
+                    .send(Write::Keys(Zeroizing::new(vec![0; (1 << 20) + 1])))
+                    .await,
+                Err(Error::Limit)
+            );
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert!(matches!(
+                client.reader.next().await,
+                Event::Ended(Err(Error::Limit))
+            ));
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Limit));
+    })
+    .await;
+}

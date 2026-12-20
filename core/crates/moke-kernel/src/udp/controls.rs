@@ -274,3 +274,17 @@ impl Ports {
         }
     }
 }
+
+#[cfg(test)]
+impl Refresh {
+    pub(crate) fn test_request(id: u64) -> (Self, oneshot::Receiver<bool>) {
+        let (reply, rx) = oneshot::channel();
+        (
+            Self {
+                request: Request { id, path: id },
+                reply,
+            },
+            rx,
+        )
+    }
+}

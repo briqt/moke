@@ -171,7 +171,16 @@ impl Setup {
             let request = pending.request.id;
             let work = async {
                 loop {
+                    if !self.session.approved() {
+                        self.session.await_review().await;
+                    }
+                    if !self.session.approved() {
+                        return Err(NetCode::Cancelled);
+                    }
                     let grant = self.route.review().await?;
+                    if !self.session.approved() {
+                        continue;
+                    }
                     match lease.refresh_local(backend, request, grant.lineage).await {
                         Ok(0) | Err(NetCode::Timeout | NetCode::Busy) => {
                             // Replacement still in progress or its receipt was lost.
@@ -335,7 +344,10 @@ impl Launcher for Native {
                     _ => {}
                 }
             }
-            if setup.session.stopped() || tx.is_closed() {
+            let cancelled = setup.session.stopped()
+                || tx.is_closed()
+                || setup.session.resume.borrow().1 == Some(false);
+            if cancelled {
                 control.revoke();
             }
             #[cfg(test)]
@@ -353,7 +365,7 @@ impl Launcher for Native {
             let fail = setup.hooks.fail_after_open;
             #[cfg(not(test))]
             let fail = false;
-            if !fail {
+            if !fail && !cancelled {
                 let _ = tx.send(link);
             } else {
                 drop(link);
@@ -381,3 +393,6 @@ impl Launcher for Native {
         Box::pin(async move { rx.await.map_err(|_| unavailable()) })
     }
 }
+
+#[cfg(test)]
+mod tests;

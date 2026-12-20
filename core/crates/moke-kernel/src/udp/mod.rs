@@ -299,6 +299,11 @@ impl Driver {
         match self.peer.input(now, input) {
             Err(Error::Busy) => self.write = Some(entry),
             result => {
+                if let Err(error) = result
+                    && self.peer.phase() == Phase::Active
+                {
+                    self.peer.interrupt(error);
+                }
                 let _ = entry.reply.send(result);
             }
         }
@@ -584,10 +589,12 @@ impl Driver {
             if self.peer.phase() != Phase::Active && self.ports.draining.is_some() {
                 self.abandon_batch(now);
                 self.write = None;
-                if let Some(backend) = &mut self.backend {
-                    backend.pending = None;
-                }
                 self.ports.drain();
+            }
+            if self.peer.phase() != Phase::Active
+                && let Some(backend) = &mut self.backend
+            {
+                backend.pending = None;
             }
             let status = self.peer.status(now);
             self.ports.status.send_if_modified(|s| {
@@ -644,6 +651,9 @@ impl Driver {
                 }
                 self.admit(now);
                 drop(live);
+                if self.peer.phase() != phase {
+                    continue;
+                }
                 if self.blocked() {
                     delay = delay.min(self.peer.timer_ms(now).unwrap_or(0));
                 } else {
@@ -767,6 +777,37 @@ fn too_large(error: &io::Error) -> bool {
         90
     };
     error.raw_os_error() == Some(code)
+}
+
+#[cfg(test)]
+pub(crate) fn offered(
+    paint: moke_vt::replica::Paint,
+    layout: Layout,
+    epoch: u64,
+) -> (
+    Control,
+    Offer,
+    impl Future<Output = Option<moke_vt::replica::Confirmation>>,
+) {
+    let (ports, mut client) = Ports::new(layout);
+    client.control.view(layout, Some(epoch));
+    let guard = Owner::default().reserve_resource().unwrap();
+    let mut flight = ports.offer(paint, false, guard).unwrap();
+    let offer = client.reader.paint.try_recv().unwrap();
+    (client.control, offer, async move {
+        (&mut flight.reply).await.ok()
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_control() -> Control {
+    Ports::new(Layout {
+        cols: 80,
+        rows: 24,
+        epoch: 1,
+    })
+    .1
+    .control
 }
 
 #[cfg(test)]

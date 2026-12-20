@@ -1392,22 +1392,41 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn draining_stops_a_held_writer_and_rejects_the_queued_insert() {
+async fn draining_cancels_the_submit_return_and_rejects_the_queued_insert() {
     bounded(async {
         let port = port();
         let fake = Fake::new();
-        fake.hold(true);
         let session = open(&port, op(1), fake.connector()).await;
         until(&port, op(1), ready(op(1))).await;
         fake.wait_writes(1).await;
+        session
+            .turn(|d| {
+                assert_eq!(
+                    d.input(Input::Bytes(vec![30, b'.', 13]), Source::Submit),
+                    InputResult::Accepted
+                );
+            })
+            .await
+            .unwrap();
+        let writes = fake.wait_writes(2).await;
+        assert_eq!(writes[1], Write::Data(vec![30, b'.'], Source::Submit));
         let (tx, rx) = oneshot::channel();
         session
             .turn(move |d| {
-                d.insert = Some(tx);
-                assert_eq!(
-                    d.input(Input::Bytes(vec![30, b'.']), Source::Submit),
-                    InputResult::Accepted
+                let context = Context {
+                    visible: true,
+                    epoch: 1,
+                    ..Default::default()
+                };
+                d.context(context, 1).unwrap();
+                d.insert(
+                    moke_vt::engine::VtInput::Paste {
+                        text: "queued".into(),
+                    },
+                    context,
+                    tx,
                 );
+                assert!(d.insert.is_some());
             })
             .await
             .unwrap();
@@ -1424,10 +1443,44 @@ async fn draining_stops_a_held_writer_and_rejects_the_queued_insert() {
             })
             .await
             .unwrap();
+        tokio::time::advance(Duration::from_millis(100)).await;
         fake.end(None);
         until(&port, op(1), terminal(op(1))).await;
-        assert_eq!(fake.writes().len(), 1);
+        assert_eq!(fake.writes().len(), 2);
         finish(&port, op(1), &session).await;
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn both_terminal_outcomes_restore_local_modes_after_the_last_drawing() {
+    use moke_vt::replica::{Layout, Operation, Surface};
+    bounded(async {
+        for clean in [true,false] {
+            let port=port();
+            let fake=Fake::new();
+            let session=open(&port,op(1),fake.connector()).await;
+            until(&port,op(1),ready(op(1))).await;
+            let mut surface=Surface::new(Default::default(),80,24).unwrap();
+            surface.commit(0,1,0,Some(1),[Operation::Draw(b"last line\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?1004h\x1b[?2004h\x1b[?1h\x1b[8;7;31m")]).unwrap();
+            let layout=Layout {cols:80,rows:24,epoch:1};
+            let (control,offer,receipt)=crate::udp::offered(surface.prepare(layout,true).unwrap().unwrap(),layout,1);
+            session.turn(move |d| {d.presentation=Some(control);}).await.unwrap();
+            fake.push(Ok(Received::Draining));
+            fake.push(Ok(Received::Paint(offer)));
+            surface.confirm(receipt.await.unwrap()).unwrap();
+            assert_eq!(session.turn(|d|d.snapshot(0).update.mouse_mode).await.unwrap(),1000);
+            if clean { fake.push(Ok(Received::Ended{exit:None,client:Some(0)})); }
+            else {fake.push(Err(SshError::Io{kind:moke_ssh::IoKind::Other}));}
+            until(&port,op(1),terminal(op(1))).await;
+            let snap=session.turn(|d|d.snapshot(0)).await.unwrap();
+            assert!(snap.update.eof && !snap.update.focus_reporting);
+            assert_eq!((snap.update.mouse_mode,snap.update.mouse_format),(0,0));
+            assert_eq!(snap.routes[0],moke_vt::engine::VtScrollRoute::Local);
+            let shown=text(&session).await;
+            ordered(&shown,&["last line",if clean {"finished"} else {"interrupted"}]);
+            assert_eq!(shown.matches("last line").count(),1);
+            finish(&port,op(1),&session).await;
+        }
+    }).await;
 }
