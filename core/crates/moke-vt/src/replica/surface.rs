@@ -76,12 +76,20 @@ pub enum Operation<'a> {
     Echo(u64),
 }
 
+// The state that produced the rows can differ from the one that last
+// changed the cursor, pen or modes. These numbers identify row revisions
+// within one store; looking up a retired checkpoint is never necessary.
+#[derive(Clone, Copy)]
+struct RowOrigin {
+    revision: u64,
+    base: u64,
+    movement: Scroll,
+}
+
 struct Picture {
     grid: Arc<Checkpoint>,
     echo: u64,
-    // Aliases can outlive the number originally associated with a grid.
-    source: Weak<Checkpoint>,
-    movement: Scroll,
+    rows: RowOrigin,
 }
 
 type Pictures = BTreeMap<u64, Arc<Picture>>;
@@ -151,6 +159,7 @@ impl Effects {
 
 struct Accepted {
     number: u64,
+    row_revision: u64,
     grid: Arc<Checkpoint>,
     layout: Layout,
 }
@@ -201,8 +210,11 @@ impl Surface {
         let initial = Arc::new(Picture {
             grid,
             echo: 0,
-            source: Weak::new(),
-            movement: Scroll::None,
+            rows: RowOrigin {
+                revision: 0,
+                base: 0,
+                movement: Scroll::None,
+            },
         });
         let states = BTreeMap::from([(0, initial)]);
         let charge = budget.reserve(retained(&states, None, None)?)?;
@@ -282,19 +294,30 @@ impl Surface {
                 Operation::Echo(_) => unreachable!(),
             }
         }
-        let (grid, origin, movement) = if let Some(t) = &mut worker {
-            let scroll = if resized || erase.found {
+        let (grid, rows) = if let Some(t) = &mut worker {
+            // The decoded text is still live until publication. Charge its
+            // allocation before sizing either snapshot bytes or grid rows.
+            let held = clipboard.as_ref().map_or(0, String::capacity);
+            let limit = WORK_LIMIT.checked_sub(held).ok_or(Error::Limit)?;
+            let grid = Arc::new(t.freeze_with_limit(Some(&source.grid), limit)?);
+            let movement = if resized || erase.found {
                 Scroll::None
             } else {
                 Scroll::Observed(t.shift().saturating_sub(shift))
             };
-            (
-                Arc::new(t.freeze(Some(&source.grid))?),
-                Arc::downgrade(&source.grid),
-                scroll,
-            )
+            let rows =
+                if matches!(movement, Scroll::Observed(0)) && grid.rows() == source.grid.rows() {
+                    source.rows
+                } else {
+                    RowOrigin {
+                        revision: number,
+                        base: source.rows.revision,
+                        movement,
+                    }
+                };
+            (grid, rows)
         } else {
-            (source.grid.clone(), source.source.clone(), source.movement)
+            (source.grid.clone(), source.rows)
         };
         let mut next = self.states.clone();
         next.retain(|&n, _| n >= discard);
@@ -302,9 +325,8 @@ impl Surface {
             number,
             Arc::new(Picture {
                 grid: grid.clone(),
-                source: origin,
+                rows,
                 echo,
-                movement,
             }),
         );
         let usage = retained(&next, self.accepted.as_ref(), self.flight.as_ref())?;
@@ -435,8 +457,9 @@ impl Surface {
             let before = self.accepted.as_ref();
             let scroll = match before {
                 None => Scroll::None,
-                Some(a) if picture.source.ptr_eq(&Arc::downgrade(&a.grid)) => picture.movement,
-                Some(_) if matches!(picture.movement, Scroll::None) => Scroll::None,
+                Some(a) if a.row_revision == picture.rows.revision => Scroll::None,
+                Some(a) if a.row_revision == picture.rows.base => picture.rows.movement,
+                Some(_) if matches!(picture.rows.movement, Scroll::None) => Scroll::None,
                 Some(_) => Scroll::Infer,
             };
             let room = usize::from(self.effects.bell.is_some())
@@ -454,6 +477,7 @@ impl Surface {
             )?;
             target = Some(Accepted {
                 number: self.latest,
+                row_revision: picture.rows.revision,
                 grid: grid.clone(),
                 layout,
             });
@@ -795,7 +819,13 @@ mod tests {
 
     #[test]
     fn echo_and_retirement_do_not_make_an_erase_look_like_scroll() {
-        for (alias, erase) in [(true, true), (false, true), (true, false)] {
+        for (alias, erase, hide) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+            (true, false, true),
+        ] {
             let mut s = Surface::new(Budget::default(), 8, 4).unwrap();
             let mut t = term();
             s.commit(0, 1, 0, None, [Draw(b"A\r\nB\r\nC\r\nD")])
@@ -834,17 +864,39 @@ mod tests {
                 ],
             )
             .unwrap();
+            // Coalescing a cursor-only update must not turn a redraw into a scroll.
+            if hide {
+                s.commit(3, 4, 3, None, [Draw(b"\x1b[?25l")]).unwrap();
+            }
             let paint = s.prepare(GRID, false).unwrap().unwrap();
             s.deliver(paint, GRID, None, |d| {
                 submit(&mut t, d);
                 Ok(())
             })
             .unwrap();
+            assert_eq!(t.read_rows(t.version(), 0, 1).unwrap().visible, !hide);
             assert_eq!(t.history(), Ok(0));
             assert_eq!(
                 t.read_rows(t.version(), 0, 1).unwrap().rows[0].cells[0].text,
                 "B"
             );
+            if hide {
+                // A later mode change must preserve a real scroll as well.
+                s.commit(4, 5, 4, None, [Draw(b"\r\nF")]).unwrap();
+                s.commit(5, 6, 5, None, [Draw(b"\x1b[?25;2004h\x1b[31m")])
+                    .unwrap();
+                let paint = s.prepare(GRID, false).unwrap().unwrap();
+                s.deliver(paint, GRID, None, |d| {
+                    submit(&mut t, d);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(t.history(), Ok(1));
+                let f = t.read_rows(t.version(), -1, 1).unwrap();
+                assert_eq!(f.rows[0].cells[0].text, "B");
+                assert!(f.visible && f.modes.paste);
+                assert_eq!(super::super::Controls::read(&mut t).unwrap().pen.fg, 1);
+            }
         }
     }
 
@@ -910,6 +962,34 @@ mod tests {
         b.commit(0, 1, 0, None, [Echo(1)]).unwrap();
         drop((a, b));
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn freezing_a_large_grid_accounts_for_pending_clipboard_text() {
+        let budget = Budget::default();
+        let mut s = Surface::new(budget.clone(), 8, 4).unwrap();
+        s.commit(0, 1, 0, None, [Draw(b"old"), Echo(1)]).unwrap();
+        let old = s.states[&1].grid.clone();
+        let before = budget.used();
+        let command = format!("\x1b]52;c;{}\x07", "YWFh".repeat(131072));
+        assert_eq!(
+            s.commit(
+                1,
+                2,
+                1,
+                Some(1),
+                [Resize(300, 420), Draw(command.as_bytes()), Echo(2)]
+            ),
+            Err(Error::Limit)
+        );
+        assert_eq!((s.latest(), s.echo(), budget.used()), (1, 1, before));
+        assert!(Arc::ptr_eq(&old, &s.states[&1].grid));
+        assert!(!s.states.contains_key(&2));
+        assert!(s.effects.clipboard.is_none());
+        // The same grid fits on its own. Retry using the original base.
+        s.commit(1, 2, 1, None, [Resize(300, 420), Echo(2)])
+            .unwrap();
+        assert_eq!((s.latest(), s.echo()), (2, 2));
     }
 
     #[test]

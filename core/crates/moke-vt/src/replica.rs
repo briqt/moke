@@ -267,17 +267,15 @@ impl Replica {
     /// Freeze only at complete drawing boundaries. Reuse verified equal
     /// rows, including the last column's wide-character padding and wrap.
     pub fn freeze(&mut self, base: Option<&Checkpoint>) -> Result<Checkpoint> {
+        self.freeze_with_limit(base, WORK_LIMIT)
+    }
+
+    fn freeze_with_limit(&mut self, base: Option<&Checkpoint>, limit: usize) -> Result<Checkpoint> {
         if self.term.osc.is_some() || self.term.screen != (0, false) {
             return Err(Error::Unavailable);
         }
         let size = self.term.size;
         let controls = Controls::read(&mut self.term)?;
-        let encoded = self
-            .term
-            .native
-            .as_mut()
-            .ok_or(Error::Closed)?
-            .checkpoint(WORK_LIMIT)?;
         // Read a row at a time: precharge the row table, cells and
         // control blocks before materializing them. visit_row deducts
         // four bytes per scalar before the text allocation below.
@@ -288,9 +286,14 @@ impl Replica {
                 + size_of::<Row>()
                 + 2 * size_of::<usize>()
                 + cols * size_of::<Cell>());
-        let mut remaining = WORK_LIMIT
-            .checked_sub(encoded.len() + fixed)
-            .ok_or(Error::Limit)?;
+        let available = limit.checked_sub(fixed).ok_or(Error::Limit)?;
+        let encoded = self
+            .term
+            .native
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .checkpoint(available)?;
+        let mut remaining = available.checked_sub(encoded.len()).ok_or(Error::Limit)?;
         let mut rows = Vec::with_capacity(height);
         let engine = self.term.engine()?;
         let mut links = crate::native::Links::default();
