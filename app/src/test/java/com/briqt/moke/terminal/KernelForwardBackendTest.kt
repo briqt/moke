@@ -76,14 +76,68 @@ class KernelForwardBackendTest {
     private fun entry(generation: ULong, port: UShort, state: ForwardState = ForwardState.ACTIVE, to: ForwardTarget = wanted) =
         ForwardEntry(to, generation, port, state)
 
-    /** Runs a caller's tasks only when the test hands them out. */
-    private class Paused : CoroutineDispatcher() {
-        val tasks = Channel<Runnable>(Channel.UNLIMITED)
+    /** Holds a caller's tasks until the test runs them one by one, or releases them all on exit. */
+    private class Paused(
+        private val fallback: CoroutineDispatcher = Dispatchers.Default,
+    ) : CoroutineDispatcher() {
+        private val lock = Any()
+        private val pending = ArrayDeque<Pair<CoroutineContext, Runnable>>()
+        private var released = false
+        private val arrived = Channel<Unit>(Channel.CONFLATED)
+
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            tasks.trySend(block)
+            val delegate = synchronized(lock) {
+                if (released) {
+                    true
+                } else {
+                    pending.addLast(context to block)
+                    false
+                }
+            }
+            if (delegate) {
+                fallback.dispatch(context, block)
+            } else {
+                arrived.trySend(Unit)
+            }
         }
+
+        suspend fun awaitPending() {
+            while (synchronized(lock) { pending.isEmpty() && !released }) {
+                arrived.receive()
+            }
+        }
+
+        suspend fun runNext() {
+            while (true) {
+                val next = synchronized(lock) {
+                    if (released) return
+                    pending.removeFirstOrNull()
+                }
+                if (next != null) {
+                    next.second.run()
+                    return
+                }
+                arrived.receive()
+            }
+        }
+
         fun drain() {
-            while (true) (tasks.tryReceive().getOrNull() ?: return).run()
+            while (true) {
+                val next = synchronized(lock) { pending.removeFirstOrNull() } ?: return
+                next.second.run()
+            }
+        }
+
+        fun release() {
+            val queued = synchronized(lock) {
+                if (released) return
+                released = true
+                pending.toList().also { pending.clear() }
+            }
+            arrived.trySend(Unit)
+            for ((context, block) in queued) {
+                fallback.dispatch(context, block)
+            }
         }
     }
 
@@ -201,28 +255,32 @@ class KernelForwardBackendTest {
         val fourth = PortForwards.Target(8003)
         val far = ForwardTarget(fourth.host, 8003u)
         val paused = Paused()
-        val caller = async(paused) { backend.start(fourth, null) }
-        paused.tasks.receive().run()
-        session.submitted.first { 6uL in it }
-        session.views.send(view(11u, entry(8u, 5003u, to = far)))
-        val resume = paused.tasks.receive()
-        assertTrue(6uL in session.forgotten.value)
-        val halting = async { backend.stop(fourth) }
-        session.views.send(view(12u))
-        halting.await()
-        resume.run()
-        paused.drain()
-        assertNull(caller.await())
-        val again = async(paused) { backend.start(fourth, null) }
-        paused.tasks.receive().run()
-        session.submitted.first { 8uL in it }
-        session.views.send(view(13u, entry(9u, 5003u, to = far)))
-        val resumeAgain = paused.tasks.receive()
-        session.views.send(view(14u, entry(10u, 5003u, to = far)))
-        backend.entries.first { entries -> entries.any { it.gen == 10L } }
-        resumeAgain.run()
-        paused.drain()
-        assertNull(again.await())
+        try {
+            val caller = async(paused) { backend.start(fourth, null) }
+            paused.runNext()
+            session.submitted.first { 6uL in it }
+            session.views.send(view(11u, entry(8u, 5003u, to = far)))
+            paused.awaitPending()
+            assertTrue(6uL in session.forgotten.value)
+            val halting = async { backend.stop(fourth) }
+            session.views.send(view(12u))
+            halting.await()
+            paused.runNext()
+            paused.drain()
+            assertNull(caller.await())
+            val again = async(paused) { backend.start(fourth, null) }
+            paused.runNext()
+            session.submitted.first { 8uL in it }
+            session.views.send(view(13u, entry(9u, 5003u, to = far)))
+            paused.awaitPending()
+            session.views.send(view(14u, entry(10u, 5003u, to = far)))
+            backend.entries.first { entries -> entries.any { it.gen == 10L } }
+            paused.runNext()
+            paused.drain()
+            assertNull(again.await())
+        } finally {
+            paused.release()
+        }
     }
 
     @Test
