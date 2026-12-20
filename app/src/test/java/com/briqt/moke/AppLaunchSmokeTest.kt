@@ -272,10 +272,13 @@ class AppLaunchSmokeTest {
         } finally {
             observer.cancel()
             sessions.close(source.id)
-            until("refused terminal reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
-            app.kernelHost.storeRequests = null
-            io.cancel()
+            try {
+                until("refused terminal reclaimed") { app.kernelHost.idle }
+                finishTerminalApplication()
+            } finally {
+                app.kernelHost.storeRequests = null
+                io.cancel()
+            }
         }
     }
 

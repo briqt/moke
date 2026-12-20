@@ -12,6 +12,7 @@ import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.TmuxScope
 import com.briqt.moke.terminal.TmuxUiFixture
 import com.briqt.moke.terminal.ui
+import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -23,7 +24,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class KernelStoresTest : PreferencesStoreFixture() {
-    @org.junit.Before fun isolateStorage() = com.briqt.moke.ui.finishTerminalApplication()
+    @org.junit.Before fun isolateStorage() = finishTerminalApplication()
 
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val host = Host(id = "source", host = "test", persistence = SessionPersistence.TMUX)
@@ -63,8 +64,11 @@ class KernelStoresTest : PreferencesStoreFixture() {
                 test(terminal, hosts) { raw(files.getValue(Block.HOSTS), "hosts_json") }
             }
         } finally {
-            withContext(NonCancellable) { withTimeout(5_000) { bridge.finishApplication() } }
-            bridge.storeRequests = null
+            try {
+                finishTerminalApplication(timeoutMs = 5_000L)
+            } finally {
+                bridge.storeRequests = null
+            }
         }
     }
 

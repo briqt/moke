@@ -40,7 +40,7 @@ class KernelSyncTest {
         withTimeout(10_000) {
             val host = app.kernelHost
             val root = host.storeBinding().second
-            host.finishApplication()
+            finishTerminalApplication()
             assertTrue(KernelSync(app).loginHints(root, listOf("n")).isEmpty())
             assertNull(app.sessions.fileBinding())
         }
@@ -101,7 +101,7 @@ class KernelSyncTest {
                 check(stores.putHost(target, false) is EditResult.Saved)
                 assertEquals((sync.upload() as SyncOutcome.Ok).value, name)
                 assertFalse(blob.toString(Charsets.ISO_8859_1).contains(key.privateKeyPem))
-                host.finishApplication()
+                finishTerminalApplication()
                 val destination = bind()
                 val local = Host(id = "local", host = "local")
                 check(stores.putHost(local, false) is EditResult.Saved)
@@ -147,10 +147,13 @@ class KernelSyncTest {
                 sync.close(next)
                 sync.awaitRelease(next)
             } finally {
-                host.finishApplication()
-                host.storeRequests = null
-                host.syncRequests = original
-                scope.coroutineContext.job.cancelAndJoin()
+                try {
+                    finishTerminalApplication()
+                } finally {
+                    host.storeRequests = null
+                    host.syncRequests = original
+                    withContext(NonCancellable) { scope.coroutineContext.job.cancelAndJoin() }
+                }
             }
         }
     }

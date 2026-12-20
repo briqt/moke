@@ -10,11 +10,13 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.data.summary
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
+import org.junit.After
 import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +36,8 @@ class StoreEpochTest {
         withTimeout(5_000) { app.maintenance?.join(); app.storeMutex.withLock { app.kernelHost.start() } }
     }
 
+    @After fun finishApplication() = finishTerminalApplication()
+
     @Test(timeout = 20_000) fun retiringTheObserverStillUpdatesTheMirror(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val bridge = app.kernelHost
@@ -52,7 +56,7 @@ class StoreEpochTest {
                 assertEquals(2uL, app.kernelStores.view()?.epochs?.get("n"))
                 assertEquals(1L, sessions.nextTmuxChoice("host"))
                 val first = bridge.storeRoot
-                bridge.finishApplication()
+                finishTerminalApplication()
                 bridge.start()
                 assertTrue(first != bridge.storeRoot)
                 assertEquals(0L, sessions.networkEpoch("n"))
@@ -65,7 +69,7 @@ class StoreEpochTest {
                 assertEquals(1L, sessions.nextTmuxChoice("host"))
             }
         } finally {
-            bridge.finishApplication()
+            finishTerminalApplication()
         }
     }
 
@@ -93,11 +97,11 @@ class StoreEpochTest {
                     kernel.filesDrain(root)
                     bridge.forget(root)
                 }
-                bridge.finishApplication()
+                finishTerminalApplication()
             }
             bridge.start()
             bridge.closeOwned(root, owner)
-            bridge.finishApplication()
+            finishTerminalApplication()
         }
     }
 
@@ -122,7 +126,7 @@ class StoreEpochTest {
                 mirrored.await()
                 assertEquals(2L, sessions.networkEpoch("n"))
                 assertTrue(sessions.applyNetworkEpoch(root, "n", 2))
-                bridge.finishApplication()
+                finishTerminalApplication()
                 bridge.start()
                 val link = sessions.open(Host().summary(), networkEpoch = sessions.networkEpoch("n"), network = NetworkEntry(id = "n").summary(),
                     ephemeral = true, observeTmux = true, suppressLogin = true, temporaryObserver = true)
@@ -196,7 +200,7 @@ class StoreEpochTest {
                     }
                     assertTrue(waiter.await() is TmuxOutcome.Refreshed)
                 }
-                bridge.finishApplication()
+                finishTerminalApplication()
                 pending = null
                 assertEquals(1L, app.sessions.nextTmuxChoice("host"))
                 assertTrue(root != bridge.storeRoot)
@@ -206,7 +210,7 @@ class StoreEpochTest {
                     withTimeout(5_000) {
                         if (!closed) tmux.fact(TmuxInput.Close(key))
                         pending?.let { (kernel, id) -> kernel.tmuxRetire(id, false) }
-                        bridge.finishApplication()
+                        finishKernelHost(bridge)
                     }
                 }
             }
@@ -227,14 +231,14 @@ class StoreEpochTest {
             val receipt = async(Dispatchers.Default) { stores.submit(StoreEdit.EpochAdvance("n")) }
             try {
                 received.await()
-                bridge.finishApplication()
+                finishTerminalApplication()
                 bridge.start()
                 release.countDown()
                 assertEquals(StoreStatus.CANCELLED, receipt.await().status)
                 assertEquals(0L, app.sessions.networkEpoch("n"))
             } finally {
                 release.countDown()
-                bridge.finishApplication()
+                finishTerminalApplication()
             }
         }
     }

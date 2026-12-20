@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.kernel.markKernelUnavailable
+import com.briqt.moke.terminal.KernelHost
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -27,11 +28,28 @@ internal fun finishTerminalApplication(timeoutMs: Long = 5_000L, advanceMain: Bo
         }
         shadowOf(Looper.getMainLooper()).idle()
     } catch (failure: Throwable) {
-        markKernelUnavailable(failure)
-        runCatching { app.kernelHost.scope.cancel() }.exceptionOrNull()?.let(failure::addSuppressed)
+        abortKernelHost(app.kernelHost, failure)
         runCatching { shadowOf(Looper.getMainLooper()).idle() }.exceptionOrNull()?.let(failure::addSuppressed)
         throw failure
     }
+}
+
+/**
+ * Finishes [host] directly without touching the Android main looper.
+ * Any shutdown failure marks the process-wide kernel unavailable for later tests.
+ */
+internal suspend fun finishKernelHost(host: KernelHost, timeoutMs: Long = 5_000L) {
+    try {
+        withTimeout(timeoutMs) { host.finishApplication() }
+    } catch (failure: Throwable) {
+        abortKernelHost(host, failure)
+        throw failure
+    }
+}
+
+private fun abortKernelHost(host: KernelHost, failure: Throwable) {
+    markKernelUnavailable(failure)
+    runCatching { host.scope.cancel() }.exceptionOrNull()?.let(failure::addSuppressed)
 }
 
 private suspend fun drainMain(app: MokeApplication, block: suspend () -> Unit) = coroutineScope {

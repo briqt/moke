@@ -158,9 +158,12 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
                 safe(file)
                 sync.close(file)
             } finally {
-                bridge.finishApplication()
-                bridge.syncRequests = previous
-                bridge.storeRequests = null
+                try {
+                    finishTerminalApplication()
+                } finally {
+                    bridge.syncRequests = previous
+                    bridge.storeRequests = null
+                }
             }
         }
     }

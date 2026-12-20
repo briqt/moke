@@ -10,7 +10,10 @@ import com.briqt.moke.core.uniffi.TmuxRegistration
 import com.briqt.moke.core.uniffi.TmuxResource
 import com.briqt.moke.core.uniffi.TmuxScope as CoreScope
 import com.briqt.moke.kernel.KERNEL_FAILURE
+import com.briqt.moke.kernel.KernelApplicationGuard
+import com.briqt.moke.kernel.checkSharedKernel
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishKernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -108,6 +111,33 @@ class TerminalApplicationTeardownTest {
             assertTrue(reason, origin in reason && failure.toString() in reason)
             assertEquals(reason, rejected!!.message)
         } finally {
+            System.clearProperty(KERNEL_FAILURE)
+        }
+    }
+
+    @Test(timeout = 10_000)
+    @Config(shadows = [NoStartup::class])
+    fun failedDirectHostTeardownBlocksLaterApplicationUsers() {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val host = app.kernelHost
+        // Fail shutdown before opening the native store or starting a reader.
+        host.stopTransfers = { error("transfer teardown failed") }
+        val origin = "TerminalApplicationTeardownTest#failedDirectHostTeardownBlocksLaterApplicationUsers"
+        try {
+            val failure = runCatching { runBlocking { finishKernelHost(host) } }.exceptionOrNull()
+            assertTrue("expected shutdown failure, got $failure", failure is IllegalStateException)
+            assertTrue(host.scope.coroutineContext[Job]!!.isCancelled)
+
+            val reason = checkNotNull(System.getProperty(KERNEL_FAILURE))
+            assertTrue(reason, origin in reason && failure.toString() in reason)
+            val appRejected = runCatching { KernelApplicationGuard().onSetupApplicationState() }.exceptionOrNull()
+            assertTrue("expected application guard rejection, got $appRejected", appRejected is IllegalStateException)
+            assertEquals(reason, appRejected!!.message)
+            val directRejected = runCatching { checkSharedKernel() }.exceptionOrNull()
+            assertTrue("expected direct kernel rejection, got $directRejected", directRejected is IllegalStateException)
+            assertEquals(reason, directRejected!!.message)
+        } finally {
+            host.stopTransfers = null
             System.clearProperty(KERNEL_FAILURE)
         }
     }

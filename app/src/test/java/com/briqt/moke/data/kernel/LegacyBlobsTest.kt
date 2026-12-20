@@ -24,6 +24,7 @@ import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.store
+import com.briqt.moke.ui.finishTerminalApplication
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,9 +41,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class LegacyBlobsTest {
-    @org.junit.Before fun isolateStorage() = com.briqt.moke.ui.finishTerminalApplication()
+    @org.junit.Before fun isolateStorage() = finishTerminalApplication()
 
-    @org.junit.After fun releaseApplication() = com.briqt.moke.ui.finishTerminalApplication()
+    @org.junit.After fun releaseApplication() = finishTerminalApplication()
 
     @get:Rule val tmp = TemporaryFolder()
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
@@ -218,8 +219,11 @@ class LegacyBlobsTest {
                         assertTrue(data.getValue(name).data.first()[field]!!.startsWith("sealed:"))
                     }
                 } finally {
-                    bridge.finishApplication()
-                    bridge.storeRequests = null
+                    try {
+                        finishTerminalApplication()
+                    } finally {
+                        bridge.storeRequests = null
+                    }
                 }
             }
         }
@@ -311,8 +315,11 @@ class LegacyBlobsTest {
                     }
                     for (view in requests.awaitAll()) assertEquals(ReadState.VALUES, view?.blocks?.single()?.state)
                 } finally {
-                    bridge.finishApplication()
-                    bridge.storeRequests = null
+                    try {
+                        finishTerminalApplication()
+                    } finally {
+                        bridge.storeRequests = null
+                    }
                 }
             }
         }

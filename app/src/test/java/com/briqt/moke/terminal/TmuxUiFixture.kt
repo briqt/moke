@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.kernel.checkSharedKernel
+import com.briqt.moke.ui.finishKernelHost
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -98,11 +99,25 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
     fun route(matches: Boolean) = fact(TmuxInput.RouteChanged(key, key.targetStamp.takeIf { matches }, key.networkEpoch))
     fun end() = fact(TmuxInput.Eof(key))
     override fun close() {
-        fact(TmuxInput.Close(key))
-        turn { check(kernel.tmuxFinish()) }
-        if (bridge == null) kernel.close() else {
-            bridge.multiplexer = null
-            turn { bridge.finishApplication() }
+        if (bridge == null) {
+            fact(TmuxInput.Close(key))
+            turn { check(kernel.tmuxFinish()) }
+            kernel.close()
+            return
         }
+        var failure: Throwable? = null
+        try {
+            fact(TmuxInput.Close(key))
+            turn { check(kernel.tmuxFinish()) }
+            bridge.multiplexer = null
+        } catch (error: Throwable) {
+            failure = error
+        }
+        try {
+            runBlocking { finishKernelHost(bridge, timeoutMs = 5_000L) }
+        } catch (shutdown: Throwable) {
+            if (failure != null) failure.addSuppressed(shutdown) else failure = shutdown
+        }
+        failure?.let { throw it }
     }
 }
