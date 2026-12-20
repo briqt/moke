@@ -330,8 +330,6 @@ class KernelTerminalTest {
             until("shell witness") { observed.session.title == "witness" }
             val forwards = checkNotNull(observed.forwards)
             until("automatic listener") { forwards.entries.value.any { it.state == PortForwards.State.ACTIVE } }
-            com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks.register(com.briqt.moke.core.uniffi.UniffiLib)
-            com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshStreamObserver.register(com.briqt.moke.core.uniffi.UniffiLib)
             withContext(Dispatchers.IO) {
                 Socket("127.0.0.1", forwards.entries.value.single().localPort).use {
                     it.soTimeout = 5000

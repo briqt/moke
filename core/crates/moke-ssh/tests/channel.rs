@@ -5,6 +5,8 @@
 
 mod common;
 use common::block_on;
+use moke_ssh::DialTicket;
+use moke_ssh::hooks::{AsyncHooks, GatewayLease, Hook};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use moke_ssh::{
     ChannelRead, ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, IoKind, Pty,
-    SshConnect, SshError, SshHooks, SshSession, Target,
+    SshConnect, SshError, SshSession, Target,
 };
 use russh::{Channel, ChannelId, keys::ssh_key::private::Ed25519Keypair, server};
 use tokio::time::timeout;
@@ -57,15 +59,24 @@ fn verify_chunk(chunk: ChannelRead, count: &mut usize) {
 
 struct Peer;
 
-impl SshHooks for Peer {
-    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
-        Ok(())
+impl AsyncHooks for Peer {
+    fn before_dial(&self, _: Hop) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
-    fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
-        Ok(HostKeyVerdict::Trust)
+    fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+        Box::pin(async { Ok(None) })
     }
-    fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
-        Ok(Credential::None)
+    fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+        unreachable!()
+    }
+    fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        Box::pin(async { Ok(HostKeyVerdict::Trust) })
+    }
+    fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+        Box::pin(async { Ok(Credential::None) })
+    }
+    fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -236,7 +247,7 @@ fn with_session(check: impl AsyncFnOnce(SshSession)) {
                     .unwrap();
                 let _ = run.await;
             });
-            let session = SshConnect::new(
+            let session = SshConnect::with_provider(
                 Target {
                     host: "127.0.0.1".into(),
                     port,
@@ -823,7 +834,7 @@ async fn with_jump(
             )
             .await
         };
-        let connect = SshConnect::new(
+        let connect = SshConnect::with_provider(
             hop.clone(),
             Some(hop),
             ConnectOptions::default(),

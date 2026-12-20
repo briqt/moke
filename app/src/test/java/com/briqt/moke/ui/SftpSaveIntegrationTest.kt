@@ -3,8 +3,6 @@ package com.briqt.moke.ui
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.SaveResult
-import com.briqt.moke.core.uniffi.UniffiLib
-import com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.KnownHosts
@@ -35,7 +33,6 @@ class SftpSaveIntegrationTest {
     @Test fun kernelPageSaveRechecksTheVersion(): Unit = runBlocking {
         val server = System.getenv("MOKE_SSH_IT")
         assumeTrue(server != null)
-        uniffiCallbackInterfaceSshHooks.register(UniffiLib)
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(
             host = server!!.substringBeforeLast(':').removeSurrounding("[", "]"),

@@ -8,13 +8,15 @@
 
 mod common;
 use common::block_on;
+use moke_ssh::DialTicket;
+use moke_ssh::hooks::{AsyncHooks, GatewayLease, Hook};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moke_ssh::{
     ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SshConnect,
-    SshError, SshHooks, SshSession, Target,
+    SshError, SshSession, Target,
 };
 
 fn var(name: &str) -> String {
@@ -51,7 +53,7 @@ impl Hooks {
     }
 
     fn connect(self: &Arc<Self>, host: &str, jump: Option<&str>) -> Result<SshSession, SshError> {
-        let connect = SshConnect::new(
+        let connect = SshConnect::with_provider(
             endpoint(host),
             jump.map(endpoint),
             ConnectOptions::default(),
@@ -61,11 +63,17 @@ impl Hooks {
     }
 }
 
-impl SshHooks for Hooks {
-    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
-        Ok(())
+impl AsyncHooks for Hooks {
+    fn before_dial(&self, _: Hop) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
-    fn verify_host_key(&self, hop: Hop, key: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
+    fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+        unreachable!()
+    }
+    fn verify_host_key(&self, hop: Hop, key: HostKeyInfo) -> Hook<HostKeyVerdict> {
         assert!(key.fingerprint().starts_with("SHA256:"));
         if hop == Hop::Target
             && self
@@ -73,15 +81,18 @@ impl SshHooks for Hooks {
                 .lock()
                 .unwrap()
                 .get_or_insert_with(|| key.clone())
-                != key
+                != &key
         {
-            return Ok(HostKeyVerdict::Changed);
+            return Box::pin(async { Ok(HostKeyVerdict::Changed) });
         }
-        Ok(HostKeyVerdict::Trust)
+        Box::pin(async { Ok(HostKeyVerdict::Trust) })
     }
-    fn credentials(&self, hop: Hop) -> Result<Credential, SshError> {
+    fn credentials(&self, hop: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
         self.reads.lock().unwrap().push(hop);
-        Ok((self.credential)())
+        Box::pin(std::future::ready(Ok((self.credential)())))
+    }
+    fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
 }
 

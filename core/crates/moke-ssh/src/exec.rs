@@ -52,9 +52,6 @@ pub struct ExecChannel {
 }
 
 impl ExecChannel {
-    pub fn executor(&self) -> &SshExecutor {
-        &self.executor
-    }
     pub(crate) fn new(
         executor: SshExecutor,
         channel: Channel<client::Msg>,

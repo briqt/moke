@@ -171,7 +171,7 @@ class CrashDiagnosticsTest {
         """.trimIndent()
         val stackOther = """
             java.lang.IllegalStateException: Other
-                at com.briqt.moke.terminal.SshConnector.connect(SshConnector.kt:90)
+                at com.briqt.moke.terminal.KernelSshTransport.open(KernelSshTransport.kt:42)
         """.trimIndent()
 
         val fp1 = CrashSanitizer.computeFingerprint(CrashKind.UNCAUGHT, "java.lang.NullPointerException", stack1)

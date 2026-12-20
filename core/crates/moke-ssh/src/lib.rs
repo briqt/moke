@@ -28,15 +28,10 @@ mod sftp;
 pub use channel::{ByteStream, ChannelRead, Pty, ShellChannel};
 pub use error::{IoKind, SshError, TailscaleAuthKind};
 pub use exec::{ExecChannel, ExecOutcome};
-pub use hooks::{DialTicket, Hop, SshHooks};
+pub use hooks::{DialTicket, Hop};
 pub use hostkey::{HostKeyInfo, HostKeyVerdict};
 pub use session::{ConnectOptions, Credential, SshConnect, SshSession, Target};
 
 pub use sftp::save;
 pub use sftp::transfer::UploadCheckpoint;
 pub use sftp::{SftpAttrs, SftpClient, SftpEntry, SftpFile};
-
-/// Version of this crate, for diagnostics.
-pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}

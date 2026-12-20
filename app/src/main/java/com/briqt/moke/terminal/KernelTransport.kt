@@ -50,7 +50,7 @@ internal abstract class KernelTransport(
     abstract val reportsTmux: Boolean
     /** Maps a native connection failure to the exception used for recovery advice. A failure the host caught itself takes precedence. */
     protected open fun translate(failure: Throwable): Throwable =
-        if (failure is SshException) RustSshHooks(app, access, binding, app.knownHosts) {}.translate(failure) else failure
+        if (failure is SshException) app.sshFailure(failure, binding.route.network) else failure
     /** Runs the admission. A link whose resources outlive the session admits their guard with it. */
     protected open suspend fun <T> admit(attempt: HostAttempt, block: suspend (Kernel, OperationId) -> T): T =
         bridge.submit(attempt, block)

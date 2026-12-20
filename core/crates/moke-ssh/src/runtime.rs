@@ -22,7 +22,6 @@ struct Execution {
     close_waiters: Semaphore,
     derivation: Arc<Semaphore>,
     tasks: watch::Sender<usize>,
-    tickets: mpsc::Sender<Cleanup>,
     evictions: mpsc::Sender<Cleanup>,
 }
 
@@ -35,8 +34,7 @@ impl Drop for Task {
 
 type Cleanup = Box<dyn FnOnce() + Send>;
 
-// Ticket returns and socket interruption must progress even when all regular
-// blocking threads are waiting for the host.
+// Socket interruption must progress even when all blocking threads are busy.
 fn cleanup_lane(name: &str) -> mpsc::Sender<Cleanup> {
     let (tx, rx) = mpsc::channel::<Cleanup>();
     std::thread::Builder::new()
@@ -58,7 +56,6 @@ impl SshExecutor {
             close_waiters: Semaphore::new(64),
             derivation: Arc::new(Semaphore::new(1)),
             tasks: watch::Sender::new(0),
-            tickets: cleanup_lane("moke-ticket-return"),
             evictions: cleanup_lane("moke-stream-close"),
         }))
     }
@@ -104,19 +101,15 @@ impl SshExecutor {
             f()
         })
     }
-    fn cleanup(&self, lane: &mpsc::Sender<Cleanup>, f: impl FnOnce() + Send + 'static) {
-        let task = self.register();
-        lane.send(Box::new(move || {
-            let _task = task;
-            f()
-        }))
-        .expect("cleanup worker unavailable");
-    }
-    pub(crate) fn return_ticket(&self, f: impl FnOnce() + Send + 'static) {
-        self.cleanup(&self.0.tickets, f)
-    }
     pub(crate) fn evict(&self, f: impl FnOnce() + Send + 'static) {
-        self.cleanup(&self.0.evictions, f)
+        let task = self.register();
+        self.0
+            .evictions
+            .send(Box::new(move || {
+                let _task = task;
+                f()
+            }))
+            .expect("cleanup worker unavailable");
     }
 }
 
@@ -150,12 +143,8 @@ mod tests {
         });
         start.recv_timeout(Duration::from_secs(5)).unwrap();
         let (tx, rx) = mpsc::channel();
-        let done = tx.clone();
-        a.return_ticket(move || done.send(()).unwrap());
         a.evict(move || tx.send(()).unwrap());
-        for _ in 0..2 {
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(a.derivation().available_permits(), 0);
         release.send(()).unwrap();
         rt.block_on(task).unwrap();

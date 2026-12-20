@@ -73,7 +73,7 @@ pub enum TransferCall {
     Drain,
 }
 
-use crate::{FileError, legacy::kernel};
+use crate::{FileError, runtime::kernel};
 use moke_kernel::files::{
     queue::{
         Command as TransferCommand, Completion as TransferCompletion, Snapshot as TransferUpdate,

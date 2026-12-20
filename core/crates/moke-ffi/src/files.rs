@@ -255,7 +255,7 @@ pub async fn open_file_page(
     epoch: u64,
     binding: OperationId,
 ) -> Result<Arc<FilePage>, FileError> {
-    let kernel = crate::legacy::kernel();
+    let kernel = crate::runtime::kernel();
     let owner = kernel.files.admit(root, Kind::Page, files::transfer::stamp(binding,&target,epoch)).map_err(|r| match r {
         Refusal::Busy | Refusal::Duplicate => FileError::Busy,
         Refusal::Revoked => FileError::Cancelled,
@@ -516,7 +516,7 @@ mod batches {
         epoch: u64,
         binding: OperationId,
     ) -> Result<Arc<AttachBatch>, FileError> {
-        let kernel = crate::legacy::kernel();
+        let kernel = crate::runtime::kernel();
         let owner = kernel
             .files
             .admit(root, Kind::Attachment { session }, files::transfer::stamp(binding,&target,epoch))
@@ -563,7 +563,7 @@ mod batches {
 
         pub async fn upload(&self, sources: Vec<AttachSource>) -> Result<AttachResult, FileError> {
             let job = self.job.lock().unwrap().take().ok_or(FileError::Gone)?;
-            let kernel = crate::legacy::kernel();
+            let kernel = crate::runtime::kernel();
             let session = self.session;
             let insert = self.insert;
             kernel

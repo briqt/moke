@@ -7,13 +7,9 @@ import com.briqt.moke.core.uniffi.AttachSource
 import com.briqt.moke.core.uniffi.HostAnswer
 import com.briqt.moke.core.uniffi.HostRequest
 import com.briqt.moke.core.uniffi.HostWork
-import com.briqt.moke.core.uniffi.UniffiLib
-import com.briqt.moke.core.uniffi.uniffiCallbackInterfaceSshHooks
 import com.briqt.moke.terminal.KernelTerminal
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.TmuxPresence
-import com.briqt.moke.terminal.SshConnector
-import com.briqt.moke.terminal.execTmuxChannel
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
@@ -100,7 +96,7 @@ class KernelAttachmentTest {
         }
     }
 
-    private suspend fun until(label: String, ready: () -> Boolean) {
+    private suspend fun until(label: String, ready: suspend () -> Boolean) {
         val limit = System.nanoTime() + 20_000_000_000L
         while (!ready()) {
             check(System.nanoTime() < limit) { label }
@@ -131,13 +127,13 @@ class KernelAttachmentTest {
                 withTimeout(30_000) { proceed.await() }
             }
             HostKeyPrompt.autoTrust = true
-            val access = app.connectionAccess
-            uniffiCallbackInterfaceSshHooks.register(UniffiLib)
-            val connecting = async(Dispatchers.IO) { SshConnector(app, access).connect(access.bind(route)) }
-            until("observer") { connecting.isCompleted }
-            val observer = connecting.await()
-            observer.use {
-                fun exec(command: String) = checkNotNull(execTmuxChannel(observer.exec, command)) { command }
+            KernelFiles(host.summary(), null, app).use { observer ->
+                val connecting = async(Dispatchers.IO) { withTimeout(20_000) { observer.ensureConnected() } }
+                until("observer") { connecting.isCompleted }
+                connecting.await()
+                suspend fun exec(command: String) = withTimeout(15_000) {
+                    checkNotNull(observer.probe(command)) { command }
+                }
                 fun reader(index: Int) = "stty -echo; cat > $tag.$index; touch $tag.done$index; cat > $tag.next$index; touch $tag.end$index; cat >/dev/null"
                 val source = sessions.open(host.summary(), networkEpoch = 0, startupCommand = "exit 0", ephemeral = true)
                 source.session.updateSize(90, 30, 8, 16)

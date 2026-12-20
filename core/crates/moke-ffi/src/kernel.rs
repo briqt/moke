@@ -452,7 +452,7 @@ pub struct Kernel(pub(crate) Port);
 
 #[uniffi::export]
 pub async fn application_kernel() -> Arc<Kernel> {
-    Arc::new(Kernel(crate::legacy::kernel().port.clone()))
+    Arc::new(Kernel(crate::runtime::kernel().port.clone()))
 }
 
 #[uniffi::export]
@@ -547,15 +547,15 @@ impl Kernel {
     /// The phase of the file owner admitted under `root`, if any. Taking
     /// over after a lost admission receipt starts here.
     pub async fn files_lookup(&self, root: OperationId) -> Option<Phase> {
-        crate::legacy::kernel().files.lookup(root)
+        crate::runtime::kernel().files.lookup(root)
     }
     /// Revokes the file owner of `root`.
     pub async fn files_cancel(&self, root: OperationId) -> Option<Phase> {
-        crate::legacy::kernel().files.cancel(root)
+        crate::runtime::kernel().files.cancel(root)
     }
     /// Waits until the file owner of `root` reclaimed everything, then
     /// forgets it. False when no owner was admitted under `root`.
     pub async fn files_drain(&self, root: OperationId) -> bool {
-        crate::legacy::kernel().files.drain(root).await
+        crate::runtime::kernel().files.drain(root).await
     }
 }

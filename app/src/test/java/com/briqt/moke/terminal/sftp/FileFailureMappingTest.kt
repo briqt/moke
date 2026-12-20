@@ -7,21 +7,16 @@ import com.briqt.moke.core.uniffi.LocalRefusal
 import com.briqt.moke.core.uniffi.SshApprovalKind
 import com.briqt.moke.core.uniffi.SshException
 import com.briqt.moke.core.uniffi.SshIoKind
-import com.briqt.moke.data.ConnectionAccess
-import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
-import com.briqt.moke.data.Route
 import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkException
-import com.briqt.moke.terminal.KnownHosts
-import com.briqt.moke.terminal.RustSshHooks
+import com.briqt.moke.terminal.sshFailure
 import com.briqt.moke.terminal.SshIdentityException
 import com.briqt.moke.terminal.TailscaleSshAuthException
 import com.briqt.moke.terminal.TailscaleSshAuthFailureKind
 import java.io.File
 import java.io.IOException
-import kotlinx.coroutines.sync.Mutex
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -36,10 +31,6 @@ import org.robolectric.annotation.Config
 class FileFailureMappingTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val network = NetworkEntry(id = "network").summary()
-    private val route = Route.Ok(Host(id = "target", host = "target.example").summary(), null, network)
-    private val access = ConnectionAccess(Mutex(), { 0 }, { null }, { route },
-        { error("unexpected read") }, { error("unexpected read") }, { error("unexpected read") })
-    private val hooks = RustSshHooks(context, access, access.bind(route), KnownHosts(context)) {}
 
     private fun ssh(error: JSONObject): SshException = when (val kind = error.getString("kind")) {
         "Dial" -> SshException.Dial(error.getString("code"))
@@ -85,7 +76,7 @@ class FileFailureMappingTest {
                 else -> error("unknown stage $stage")
             }
             val host = if (row.isNull("host")) null else row.getString("host")
-            val raised = fileFailure(failure, recorded(host, error), "failed", hooks::translate)
+            val raised = fileFailure(failure, recorded(host, error), "failed") { context.sshFailure(it, network) }
             assertEquals(row.toString(), row.getBoolean("retry"), shouldRetrySftpBrowse(raised) && !isLiveServerSftpStatus(raised))
         }
     }

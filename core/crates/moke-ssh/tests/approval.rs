@@ -5,12 +5,14 @@
 
 mod common;
 use common::block_on;
+use moke_ssh::DialTicket;
+use moke_ssh::hooks::{AsyncHooks, GatewayLease, Hook};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use moke_ssh::{
-    ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, SshConnect, SshError, SshHooks,
+    ConnectOptions, Credential, Hop, HostKeyInfo, HostKeyVerdict, SshConnect, SshError,
     TailscaleAuthKind, Target,
 };
 use russh::{keys::ssh_key::private::Ed25519Keypair, server};
@@ -37,24 +39,30 @@ struct Approval {
     fail_banner: bool,
 }
 
-impl SshHooks for Approval {
-    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
-        Ok(())
+impl AsyncHooks for Approval {
+    fn before_dial(&self, _: Hop) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
-    fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
-        Ok(HostKeyVerdict::Trust)
+    fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+        Box::pin(async { Ok(None) })
     }
-    fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
+    fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+        unreachable!()
+    }
+    fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        Box::pin(async { Ok(HostKeyVerdict::Trust) })
+    }
+    fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
         self.events.lock().unwrap().push("none".into());
-        Ok(Credential::None)
+        Box::pin(async { Ok(Credential::None) })
     }
-    fn auth_banner(&self, _: Hop, text: &str) -> Result<(), SshError> {
-        self.events.lock().unwrap().push(text.into());
-        if self.fail_banner {
+    fn auth_banner(&self, _: Hop, text: String) -> Hook<()> {
+        self.events.lock().unwrap().push(text);
+        Box::pin(std::future::ready(if self.fail_banner {
             Err(SshError::Callback)
         } else {
             Ok(())
-        }
+        }))
     }
 }
 
@@ -78,7 +86,7 @@ fn login(accept: bool, fail_banner: bool) -> Result<(), SshError> {
             events: Mutex::new(Vec::new()),
             fail_banner,
         });
-        let connect = SshConnect::new(
+        let connect = SshConnect::with_provider(
             Target {
                 host: "127.0.0.1".into(),
                 port,

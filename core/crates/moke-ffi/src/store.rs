@@ -229,7 +229,7 @@ impl Kernel {
         if !self.0.set_default_control(default_control) {
             return Admission::Invalid;
         }
-        let kernel = crate::legacy::kernel();
+        let kernel = crate::runtime::kernel();
         let result = kernel.store.open(&self.0, root);
         if result == Admission::Accepted {
             kernel.files.rebind(root);
@@ -237,7 +237,7 @@ impl Kernel {
         result
     }
     pub async fn store_finish(&self, root: OperationId) -> bool {
-        crate::legacy::kernel().store.finish(root).await
+        crate::runtime::kernel().store.finish(root).await
     }
     pub async fn store_submit(
         &self,
@@ -245,16 +245,16 @@ impl Kernel {
         id: OperationId,
         edit: StoreEdit,
     ) -> Admission {
-        crate::legacy::kernel().store.submit(root, id, edit)
+        crate::runtime::kernel().store.submit(root, id, edit)
     }
     pub async fn store_result(&self, root: OperationId, id: OperationId) -> Option<StoreResult> {
-        crate::legacy::kernel().store.result(root, id).await
+        crate::runtime::kernel().store.result(root, id).await
     }
     pub async fn store_cancel(&self, root: OperationId, id: OperationId) -> bool {
-        crate::legacy::kernel().store.cancel(root, id)
+        crate::runtime::kernel().store.cancel(root, id)
     }
     pub async fn store_retire(&self, root: OperationId, id: OperationId) {
-        crate::legacy::kernel().store.retire(root, id)
+        crate::runtime::kernel().store.retire(root, id)
     }
     pub async fn store_view(
         &self,
@@ -262,13 +262,13 @@ impl Kernel {
         names: Vec<Block>,
         wait: bool,
     ) -> Option<StoreView> {
-        crate::legacy::kernel()
+        crate::runtime::kernel()
             .store
             .view(root, names, wait, false)
             .await
     }
     pub async fn store_refresh(&self, root: OperationId, name: Block) -> Option<StoreView> {
-        crate::legacy::kernel()
+        crate::runtime::kernel()
             .store
             .view(root, vec![name], false, true)
             .await

@@ -82,7 +82,7 @@ mod open {
                 suppress_login: spec.suppress_login,
                 coding: coding(spec.charset, spec.backspace),
             };
-            let (membership, connector) = options.link(crate::legacy::kernel().ssh.clone());
+            let (membership, connector) = options.link(crate::runtime::kernel().ssh.clone());
             let seed = TerminalSeed {
                 id: spec.id,
                 target: spec.target,

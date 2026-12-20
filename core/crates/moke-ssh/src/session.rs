@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use crate::hooks::{AsyncHooks, Legacy};
+use crate::hooks::AsyncHooks;
 use crate::runtime::SshExecutor;
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::dial::{self, CONNECT_TIMEOUT};
-use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, SshHooks, auth};
+use crate::{ExecChannel, Hop, HostKeyInfo, HostKeyVerdict, SshError, auth};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const TRUST_TIMEOUT: Duration = Duration::from_secs(150);
@@ -227,16 +227,11 @@ impl Drop for Route {
     }
 }
 
-enum Provider {
-    Sync(Arc<dyn SshHooks>),
-    Async(Arc<dyn AsyncHooks>),
-}
-
 pub struct SshConnect {
     target: Target,
     jump: Option<Target>,
     options: ConnectOptions,
-    hooks: Provider,
+    hooks: Arc<dyn AsyncHooks>,
     stop: Stop,
     jump_stop: Stop,
     disconnected: Stop,
@@ -245,29 +240,11 @@ pub struct SshConnect {
 }
 
 impl SshConnect {
-    pub fn new(
-        target: Target,
-        jump: Option<Target>,
-        options: ConnectOptions,
-        hooks: Arc<dyn SshHooks>,
-    ) -> Self {
-        Self::build(target, jump, options, Provider::Sync(hooks))
-    }
-
     pub fn with_provider(
         target: Target,
         jump: Option<Target>,
         options: ConnectOptions,
         hooks: Arc<dyn AsyncHooks>,
-    ) -> Self {
-        Self::build(target, jump, options, Provider::Async(hooks))
-    }
-
-    fn build(
-        target: Target,
-        jump: Option<Target>,
-        options: ConnectOptions,
-        hooks: Provider,
     ) -> Self {
         Self {
             target,
@@ -319,12 +296,8 @@ impl SshConnect {
             Some(jump) => (jump, Hop::Jump),
             None => (&self.target, Hop::Target),
         };
-        let provider: Arc<dyn AsyncHooks> = match &self.hooks {
-            Provider::Sync(h) => Arc::new(Legacy(executor.clone(), h.clone())),
-            Provider::Async(h) => h.clone(),
-        };
         let (stream, peer) =
-            dial::first_hop_peer(&*provider, hop, &first.host, first.port, false).await?;
+            dial::first_hop_peer(self.hooks.as_ref(), hop, &first.host, first.port, false).await?;
         let mut auth = auth::Authentication::new(
             executor.clone(),
             self.stop.clone(),
@@ -332,9 +305,9 @@ impl SshConnect {
         );
         let (target, jump) = if hop == Hop::Jump {
             let jump = self
-                .login(stream, first, hop, &route.jump, &mut auth, &provider)
+                .login(stream, first, hop, &route.jump, &mut auth)
                 .await?;
-            provider.before_dial(Hop::Target).await?;
+            self.hooks.before_dial(Hop::Target).await?;
             let channel = timeout(
                 CONNECT_TIMEOUT,
                 jump.handle.channel_open_direct_tcpip(
@@ -352,13 +325,12 @@ impl SshConnect {
                     Hop::Target,
                     &route.target,
                     &mut auth,
-                    &provider,
                 )
                 .await?;
             (target, Some(jump))
         } else {
             (
-                self.login(stream, first, hop, &route.target, &mut auth, &provider)
+                self.login(stream, first, hop, &route.target, &mut auth)
                     .await?,
                 None,
             )
@@ -381,7 +353,6 @@ impl SshConnect {
         hop: Hop,
         stop: &Stop,
         auth: &mut auth::Authentication,
-        provider: &Arc<dyn AsyncHooks>,
     ) -> Result<Link, SshError> {
         let config = Arc::new(client::Config {
             preferred: crate::hostkey::preferred(),
@@ -396,7 +367,7 @@ impl SshConnect {
         let approval = Arc::new(AtomicBool::new(false));
         let banner_failed = Arc::new(AtomicBool::new(false));
         let handler = ClientHandler {
-            hooks: provider.clone(),
+            hooks: self.hooks.clone(),
             hop,
             stop: stop.clone(),
             disconnected: self.disconnected.clone(),
@@ -414,7 +385,8 @@ impl SshConnect {
         let mut handle =
             timeout(limit, client::connect_stream(config, transport, handler)).await??;
         let cancelled = self.stop.clone();
-        let credential = provider
+        let credential = self
+            .hooks
             .credentials(hop, Box::new(move || cancelled.stopped()))
             .await?;
         approval.store(matches!(credential, Credential::None), Ordering::Release);
@@ -636,15 +608,24 @@ mod tests {
 
     struct Never;
 
-    impl SshHooks for Never {
-        fn before_dial(&self, _: Hop) -> Result<(), SshError> {
-            Ok(())
+    impl AsyncHooks for Never {
+        fn before_dial(&self, _: Hop) -> Hook<()> {
+            Box::pin(async { Ok(()) })
         }
-        fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
+        fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+            unreachable!()
+        }
+        fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
             unreachable!("no handshake should take place")
         }
-        fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
+        fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
             unreachable!("no authentication should take place")
+        }
+        fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -654,7 +635,7 @@ mod tests {
             port,
             user: "nobody".into(),
         };
-        SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Never))
+        SshConnect::with_provider(target, None, ConnectOptions::default(), Arc::new(Never))
     }
 
     fn connect_to(host: &str, port: u16) -> Result<SshSession, SshError> {

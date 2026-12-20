@@ -686,9 +686,6 @@ impl AsyncWrite for JumpStream {
 pub struct ShellChannel(Stream);
 
 impl ShellChannel {
-    pub fn executor(&self) -> &SshExecutor {
-        &self.0.executor
-    }
     pub(crate) async fn start(
         executor: SshExecutor,
         channel: Channel<Msg>,
@@ -745,9 +742,6 @@ impl ShellChannel {
 pub struct ByteStream(Stream);
 
 impl ByteStream {
-    pub fn executor(&self) -> &SshExecutor {
-        &self.0.executor
-    }
     pub(crate) fn new(executor: SshExecutor, channel: Channel<Msg>, connection: Stop) -> Self {
         let (stream, pump) = Stream::pair(
             executor.clone(),

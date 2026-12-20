@@ -23,7 +23,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.fileDialsDrained
 import com.briqt.moke.terminal.FILE_RETIREMENT_MILLIS
 import com.briqt.moke.terminal.HostAttempt
-import com.briqt.moke.terminal.RustSshHooks
+import com.briqt.moke.terminal.sshFailure
 import com.briqt.moke.terminal.TmuxOwnerProof
 import com.briqt.moke.terminal.TmuxRemote
 import java.io.Closeable
@@ -122,7 +122,7 @@ internal class KernelFiles(
     private fun translate(failure: FileException): Throwable {
         val recorded = (failure as? FileException.Connect)?.dial?.let { attempt.dialRecord(it) }
         return fileFailure(failure, recorded, app.localized(R.string.sftp_operation_failed)) {
-            RustSshHooks(app, access, binding, app.knownHosts) {}.translate(it)
+            app.sshFailure(it, binding.route.network)
         }
     }
 
@@ -281,9 +281,11 @@ internal class KernelFiles(
         }
     }
 
+    internal suspend fun probe(command: String): String? = call { it.probe(command) }
+
     /** The directory of the observed non-multiplexed shell, probed over this page's connection. */
     internal suspend fun probeWitnessedShellCwd(nonce: String, expectedOwner: TmuxOwnerProof?): String? {
-        val output = runCatching { call { it.probe(TmuxRemote.shellCwd(nonce)) } }.getOrNull() ?: return null
+        val output = runCatching { probe(TmuxRemote.shellCwd(nonce)) }.getOrNull() ?: return null
         return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
     }
 

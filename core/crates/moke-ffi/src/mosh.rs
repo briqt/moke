@@ -85,7 +85,7 @@ impl Kernel {
             }),
             text: spec.mosh_text,
         };
-        let executor = crate::legacy::kernel().ssh.clone();
+        let executor = crate::runtime::kernel().ssh.clone();
         Ok(self.0.open_mosh(op, guard, executor, seed, options).await?)
     }
 }

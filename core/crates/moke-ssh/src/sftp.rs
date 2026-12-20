@@ -139,9 +139,6 @@ impl State {
 pub struct SftpClient(Arc<State>);
 
 impl SftpClient {
-    pub fn executor(&self) -> &SshExecutor {
-        &self.0.executor
-    }
     pub(crate) async fn start(
         mut channel: Channel<Msg>,
         executor: SshExecutor,
@@ -434,9 +431,6 @@ impl<T, E: Into<SshError>, F: Future<Output = Result<T, E>>> Window<F> {
 }
 
 impl SftpFile {
-    pub fn executor(&self) -> &SshExecutor {
-        &self.state.executor
-    }
     pub async fn stat(&self) -> Result<SftpAttrs, SshError> {
         self.state
             .run(async {

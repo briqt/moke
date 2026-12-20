@@ -6,15 +6,17 @@
 
 mod common;
 use common::block_on;
+use moke_ssh::DialTicket;
+use moke_ssh::hooks::{AsyncHooks, GatewayLease, Hook};
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use moke_ssh::UploadCheckpoint;
 use moke_ssh::{
     ConnectOptions, Credential, ExecOutcome, Hop, HostKeyInfo, HostKeyVerdict, SftpClient,
-    SshConnect, SshError, SshHooks, SshSession, Target,
+    SshConnect, SshError, SshSession, Target,
 };
 
 const READ: u32 = 1;
@@ -23,17 +25,28 @@ const EXCLUSIVE: u32 = WRITE | 8 | 32;
 
 struct Fixture;
 
-impl SshHooks for Fixture {
-    fn before_dial(&self, _: Hop) -> Result<(), SshError> {
-        Ok(())
+impl AsyncHooks for Fixture {
+    fn before_dial(&self, _: Hop) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
-    fn verify_host_key(&self, _: Hop, _: &HostKeyInfo) -> Result<HostKeyVerdict, SshError> {
-        Ok(HostKeyVerdict::Trust)
+    fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
+        Box::pin(async { Ok(None) })
     }
-    fn credentials(&self, _: Hop) -> Result<Credential, SshError> {
-        Ok(Credential::Password(
-            std::env::var("MOKE_SSH_IT_PASS").unwrap(),
-        ))
+    fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
+        unreachable!()
+    }
+    fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
+        Box::pin(async { Ok(HostKeyVerdict::Trust) })
+    }
+    fn credentials(&self, _: Hop, _: Box<dyn Fn() -> bool + Send>) -> Hook<Credential> {
+        Box::pin(async {
+            Ok(Credential::Password(
+                std::env::var("MOKE_SSH_IT_PASS").unwrap(),
+            ))
+        })
+    }
+    fn auth_banner(&self, _: Hop, _: String) -> Hook<()> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -49,10 +62,11 @@ async fn connect_at(addr: &str) -> (SshSession, SftpClient) {
         port: port.parse().unwrap(),
         user: std::env::var("MOKE_SSH_IT_USER").unwrap(),
     };
-    let session = SshConnect::new(target, None, ConnectOptions::default(), Arc::new(Fixture))
-        .connect(common::executor())
-        .await
-        .unwrap();
+    let session =
+        SshConnect::with_provider(target, None, ConnectOptions::default(), Arc::new(Fixture))
+            .connect(common::executor())
+            .await
+            .unwrap();
     let client = session.open_sftp().await.unwrap();
     (session, client)
 }

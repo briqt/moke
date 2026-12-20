@@ -14,7 +14,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.HostAttempt
-import com.briqt.moke.terminal.RustSshHooks
+import com.briqt.moke.terminal.sshFailure
 import com.briqt.moke.terminal.sftp.fileFailure
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
@@ -93,7 +93,7 @@ internal suspend fun uploadAttachments(
         }
         val recorded = (failure as? FileException.Connect)?.dial?.let(owner::dialRecord)
         throw fileFailure(failure, recorded, app.localized(R.string.attach_unreadable)) {
-            RustSshHooks(app, access, binding, app.knownHosts) {}.translate(it)
+            app.sshFailure(it, binding.route.network)
         }
     } finally {
         owner.cancel()

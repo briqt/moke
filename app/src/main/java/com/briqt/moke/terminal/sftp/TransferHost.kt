@@ -7,7 +7,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.terminal.FileRequests
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.KernelOwner
-import com.briqt.moke.terminal.RustSshHooks
+import com.briqt.moke.terminal.sshFailure
 
 internal class TransferOwner(val host: TransferHost) : KernelOwner()
 
@@ -58,7 +58,7 @@ internal class TransferHost(
                 val recorded = (failure as? FileException.Connect)?.dial?.let(owner::dialRecord)
                 val local = if (owner.transferFiles?.upload == true) strings.localUnreadable() else strings.localUnwritable()
                 val error = fileFailure(failure, recorded, local) {
-                    RustSshHooks(app, app.connectionAccess, owner.binding, app.knownHosts) {}.translate(it)
+                    app.sshFailure(it, owner.binding.route.network)
                 }
                 HostAnswer.Explained(strings.describeFailure(error, call.notice))
             }

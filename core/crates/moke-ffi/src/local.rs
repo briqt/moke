@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn an_oversized_sample_is_invalid() {
-        let kernel = crate::legacy::kernel();
+        let kernel = crate::runtime::kernel();
         let open = |sample: Vec<u8>, serial| {
             let spec = LocalOpen {
                 id: "preview".into(),

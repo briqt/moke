@@ -158,7 +158,7 @@ impl Kernel {
             observe_default: spec.observe_default,
             suppress_login: spec.suppress_login,
         };
-        let (membership, connector) = options.link(crate::legacy::kernel().ssh.clone());
+        let (membership, connector) = options.link(crate::runtime::kernel().ssh.clone());
         let seed = TerminalSeed {
             id: spec.id,
             target: spec.target,
