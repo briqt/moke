@@ -735,12 +735,12 @@ impl<B: Blobs> Flow<B> {
         view: &StoreView,
         name: Block,
         next: Value,
-    ) -> Result<(StoreBytes, Option<StoreEdit>)> {
+    ) -> Result<(StoreBytes, Option<flows::Document>)> {
         let expected = StoreBytes::from(
-            edit::replace(name, view.raw(name), &bytes(next), &self.port)
+            edit::restore_document(name, view.raw(name), &bytes(next), &self.port)
                 .map_err(|_| StoreStatus::Invalid)?,
         );
-        let change = view.replace(name, expected.clone());
+        let change = view.document(name, expected.clone());
         Ok((expected, change))
     }
 
@@ -754,8 +754,8 @@ impl<B: Blobs> Flow<B> {
         proofs: Vec<Prepared>,
     ) -> Result<bool> {
         let (expected, mut change) = self.prepare_restore(v, name, next)?;
-        if let Some(StoreEdit::Replace { cleaned, .. }) = &mut change {
-            *cleaned = proofs
+        if let Some(doc) = &mut change {
+            doc.cleaned = proofs
         }
         let changed = change.is_some();
         match self.step(v, None, change).await {

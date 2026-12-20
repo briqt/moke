@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.sftp
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.content.pm.ProviderInfo
 import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -90,7 +91,7 @@ class SftpTransferIntegrationTest {
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
             password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
         )
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val name = "transfer-${UUID.randomUUID()}"
         val provider = Provider(File(app.cacheDir, name).apply { check(mkdir()) })
         shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {

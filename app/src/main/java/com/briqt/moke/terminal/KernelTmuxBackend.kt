@@ -19,9 +19,9 @@ internal class KernelTmuxBackend(
     networks: NetworkStore,
     keys: KeyStore,
     settings: SettingsStore,
-    storeMutex: Mutex,
+    private val storeMutex: Mutex,
     private val routeRead: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
-) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex), KernelHost.TmuxDeliveries {
+) : TmuxBackend(sessions, context, hosts, networks, keys, settings), KernelHost.TmuxDeliveries {
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
     private val workers = ConcurrentHashMap<OperationId, Job>()
@@ -190,9 +190,7 @@ internal class KernelTmuxBackend(
                     val evidence = effect.evidence
                     val session = links[evidence.step.scope]?.session
                     val failure = session?.let {
-                        storeMutex.withLock {
-                            (context.applicationContext as MokeApplication).kernelStores.remember(evidence, it.host)
-                        }
+                        (context.applicationContext as MokeApplication).kernelStores.remember(evidence, it.host)
                     }
                     finish(TmuxAnswer.Stored(failure))
                 }
@@ -205,37 +203,39 @@ internal class KernelTmuxBackend(
                     val key = if (effect is TmuxEffect.OpenTemp) effect.step.scope
                         else (effect as TmuxEffect.OpenSession).step.scope
                     retryRoute(key) { route, saved ->
-                        when (claim(saved)) {
-                            TmuxClaim.Stale -> return@retryRoute true
-                            TmuxClaim.Rejected -> return@retryRoute false
-                            is TmuxClaim.Claimed -> Unit
-                        }
-                        if (effect is TmuxEffect.OpenTemp) {
-                            val temporary = sessions.open(
-                                networkEpoch = saved.target.epoch,
-                                host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
-                                jumpHost = route.jump, network = route.network, observeTmux = true,
-                                sshInsteadOfMosh = effect.sshFallback, ephemeral = true, suppressLogin = true,
-                                startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
-                                temporaryObserver = true,
-                            )
-                            val link = temporary.tmux
-                            links[link.key] = link
-                            try {
-                                finish(TmuxAnswer.Temporary(link.registration()))
-                            } finally {
-                                if (!transferred && kernel.tmuxExecution(id) == execution) dispose(link.key)
+                        storeMutex.withLock {
+                            when (claim(saved)) {
+                                TmuxClaim.Stale -> return@withLock true
+                                TmuxClaim.Rejected -> return@withLock false
+                                is TmuxClaim.Claimed -> Unit
                             }
-                        } else if (effect is TmuxEffect.OpenSession) {
-                            val destination = sessions.open(
-                                networkEpoch = saved.target.epoch,
-                                host = route.host, jumpHost = route.jump, network = route.network,
-                                tmuxIntent = TmuxIntent.Open(effect.target.ref(), effect.takeOver),
-                                rememberEpoch = effect.ticket.toLong(), sshInsteadOfMosh = effect.sshFallback,
-                            )
-                            finish(TmuxAnswer.Opened(destination.id))
+                            if (effect is TmuxEffect.OpenTemp) {
+                                val temporary = sessions.open(
+                                    networkEpoch = saved.target.epoch,
+                                    host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
+                                    jumpHost = route.jump, network = route.network, observeTmux = true,
+                                    sshInsteadOfMosh = effect.sshFallback, ephemeral = true, suppressLogin = true,
+                                    startupCommand = "sh -c 'while IFS= read -r moke_unused; do :; done'",
+                                    temporaryObserver = true,
+                                )
+                                val link = temporary.tmux
+                                links[link.key] = link
+                                try {
+                                    finish(TmuxAnswer.Temporary(link.registration()))
+                                } finally {
+                                    if (!transferred && kernel.tmuxExecution(id) == execution) dispose(link.key)
+                                }
+                            } else if (effect is TmuxEffect.OpenSession) {
+                                val destination = sessions.open(
+                                    networkEpoch = saved.target.epoch,
+                                    host = route.host, jumpHost = route.jump, network = route.network,
+                                    tmuxIntent = TmuxIntent.Open(effect.target.ref(), effect.takeOver),
+                                    rememberEpoch = effect.ticket.toLong(), sshInsteadOfMosh = effect.sshFallback,
+                                )
+                                finish(TmuxAnswer.Opened(destination.id))
+                            }
+                            false
                         }
-                        false
                     }
                 }
                 is TmuxEffect.Observe, is TmuxEffect.Operate -> {

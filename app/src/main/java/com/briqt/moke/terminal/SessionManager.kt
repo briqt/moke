@@ -174,16 +174,17 @@ class SessionManager internal constructor(
     private val networkStore: NetworkStore,
     private val keyStore: KeyStore,
     settingsStore: SettingsStore,
-    private val storeMutex: Mutex,
+    storeMutex: Mutex,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val titleJobs = ConcurrentHashMap<String, Job>()
     private var epochRoot: OperationId? = null
     private val networkEpochs = mutableMapOf<String, Long>()
-    internal val connectionAccess = ConnectionAccess(hostStore, networkStore, keyStore, storeMutex, ::networkEpoch)
+    internal val connectionAccess = ConnectionAccess { names ->
+        (appContext as MokeApplication).kernelStores.view(*names, wait = true)
+    }
     val attachmentUploads = AttachmentUploads(appContext, scope) { get(it.id) === it }
-    val tmuxMemoryMutex: Mutex get() = storeMutex
     private val _sessions = MutableStateFlow<List<TermSession>>(emptyList())
     val sessions: StateFlow<List<TermSession>> = _sessions.asStateFlow()
     internal val tmux = KernelTmuxBackend(this, appContext, hostStore, networkStore, keyStore, settingsStore, storeMutex)

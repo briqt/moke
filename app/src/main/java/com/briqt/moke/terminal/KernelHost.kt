@@ -65,6 +65,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     /** Answers the file requests of file owners; without it they fail. */
     @Volatile var fileRequests: FileRequests? = null
 
+    internal fun boundTo(kernel: Kernel, root: OperationId): Boolean =
+        shutdown == Shutdown.OPEN && running === kernel && storeRoot == root
+
     suspend fun start(): Kernel = storeBinding().first
 
     internal suspend fun storeBinding(): Pair<Kernel, OperationId> {
@@ -145,6 +148,18 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         return producer.withLock {
             check(shutdown == Shutdown.OPEN && running === kernel)
             block(kernel, OperationId(kernel.instance(), ++serial))
+        }
+    }
+
+    /** A delayed follow-up must not start a new storage binding. */
+    internal suspend fun <T> storeAdmission(
+        expected: OperationId?, block: suspend (Kernel, OperationId) -> T,
+    ): T? {
+        if (expected == null) return admission(block)
+        return producer.withLock {
+            val kernel = running ?: return@withLock null
+            if (!boundTo(kernel, expected)) return@withLock null
+            block(kernel, OperationId(expected.instance, ++serial))
         }
     }
 
@@ -812,10 +827,8 @@ internal class HostAttempt(
                         read = { runBlocking { app.kernelStores.fingerprints(root) } },
                         commit = { id, expected ->
                             runBlocking {
-                                app.storeMutex.withLock {
-                                    if (live()) app.kernelStores.fingerprint(id, expected, resource, root)
-                                    else KnownHosts.Commit.Cancelled
-                                }
+                                if (live()) app.kernelStores.fingerprint(id, expected, resource, root)
+                                else KnownHosts.Commit.Cancelled
                             }
                         },
                     )

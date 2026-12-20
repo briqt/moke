@@ -298,7 +298,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** Clears only the fingerprint the dialog showed; a record changed meanwhile is left alone. */
     fun clearChangedFingerprint(request: HostKeyChangePrompt.Request) = viewModelScope.launch {
         val claimed = HostKeyChangePrompt.claim(request.id) ?: return@launch
-        when (val commit = storeMutex.withLock { writes.fingerprint(claimed.target, claimed.saved) }) {
+        when (val commit = writes.fingerprint(claimed.target, claimed.saved)) {
             KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> Unit
             // Show what is stored now; if that is already the server's current key there is nothing to clear.
             is KnownHosts.Commit.Conflict -> commit.current?.takeIf { it != claimed.current }
@@ -360,13 +360,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun networkForEditing(id: String) = networkStore.state.first().forEditing { it.id == id }
     internal suspend fun keyForEditing(id: String) = keyStore.state.first().forEditing { it.id == id }
 
-    suspend fun saveKey(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> = storeMutex.withLock {
+    suspend fun saveKey(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> =
         writes.putKey(entry, editing, original)
-    }
 
-    suspend fun deleteKey(entry: KeySummary): StoreResult<Unit> = storeMutex.withLock {
-        writes.removeKey(entry.id)
-    }
+    suspend fun deleteKey(entry: KeySummary): StoreResult<Unit> = writes.removeKey(entry.id)
 
     fun hostsUsingKey(keyId: String): Int = hostsUsingKey(keyId, hostsState.value)
 
@@ -431,14 +428,14 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     val importSuccess: StateFlow<String?> = _importSuccess.asStateFlow()
     fun clearImportSuccess() { _importSuccess.value = null }
 
-    suspend fun saveHost(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> = storeMutex.withLock {
+    suspend fun saveHost(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> {
         val committed = writes.putHost(host, editing, original)
         if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
             writes.migrateKeys()
             val migrated = (store.state.first() as? ListState.Ready)?.items?.firstOrNull { it.id == committed.value.id }
-            if (migrated != null) return@withLock StoreResult.Saved(migrated)
+            if (migrated != null) return StoreResult.Saved(migrated)
         }
-        committed
+        return committed
     }
 
     fun save(host: Host) = viewModelScope.launch {
@@ -447,7 +444,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(host: HostSummary) = viewModelScope.launch {
-        val removed = storeMutex.withLock { writes.removeHost(host.id) }
+        val removed = writes.removeHost(host.id)
         if (removed is StoreResult.Failed) {
             _networkNotice.value = str(storeFailureMessage(removed.reason))
         }
@@ -543,7 +540,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         networkStore.refresh()
         keyStore.refresh()
         store.refresh()
-        storeMutex.withLock { writes.migrateKeys() }
+        writes.migrateKeys()
         refreshNetworksOnce()
         Unit
     }
@@ -585,7 +582,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun saveNetwork(entry: NetworkEntry, editing: Boolean): StoreResult<NetworkEntry> {
         val old = networks.value.firstOrNull { it.id == entry.id }
-        val result = storeMutex.withLock { writes.putNetwork(entry, editing) }
+        val result = writes.putNetwork(entry, editing)
         if (result is StoreResult.Saved) {
             if (old != null && result.value.revision != old.revision && networkManager.leases(old) > 0) {
                 _networkNotice.value = str(R.string.network_saved_sessions_unaffected)
@@ -606,17 +603,15 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelLogin(entry: NetworkEntry) = networkLogins.cancel(entry.summary())
 
     private suspend fun prepareTmuxNetworkIdentity(entry: NetworkSummary): StoreResult<NetworkSummary> =
-        storeMutex.withLock {
-            when (val result = writes.prepareNetwork(entry)) {
-                is StoreResult.Failed -> result
-                is StoreResult.Saved -> StoreResult.Saved(entry.copy(revision = result.value.revision))
-            }
+        when (val result = writes.prepareNetwork(entry)) {
+            is StoreResult.Failed -> result
+            is StoreResult.Saved -> StoreResult.Saved(entry.copy(revision = result.value.revision))
         }
 
     private suspend fun retireNetwork(
         entry: NetworkEntry, delete: Boolean,
     ): StoreResult<Prepared> {
-        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete) }
+        val result = writes.retireNetwork(entry.summary(), delete)
         refreshNetworksOnce()
         return when (result) {
             is StoreResult.Failed -> result
@@ -760,29 +755,15 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun clearFingerprint(host: HostSummary, expected: String): Boolean {
         if (host.isTelnet) return false
         val id = KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)
-        val commit = storeMutex.withLock { writes.fingerprint(id, expected) }
+        val commit = writes.fingerprint(id, expected)
         return commit == KnownHosts.Commit.Written || commit == KnownHosts.Commit.AlreadyDone
     }
 
     /** 复制主机为新条目（label 加「副本」，新 id，清空最近连接时间与 tmux 绑定记忆）。 */
     fun duplicate(host: HostSummary) = viewModelScope.launch {
-        val result = storeMutex.withLock {
-            val source = when (val record = hostForEditing(host.id)) {
-                is StoreResult.Failed -> return@withLock record
-                is StoreResult.Saved -> record.value
-            }
-            val copy = source.copy(
-                id = java.util.UUID.randomUUID().toString(),
-                label = (source.label.ifBlank { source.displayName }) + " " + str(R.string.duplicate_suffix),
-                lastConnectedAt = 0L,
-                tmuxSessionName = "",
-                tmuxTargetStamp = "",
-            )
-            val committed = writes.putHost(copy, editing = false)
-            if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
-                writes.migrateKeys()
-            }
-            committed
+        val result = writes.duplicateHost(host.id, str(R.string.duplicate_suffix))
+        if (result is StoreResult.Saved && (result.value.privateKeyPem.isNotEmpty() || result.value.passphrase.isNotEmpty())) {
+            writes.migrateKeys()
         }
         if (result is StoreResult.Failed) {
             _networkNotice.value = str(storeFailureMessage(result.reason))
@@ -810,7 +791,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 手动拖动重排：持久化新的连接顺序（组内拖动 / 无分组平铺拖动均走此处）。 */
     fun reorderHosts(newOrder: List<HostSummary>) = viewModelScope.launch {
-        if (!runCatching { storeMutex.withLock { writes.reorderHosts(newOrder.map { it.id }) } }.getOrDefault(false)) {
+        if (!runCatching { writes.reorderHosts(newOrder.map { it.id }) }.getOrDefault(false)) {
             _networkNotice.value = str(R.string.store_failure_io)
         }
     }

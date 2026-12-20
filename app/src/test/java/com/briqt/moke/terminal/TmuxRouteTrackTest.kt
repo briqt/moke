@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.core.uniffi.TmuxAction
 import com.briqt.moke.core.uniffi.StoreCall
 import com.briqt.moke.core.uniffi.StoreReply
@@ -36,13 +37,32 @@ class TmuxRouteTrackTest {
 
     @After fun finish() = finishTerminalApplication()
 
+    @Test(timeout = 15_000) fun openingGateDoesNotBlockEditsOrCredentialChecks(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val vm = MokeViewModel(app)
+        val host = Host(id = "gate", password = "old")
+        check(vm.saveHost(host, false) is Saved)
+        val saved = app.sessions.storedRouteOf(host.id)
+        val access = app.connectionAccess
+        val binding = access.bind(saved.route as Route.Ok, saved.epoch)
+        val job = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            check(vm.saveHost(host.copy(password = "new"), true, host) is Saved)
+            access.authenticate(binding, false) {
+                assertEquals("new", (it as com.briqt.moke.data.AuthenticationMaterial.Password).value)
+            }
+            check(vm.saveHost(host.copy(port = 2223), true) is Saved)
+            assertThrows(com.briqt.moke.data.RouteUnavailable::class.java) { access.check(binding) }
+        }
+        app.storeMutex.withLock { withTimeout(5000) { job.await() } }
+    }
+
     @Test(timeout = 20_000) fun pendingWriteRechecksWithoutInvalidatingTheTarget(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val sessions = app.sessions
         val tmux = sessions.tmux
         val host = Host(id = "profile", persistence = SessionPersistence.TMUX)
         withTimeout(12_000) {
-            app.storeMutex.withLock { assertTrue(app.kernelStores.updateHosts { listOf(host) }) }
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
             val saved = sessions.storedRouteOf(host.id)
             val route = saved.route as Route.Ok
             val ts = sessions.open(route.host, networkEpoch = saved.epoch, ephemeral = true,
@@ -161,7 +181,7 @@ class TmuxRouteTrackTest {
             }
         }
         withTimeout(10_000) {
-            assertTrue(app.kernelStores.updateHosts { listOf(direct, keyed) })
+            for (entry in listOf(direct, keyed)) assertTrue(app.kernelStores.putHost(entry, false) is Saved)
             assertTrue(sessions.storedRouteOf(direct.id).route is Route.Ok)
             assertEquals(Route.Unreadable(UnreadableKind.KEYS), sessions.storedRouteOf(keyed.id).route)
             val ts = sessions.open(keyed.summary(), networkEpoch = 0, ephemeral = true, suppressLogin = true,
@@ -181,14 +201,14 @@ class TmuxRouteTrackTest {
 
     @Test(timeout = 15_000) fun retryWaitsUntilTheKeyCatalogWasRefreshed(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        val host = Host(id = "keyed", authType = AuthType.KEY, keyId = "k")
-        val key = KeyEntry(id = "k", name = "key", privateKeyPem = "sample")
+        val host = Host(id = "retry", authType = AuthType.KEY, keyId = "retry-key")
+        val key = KeyEntry(id = "retry-key", name = "key", privateKeyPem = "sample")
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var first = true
         withTimeout(10_000) {
-            assertTrue(app.kernelStores.updateHosts { listOf(host) })
-            assertTrue(app.kernelStores.updateKeys { listOf(key) })
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
+            assertTrue(app.kernelStores.putKey(key, false, null) is Saved)
             app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
                 override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
                     if (request is StoreCall.Read && request.name == Block.KEYS) {

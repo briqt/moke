@@ -1,11 +1,6 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.MokeApplication
-import com.briqt.moke.ui.finishTerminalApplication
-import com.briqt.moke.core.uniffi.FingerprintCommit
-import com.briqt.moke.core.uniffi.fingerprintCommit
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SshHostKeyInfo
@@ -24,46 +19,21 @@ import org.robolectric.annotation.Config
 
 /** Single-connection trust decisions that must survive moving the rules into the core. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = MokeApplication::class)
+@Config(sdk = [36], application = Application::class)
 class MokeHostKeyVerifierTest {
-    private val context = ApplicationProvider.getApplicationContext<MokeApplication>()
+    private val context = ApplicationProvider.getApplicationContext<Application>()
     private val known = KnownHosts(context)
     private val notices = mutableListOf<String>()
     private val key = SshHostKeyInfo("ssh-ed25519", "SHA256:first", "SHA256:legacy")
     private val direct = KnownHosts.idOf("host.example", 22)
     private val viaNetwork = KnownHosts.idOf("host.example", 22, "net")
 
-    private val stores get() = context.kernelStores
-    private fun seed(values: Map<String, String>) = runBlocking {
-        withTimeout(5000) { check(stores.restoreFingerprints { _, _ -> values }) }
-    }
-
-    // These prompt tests have no SSH transport. Model the peer's conditional
-    // write through a versioned restore. The transport tests supply real proofs.
     private fun verifier(namespace: String? = null, presented: SshHostKeyInfo = key) =
-        MokeHostKeyVerifier(known, context, { notices += it }, namespace,
-            read = { runBlocking { withTimeout(5000) { stores.fingerprints(context.kernelHost.storeRoot) } } },
-        ) { id, expected ->
-            runBlocking {
-                withTimeout(5000) {
-                    var outcome: KnownHosts.Commit = KnownHosts.Commit.Unavailable
-                    check(stores.restoreFingerprints { rows, _ ->
-                        when (val decision = fingerprintCommit(rows[id], expected, presented.sha256)) {
-                            FingerprintCommit.Write -> {
-                                outcome = KnownHosts.Commit.Written
-                                rows + (id to presented.sha256)
-                            }
-                            FingerprintCommit.AlreadyDone -> rows.also { outcome = KnownHosts.Commit.AlreadyDone }
-                            is FingerprintCommit.Conflict -> rows.also { outcome = KnownHosts.Commit.Conflict(decision.current) }
-                        }
-                    })
-                    outcome
-                }
-            }
+        MokeHostKeyVerifier(known, context, { notices += it }, namespace, read = known::all) { id, old ->
+            known.writeForTest(id, old, presented.sha256)
         }
 
     @Before fun clean() {
-        seed(emptyMap())
         HostKeyPrompt.autoTrust = false
         HostKeyChangePrompt.dismiss()
     }
@@ -72,7 +42,6 @@ class MokeHostKeyVerifierTest {
         HostKeyPrompt.pending.value?.let { HostKeyPrompt.dismiss(it.id) }
         HostKeyPrompt.autoTrust = false
         HostKeyChangePrompt.dismiss()
-        finishTerminalApplication()
     }
 
     private fun verifyAsync(
@@ -109,7 +78,7 @@ class MokeHostKeyVerifierTest {
     }
 
     @Test fun changedKeyIsRefusedAndOffersToClearTheSavedOne() {
-        seed(mapOf(direct to "SHA256:old"))
+        known.store(direct, "SHA256:old")
         assertEquals(SshHostKeyVerdict.CHANGED, verifier().verifyFingerprint("host.example", 22, key))
         assertEquals("SHA256:old", known.stored(direct))
         val offer = HostKeyChangePrompt.pending.value!!
@@ -120,7 +89,7 @@ class MokeHostKeyVerifierTest {
     }
 
     @Test fun networkNamespaceKeepsItsOwnRecord() {
-        seed(mapOf(direct to "SHA256:other"))
+        known.store(direct, "SHA256:other")
         HostKeyPrompt.autoTrust = true
         assertEquals(SshHostKeyVerdict.TRUST, verifier("net").verifyFingerprint("host.example", 22, key))
         assertEquals(key.sha256, known.stored(viaNetwork))

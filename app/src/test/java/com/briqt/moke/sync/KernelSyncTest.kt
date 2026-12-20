@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +90,20 @@ class KernelSyncTest {
                 assertEquals(RestoreOverall.ALL_SUCCEEDED, sync.apply(current).overall)
                 assertEquals(setOf("target","local"), destination.hosts.first().map { it.id }.toSet())
                 assertEquals("key", destination.hosts.first().single { it.id == "target" }.keyId)
+                val retired = listOf("first", "second")
+                for (id in retired) {
+                    check(stores.putNetwork(NetworkEntry(id = id, name = id), false) is EditResult.Saved)
+                }
+                val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
+                host.networkActions.register(scope) { cancelled.add(it) }
+                val replace = (sync.plan(file, setOf(RestoreCategory.NETWORKS), RestoreMode.REPLACE) as SyncOutcome.Ok).value
+                val applying = async { sync.apply(replace) }
+                while (!applying.isCompleted) {
+                    shadowOf(app.mainLooper).idle()
+                    yield()
+                }
+                assertEquals(StepOutcome.Committed, applying.await().outcomes[RestoreCategory.NETWORKS])
+                assertEquals(retired, cancelled.toList())
                 sync.close(file)
             } finally {
                 host.finishApplication()

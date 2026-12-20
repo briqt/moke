@@ -1,5 +1,6 @@
 package com.briqt.moke
 
+import com.briqt.moke.data.StoreResult.Saved
 import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.data.kernel.LegacyBlobs
 import android.content.Intent
@@ -189,11 +190,11 @@ class AppLaunchSmokeTest {
         }
         assertSame(app.sessions, vm.sessions)
         assertSame(app.transfers, vm.transfers)
-        assertSame(app.storeMutex, app.sessions.tmuxMemoryMutex)
         assertSame(app.storeMutex, field(vm, "storeMutex"))
+        assertSame(app, field(vm.sync, "app"))
         for ((name, value) in mapOf("store" to app.hostStore, "settings" to app.settingsStore,
             "keyStore" to app.keyStore, "networkStore" to app.networkStore,
-            "syncConfigStore" to app.syncConfigStore, "knownHosts" to app.knownHosts)) {
+            "knownHosts" to app.knownHosts)) {
             assertSame(value, field(vm, name))
         }
         assertSame(app.kernelHost, field(app.transfers, "host"))
@@ -261,7 +262,7 @@ class AppLaunchSmokeTest {
             assertFalse(source.controller.engineFailed.value)
             assertNull(source.controller.staticNotice.value)
             assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
-            assertTrue(app.kernelStores.updateHosts { listOf(host) })
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
             assertTrue(sessions.routeMatches(source, sessions.storedRouteOf(host.id)))
             assertNull(source.tmux.tracker)
             assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))

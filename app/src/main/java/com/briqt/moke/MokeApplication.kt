@@ -32,7 +32,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * 会话管理器 [sessions] 提升到 **Application 作用域**：会话不随 Activity/ViewModel 销毁而消失，
@@ -141,7 +140,7 @@ class MokeApplication : Application() {
     private fun maintainStores() {
         appScope.launch(Dispatchers.IO) { settingsStore.repairUnavailableFontSelections() }
         maintenance = appScope.launch(Dispatchers.IO) {
-            storeMutex.withLock { kernelStores.maintain() }
+            kernelStores.maintain()
         }
     }
 

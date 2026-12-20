@@ -4,6 +4,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.summary
 import com.briqt.moke.data.kernel.records
 import com.briqt.moke.net.NetworkManager
 import kotlinx.coroutines.*
@@ -185,14 +186,23 @@ class KernelSync internal constructor(private val app: MokeApplication) {
             }
         }
         val ids = data?.strings("needsLogin").orEmpty()
-        val networks = if (ids.isEmpty()) emptyList() else {
-            val (kernel, root) = host.storeBinding()
-            if (root != plan.file.root) emptyList() else kernel.storeView(root, listOf(Block.NETWORKS), false)
-                ?.blocks?.singleOrNull()?.records(NetworkEntry::fromJson).orEmpty()
-                .filter { it.id in ids && it.kind == NetworkKind.TAILSCALE }
+        val networks = if (ids.isEmpty() || app.sessions.fileBinding() != plan.file.root) emptyList() else {
+            try {
+                val view = stores.view(Block.NETWORKS)
+                if (app.sessions.fileBinding() != plan.file.root) emptyList() else view?.blocks?.singleOrNull()
+                    ?.records(NetworkEntry::fromJson).orEmpty()
+                    .filter { it.id in ids && it.kind == NetworkKind.TAILSCALE }.map(NetworkEntry::summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An unavailable sign-in hint cannot undo a completed step.
+                emptyList()
+            }
         }
+        val network = steps?.optJSONObject("networks")
         ApplyResult(outcomes, networks, data?.optBoolean("languageChanged") == true,
             abortedAt = data?.optString("abortedAt")?.takeIf { it.isNotEmpty() },
-            clearedIdentities = steps?.optJSONObject("networks")?.strings("clearedIdentities").orEmpty())
+            clearedIdentities = network?.strings("clearedIdentities").orEmpty(),
+            networkListCommitConfirmed = network?.opt("listCommitConfirmed") as? Boolean)
     }
 }

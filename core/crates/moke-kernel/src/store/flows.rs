@@ -64,17 +64,58 @@ impl Serial {
     }
 }
 
+/// A prepared document is private to a flow. It can only be persisted
+/// after every input revision in the flow's view has been checked.
+pub(super) struct Document {
+    pub name: Block,
+    pub bytes: StoreBytes,
+    pub cleaned: Vec<Prepared>,
+}
+
+pub(super) enum StepWrite {
+    Edit(Box<StoreEdit>),
+    Document(Document),
+}
+impl From<StoreEdit> for StepWrite {
+    fn from(value: StoreEdit) -> Self {
+        Self::Edit(Box::new(value))
+    }
+}
+impl From<Document> for StepWrite {
+    fn from(value: Document) -> Self {
+        Self::Document(value)
+    }
+}
 pub(super) struct Step {
-    pub edit: Option<StoreEdit>,
+    pub edit: Option<StepWrite>,
     revisions: Vec<(Block, u64)>,
     epoch: Option<(String, u64)>,
     cancel: watch::Receiver<bool>,
 }
 impl Step {
+    pub fn new(
+        view: &StoreView,
+        network: Option<&str>,
+        edit: Option<StepWrite>,
+        cancel: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            revisions: view.blocks.iter().map(|b| (b.name, b.revision)).collect(),
+            epoch: network.map(|id| (id.to_owned(), view.epoch(id))),
+            edit,
+            cancel,
+        }
+    }
     pub fn cancelled(&self) -> bool {
         *self.cancel.borrow()
     }
     pub fn matches(&self, cache: &Cache) -> bool {
+        if let Some(StepWrite::Document(doc)) = &self.edit {
+            let reads = |block| self.revisions.iter().any(|(name, _)| *name == block);
+            if !reads(doc.name) || (doc.name == Block::Trust && !reads(Block::Networks)) {
+                return false;
+            }
+        }
         self.revisions.iter().all(|(name, rev)| {
             !cache.pending.contains(name)
                 && cache.blocks.get(name).is_some_and(|v| v.revision == *rev)
@@ -98,14 +139,12 @@ impl StoreView {
             .as_ref()
             .map_or(if name.route() { b"[]" } else { b"{}" }, StoreBytes::as_ref)
     }
-    pub(super) fn replace(&self, name: Block, doc: impl Into<StoreBytes>) -> Option<StoreEdit> {
-        let doc = doc.into();
-        (doc.as_ref() != self.raw(name)).then(|| StoreEdit::Replace {
-            networks_revision: (name == Block::Trust).then(|| self.block(Block::Networks).revision),
-            cleaned: Vec::new(),
+    pub(super) fn document(&self, name: Block, bytes: impl Into<StoreBytes>) -> Option<Document> {
+        let bytes = bytes.into();
+        (bytes.as_ref() != self.raw(name)).then(|| Document {
             name,
-            expected: self.block(name).revision,
-            doc: Some(doc),
+            bytes,
+            cleaned: Vec::new(),
         })
     }
     pub(super) fn epoch(&self, id: &str) -> u64 {
@@ -179,17 +218,13 @@ impl<B: Blobs> Flow<B> {
         &self,
         view: &StoreView,
         network: Option<&str>,
-        edit: Option<StoreEdit>,
+        edit: Option<impl Into<StepWrite>>,
     ) -> Result<StoreResult> {
-        let step = Step {
-            revisions: view.blocks.iter().map(|b| (b.name, b.revision)).collect(),
-            epoch: network.map(|id| (id.to_owned(), view.epoch(id))),
-            edit,
-            cancel: self.cancel.clone(),
-        };
+        let step = Step::new(view, network, edit.map(Into::into), self.cancel.clone());
         // Cancellation is checked again at the decision point. Once a removal
         // is admitted, keep its caller until its physical result is known.
-        let result = if matches!(step.edit, Some(StoreEdit::NetworkRemove { .. })) {
+        let result = if matches!(&step.edit,Some(StepWrite::Edit(edit)) if matches!(**edit,StoreEdit::NetworkRemove{..}))
+        {
             self.store.step(self.root, step).await
         } else {
             tokio::select! {
@@ -246,7 +281,7 @@ impl<B: Blobs> Flow<B> {
         let clear = layout["danglingJumpsCleared"] != true;
         let mut records = hosts(&view)?;
         maintain_hosts(&mut records, clear);
-        let edit = view.replace(Block::Hosts, encode(&records));
+        let edit = view.document(Block::Hosts, encode(&records));
         self.step(&view, None, edit).await?;
         if clear {
             let current = self.view(&[Block::Layout], false).await?;
@@ -290,7 +325,7 @@ impl<B: Blobs> Flow<B> {
                 let mut current = hosts(&live)?;
                 let keys = credentials(&live)?;
                 let skipped = link_keys(&initial, &mut current, &keys, &selected);
-                let update = live.replace(Block::Hosts, encode(&current));
+                let update = live.document(Block::Hosts, encode(&current));
                 match self.step(&live, None, update).await {
                     Err(StoreStatus::Conflict) if attempt < 2 => continue,
                     result => {
@@ -535,7 +570,7 @@ fn credentials(view: &StoreView) -> Result<Vec<Stored<RestoreKey>>> {
 fn prepare_keys(
     view: &StoreView,
     now: i64,
-) -> Result<(Vec<Selection>, Vec<String>, Option<StoreEdit>)> {
+) -> Result<(Vec<Selection>, Vec<String>, Option<Document>)> {
     let hosts = hosts(view)?;
     let mut keys = credentials(view)?;
     let (selected, conflicts) = select_keys(
@@ -549,7 +584,7 @@ fn prepare_keys(
     Ok((
         selected,
         conflicts,
-        view.replace(Block::Keys, encode(&keys)),
+        view.document(Block::Keys, encode(&keys)),
     ))
 }
 

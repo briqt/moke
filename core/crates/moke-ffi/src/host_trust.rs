@@ -11,13 +11,6 @@ pub enum HostKeyDecision {
     Changed { saved: String },
 }
 
-#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
-pub enum FingerprintCommit {
-    Write,
-    AlreadyDone,
-    Conflict { current: Option<String> },
-}
-
 /// At most a few calls per handshake hop; never on a data path.
 #[uniffi::export]
 pub fn host_key_decision(
@@ -34,18 +27,5 @@ pub fn host_key_decision(
         domain::HostKeyDecision::Trust => HostKeyDecision::Trust,
         domain::HostKeyDecision::MigrateLegacy => HostKeyDecision::MigrateLegacy,
         domain::HostKeyDecision::Changed { saved } => HostKeyDecision::Changed { saved },
-    }
-}
-
-#[uniffi::export]
-pub fn fingerprint_commit(
-    current: Option<String>,
-    expected: Option<String>,
-    next: Option<String>,
-) -> FingerprintCommit {
-    match domain::fingerprint_commit(current.as_deref(), expected.as_deref(), next.as_deref()) {
-        domain::FingerprintCommit::Write => FingerprintCommit::Write,
-        domain::FingerprintCommit::AlreadyDone => FingerprintCommit::AlreadyDone,
-        domain::FingerprintCommit::Conflict { current } => FingerprintCommit::Conflict { current },
     }
 }

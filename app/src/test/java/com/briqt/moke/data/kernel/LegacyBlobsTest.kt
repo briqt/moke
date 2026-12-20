@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.*
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.KeyStore
@@ -175,36 +176,17 @@ class LegacyBlobsTest {
                     // Seed an extended record as if written by a newer reader.
                     data.getValue(Block.HOSTS).edit { it[stringPreferencesKey("hosts_json")] = encrypt(raw.toString()) }
                     val fresh = checkNotNull(stores.refresh(Block.HOSTS))
-                    assertEquals(StoreStatus.CONFLICT, stores.submit(StoreEdit.Replace(null, emptyList(), Block.HOSTS, initial.revision, initial.bytes)).status)
-                    assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.Replace(null, emptyList(), Block.HOSTS, fresh.revision, initial.bytes)).status)
+                    assertNotEquals(initial.revision, fresh.revision)
                     val before = data.getValue(Block.LAYOUT).data.first().asMap()
                     val network = NetworkEntry(id = "n", name = " saved ", controlUrl = "")
                     val saved = stores.putNetwork(network, true) as EditResult.Saved
                     assertEquals("saved", saved.value.name)
-                    assertTrue(stores.updateNetworks { it.map { entry -> entry.copy(deviceName = "new") } })
+                    assertTrue(stores.putNetwork(saved.value.copy(deviceName = "new"), true) is EditResult.Saved)
                     val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
                     assertEquals(EditResult.Saved(key), stores.putKey(key, false, null))
-                    assertTrue(stores.updateKeys { it.reversed() })
-                    val read = CompletableDeferred<Unit>()
-                    val release = CountDownLatch(1)
-                    var attempts = 0
-                    val replacement = async(Dispatchers.Default) {
-                        stores.updateHosts { rows ->
-                            if (++attempts == 1) {
-                                read.complete(Unit)
-                                check(release.await(5, TimeUnit.SECONDS))
-                            }
-                            rows.map { it.copy(label = "updated") }
-                        }
-                    }
-                    try {
-                        read.await()
-                        assertTrue(stores.touchHost("a", 42))
-                    } finally {
-                        release.countDown()
-                    }
-                    assertTrue(replacement.await())
-                    assertEquals(2, attempts)
+                    val original = Host.fromJson(raw.getJSONObject(0))
+                    assertTrue(stores.touchHost("a", 42))
+                    assertTrue(stores.putHost(original.copy(label = "updated"), true, original) is EditResult.Saved)
                     assertTrue(stores.setLayout(listOf("new"), emptyList(), true))
                     assertTrue(stores.mergeLayout(listOf("new", "next")))
                     assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.TrustSet("record", "sample", null)).status)

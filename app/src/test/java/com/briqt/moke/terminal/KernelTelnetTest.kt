@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -59,7 +60,7 @@ class KernelTelnetTest {
         val behind = Host(hostProtocol = HostProtocol.TELNET, host = behindHost, port = behindPort, jumpHostId = jump.id)
         val (directHost, directPort) = address("MOKE_TELNET_IT")
         val direct = Host(hostProtocol = HostProtocol.TELNET, host = directHost, port = directPort)
-        assertTrue(app.kernelStores.updateHosts { listOf(jump, behind, direct) })
+        for (entry in listOf(jump, behind, direct)) assertTrue(app.kernelStores.putHost(entry, false) is Saved)
         val sessions = mutableListOf<TermSession>()
         val size = "printf 'S%sZ\\n' \"\$(stty size)\"\r"
         try {

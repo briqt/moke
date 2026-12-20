@@ -119,6 +119,11 @@ pub enum StoreEdit {
         editing: bool,
         base: Option<StoreBytes>,
     },
+    HostDuplicate {
+        source: String,
+        id: String,
+        suffix: String,
+    },
     HostDelete {
         id: String,
     },
@@ -181,13 +186,6 @@ pub enum StoreEdit {
         key: String,
         expected: Option<String>,
         waiter: Option<u64>,
-    },
-    Replace {
-        networks_revision: Option<u64>,
-        cleaned: Vec<Prepared>,
-        name: Block,
-        expected: u64,
-        doc: Option<StoreBytes>,
     },
     EpochAdvance {
         network: String,

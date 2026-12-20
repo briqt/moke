@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -60,7 +61,7 @@ class KernelForwardTest {
         val host = Host(host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
             forwardPorts = "$remote")
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
             val ts = app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true)
             try {

@@ -111,7 +111,7 @@ pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>,
         }
     })
 }
-pub(super) fn replace(
+pub(super) fn restore_document(
     name: Block,
     current: &[u8],
     doc: &StoreBytes,
@@ -129,12 +129,7 @@ pub(super) fn replace(
         Block::Hosts => merge!(hosts),
         Block::Networks => merge!(|data| networks(data, port)),
         Block::Keys => merge!(credentials),
-        Block::Sync => {
-            let mut map = object(current)?;
-            map.remove("lastBackupMillis");
-            map.extend(config(raw)?);
-            bytes(map)
-        }
+        Block::Sync => return Err(Error::Invalid),
         _ => canonical(name, raw, port)?,
     })
 }
@@ -188,9 +183,8 @@ impl StoreEdit {
             | NetworkLogout { .. }
             | NetworkDelete { .. } => unreachable!(),
             EpochAdvance { .. } => return (vec![], None),
-            Replace { name: Trust, .. } => return (vec![Networks, Trust], Some(Trust)),
-            Replace { name, .. } => *name,
             HostPut { .. }
+            | HostDuplicate { .. }
             | HostRemove { .. }
             | HostTouch { .. }
             | HostReorder { .. }
@@ -208,10 +202,7 @@ impl StoreEdit {
         (vec![dest], Some(dest))
     }
     pub(super) fn retryable(&self) -> bool {
-        !matches!(
-            self,
-            Self::Replace { .. } | Self::TmuxRemember { .. } | Self::TrustSet { .. }
-        )
+        !matches!(self, Self::TmuxRemember { .. } | Self::TrustSet { .. })
     }
     pub(super) fn evaluate(&self, cache: &Cache, port: &Port) -> Result<Change, StoreResult> {
         use StoreEdit::*;
@@ -227,43 +218,6 @@ impl StoreEdit {
             | NetworkLogout { .. }
             | NetworkDelete { .. }
             | EpochAdvance { .. } => unreachable!(),
-            Replace {
-                expected,
-                doc,
-                cleaned,
-                networks_revision,
-                ..
-            } => {
-                if name == Block::Trust
-                    && *networks_revision != Some(cache.blocks[&Block::Networks].revision)
-                {
-                    return Err(Error::Conflict.into());
-                }
-                if !cleaned.is_empty() {
-                    if name != Block::Networks {
-                        return Err(Error::Invalid.into());
-                    }
-                    let current = networks(raw, port)?;
-                    for proof in cleaned {
-                        let mut rows = current.iter().filter(|n| n.record.id == proof.id);
-                        let row = &rows.next().ok_or(Error::Conflict)?.record;
-                        if rows.next().is_some()
-                            || row.revision != proof.revision
-                            || cache.epochs.get(&proof.id) != Some(&proof.epoch)
-                        {
-                            return Err(Error::Conflict.into());
-                        }
-                    }
-                }
-                if cache.blocks[&name].revision != *expected {
-                    return Err(Error::Conflict.into());
-                }
-                match doc {
-                    Some(doc) => replace(name, raw, doc, port)?,
-                    None if name == Block::Sync => return Ok(clear()),
-                    None => return Err(Error::Invalid.into()),
-                }
-            }
             HostPut {
                 entry,
                 editing,
@@ -275,6 +229,30 @@ impl StoreEdit {
                     draft(entry)?,
                     *editing,
                     original(base)?,
+                )?);
+                encode(&list)
+            }
+            HostDuplicate { source, id, suffix } => {
+                let mut list = hosts(raw)?;
+                let mut entry = list
+                    .iter()
+                    .find(|row| row.record.id == *source)
+                    .ok_or(Error::Missing)?
+                    .record
+                    .clone();
+                entry.label = format!("{} {suffix}", display_name(&entry));
+                entry.id.clone_from(id);
+                entry.last_connected_at = 0;
+                entry.tmux_session_name.clear();
+                entry.tmux_target_stamp.clear();
+                value = Some(put_host(
+                    &mut list,
+                    Stored {
+                        record: entry,
+                        extra: Object::new(),
+                    },
+                    false,
+                    None,
                 )?);
                 encode(&list)
             }
@@ -533,7 +511,7 @@ impl StoreEdit {
             value: value.map(|v: Value| v.to_string().into_bytes().into()),
             ..StoreStatus::Saved.into()
         };
-        if data == raw && !matches!(self, Replace { .. }) {
+        if data == raw {
             return Err(StoreResult {
                 status: StoreStatus::Unchanged,
                 ..result

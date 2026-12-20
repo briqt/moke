@@ -3,7 +3,7 @@ package com.briqt.moke.sync
 import com.briqt.moke.core.uniffi.RestoreOverall
 import com.briqt.moke.core.uniffi.RestoreStep
 import com.briqt.moke.core.uniffi.summarizeRestore
-import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import java.time.ZoneId
 
 enum class RestoreCategory { HOSTS, KEYS, NETWORKS, FINGERPRINTS, SETTINGS }
@@ -57,10 +57,11 @@ sealed interface StepOutcome {
 data class ApplyResult(
     val outcomes: Map<RestoreCategory, StepOutcome>,
     /** 恢复后需要在本机登录的 tailnet。 */
-    val needsLogin: List<NetworkEntry>,
+    val needsLogin: List<NetworkSummary>,
     val languageChanged: Boolean,
     val abortedAt: String? = null,
     val clearedIdentities: List<String> = emptyList(),
+    val networkListCommitConfirmed: Boolean? = null,
 ) {
     /** Categories that did not fully complete. */
     val failed: Set<RestoreCategory> get() =

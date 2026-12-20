@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -34,7 +35,7 @@ class KernelTmuxTest {
         val sessions = app.sessions
         val host = Host(persistence = SessionPersistence.TMUX, host = server!!.substringBeforeLast(':'), port = server.substringAfterLast(':').toInt(),
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")), password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")))
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
         val name = "test-" + System.nanoTime()

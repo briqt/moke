@@ -51,10 +51,10 @@ internal abstract class TmuxBackend(
     networks: NetworkStore,
     keys: KeyStore,
     settings: SettingsStore,
-    protected val storeMutex: Mutex,
 ) : TmuxCommands {
     protected val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     protected val links = ConcurrentHashMap<CoreScope, RustTmuxSession>()
+    private val publication = Mutex()
     private val sharing = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
     private val configs = combine(hosts.summaries, networks.summaries, keys.summaries, ::Triple)
         .shareIn(scope, sharing, replay = 1)
@@ -92,8 +92,8 @@ internal abstract class TmuxBackend(
         read: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
     ): Route.Ok? = withRoute(link, read) { route, _ -> route }
 
-    /** Never invalidate a route on an indeterminate read. Wait without the application
-     * mutex, then recheck both the link and the snapshot under it before publishing. */
+    /** Serialize route notifications with claims, never holding the publication
+     * lock across a pending catalog read. Storage commits advance the lineage. */
     protected suspend fun <T> withRoute(
         link: RustTmuxSession,
         read: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
@@ -111,7 +111,7 @@ internal abstract class TmuxBackend(
         }
         if (afterStale && live() && !awaitSnapshot()) return null
         while (live()) {
-            storeMutex.withLock {
+            publication.withLock {
                 val saved = read(id, false)
                 if (!live() || saved.route is Route.Unreadable) return null
                 if (saved.route != Route.Loading) {

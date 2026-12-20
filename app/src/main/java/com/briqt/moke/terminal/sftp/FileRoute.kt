@@ -7,7 +7,6 @@ import com.briqt.moke.core.uniffi.TransferStamp
 import com.briqt.moke.data.ConnectionBinding
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
-import kotlinx.coroutines.sync.withLock
 
 /** The storage root, effective network (including a jump) and epoch come from one read. */
 internal class FileRoute(val root: OperationId, val route: Route, val binding: ConnectionBinding?) {
@@ -16,9 +15,9 @@ internal class FileRoute(val root: OperationId, val route: Route, val binding: C
     val target = binding?.route?.let { EffectiveTarget(it.host.routeSpec(), it.jump?.routeSpec(), it.network?.routeSpec()) }
 }
 
-internal suspend fun MokeApplication.fileRoute(id: String): FileRoute = storeMutex.withLock {
+internal suspend fun MokeApplication.fileRoute(id: String): FileRoute {
     val root = kernelHost.storeBinding().second
     val saved = sessions.storedRouteOf(id)
     check(kernelHost.storeBinding().second == root)
-    FileRoute(root, saved.route, (saved.route as? Route.Ok)?.let { connectionAccess.bind(it, saved.epoch) })
+    return FileRoute(root, saved.route, (saved.route as? Route.Ok)?.let { connectionAccess.bind(it, saved.epoch) })
 }

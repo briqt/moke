@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal
 
+import com.briqt.moke.data.StoreResult.Saved
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.HostAnswer
@@ -37,11 +38,11 @@ class HostAttemptTest {
     @Test(timeout = 30_000)
     fun verificationReadsTheRightHopAndCannotWriteWithoutARequest(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        val network = NetworkEntry(proxyHost = "proxy.example")
+        val network = NetworkEntry(name = "network", proxyHost = "proxy.example")
         val jump = Host(host = "jump.example", port = 2222, networkId = network.id)
         val target = Host(host = "target.example", jumpHostId = jump.id)
-        assertTrue(app.kernelStores.updateNetworks { listOf(network) })
-        assertTrue(app.kernelStores.updateHosts { listOf(jump, target) })
+        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        for (entry in listOf(jump, target)) assertTrue(app.kernelStores.putHost(entry, false) is Saved)
         val access = app.connectionAccess
         val route = Route.Ok(target.summary(), jump.summary(), network.summary())
         val attempt = HostAttempt(app, access, access.bind(route)) {}
@@ -61,16 +62,18 @@ class HostAttemptTest {
         }
 
         try {
-            // Synthetic work has no live verification in the kernel. Seed via restore.
-            assertTrue(app.kernelStores.restoreFingerprints { _, _ -> mapOf(gateway to "SHA256:jump") })
+            // Synthetic work cannot mint a verification. Refresh the fixture after each seed.
+            known.store(gateway, "SHA256:jump")
+            app.kernelStores.refresh(com.briqt.moke.core.uniffi.Block.TRUST)
             assertTrue((verify(true, "SHA256:jump", 1u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
-            assertTrue(app.kernelStores.restoreFingerprints { rows, _ -> rows + (destination to "SHA256:target") })
+            known.store(destination, "SHA256:target")
+            app.kernelStores.refresh(com.briqt.moke.core.uniffi.Block.TRUST)
             assertTrue((verify(false, "SHA256:target", 2u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump", destination to "SHA256:target"), known.all())
 
             assertEquals(KnownHosts.Commit.Written, app.kernelStores.fingerprint(destination, "SHA256:target"))
-            assertTrue(app.kernelStores.updateHosts { listOf(jump) })
+            assertTrue(app.kernelStores.removeHost(target.id) is com.briqt.moke.data.StoreResult.Saved)
             val late = verify(false, "SHA256:late", 3u) as HostAnswer.Verified
             assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
             assertFalse(late.trusted)
@@ -83,7 +86,7 @@ class HostAttemptTest {
     fun aLateEndOfOneDialLeavesThePromptOfTheNextDial(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(host = "approval.example", username = "u", authType = AuthType.TAILSCALE_SSH)
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val access = app.connectionAccess
         val cancelled = AtomicInteger()
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) { cancelled.incrementAndGet() }

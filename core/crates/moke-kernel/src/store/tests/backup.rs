@@ -577,7 +577,7 @@ async fn fingerprint_restore_rechecks_the_network_revision_at_commit() {
             .await
             .unwrap();
         let restore = view
-            .replace(Block::Trust, br#"{"n/h:22":"saved"}"#.to_vec())
+            .document(Block::Trust, br#"{"n/h:22":"saved"}"#.to_vec())
             .unwrap();
         let change = StoreEdit::NetworkPut {
             entry: bytes(json!({"id":"n","name":"N","proxyHost":"new"})),
@@ -588,10 +588,9 @@ async fn fingerprint_restore_rechecks_the_network_revision_at_commit() {
             store.result(id(1), id(3)).await.unwrap().status,
             StoreStatus::Saved
         );
-        assert_eq!(store.submit(id(1), id(4), restore), Admission::Accepted);
         assert_eq!(
-            store.result(id(1), id(4)).await.unwrap().status,
-            StoreStatus::Conflict
+            f.flow.step(&view, None, Some(restore)).await.err(),
+            Some(StoreStatus::Conflict)
         );
         assert_eq!(
             f.flow.backend.disk.lock().unwrap().writes,
@@ -843,9 +842,7 @@ async fn session_guards_clear_credentials_and_share_the_expected_write_buffer() 
                 json!([{"id":"k","privateKeyPem":"material"}]),
             )
             .unwrap();
-        let Some(StoreEdit::Replace { doc: Some(doc), .. }) = change else {
-            panic!()
-        };
+        let doc = change.unwrap().bytes;
         assert!(std::ptr::eq(expected.as_ref(), doc.as_ref()));
 
         let file = &mut f.session.file.as_mut().unwrap().1;
@@ -1058,4 +1055,94 @@ async fn upload_wipes_its_snapshot_on_preparation_failure_or_cancellation() {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn flow_steps_reject_restored_values_with_a_new_revision() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for (name, first, second, other) in [
+            (
+                Block::Trust,
+                json!({"entry":"a"}),
+                json!({}),
+                json!({"entry":"old"}),
+            ),
+            (
+                Block::Layout,
+                json!({"groupOrder":["a"]}),
+                json!({"groupOrder":["b"]}),
+                json!({"groupOrder":["old"]}),
+            ),
+        ] {
+            let f = Fixture::new([(name, first.clone())], json!({}));
+            let names = [Block::Networks, name];
+            let original = f.flow.read_backup(&names, false).await.unwrap();
+            let stale = original.document(name, bytes(other)).unwrap();
+            f.flow
+                .write_restore(&original, name, second, vec![])
+                .await
+                .unwrap();
+            let live = f.flow.read_backup(&names, false).await.unwrap();
+            f.flow
+                .write_restore(&live, name, first, vec![])
+                .await
+                .unwrap();
+            let latest = f.flow.read_backup(&names, false).await.unwrap();
+            assert_eq!(original.raw(name), latest.raw(name));
+            assert_ne!(original.block(name).revision, latest.block(name).revision);
+            assert_eq!(
+                f.flow.step(&original, None, Some(stale)).await.err(),
+                Some(StoreStatus::Conflict)
+            );
+            assert_eq!(f.flow.backend.disk.lock().unwrap().writes, [name, name]);
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn duplicate_uses_the_committed_source_without_copying_runtime_state() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let f = Fixture::new(
+            [(
+                Block::Hosts,
+                json!([{
+                    "id":"h","label":"original","password":"material","lastConnectedAt":5,
+                    "persistence":"TMUX","tmuxSessionName":"remembered","tmuxTargetStamp":"stamp"
+                }]),
+            )],
+            json!({}),
+        );
+        let store = &f.flow.store;
+        let duplicate = |source: &str| StoreEdit::HostDuplicate {
+            source: source.into(),
+            id: "copy".into(),
+            suffix: "duplicate".into(),
+        };
+        assert_eq!(
+            store.submit(id(1), id(3), duplicate("missing")),
+            Admission::Accepted
+        );
+        assert_eq!(
+            store.result(id(1), id(3)).await.unwrap().status,
+            StoreStatus::Missing
+        );
+        assert_eq!(
+            store.submit(id(1), id(4), duplicate("h")),
+            Admission::Accepted
+        );
+        let result = store.result(id(1), id(4)).await.unwrap();
+        assert_eq!(result.status, StoreStatus::Saved);
+        let row = json_value(&result.value.unwrap()).unwrap();
+        assert_eq!(row["label"], "original duplicate");
+        assert_eq!(row["password"], "material");
+        assert_eq!(row["lastConnectedAt"], 0);
+        assert_eq!(row["tmuxSessionName"], "");
+        assert_eq!(row["tmuxTargetStamp"], "");
+        f.finish().await;
+    })
+    .await
+    .unwrap();
 }

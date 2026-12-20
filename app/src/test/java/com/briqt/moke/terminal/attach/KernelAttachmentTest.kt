@@ -1,5 +1,6 @@
 package com.briqt.moke.terminal.attach
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
@@ -64,7 +65,7 @@ class KernelAttachmentTest {
     @Test(timeout = 90_000)
     fun attachmentBatchUploadsThroughTheKernel(): Unit = runBlocking {
         val host = host()
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val old = app.kernelHost.fileRequests
         val trust = HostKeyPrompt.autoTrust
         val file = File.createTempFile("source", ".txt", app.cacheDir)
@@ -109,7 +110,7 @@ class KernelAttachmentTest {
     @Test(timeout = 100_000)
     fun insertionWaitsForEarlierChangesAndStaysInItsPane(): Unit = runBlocking {
         val host = host()
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val route = Route.Ok(host.summary(), null, null)
         val original = app.kernelHost.fileRequests
         val trust = HostKeyPrompt.autoTrust

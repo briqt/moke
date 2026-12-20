@@ -291,16 +291,21 @@ impl<B: Blobs> Executor<B> {
                 if tx.is_closed() {
                     return;
                 }
-                // A step is never parked: its flow's caller may hold the store
-                // lock. While a fingerprint write is unresolved, commit_edit
-                // refuses route writes with Busy.
+                // A route write cannot wait behind an unresolved verification.
                 if step.cancelled() {
                     let _ = tx.send(StoreStatus::Cancelled.into());
                 } else if !step.matches(&self.cache) {
                     let _ = tx.send(StoreStatus::Conflict.into());
-                } else if let Some(edit) = step.edit {
-                    let removing = matches!(edit, StoreEdit::NetworkRemove { .. });
-                    let result = self.commit_edit(edit, false).await;
+                } else if let Some(write) = step.edit {
+                    let edit = match write {
+                        flows::StepWrite::Edit(edit) => edit,
+                        flows::StepWrite::Document(doc) => {
+                            let _ = tx.send(self.commit_document(doc).await);
+                            return;
+                        }
+                    };
+                    let removing = matches!(*edit, StoreEdit::NetworkRemove { .. });
+                    let result = self.commit_edit(*edit, false).await;
                     if removing
                         && result.status == StoreStatus::Unknown
                         && self.cache.pending.contains(&Block::Networks)
@@ -508,78 +513,121 @@ impl<B: Blobs> Executor<B> {
                 Ok(change) => change,
                 Err(result) => return result,
             };
-            if name.route() {
-                self.advance()
+            let result = self.persist(name, change).await;
+            if result.status == StoreStatus::Conflict && attempt == 0 && retry && edit.retryable() {
+                continue;
             }
-            if name == Block::Networks {
-                let before = edit::networks(self.cache.raw(name), &self.port);
-                let after = edit::networks(
-                    change.bytes.as_ref().expect("network document").as_ref(),
-                    &self.port,
-                );
-                let ids =
-                    |rows: Vec<moke_domain::store::Stored<moke_domain::store::RestoreNetwork>>| {
-                        rows.into_iter()
-                            .map(|v| v.record.id)
-                            .collect::<HashSet<_>>()
-                    };
-                let (Ok(before), Ok(after)) = (before, after) else {
-                    return StoreStatus::Unreadable.into();
-                };
-                let (before, after) = (ids(before), ids(after));
-                for id in before.symmetric_difference(&after) {
-                    if before.contains(id) || self.cache.epochs.contains_key(id) {
-                        let next = self.cache.epochs.get(id).copied().unwrap_or(0) + 1;
-                        self.cache.epochs.insert(id.clone(), next);
-                        self.notify_epoch(id.clone(), next);
-                    }
+            return result;
+        }
+        unreachable!()
+    }
+
+    async fn commit_document(&mut self, doc: flows::Document) -> StoreResult {
+        let name = doc.name;
+        if self.cache.trust_reserved && name.route() {
+            return StoreStatus::Busy.into();
+        }
+        if !self.cache.physical.contains_key(&name) || self.cache.pending.contains(&name) {
+            return StoreStatus::Conflict.into();
+        }
+        if !doc.cleaned.is_empty() {
+            if name != Block::Networks {
+                return StoreStatus::Invalid.into();
+            }
+            let Ok(current) = edit::networks(self.cache.raw(name), &self.port) else {
+                return StoreStatus::Unreadable.into();
+            };
+            for proof in doc.cleaned {
+                let mut rows = current.iter().filter(|n| n.record.id == proof.id);
+                if rows
+                    .next()
+                    .is_none_or(|n| n.record.revision != proof.revision)
+                    || rows.next().is_some()
+                    || self.cache.epochs.get(&proof.id) != Some(&proof.epoch)
+                {
+                    return StoreStatus::Conflict.into();
                 }
             }
-            self.commit += 1;
-            let round = self.root.serial;
-            let commit = self.commit;
-            let request = StoreCall::Write {
+        }
+        self.persist(
+            name,
+            edit::Change {
+                bytes: Some(doc.bytes),
+                waiter: None,
+                result: StoreStatus::Saved.into(),
+            },
+        )
+        .await
+    }
+
+    async fn persist(&mut self, name: Block, change: edit::Change) -> StoreResult {
+        if name.route() {
+            self.advance()
+        }
+        if name == Block::Networks {
+            let before = edit::networks(self.cache.raw(name), &self.port);
+            let after = edit::networks(
+                change.bytes.as_ref().expect("network document").as_ref(),
+                &self.port,
+            );
+            let ids =
+                |rows: Vec<moke_domain::store::Stored<moke_domain::store::RestoreNetwork>>| {
+                    rows.into_iter()
+                        .map(|v| v.record.id)
+                        .collect::<HashSet<_>>()
+                };
+            let (Ok(before), Ok(after)) = (before, after) else {
+                return StoreStatus::Unreadable.into();
+            };
+            let (before, after) = (ids(before), ids(after));
+            for id in before.symmetric_difference(&after) {
+                if before.contains(id) || self.cache.epochs.contains_key(id) {
+                    let next = self.cache.epochs.get(id).copied().unwrap_or(0) + 1;
+                    self.cache.epochs.insert(id.clone(), next);
+                    self.notify_epoch(id.clone(), next);
+                }
+            }
+        }
+        self.commit += 1;
+        let round = self.root.serial;
+        let commit = self.commit;
+        let request = StoreCall::Write {
+            name,
+            round,
+            commit,
+            expected: self.cache.physical[&name],
+            bytes: change.bytes.clone(),
+            waiter: change.waiter,
+        };
+        let reply = self.backend.request(request).await;
+        let status = match reply {
+            Ok(StoreReply::Durable { version }) => {
+                self.cache.set(name, version, change.bytes);
+                return change.result;
+            }
+            Err(StoreStatus::Busy) => return StoreStatus::Busy.into(),
+            Ok(reply) => {
+                write_status(&reply, change.waiter.is_some()).unwrap_or(StoreStatus::Unknown)
+            }
+            Err(_) => StoreStatus::Unknown,
+        };
+        self.cache.forget(name);
+        // Only a mismatch before claiming the proof permits another decision.
+        if change.waiter.is_some() && status == StoreStatus::Conflict {
+            return StoreStatus::Unavailable.into();
+        }
+        if status == StoreStatus::Unknown {
+            self.cache.pending.insert(name);
+            self.cache.trust_reserved |= change.waiter.is_some();
+            self.resolving.spawn(resolve(
+                self.backend.clone(),
+                self.port.clone(),
                 name,
                 round,
                 commit,
-                expected: self.cache.physical[&name],
-                bytes: change.bytes.clone(),
-                waiter: change.waiter,
-            };
-            let reply = self.backend.request(request).await;
-            let status = match reply {
-                Ok(StoreReply::Durable { version }) => {
-                    self.cache.set(name, version, change.bytes);
-                    return change.result;
-                }
-                Err(StoreStatus::Busy) => return StoreStatus::Busy.into(),
-                Ok(reply) => {
-                    write_status(&reply, change.waiter.is_some()).unwrap_or(StoreStatus::Unknown)
-                }
-                Err(_) => StoreStatus::Unknown,
-            };
-            self.cache.forget(name);
-            // Only a mismatch before claiming the proof permits another decision.
-            if change.waiter.is_some() && status == StoreStatus::Conflict {
-                return StoreStatus::Unavailable.into();
-            }
-            if status == StoreStatus::Unknown {
-                self.cache.pending.insert(name);
-                self.cache.trust_reserved |= change.waiter.is_some();
-                self.resolving.spawn(resolve(
-                    self.backend.clone(),
-                    self.port.clone(),
-                    name,
-                    round,
-                    commit,
-                ));
-            }
-            if status == StoreStatus::Conflict && attempt == 0 && retry && edit.retryable() {
-                continue;
-            }
-            return status.into();
+            ));
         }
-        unreachable!()
+        status.into()
     }
 }
 

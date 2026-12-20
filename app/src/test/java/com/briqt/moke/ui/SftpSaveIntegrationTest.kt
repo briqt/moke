@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.StoreResult.Saved
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.SaveResult
@@ -40,7 +41,7 @@ class SftpSaveIntegrationTest {
             username = checkNotNull(System.getenv("MOKE_SSH_IT_USER")),
             password = checkNotNull(System.getenv("MOKE_SSH_IT_PASS")),
         )
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val files = FilesController(app, this)
         try {
             withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {

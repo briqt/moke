@@ -11,7 +11,7 @@ import org.json.JSONObject
 /** Only summaries leave the snapshot. The epoch and lineage describe that same read. */
 internal class StoredRoute(val route: Route, val epoch: Long, val lineage: ULong)
 
-private fun <T> StoreView.catalog(name: Block, decode: (JSONObject) -> T): ListState<T> {
+internal fun <T> StoreView.catalog(name: Block, decode: (JSONObject) -> T): ListState<T> {
     val block = blocks.single { it.name == name }
     return when (block.state) {
         ReadState.MISSING -> ListState.Ready(emptyList())
@@ -27,12 +27,15 @@ internal suspend fun KernelStores.routeOf(hostId: String, wait: Boolean): Stored
         if (snapshot == null || snapshot.blocks.any { it.state == ReadState.PENDING }) {
             return@withContext StoredRoute(Route.Loading, 0, 0u)
         }
-        val route = resolveRouteSummaries(
-            hostId,
-            snapshot.catalog(Block.HOSTS) { Host.fromJson(it).summary() },
-            snapshot.catalog(Block.NETWORKS) { NetworkEntry.fromJson(it).summary() },
-            snapshot.catalog(Block.KEYS) { KeyEntry.fromJson(it).summary() },
-        )
-        val network = (route as? Route.Ok)?.network
-        StoredRoute(route, snapshot.epochs[network?.id]?.toLong() ?: 0L, snapshot.lineage)
+        snapshot.routeOf(hostId)
     }
+
+internal fun StoreView.routeOf(hostId: String): StoredRoute {
+    val route = resolveRouteSummaries(
+        hostId,
+        catalog(Block.HOSTS) { Host.fromJson(it).summary() },
+        catalog(Block.NETWORKS) { NetworkEntry.fromJson(it).summary() },
+        catalog(Block.KEYS) { KeyEntry.fromJson(it).summary() },
+    )
+    return StoredRoute(route, epochs[(route as? Route.Ok)?.network?.id]?.toLong() ?: 0L, lineage)
+}

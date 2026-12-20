@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.data.StoreResult.Saved
 import android.app.Activity
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -108,7 +109,7 @@ class TerminalPreviewTest {
     @Test fun filesRetryRechecksTheStoredRouteAndReopensOnlyTheFailedFile(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host()
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val vm = MokeViewModel(app)
         val ops = PreviewTestSftp.operations
         ops.clear()
@@ -126,7 +127,7 @@ class TerminalPreviewTest {
             vm.retryFileViewer(host.id)
             awaitState { vm.fileViewerState.value.content != null }
             assertEquals(listOf("/retry", "/retry"), ops.toList())
-            assertTrue(app.kernelStores.updateHosts { emptyList() })
+            assertTrue(app.kernelStores.removeHost(host.id) is Saved)
             vm.retryFileViewer(host.id)
             assertEquals(app.localized(R.string.route_missing_host), vm.fileViewerState.value.error)
             assertEquals(listOf("/retry", "/retry"), ops.toList())
@@ -138,10 +139,10 @@ class TerminalPreviewTest {
     @Test fun previewReadsOnlyTheSelectedSessionPathAndRechecksTheSavedRoute(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val vm = MokeViewModel(app)
-        val network = NetworkEntry(id = "proxy", proxyHost = "proxy.example")
+        val network = NetworkEntry(id = "proxy", name = "network", proxyHost = "proxy.example")
         val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
-        assertTrue(app.kernelStores.updateNetworks { listOf(network) })
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putNetwork(network, false) is Saved)
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val saved = vm.sessions.storedRouteOf(host.id)
         val route = saved.route as Route.Ok
         val ts = vm.sessions.open(route.host, route.jump, route.network, networkEpoch = saved.epoch, sshInsteadOfMosh = true, ephemeral = true)
@@ -212,10 +213,10 @@ class TerminalPreviewTest {
             val before = ops.toList()
             assertEquals(listOf("/directory", "/private", "/restricted"), before.takeLast(3))
 
-            assertTrue(app.kernelStores.updateHosts { listOf(host.copy(port = 2222)) })
+            assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
             assertFalse(vm.openTerminalPreview(ts, "/restricted", retry = true) { true })
             assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
-            assertTrue(app.kernelStores.updateHosts { listOf(host) })
+            assertTrue(app.kernelStores.putHost(host, true) is Saved)
             vm.sessions.invalidateTmuxNetwork(network.id)
             assertSame(ts, vm.sessions.get(ts.id))
             assertFalse(vm.openTerminalPreview(ts, "/work/a") { true })
@@ -231,7 +232,7 @@ class TerminalPreviewTest {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val vm = MokeViewModel(app)
         val host = Host(id = "rel-target", host = "target.example")
-        assertTrue(app.kernelStores.updateHosts { listOf(host) })
+        assertTrue(app.kernelStores.putHost(host, false) is Saved)
         val saved = vm.sessions.storedRouteOf(host.id)
         val route = saved.route as Route.Ok
         val ts = vm.sessions.open(route.host, route.jump, route.network, networkEpoch = saved.epoch, ephemeral = true)
@@ -270,7 +271,7 @@ class TerminalPreviewTest {
             awaitState { vm.terminalDirectory(ts)?.path == "/other" }
 
             // Once the session route changes, confirmTerminalDirectory rejects the captured evidence.
-            assertTrue(app.kernelStores.updateHosts { listOf(host.copy(port = 2222)) })
+            assertTrue(app.kernelStores.putHost(host.copy(port = 2222), true) is Saved)
             awaitState { !vm.canPreviewPath(ts) }
             assertFalse(vm.confirmTerminalDirectory(ts, capturedEvidence))
         } finally {

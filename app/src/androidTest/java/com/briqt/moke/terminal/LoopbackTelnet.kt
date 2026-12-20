@@ -68,14 +68,7 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
 
     /** Opens the session, measures it at [columns] by [rows] and waits until it is ready for input. */
     private fun start(columns: Int, rows: Int) {
-        var added = false
-        val stored = runBlocking {
-            app.kernelStores.updateHosts { current ->
-                added = current.none { it.id == host.id }
-                if (added) current + host else null
-            }
-        }
-        saved = stored && added
+        saved = runBlocking { app.kernelStores.putHost(host, editing = false) is com.briqt.moke.data.StoreResult.Saved }
         check(saved) { "The loopback host was not saved" }
         ts = onMain {
             app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true, suppressLogin = true).also {

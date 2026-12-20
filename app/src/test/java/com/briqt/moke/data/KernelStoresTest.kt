@@ -1,5 +1,6 @@
 package com.briqt.moke.data
 
+import com.briqt.moke.data.StoreResult.Saved
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Block
@@ -13,7 +14,6 @@ import com.briqt.moke.terminal.TmuxUiFixture
 import com.briqt.moke.terminal.ui
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,7 +56,7 @@ class KernelStoresTest : PreferencesStoreFixture() {
             }
         }
         try {
-            app.storeMutex.withLock { assertTrue(app.kernelStores.updateHosts { listOf(host) }) }
+            assertTrue(app.kernelStores.putHost(host, false) is Saved)
             TmuxUiFixture(TmuxScope(stamp, "session"), host.id, bridge).use { terminal ->
                 terminal.refresh()
                 editing = true

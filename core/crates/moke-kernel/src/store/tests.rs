@@ -41,14 +41,35 @@ pub(super) fn port() -> Port {
         Arc::new(SystemClock(tokio::time::Instant::now())),
     )
 }
-fn replace(name: Block, expected: u64) -> StoreEdit {
-    StoreEdit::Replace {
-        networks_revision: None,
-        cleaned: Vec::new(),
-        name,
-        expected,
-        doc: Some(b"[]".to_vec().into()),
+fn put_key() -> StoreEdit {
+    StoreEdit::KeyPut {
+        entry: br#"{"id":"k","name":"key","privateKeyPem":"material"}"#
+            .to_vec()
+            .into(),
+        editing: false,
+        base: None,
     }
+}
+fn put_host() -> StoreEdit {
+    StoreEdit::HostPut {
+        entry: br#"{"id":"a"}"#.to_vec().into(),
+        editing: false,
+        base: None,
+    }
+}
+async fn commit_document(
+    store: &Storage,
+    root: OperationId,
+    view: &StoreView,
+    doc: super::flows::Document,
+) -> StoreStatus {
+    let step = super::flows::Step::new(
+        view,
+        None,
+        Some(doc.into()),
+        tokio::sync::watch::channel(false).1,
+    );
+    store.step(root, step).await.status
 }
 fn start(store: &Storage, port: &Port, root: OperationId) -> mpsc::UnboundedReceiver<Job> {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -83,11 +104,8 @@ async fn unknown_write_blocks_dependent_reads_until_resolution_and_reload() {
             let (_, tx) = next(&mut rx).await;
             answer(tx, StoreReply::Missing { version: 40 })
         });
-        let rev = view.unwrap().blocks[0].revision;
-        assert_eq!(
-            store.submit(root, id(2), replace(name, rev)),
-            Admission::Accepted
-        );
+        let original = view.unwrap();
+        assert_eq!(store.submit(root, id(2), put_host()), Admission::Accepted);
         let (call, tx) = next(&mut rx).await;
         assert!(matches!(
             call,
@@ -97,10 +115,7 @@ async fn unknown_write_blocks_dependent_reads_until_resolution_and_reload() {
                 ..
             }
         ));
-        assert_eq!(
-            store.submit(root, id(3), replace(name, rev)),
-            Admission::Accepted
-        );
+        assert_eq!(store.submit(root, id(3), put_host()), Admission::Accepted);
         assert!(rx.try_recv().is_err());
         drop(tx);
         let (call, resolve) = next(&mut rx).await;
@@ -140,12 +155,11 @@ async fn unknown_write_blocks_dependent_reads_until_resolution_and_reload() {
             );
         });
         assert_eq!(view.unwrap().blocks[0].state, ReadState::Values);
+        let change = original
+            .document(name, br#"[{"id":"stale"}]"#.to_vec())
+            .unwrap();
         assert_eq!(
-            store.submit(root, id(5), replace(name, rev)),
-            Admission::Accepted
-        );
-        assert_eq!(
-            store.result(root, id(5)).await.unwrap().status,
+            commit_document(&store, root, &original, change).await,
             StoreStatus::Conflict
         );
         finish(&store, root, &mut rx).await;
@@ -176,11 +190,8 @@ async fn roots_drain_before_rebinding_and_receipts_are_bounded() {
             let (_, tx) = next(&mut rx).await;
             answer(tx, StoreReply::Missing { version: 40 })
         });
-        let rev = view.unwrap().blocks[0].revision;
-        assert_eq!(
-            store.submit(root, id(66), replace(name, rev)),
-            Admission::Accepted
-        );
+        assert!(view.is_some());
+        assert_eq!(store.submit(root, id(66), put_key()), Admission::Accepted);
         let (_, tx) = next(&mut rx).await;
         store.retire(root, id(66));
         let end = store.finish(root);
@@ -218,10 +229,7 @@ async fn unreadable_and_failed_edits_cannot_publish_a_replacement() {
         let (store, port, root) = (Storage::default(), port(), id(5));
         let mut rx = start(&store, &port, root);
         let name = Block::Keys;
-        assert_eq!(
-            store.submit(root, id(6), replace(name, 0)),
-            Admission::Accepted
-        );
+        assert_eq!(store.submit(root, id(6), put_key()), Admission::Accepted);
         let (_, tx) = next(&mut rx).await;
         answer(tx, StoreReply::Unreadable);
         assert_eq!(
@@ -238,18 +246,22 @@ async fn unreadable_and_failed_edits_cannot_publish_a_replacement() {
                 assert!(matches!(call, StoreCall::Read { .. }));
                 answer(tx, StoreReply::Missing { version: 10 })
             });
-            let rev = view.unwrap().blocks[0].revision;
-            assert_eq!(
-                store.submit(root, id(n), replace(name, rev)),
-                Admission::Accepted
-            );
-            let (_, tx) = next(&mut rx).await;
-            match n {
-                7 => answer(tx, StoreReply::Conflict),
-                8 => answer(tx, StoreReply::SealFailed),
-                _ => assert!(tx.send(Err(StoreStatus::Busy)).is_ok()),
-            }
-            assert_eq!(store.result(root, id(n)).await.unwrap().status, expected);
+            let view = view.unwrap();
+            let change = view
+                .document(
+                    name,
+                    br#"[{"id":"k","name":"key","privateKeyPem":"material"}]"#.to_vec(),
+                )
+                .unwrap();
+            let (outcome, ()) = tokio::join!(commit_document(&store, root, &view, change), async {
+                let (_, tx) = next(&mut rx).await;
+                match n {
+                    7 => answer(tx, StoreReply::Conflict),
+                    8 => answer(tx, StoreReply::SealFailed),
+                    _ => assert!(tx.send(Err(StoreStatus::Busy)).is_ok()),
+                }
+            });
+            assert_eq!(outcome, expected);
         }
         finish(&store, root, &mut rx).await;
     })
@@ -514,7 +526,11 @@ async fn trust_retains_route_order_until_the_old_write_is_excluded() {
         };
         for (n, cmd, status) in [
             (4, advance(), StoreStatus::Busy),
-            (5, replace(Block::Networks, 2), StoreStatus::Busy),
+            (
+                5,
+                StoreEdit::NetworkAdvance { id: "n".into() },
+                StoreStatus::Busy,
+            ),
             (6, trust(), StoreStatus::Unavailable),
         ] {
             assert_eq!(store.submit(root, id(n), cmd), Admission::Accepted);

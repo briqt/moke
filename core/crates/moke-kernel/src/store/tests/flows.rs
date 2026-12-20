@@ -410,20 +410,14 @@ async fn intents() {
         .view(root, vec![Block::Networks], false, false)
         .await
         .unwrap();
-    let stale = StoreEdit::Replace {
-        networks_revision: None,
-        name: Block::Networks,
-        expected: current.blocks[0].revision,
-        doc: Some(b"[]".to_vec().into()),
-        cleaned: vec![Prepared {
-            revision: 1,
-            ..prepared
-        }],
-    };
-    submit(11, stale);
+    let mut stale = current.document(Block::Networks, b"[]".to_vec()).unwrap();
+    stale.cleaned.push(Prepared {
+        revision: 1,
+        ..prepared
+    });
     tokio::select! {
-        value = store.result(root,id(11)) => assert_eq!(value.unwrap().status,StoreStatus::Conflict),
-        _ = rx.recv() => panic!("obsolete cleanup authorized a write"),
+        status=commit_document(&store,root,&current,stale)=>assert_eq!(status,StoreStatus::Conflict),
+        _=rx.recv()=>panic!("obsolete cleanup authorized a write"),
     }
 
     // While cancellation of login is blocked, another intent for the same
@@ -633,7 +627,8 @@ async fn flows_end_instead_of_waiting_for_a_block_that_keeps_failing_to_reload()
             let (_, tx) = next(&mut rx).await;
             answer(tx, StoreReply::Missing { version: 1 });
         });
-        submit(7, replace(Block::Keys, view.unwrap().blocks[0].revision));
+        assert!(view.is_some());
+        submit(7, put_key());
         let (call, tx) = next(&mut rx).await;
         assert!(matches!(
             call,
