@@ -195,9 +195,12 @@ jobs:
               processes > "$attempt/after.txt"
               # Preserve the server log before any diagnostic command can restart it.
               cp "/tmp/adb.$(id -u).log" "$attempt/adb-server.log" || true
+              timeout 10s adb shell log -t TestBoundary "end-$boundary" || true
               timeout 10s adb devices -l > "$attempt/devices.txt" 2>&1 || true
               timeout 10s adb shell dumpsys window displays > "$attempt/windows.txt" 2>&1 || true
-              timeout 15s adb logcat -d -b main -b system -b events -b crash > "$attempt/logcat.txt" 2>&1 || true
+              if ! timeout 15s adb logcat -d -v threadtime -b main -b system -b events -b crash > "$attempt/logcat.txt" 2>&1; then
+                mv "$attempt/logcat.txt" "$attempt/partial-logcat.txt"
+              fi
               timeout 10s adb logcat -d -b kernel > "$attempt/kernel.txt" 2>&1 || true
               if [[ -f "$log" ]]; then mv "$log" "$attempt/gradle.log"; fi
               if [[ -d "$results" ]]; then mv "$results" "$attempt/results"; fi
@@ -206,48 +209,118 @@ jobs:
 
             # Only a transport interruption with no independent test failure can retry.
             interrupted() {
-              python3 -I - "$attempt" <<'PYTHON'
+              python3 -I - "$attempt" "$boundary" <<'PYTHON'
             import re
             import sys
             import xml.etree.ElementTree as ET
             from pathlib import Path
 
+            def require(condition):
+                if not condition:
+                    sys.exit("No isolated instrumentation transport failure")
+
             attempt = Path(sys.argv[1])
+            boundary = re.escape(sys.argv[2])
+
+            # The sole build failure must be the connected test task's test report.
+            gradle = (attempt / "gradle.log").read_text()
+            require(not re.search(r"(?:Assertion(?:Failed)?Error|FATAL EXCEPTION|Process crashed|"
+                                  r"dependency verification failed|checksum mismatch)", gradle, re.I))
+            task = ":app:connectedDebugAndroidTest"
+            require(re.findall(r"^> Task (\S+) FAILED$", gradle, re.M) == [task])
+            require(re.findall(r"^FAILURE:.*|^\* .*|^\d+: .*", gradle, re.M) == [
+                "FAILURE: Build failed with an exception.", "* What went wrong:", "* Try:", "* Exception is:",
+            ])
+            reason = f"Execution failed for task '{task}'."
+            detail = gradle.partition("* What went wrong:\n")[2].partition("* Try:")[0].strip().splitlines()
+            require(len(detail) == 2 and detail[0] == reason)
+            require(detail[1].startswith("> There were failing tests. See the report at: file:"))
+            require(re.findall(r"^Execution failed for task .*", gradle, re.M) == [reason])
+            require(re.findall(r"^org\.gradle\.api\.tasks\.TaskExecutionException: .*", gradle, re.M) ==
+                    ["org.gradle.api.tasks.TaskExecutionException: " + reason])
+            require(re.findall(r"^Caused by: .*", gradle, re.M) ==
+                    ["Caused by: org.gradle.api.tasks.VerificationException: " + detail[1][2:]])
+            require(len(re.findall(r"^BUILD FAILED in ", gradle, re.M)) == 1)
+
+            # Count only direct children. A transport loss may leave one unfinished case.
+            def check_counts(node, total, failures):
+                require([node.get(k) for k in ("tests", "failures", "errors", "skipped")] ==
+                        [str(total), str(failures), "0", "0"])
+
             reports = list((attempt / "results").rglob("TEST-*.xml"))
-            if len(reports) != 1:
-                sys.exit(1)
+            require(len(reports) == 1)
             root = ET.parse(reports[0]).getroot()
-            failures = root.findall(".//testcase/failure")
-            if (root.get("failures") != str(len(failures)) or root.get("errors") != "0"
-                    or root.findall(".//error") or root.findall(".//failure") != failures
-                    or not 1 <= len(failures) <= 2):
-                sys.exit(1)
-            markers = 0
-            for case in root.iter("testcase"):
-                for failure in case.findall("failure"):
-                    message = (failure.text or "").strip()
-                    if failure.attrib or len(failure):
-                        sys.exit(1)
-                    if message == "Test failed with status -1":
+            require(root.tag == "testsuites" and len(root) > 0)
+            completed, pending, markers = set(), [], []
+            for suite in root:
+                require(suite.tag == "testsuite" and suite.get("name"))
+                cases = list(suite)
+                if cases and cases[0].tag == "properties":
+                    properties = cases.pop(0)
+                    require(all(item.tag == "property" and not len(item) for item in properties))
+                require(cases)
+                failures = 0
+                for case in cases:
+                    name = case.get("name")
+                    cls = case.get("classname")
+                    require(case.tag == "testcase" and name and cls == suite.get("name"))
+                    key = f"{name}({cls})"
+                    if not len(case):
+                        require(cls != "android-test" and key not in completed)
+                        completed.add(key)
                         continue
-                    match = re.fullmatch(r"Test run failed to complete\. Expected (\d+) tests, received (\d+)", message)
-                    if (case.get("classname") != "android-test" or case.get("name") != "testRunFailed"
-                            or not match or int(match[1]) <= int(match[2])):
-                        sys.exit(1)
-                    markers += 1
+                    require(len(case) == 1 and case[0].tag == "failure" and not case[0].attrib and not len(case[0]))
+                    failures += 1
+                    message = (case[0].text or "").strip()
+                    if cls == "android-test":
+                        match = re.fullmatch(r"Test run failed to complete\. Expected (\d+) tests, received (\d+)", message)
+                        require(name == "testRunFailed" and match)
+                        markers.append((int(match[1]), int(match[2])))
+                    else:
+                        require(message == "Test failed with status -1")
+                        pending.append(key)
+                check_counts(suite, len(cases), failures)
+            require(len(markers) == 1 and len(pending) <= 1 and completed.isdisjoint(pending))
+            expected, received = markers[0]
+            require(expected > received == len(completed))
+            check_counts(root, received + len(pending) + 1, len(pending) + 1)
+
+            # Require a complete per-attempt log and a break during this test run.
             log = (attempt / "logcat.txt").read_text(errors="replace")
-            if markers != 1 or not re.search(r"adbd\s*: host-\d+: connection terminated: (?:read|write) failed", log):
-                sys.exit(1)
+            edges = list(re.finditer(rf"TestBoundary\s*: (begin|end)-{boundary}$", log, re.M))
+            require([edge[1] for edge in edges] == ["begin", "end"])
+            window = log[edges[0].end():edges[1].start()]
+            starts = list(re.finditer(r"TestRunner:\s+run started: (\d+) tests$", window, re.M))
+            require(len(starts) == 1 and int(starts[0][1]) == expected)
+            run = window[starts[0].end():]
+            require(not re.search(r"FATAL EXCEPTION|Fatal signal|am_crash\s*:|am_anr\s*:|"
+                                  r"TestRunner:.*(?:AssertionError|failed:|run finished:|begin exception)", run))
+            active = re.split(r"ActivityManager: (?:Force stopping|Killing \d+:)\s*com\.briqt\.moke\.debug\b|"
+                              r"am_(?:kill|proc_died)\s*:.*com\.briqt\.moke\.debug\b", run, maxsplit=1)[0]
+            # Uninstalling after transport loss can itself report a crashed process.
+            require(not re.search(r"Process crashed|Process com\.briqt\.moke\.debug\b.*has died", active))
+            disconnect = re.search(r"adbd\s*: host-\d+: connection terminated: (?:read|write) failed", active)
+            require(disconnect and "TestRunner:" not in active[disconnect.end():])
+            events = active[:disconnect.start()]
+            finished = re.findall(r"TestRunner: finished: (.+)$", events, re.M)
+            started = re.findall(r"TestRunner: started: (.+)$", events, re.M)
+            require(len(finished) == received and set(finished) == completed)
+            require(started == finished + pending)
             PYTHON
             }
 
             for round in 1 2; do
               attempt="$evidence/attempt-$round"
+              boundary="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$round"
               before="$RUNNER_TEMP/before-$round.txt"
               log="$RUNNER_TEMP/gradle-$round.log"
               echo "Instrumented test attempt $round"
               { adb version; processes; } > "$before"
               if ! timeout 45s bash -eu -c "$WAIT_FOR_HOME"; then
+                collect
+                exit 1
+              fi
+              if ! timeout 10s adb shell log -t TestBoundary "begin-$boundary"; then
                 collect
                 exit 1
               fi
