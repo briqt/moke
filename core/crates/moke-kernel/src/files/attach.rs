@@ -225,7 +225,12 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
         let opened = tokio::select! {
             biased;
             _ = self.owner.cancelled() => return Err(CANCELLED),
-            result = self.local.open(uri, reservation) => result?,
+            result = self.local.open(uri, reservation) => match result {
+                // The host request also loses its reply on timeout. A real
+                // stop revokes this owner in upload before cleanup runs.
+                Err(FileError::Cancelled) if self.owner.phase() == Phase::Open => return Err(UNREADABLE),
+                other => other?,
+            },
         };
         let mut descriptor = opened.descriptor;
         let mut offset = 0;
@@ -606,6 +611,63 @@ mod tests {
             assert_eq!(fs.node("/tmp/moke-u/a"), None);
         })
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_open_timeout_is_unreadable_unless_cancelled() {
+        use crate::{
+            control::Notice,
+            files::local::HostFiles,
+            platform::HostRequest,
+            port::{Port, SystemClock},
+        };
+        use tokio::time::{Instant, timeout};
+
+        timeout(Duration::from_secs(320), async {
+            for cancel in [true, false] {
+                let fs = Fs::new();
+                let owner = Owner::default();
+                let job = batch(&fs, owner.clone());
+                let start = Instant::now();
+                let port = Port::start(&Handle::current(), 1, Arc::new(SystemClock(start)));
+                let job = Attachment {
+                    local: HostFiles {
+                        port: port.clone(),
+                        root: OperationId { instance: 1, serial: 2 },
+                        lane: job.lane.clone(),
+                    },
+                    owner: job.owner,
+                    connector: job.connector,
+                    lane: job.lane,
+                    pools: job.pools,
+                    progress: job.progress,
+                };
+                let worker = tokio::spawn(async move {
+                    job.upload("u", vec![source("item")], pending()).await.err()
+                });
+                let batch = port.next_control().await.unwrap();
+                let Notice::Request { id, .. } = batch.items[0] else {
+                    panic!("expected a source request");
+                };
+                assert!(matches!(
+                    port.host_request(id).await.unwrap(),
+                    Some((HostRequest::FileOpen { .. }, _))
+                ));
+                assert!(port.ack(1, batch.sequence).await.unwrap());
+                // Acknowledge delivery but never answer the open.
+                if cancel {
+                    owner.revoke();
+                    assert_eq!(worker.await.unwrap(), Some(CANCELLED));
+                } else {
+                    assert_eq!(worker.await.unwrap(), Some(UNREADABLE));
+                    assert_eq!(owner.phase(), Phase::Open);
+                    assert!(start.elapsed() >= Duration::from_secs(300));
+                }
+                assert_eq!(fs.node("/tmp/moke-u/a"), None);
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
