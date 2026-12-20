@@ -336,6 +336,98 @@ mod tests {
     }
 
     #[test]
+    fn invalidate_scroll_drops_only_stale_scrolls_and_preserves_other_writes() {
+        let context = Context::default();
+        let mut q = Writes::default();
+        assert_eq!(
+            q.admit(Stage::Ready, b"u1".to_vec(), Source::User),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"old-tok".to_vec(), Source::Scroll(1, 10)),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"r1".to_vec(), Source::Reply),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"old-mode".to_vec(), Source::Scroll(2, 9)),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"keep-sc".to_vec(), Source::Scroll(2, 10)),
+            InputResult::Accepted
+        );
+        assert_eq!(q.wire(Stage::Ready, b"w1".to_vec()), InputResult::Accepted);
+        assert_eq!(
+            q.admit(Stage::Ready, b"u2".to_vec(), Source::User),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"old-tok2".to_vec(), Source::Scroll(1, 10)),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"r2".to_vec(), Source::Reply),
+            InputResult::Accepted
+        );
+
+        q.invalidate_scroll(2, 10);
+        assert_eq!((q.batches, q.scroll, q.data, q.pending()), (1, 7, 6, 6));
+        assert_eq!((q.bytes, q.replies, q.wire), (4, 4, 2));
+
+        let drained: Vec<_> = std::iter::from_fn(|| q.take(context)).collect();
+        assert_eq!(
+            drained,
+            vec![
+                Write::Data(b"u1".to_vec(), Source::User),
+                Write::Data(b"r1".to_vec(), Source::Reply),
+                Write::Data(b"keep-sc".to_vec(), Source::Scroll(2, 10)),
+                Write::Wire(b"w1".to_vec()),
+                Write::Data(b"u2".to_vec(), Source::User),
+                Write::Data(b"r2".to_vec(), Source::Reply),
+            ]
+        );
+        assert_eq!((q.batches, q.scroll, q.bytes, q.replies, q.wire, q.data), (0, 0, 0, 0, 0, 0));
+
+        // Dropping stale batches reclaims scroll budget without touching interleaved ordinary writes.
+        assert_eq!(
+            q.admit(Stage::Ready, b"a".to_vec(), Source::User),
+            InputResult::Accepted
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                q.admit(Stage::Ready, b"s".to_vec(), Source::Scroll(2, 10)),
+                InputResult::Accepted
+            );
+        }
+        assert_eq!(
+            q.admit(Stage::Ready, b"full".to_vec(), Source::Scroll(2, 10)),
+            InputResult::Busy
+        );
+        assert_eq!(
+            q.admit(Stage::Ready, b"b".to_vec(), Source::Reply),
+            InputResult::Accepted
+        );
+        q.invalidate_scroll(3, 10);
+        assert_eq!((q.batches, q.scroll), (0, 0));
+        assert_eq!(
+            q.admit(Stage::Ready, b"new".to_vec(), Source::Scroll(3, 10)),
+            InputResult::Accepted
+        );
+        let drained: Vec<_> = std::iter::from_fn(|| q.take(context)).collect();
+        assert_eq!(
+            drained,
+            vec![
+                Write::Data(b"a".to_vec(), Source::User),
+                Write::Data(b"b".to_vec(), Source::Reply),
+                Write::Data(b"new".to_vec(), Source::Scroll(3, 10)),
+            ]
+        );
+    }
+
+    #[test]
     fn sizes_hold_their_place_merge_when_adjacent_and_stay_bounded() {
         let size = |cols| Pty {
             cols,

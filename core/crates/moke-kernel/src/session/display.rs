@@ -569,4 +569,66 @@ mod tests {
         assert!(effects.drain(4, Duration::ZERO, &mut vec![]));
         assert!(!effects.drain(5, Duration::ZERO, &mut vec![]));
     }
+
+    #[tokio::test]
+    async fn advancing_context_token_drops_queued_scroll_and_rejects_late_scroll_only() {
+        let port = super::fake::port();
+        let (changed, _) = watch::channel(0);
+        let mut display = Display::new(&super::fake::seed(), port, changed).unwrap();
+        display.stage = Stage::Ready;
+        let ctx = Context {
+            visible: true,
+            epoch: 1,
+            inputs: 0,
+            pane: 0,
+            sample: 0,
+        };
+        let mode = display.snapshot(0).update.input_generation;
+        display.context(ctx, 1).unwrap();
+        assert_eq!(
+            display.input(Input::Bytes(b"u1".to_vec()), Source::User),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            display.input(Input::Bytes(b"s1".to_vec()), Source::Scroll(1, mode)),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            display.input(Input::Bytes(b"r1".to_vec()), Source::Reply),
+            InputResult::Accepted
+        );
+
+        // Advancing context token drops queued stale scroll while preserving ordinary writes.
+        display.context(ctx, 2).unwrap();
+        assert_eq!(
+            display.input(Input::Bytes(b"late".to_vec()), Source::Scroll(1, mode)),
+            InputResult::Stale
+        );
+        assert_eq!(
+            display.input(
+                Input::Bytes(b"wrong-mode".to_vec()),
+                Source::Scroll(2, mode + 1)
+            ),
+            InputResult::Stale
+        );
+        assert_eq!(
+            display.input(Input::Bytes(b"s2".to_vec()), Source::Scroll(2, mode)),
+            InputResult::Accepted
+        );
+        assert_eq!(
+            display.input(Input::Bytes(b"u2".to_vec()), Source::User),
+            InputResult::Accepted
+        );
+
+        let drained: Vec<_> = std::iter::from_fn(|| display.queue.take(ctx)).collect();
+        assert_eq!(
+            drained,
+            vec![
+                Write::Data(b"u1".to_vec(), Source::User),
+                Write::Data(b"r1".to_vec(), Source::Reply),
+                Write::Data(b"s2".to_vec(), Source::Scroll(2, mode)),
+                Write::Data(b"u2".to_vec(), Source::User),
+            ]
+        );
+    }
 }
