@@ -193,6 +193,7 @@ impl Queue {
         } else {
             if restart.is_some() {
                 e.row.reset();
+                e.confirmed = 0;
                 e.saved = None;
                 e.restart = true
             } else {
@@ -588,6 +589,8 @@ mod tests {
         r.retry(run, "a", None, None);
         let next = r.claim_task(run).unwrap().ticket;
         let mut b = r.book.lock().unwrap();
+        b.queue.restore(run, vec![], None, false);
+        assert_eq!(b.queue.checkpoint().unwrap().1[0].done, 20);
         assert!(!b.queue.progress(&first, 99, Duration::ZERO));
         assert!(!b.queue.settle(&first, Ok(200), None));
         assert!(!b.queue.settle(&first, Err(Failure::Interrupted), None));
@@ -600,6 +603,11 @@ mod tests {
         assert!(b.queue.claim().is_none());
         b.queue.retry("a", Some(next.attempt), None, true);
         assert_eq!(b.queue.claim().unwrap().row.done, 0);
+        let pending = b.queue.checkpoint().unwrap().1[0].done;
+        drop(b);
+        r.command(run, Command::Interrupt);
+        let interrupted = r.snapshot(run).unwrap().rows[0].done;
+        assert_eq!((pending, interrupted), (0, 0));
     }
 
     #[test]
