@@ -19,7 +19,6 @@ import com.briqt.moke.terminal.TailscaleSshAuth
 import com.briqt.moke.terminal.TailscaleSshAuthException
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
 import java.util.EnumSet
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
@@ -66,7 +65,7 @@ data class RemoteStat(val size: Long, val mtime: Long, val isDir: Boolean)
  * 换来的是行为在 SSH / mosh / 无会话三种情况下完全一致。
  *
  * 除 [abort] 与取消认证外，所有操作都由调用方切到 IO 线程阻塞执行。
- * 每个 [SftpSession] 同一时刻只应有一个使用者（浏览一个、每条传输各自一个）。
+ * 每条传输独占一个 [SftpSession]。
  */
 class SftpSession(
     host: HostSummary,
@@ -213,79 +212,6 @@ class SftpSession(
         }
     }
 
-    /**
-     * 终端附件目录：不存在时以 0700 创建；随后必须是真实目录（`lstat`，不跟随符号链接），且组和其他用户
-     * 没有任何权限位。这一步只是预检：目录属主要等 [uploadNewPrivate] 建出第一个文件、拿到当前账户的 uid
-     * 后才能核实。核对不过抛 [UnsafeAttachmentDirectory]，由调用方明确报错，不改投别的目录。
-     */
-    fun ensurePrivateDirectory(path: String) {
-        val s = client()
-        if (lstatOrNull(s, path) == null) {
-            try {
-                s.mkdir(path, PRIVATE_DIRECTORY_MODE)
-            } catch (e: SftpStatusException) {
-                // Another upload may have created it first; the checks below decide either way.
-                if (lstatOrNull(s, path) == null) throw e
-            }
-        }
-        val attrs = verifyAttachmentPath(path) { s.lstat(path) }
-        if (!attrs.isPrivate(SftpFileType.DIRECTORY)) throw UnsafeAttachmentDirectory(path)
-    }
-
-    /**
-     * 在 [directory] 下以 0600 排他创建 [path] 并写入 [open] 给出的内容。名字已被占用时返回 false，且不读来源、
-     * 不写字节。
-     *
-     * 建出文件后先用它的属主（即本连接的账户）核对目录：仍是真实目录、属于同一账户、组和其他用户无权限。
-     * 别人的目录在预检和创建之间可能被换掉，核对不过就抛 [UnsafeAttachmentDirectory]，且不按路径删除，
-     * 因为那个路径已不可信。核对通过后目录只有本账户能改，取消（[cancelled] 为真时抛
-     * [CancellationException]）或写入失败时才删除本次创建的这个文件再抛出。
-     */
-    fun uploadNewPrivate(
-        directory: String,
-        path: String,
-        open: () -> InputStream,
-        onProgress: (Long) -> Unit,
-        cancelled: () -> Boolean,
-    ): Boolean {
-        val s = client()
-        val modes = EnumSet.of(SftpOpenMode.WRITE, SftpOpenMode.CREAT, SftpOpenMode.EXCL)
-        val remote = try {
-            s.open(path, modes, PRIVATE_FILE_MODE)
-        } catch (e: SftpStatusException) {
-            // SFTP v3 servers report an existing name as a generic failure; look before deciding.
-            if (verifyAttachmentPath(directory) { lstatOrNull(s, path) } != null) return false
-            throw e
-        }
-        remote.writePrivateAttachment(
-            directory,
-            fileAttributes = remote::fetchAttributes,
-            directoryAttributes = { s.lstat(directory) },
-            remove = { s.rm(path) },
-        ) {
-            open().use { source ->
-                val buf = ByteArray(BUFFER)
-                var pos = 0L
-                while (true) {
-                    if (cancelled()) throw CancellationException("upload cancelled")
-                    val n = source.read(buf)
-                    if (n < 0) break
-                    if (n == 0) continue
-                    if (cancelled()) throw CancellationException("upload cancelled")
-                    remote.write(pos, if (n == buf.size) buf else buf.copyOf(n))
-                    pos += n
-                    onProgress(pos)
-                }
-            }
-        }
-        return true
-    }
-
-    /** Removes a file this batch created in its verified private directory; failures are left to the caller. */
-    fun removeOwned(path: String) {
-        client().rm(path)
-    }
-
     private fun lstatOrNull(s: RustSftpClient, path: String): SftpAttributes? = sftpStatOrNull { s.lstat(path) }
 
     /** Metadata only: page retirement must not wait for its IO cleanup job. */
@@ -302,12 +228,5 @@ class SftpSession(
         closed = true
         cancelAuthentication()
         resetConnection()
-    }
-
-    companion object {
-        /** Small reads and attachment uploads keep a short cooperative cancellation interval. */
-        const val BUFFER = 32 * 1024
-        private const val PRIVATE_DIRECTORY_MODE = 0b111_000_000 // 0700
-        private const val PRIVATE_FILE_MODE = 0b110_000_000 // 0600
     }
 }
