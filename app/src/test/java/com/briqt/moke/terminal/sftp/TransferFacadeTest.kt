@@ -2,10 +2,49 @@ package com.briqt.moke.terminal.sftp
 
 import com.briqt.moke.core.uniffi.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import org.junit.Assert.*
 import org.junit.Test
 
 class TransferFacadeTest {
+    @Test(timeout = 15_000)
+    fun aSlowCollectorRefreshesTheCurrentDirectoryOnceAfterOverflow(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val commands = TransferCommands(TransferTestStrings)
+            val paused = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val drained = CompletableDeferred<Unit>()
+            var refreshes = 0
+            val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+                commands.completions.collect { (host, directory) ->
+                    if (directory == "/pause") {
+                        paused.complete(Unit)
+                        release.await()
+                    }
+                    if (host.isEmpty() || host == "peer" && directory == "/visible") refreshes++
+                    if (directory == "/last") drained.complete(Unit)
+                }
+            }
+            suspend fun publish(sequence: ULong, directory: String) {
+                commands.publish(TransferUpdate(sequence, CheckpointStorage.Loading, emptyList(), null, false,
+                    sequence, listOf(TransferCompletion(sequence, "peer", directory))))
+            }
+            try {
+                publish(1u, "/pause")
+                paused.await()
+                publish(2u, "/visible")
+                for (n in 3uL..65uL) publish(n, "/other")
+                publish(66u, "/last")
+                release.complete(Unit)
+                drained.await()
+                assertEquals(1, refreshes)
+            } finally {
+                release.complete(Unit)
+                reader.cancelAndJoin()
+            }
+        }
+    }
+
     @Test(timeout = 15_000)
     fun aReplyFollowsItsProjectionAndCommandsKeepTheirOrder(): Unit = runBlocking {
         withTimeout(10_000) {

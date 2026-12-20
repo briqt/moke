@@ -3,7 +3,7 @@ package com.briqt.moke.terminal.sftp
 import android.net.Uri
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.Route
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 internal sealed interface EnqueueResult {
@@ -19,7 +19,7 @@ internal interface Transfers {
     val onTreeUnusable: () -> Unit
     val tasks: StateFlow<List<TransferTask>>
     val storage: StateFlow<TransferStorage>
-    val uploadCompletions: SharedFlow<UploadCompletion>
+    val uploadCompletions: Flow<UploadCompletion>
     suspend fun enqueueUpload(
         host: HostSummary, uris: List<Uri>, remoteDir: String,
         names: List<String>? = null, destination: UploadDestination,

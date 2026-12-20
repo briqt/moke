@@ -23,14 +23,26 @@ internal class TransferCommands(
     private val messages = Channel<Message>(Channel.UNLIMITED)
     private val projection = Mutex()
     private var revision: ULong? = null
-    private var completed = 0uL
+    @Volatile private var completed = 0uL
     private var recovery: TransferRecovery? = null
     private val rows = MutableStateFlow<List<TransferTask>>(emptyList())
     val tasks = rows.asStateFlow()
     private val store = MutableStateFlow<TransferStorage>(TransferStorage.Loading)
     val storage = store.asStateFlow()
-    private val events = MutableSharedFlow<UploadCompletion>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val completions = events.asSharedFlow()
+    // One replay slot bridges the interval between sampling the sequence
+    // and subscribing. Each collector detects losses at its own consumption rate.
+    private val events = MutableSharedFlow<TransferCompletion>(
+        replay = 1, extraBufferCapacity = 63, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val completions = flow {
+        var consumed = completed
+        events.collect { event ->
+            if (event.sequence <= consumed) return@collect
+            val gap = event.sequence != consumed + 1uL
+            consumed = event.sequence
+            emit(if (gap) UploadCompletion("", "") else UploadCompletion(event.host, event.directory))
+        }
+    }
 
     suspend fun call(command: suspend (TransferQueueInterface) -> Unit) {
         val answer = CompletableDeferred<Unit>()
@@ -44,7 +56,7 @@ internal class TransferCommands(
 
     fun close() { messages.close() }
 
-    private suspend fun publish(next: TransferUpdate) = projection.withLock {
+    internal suspend fun publish(next: TransferUpdate) = projection.withLock {
         if (revision?.let { it >= next.revision } == true) return@withLock
         rows.value = next.rows.map { it.task(strings) }
         if (recovery == null && (next.reset || next.discarded != null)) recovery = TransferRecovery(next.discarded?.toInt())
@@ -57,9 +69,9 @@ internal class TransferCommands(
         val fresh = next.events.filter { it.sequence > completed }
         if (next.completed - completed > fresh.size.toULong()) {
             // A missing completion requires a single refresh of the visible directory.
-            events.tryEmit(UploadCompletion("", ""))
+            events.tryEmit(TransferCompletion(next.completed, "", ""))
         } else {
-            fresh.forEach { events.tryEmit(UploadCompletion(it.host, it.directory)) }
+            fresh.forEach { events.tryEmit(it) }
         }
         completed = next.completed
         revision = next.revision
