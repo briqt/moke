@@ -148,6 +148,9 @@ class SftpTransferIntegrationTest {
                         assertEquals(TransferState.FAILED, settled(download.id).state)
                         queue.retry(download.id)
                         withTimeout(10_000) { provider.pending.await() }
+                        // A resumed download already has a URI. Another tap still targets the same directory.
+                        assertEquals(EnqueueResult.Added, queue.enqueueDownload(host.summary(), entry, null, target))
+                        assertEquals(download.id, queue.tasks.value.single().id)
                         queue.interruptActive()
                         assertEquals(100_000L, settled(download.id).done)
                         provider.swap = true

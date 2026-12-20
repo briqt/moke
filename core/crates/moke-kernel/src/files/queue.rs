@@ -171,6 +171,23 @@ impl Queue {
         approval: Option<SftpAttrs>,
         valid: bool,
     ) {
+        // The provider assigns a URI after admission. Match the requested
+        // directory even when the first attempt has already opened its file.
+        if !row.upload
+            && row.destination.is_some()
+            && self.entries.iter().any(|entry| {
+                let other = &entry.row;
+                !other.upload
+                    && other.active()
+                    && other.host == row.host
+                    && other.destination == row.destination
+                    && other.path == row.path
+                    && other.name == row.name
+                    && other.tree == row.tree
+            })
+        {
+            return;
+        }
         row.state = State::Queued;
         row.error = None;
         row.restart = None;
@@ -547,6 +564,57 @@ mod tests {
             network: network.into(),
             epoch: Epoch(0),
         })
+    }
+
+    #[test]
+    fn only_active_downloads_with_the_same_route_path_and_directory_coalesce() {
+        use moke_domain::{RouteEndpoint, transfer_destination};
+        let mut q = Queue::default();
+        let mut item = row("first");
+        item.destination = Some(transfer_destination(
+            RouteEndpoint {
+                address: "server".into(),
+                port: 22,
+                username: String::new(),
+            },
+            None,
+            None,
+        ));
+        q.add(item.clone(), None, None, true);
+        item.id = "next".into();
+        q.add(item.clone(), None, None, true);
+        assert_eq!(q.entries.len(), 1);
+        q.entries[0].row.state = State::Running;
+        q.entries[0].row.uri = "document".into();
+        q.add(item.clone(), None, None, true);
+        assert_eq!(q.entries.len(), 1);
+        let mut changed = item.clone();
+        changed.destination.as_mut().unwrap().endpoint.port += 1;
+        q.add(changed, None, None, true);
+        for other in [
+            Row {
+                host: "other".into(),
+                ..item.clone()
+            },
+            Row {
+                path: "/other/item".into(),
+                ..item.clone()
+            },
+            Row {
+                tree: "other".into(),
+                ..item.clone()
+            },
+            Row {
+                upload: true,
+                ..item.clone()
+            },
+        ] {
+            q.add(other, None, None, true);
+        }
+        assert_eq!(q.entries.len(), 6);
+        q.entries[0].interrupt();
+        q.add(item, None, None, true);
+        assert_eq!(q.entries.len(), 7);
     }
 
     #[test]

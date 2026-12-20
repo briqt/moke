@@ -3,6 +3,8 @@ package com.briqt.moke.terminal.sftp
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.TransferItem
+import com.briqt.moke.core.uniffi.startTransfers
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
@@ -10,6 +12,7 @@ import com.briqt.moke.data.summary
 import com.briqt.moke.localized
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
+import com.briqt.moke.terminal.KernelOwner
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.finishTerminalApplication
@@ -44,6 +47,28 @@ class KernelFilesLifecycleTest {
     @After fun finish() {
         runBlocking { retire(*pages.toTypedArray()) }
         finishTerminalApplication()
+    }
+
+    @Test(timeout = 30_000)
+    fun oneBatchAdmitsOnlyOneDownloadPerSourceAndDirectory(): Unit = runBlocking {
+        // A single admission keeps the worker from completing a row between requests.
+        val kernel = app.kernelHost
+        val (root, queue) = kernel.submit(KernelOwner()) { _, op -> op to startTransfers(op) }
+        try {
+            val row = testRow("first").copy(localUri = "", done = 0, state = TransferState.QUEUED).row()
+            val rows = listOf(row, row.copy(id = "duplicate"), row.copy(id = "other", tree = "other"))
+            withTimeout(10_000) {
+                queue.enqueue(rows.map { TransferItem(it, null) }, null)
+                assertEquals(listOf("first", "other"), queue.snapshot()!!.rows.map { it.id })
+            }
+        } finally {
+            try {
+                withTimeout(10_000) { queue.stop() }
+            } finally {
+                kernel.forget(root)
+                queue.close()
+            }
+        }
     }
 
     private fun page() = KernelFiles(host, null, app).also { pages += it }
