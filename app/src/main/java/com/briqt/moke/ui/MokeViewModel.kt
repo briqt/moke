@@ -362,11 +362,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun keyForEditing(id: String) = keyStore.state.first().forEditing { it.id == id }
 
     suspend fun saveKey(entry: KeyEntry, editing: Boolean, original: KeyEntry? = null): StoreResult<KeyEntry> = storeMutex.withLock {
-        keyStore.commit(entry, editing, original)
+        writes.putKey(entry, editing, original)
     }
 
     suspend fun deleteKey(entry: KeySummary): StoreResult<Unit> = storeMutex.withLock {
-        keyStore.remove(entry.id)
+        writes.removeKey(entry.id)
     }
 
     fun hostsUsingKey(keyId: String): Int = hostsUsingKey(keyId, hostsState.value)
@@ -435,7 +435,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun saveHost(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> = storeMutex.withLock {
         val committed = store.commit(host, editing, original)
         if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
-            migrateInlineKeysLocked(store, keyStore)
+            migrateInlineKeysLocked(store, keyStore, writes)
             val migrated = (store.state.first() as? ListState.Ready)?.items?.firstOrNull { it.id == committed.value.id }
             if (migrated != null) return@withLock StoreResult.Saved(migrated)
         }
@@ -546,7 +546,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         networkStore.refresh()
         keyStore.refresh()
         store.refresh()
-        launchStartupTask { migrateInlineKeysIfNeeded(store, keyStore, storeMutex) }
+        launchStartupTask { migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes) }
         refreshNetworksOnce()
     }
 
@@ -824,7 +824,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             )
             val committed = store.commit(copy, editing = false)
             if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
-                migrateInlineKeysLocked(store, keyStore)
+                migrateInlineKeysLocked(store, keyStore, writes)
             }
             committed
         }

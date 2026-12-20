@@ -1,5 +1,6 @@
 package com.briqt.moke.data
 
+import com.briqt.moke.data.kernel.RecordUpdates
 import com.briqt.moke.terminal.KeyParseResult
 import com.briqt.moke.terminal.SshKeys
 import java.util.UUID
@@ -121,14 +122,16 @@ internal suspend fun migrateInlineKeysIfNeeded(
     hostStore: HostStore,
     keyStore: KeyStore,
     mutex: Mutex,
+    updates: RecordUpdates,
     now: Long = System.currentTimeMillis(),
 ): Boolean = mutex.withLock {
-    migrateInlineKeysLocked(hostStore, keyStore, now)
+    migrateInlineKeysLocked(hostStore, keyStore, updates, now)
 }
 
 internal suspend fun migrateInlineKeysLocked(
     hostStore: HostStore,
     keyStore: KeyStore,
+    updates: RecordUpdates,
     now: Long = System.currentTimeMillis(),
 ): Boolean {
     val hostState = hostStore.state.first() as? ListState.Ready ?: return false
@@ -136,8 +139,8 @@ internal suspend fun migrateInlineKeysLocked(
     if (hostState.items.none { it.privateKeyPem.isNotEmpty() || it.passphrase.isNotEmpty() }) return true
 
     val snapshotHosts = hostState.items
-    val keysOk = keyStore.update { currentKeys ->
-        val plan = planInlineKeyMigration(snapshotHosts, currentKeys, now) ?: return@update null
+    val keysOk = updates.updateKeys { currentKeys ->
+        val plan = planInlineKeyMigration(snapshotHosts, currentKeys, now) ?: return@updateKeys null
         plan.keys.takeIf { it != currentKeys }
     }
     if (!keysOk) return false

@@ -1,5 +1,6 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult as EditResult
@@ -91,6 +92,14 @@ internal class KernelStores(
         false
     }
 
+    suspend fun putKey(entry: KeyEntry, editing: Boolean, original: KeyEntry?) =
+        submit(StoreEdit.KeyPut(entry.toJson().bytes(), editing, original?.toJson()?.bytes())).record(KeyEntry::fromJson)
+
+    suspend fun removeKey(id: String) = submit(StoreEdit.KeyRemove(id)).done()
+
+    override suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?) =
+        replace(Block.KEYS, KeyEntry::fromJson, KeyEntry::toJson, transform)
+
     suspend fun saveSync(settings: SyncSettings) =
         submit(StoreEdit.SyncPut(settings.configJson().encodeToByteArray())).status.saved
 
@@ -105,6 +114,7 @@ internal class KernelStores(
 private val StoreStatus.saved get() = this == StoreStatus.SAVED || this == StoreStatus.UNCHANGED
 
 internal interface RecordUpdates {
+    suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean
     suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
 }
 

@@ -30,7 +30,7 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         assertEquals(expected, planInlineKeyMigration(records, entries)!!.hosts)
         val hosts = HostStore(preferences("hosts_json", JSONArray(records.map { it.toJson() }).toString()), encrypt, decrypt)
         val keys = KeyStore(preferences("keys_json", JSONArray(entries.map { it.toJson() }).toString()), encrypt, decrypt)
-        assertTrue(migrateInlineKeysIfNeeded(hosts, keys, Mutex()))
+        assertTrue(migrateInlineKeysIfNeeded(hosts, keys, Mutex(), LocalUpdates(hosts, keys)))
         assertEquals(expected, hosts.hosts.first())
         assertEquals(entries, (keys.state.first() as ListState.Ready).items)
     }
@@ -111,7 +111,7 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         val hostStore = HostStore(hostPrefs, encrypt, decrypt)
         val keyStore = KeyStore(keyPrefs, encrypt, decrypt)
 
-        assertTrue(migrateInlineKeysIfNeeded(hostStore, keyStore, Mutex(), now = 2000L))
+        assertTrue(migrateInlineKeysIfNeeded(hostStore, keyStore, Mutex(), LocalUpdates(hostStore, keyStore), now = 2000L))
 
         val keysAfter = (keyStore.state.first() as ListState.Ready).items
         assertEquals(listOf(preExistingEntry), keysAfter) // No duplicate created; original createdAt kept!
@@ -133,13 +133,13 @@ class KeyMigrationTest : PreferencesStoreFixture() {
         val hostStore = HostStore(hostPrefs, encrypt, decrypt)
         val unreadableKeyStore = KeyStore(unreadableKeyPrefs, encrypt, { error("unreadable") })
 
-        assertFalse(migrateInlineKeysIfNeeded(hostStore, unreadableKeyStore, Mutex()))
+        assertFalse(migrateInlineKeysIfNeeded(hostStore, unreadableKeyStore, Mutex(), LocalUpdates(hostStore, unreadableKeyStore)))
         assertEquals(gen.privateKeyPem, (hostStore.state.first() as ListState.Ready).items.single().privateKeyPem)
 
         // Also test KeyStore encryption failure during migration.
         val emptyKeyPrefs = preferences("keys_json", encrypt("[]"))
         val failingKeyStore = KeyStore(emptyKeyPrefs, { error("encrypt failed") }, decrypt)
-        assertFalse(migrateInlineKeysIfNeeded(hostStore, failingKeyStore, Mutex()))
+        assertFalse(migrateInlineKeysIfNeeded(hostStore, failingKeyStore, Mutex(), LocalUpdates(hostStore, failingKeyStore)))
         assertEquals(gen.privateKeyPem, (hostStore.state.first() as ListState.Ready).items.single().privateKeyPem)
     }
 

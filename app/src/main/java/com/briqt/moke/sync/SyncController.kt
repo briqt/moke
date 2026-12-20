@@ -349,10 +349,10 @@ class SyncController internal constructor(
         var stale = false
         var changed = false
         val written = ops.withStoreLock {
-            keyStore.update { current ->
+            updates.updateKeys { current ->
                 if (restoreStale(snapshot(keys = base.local.keys), snapshot(keys = current), base.options).keys) {
                     stale = true
-                    return@update null
+                    return@updateKeys null
                 }
                 reconcileKeys(current, kp.result, removedIds).takeIf { it != current }?.also { changed = true }
             }

@@ -149,7 +149,7 @@ class MokeApplication : Application() {
                     settingsStore.setDanglingJumpsCleared()
                 }
             }
-            migrateInlineKeysIfNeeded(hostStore, keyStore, storeMutex)
+            migrateInlineKeysIfNeeded(hostStore, keyStore, storeMutex, kernelStores)
         }
     }
 

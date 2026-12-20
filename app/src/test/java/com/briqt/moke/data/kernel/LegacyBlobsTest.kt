@@ -1,5 +1,6 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.sync.SyncSettings
@@ -176,8 +177,10 @@ class LegacyBlobsTest {
                     val saved = stores.putNetwork(network, true) as EditResult.Saved
                     assertEquals("saved", saved.value.name)
                     assertTrue(stores.updateNetworks { it.map { entry -> entry.copy(deviceName = "new") } })
+                    val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
+                    assertEquals(EditResult.Saved(key), stores.putKey(key, false, null))
+                    assertTrue(stores.updateKeys { it.reversed() })
                     val edits = listOf(StoreEdit.HostTouch("a", 42),
-                        StoreEdit.KeyPut("""{"id":"other","name":"other","privateKeyPem":"sample"}""".encodeToByteArray(), false, null),
                         StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
                         StoreEdit.TrustSet("record", "sample", null))
                     for (edit in edits) assertEquals(StoreStatus.SAVED, stores.submit(edit).status)
