@@ -144,6 +144,16 @@ jobs:
       - name: Build netbridge AAR
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370" bash scripts/build-netbridge.sh
 
+      - name: Prepare emulator host
+        id: host
+        run: |
+          cores=$(nproc)
+          memory=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+          echo "Runner has $cores CPUs and $memory MiB of memory"
+          echo "cores=$((cores < 4 ? cores : 4))" >> "$GITHUB_OUTPUT"
+          echo "ram=$((memory >= 12288 ? 4096 : 2560))M" >> "$GITHUB_OUTPUT"
+          timeout 30s adb start-server
+
       - name: Run instrumented tests on API 35 KVM emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         env:
@@ -164,27 +174,107 @@ jobs:
               fi
               sleep 0.5
             done
+          RUN_TESTS: |
+            export ANDROID_SERIAL=emulator-5554
+            results=app/build/outputs/androidTest-results/connected
+            reports=app/build/reports/androidTests/connected
+            evidence=build/instrumented-failures
+
+            processes() {
+              ps -eo pid,ppid,stat,rss,comm | awk 'NR == 1 || /adb|emulator|qemu|java/'
+            }
+
+            collect() {
+              mkdir -p "$attempt"
+              mv "$before" "$attempt/before.txt"
+              processes > "$attempt/after.txt"
+              # Preserve the server log before any diagnostic command can restart it.
+              cp "/tmp/adb.$(id -u).log" "$attempt/adb-server.log" || true
+              timeout 10s adb devices -l > "$attempt/devices.txt" 2>&1 || true
+              timeout 10s adb shell dumpsys window displays > "$attempt/windows.txt" 2>&1 || true
+              timeout 15s adb logcat -d -b main -b system -b events -b crash > "$attempt/logcat.txt" 2>&1 || true
+              timeout 10s adb logcat -d -b kernel > "$attempt/kernel.txt" 2>&1 || true
+              if [[ -f "$log" ]]; then mv "$log" "$attempt/gradle.log"; fi
+              if [[ -d "$results" ]]; then mv "$results" "$attempt/results"; fi
+              if [[ -d "$reports" ]]; then mv "$reports" "$attempt/reports"; fi
+            }
+
+            # Only a transport interruption with no independent test failure can retry.
+            interrupted() {
+              python3 -I - "$attempt" <<'PYTHON'
+            import re
+            import sys
+            import xml.etree.ElementTree as ET
+            from pathlib import Path
+
+            attempt = Path(sys.argv[1])
+            reports = list((attempt / "results").rglob("TEST-*.xml"))
+            if len(reports) != 1:
+                sys.exit(1)
+            root = ET.parse(reports[0]).getroot()
+            failures = root.findall(".//testcase/failure")
+            if (root.get("failures") != str(len(failures)) or root.get("errors") != "0"
+                    or root.findall(".//error") or root.findall(".//failure") != failures
+                    or not 1 <= len(failures) <= 2):
+                sys.exit(1)
+            markers = 0
+            for case in root.iter("testcase"):
+                for failure in case.findall("failure"):
+                    message = (failure.text or "").strip()
+                    if failure.attrib or len(failure):
+                        sys.exit(1)
+                    if message == "Test failed with status -1":
+                        continue
+                    match = re.fullmatch(r"Test run failed to complete\. Expected (\d+) tests, received (\d+)", message)
+                    if (case.get("classname") != "android-test" or case.get("name") != "testRunFailed"
+                            or not match or int(match[1]) <= int(match[2])):
+                        sys.exit(1)
+                    markers += 1
+            log = (attempt / "logcat.txt").read_text(errors="replace")
+            if markers != 1 or not re.search(r"adbd\s*: host-\d+: connection terminated: (?:read|write) failed", log):
+                sys.exit(1)
+            PYTHON
+            }
+
+            for round in 1 2; do
+              attempt="$evidence/attempt-$round"
+              before="$RUNNER_TEMP/before-$round.txt"
+              log="$RUNNER_TEMP/gradle-$round.log"
+              echo "Instrumented test attempt $round"
+              { adb version; processes; } > "$before"
+              if ! timeout 45s bash -eu -c "$WAIT_FOR_HOME"; then
+                collect
+                exit 1
+              fi
+              if timeout -k 15s 20m ./gradlew :app:connectedDebugAndroidTest --stacktrace --info > "$log" 2>&1; then
+                tail -n 8 "$log"
+                exit 0
+              else
+                status=$?
+              fi
+              collect
+              tail -n 40 "$attempt/gradle.log"
+              if [[ $round != 1 || $status != 1 ]] || ! interrupted; then exit "$status"; fi
+              echo "::warning::Device transport interrupted the test run. Retrying once."
+              timeout 45s adb wait-for-device
+            done
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          cores: ${{ steps.host.outputs.cores }}
+          ram-size: ${{ steps.host.outputs.ram }}
+          emulator-options: -no-metrics -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           # The runner executes each script line in a separate shell.
-          script: >-
-            { timeout 45s bash -eu -c "$WAIT_FOR_HOME" && ./gradlew connectedDebugAndroidTest --stacktrace; }
-            || { timeout 10s adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp|Keyguard';
-            timeout 15s adb logcat -d -b main -b system -b events -b crash > emulator-logcat.txt; exit 1; }
+          script: bash -euo pipefail -c "$RUN_TESTS"
 
-      - name: Upload instrumented test results
-        if: failure()
+      - name: Upload failed instrumented test attempts
+        if: failure() || hashFiles('build/instrumented-failures/*/before.txt') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-test-results
-          path: |
-            app/build/outputs/androidTest-results/connected/
-            app/build/reports/androidTests/connected/
-            emulator-logcat.txt
+          path: build/instrumented-failures/
           if-no-files-found: ignore
           retention-days: 7
