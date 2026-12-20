@@ -85,6 +85,8 @@ class MokeApplication : Application() {
 
         CrashHandler.install(this)
         CrashBreadcrumbs.record(Breadcrumb.APP_CREATE, this)
+        // Before any work below can reach the native binding from another thread.
+        CoreBinding.prepare()
         if (BuildConfig.DEBUG) installDebugStrictMode()
         installTerminalStatusText()
         mirrorHostKeyPolicy()
