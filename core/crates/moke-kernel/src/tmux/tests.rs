@@ -538,3 +538,82 @@ async fn attachment_key_edges_advance_the_pane_sample() {
     .await
     .expect("attachment sample did not settle");
 }
+
+#[cfg(feature = "vt")]
+#[tokio::test(start_paused = true)]
+async fn finish_waits_for_a_native_observation_after_close() {
+    use crate::session::{Membership, fake};
+    use moke_ssh::runtime::SshExecutor;
+    use tokio::time::timeout;
+
+    timeout(Duration::from_secs(10), async {
+        let port = fake::port();
+        port.tmux_start().await.unwrap();
+        let seed = fake::seed();
+        let scope = seed.scope();
+        let mut connection = reg(&seed.id);
+        connection.scope = scope.clone();
+        assert!(
+            port.tmux_fact(I::Register { connection })
+                .await
+                .unwrap()
+                .accepted
+        );
+        let member = Membership::Control(SshExecutor::new(port.handle.clone()));
+        let connector = fake::connector(std::future::pending());
+        assert_eq!(
+            port.open_session(op(1), seed, member, connector)
+                .await
+                .unwrap(),
+            Admission::Accepted
+        );
+        let session = port.session(op(1)).await.unwrap().unwrap();
+        // Suspend the native read before its claim. No host worker owns it.
+        session.begin_resume(1);
+        assert_eq!(
+            port.tmux_submit(op(2), scope.clone(), TmuxAction::Refresh)
+                .await
+                .unwrap(),
+            Admission::Accepted
+        );
+        assert!(port.tmux_fact(I::Close { scope }).await.unwrap().accepted);
+        port.tmux_retire(op(2), true).await.unwrap();
+        port.dispatch(|l, _| {
+            let t = l.tmux.as_ref().unwrap();
+            assert!(t.links.is_empty() && t.waiters.is_empty());
+            assert!(t.out.iter().all(|p| p.delivery.tasks.is_empty()));
+            assert!(matches!(
+                t.pending[&task(t).serial].task.effect,
+                E::Observe { .. }
+            ));
+        })
+        .await
+        .unwrap();
+        for _ in 0..BACKLOG {
+            if !port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+                break;
+            }
+            let batch = port.next_control().await.unwrap();
+            assert!(port.ack(batch.instance, batch.sequence).await.unwrap());
+        }
+
+        // A timeout must leave the original driver in place for the late answer.
+        assert!(!port.tmux_finish().await.unwrap());
+        assert!(
+            port.dispatch(|l, _| l.tmux.as_ref().unwrap().pending.len() == 1)
+                .await
+                .unwrap()
+        );
+
+        let mut finishing = std::pin::pin!(port.tmux_finish());
+        let early = timeout(Duration::from_millis(10), &mut finishing).await;
+        session.stop();
+        assert!(
+            early.is_err(),
+            "finish returned before the read settled: {early:?}"
+        );
+        assert!(finishing.await.unwrap());
+    })
+    .await
+    .expect("native observation did not settle");
+}

@@ -8,8 +8,10 @@ import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -21,6 +23,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelTelnetTest {
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
+
     private suspend fun until(label: String, condition: () -> Boolean) {
         val limit = System.nanoTime() + 20_000_000_000L
         while (!condition()) {
@@ -94,8 +98,6 @@ class KernelTelnetTest {
             shows(plain, "X汇聚上联X")
         } finally {
             sessions.forEach { app.sessions.close(it.id) }
-            until("application work reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
         }
     }
 }

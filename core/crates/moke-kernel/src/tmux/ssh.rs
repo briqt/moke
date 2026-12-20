@@ -100,8 +100,15 @@ impl Driver {
 }
 
 impl Native {
-    pub(super) fn observe(self, id: OperationId, scope: TmuxScope, plan: TmuxReadPlan) {
+    pub(super) fn observe(
+        self,
+        id: OperationId,
+        scope: TmuxScope,
+        plan: TmuxReadPlan,
+        observation: watch::Receiver<()>,
+    ) {
         self.port.handle.clone().spawn(async move {
+            let _observation = observation;
             self.session.await_review().await;
             let port = self.port.clone();
             let Some(execution) = port

@@ -171,18 +171,46 @@ impl Port {
         Ok(Some(view))
     }
     pub async fn tmux_finish(&self) -> Result<bool, Closed> {
-        let pending = self
-            .dispatch(|l, _| {
-                let t = l.tmux.as_ref()?;
-                Some((t.delivered.subscribe(), t.out.back()?.delivery.sequence))
-            })
-            .await?;
-        if let Some((mut rx, last)) = pending {
-            rx.wait_for(|n| *n >= last).await.map_err(|_| Closed)?;
+        // Native observations have no host worker. Wait outside the ledger so
+        // they can settle, then include any deliveries their answers produced.
+        let Some(observations) = self
+            .dispatch(|l, _| Some(l.tmux.as_ref()?.observations.clone()))
+            .await?
+        else {
+            return Ok(true);
+        };
+        let drain = async {
+            observations.closed().await;
+            let owner = observations.clone();
+            let pending = self
+                .dispatch(move |l, _| {
+                    let t = l
+                        .tmux
+                        .as_ref()
+                        .filter(|t| t.observations.same_channel(&owner))?;
+                    Some((t.delivered.subscribe(), t.out.back()?.delivery.sequence))
+                })
+                .await?;
+            if let Some((mut rx, last)) = pending {
+                rx.wait_for(|n| *n >= last).await.map_err(|_| Closed)?;
+            }
+            Ok::<_, Closed>(())
+        };
+        // The host can poll this future on a thread outside the runtime.
+        // Bind the timer to the kernel without keeping a guard across await.
+        let bounded = {
+            let _runtime = self.handle.enter();
+            tokio::time::timeout(Duration::from_secs(5), drain)
+        };
+        match bounded.await {
+            Ok(result) => result?,
+            Err(_) => return Ok(false),
         }
         self.dispatch(move |l, _| {
             let idle = l.tmux.as_ref().is_none_or(|t| {
-                t.pending.is_empty()
+                t.observations.same_channel(&observations)
+                    && t.observations.is_closed()
+                    && t.pending.is_empty()
                     && t.deferred_tracks.is_empty()
                     && t.out.is_empty()
                     && t.waiters.is_empty()

@@ -27,7 +27,7 @@ internal class KernelTmuxBackend(
     private val workers = ConcurrentHashMap<OperationId, Job>()
     private lateinit var authorization: TmuxAuthorization
     internal val hasWorkers get() = workers.isNotEmpty()
-    override val busy get() = hasWorkers || ingress.isLocked || links.isNotEmpty()
+    override val busy get() = ingress.isLocked || links.isNotEmpty() || host.deliveringTmux || hasWorkers
 
     private suspend fun start(): Kernel {
         val kernel = host.start()
@@ -107,10 +107,16 @@ internal class KernelTmuxBackend(
         }
         packet.views.forEachIndexed { i, view ->
             item {
-                val ts = links[view.scope]?.session ?: return@item
+                val link = links[view.scope] ?: return@item
+                val ts = link.session
+                if (ts.isClosedByUser) return@item
                 ts.notePaneSample(view)
                 if (packet.samples[i] > 0uL && ts.transport is KernelTransport) {
-                    withContext(Dispatchers.Main.immediate) { ts.transport.projectedSample(packet.samples[i]) }
+                    fun live() = links[view.scope] === link && !ts.isClosedByUser
+                    if (!live()) return@item
+                    withContext(Dispatchers.Main.immediate) {
+                        if (live()) ts.transport.projectedSample(packet.samples[i])
+                    }
                 }
             }
         }
@@ -126,9 +132,12 @@ internal class KernelTmuxBackend(
                 is TmuxResource.Finished -> host.forget(resource.root)
                 is TmuxResource.Release -> dispose(resource.scope)
                 is TmuxResource.Handoff -> if (!resource.accepted) dispose(resource.scope) else {
+                    val ts = links[resource.scope]?.session ?: return@item
+                    fun live() = links[resource.scope]?.session === ts && !ts.isClosedByUser
+                    if (!live()) return@item
                     withContext(Dispatchers.Main.immediate) {
-                        val ts = links[resource.scope]?.session ?: return@withContext
-                        if (ts.isClosedByUser || !kernel.tmuxStartTemp(resource.id, resource.scope)) return@withContext
+                        if (!live() || !kernel.tmuxStartTemp(resource.id, resource.scope)) return@withContext
+                        if (!live()) return@withContext
                         runCatching { ts.session.updateSize(resource.columns.toInt(), resource.rows.toInt(), 0, 0) }
                             .onFailure { post(TmuxInput.Eof(resource.scope)) }
                     }
@@ -145,10 +154,13 @@ internal class KernelTmuxBackend(
         position = 0
     }
 
-    private suspend fun dispose(key: CoreScope) = withContext(Dispatchers.Main.immediate) {
-        val link = links.remove(key) ?: return@withContext
-        link.tracker?.cancel()
-        sessions.dispose(link.session)
+    private suspend fun dispose(key: CoreScope) {
+        val link = links.remove(key) ?: return
+        // Once removed, this coroutine owns the last cleanup even if its caller is cancelled.
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            link.tracker?.cancel()
+            sessions.dispose(link.session)
+        }
     }
 
     /** A stale claim did not consume the step. Leave final failure to the task owner. */

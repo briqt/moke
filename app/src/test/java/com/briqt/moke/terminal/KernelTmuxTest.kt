@@ -10,7 +10,9 @@ import com.briqt.moke.data.TmuxTargetStamp
 import com.briqt.moke.data.kernel.records
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -22,6 +24,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelTmuxTest {
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
+
     @Test(timeout = 90_000)
     fun createAfterEofAndOperateOnTheNewAttachment(): Unit = runBlocking {
         val server = System.getenv("MOKE_SSH_IT")
@@ -45,8 +49,22 @@ class KernelTmuxTest {
         }
         suspend fun <T> action(label: String, body: suspend () -> T): T {
             val job = async(Dispatchers.Default) { body() }
-            until(label) { job.isCompleted }
-            return job.await()
+            try {
+                until(label) { job.isCompleted }
+                return job.await()
+            } finally {
+                if (!job.isCompleted) {
+                    job.cancel()
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(5_000) {
+                            while (!job.isCompleted) {
+                                shadowOf(Looper.getMainLooper()).idle()
+                                yield()
+                            }
+                        }
+                    }
+                }
+            }
         }
         try {
             suspend fun remembered(expected: String) = action("remembered") {
@@ -89,9 +107,6 @@ class KernelTmuxTest {
         } finally {
             sessions.sessions.value.forEach { sessions.close(it.id) }
             HostKeyPrompt.autoTrust = old
-            until("reclaimed") { app.kernelHost.idle }
-            // Final deliveries can still need the main looper while the store drains.
-            action("application closed") { app.kernelHost.finishApplication() }
         }
     }
 }

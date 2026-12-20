@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelForwardTest {
-    @After fun finishApplication() = finishTerminalApplication()
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
 
     private suspend fun until(label: String, condition: () -> Boolean) {
         val limit = System.nanoTime() + 20_000_000_000L

@@ -9,6 +9,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
 import com.briqt.moke.terminal.sftp.KernelFiles
 import java.net.Socket
 import kotlinx.coroutines.CompletableDeferred
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import com.briqt.moke.core.uniffi.TextAction
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
@@ -30,6 +32,8 @@ import org.robolectric.shadows.ShadowToast
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class KernelTerminalTest {
+    @After fun finishApplication() = finishTerminalApplication(timeoutMs = 20_000L)
+
     private suspend fun until(label: String, condition: () -> Boolean) {
         val limit = System.nanoTime() + 20_000_000_000L
         while (!condition()) {
@@ -51,7 +55,7 @@ class KernelTerminalTest {
             app.kernelHost.submit<Unit>(attempt) { _, _ -> throw failure }
         }.exceptionOrNull()
         assertSame(failure, reported)
-        assertTrue(app.kernelHost.idle)
+        until("failed admission reclaimed") { app.kernelHost.idle }
         assertTrue(attempt.owner.isCancelled)
 
         val ts = app.sessions.open(host, networkEpoch = 0, ephemeral = true)
@@ -73,8 +77,6 @@ class KernelTerminalTest {
             }
         } finally {
             app.sessions.close(ts.id)
-            until("failed terminal reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
         }
     }
 
@@ -345,8 +347,6 @@ class KernelTerminalTest {
             sessions.forEach { app.sessions.close(it.id) }
             HostKeyPrompt.autoTrust = old
             HostKeyPrompt.onWaitForTest = null
-            until("application work reclaimed") { app.kernelHost.idle }
-            app.kernelHost.finishApplication()
         }
     }
 }

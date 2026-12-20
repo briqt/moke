@@ -32,6 +32,9 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         suspend fun deliver(kernel: Kernel, packet: TmuxDelivery)
     }
     @Volatile var multiplexer: TmuxDeliveries? = null
+    // The single reader owns at most one batch, through acknowledgement.
+    @Volatile var deliveringTmux = false
+        private set
     internal interface StoreRequests {
         suspend fun answer(request: StoreCall, authorize: () -> Boolean = { false }): StoreReply
     }
@@ -116,6 +119,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             reader = null
             multiplexer = null
             delivered = 0uL
+            deliveringTmux = false
             kernel.close()
             running = null
             shutdown = Shutdown.OPEN
@@ -393,6 +397,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private suspend fun consume(kernel: Kernel) {
         while (currentCoroutineContext().isActive) {
             val batch = kernel.nextControl()
+            deliveringTmux = batch.items.any { it is Notice.Tmux }
             // Counted before anything in the batch can try to dispose them.
             val requests = reclaims.received(batch)
             val ended = mutableSetOf<OperationId>()
@@ -416,6 +421,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             }
             // The acknowledgement confirms delivery only; disposal waits for closes.
             check(kernel.ack(batch.instance, batch.sequence))
+            deliveringTmux = false
             for (op in ended) owners[op.serial]?.terminalAck?.complete(Unit)
             reclaims.acknowledged(requests)
         }

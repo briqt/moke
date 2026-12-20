@@ -198,6 +198,9 @@ pub(crate) struct Driver {
     waiters: HashMap<OperationId, Waiter>,
     out: VecDeque<Packet>,
     delivered: watch::Sender<u64>,
+    // Each native read holds a receiver through its last ledger call, even
+    // if its waiter retires before the task runs.
+    observations: watch::Sender<()>,
 }
 
 impl Driver {
@@ -215,6 +218,7 @@ impl Driver {
             waiters: HashMap::new(),
             out: VecDeque::new(),
             delivered: watch::channel(0).0,
+            observations: watch::Sender::new(()),
         }
     }
     pub(crate) fn front(&self) -> Option<u64> {
@@ -371,7 +375,12 @@ impl Driver {
         } = task.effect
             && let Some(n) = self.native(&step.scope)
         {
-            n.observe(id, step.scope.clone(), plan.clone());
+            n.observe(
+                id,
+                step.scope.clone(),
+                plan.clone(),
+                self.observations.subscribe(),
+            );
             return;
         }
         delivery.tasks.push(task);
