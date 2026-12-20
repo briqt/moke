@@ -15,8 +15,8 @@ VERIFY="$REPO_ROOT/scripts/verify-netbridge.sh"
 NDK_VERSION="30.0.16248370"
 
 # Reusing an already verified library needs no compiler or toolchain download.
-if bash "$VERIFY" check >/dev/null 2>&1; then
-  bash "$VERIFY" check
+if verified="$(bash "$VERIFY" check 2>/dev/null)"; then
+  printf '%s\n' "$verified"
   exit 0
 fi
 inputs="$(bash "$VERIFY" fingerprint)"

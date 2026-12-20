@@ -10,15 +10,16 @@ files=(jniLibs/arm64-v8a/libmoke_core.so kotlin/com/briqt/moke/core/uniffi/moke_
 
 case "$1" in
   rebuild)
+    mkdir -p build
     tmp="$(mktemp -d "$PWD/build/core-rebuild.XXXXXXXX")"
     trap 'rm -rf -- "$tmp"' EXIT
     mkdir "$tmp/core"
     cp -R core/{Cargo.toml,Cargo.lock,rust-toolchain.toml,crates} "$tmp/core/"
     cp -R scripts "$tmp/"
     export MOKE_VT_ROOT="${MOKE_VT_ROOT:-$PWD/build/vt-inputs}"
-    CARGO_NET_OFFLINE=true bash "$tmp/scripts/build-rust-core.sh"
+    CARGO_NET_OFFLINE=true bash "$tmp/scripts/build-rust-core.sh" --distribution-only
     for path in "${files[@]}"; do
-      cmp "$out/$path" "$tmp/$out/$path"
+      cmp "$out/$path" "$tmp/build/distribution/$path"
     done
     echo "Independent Rust core rebuild matched."
     ;;

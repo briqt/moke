@@ -180,7 +180,7 @@ def notices(work, src, dirs):
     return "\n\n".join(parts + [extra]) + "\n"
 
 
-def build(work, output, host_only=False):
+def build(work, output, host_only=False, *, android_only=False):
     # Do not let ambient Zig overrides select a different standard library or runner.
     for key in list(os.environ):
         if key.startswith("ZIG_"):
@@ -201,7 +201,7 @@ def build(work, output, host_only=False):
     (output / "NOTICES.txt").write_text(notices(work, src, dirs))
     verify(output / "NOTICES.txt", LOCK["notices_sha256"])
     shutil.copytree(src / "include/ghostty", output / "include/ghostty")
-    targets = [("host", HOST)]
+    targets = [] if android_only else [("host", HOST)]
     if not host_only:
         targets.append(("android", "aarch64-linux-android.30"))
     for name, target in targets:
@@ -264,7 +264,9 @@ def native_digest(root, key):
     return digest.hexdigest()
 
 
-def build_native(output, host_only, cache_key):
+def build_native(output, host_only, cache_key, *, android_only=False):
+    if android_only:
+        require(not host_only and cache_key is None, "Android rebuild requires fresh inputs")
     # Only CI opts into the exact-key archive cache. Never reuse a compiler tree.
     cache = HERE.parents[1] / "build/ci-vt"
     native = cache / "native"
@@ -279,7 +281,7 @@ def build_native(output, host_only, cache_key):
     with build_directory(work):
         snapshot(work, False)
         authenticate(work)
-        build(work, output, host_only)
+        build(work, output, host_only, android_only=android_only)
     if cache_key and not host_only:
         shutil.copytree(output, native)
         stamp.write_text(native_digest(native, cache_key))
@@ -292,8 +294,9 @@ if __name__ == "__main__":
             authenticate(Path(tmp))
     else:
         parser = argparse.ArgumentParser()
-        parser.add_argument("command", choices=["build", "build-host"])
+        parser.add_argument("command", choices=["build", "build-host", "build-android"])
         parser.add_argument("output", type=Path)
         parser.add_argument("--ci-cache", metavar="KEY")
         args = parser.parse_args()
-        build_native(args.output.resolve(), args.command == "build-host", args.ci_cache)
+        build_native(args.output.resolve(), args.command == "build-host", args.ci_cache,
+                     android_only=args.command == "build-android")

@@ -20,9 +20,13 @@ if [ -d "$HOME/.cargo/bin" ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
-# Reusing already verified artifacts needs no compiler or NDK invocation.
-if bash "$VERIFY" check >/dev/null 2>&1; then
-  bash "$VERIFY" check
+# The independent comparison builds only the distributed files in a fresh tree.
+distribution=false
+if [[ ${1:-} == --distribution-only ]]; then
+  [[ $# == 1 ]] || { echo "Distribution rebuilds do not accept cache options" >&2; exit 2; }
+  distribution=true
+elif verified="$(bash "$VERIFY" check 2>/dev/null)"; then
+  printf '%s\n' "$verified"
   exit 0
 fi
 
@@ -192,12 +196,21 @@ if bad:
 PY
 
 echo "==> 验签并离线构建 libghostty-vt"
-mkdir -p "$WORK" "$(dirname "$OUT")/rust-core-artifacts"
-STAGE="$(mktemp -d "$(dirname "$OUT")/rust-core-artifacts/gen.XXXXXXXX")"
-mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/host" "$STAGE/kotlin"
+mkdir -p "$WORK"
+if "$distribution"; then
+  mkdir "$REPO_ROOT/build/distribution"
+  STAGE="$REPO_ROOT/build/distribution"
+  set -- build-android "$STAGE/native"
+else
+  mkdir -p "$(dirname "$OUT")/rust-core-artifacts"
+  STAGE="$(mktemp -d "$(dirname "$OUT")/rust-core-artifacts/gen.XXXXXXXX")"
+  mkdir "$STAGE/host"
+  set -- build "$STAGE/native" "$@"
+fi
+mkdir -p "$STAGE/jniLibs/arm64-v8a" "$STAGE/kotlin"
 
 export MOKE_VT_NATIVE="$STAGE/native"
-python3 "$REPO_ROOT/scripts/vt/native.py" build "$MOKE_VT_NATIVE" "$@"
+python3 "$REPO_ROOT/scripts/vt/native.py" "$@"
 
 export CARGO_TARGET_DIR="$WORK"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -211,13 +224,15 @@ for registry in "$CARGO_HOME_DIR"/registry/src/*; do
   COMMON_REMAP+="$SEP--remap-path-prefix=$registry=/cargo/src"
 done
 
-echo "==> 构建本机测试动态库（rustc $want，$HOST_LIB_NAME）"
-(
-  cd "$CORE_DIR"
-  export CARGO_ENCODED_RUSTFLAGS="$COMMON_REMAP"
-  cargo build -p moke-ffi --release --locked
-)
-cp -f "$WORK/release/$HOST_LIB_NAME" "$STAGE/host/$HOST_LIB_NAME"
+if ! "$distribution"; then
+  echo "==> 构建本机测试动态库（rustc $want，$HOST_LIB_NAME）"
+  (
+    cd "$CORE_DIR"
+    export CARGO_ENCODED_RUSTFLAGS="$COMMON_REMAP"
+    cargo build -p moke-ffi --release --locked
+  )
+  cp -f "$WORK/release/$HOST_LIB_NAME" "$STAGE/host/$HOST_LIB_NAME"
+fi
 
 echo "==> 构建 Android arm64-v8a 动态库（NDK $NDK_VERSION，API 30，16 KB 页对齐）"
 (
@@ -255,7 +270,7 @@ echo "==> 生成 UniFFI Kotlin 强类型绑定"
 )
 
 "$STRIP" --strip-unneeded "$ANDROID_SO"
-if command -v strip >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
+if ! "$distribution" && command -v strip >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
   strip --strip-unneeded "$STAGE/host/$HOST_LIB_NAME"
 fi
 
@@ -278,6 +293,13 @@ if bad:
         print(raw, file=sys.stderr)
     sys.exit(1)
 '
+
+# Partial rebuilds are compared directly, never published as a full generation.
+if "$distribution"; then
+  [[ "$(bash "$VERIFY" fingerprint)" == "$inputs" ]] || { echo "Inputs changed during rebuild" >&2; exit 1; }
+  complete=true
+  exit 0
+fi
 
 # The APK asset follows the same atomic generation switch as the libraries.
 mkdir -p "$(dirname "$ASSET")"
