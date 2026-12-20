@@ -347,6 +347,11 @@ impl Network {
         self.hub.bound.lock().unwrap().clone()
     }
 
+    /// Whether `root` is the network root bound now.
+    pub fn bound_to(&self, root: OperationId) -> bool {
+        self.bound(root).is_some()
+    }
+
     fn bound(&self, root: OperationId) -> Option<Arc<Runtime>> {
         self.runtime().filter(|rt| rt.root == root)
     }
