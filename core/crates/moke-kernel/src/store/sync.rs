@@ -413,11 +413,18 @@ impl<B: Blobs> Flow<B> {
         for k in ["url", "username", "password", "directory"] {
             fields.insert(k.into(), cfg[k].clone());
         }
-        self.sync_call(SyncCall::Dav {
+        let call = SyncCall::Dav {
             config: bytes(Value::Object(fields)),
             op,
-        })
-        .await
+        };
+        match self.sync_call(call).await {
+            // An issued request with no receipt is never evidence of a collision.
+            Err(StoreStatus::Unknown) => Ok(SyncReply::DavFailed {
+                failure: "NETWORK".into(),
+                status: 0,
+            }),
+            reply => reply,
+        }
     }
     async fn upload(&self) -> Result<StoreResult> {
         let cfg = self.settings().await?;
@@ -565,15 +572,31 @@ fn grade(changed: bool, reason: Option<StepReason>) -> Outcome {
         reason,
     )
 }
-fn record_step(steps: &mut Value, name: &str, result: Result<Outcome>) -> Result<()> {
-    let (step, reason) = match result {
-        Ok(v) => v,
-        Err(StoreStatus::Conflict) => grade(false, Some(StepReason::Stale)),
-        Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
-        Err(_) => (RestoreStep::Failed, None),
-    };
-    steps[name] = json!({"step":format!("{step:?}"),"reason":reason.map(|r|format!("{r:?}"))});
-    Ok(())
+struct RestoreProgress {
+    steps: Value,
+    at: &'static str,
+    language_changed: bool,
+}
+
+impl RestoreProgress {
+    fn busy(self) -> StoreResult {
+        StoreResult {
+            status: StoreStatus::Busy,
+            ..output(json!({"steps":self.steps,"abortedAt":self.at,
+                "languageChanged":self.language_changed,"needsLogin":[]}))
+        }
+    }
+    fn record(&mut self, name: &str, result: Result<Outcome>) -> Result<()> {
+        let (step, reason) = match result {
+            Ok(v) => v,
+            Err(StoreStatus::Conflict) => grade(false, Some(StepReason::Stale)),
+            Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
+            Err(_) => (RestoreStep::Failed, None),
+        };
+        self.steps[name] =
+            json!({"step":format!("{step:?}"),"reason":reason.map(|r|format!("{r:?}"))});
+        Ok(())
+    }
 }
 fn rows_value<T: Record>(rows: &[T]) -> Value {
     json!(rows.iter().map(fields_of).collect::<Vec<_>>())
@@ -587,69 +610,15 @@ fn trust(s: &RestoreSnapshot) -> HashMap<String, String> {
 
 impl<B: Blobs> Flow<B> {
     async fn restore(&self, file: &Bundle, plan: Preview, gates: Serial) -> Result<StoreResult> {
-        let live = self.snapshot(&self.read_backup(ALL, false).await?)?;
-        let stale = restore_stale(&plan.local, &live, &plan.options).any()
-            || (plan.settings
-                && self.preferences().await? != (plan.prefs.clone(), plan.language.clone()));
-        let mut steps = json!({});
-        let mut language_changed = false;
-        // Do not evaluate any step (including cancellation of logins) on a stale preview.
-        let skip = || Ok(grade(false, Some(StepReason::Stale)));
-        if let Some(p) = &plan.changes.networks {
-            record_step(
-                &mut steps,
-                "networks",
-                if stale {
-                    skip()
-                } else {
-                    self.restore_networks(&plan, p, gates).await
-                },
-            )?;
-        }
-        if let Some(p) = &plan.changes.keys {
-            record_step(
-                &mut steps,
-                "keys",
-                if stale {
-                    skip()
-                } else {
-                    self.restore_keys(&plan, p).await
-                },
-            )?;
-        }
-        if let Some(p) = &plan.changes.hosts {
-            record_step(
-                &mut steps,
-                "hosts",
-                if stale {
-                    skip()
-                } else {
-                    self.restore_hosts(&plan, p, &file.snapshot).await
-                },
-            )?;
-        }
-        if let Some(p) = &plan.changes.fingerprints {
-            record_step(
-                &mut steps,
-                "fingerprints",
-                if stale {
-                    skip()
-                } else {
-                    self.restore_trust(&plan, p, &file.snapshot).await
-                },
-            )?;
-        }
-        if plan.settings {
-            record_step(
-                &mut steps,
-                "settings",
-                if stale {
-                    skip()
-                } else {
-                    self.restore_prefs(&plan, file, &mut language_changed).await
-                },
-            )?;
-        }
+        let mut progress = RestoreProgress {
+            steps: json!({}),
+            at: "preflight",
+            language_changed: false,
+        };
+        let stale = match self.apply_steps(file, &plan, gates, &mut progress).await {
+            Err(StoreStatus::Busy) => return Ok(progress.busy()),
+            other => other?,
+        };
         let mut needs_login = vec![];
         if !stale && let Ok(v) = self.read_backup(&[Block::Networks], false).await {
             for n in self
@@ -672,8 +641,69 @@ impl<B: Blobs> Flow<B> {
             return Err(StoreStatus::Cancelled);
         }
         Ok(output(
-            json!({"steps":steps,"needsLogin":needs_login,"languageChanged":language_changed}),
+            json!({"steps":progress.steps,"needsLogin":needs_login,"languageChanged":progress.language_changed}),
         ))
+    }
+
+    async fn apply_steps(
+        &self,
+        file: &Bundle,
+        plan: &Preview,
+        gates: Serial,
+        progress: &mut RestoreProgress,
+    ) -> Result<bool> {
+        let live = self.snapshot(&self.read_backup(ALL, false).await?)?;
+        let stale = restore_stale(&plan.local, &live, &plan.options).any()
+            || (plan.settings
+                && self.preferences().await? != (plan.prefs.clone(), plan.language.clone()));
+        let skip = || Ok(grade(false, Some(StepReason::Stale)));
+        if let Some(p) = &plan.changes.networks {
+            progress.at = "networks";
+            let outcome = if stale {
+                skip()
+            } else {
+                self.restore_networks(plan, p, gates).await
+            };
+            progress.record(progress.at, outcome)?;
+        }
+        if let Some(p) = &plan.changes.keys {
+            progress.at = "keys";
+            let outcome = if stale {
+                skip()
+            } else {
+                self.restore_keys(plan, p).await
+            };
+            progress.record(progress.at, outcome)?;
+        }
+        if let Some(p) = &plan.changes.hosts {
+            progress.at = "hosts";
+            let outcome = if stale {
+                skip()
+            } else {
+                self.restore_hosts(plan, p, &file.snapshot, progress).await
+            };
+            progress.record("hosts", outcome)?;
+        }
+        if let Some(p) = &plan.changes.fingerprints {
+            progress.at = "fingerprints";
+            let outcome = if stale {
+                skip()
+            } else {
+                self.restore_trust(plan, p, &file.snapshot).await
+            };
+            progress.record(progress.at, outcome)?;
+        }
+        if plan.settings {
+            progress.at = "settings";
+            let outcome = if stale {
+                skip()
+            } else {
+                self.restore_prefs(plan, file, &mut progress.language_changed)
+                    .await
+            };
+            progress.record(progress.at, outcome)?;
+        }
+        Ok(stale)
     }
 
     // The decision covers every dependency in the same view. On a lost
@@ -828,6 +858,7 @@ impl<B: Blobs> Flow<B> {
         plan: &Preview,
         p: &RestoreHostPlan,
         file: &RestoreSnapshot,
+        progress: &mut RestoreProgress,
     ) -> Result<Outcome> {
         let v = self
             .read_backup(
@@ -852,23 +883,18 @@ impl<B: Blobs> Flow<B> {
                 }
             })
             .collect::<Vec<_>>();
-        let jumps = planned
-            .iter()
-            .filter(|h| blocked.contains(&h.id))
-            .map(|h| &h.jump_host_id)
-            .collect::<HashSet<_>>();
-        let removed = p
-            .removed
-            .iter()
-            .filter(|h| !jumps.contains(&h.id))
-            .map(|h| h.id.clone())
-            .collect::<Vec<_>>();
+        let removed = p.removed.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
         let next = reconcile_hosts(&live.hosts, &planned, &removed);
         let changed = self
             .write_restore(&v, Block::Hosts, rows_value(&next), vec![])
             .await?;
         let reason = (!blocked.is_empty()).then_some(StepReason::Dependency);
+        progress.at = "layout";
         match self.restore_layout(plan, p, file).await {
+            Err(StoreStatus::Busy) if changed => {
+                progress.record("hosts", Ok(grade(true, Some(StepReason::Layout))))?;
+                Err(StoreStatus::Busy)
+            }
             Ok(moved) => Ok(grade(changed || moved, reason)),
             Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => Err(e),
             Err(_) if changed => Ok(grade(true, Some(StepReason::Layout))),

@@ -21,6 +21,9 @@ struct Disk {
     unreadable: bool,
     lose_network: bool,
     fail_layout: bool,
+    lose_layout: bool,
+    busy_layout: bool,
+    after_keys: Option<Box<dyn FnOnce() + Send>>,
 }
 #[derive(Clone)]
 struct Backend {
@@ -58,7 +61,25 @@ impl Blobs for Backend {
                 if name == Block::Layout && d.fail_layout {
                     return Ok(StoreReply::Conflict);
                 }
-                d.docs.insert(name, json_value(&doc)?);
+                if name == Block::Layout && d.busy_layout {
+                    return Err(StoreStatus::Busy);
+                }
+                let mut saved = json_value(&doc)?;
+                if name == Block::Layout {
+                    let map = saved.as_object_mut().unwrap();
+                    map.entry("groupOrder").or_insert(json!([]));
+                    map.entry("collapsedGroups").or_insert(json!([]));
+                    map.entry("danglingJumpsCleared").or_insert(json!(false));
+                }
+                d.docs.insert(name, saved);
+                if name == Block::Keys
+                    && let Some(submit) = d.after_keys.take()
+                {
+                    submit()
+                }
+                if name == Block::Layout && std::mem::take(&mut d.lose_layout) {
+                    return Err(StoreStatus::Unknown);
+                }
                 if waiter.is_some()
                     || name == Block::Networks && std::mem::take(&mut d.lose_network)
                 {
@@ -94,8 +115,13 @@ impl Blobs for Backend {
             return Ok(SyncReply::LoggedIn { value: false });
         }
         let (tx, rx) = oneshot::channel();
+        let missing = if matches!(call, SyncCall::Dav { .. }) {
+            StoreStatus::Unknown
+        } else {
+            StoreStatus::Io
+        };
         self.calls.send((call, tx)).unwrap();
-        rx.await.map_err(|_| StoreStatus::Io)
+        rx.await.map_err(|_| missing)
     }
 }
 struct Fixture {
@@ -630,6 +656,180 @@ async fn live_proof_cannot_follow_a_changed_jump_after_a_conflict() {
         let status = submit(5, verify(None)).await;
         assert_eq!(f.flow.backend.disk.lock().unwrap().writes, [Block::Hosts]);
         assert_eq!(status, StoreStatus::Cancelled);
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn replace_keeps_local_jumps_for_new_and_unchanged_hosts_in_preview_and_on_disk() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for existing in [false, true] {
+            let host = json!({"id":"h","jumpHostId":"j"});
+            let mut local = vec![
+                json!({"id":"j","label":"jump"}),
+                json!({"id":"other","label":"unused"}),
+            ];
+            if existing {
+                local.push(host.clone());
+            }
+            let mut f = Fixture::new(
+                [(Block::Hosts, json!(local))],
+                json!({"hosts":{"items":[host]}}),
+            );
+            f.preview().await;
+            let plan = &f.session.preview.as_ref().unwrap().1;
+            let summary = plan.summary(2, &f.session.file.as_ref().unwrap().1.snapshot);
+            assert_eq!(summary["hosts"]["removed"], json!(["unused"]));
+            let report = steps(
+                f.flow
+                    .backup(apply(), &mut f.session, Serial::default())
+                    .await,
+            );
+            assert_eq!(report["hosts"]["step"], "Committed");
+            let saved = f.flow.backend.disk.lock().unwrap().docs[&Block::Hosts].clone();
+            assert_eq!(saved.as_array().unwrap().len(), 2);
+            assert_eq!(saved[0]["jumpHostId"], "j");
+            assert_eq!(saved[1]["id"], "j");
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_returns_only_the_steps_committed_before_the_interruption() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for at in ["hosts", "layout"] {
+            let mut f = Fixture::new(
+                [(Block::Hosts, json!([{"id":"h","persistence":"TMUX"}]))],
+                json!({
+                    "keys":[{"id":"k","name":"key","privateKeyPem":"material"}],
+                    "hosts":{"items":[{"id":"h","label":"new"}],"groupOrder":["g"]},
+                    "knownHosts":{"entry:22":"value"}
+                }),
+            );
+            f.preview().await;
+            let disk = f.flow.backend.disk.clone();
+            if at == "hosts" {
+                let (_, host) = super::super::tests::route_cache();
+                let request = id(1 << 63);
+                f.flow.port.gates.register(
+                    request,
+                    Proof {
+                        target: Arc::new(moke_domain::EffectiveTarget {
+                            host,
+                            jump: None,
+                            network: None,
+                        }),
+                        epoch: 0,
+                        jump: false,
+                        fingerprint: "current".into(),
+                        deadline: Duration::from_secs(150),
+                    },
+                );
+                let store = f.flow.store.clone();
+                disk.lock().unwrap().after_keys = Some(Box::new(move || {
+                    let verify = StoreEdit::TrustSet {
+                        key: ":22".into(),
+                        expected: None,
+                        waiter: Some(request.serial),
+                    };
+                    assert_eq!(store.submit(id(1), id(3), verify), Admission::Accepted);
+                }));
+            } else {
+                disk.lock().unwrap().busy_layout = true;
+            }
+            let result = f
+                .flow
+                .backup(apply(), &mut f.session, Serial::default())
+                .await
+                .unwrap_or_else(StoreResult::from);
+            if at == "hosts" {
+                let resolve = f.resolve.recv().await.unwrap();
+                assert_eq!(disk.lock().unwrap().writes, [Block::Keys, Block::Trust]);
+                resolve.send(()).unwrap();
+            }
+            assert_eq!(result.status, StoreStatus::Busy);
+            let report = json_value(&result.value.expect("lost completed steps")).unwrap();
+            assert_eq!(report["abortedAt"], at);
+            let steps = &report["steps"];
+            assert_eq!(steps["keys"]["step"], "Committed");
+            assert!(steps.get("fingerprints").is_none());
+            if at == "layout" {
+                assert_eq!(steps["hosts"]["step"], "Partial");
+                assert_eq!(steps["hosts"]["reason"], "Layout");
+            } else {
+                assert!(steps.get("hosts").is_none());
+            }
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn merged_layout_is_confirmed_after_the_host_materializes_defaults() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new([], json!({"hosts":{"groupOrder":["g"]}}));
+        f.preview().await;
+        let p = &mut f.session.preview.as_mut().unwrap().1;
+        p.options.replace = false;
+        p.changes = restore_plan(
+            &f.session.file.as_ref().unwrap().1.snapshot,
+            &p.local,
+            &p.options,
+        );
+        f.flow.backend.disk.lock().unwrap().lose_layout = true;
+        let (result, ()) = tokio::join!(
+            f.flow.backup(apply(), &mut f.session, Serial::default()),
+            async {
+                f.resolve.recv().await.unwrap().send(()).unwrap();
+            }
+        );
+        assert_eq!(steps(result)["hosts"]["step"], "Committed");
+        let saved = f.flow.backend.disk.lock().unwrap().docs[&Block::Layout].clone();
+        assert_eq!(
+            saved,
+            json!({"groupOrder":["g"],"collapsedGroups":[],"danglingJumpsCleared":false})
+        );
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_create_receipt_is_a_network_failure_without_a_second_request() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new([], json!({}));
+        let cfg = config(br#"{"url":"https://example.invalid"}"#).unwrap();
+        let (result, ()) = tokio::join!(
+            f.flow
+                .create(cfg, bytes(json!({})), [2020, 1, 1, 1, 1, 1], "d", "v", "p"),
+            async {
+                let (call, tx) = f.calls.recv().await.unwrap();
+                assert!(matches!(
+                    call,
+                    SyncCall::Dav {
+                        op: DavOp::Create { .. },
+                        ..
+                    }
+                ));
+                drop(tx);
+            }
+        );
+        let result = result.unwrap_or_else(StoreResult::from);
+        assert_eq!(result.status, StoreStatus::Io);
+        assert_eq!(
+            json_value(&result.value.unwrap()).unwrap(),
+            json!({"error":"NETWORK","status":0})
+        );
+        assert!(f.calls.try_recv().is_err());
+        assert!(f.flow.backend.disk.lock().unwrap().writes.is_empty());
         f.finish().await;
     })
     .await

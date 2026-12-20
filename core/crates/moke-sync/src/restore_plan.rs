@@ -548,6 +548,24 @@ fn update_host_memory(host: &mut RestoreHost, old: Option<&RestoreHost>) {
         .unwrap_or_default();
 }
 
+// A replacement may still reference a local jump omitted from the file.
+// Walk from retained rows only so unrelated local chains remain removable.
+fn retain_referenced_jumps(local: &[RestoreHost], result: &mut Vec<RestoreHost>) {
+    let by_id: HashMap<_, _> = local.iter().map(|h| (h.id.as_str(), h)).collect();
+    let mut retained: HashSet<_> = result.iter().map(|h| h.id.clone()).collect();
+    let mut index = 0;
+    while index < result.len() {
+        let id = &result[index].jump_host_id;
+        if !id.trim().is_empty()
+            && let Some(&jump) = by_id.get(id.as_str())
+            && retained.insert(id.clone())
+        {
+            result.push(jump.clone());
+        }
+        index += 1;
+    }
+}
+
 fn plan_hosts(
     file: &RestoreSnapshot,
     local: &RestoreSnapshot,
@@ -579,6 +597,9 @@ fn plan_hosts(
         } else {
             result.push(next);
         }
+    }
+    if replace {
+        retain_referenced_jumps(&local.hosts, &mut result);
     }
     let (group_order, collapsed_groups) = if replace {
         (file.group_order.clone(), file.collapsed_groups.clone())
@@ -745,6 +766,8 @@ pub fn reconcile_hosts(
             .filter(|v| !removed_ids.contains(&v.id) && !planned.iter().any(|h| h.id == v.id))
             .cloned(),
     );
+    // Failed dependencies may have restored a different jump reference.
+    retain_referenced_jumps(current, &mut result);
     result
 }
 

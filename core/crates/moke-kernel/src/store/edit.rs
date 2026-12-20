@@ -94,8 +94,12 @@ pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>,
         Block::Keys => encode(&credentials(raw)?),
         Block::Sync => bytes(config(raw)?),
         Block::Layout => {
-            let map = object(raw)?;
+            let mut map = object(raw)?;
             check_layout(&map)?;
+            // The host materializes these defaults even for a one-field edit.
+            map.entry("groupOrder").or_insert_with(|| json!([]));
+            map.entry("collapsedGroups").or_insert_with(|| json!([]));
+            map.entry("danglingJumpsCleared").or_insert(false.into());
             bytes(map)
         }
         Block::Trust => {
