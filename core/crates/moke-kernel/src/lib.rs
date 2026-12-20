@@ -38,6 +38,8 @@ pub struct Kernel {
     pub files: files::Registry,
     /// Closes and counts the local descriptors of every file owner.
     pub lane: files::local::Lane,
+    /// The network runtime; unbound until the host opens a network root.
+    pub network: network::Network,
     runtime: Runtime,
 }
 impl Kernel {
@@ -55,6 +57,7 @@ impl Kernel {
         let lane = files::local::Lane::new(pools.cleanup().clone());
         Self {
             store: store::Storage::default(),
+            network: port.network.clone(),
             port,
             runtime,
             pools,

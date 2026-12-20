@@ -40,6 +40,8 @@ pub struct Port {
     pub(crate) lineage: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) approvals: crate::platform::Approvals,
+    /// The network runtime of this kernel.
+    pub(crate) network: crate::network::Network,
     id: u64,
     ordinary: mpsc::Sender<Dispatch>,
     reserved: mpsc::Sender<Dispatch>,
@@ -93,6 +95,7 @@ impl Port {
             lineage: Default::default(),
             clock,
             approvals: Default::default(),
+            network: crate::network::Network::new(),
             id,
             ordinary,
             reserved,
@@ -160,6 +163,17 @@ impl Port {
             .await
             .map_err(|_| Closed)?;
         rx.await.map_err(|_| Closed)
+    }
+
+    /// Queues `action` without waiting; fails when the queue is full or the
+    /// kernel stopped.
+    pub(crate) fn try_dispatch(
+        &self,
+        action: impl FnOnce(&mut Ledger, Duration) + Send + 'static,
+    ) -> Result<(), Closed> {
+        self.reserved
+            .try_send(Box::new(action))
+            .map_err(|_| Closed)
     }
 
     pub(crate) async fn ask(

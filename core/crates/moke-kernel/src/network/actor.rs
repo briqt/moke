@@ -126,6 +126,11 @@ pub(crate) enum Now {
     },
     /// An earlier process left a retirement marker for this network.
     Startup,
+    /// How many records are outstanding.
+    #[cfg(test)]
+    Probe {
+        reply: oneshot::Sender<usize>,
+    },
 }
 
 #[derive(Clone)]
@@ -1645,6 +1650,10 @@ impl Actor {
             }
             Now::Finish { reply } => self.finish(reply),
             Now::Startup => self.startup(),
+            #[cfg(test)]
+            Now::Probe { reply } => {
+                let _ = reply.send(self.records.len());
+            }
         }
     }
 

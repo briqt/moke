@@ -12,6 +12,7 @@ pub(crate) mod actor;
 pub mod bridge;
 pub mod due;
 pub mod fake;
+mod host;
 mod login;
 mod reap;
 mod retire;

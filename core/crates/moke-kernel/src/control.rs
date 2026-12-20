@@ -431,6 +431,11 @@ impl Ledger {
             && self.finish_ticket(op, true)
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub(crate) fn has_delivery(&self) -> bool {
         self.outstanding.is_some()
             || !self.waiting.is_empty()

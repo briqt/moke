@@ -950,10 +950,11 @@ async fn e2_startup_cleanup_holds_listed_networks_until_cleared() {
     rig.put(proxy("b", 1));
     let list = rig.next(is("RetireList")).await;
     assert_eq!(within(rig.dial("b", 10)).await.unwrap_err(), NetCode::Busy);
-    // A listing that fails is not an empty directory.
+    // A listing that fails is not an empty directory: it is tried again,
+    // and nothing starts meanwhile.
     rig.bridge.error(list, "INTERNAL");
-    assert_eq!(within(rig.dial("b", 11)).await.unwrap_err(), NetCode::Busy);
     let list = rig.next(is("RetireList")).await;
+    assert_eq!(within(rig.dial("b", 11)).await.unwrap_err(), NetCode::Busy);
     rig.bridge
         .reply(list, NetReply::Ids(vec!["a".into(), "../x".into()]));
     rig.listed().await;
@@ -1562,4 +1563,355 @@ async fn e6_held_resources_take_no_slot_and_returns_have_their_own() {
     for dialing in pending {
         dialing.abort();
     }
+}
+
+// ---- the real ledger behind the production bridge
+
+/// A network runtime on a real port; the test answers as the host.
+struct LedgerRig {
+    port: Port,
+    net: Network,
+    catalog: Arc<TestCatalog>,
+    clock: Arc<TestClock>,
+    terminal: Mutex<Vec<OperationId>>,
+    /// Every call the host read.
+    seen: Mutex<Vec<NetCall>>,
+    /// Requests delivered and not yet looked at.
+    queued: Mutex<std::collections::VecDeque<RequestId>>,
+}
+
+impl LedgerRig {
+    async fn new() -> Self {
+        let clock = Arc::new(TestClock::new());
+        let port = Port::start(&tokio::runtime::Handle::current(), 30, clock.clone());
+        let catalog = Arc::new(TestCatalog {
+            records: Mutex::default(),
+            lineage: port.lineage.clone(),
+        });
+        let net = Network::with_scope(GoScope::new());
+        let opened = net.open_on(&port, NET_ROOT, "Phone".into(), catalog.clone());
+        assert_eq!(opened, crate::control::Admission::Accepted);
+        let rig = Self {
+            port,
+            net,
+            catalog,
+            clock,
+            terminal: Mutex::default(),
+            seen: Mutex::default(),
+            queued: Mutex::default(),
+        };
+        let (list, call) = rig.request().await;
+        assert_eq!(call, Some(NetCall::RetireList));
+        rig.answer(list, NetReply::Ids(vec![])).await;
+        rig
+    }
+
+    fn put(&self, config: Config) {
+        self.catalog
+            .records
+            .lock()
+            .unwrap()
+            .insert(config.network.clone(), config);
+    }
+
+    /// Delivers the next batch; the network requests in it.
+    async fn pull(&self) -> Vec<RequestId> {
+        let batch = within(self.port.next_control()).await.unwrap();
+        assert!(self.port.ack(30, batch.sequence).await.unwrap());
+        let mut found = Vec::new();
+        for item in batch.items {
+            match item {
+                Notice::Request { id, source } if source == NET_ROOT.serial => found.push(id),
+                Notice::Terminal { op, .. } => self.terminal.lock().unwrap().push(op),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// The next network request delivered, and its call if still readable.
+    async fn request(&self) -> (RequestId, Option<NetCall>) {
+        loop {
+            let next = self.queued.lock().unwrap().pop_front();
+            let id = match next {
+                Some(id) => Some(id),
+                None => {
+                    let pulled = self.pull().await;
+                    self.queued.lock().unwrap().extend(pulled);
+                    self.queued.lock().unwrap().pop_front()
+                }
+            };
+            if let Some(id) = id {
+                let body = self.port.host_request(id).await.unwrap();
+                let call = body.map(|(r, _)| match r {
+                    HostRequest::Net { call } => call,
+                    _ => panic!("not a network request"),
+                });
+                if let Some(c) = &call {
+                    self.seen.lock().unwrap().push(c.clone());
+                }
+                return (id, call);
+            }
+        }
+    }
+
+    /// The next request whose call matches `pick`; others are answered with
+    /// the routine answer.
+    async fn expect(&self, pick: impl Fn(&NetCall) -> bool) -> (RequestId, NetCall) {
+        loop {
+            let (id, call) = self.request().await;
+            let call = call.expect("closed before it was read");
+            if pick(&call) {
+                return (id, call);
+            }
+            let reply = routine(&call).unwrap_or(NetReply::Done);
+            self.answer(id, reply).await;
+        }
+    }
+
+    async fn answer(&self, id: RequestId, reply: NetReply) {
+        self.port
+            .host_answer(id, HostAnswer::Net { reply })
+            .await
+            .unwrap();
+    }
+
+    /// Moves suspend-inclusive time and lets the ledger see it.
+    async fn expire(&self, by: Duration) {
+        self.clock.jump(by);
+        self.port.resume().await.unwrap();
+    }
+
+    /// Disposes every reclaimed request; the ledger's slots in use.
+    async fn slots(&self) -> usize {
+        while self.port.dispatch(|l, _| l.has_delivery()).await.unwrap() {
+            let pulled = self.pull().await;
+            self.queued.lock().unwrap().extend(pulled);
+        }
+        let terminal = std::mem::take(&mut *self.terminal.lock().unwrap());
+        for op in terminal {
+            self.port.dispose(op).await.unwrap();
+        }
+        self.port.dispatch(|l, _| l.len()).await.unwrap()
+    }
+
+    /// Lets the executor send what it has to.
+    async fn settle_actor(&self) {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn records(&self, id: &str) -> usize {
+        let rt = self.net.runtime().unwrap();
+        let actor = rt.actor(id).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        actor
+            .now
+            .send(super::actor::Now::Probe { reply: tx })
+            .ok()
+            .unwrap();
+        within(rx).await.unwrap()
+    }
+
+    fn spawn_dial(
+        &self,
+        id: &str,
+        holder: u64,
+    ) -> tokio::task::JoinHandle<Result<super::Lease, NetCode>> {
+        let net = self.net.clone();
+        let config = self.catalog.records.lock().unwrap()[id].clone();
+        let grant = config.grant(self.port.lineage.load(Ordering::SeqCst));
+        let mut route = Route {
+            catalog: self.catalog.clone(),
+            grant: grant.clone(),
+            changed: Arc::default(),
+            reviews: Arc::default(),
+        };
+        let root = OperationId {
+            instance: 30,
+            serial: holder,
+        };
+        let holder = Holder {
+            root,
+            kind: HolderKind::Session,
+            revoke: Arc::new(|| {}),
+        };
+        tokio::spawn(async move { net.open_dial(holder, grant, None, &mut route).await })
+    }
+
+    /// A ticket through `id`, answering everything as a healthy bridge would.
+    async fn lease(&self, id: &str, holder: u64) -> super::Lease {
+        let dialing = self.spawn_dial(id, holder);
+        let (open, _) = self.expect(|c| matches!(c, NetCall::OpenDial { .. })).await;
+        self.answer(open, dial(&format!("u{holder}"))).await;
+        within(dialing).await.unwrap().unwrap()
+    }
+}
+
+/// E4: a start stuck at each point of its way through the ledger until its
+/// deadline: the result matches what really happened, and afterwards no
+/// record or slot is left and the network is usable.
+#[tokio::test(start_paused = true)]
+async fn e4_a_start_past_its_deadline_settles_as_it_really_ended() {
+    let rig = LedgerRig::new().await;
+    rig.put(proxy("p", 1));
+    let start = |c: &NetCall| matches!(c, NetCall::StartProxy { .. });
+
+    // Before the host took it: certainly not executed.
+    let dialing = rig.spawn_dial("p", 10);
+    tokio::task::yield_now().await;
+    rig.settle_actor().await;
+    rig.expire(Duration::from_secs(121)).await;
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    assert_eq!(rig.slots().await, 0);
+    assert_eq!(rig.records("p").await, 0);
+
+    // Taken, but closed before the host read it: the host's "not executed".
+    let dialing = rig.spawn_dial("p", 11);
+    let id = loop {
+        if let Some(id) = rig.pull().await.first().copied() {
+            break id;
+        }
+    };
+    rig.queued.lock().unwrap().clear();
+    rig.expire(Duration::from_secs(121)).await;
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    assert!(rig.port.host_request(id).await.unwrap().is_none());
+    rig.answer(id, NetReply::NotExecuted).await;
+    assert_eq!(rig.slots().await, 0);
+    assert_eq!(rig.records("p").await, 0);
+
+    // The bridge started it and answered late: the instance runs, and the
+    // next ticket uses it without starting again.
+    let dialing = rig.spawn_dial("p", 12);
+    let (id, _) = rig.expect(start).await;
+    rig.expire(Duration::from_secs(121)).await;
+    assert_eq!(within(dialing).await.unwrap().unwrap_err(), NetCode::Busy);
+    rig.answer(id, NetReply::Done).await;
+    let lease = rig.lease("p", 13).await;
+    lease.complete(true);
+    assert_eq!(rig.slots().await, 0);
+    assert_eq!(rig.records("p").await, 0);
+
+    // A late ticket whose waiter left: returned once.
+    let dialing = rig.spawn_dial("p", 14);
+    let (open, _) = rig.expect(|c| matches!(c, NetCall::OpenDial { .. })).await;
+    rig.expire(Duration::from_secs(31)).await;
+    assert_eq!(
+        within(dialing).await.unwrap().unwrap_err(),
+        NetCode::Timeout
+    );
+    rig.answer(open, dial("late")).await;
+    let (cancel, call) = rig
+        .expect(|c| matches!(c, NetCall::CancelDial { .. }))
+        .await;
+    assert_eq!(
+        call,
+        NetCall::CancelDial {
+            username: "late".into()
+        }
+    );
+    rig.answer(cancel, NetReply::Done).await;
+    assert_eq!(rig.slots().await, 0);
+    assert_eq!(rig.records("p").await, 0);
+}
+
+/// E4: an answer and the deadline in adjacent ledger steps, both orders:
+/// the start really happened either way, so the next ticket uses it.
+#[tokio::test(start_paused = true)]
+async fn e4_an_answer_next_to_the_deadline_counts_either_way() {
+    for answer_first in [true, false] {
+        let rig = LedgerRig::new().await;
+        rig.put(proxy("p", 1));
+        let dialing = rig.spawn_dial("p", 10);
+        let (id, _) = rig
+            .expect(|c| matches!(c, NetCall::StartProxy { .. }))
+            .await;
+        if answer_first {
+            rig.answer(id, NetReply::Done).await;
+            rig.expire(Duration::from_secs(121)).await;
+        } else {
+            rig.expire(Duration::from_secs(121)).await;
+            rig.answer(id, NetReply::Done).await;
+        }
+        let first = within(dialing).await.unwrap();
+        if let Ok(lease) = first {
+            lease.complete(true);
+        }
+        rig.lease("p", 11).await.complete(true);
+        let starts = rig
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| matches!(c, NetCall::StartProxy { .. }))
+            .count();
+        assert_eq!(starts, 1, "{answer_first}");
+        assert_eq!(rig.slots().await, 0, "{answer_first}");
+        assert_eq!(rig.records("p").await, 0, "{answer_first}");
+    }
+}
+
+/// E6: a return that does not succeed, for every reason, is sent again for
+/// the same user name until one succeeds; a superseded request answering
+/// late settles nothing more; retiring meanwhile is unfinished.
+#[tokio::test(start_paused = true)]
+async fn e6_returns_are_sent_again_until_one_succeeds() {
+    let rig = LedgerRig::new().await;
+    rig.put(proxy("p", 1));
+    let lease = rig.lease("p", 10).await;
+    let cancel = |c: &NetCall| matches!(c, NetCall::CancelDial { username } if username == "u10");
+    drop(lease);
+    // Not executed: the host could not read it in time.
+    let (first, _) = rig.expect(cancel).await;
+    rig.answer(first, NetReply::NotExecuted).await;
+    // The generic failure.
+    let (second, _) = rig.expect(cancel).await;
+    rig.port
+        .host_answer(second, HostAnswer::Failed)
+        .await
+        .unwrap();
+    // An error from inside the bridge.
+    let (third, _) = rig.expect(cancel).await;
+    rig.answer(
+        third,
+        NetReply::Error {
+            raw: r#"{"code":"INTERNAL"}"#.into(),
+        },
+    )
+    .await;
+    // Delivered and overdue: sent again while the old one is still open.
+    let (fourth, _) = rig.expect(cancel).await;
+    let net = rig.net.clone();
+    let retiring = tokio::spawn(async move { net.retire("p", None, 2, true).await });
+    rig.expire(Duration::from_secs(31)).await;
+    let (fifth, _) = rig.expect(cancel).await;
+    assert_eq!(within(retiring).await.unwrap(), Retired::Unfinished);
+    // Closed before delivery: sent again.
+    rig.expire(Duration::from_secs(31)).await;
+    let (sixth, _) = rig.expect(cancel).await;
+    assert!(rig.port.host_request(fifth).await.unwrap().is_none());
+    rig.answer(fifth, NetReply::NotExecuted).await;
+    rig.answer(sixth, NetReply::Done).await;
+    // The superseded request answers late: nothing more happens.
+    rig.answer(fourth, NetReply::Done).await;
+    let net = rig.net.clone();
+    let retiring = tokio::spawn(async move { net.retire("p", None, 2, true).await });
+    let (stop, _) = rig.expect(|c| matches!(c, NetCall::Stop { .. })).await;
+    rig.answer(stop, NetReply::Done).await;
+    assert_eq!(
+        within(retiring).await.unwrap(),
+        Retired::Cleared { logged_out: true }
+    );
+    assert_eq!(rig.slots().await, 0);
+    assert_eq!(rig.records("p").await, 0);
+    let cancels = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| cancel(c))
+        .count();
+    assert_eq!(cancels, 6);
 }
