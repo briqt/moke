@@ -96,7 +96,7 @@ fn host_plane(
                         log.lock().unwrap().push(match &request {
                             HostRequest::NetworkCancelLogin { .. } | HostRequest::NetworkCleanup { .. } => "network".into(),
                             HostRequest::NetworkRevoked { .. } => "revoked".into(),
-                            HostRequest::Storage { .. } => "store".into(),
+                            HostRequest::Sync { .. } | HostRequest::Storage { .. } => "store".into(),
                             HostRequest::Prepare => "prepare".to_string(),
                             HostRequest::Route { jump, .. } => format!("route {jump}"),
                             HostRequest::Gateway { jump } => format!("gateway {jump}"),

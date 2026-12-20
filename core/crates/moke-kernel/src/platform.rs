@@ -3,7 +3,7 @@
 
 //! A request has one receiver. Secrets move into that receiver and never into
 //! the replayable control batch.
-use crate::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply};
+use crate::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply, SyncCall, SyncReply};
 use crate::{
     control::*,
     files::{
@@ -34,6 +34,7 @@ use tokio::sync::{oneshot, watch};
 /// network bridge or the local identity files for the network runtime.
 #[derive(Clone)]
 pub enum HostRequest {
+    Sync { call: SyncCall },
     NetworkCancelLogin { id: String, operation: u64 },
     NetworkCleanup { prepared: Prepared, device_name: String, deleting: bool, operation: u64 },
     NetworkRevoked {
@@ -122,6 +123,7 @@ pub enum HostRequest {
     reason = "The host exchanges one owned route by value per hop."
 )]
 pub enum HostAnswer {
+    Sync { reply: SyncReply },
     NetworkCleaned { result: NetworkCleanupResult },
     Storage {
         reply: StoreReply,
@@ -213,6 +215,9 @@ impl HostRequest {
         if let (Self::Storage { call }, A::Storage { reply }) = (self, answer) {
             return call.accepts(reply);
         }
+        if let (Self::Sync { call }, A::Sync { reply }) = (self, answer) {
+            return call.accepts(reply);
+        }
         if let Self::Transfer { call } = self {
             return call.accepts(answer);
         }
@@ -250,6 +255,7 @@ impl HostRequest {
         Duration::from_secs(match self {
             Self::Net { call } => return call.timeout(),
             Self::Storage { .. } | Self::NetworkCleanup { .. } | Self::Transfer { .. } => 60,
+            Self::Sync { call: SyncCall::Dav { .. } } => 90,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,

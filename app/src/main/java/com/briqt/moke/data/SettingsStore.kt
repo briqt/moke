@@ -468,7 +468,12 @@ class SettingsStore internal constructor(
 
     /** 本机已设置过的可同步偏好（没设过的不导出，恢复时据此回到默认）。 */
     suspend fun exportSyncable(): Map<String, com.briqt.moke.sync.PrefValue> {
-        val prefs = safeData.first()
+        return syncable(safeData.first())
+    }
+
+    internal suspend fun exportChecked() = syncable(preferencesStore.data.first())
+
+    private fun syncable(prefs: Preferences): Map<String, com.briqt.moke.sync.PrefValue> {
         val out = mutableMapOf<String, com.briqt.moke.sync.PrefValue>()
         syncableStrings.forEach { k -> prefs[k]?.let { out[k.name] = com.briqt.moke.sync.PrefValue.S(it) } }
         syncableBooleans.forEach { k -> prefs[k]?.let { out[k.name] = com.briqt.moke.sync.PrefValue.B(it) } }
@@ -482,7 +487,17 @@ class SettingsStore internal constructor(
      * 类型对不上的视为损坏，保留本机值。字体选择指向本机不存在的字体时由 [repairUnavailableFontSelections] 修正。
      */
     suspend fun importSyncable(values: Map<String, com.briqt.moke.sync.PrefValue>) {
+        importChecked(values, null)
+    }
+
+    internal suspend fun importChecked(
+        values: Map<String, com.briqt.moke.sync.PrefValue>,
+        expected: Map<String, com.briqt.moke.sync.PrefValue>?,
+    ): Boolean {
+        var accepted = false
         preferencesStore.edit { prefs ->
+            if (expected != null && syncable(prefs) != expected) return@edit
+            accepted = true
             val prereleaseBefore = prefs[includePrereleaseKey]
             syncableStrings.forEach { k ->
                 when (val v = values[k.name]) {
@@ -520,7 +535,8 @@ class SettingsStore internal constructor(
                 prefs[lastUpdateCheckKey] = 0L
             }
         }
-        repairUnavailableFontSelections()
+        if (accepted) repairUnavailableFontSelections()
+        return accepted
     }
 
     /** 用户上传字体清单。 */

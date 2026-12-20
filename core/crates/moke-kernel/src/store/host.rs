@@ -29,6 +29,13 @@ pub(super) struct Host {
     pub root: OperationId,
 }
 impl Blobs for Host {
+    async fn sync(&self, call: SyncCall) -> Result<SyncReply, StoreStatus> {
+        match self.network(HostRequest::Sync { call }).await? {
+            HostAnswer::Sync { reply } => Ok(reply),
+            _ => Err(StoreStatus::Io),
+        }
+    }
+
     async fn network(&self, request: HostRequest) -> Result<HostAnswer, StoreStatus> {
         self.port
             .try_ask(self.root, request)

@@ -118,6 +118,28 @@ pub enum SyncReply {
     },
 }
 
+impl SyncCall {
+    pub(crate) fn accepts(&self, reply: &SyncReply) -> bool {
+        use SyncReply::*;
+        match self {
+            Self::Dav { op, .. } => {
+                matches!(reply, DavFailed { .. })
+                    || matches!(
+                        (op, reply),
+                        (DavOp::Get { .. }, Body { .. })
+                            | (DavOp::List, Listed { .. })
+                            | (DavOp::Create { .. }, Created | Exists)
+                            | (DavOp::Ensure | DavOp::Delete { .. }, Done)
+                    )
+            }
+            Self::PrefsExport => matches!(reply, Exported { .. }),
+            Self::PrefsImport { .. } => matches!(reply, Imported { .. }),
+            Self::DeviceInfo => matches!(reply, Device { .. }),
+            Self::NetworkLoggedIn { .. } => matches!(reply, LoggedIn { .. }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     file: Option<(u64, Bundle)>,

@@ -7,6 +7,7 @@ use moke_kernel::{
     control::{Admission, OperationId},
     store::*,
 };
+use moke_sync::restore_plan::RestoreOptions;
 use std::collections::HashMap;
 
 uniffi::custom_type!(StoreBytes, Vec<u8>, {remote,
@@ -223,8 +224,106 @@ pub struct StoreView {
     pub lineage: u64,
 }
 
+#[uniffi::remote(Enum)]
+pub enum BackupCommand {
+    Configure {
+        settings: StoreBytes,
+        reuse_password: bool,
+    },
+    List,
+    Upload,
+    Download {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
+    Open {
+        bytes: StoreBytes,
+        password: Option<StoreBytes>,
+    },
+    Preview {
+        file: u64,
+        options: RestoreOptions,
+        settings: bool,
+    },
+    Apply {
+        preview: u64,
+    },
+    Close {
+        file: u64,
+    },
+}
+#[uniffi::remote(Enum)]
+pub enum DavOp {
+    Ensure,
+    List,
+    Create { name: String, bytes: StoreBytes },
+    Get { name: String },
+    Delete { name: String },
+}
+#[uniffi::remote(Enum)]
+pub enum SyncCall {
+    Dav {
+        config: StoreBytes,
+        op: DavOp,
+    },
+    PrefsExport,
+    PrefsImport {
+        expected: StoreBytes,
+        values: StoreBytes,
+        expected_language: String,
+        language: Option<String>,
+    },
+    DeviceInfo,
+    NetworkLoggedIn {
+        entry: StoreBytes,
+    },
+}
+#[uniffi::remote(Enum)]
+pub enum SyncReply {
+    Listed {
+        files: StoreBytes,
+    },
+    Created,
+    Exists,
+    Body {
+        bytes: StoreBytes,
+    },
+    Done,
+    DavFailed {
+        failure: String,
+        status: i32,
+    },
+    Exported {
+        values: StoreBytes,
+        language: String,
+    },
+    Imported {
+        preferences: StoreStatus,
+        language: StoreStatus,
+    },
+    Device {
+        version: String,
+        platform: String,
+        device: String,
+        created_at: String,
+    },
+    LoggedIn {
+        value: bool,
+    },
+}
+
 #[uniffi::export]
 impl Kernel {
+    pub async fn store_backup(
+        &self,
+        root: OperationId,
+        id: OperationId,
+        command: BackupCommand,
+    ) -> Admission {
+        crate::runtime::kernel().store.backup(root, id, command)
+    }
     pub async fn store_open(&self, root: OperationId, default_control: String) -> Admission {
         if !self.0.set_default_control(default_control) {
             return Admission::Invalid;

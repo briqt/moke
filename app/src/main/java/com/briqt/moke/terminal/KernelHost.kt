@@ -42,6 +42,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         suspend fun answer(request: StoreCall, authorize: () -> Boolean = { false }): StoreReply
     }
     @Volatile var storeRequests: StoreRequests? = null
+    @Volatile var syncRequests: com.briqt.moke.sync.SyncRequests? = null
+    private val syncPermits = kotlinx.coroutines.sync.Semaphore(2)
     internal val networkActions = com.briqt.moke.data.kernel.NetworkActions(app)
     private val trust = com.briqt.moke.data.kernel.TrustGate()
     private val permits = kotlinx.coroutines.sync.Semaphore(2)
@@ -356,7 +358,12 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     task.waiter.onCancel { trust.close(op) }
                 }
                 val revoked = job.request as? HostRequest.NetworkRevoked
-                if (job.request is HostRequest.NetworkCancelLogin) {
+                if (job.request is HostRequest.Sync) {
+                    syncPermits.withPermit {
+                        val adapter = checkNotNull(syncRequests)
+                        HostAnswer.Sync(adapter.answer((job.request as HostRequest.Sync).call, task.waiter))
+                    }
+                } else if (job.request is HostRequest.NetworkCancelLogin) {
                     networkActions.cancel(job.request as HostRequest.NetworkCancelLogin)
                 } else if (job.request is HostRequest.NetworkCleanup) {
                     networkActions.cleanup(job.request as HostRequest.NetworkCleanup)
@@ -741,7 +748,7 @@ internal class HostAttempt(
             })
             return when (request) {
                 is HostRequest.NetworkCancelLogin, is HostRequest.NetworkCleanup,
-                is HostRequest.NetworkRevoked, is HostRequest.Storage, is HostRequest.Net -> HostAnswer.Failed
+                is HostRequest.NetworkRevoked, is HostRequest.Sync, is HostRequest.Storage, is HostRequest.Net -> HostAnswer.Failed
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
                     check(jump == null || validTailscaleSshRoute(jump, null, route.network))

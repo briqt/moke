@@ -1119,8 +1119,9 @@ private fun SettingsMenuContent(
             onPick = { tag ->
                 langDialog = false
                 if (tag != langTag) {
-                    LocaleManager.setTag(context, tag)
-                    (context as? Activity)?.recreate()   // 重建 Activity → attachBaseContext 重新包裹语言
+                    LocaleManager.select(context, tag) {
+                        (context as? Activity)?.takeUnless { it.isFinishing || it.isDestroyed }?.recreate()
+                    }
                 }
             },
         )

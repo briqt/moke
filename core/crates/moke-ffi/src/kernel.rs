@@ -10,7 +10,7 @@ use moke_kernel::files::{
 };
 use moke_kernel::network::bridge::{NetCall, NetReply};
 use moke_kernel::platform::{self, HostRequest};
-use moke_kernel::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply};
+use moke_kernel::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply, SyncCall, SyncReply};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -20,6 +20,7 @@ use moke_kernel::{
 use std::sync::Arc;
 #[uniffi::remote(Enum)]
 pub enum HostRequest {
+    Sync { call: SyncCall },
     NetworkCancelLogin { id: String, operation: u64 },
     NetworkCleanup { prepared: Prepared, device_name: String, deleting: bool, operation: u64 },
     NetworkRevoked {
@@ -117,6 +118,7 @@ pub enum LocalRefusal {
     reason = "The host exchanges one owned route by value per hop."
 )]
 pub enum HostAnswer {
+    Sync { reply: SyncReply },
     NetworkCleaned { result: NetworkCleanupResult },
     Storage {
         reply: StoreReply,
@@ -205,6 +207,7 @@ impl HostAnswer {
     unsafe fn into_kernel(self) -> platform::HostAnswer {
         use platform::HostAnswer as K;
         match self {
+            Self::Sync { reply } => K::Sync { reply },
             Self::NetworkCleaned { result } => K::NetworkCleaned { result },
             Self::Storage { reply } => K::Storage { reply },
             Self::Commands {

@@ -2,7 +2,9 @@ package com.briqt.moke.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Credentials
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,10 +17,6 @@ import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -43,11 +41,59 @@ enum class WebDavFailure { INVALID_URL, AUTH, FORBIDDEN, NOT_FOUND, QUOTA, CERTI
 
 class WebDavException(val failure: WebDavFailure, val status: Int = 0, cause: Throwable? = null) : IOException(failure.name, cause)
 
+/** One per host request, including all calls needed to create its directory. */
+internal class DavExchange {
+    private var cancelled = false
+    private var current: Call? = null
+
+    fun cancel() {
+        val active = synchronized(this) {
+            cancelled = true
+            current
+        }
+        active?.cancel()
+    }
+
+    fun <T> execute(call: Call, handle: (Response) -> T): T {
+        synchronized(this) {
+            if (cancelled) {
+                call.cancel()
+                throw IOException("Cancelled")
+            }
+            check(current == null)
+            current = call
+        }
+        try {
+            return call.execute().use(handle)
+        } finally {
+            synchronized(this) { if (current === call) current = null }
+        }
+    }
+}
+
 /**
  * 最小 WebDAV 客户端：PROPFIND（列目录）、MKCOL（建目录）、GET、PUT、DELETE；Basic 认证，仅 https。
  * 系统自带的 HttpURLConnection 不允许 PROPFIND，所以用 OkHttp。
  */
-class WebDavClient(private val config: WebDavConfig, private val http: OkHttpClient = sharedClient) {
+class WebDavClient internal constructor(
+    private val config: WebDavConfig,
+    private val http: OkHttpClient,
+    private val exchange: DavExchange,
+) {
+    constructor(config: WebDavConfig, http: OkHttpClient = sharedClient) : this(config, http, DavExchange())
+
+    private class Sent(val used: AtomicBoolean = AtomicBoolean())
+    private val writes = http.newBuilder()
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            if (request.tag(Sent::class.java)?.used?.compareAndSet(false, true) != true) {
+                throw IOException("Repeated write")
+            }
+            chain.proceed(request)
+        }.build()
 
     private val base: HttpUrl = config.url.trim().toHttpUrlOrNull()?.takeIf { it.isHttps }
         ?: throw WebDavException(WebDavFailure.INVALID_URL)
@@ -90,6 +136,7 @@ class WebDavClient(private val config: WebDavConfig, private val http: OkHttpCli
 
     /** 新建文件；同名已存在时返回 false（绝不覆盖）。 */
     suspend fun create(name: String, bytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
+        if (bytes.size > MAX_FILE_BYTES) throw WebDavException(WebDavFailure.TOO_LARGE)
         val body: RequestBody = bytes.toRequestBody(OCTET)
         call(request(fileUrl(name)).put(body).header("If-None-Match", "*")) { r ->
             when (r.code) {
@@ -127,32 +174,20 @@ class WebDavClient(private val config: WebDavConfig, private val http: OkHttpCli
 
     private fun request(url: HttpUrl) = Request.Builder().url(url).header("Authorization", auth)
 
-    private inline fun <T> call(builder: Request.Builder, handle: (Response) -> T): T {
-        val response = try {
-            http.newCall(builder.build()).execute()
+    private fun <T> call(builder: Request.Builder, handle: (Response) -> T): T {
+        val request = builder.build()
+        val call = when (request.method) {
+            "PUT", "MKCOL", "DELETE" -> writes.newCall(builder.tag(Sent::class.java, Sent()).build())
+            else -> http.newCall(request)
+        }
+        return try {
+            exchange.execute(call, handle)
         } catch (e: WebDavException) {
             throw e
         } catch (e: SSLException) {
             throw WebDavException(WebDavFailure.CERTIFICATE, cause = e)
-        } catch (e: UnknownHostException) {
-            throw WebDavException(WebDavFailure.NETWORK, cause = e)
-        } catch (e: ConnectException) {
-            throw WebDavException(WebDavFailure.NETWORK, cause = e)
-        } catch (e: NoRouteToHostException) {
-            throw WebDavException(WebDavFailure.NETWORK, cause = e)
-        } catch (e: SocketTimeoutException) {
-            throw WebDavException(WebDavFailure.NETWORK, cause = e)
         } catch (e: IOException) {
             throw WebDavException(WebDavFailure.NETWORK, cause = e)
-        }
-        return response.use { r ->
-            try {
-                handle(r)
-            } catch (e: WebDavException) {
-                throw e
-            } catch (e: IOException) {
-                throw WebDavException(WebDavFailure.NETWORK, cause = e)
-            }
         }
     }
 
