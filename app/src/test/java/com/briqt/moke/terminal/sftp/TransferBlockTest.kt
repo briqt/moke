@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.data.kernel.LegacyBlobs
-import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -175,14 +174,9 @@ class TransferBlockTest {
                 remove("sourceVerified")
                 remove("appendSupported")
             }
-            val adapter = adapter(data)
             val host = app.kernelHost
             val previous = host.storeRequests
-            host.storeRequests = object : KernelHost.StoreRequests {
-                override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply =
-                    if (request is StoreCall.Transfers || request is StoreCall.Resolve && request.name == Block.TRANSFERS)
-                        adapter.answer(request) else app.legacyBlobs.answer(request, authorize)
-            }
+            host.storeRequests = app.transferFixture(data, file)
             suspend fun restore(raw: String, rewritten: String, discarded: Int?) {
                 data.edit { it[key] = raw }
                 val queue = KernelTransfers(app, {})

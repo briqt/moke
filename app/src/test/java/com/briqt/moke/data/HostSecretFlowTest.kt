@@ -16,7 +16,10 @@ import com.briqt.moke.ui.finishTerminalApplication
 import kotlinx.coroutines.withTimeout
 import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.sftp.TransferDirection
-import com.briqt.moke.terminal.sftp.TransferStore
+import com.briqt.moke.terminal.sftp.KernelTransfers
+import com.briqt.moke.terminal.sftp.TransferStorage
+import com.briqt.moke.terminal.sftp.legacyDownload
+import com.briqt.moke.terminal.sftp.transferFixture
 import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.UploadDestination
 import com.briqt.moke.ui.FilesController
@@ -87,13 +90,20 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             files.open(route.host, route.jump, route.network, session, refusal = "unavailable")
             safe(files.state.value)
             safe(session.host)
-            val backing = preferences("tasks_json", "[]")
-            val store = TransferStore(backing)
             val destination = UploadDestination.from(route.host, route.jump, route.network)
-            store.save(listOf(TransferTask(hostId = host.id, hostLabel = route.host.displayName, name = "sample",
-                direction = TransferDirection.DOWNLOAD, remotePath = "/sample", destination = destination)))
-            safe(raw(backing, "tasks_json"))
-            assertEquals(destination, store.load().tasks.single().destination)
+            val task = TransferTask(hostId = host.id, hostLabel = route.host.displayName, name = "sample",
+                direction = TransferDirection.DOWNLOAD, remotePath = "/sample", destination = destination)
+            val backing = preferences("tasks_json", "[${task.legacyDownload()}]")
+            val previous = app.kernelHost.storeRequests
+            app.kernelHost.storeRequests = app.transferFixture(backing)
+            try {
+                val queue = KernelTransfers(app, {})
+                try {
+                    withTimeout(10_000) { queue.storage.first { it is TransferStorage.Ready && it.savedSeq > 0 } }
+                    safe(raw(backing, "tasks_json"))
+                    assertEquals(destination, queue.tasks.value.single().destination)
+                } finally { withTimeout(5000) { queue.stop() } }
+            } finally { app.kernelHost.storeRequests = previous }
 
             shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             TerminalAlerts.enabled = true

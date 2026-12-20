@@ -1,0 +1,40 @@
+package com.briqt.moke.terminal.sftp
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.core.uniffi.StoreCall
+import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.terminal.KernelHost
+import java.io.File
+import org.json.JSONObject
+
+/** Install an isolated checkpoint file without changing the application's other stores. */
+internal fun MokeApplication.transferFixture(data: DataStore<Preferences>, file: File? = null): KernelHost.StoreRequests {
+    val original = kernelHost.storeRequests ?: legacyBlobs
+    val adapter = LegacyBlobs(mapOf(Block.TRANSFERS to data), knownHosts, { it }, { it }, file)
+    return object : KernelHost.StoreRequests {
+        override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply =
+            if (request is StoreCall.Transfers || request is StoreCall.Resolve && request.name == Block.TRANSFERS)
+                adapter.answer(request) else original.answer(request, authorize)
+    }
+}
+
+/** Seed pre-existing documents for the real queue to recover. */
+internal fun TransferTask.legacyDownload(): JSONObject = JSONObject()
+    .put("id", id).put("hostId", hostId).put("hostLabel", hostLabel)
+    .put("remotePath", remotePath).put("name", name).put("state", state.name).put("direction", "DOWNLOAD")
+    .put("done", done).put("total", total).put("localUri", localUri).put("treeUri", treeUri)
+    .put("sourceVerified", sourceVerified).put("remoteSize", remoteSize).put("remoteMtime", remoteMtime)
+    .put("remoteUid", remoteUid?.toLong()).put("remoteGid", remoteGid?.toLong())
+    .put("appendSupported", appendSupported).put("actualTreeUri", actualTreeUri)
+    .put("destination", destination?.legacyDestination())
+
+internal fun UploadDestination.legacyDestination(): JSONObject = with(checkNotNull(toCore())) {
+    JSONObject().put("host", endpoint.address).put("port", endpoint.port).put("username", endpoint.username)
+        .put("jumpHost", jump?.address).put("jumpPort", jump?.port).put("jumpUsername", jump?.username)
+        .put("networkId", networkId).put("networkKind", networkKind).put("networkRevision", networkRevision)
+        .put("proxyHost", proxyHost).put("proxyPort", proxyPort).put("proxyType", proxyType).put("controlUrl", controlUrl)
+}

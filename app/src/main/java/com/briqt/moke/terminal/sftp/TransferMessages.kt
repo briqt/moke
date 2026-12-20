@@ -9,11 +9,6 @@ import com.briqt.moke.localized
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.refusalText
 
-internal interface TransferBacking {
-    suspend fun load(): LoadedTransfers
-    suspend fun save(list: List<TransferTask>)
-}
-
 internal interface TransferStrings {
     fun interrupted(): String
     fun hostGone(): String

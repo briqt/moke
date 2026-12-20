@@ -4,7 +4,6 @@ import com.briqt.moke.core.uniffi.RouteEndpoint
 import com.briqt.moke.core.uniffi.RouteNetwork
 import com.briqt.moke.core.uniffi.RouteNetworkConfig
 import com.briqt.moke.core.uniffi.TransferDestination
-import com.briqt.moke.core.uniffi.controlUrlHasPrivateParts
 import com.briqt.moke.core.uniffi.transferAuthorized
 import com.briqt.moke.core.uniffi.transferDestination
 import com.briqt.moke.data.HostSummary
@@ -14,7 +13,6 @@ import com.briqt.moke.data.ProxyType
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeEndpoint
 import com.briqt.moke.data.routeSpec
-import org.json.JSONObject
 
 /** Connection identity captured when a file transfer is requested. */
 @ConsistentCopyVisibility
@@ -33,45 +31,7 @@ data class UploadDestination private constructor(
     private val proxyType: ProxyType?,
     private val controlUrl: String?,
 ) {
-    internal val persistable: Boolean get() = controlUrl == null || !controlUrlHasPrivateParts(controlUrl)
-
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("host", host)
-        put("port", port)
-        put("username", username)
-        jumpHost?.let { put("jumpHost", it) }
-        jumpPort?.let { put("jumpPort", it) }
-        jumpUsername?.let { put("jumpUsername", it) }
-        networkId?.let { put("networkId", it) }
-        networkKind?.let { put("networkKind", it.name) }
-        networkRevision?.let { put("networkRevision", it) }
-        proxyHost?.let { put("proxyHost", it) }
-        proxyPort?.let { put("proxyPort", it) }
-        proxyType?.let { put("proxyType", it.name) }
-        controlUrl?.let { put("controlUrl", it) }
-    }
-
     companion object {
-        fun fromJson(o: JSONObject): UploadDestination? = runCatching {
-            fun string(key: String): String? = if (o.has(key) && !o.isNull(key)) o.getString(key) else null
-            fun int(key: String): Int? = if (o.has(key) && !o.isNull(key)) o.getInt(key) else null
-            UploadDestination(
-                host = requireNotNull(string("host")),
-                port = requireNotNull(int("port")),
-                username = requireNotNull(string("username")),
-                jumpHost = string("jumpHost"),
-                jumpPort = int("jumpPort"),
-                jumpUsername = string("jumpUsername"),
-                networkId = string("networkId"),
-                networkKind = string("networkKind")?.let(NetworkKind::valueOf),
-                networkRevision = int("networkRevision"),
-                proxyHost = string("proxyHost"),
-                proxyPort = int("proxyPort"),
-                proxyType = string("proxyType")?.let(ProxyType::valueOf),
-                controlUrl = string("controlUrl"),
-            )
-        }.getOrNull()
-
         fun from(host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?): UploadDestination {
             require(network?.invalidControl != true) { "Invalid control URL" }
             val target = transferDestination(host.routeEndpoint(), jumpHost?.routeEndpoint(), network?.routeSpec())

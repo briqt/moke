@@ -6,7 +6,9 @@ import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.summary
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import com.briqt.moke.core.uniffi.CheckpointState
+import com.briqt.moke.core.uniffi.CheckpointTask
+import com.briqt.moke.core.uniffi.transferCheckpoints
 import org.junit.Test
 
 class TransferPlanTest {
@@ -31,12 +33,6 @@ class TransferPlanTest {
         return uploadDestinationMatches(saved.takeUnless { case == "missing" }, current)
     }
 
-    @Test fun partialJumpCannotAuthorizeDirectTransfer() {
-        val direct = UploadDestination.from(target, null, null)
-        val json = direct.toJson().put("jumpPort", 23)
-        assertFalse(uploadDestinationMatches(UploadDestination.fromJson(json), Route.Ok(target, null, null)))
-    }
-
     @Test fun transferPlansMatchSavedContract() {
         val tasks = mutableListOf<TransferTask>()
         val keep = mutableListOf<TransferTask>()
@@ -58,7 +54,13 @@ class TransferPlanTest {
                 else -> error(line)
             }
         }
-        assertEquals(keep, filterPersistableTransfers(tasks))
-        assertEquals(restore, restorePersistedTransfers(tasks, "interrupted"))
+        val checkpoints = transferCheckpoints(tasks.map {
+            CheckpointTask(it.direction == TransferDirection.DOWNLOAD, CheckpointState.valueOf(it.state.name))
+        })
+        assertEquals(keep, checkpoints.map { tasks[it.index.toInt()] })
+        assertEquals(restore, checkpoints.map {
+            val row = tasks[it.index.toInt()]
+            if (it.interrupted) row.copy(state = TransferState.FAILED, error = "interrupted") else row
+        })
     }
 }

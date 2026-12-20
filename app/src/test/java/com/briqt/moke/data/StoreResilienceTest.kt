@@ -5,14 +5,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import com.briqt.moke.terminal.FontCatalog
 import com.briqt.moke.terminal.TerminalThemes
-import com.briqt.moke.terminal.sftp.TransferDirection
-import com.briqt.moke.terminal.sftp.TransferState
-import com.briqt.moke.terminal.sftp.TransferStore
-import com.briqt.moke.terminal.sftp.TransferTask
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -80,45 +75,6 @@ class StoreResilienceTest {
         } finally {
             scope.cancel()
             tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun transferStoragePropagatesIoFailuresAndBacksUpUnreadableDocuments() = runBlocking {
-        val store = TransferStore(FailingPreferencesDataStore { IOException("locked preferences") })
-        assertTrue(runCatching { store.load() }.exceptionOrNull() is IOException)
-        val task = TransferTask(
-            id = "t1",
-            hostId = "h1",
-            hostLabel = "prod",
-            direction = TransferDirection.DOWNLOAD,
-            name = "dump.sql",
-            remotePath = "/tmp/dump.sql",
-            localUri = "content://downloads/1",
-            total = 1024L,
-            done = 512L,
-            state = TransferState.FAILED,
-        )
-        assertTrue(runCatching { store.save(listOf(task)) }.exceptionOrNull() is IOException)
-        val key = androidx.datastore.preferences.core.stringPreferencesKey("tasks_json")
-        val dir = Files.createTempDirectory("transfer-store").toFile()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val file = dir.resolve("tasks.preferences_pb")
-            val data = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
-            val recovering = TransferStore(data, file)
-            for (raw in listOf("[", "[] garbage")) {
-                data.edit { it[key] = raw }
-                val result = recovering.load()
-                assertTrue(result.tasks.isEmpty())
-                assertEquals(null, checkNotNull(result.recovery).discarded)
-                assertEquals(raw, dir.resolve("transfer-recovery/moke_transfers.corrupt").readText())
-                recovering.save(listOf(task))
-                assertEquals(listOf(task), recovering.load().tasks)
-            }
-        } finally {
-            scope.cancel()
-            dir.deleteRecursively()
         }
     }
 }

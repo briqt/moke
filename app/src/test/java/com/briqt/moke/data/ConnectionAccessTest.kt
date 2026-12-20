@@ -62,7 +62,7 @@ class ConnectionAccessTest {
         val route = binding.route
         val identity = UploadDestination.from(route.host, route.jump, route.network)
         val display = listOf(route, target.summary(), jump.summary(), key.summary(), network.summary(),
-            route.host.routeSpec(), route.host.displayName, identity.toJson(), TmuxTargetStamp.of(route.host, route.jump, route.network)).joinToString()
+            route.host.routeSpec(), route.host.displayName, identity.toCore(), TmuxTargetStamp.of(route.host, route.jump, route.network)).joinToString()
         for (secret in listOf(target.password, jump.password, key.privateKeyPem, key.passphrase,
             network.password, network.extraCaPem, target.startupCommand, target.loginCommand)) {
             assertFalse(display.contains(secret))

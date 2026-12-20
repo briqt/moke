@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.briqt.moke.data.kernel.LegacyBlobs
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -106,10 +105,7 @@ class SftpTransferIntegrationTest {
         val file = provider.dir.resolve("queue.preferences_pb")
         val data = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
         val previous = app.kernelHost.storeRequests
-        app.kernelHost.storeRequests = LegacyBlobs(
-            app.legacyBlobs.stores + (Block.TRANSFERS to data), app.knownHosts,
-            com.briqt.moke.data.CredentialCrypto::encrypt, com.briqt.moke.data.CredentialCrypto::decrypt, file,
-        )
+        app.kernelHost.storeRequests = app.transferFixture(data, file)
         var queue = KernelTransfers(app, {}, provider)
         val target = UploadDestination.from(host.summary(), null, null)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -152,7 +148,7 @@ class SftpTransferIntegrationTest {
                         withTimeout(20_000) { queue.stop() }
                         provider.output.writeBytes(provider.input.readBytes().copyOf(100_000))
                         val interrupted = download.copy(state = TransferState.RUNNING, done = 100_000)
-                        data.edit { it[stringPreferencesKey("tasks_json")] = "[${interrupted.toJson()}]" }
+                        data.edit { it[stringPreferencesKey("tasks_json")] = "[${interrupted.legacyDownload()}]" }
                         provider.hold = true
                         queue = KernelTransfers(app, {}, provider)
                         assertEquals(TransferState.FAILED, settled(download.id).state)

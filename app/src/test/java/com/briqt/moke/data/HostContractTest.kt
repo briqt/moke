@@ -1,7 +1,7 @@
 package com.briqt.moke.data
 
 import com.briqt.moke.terminal.KnownHosts
-import com.briqt.moke.terminal.sftp.TransferTask
+import com.briqt.moke.terminal.sftp.legacyDestination
 import com.briqt.moke.terminal.sftp.UploadDestination
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -51,18 +51,13 @@ class HostContractTest {
         val destinations = fixture("destinations.jsonl").lines()
         routes.forEachIndexed { index, route ->
             val json = destinations[index]
-            val stored = requireNotNull(UploadDestination.fromJson(JSONObject(json)))
-            assertEquals(json, stored.toJson().toString())
             if (index == 6) {
                 // The old record remains readable; this control URL can no longer authorize a connection.
                 assertEquals(network.id, (route as Route.InvalidNetwork).network.id)
-                val task = TransferTask.fromJson(JSONObject().put("destination", JSONObject(json)))
-                assertEquals(null, task.destination)
-                assertEquals(false, task.toJson().has("destination"))
             } else {
                 route as Route.Ok
                 assertEquals(stamps[index], TmuxTargetStamp.of(route.host, route.jump, route.network))
-                assertEquals(stored, UploadDestination.from(route.host, route.jump, route.network))
+                assertEquals(json, UploadDestination.from(route.host, route.jump, route.network).legacyDestination().toString())
             }
         }
     }
