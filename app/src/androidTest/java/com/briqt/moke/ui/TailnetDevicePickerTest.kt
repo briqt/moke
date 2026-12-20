@@ -89,11 +89,28 @@ class TailnetDevicePickerTest {
         }, select = { selected.set(it) }) {
             await("initial peer") { hasText(peer.name) }
             click(text(R.string.action_refresh), description = true)
-            await("failed refresh") { hasText(text(R.string.tailnet_devices_stale)) }
-            assertNull(selected.get())
-            assertFalse("Stale rows must not be actionable", find(peer.name)?.let { clickable(it) } ?: false)
+            val staleNotice = text(R.string.tailnet_devices_stale)
+            var lastState = "not polled"
+            await("failed refresh with disabled stale row", detail = { lastState }) {
+                val root = inst.uiAutomation.rootInActiveWindow
+                if (root == null) {
+                    lastState = "calls=${calls.get()}, activeWindow=null"
+                    return@await false
+                }
+                val staleVisible = findIn(root, staleNotice) != null
+                val row = findIn(root, peer.name)
+                if (row == null) {
+                    lastState = "calls=${calls.get()}, staleNoticeVisible=$staleVisible, row=missing"
+                    return@await false
+                }
+                val chain = ancestorStates(row)
+                val clickableAncestor = chain.firstOrNull { it.clickable }
+                lastState = "calls=${calls.get()}, staleNoticeVisible=$staleVisible, row=${formatAncestorStates(chain)}"
+                staleVisible && clickableAncestor != null && !clickableAncestor.enabled
+            }
+            assertNull("Stale refresh must not trigger selection", selected.get())
             click(text(R.string.action_retry))
-            await("retry succeeded") { calls.get() == 3 && !hasText(text(R.string.tailnet_devices_stale)) }
+            await("retry succeeded") { calls.get() == 3 && !hasText(staleNotice) }
             click(peer.name)
             await("fresh peer selected") { selected.get() == peer }
         }
@@ -183,9 +200,19 @@ class TailnetDevicePickerTest {
         }
     }
 
+    private data class NodeState(val depth: Int, val enabled: Boolean, val clickable: Boolean)
+
     private fun text(id: Int) = context.getString(id)
     private fun find(value: String, description: Boolean = false, actionable: Boolean = false): AccessibilityNodeInfo? {
         val root = inst.uiAutomation.rootInActiveWindow ?: return null
+        return findIn(root, value, description, actionable)
+    }
+    private fun findIn(
+        root: AccessibilityNodeInfo,
+        value: String,
+        description: Boolean = false,
+        actionable: Boolean = false,
+    ): AccessibilityNodeInfo? {
         fun visit(node: AccessibilityNodeInfo, exact: Boolean): AccessibilityNodeInfo? {
             val content = (if (description) node.contentDescription else node.text)?.toString()
             val matches = if (description || exact) content == value else content?.contains(value) == true
@@ -196,14 +223,22 @@ class TailnetDevicePickerTest {
         return visit(root, true) ?: if (description) null else visit(root, false)
     }
     private fun hasText(value: String) = find(value) != null
-    private fun clickable(node: AccessibilityNodeInfo): Boolean {
+    private fun ancestorStates(node: AccessibilityNodeInfo): List<NodeState> {
+        val states = mutableListOf<NodeState>()
         var current: AccessibilityNodeInfo? = node
-        repeat(6) {
-            if (current?.isClickable == true) return current?.isEnabled == true
-            current = current?.parent
+        repeat(6) { depth ->
+            val target = current ?: return states
+            states += NodeState(depth = depth, enabled = target.isEnabled, clickable = target.isClickable)
+            current = target.parent
         }
-        return false
+        return states
     }
+    private fun formatAncestorStates(states: List<NodeState>): String =
+        states.joinToString(" -> ", prefix = "[", postfix = "]") {
+            "d${it.depth}(enabled=${it.enabled},clickable=${it.clickable})"
+        }
+    private fun clickable(node: AccessibilityNodeInfo): Boolean =
+        ancestorStates(node).firstOrNull { it.clickable }?.enabled == true
     private fun click(value: String, description: Boolean = false) {
         await("actionable control: $value") { find(value, description, actionable = true) != null }
         var node = find(value, description, actionable = true)!!
@@ -231,10 +266,13 @@ class TailnetDevicePickerTest {
         }))
         inst.waitForIdleSync()
     }
-    private fun await(label: String, predicate: () -> Boolean) {
+    private fun await(label: String, detail: () -> String? = { null }, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (!predicate()) {
-            if (SystemClock.uptimeMillis() >= deadline) throw AssertionError("Timed out: $label")
+            if (SystemClock.uptimeMillis() >= deadline) {
+                val extra = detail()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                throw AssertionError("Timed out: $label$extra")
+            }
             SystemClock.sleep(50)
         }
     }
