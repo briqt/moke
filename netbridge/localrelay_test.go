@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"runtime"
@@ -238,5 +239,147 @@ func TestLocalRelayRefreshReplacesASilentBackend(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// handshakeProxy is a SOCKS5 proxy without authentication. It completes the
+// first UDP ASSOCIATE and holds it. On every later one it reads the greeting,
+// reports it on handshaking and never answers; it reports on released when
+// the client lets go. stall drops all stalled connections.
+func handshakeProxy(t *testing.T) (port string, handshaking, released <-chan struct{}, stall func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, ended := make(chan struct{}, 8), make(chan struct{}, 8)
+	var mu sync.Mutex
+	var stalled []net.Conn
+	stall = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range stalled {
+			c.Close()
+		}
+	}
+	t.Cleanup(func() { ln.Close(); relay.Close(); stall() })
+	go func() {
+		for i := 0; ; i++ {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				greeting := make([]byte, 3)
+				if _, err := io.ReadFull(conn, greeting); err != nil || !bytes.Equal(greeting, []byte{5, 1, 0}) {
+					return
+				}
+				if i > 0 {
+					mu.Lock()
+					stalled = append(stalled, conn)
+					mu.Unlock()
+					started <- struct{}{}
+					io.Copy(io.Discard, conn)
+					ended <- struct{}{}
+					return
+				}
+				request := make([]byte, 10)
+				if _, err := conn.Write([]byte{5, 0}); err != nil {
+					return
+				}
+				if _, err := io.ReadFull(conn, request); err != nil || request[1] != 3 {
+					return
+				}
+				p := relay.LocalAddr().(*net.UDPAddr).Port
+				conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, byte(p >> 8), byte(p)})
+				io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	_, port, _ = net.SplitHostPort(ln.Addr().String())
+	return port, started, ended, stall
+}
+
+func TestProxyHandshakesBlockNoOtherRelayAndCloseReleasesOnce(t *testing.T) {
+	tb := newTestBridge(t)
+	t.Cleanup(func() { tb.relays.CloseAll() })
+	port, handshaking, released, stall := handshakeProxy(t)
+	if err := tb.startProxy(fmt.Sprintf(`{"id":"net","type":"socks5","host":"127.0.0.1","port":%s}`, port)); err != nil {
+		t.Fatal(err)
+	}
+	// Another lease on the same network shows a second return of the relay's.
+	ticket, err := tb.openDial("net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tb.cancelDial(ticket.Username)
+	if _, err := tb.openUDPRelay(`{"id":"r","networkID":"net","targetHost":"127.0.0.1"}`); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	rand.Read(key)
+	if err := tb.startLocalUDPRelay("r", 60000, key); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(done <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal(what)
+		}
+	}
+
+	// A second relay stays in its proxy handshake while the first refreshes.
+	opened := make(chan error, 1)
+	go func() {
+		_, err := tb.openUDPRelay(`{"id":"r2","networkID":"net","targetHost":"127.0.0.1"}`)
+		opened <- err
+	}()
+	wait(handshaking, "the second relay never reached the proxy")
+	refreshed := make(chan error, 1)
+	go func() {
+		_, err := tb.refreshLocalUDPRelay("r", 1, 1)
+		refreshed <- err
+	}()
+	wait(handshaking, "the refresh waited for another relay's handshake")
+
+	// Closing during the refresh's handshake lets go of the proxy connection
+	// and installs nothing; the relay's lease returns exactly once.
+	closing := make(chan error, 1)
+	go func() { closing <- tb.closeUDPRelay("r") }()
+	wait(released, "closing the relay did not release the proxy connection")
+	for _, result := range []struct {
+		ch   <-chan error
+		want codes.Code
+	}{{closing, ""}, {refreshed, codes.InvalidArgument}} {
+		select {
+		case err := <-result.ch:
+			if (result.want == "" && err != nil) || (result.want != "" && codeOf(t, err) != result.want) {
+				t.Fatalf("got %v, want %q", err, result.want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("close or refresh waited out the proxy handshake")
+		}
+	}
+	if tb.leaseCount("net") != 2 || tb.relays.Reopens() != 0 || tb.relays.Count() != 0 {
+		t.Fatalf("leases = %d, reopens = %d, relays = %d", tb.leaseCount("net"), tb.relays.Reopens(), tb.relays.Count())
+	}
+	stall()
+	select {
+	case err := <-opened:
+		if err == nil {
+			t.Fatal("the stalled relay opened")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled open did not end")
+	}
+	if tb.leaseCount("net") != 1 {
+		t.Fatalf("leases = %d", tb.leaseCount("net"))
 	}
 }

@@ -63,8 +63,10 @@ const (
 	// gives up and keeps the backend it would have replaced. One started by a
 	// failed read retries until it succeeds or the relay closes.
 	refreshAttempts = 3
-	// Refresh answers by then even while its replacement keeps trying; a
-	// repeated request joins that replacement.
+	// Refresh waits for its replacement until this long after it was called,
+	// then answers that it is still in progress; asking again with the same
+	// request waits for the same replacement. Measured from the call, so time
+	// spent before the relay was found counts.
 	refreshWait = 20 * time.Second
 )
 
@@ -131,6 +133,9 @@ type Manager struct {
 	closedRebinds  int64
 	closedRejected int64
 	closedReopens  int64
+	// Tests only: called at named points ("refresh" after a Refresh takes its
+	// deadline, "attempt" before a replacement attempt checks it may open).
+	hook func(point string)
 }
 
 func NewManager() *Manager {
@@ -257,34 +262,26 @@ func (m *Manager) Open(c Config, network Network) (Info, error) {
 		}
 		bind = netip.AddrPortFrom(source, 0).String()
 	}
-	m.mu.Lock()
-	if _, exists := m.relays[c.ID]; exists {
-		m.mu.Unlock()
-		return Info{}, errors.New("UDP relay ID is already open")
+	if err := m.admits(c.ID); err != nil {
+		return Info{}, err
 	}
-	if len(m.relays) >= maxRelays {
-		m.mu.Unlock()
-		return Info{}, errors.New("UDP relay limit reached")
-	}
+	// Bind outside the registry lock: a proxy association can take seconds,
+	// and Start, Refresh and Close of other relays must not wait for it.
 	remote, err := network.ListenPacket("udp", bind)
 	if err != nil {
-		m.mu.Unlock()
 		return Info{}, fmt.Errorf("bind UDP on selected node: %w", err)
 	}
 	if _, ok := remote.(HostWriter); target.name != "" && !ok {
-		m.mu.Unlock()
 		remote.Close()
 		return Info{}, errors.New("this network cannot send UDP to a host name")
 	}
 	local, err := m.listenLocal("udp4", "127.0.0.1:0")
 	if err != nil {
-		m.mu.Unlock()
 		remote.Close()
 		return Info{}, fmt.Errorf("bind UDP loopback: %w", err)
 	}
 	localAddr, ok := packetAddr(local.LocalAddr())
 	if !ok || localAddr.Addr() != netip.MustParseAddr("127.0.0.1") || localAddr.Port() == 0 {
-		m.mu.Unlock()
 		local.Close()
 		remote.Close()
 		return Info{}, errors.New("UDP listener did not bind IPv4 loopback")
@@ -301,12 +298,39 @@ func (m *Manager) Open(c Config, network Network) (Info, error) {
 		}
 		s.reopen = func(ctx context.Context) (net.PacketConn, error) { return listen(ctx, "udp", bind) }
 	}
+	s.hook = m.hook
+	m.mu.Lock()
+	if err := m.admitsLocked(c.ID); err != nil {
+		m.mu.Unlock()
+		cancel()
+		local.Close()
+		remote.Close()
+		return Info{}, err
+	}
 	m.relays[c.ID] = s
 	s.wg.Add(2)
 	go s.fromLocal()
 	go s.fromRemote()
 	m.mu.Unlock()
 	return Info{ID: c.ID, LocalHost: "127.0.0.1", LocalPort: int(localAddr.Port()), NetworkID: c.NetworkID}, nil
+}
+
+// admits reports whether another relay with this ID could open now. Open
+// checks again when it registers, after binding.
+func (m *Manager) admits(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.admitsLocked(id)
+}
+
+func (m *Manager) admitsLocked(id string) error {
+	if _, exists := m.relays[id]; exists {
+		return errors.New("UDP relay ID is already open")
+	}
+	if len(m.relays) >= maxRelays {
+		return errors.New("UDP relay limit reached")
+	}
+	return nil
 }
 
 // Start begins forwarding once mosh-server has printed its UDP port and key.
@@ -375,16 +399,30 @@ func (m *Manager) StartLocal(id string, port int, key []byte) error {
 
 // Refresh replaces backend, the network-side socket or association of relay
 // id, with a new one on the same network for the same target, unless backend
-// was already replaced, and returns the sequence of the backend in use. The
-// first backend of a relay is 1. The loopback endpoint, key, client and its
-// sequence state stay as they are.
+// was already replaced. The first backend of a relay is 1. The loopback
+// endpoint, key, client and its sequence state stay as they are.
 //
-// request numbers the caller's refreshes of this relay: repeating the last one
-// joins the same replacement rather than opening another, and an older one is
-// refused. A replacement started by a failed read and one asked for here are
-// the same, run once at a time per relay; closing the relay ends it and any
-// wait for it. Only relays started with StartLocal can be refreshed.
+// It returns the sequence of the backend in use once the request is settled,
+// 0 with no error while its replacement is still in progress, or why it
+// failed; ErrRefused means it no longer applies and nothing was opened.
+//
+// request numbers the caller's refreshes of this relay. The relay keeps the
+// newest request, its backend and outcome until a larger number supersedes
+// it: asking again with the same number and backend only waits for or repeats
+// that outcome and never opens another socket, the same number with another
+// backend is refused, and so is an older number. A replacement started by a
+// failed read and one asked for here are the same, run once at a time per
+// relay; closing the relay ends it and any wait for it. A request that finds
+// its time already spent starts nothing. Only relays started with StartLocal
+// can be refreshed.
 func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
+	deadline := time.Now().Add(refreshWait)
+	if m.hook != nil {
+		m.hook("refresh")
+	}
+	if backend == 0 || request == 0 {
+		return 0, fmt.Errorf("%w: refresh needs a backend and a request number", ErrRefused)
+	}
 	m.mu.Lock()
 	s := m.relays[id]
 	m.mu.Unlock()
@@ -398,42 +436,62 @@ func (m *Manager) Refresh(id string, backend, request uint64) (uint64, error) {
 		return 0, fmt.Errorf("%w: UDP relay was not started for a local client on a reopenable network", ErrRefused)
 	}
 	s.remoteMu.Lock()
+	call := s.last
 	switch {
 	case s.ctx.Err() != nil:
 		s.remoteMu.Unlock()
-		return 0, fmt.Errorf("%w: UDP relay is closed", ErrRefused)
-	case request == 0 || request < s.request:
+		return 0, errRelayClosed()
+	case call != nil && request < call.request:
 		s.remoteMu.Unlock()
 		return 0, fmt.Errorf("%w: stale refresh request", ErrRefused)
-	case backend == 0 || backend > s.backend:
-		s.remoteMu.Unlock()
-		return 0, fmt.Errorf("%w: unknown UDP backend", ErrRefused)
+	case call != nil && request == call.request:
+		if backend != call.backend {
+			s.remoteMu.Unlock()
+			return 0, fmt.Errorf("%w: refresh request repeated with another backend", ErrRefused)
+		}
+	default:
+		call = &refreshCall{request: request, backend: backend}
+		switch {
+		case !time.Now().Before(deadline):
+			call.err = fmt.Errorf("refresh began after its deadline; nothing was opened: %w", context.DeadlineExceeded)
+		case backend > s.backend:
+			call.err = fmt.Errorf("%w: unknown UDP backend", ErrRefused)
+		case backend < s.backend:
+			call.answer = s.backend
+		default:
+			call.r = s.beginReplace(backend, false)
+		}
+		s.last = call
 	}
-	s.request = request
-	r := s.beginReplace(backend, false)
-	current := s.backend
 	s.remoteMu.Unlock()
+	return s.settled(call, deadline)
+}
+
+// settled waits until deadline for the outcome of call; 0 and no error if it
+// is still in progress then.
+func (s *session) settled(call *refreshCall, deadline time.Time) (uint64, error) {
+	r := call.r
 	if r == nil {
-		return current, nil
+		return call.answer, call.err
 	}
-	timer := time.NewTimer(refreshWait)
-	defer timer.Stop()
 	select {
 	case <-r.done:
-	case <-s.ctx.Done():
-		return 0, fmt.Errorf("%w: UDP relay is closed", ErrRefused)
-	case <-timer.C:
-		return 0, fmt.Errorf("UDP backend replacement still in progress: %w", context.DeadlineExceeded)
+	default:
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return 0, nil
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-r.done:
+		case <-s.ctx.Done():
+			return 0, errRelayClosed()
+		case <-timer.C:
+			return 0, nil
+		}
 	}
-	if r.err != nil {
-		return 0, r.err
-	}
-	s.remoteMu.Lock()
-	defer s.remoteMu.Unlock()
-	if s.ctx.Err() != nil {
-		return 0, fmt.Errorf("%w: UDP relay is closed", ErrRefused)
-	}
-	return s.backend, nil
+	return r.installed, r.err
 }
 
 func (m *Manager) Close(id string) error {
@@ -596,9 +654,10 @@ type session struct {
 	remote   net.PacketConn
 	backend  uint64       // Sequence of remote, from 1; each replacement adds one.
 	change   *replacement // The one replacement in progress, if any.
-	request  uint64       // The newest Refresh request.
+	last     *refreshCall // The newest Refresh request and its outcome.
 	// nil: the backend socket ends the session.
 	reopen func(context.Context) (net.PacketConn, error)
+	hook   func(point string) // Tests only; see Manager.
 
 	clientMu sync.Mutex
 	// Set by Start or StartLocal; both nil until then (every datagram is dropped).
@@ -655,12 +714,17 @@ func (s *session) currentBackend() (net.PacketConn, uint64) {
 func (s *session) shutdown() {
 	s.once.Do(func() {
 		// Cancel under remoteMu: a replacement starts (and joins wg) only
-		// under it before cancellation, so close's Wait includes it.
+		// under it before cancellation, so close's Wait includes it. Whoever
+		// takes the backend out of s.remote closes it.
 		s.remoteMu.Lock()
 		s.cancel()
 		remote := s.remote
+		s.remote = nil
 		s.remoteMu.Unlock()
-		s.closeErr = errors.Join(s.local.Close(), remote.Close())
+		s.closeErr = s.local.Close()
+		if remote != nil {
+			s.closeErr = errors.Join(s.closeErr, remote.Close())
+		}
 	})
 }
 
@@ -701,6 +765,9 @@ func writePacket(conn net.PacketConn, payload []byte, target netip.AddrPort) err
 
 func (s *session) writeRemote(payload []byte, port uint16) error {
 	remote := s.currentRemote()
+	if remote == nil {
+		return errNoBackend
+	}
 	if s.target.ip.IsValid() {
 		return writePacket(remote, payload, netip.AddrPortFrom(s.target.ip, port))
 	}
@@ -875,11 +942,26 @@ func (s *session) fromLocal() {
 // replacement is the one backend replacement of a session at a time. A
 // failed read and Refresh requests join it instead of opening another.
 type replacement struct {
-	from uint64        // The backend it replaces.
-	must bool          // That backend ended: retry until success or close.
-	done chan struct{} // Closed when it settles; err is set before.
-	err  error
+	from      uint64        // The backend it replaces.
+	must      bool          // That backend ended: retry until success or close.
+	done      chan struct{} // Closed when it settles; installed or err is set before.
+	installed uint64
+	err       error
 }
+
+// refreshCall is the newest Refresh request of a session and its outcome:
+// the replacement it started or joined, or an answer given at once.
+type refreshCall struct {
+	request, backend uint64
+	r                *replacement
+	answer           uint64
+	err              error
+}
+
+func errRelayClosed() error { return fmt.Errorf("%w: UDP relay is closed", ErrRefused) }
+
+// errNoBackend: the backend failed and its replacement is not installed yet.
+var errNoBackend = errors.New("UDP backend is being replaced")
 
 // beginReplace returns the replacement of backend from, joining the one in
 // progress, or nil if from is no longer current or the session is closing.
@@ -899,10 +981,17 @@ func (s *session) beginReplace(from uint64, ended bool) *replacement {
 	return r
 }
 
-// replace opens a new backend outside the locks and installs it only if the
-// session is still open and r still replaces the current backend; otherwise
-// the new socket is closed. Installing closes the old backend, which ends its
-// reader's wait. Closing the session interrupts the backoff and the open.
+// current reports, under remoteMu, whether r may still act: the session is
+// open and r replaces the current backend.
+func (s *session) current(r *replacement) bool {
+	return s.ctx.Err() == nil && s.change == r && s.backend == r.from
+}
+
+// replace opens a new backend outside the locks. Each attempt starts only
+// while r is current, and the result is installed only if r is still current;
+// otherwise a socket that opened anyway is closed. Installing takes the old
+// backend, if one is still attached, and closes it, which ends its reader's
+// wait. Closing the session interrupts the backoff and the open.
 func (s *session) replace(r *replacement) {
 	defer s.wg.Done()
 	s.remoteMu.Lock()
@@ -922,12 +1011,18 @@ func (s *session) replace(r *replacement) {
 			select {
 			case <-s.ctx.Done():
 				timer.Stop()
-				s.remoteMu.Lock()
-				settle(fmt.Errorf("%w: UDP relay is closed", ErrRefused))
-				return
 			case <-timer.C:
 			}
 		}
+		if s.hook != nil {
+			s.hook("attempt")
+		}
+		s.remoteMu.Lock()
+		if !s.current(r) {
+			settle(errRelayClosed())
+			return
+		}
+		s.remoteMu.Unlock()
 		remote, err := s.reopen(s.ctx)
 		if err == nil && s.target.name != "" {
 			if _, ok := remote.(HostWriter); !ok {
@@ -936,8 +1031,8 @@ func (s *session) replace(r *replacement) {
 			}
 		}
 		s.remoteMu.Lock()
-		if s.ctx.Err() != nil || s.backend != r.from {
-			settle(fmt.Errorf("%w: UDP relay is closed", ErrRefused))
+		if !s.current(r) {
+			settle(errRelayClosed())
 			if err == nil {
 				remote.Close() // Late: the session closed while it was opening.
 			}
@@ -946,8 +1041,11 @@ func (s *session) replace(r *replacement) {
 		if err == nil {
 			old := s.remote
 			s.remote, s.backend, s.change = remote, s.backend+1, nil
+			r.installed = s.backend
 			s.remoteMu.Unlock()
-			old.Close()
+			if old != nil {
+				old.Close()
+			}
 			s.reopens.Add(1)
 			close(r.done)
 			return
@@ -961,12 +1059,22 @@ func (s *session) replace(r *replacement) {
 	}
 }
 
-// awaitBackend returns once backend has been replaced, starting or joining
-// the replacement; false if the session closes first.
+// awaitBackend handles a failed read of backend: while it is still the
+// current backend, its socket is detached so no further write goes to it and
+// closed at once. It returns once a replacement is installed; false if the
+// session closes first. A backend replaced meanwhile is neither touched nor
+// replaced again. s.remote changes only together with s.backend, or to nil.
 func (s *session) awaitBackend(backend uint64) bool {
 	s.remoteMu.Lock()
+	var detached net.PacketConn
+	if s.backend == backend {
+		detached, s.remote = s.remote, nil
+	}
 	r := s.beginReplace(backend, true)
 	s.remoteMu.Unlock()
+	if detached != nil {
+		detached.Close()
+	}
 	if r != nil {
 		select {
 		case <-r.done:
@@ -982,10 +1090,16 @@ func (s *session) fromRemote() {
 	buffer := make([]byte, maxPayload+1)
 	for s.ctx.Err() == nil {
 		remote, backend := s.currentBackend()
+		if remote == nil {
+			// Detached or taken by shutdown: wait for a replacement or the end.
+			if s.reopen != nil && s.awaitBackend(backend) {
+				continue
+			}
+			return
+		}
 		n, addr, err := remote.ReadFrom(buffer)
 		if err != nil {
 			if s.ctx.Err() == nil && s.reopen != nil {
-				// A backend that was replaced meanwhile is not replaced again.
 				if s.awaitBackend(backend) {
 					continue
 				}

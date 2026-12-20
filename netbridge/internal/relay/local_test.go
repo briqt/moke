@@ -264,15 +264,46 @@ func refreshAsync(m *Manager, backend, request uint64) <-chan refreshed {
 	return done
 }
 
+// readErrorConn fails its reads once fail is closed, without closing
+// itself, as a proxy association does when only its datagram socket broke.
+// It counts every write.
+type readErrorConn struct {
+	*fakePacketConn
+	fail  chan struct{}
+	wrote atomic.Int32
+}
+
+func failingConn(address string) *readErrorConn {
+	return &readErrorConn{fakePacketConn: fakeConn(address), fail: make(chan struct{})}
+}
+
+func (c *readErrorConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	select {
+	case <-c.fail:
+		return 0, nil, errors.New("association read failed")
+	case d := <-c.reads:
+		return copy(p, d.data), d.addr, nil
+	case <-c.closed:
+		return 0, nil, net.ErrClosed
+	}
+}
+
+func (c *readErrorConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	c.wrote.Add(1)
+	return c.fakePacketConn.WriteTo(p, addr)
+}
+
 func TestRefreshAndAFailedReadReplaceTheBackendOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		first, second := fakeConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
+		first, second := failingConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
+		third := fakeConn("100.64.0.1:33002")
 		entered, release := make(chan struct{}), make(chan struct{})
 		var opens atomic.Int32
 		m, local, key := openLocal(t, reopenable(first, func(context.Context) (net.PacketConn, error) {
-			if opens.Add(1) == 1 {
-				close(entered)
+			if opens.Add(1) > 1 {
+				return third, nil
 			}
+			close(entered)
 			<-release
 			return second, nil
 		}))
@@ -280,13 +311,19 @@ func TestRefreshAndAFailedReadReplaceTheBackendOnce(t *testing.T) {
 		t.Cleanup(unblock) // Before CloseAll, even when an assertion fails.
 		d1 := clientDatagram(1, false)
 		sendFrame(local, key, 40000, d1)
-		receivePacket(t, first, d1, "100.64.0.2:60000")
+		receivePacket(t, first.fakePacketConn, d1, "100.64.0.2:60000")
 
-		// The silent backend is being replaced when its read fails as well.
+		// The silent backend is being replaced when its read fails as well:
+		// it is released at once and nothing more is sent to it.
 		result := refreshAsync(m, 1, 1)
 		<-entered
-		first.Close()
+		close(first.fail)
 		synctest.Wait()
+		sendFrame(local, key, 40000, clientDatagram(9, false))
+		synctest.Wait()
+		if first.closeCount.Load() != 1 || first.wrote.Load() != 1 || m.Dropped() != 1 {
+			t.Fatalf("failed backend: closes = %d, writes = %d, drops = %d", first.closeCount.Load(), first.wrote.Load(), m.Dropped())
+		}
 		unblock()
 		if r := <-result; r.err != nil || r.backend != 2 {
 			t.Fatalf("refresh = %d, %v", r.backend, r.err)
@@ -316,8 +353,18 @@ func TestRefreshAndAFailedReadReplaceTheBackendOnce(t *testing.T) {
 			t.Fatalf("unknown relay: %v", err)
 		}
 		synctest.Wait() // Counters move after each send returns.
-		if opens.Load() != 1 || m.Flow() != [4]int64{2, 2, 1, 1} {
-			t.Fatalf("opens = %d, flow = %v", opens.Load(), m.Flow())
+		if opens.Load() != 1 || m.Flow() != [4]int64{3, 2, 1, 1} || second.closeCount.Load() != 0 || first.closeCount.Load() != 1 {
+			t.Fatalf("opens = %d, flow = %v, closes = %d/%d", opens.Load(), m.Flow(), first.closeCount.Load(), second.closeCount.Load())
+		}
+		// Installing a refreshed backend closes the one it replaces; the
+		// read that fails on it opens nothing more.
+		if b, err := m.Refresh("l", 2, 4); err != nil || b != 3 {
+			t.Fatalf("second refresh = %d, %v", b, err)
+		}
+		<-time.After(2 * reopenMin) // Virtual time: past any read-failure backoff.
+		synctest.Wait()
+		if opens.Load() != 2 || second.closeCount.Load() != 1 || third.closeCount.Load() != 0 || m.Reopens() != 2 {
+			t.Fatalf("opens = %d, closes = %d/%d, reopens = %d", opens.Load(), second.closeCount.Load(), third.closeCount.Load(), m.Reopens())
 		}
 	})
 }
@@ -419,43 +466,188 @@ func TestCloseWinsOverARefreshInProgress(t *testing.T) {
 	})
 }
 
-func TestARefreshGivesUpBoundedlyAndKeepsTheBackend(t *testing.T) {
+func TestARefreshIsSettledPerRequestAndARecheckNeverReopens(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first, second := fakeConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
 		var opens atomic.Int32
-		gate := make(chan struct{})
-		m, local, key := openLocal(t, reopenable(first, func(context.Context) (net.PacketConn, error) {
-			if opens.Add(1) <= refreshAttempts {
-				return nil, errors.New("association refused")
+		script := make(chan func() (net.PacketConn, error), 16)
+		// fail scripts one replacement's attempts; the channel closes as the last one runs.
+		fail := func(reason string) <-chan struct{} {
+			last := make(chan struct{})
+			for i := range refreshAttempts {
+				script <- func() (net.PacketConn, error) {
+					if i == refreshAttempts-1 {
+						close(last)
+					}
+					return nil, errors.New(reason)
+				}
 			}
-			<-gate
-			return second, nil
-		}))
-		unblock := sync.OnceFunc(func() { close(gate) })
-		t.Cleanup(unblock)
-		start := time.Now()
-		_, err := m.Refresh("l", 1, 1)
-		if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "association refused") {
-			t.Fatalf("refresh = %v", err)
+			return last
 		}
+		m, local, key := openLocal(t, reopenable(first, func(ctx context.Context) (net.PacketConn, error) {
+			opens.Add(1)
+			select {
+			case open := <-script:
+				return open()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}))
+		expectFailure := func(request uint64, reason string) {
+			t.Helper()
+			if b, err := m.Refresh("l", 1, request); b != 0 || err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("request %d = %d, %v; want %q", request, b, err, reason)
+			}
+		}
+
+		// A refresh that fails gives up after its attempts and keeps the
+		// backend, which still carries both directions.
+		fail("association refused")
+		start := time.Now()
+		expectFailure(1, "association refused")
 		if opens.Load() != refreshAttempts || time.Since(start) != 3*time.Second {
 			t.Fatalf("opens = %d after %v", opens.Load(), time.Since(start))
 		}
 		d1 := clientDatagram(1, false)
 		sendFrame(local, key, 40000, d1)
 		receivePacket(t, first, d1, "100.64.0.2:60000")
+		sendPacket(first, []byte("reply"), "100.64.0.2:60000")
+		receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
+		expectFailure(1, "association refused") // Repeated, not run again.
 
-		// An answer is due before the host's deadline even while the
-		// replacement keeps trying; asking again joins it.
+		// At its deadline the next request is still in progress: 0, no error.
 		start = time.Now()
-		if _, err := m.Refresh("l", 1, 2); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != refreshWait {
-			t.Fatalf("refresh = %v after %v", err, time.Since(start))
+		if b, err := m.Refresh("l", 1, 2); b != 0 || err != nil || time.Since(start) != refreshWait {
+			t.Fatalf("pending refresh = %d, %v after %v", b, err, time.Since(start))
 		}
-		result := refreshAsync(m, 1, 2)
+		// Its replacement fails later; checking again reports that failure
+		// and opens nothing.
+		<-fail("association timed out")
 		synctest.Wait()
+		if opens.Load() != 2*refreshAttempts {
+			t.Fatalf("opens = %d", opens.Load())
+		}
+		expectFailure(2, "association timed out")
+		for _, refused := range []struct{ backend, request uint64 }{{2, 2}, {1, 1}} {
+			if _, err := m.Refresh("l", refused.backend, refused.request); !errors.Is(err, ErrRefused) {
+				t.Fatalf("backend %d request %d: %v", refused.backend, refused.request, err)
+			}
+		}
+		if opens.Load() != 2*refreshAttempts {
+			t.Fatalf("a recheck opened again: %d", opens.Load())
+		}
+
+		// Only a newer request starts another replacement.
+		script <- func() (net.PacketConn, error) { return second, nil }
+		for range 2 {
+			if b, err := m.Refresh("l", 1, 3); b != 2 || err != nil {
+				t.Fatalf("request 3 = %d, %v", b, err)
+			}
+		}
+		if _, err := m.Refresh("l", 2, 3); !errors.Is(err, ErrRefused) || opens.Load() != 2*refreshAttempts+1 {
+			t.Fatalf("request 3 with another backend: %v; opens = %d", err, opens.Load())
+		}
+	})
+}
+
+func TestACancelledRefreshOpensNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var opens, returned atomic.Int32
+		network := reopenable(fakeConn("100.64.0.1:33000"), func(context.Context) (net.PacketConn, error) {
+			opens.Add(1)
+			return fakeConn("100.64.0.1:33001"), nil
+		})
+		network.Closed = func() { returned.Add(1) }
+		m, _, _ := openLocal(t, network)
+		m.mu.Lock()
+		s := m.relays["l"]
+		m.mu.Unlock()
+		entered, gate := make(chan struct{}), make(chan struct{})
+		s.hook = func(string) {
+			close(entered)
+			<-gate
+		}
+		unblock := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(unblock)
+
+		// The replacement is scheduled but has not opened when the relay closes.
+		result := refreshAsync(m, 1, 1)
+		<-entered
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- m.Close("l") }()
+		synctest.Wait()
+		if r := <-result; !errors.Is(r.err, ErrRefused) || returned.Load() != 0 {
+			t.Fatalf("refresh = %v; lease returns = %d", r.err, returned.Load())
+		}
 		unblock()
-		if r := <-result; r.err != nil || r.backend != 2 || opens.Load() != refreshAttempts+1 {
-			t.Fatalf("refresh = %d, %v; opens = %d", r.backend, r.err, opens.Load())
+		if err := <-closeDone; err != nil || opens.Load() != 0 || returned.Load() != 1 {
+			t.Fatalf("close = %v; opens = %d; lease returns = %d", err, opens.Load(), returned.Load())
+		}
+	})
+}
+
+func TestARefreshThatFindsItsTimeSpentOpensNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var opens atomic.Int32
+		m, _, _ := openLocal(t, reopenable(fakeConn("100.64.0.1:33000"), func(context.Context) (net.PacketConn, error) {
+			opens.Add(1)
+			return fakeConn("100.64.0.1:33001"), nil
+		}))
+		// The call is held up for its whole wait before it reaches the relay.
+		m.hook = func(string) { <-time.After(refreshWait) }
+		for range 2 {
+			if b, err := m.Refresh("l", 1, 1); b != 0 || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) {
+				t.Fatalf("late refresh = %d, %v", b, err)
+			}
+		}
+		m.hook = nil
+		if opens.Load() != 0 {
+			t.Fatalf("a late refresh opened %d sockets", opens.Load())
+		}
+		if b, err := m.Refresh("l", 1, 2); b != 2 || err != nil || opens.Load() != 1 {
+			t.Fatalf("next refresh = %d, %v; opens = %d", b, err, opens.Load())
+		}
+	})
+}
+
+func TestAFailedReadReleasesItsBackendBeforeTheBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := failingConn("100.64.0.1:33000"), fakeConn("100.64.0.1:33001")
+		opened := make(chan struct{})
+		var opens atomic.Int32
+		m, local, key := openLocal(t, reopenable(first, func(context.Context) (net.PacketConn, error) {
+			if opens.Add(1) == 1 {
+				close(opened)
+			}
+			return second, nil
+		}))
+		d1 := clientDatagram(1, false)
+		sendFrame(local, key, 40000, d1)
+		receivePacket(t, first.fakePacketConn, d1, "100.64.0.2:60000")
+
+		// The read fails while the association itself stays open.
+		start := time.Now()
+		close(first.fail)
+		synctest.Wait()
+		sendFrame(local, key, 40000, clientDatagram(2, false))
+		synctest.Wait()
+		if first.closeCount.Load() != 1 || first.wrote.Load() != 1 || opens.Load() != 0 || m.Dropped() != 1 {
+			t.Fatalf("before the backoff: closes = %d, writes = %d, opens = %d, drops = %d",
+				first.closeCount.Load(), first.wrote.Load(), opens.Load(), m.Dropped())
+		}
+		<-opened
+		synctest.Wait()
+		if time.Since(start) != reopenMin {
+			t.Fatalf("reopened after %v", time.Since(start))
+		}
+		d3 := clientDatagram(3, false)
+		sendFrame(local, key, 40000, d3)
+		receivePacket(t, second, d3, "100.64.0.2:60000")
+		sendPacket(second, []byte("reply"), "100.64.0.2:60000")
+		receivePacket(t, local, []byte("reply"), "127.0.0.1:40000")
+		if second.closeCount.Load() != 0 || first.closeCount.Load() != 1 || first.wrote.Load() != 1 || m.Reopens() != 1 {
+			t.Fatalf("closes = %d/%d, writes to the failed backend = %d, reopens = %d",
+				first.closeCount.Load(), second.closeCount.Load(), first.wrote.Load(), m.Reopens())
 		}
 	})
 }

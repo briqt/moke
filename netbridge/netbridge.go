@@ -236,11 +236,16 @@ func StartLocalRelay(id string, port int, localAuth []byte) error {
 // RefreshLocalRelay replaces the network-side socket or association of a relay
 // started with StartLocalRelay, for a backend that went silent while still
 // accepting sends. The loopback port, key and client stay. backend is the
-// sequence last seen (the first is 1); request numbers the refreshes of this
-// relay, so repeating one joins its replacement and an older one is refused. A
-// backend already replaced, also after a failed read, is not replaced again.
-// It returns the sequence of the backend in use; INVALID_ARGUMENT means the
-// request no longer applies and nothing was opened.
+// sequence last seen (the first is 1) and request numbers the refreshes of this
+// relay. The relay keeps the newest request and its outcome: asking again with
+// the same request and backend waits for or repeats that outcome and never
+// opens another socket; the same request with another backend, or an older
+// request, is refused. A backend already replaced, also after a failed read, is
+// not replaced again. It returns the sequence of the backend in use once
+// settled, or 0 while the replacement is still in progress (ask again with the
+// same request); an error means the request settled without a new backend, and
+// INVALID_ARGUMENT that it no longer applies and nothing was opened. The wait
+// is bounded from the call, not a guarantee for the whole call.
 func RefreshLocalRelay(id string, backend int64, request int64) (int64, error) {
 	return defaultBridge.refreshLocalUDPRelay(id, backend, request)
 }
