@@ -33,10 +33,10 @@ pub(crate) fn server_command(startup: Option<&str>, nonce: &str) -> Option<Strin
 }
 
 /// The session key. It is never printed and is dropped after use.
-pub(crate) struct MoshKey(String);
+pub(crate) struct MoshKey(pub(super) zeroize::Zeroizing<Vec<u8>>);
 impl MoshKey {
     pub(crate) fn expose(&self) -> &str {
-        &self.0
+        std::str::from_utf8(&self.0).expect("validated key")
     }
 }
 pub(crate) struct Connect {
@@ -44,31 +44,18 @@ pub(crate) struct Connect {
     pub(crate) key: MoshKey,
 }
 
-/// The first `MOSH CONNECT <port> <key>` with a port in range and a 22
-/// character key.
+/// A single complete line, including the canonical final base64 digit.
 pub(crate) fn parse_connect(output: &str) -> Option<Connect> {
-    const HEAD: &str = "MOSH CONNECT ";
-    let mut rest = output;
-    while let Some(at) = rest.find(HEAD) {
-        let tail = &rest[at + HEAD.len()..];
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=5).contains(&digits)
-            && tail.as_bytes().get(digits) == Some(&b' ')
-            && let Some(key) = tail.get(digits + 1..digits + 23)
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'+')
-            && let Ok(port) = tail[..digits].parse::<u16>()
-            && port != 0
-        {
-            return Some(Connect {
-                port,
-                key: MoshKey(key.into()),
-            });
-        }
-        rest = &rest[at + 1..];
+    let mut replies = output.split(['\r', '\n']).filter(|line| line.contains("MOSH CONNECT"));
+    let reply = replies.next()?.strip_prefix("MOSH CONNECT ")?;
+    if replies.next().is_some() { return None; }
+    let (port, key) = reply.split_once(' ')?;
+    if port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) ||
+        key.len() != 22 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'+') ||
+        !matches!(key.as_bytes()[21], b'A' | b'Q' | b'g' | b'w') {
+        return None;
     }
-    None
+    Some(Connect { port: port.parse().ok().filter(|p| *p != 0)?, key: MoshKey(zeroize::Zeroizing::new(key.as_bytes().to_vec())) })
 }
 
 /// The detached server's process ID from its diagnostics.
@@ -86,23 +73,8 @@ pub(crate) fn parse_pid(stderr: &str) -> Option<i32> {
     None
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Bootstrap {
-    /// The login shell cannot find the server program.
-    ServerMissing,
-    /// The server failed. `status` is positive or absent.
-    Exited {
-        status: Option<u32>,
-        diagnostics: String,
-    },
-}
-
-fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split("\r\n").flat_map(|l| l.split(['\n', '\r']))
-}
-
-fn missing(stderr: &str) -> bool {
-    let text = stderr.to_ascii_lowercase();
+pub(super) fn missing(stderr: &str) -> bool {
+    let text = zeroize::Zeroizing::new(stderr.to_ascii_lowercase());
     let at = |from: usize, word: &str| text[from..].starts_with(word).then(|| from + word.len());
     let spaces = |from: usize| {
         from + text[from..]
@@ -126,61 +98,6 @@ fn missing(stderr: &str) -> bool {
         });
         server || shell || unknown
     })
-}
-
-/// `None` for success. 127 is the shell's missing command status; csh
-/// reports 1, so its message is recognized too.
-pub(crate) fn classify(status: Option<u32>, stderr: &str) -> Option<Bootstrap> {
-    match status {
-        Some(0) => None,
-        Some(127) => Some(Bootstrap::ServerMissing),
-        _ if missing(stderr) => Some(Bootstrap::ServerMissing),
-        _ => Some(Bootstrap::Exited {
-            status,
-            diagnostics: diagnostics(stderr),
-        }),
-    }
-}
-
-/// Whether a line may carry a session key: `MOSH` then `CONNECT` in any
-/// case, with only spaces or tabs between them, anywhere in the line.
-fn may_carry_key(line: &str) -> bool {
-    let upper = line.to_ascii_uppercase();
-    upper.match_indices("MOSH").any(|(at, mark)| {
-        let rest = &upper[at + mark.len()..];
-        let gap = rest.trim_start_matches([' ', '\t']);
-        gap.len() < rest.len() && gap.starts_with("CONNECT")
-    })
-}
-
-/// The last nonblank lines, bounded. Login scripts may print a lot before the
-/// cause. A line that may carry the session key never appears, whichever
-/// stream it came on and however malformed it is.
-pub(crate) fn diagnostics(text: &str) -> String {
-    const LINES: usize = 6;
-    const CHARS: usize = 600;
-    let kept: Vec<&str> = lines(text)
-        .map(str::trim_end)
-        .filter(|l| !l.trim().is_empty())
-        .filter(|l| !may_carry_key(l))
-        .collect();
-    let joined = kept[kept.len().saturating_sub(LINES)..].join("\n");
-    let count = joined.chars().count();
-    if count <= CHARS {
-        joined
-    } else {
-        let tail: String = joined.chars().skip(count - CHARS).collect();
-        format!("…{tail}")
-    }
-}
-
-/// What a bootstrap printed when its reply did not parse: both streams.
-pub(crate) fn unparsed(stdout: &str, stderr: &str) -> String {
-    let both: Vec<&str> = [stdout, stderr]
-        .into_iter()
-        .filter(|s| !s.trim().is_empty())
-        .collect();
-    diagnostics(&both.join("\n"))
 }
 
 /// A process ID alone never authorizes a cleanup.

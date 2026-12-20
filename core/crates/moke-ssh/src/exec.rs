@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use russh::{Channel, ChannelMsg, client};
 use tokio::time::timeout;
+use zeroize::Zeroizing;
 
 use crate::runtime::SshExecutor;
 use crate::session::Stop;
@@ -26,7 +27,7 @@ pub enum ExecOutcome {
 }
 
 /// Keep draining after overflow: an unread channel can stall all channels on this connection.
-struct Output(Option<Vec<u8>>);
+struct Output(Option<Zeroizing<Vec<u8>>>);
 
 impl Output {
     fn append(&mut self, data: &[u8]) {
@@ -40,7 +41,12 @@ impl Output {
     }
 
     fn text(self) -> Option<String> {
-        self.0.and_then(|bytes| String::from_utf8(bytes).ok())
+        self.0
+            .and_then(|mut bytes| String::from_utf8(std::mem::take(&mut *bytes)).ok())
+    }
+
+    fn sensitive(&self) -> Option<&str> {
+        std::str::from_utf8(self.0.as_ref()?).ok()
     }
 }
 
@@ -71,6 +77,44 @@ impl ExecChannel {
         limit: Duration,
         read_stderr: bool,
     ) -> Result<ExecOutcome, SshError> {
+        Ok(self
+            .run_with(
+                command,
+                limit,
+                read_stderr,
+                false,
+                |exit_status, stdout, stderr| ExecOutcome::Closed {
+                    exit_status,
+                    stdout: stdout.text(),
+                    stderr: stderr.text(),
+                },
+            )
+            .await?
+            .unwrap_or(ExecOutcome::StillOpen))
+    }
+
+    /// Parse sensitive command output by reference. The buffers are wiped on
+    /// every exit, including overflow, invalid text, cancellation and timeout.
+    pub async fn run_sensitive<T>(
+        &self,
+        command: &str,
+        limit: Duration,
+        parse: impl FnOnce(Option<u32>, Option<&str>, Option<&str>) -> T,
+    ) -> Result<Option<T>, SshError> {
+        self.run_with(command, limit, true, true, |status, out, err| {
+            parse(status, out.sensitive(), err.sensitive())
+        })
+        .await
+    }
+
+    async fn run_with<T>(
+        &self,
+        command: &str,
+        limit: Duration,
+        read_stderr: bool,
+        sensitive: bool,
+        finish: impl FnOnce(Option<u32>, Output, Output) -> T,
+    ) -> Result<Option<T>, SshError> {
         if self.closed.stopped() || self.connection.stopped() {
             return Err(SshError::Cancelled);
         }
@@ -81,11 +125,11 @@ impl ExecChannel {
             biased;
             _ = self.connection.cancelled() => Err(SshError::Cancelled),
             _ = self.closed.cancelled() => Err(SshError::Cancelled),
-            outcome = timeout(limit, collect(&mut channel, command, read_stderr)) => {
-                outcome.unwrap_or(Ok(ExecOutcome::StillOpen))
+            outcome = timeout(limit, collect(&mut channel, command, read_stderr, sensitive)) => {
+                outcome.map_or(Ok(None), |r| r.map(|(status, out, err)| Some(finish(status, out, err))))
             }
         };
-        if !matches!(result, Ok(ExecOutcome::Closed { .. })) {
+        if !matches!(result, Ok(Some(_))) {
             close_channel(&self.executor, channel);
         }
         result
@@ -120,10 +164,13 @@ async fn collect(
     channel: &mut Channel<client::Msg>,
     command: &str,
     read_stderr: bool,
-) -> Result<ExecOutcome, SshError> {
+    sensitive: bool,
+) -> Result<(Option<u32>, Output, Output), SshError> {
     channel.exec(true, command).await?;
-    let mut stdout = Output(Some(Vec::new()));
-    let mut stderr = Output(read_stderr.then(Vec::new));
+    // The bounded sensitive buffers never leave a former allocation behind.
+    let buffer = || Zeroizing::new(Vec::with_capacity(if sensitive { OUTPUT_LIMIT } else { 0 }));
+    let mut stdout = Output(Some(buffer()));
+    let mut stderr = Output(read_stderr.then(buffer));
     let mut status = None;
     while let Some(msg) = channel.wait().await {
         match msg {
@@ -132,11 +179,7 @@ async fn collect(
             ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
             ChannelMsg::Failure => return Err(SshError::protocol("exec request refused")),
             ChannelMsg::Close => {
-                return Ok(ExecOutcome::Closed {
-                    exit_status: status,
-                    stdout: stdout.text(),
-                    stderr: stderr.text(),
-                });
+                return Ok((status, stdout, stderr));
             }
             _ => {}
         }
@@ -153,13 +196,13 @@ mod tests {
 
     #[test]
     fn output_is_all_or_nothing_and_can_span_utf8_boundaries() {
-        let mut out = Output(Some(vec![b'x'; OUTPUT_LIMIT - 2]));
+        let mut out = Output(Some(Zeroizing::new(vec![b'x'; OUTPUT_LIMIT - 2])));
         out.append(&[0xc3]);
         out.append(&[0xa9]);
         let text = out.text().unwrap();
         assert_eq!(text.len(), OUTPUT_LIMIT);
         assert!(text.ends_with('é'));
-        let mut out = Output(Some(vec![b'x'; OUTPUT_LIMIT]));
+        let mut out = Output(Some(Zeroizing::new(vec![b'x'; OUTPUT_LIMIT])));
         out.append(b"y");
         out.append(b"z");
         assert_eq!(out.text(), None);
@@ -171,7 +214,7 @@ mod tests {
             vec![0xed, 0xa0, 0x80],
             vec![0xf4, 0x90, 0x80, 0x80],
         ] {
-            assert_eq!(Output(Some(invalid)).text(), None);
+            assert_eq!(Output(Some(Zeroizing::new(invalid))).text(), None);
         }
     }
 }

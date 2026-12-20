@@ -381,35 +381,22 @@ struct Start {
 }
 
 /// What a finished bootstrap hands back to the attempt.
-#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Booted {
-    Server { stdout: String, stderr: String },
+    Server(remote::Connect),
     Missing,
     Timeout,
-    Failed { diagnostics: String, status: Option<u32> },
+    Failed(Option<u32>),
 }
 
-/// Classifies a finished bootstrap. The detached server's process ID comes
-/// back whatever the classification says, so a server that started under a
-/// failing command can still be proven and ended.
-fn finished(
-    status: Option<u32>,
-    stdout: Option<String>,
-    stderr: Option<String>,
-) -> (Booted, Option<i32>) {
-    let stdout = stdout.unwrap_or_default();
-    let stderr = stderr.unwrap_or_default();
-    let pid = remote::parse_pid(&stderr);
-    let result = match remote::classify(status, &stderr) {
-        Some(remote::Bootstrap::ServerMissing) => Booted::Missing,
-        Some(remote::Bootstrap::Exited {
-            status,
-            diagnostics,
-        }) => Booted::Failed {
-            diagnostics,
-            status,
-        },
-        None => Booted::Server { stdout, stderr },
+/// Keep identity evidence even on failure. Neither stream can serve as
+/// diagnostic text: even a partial line may contain session material.
+fn finished(status: Option<u32>, stdout: Option<&str>, stderr: Option<&str>) -> (Booted, Option<i32>) {
+    let pid = stderr.and_then(remote::parse_pid);
+    let result = match status {
+        Some(0) => stdout.and_then(remote::parse_connect).map(Booted::Server).unwrap_or(Booted::Failed(None)),
+        Some(127) => Booted::Missing,
+        _ if stderr.is_some_and(remote::missing) => Booted::Missing,
+        _ => Booted::Failed(status),
     };
     (result, pid)
 }
@@ -430,7 +417,7 @@ async fn conclude<R, C>(
     waiting: &mut Option<oneshot::Sender<Booted>>,
 ) -> (Booted, Option<remote::Identity>, tokio::time::Instant)
 where
-    R: Future<Output = Result<ExecOutcome, SshError>>,
+    R: Future<Output = Result<Option<(Booted, Option<i32>)>, SshError>>,
     C: Future<Output = Option<String>>,
 {
     let run = run(LATE);
@@ -447,15 +434,10 @@ where
     };
     let now = tokio::time::Instant::now();
     let budget = now + PROOF;
-    let Ok(ExecOutcome::Closed {
-        exit_status,
-        stdout,
-        stderr,
-    }) = outcome
+    let Ok(Some((result, pid))) = outcome
     else {
         return (Booted::Timeout, None, budget);
     };
-    let (result, pid) = finished(exit_status, stdout, stderr);
     let waited = waiting.as_ref().is_some_and(|reply| !reply.is_closed());
     let by = if waited { now + slot::COMMAND } else { budget };
     // The identity is proven on this connection even when the bootstrap
@@ -645,7 +627,7 @@ impl Start {
             let mut waiting = Some(reply);
             let on = &route;
             let (result, identity, budget) = conclude(
-                |limit| channel.run(&script, limit, true),
+                |limit| channel.run_sensitive(&script, limit, finished),
                 move |capture, by| async move {
                     #[cfg(test)]
                     Hooks::count(&hooks.captures);
@@ -666,24 +648,17 @@ impl Start {
             cell.report(Event::BootstrapDone);
         });
         let booted = booted.await.map_err(|_| SshError::Cancelled)?;
-        let (stdout, stderr) = match booted {
-            Booted::Server { stdout, stderr } => (stdout, stderr),
+        let server = match booted {
+            Booted::Server(server) => server,
             Booted::Missing => {
                 return Err(failed("MoshServerMissing", text.server_missing.clone()).await);
             }
             Booted::Timeout => {
                 return Err(failed("MoshTimeout", text.bootstrap_timeout.clone()).await);
             }
-            Booted::Failed {
-                diagnostics,
-                status,
-            } => {
-                return Err(failed("MoshUnparsed", text.unparsed(&diagnostics, status)).await);
+            Booted::Failed(status) => {
+                return Err(failed("MoshUnparsed", text.unparsed("", status)).await);
             }
-        };
-        let Some(server) = remote::parse_connect(&stdout) else {
-            let diagnostics = remote::unparsed(&stdout, &stderr);
-            return Err(failed("MoshUnparsed", text.unparsed(&diagnostics, None)).await);
         };
         if let Some((resource, _)) = relay {
             platform

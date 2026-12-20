@@ -35,13 +35,13 @@ fn the_server_command_marks_the_instance_before_any_child_command() {
 
 #[test]
 fn only_a_complete_connect_line_with_a_port_in_range_is_accepted() {
-    let key = "AbCdEfGhIjKlMnOpQrSt+/";
+    let key = "AbCdEfGhIjKlMnOpQrSt+Q";
     let parsed = |text: &str| parse_connect(text).map(|c| (c.port, c.key.expose().to_string()));
     assert_eq!(
         parsed(&format!("motd\r\nMOSH CONNECT 60001 {key}\r\n")),
         Some((60001, key.into()))
     );
-    assert_eq!(parsed(&format!("MOSH CONNECT 65535 {key}x")), Some((65535, key.into())));
+    assert!(parsed(&format!("MOSH CONNECT 65535 {key}x")).is_none());
     for bad in [
         format!("MOSH CONNECT 0 {key}"),
         format!("MOSH CONNECT 65536 {key}"),
@@ -52,10 +52,9 @@ fn only_a_complete_connect_line_with_a_port_in_range_is_accepted() {
     ] {
         assert_eq!(parsed(&bad), None, "{bad}");
     }
-    assert_eq!(
-        parsed(&format!("MOSH CONNECT 7 short\nMOSH CONNECT 60002 {key}")),
-        Some((60002, key.into()))
-    );
+    assert!(parsed(&format!("MOSH CONNECT 7 short\nMOSH CONNECT 60002 {key}")).is_none());
+    assert!(parsed(&format!("prefix MOSH CONNECT 22 {key}")).is_none());
+    assert!(parsed("MOSH CONNECT 7 AAAAAAAAAAAAAAAAAAAAAB").is_none());
     let stderr = "\nmosh-server (mosh 1.4.0) [build mosh 1.4.0]\n\n[mosh-server detached, pid = 1288049]\n";
     assert_eq!(parse_pid(stderr), Some(1288049));
     assert_eq!(parse_pid("[mosh-server detached, pid = 1]"), None);
@@ -74,27 +73,8 @@ fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
         (Some(127), ""),
         (None, "fish: Unknown command: 'mosh-server'"),
     ] {
-        assert_eq!(classify(status, stderr), Some(Bootstrap::ServerMissing), "{stderr}");
+        assert!(matches!(super::finished(status,None,Some(stderr)).0, super::Booted::Missing));
     }
-    assert_eq!(classify(Some(0), "[mosh-server detached, pid = 42]"), None);
-    let noisy = (1..=20).map(|i| format!("motd line {i}\n")).collect::<String>()
-        + "mosh-server needs a UTF-8 native locale to run.\n\n";
-    let Some(Bootstrap::Exited { status, diagnostics }) = classify(Some(1), &noisy) else {
-        panic!()
-    };
-    assert_eq!(status, Some(1));
-    assert!(diagnostics.ends_with("mosh-server needs a UTF-8 native locale to run."));
-    assert_eq!(diagnostics.lines().count(), 6);
-    assert_eq!(
-        classify(None, ""),
-        Some(Bootstrap::Exited {
-            status: None,
-            diagnostics: String::new()
-        })
-    );
-    assert!(super::remote::diagnostics(&"x".repeat(2000)).chars().count() <= 601);
-    assert_eq!(super::remote::diagnostics("a\r\n\r\nb\rc  \n"), "a\nb\nc");
-
     let text = MoshText {
         unparsed: "unparsed".into(),
         server_exit_status: "status {code}".into(),
@@ -110,56 +90,26 @@ fn bootstrap_failures_tell_a_missing_server_from_its_own_errors() {
 #[test]
 fn a_line_that_may_carry_the_session_key_never_reaches_a_diagnostic() {
     const KEY: &str = "SECRETsecretSECRET0123";
-    // On the wrong stream with a failing status.
-    let stderr = format!("motd\nMOSH CONNECT 60001 {KEY}\n[mosh-server detached, pid = 42]\nwrapper failed\n");
-    let Some(Bootstrap::Exited { diagnostics, .. }) = classify(Some(1), &stderr) else {
-        panic!()
-    };
-    assert!(!diagnostics.contains(KEY), "{diagnostics}");
-    assert!(diagnostics.ends_with("wrapper failed"), "{diagnostics}");
-    assert_eq!(diagnostics.lines().count(), 3);
-    // Malformed, so the reply did not parse, and joined with the other stream.
-    for line in [
-        format!("MOSH CONNECT 0 {KEY}"),
-        format!("prefix mosh connect 60001 {KEY}x"),
-        format!("MOSH CONNECT 60001 {}", &KEY[..10]),
-        format!("MOSH  CONNECT 60001 {KEY}"),
-        format!("MOSH\tCONNECT 60001 {KEY}"),
-        format!("server: Mosh \t Connect 60001 {KEY}"),
-    ] {
-        assert!(parse_connect(&line).is_none());
-        // The reply on standard output did not parse.
-        let shown = super::remote::unparsed(&format!("{line}\r\n"), "stderr text");
-        assert_eq!(shown, "stderr text", "{line:?}");
-        // The same line on standard error of a failing start.
-        let Some(Bootstrap::Exited { diagnostics, .. }) =
-            classify(Some(1), &format!("motd\n{line}\nwrapper failed"))
-        else {
-            panic!()
-        };
-        assert_eq!(diagnostics, "motd\nwrapper failed", "{line:?}");
+    for status in [Some(0), Some(1), None] {
+        let stderr = format!("{KEY}\n[mosh-server detached, pid = 4321]\n");
+        let (result, pid) = super::finished(status, Some("MOSH CONNECT 22 truncated"), Some(&stderr));
+        assert!(matches!(result, super::Booted::Failed(_)));
+        assert_eq!(pid, Some(4321));
     }
-    // Marks not separated by blanks alone stay.
-    let kept = super::remote::diagnostics("MOSH: CONNECT failed\nmosh-connect");
-    assert_eq!(kept, "MOSH: CONNECT failed\nmosh-connect");
 }
 
 #[test]
 fn a_detached_server_is_reported_for_capture_whatever_the_bootstrap_status() {
     use super::{Booted, finished};
-    let detached = || Some("[mosh-server detached, pid = 4321]\n".to_string());
-    let connect = || Some("MOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA\n".to_string());
-    // Closed without an exit status, or a later command in the start line failed.
+    let detached = Some("[mosh-server detached, pid = 4321]\n");
+    let connect = Some("MOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA\n");
     for status in [None, Some(1)] {
-        let (result, pid) = finished(status, connect(), detached());
-        assert!(matches!(result, Booted::Failed { .. }), "{result:?}");
+        let (result, pid) = finished(status, connect, detached);
+        assert!(matches!(result, Booted::Failed(_)));
         assert_eq!(pid, Some(4321));
     }
-    let (result, pid) = finished(Some(0), connect(), detached());
-    assert!(matches!(result, Booted::Server { .. }), "{result:?}");
-    assert_eq!(pid, Some(4321));
-    let missing = Some("sh: mosh-server: not found\n".to_string());
-    assert_eq!(finished(Some(127), None, missing), (Booted::Missing, None));
+    assert!(matches!(finished(Some(0), connect, detached), (Booted::Server(_),Some(4321))));
+    assert!(matches!(finished(Some(127), None, None), (Booted::Missing,None)));
 }
 
 #[test]
@@ -486,7 +436,7 @@ mod bootstrap {
     use super::super::{BOOTSTRAP, Booted, LATE, PROOF, conclude};
     use super::*;
     use crate::session::Io;
-    use moke_ssh::{ExecOutcome, SshError};
+    use moke_ssh::SshError;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -501,15 +451,11 @@ mod bootstrap {
 
     /// A channel whose login shell detaches the server `after` the exec,
     /// unless the channel's own limit closes it first.
-    async fn channel(after: Duration, limit: Duration) -> Result<ExecOutcome, SshError> {
+    async fn channel(after: Duration, limit: Duration) -> Result<Option<(Booted,Option<i32>)>, SshError> {
         if timeout(limit, sleep(after)).await.is_err() {
-            return Ok(ExecOutcome::StillOpen);
+            return Ok(None);
         }
-        Ok(ExecOutcome::Closed {
-            exit_status: Some(0),
-            stdout: Some(format!("MOSH CONNECT 60001 {KEY}\n")),
-            stderr: Some(format!("[mosh-server detached, pid = {PID}]\n")),
-        })
+        Ok(Some(super::super::finished(Some(0),Some(&format!("MOSH CONNECT 60001 {KEY}\n")),Some(&format!("[mosh-server detached, pid = {PID}]\n")))))
     }
 
     struct Followed {
@@ -579,27 +525,20 @@ mod bootstrap {
         // The attempt times out on time; the channel is followed to the server.
         let late = follow(Duration::from_secs(20), Duration::ZERO, false).await;
         assert_eq!(late.identity, Some(proven()));
-        assert!(
-            matches!(late.result, Booted::Server { .. }),
-            "{:?}",
-            late.result
-        );
+        assert!(matches!(late.result, Booted::Server(_)));
         assert_eq!(late.ended, Duration::from_secs(20));
-        assert_eq!(late.heard, Some((Booted::Timeout, BOOTSTRAP)));
+        assert!(matches!(late.heard, Some((Booted::Timeout, BOOTSTRAP))));
         // So the guard of the abandoned attempt ends that server.
         let (_, effects) = abandoned(late.identity);
         assert_eq!(effects, vec![Effect::Cleanup(proven())]);
         // Past the bound, the channel is closed and nothing can be proven.
         let lost = follow(LATE + Duration::from_secs(1), Duration::ZERO, false).await;
-        assert_eq!(lost.heard, Some((Booted::Timeout, BOOTSTRAP)));
-        assert_eq!(
-            (lost.result, lost.identity, lost.ended),
-            (Booted::Timeout, None, LATE)
-        );
+        assert!(matches!(lost.heard, Some((Booted::Timeout, BOOTSTRAP))));
+        assert!(matches!((lost.result,lost.identity,lost.ended),(Booted::Timeout,None,LATE)));
         // On time, the reply is left to the caller, which sends it after the proof.
         let prompt = follow(Duration::from_secs(1), Duration::ZERO, false).await;
-        assert_eq!(prompt.heard, None);
-        assert!(matches!(prompt.result, Booted::Server { .. }));
+        assert!(prompt.heard.is_none());
+        assert!(matches!(prompt.result, Booted::Server(_)));
         assert_eq!(
             (prompt.identity, prompt.ended),
             (Some(proven()), Duration::from_secs(1))
@@ -650,7 +589,7 @@ mod bootstrap {
         let begin = Instant::now();
         // Starting the server, proving it and ending it each take 12 s.
         let late = follow(SLOW, SLOW, false).await;
-        assert_eq!(late.heard, Some((Booted::Timeout, BOOTSTRAP)));
+        assert!(matches!(late.heard, Some((Booted::Timeout, BOOTSTRAP))));
         assert_eq!(late.identity, Some(proven()));
         assert_eq!(late.ended, 2 * SLOW);
         assert_eq!(late.budget, begin + SLOW + PROOF);
