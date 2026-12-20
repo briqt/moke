@@ -10,6 +10,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.R
 import com.briqt.moke.localized
 import com.briqt.moke.terminal.sftp.EnqueueResult
+import com.briqt.moke.terminal.sftp.fileRoute
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeySummary
 import com.briqt.moke.data.NetworkSummary
@@ -1011,13 +1012,25 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, FilesSort.NAME)
 
     /** 打开文件页；[from] 非空时尝试以该会话当前目录为起点。 */
-    fun openFiles(host: HostSummary, from: TermSession? = null) {
+    fun openFiles(host: HostSummary, from: TermSession? = null) = openFilePage(host, from, false)
+
+    private var openingFiles: kotlinx.coroutines.Job? = null
+
+    private fun openFilePage(host: HostSummary, from: TermSession?, selectRecent: Boolean) {
         if (host.isTelnet) return
-        invalidateUploadSelection()
-        val route = routeOf(host.id)
-        val ok = route as? Route.Ok
-        val epoch = sessions.networkEpoch(ok?.network?.id)
-        filesController.open(ok?.host ?: host, ok?.jump, ok?.network, from, route.refusalText(getApplication()), route.recovery, epoch)
+        closeFiles()
+        openingFiles = viewModelScope.launch {
+            val saved = application.fileRoute(host.id)
+            currentCoroutineContext().ensureActive()
+            val route = saved.route
+            val ok = route as? Route.Ok
+            val source = if (selectRecent && ok != null) {
+                val stamp = com.briqt.moke.data.TmuxTargetStamp.of(ok.host, ok.jump, ok.network)
+                selectHostCwdSession(sessions.sessions.value, stamp, saved.epoch)
+            } else from
+            filesController.open(ok?.host ?: host, ok?.jump, ok?.network, source, route.refusalText(getApplication()),
+                route.recovery, saved.epoch, saved.root)
+        }
     }
 
     internal fun canPreviewPath(ts: TermSession): Boolean = sessions.previewRoute(ts, routeOf(ts.host.id)) != null
@@ -1060,43 +1073,39 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         ts: TermSession, path: String, retry: Boolean = false, stillVisible: () -> Boolean,
     ): Boolean {
         if (!path.startsWith('/') || path.startsWith("//")) return false
-        val saved = sessions.storedRouteOf(ts.host.id)
+        val saved = application.fileRoute(ts.host.id)
         val route = sessions.previewRoute(ts, saved.route, saved.epoch) ?: return false
-        if (!stillVisible()) return false
+        if (!stillVisible() || route.network != null && ts.fileBinding != saved.root) return false
         if (retry) {
             val viewer = fileViewerState.value
             if (!viewer.active || viewer.path != path || viewer.loading || viewer.saving ||
                 filesController.terminalPreviewSessionId != ts.id) return false
-            filesController.resume(route.host, route.jump, route.network, networkEpoch = ts.scopeKey.networkEpoch)
+            filesController.resume(route.host, route.jump, route.network, networkEpoch = saved.epoch, binding = saved.root)
             filesController.retryViewer()
         } else {
             invalidateUploadSelection()
+            openingFiles?.cancel()
             filesController.openTerminalViewer(ts, route, path)
         }
         return true
     }
 
     /** 从连接列表打开文件页：自动从同目标存活会话选取最近活动目录提示，不绑定终端回写入口。 */
-    fun openHostFiles(host: HostSummary) {
-        if (host.isTelnet) return
-        invalidateUploadSelection()
-        val route = routeOf(host.id)
-        val ok = route as? Route.Ok
-        val epoch = sessions.networkEpoch(ok?.network?.id)
-        val cwdFrom = if (ok != null) {
-            val stamp = com.briqt.moke.data.TmuxTargetStamp.of(ok.host, ok.jump, ok.network)
-            selectHostCwdSession(sessions.sessions.value, stamp, epoch)
-        } else null
-        filesController.open(ok?.host ?: host, ok?.jump, ok?.network, cwdFrom, route.refusalText(getApplication()), route.recovery, epoch)
-    }
+    fun openHostFiles(host: HostSummary) = openFilePage(host, null, true)
 
     private fun invalidateUploadSelection() {
         pendingUploadTarget = null
         _uploadConflict.value = null
     }
-    fun closeFiles() { invalidateUploadSelection(); filesController.close() }
+    fun closeFiles() {
+        openingFiles?.cancel()
+        openingFiles = null
+        invalidateUploadSelection()
+        filesController.close()
+    }
     suspend fun filesPauseForRecovery(networkId: String? = null): Boolean {
         invalidateUploadSelection()
+        openingFiles?.cancel()
         val ready = filesController.pauseForRecovery(networkId = networkId)
         if (!ready) _networkNotice.value = str(R.string.files_recovery_pending)
         return ready
@@ -1110,26 +1119,26 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val host = before.host ?: return@launch
         if (auto && !filesController.canAutoRefresh) return@launch
         val target = if (auto) filesController.captureUploadTarget() else null
-        val saved = sessions.storedRouteOf(host.id)
+        val saved = application.fileRoute(host.id)
         val route = saved.route
         if (filesState.value !== before) return@launch
         if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
         val ok = route as? Route.Ok
         val epoch = saved.epoch
-        filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
+        filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root)
     }
 
     suspend fun filesResumeForRecovery(hostId: String): Boolean {
         if (filesController.terminalPreviewSessionId != null) return false
         val before = filesState.value
         val host = before.host?.takeIf { it.id == hostId } ?: return false
-        val saved = sessions.storedRouteOf(hostId)
+        val saved = application.fileRoute(hostId)
         val route = saved.route
         currentCoroutineContext().ensureActive()
         if (filesState.value !== before) return false
         val ok = route as? Route.Ok
         val epoch = saved.epoch
-        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
+        filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch, saved.root)
         return true
     }
 

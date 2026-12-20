@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import android.content.Context
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.PreviewMode
 import com.briqt.moke.core.uniffi.PreviewTextKind
 import com.briqt.moke.core.uniffi.SaveReason
@@ -159,6 +160,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         val refusal: String?,
         val recovery: NetworkRecovery?,
         val networkEpoch: Long = 0L,
+        val binding: OperationId? = null,
     ) {
         val destination = UploadDestination.from(host, jump, network)
         val targetStamp: String = TmuxTargetStamp.of(host, jump, network)
@@ -173,17 +175,17 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun open(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, from: TermSession?,
         refusal: String? = null, refusalRecovery: NetworkRecovery? = null,
-        networkEpoch: Long = 0L,
+        networkEpoch: Long = 0L, binding: OperationId? = null,
     ) {
         close()
         cwdSource = from
-        connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch), from, preserve = false)
+        connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding), from, preserve = false)
     }
 
     /** Caller resolves the route again before retrying; never silently reuse a deleted network. */
     fun retry(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
-        refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L,
+        refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L, binding: OperationId? = null,
     ) {
         // A directory refresh may finish after navigation to a terminal preview.
         if (terminalPreviewSessionId != null) return
@@ -191,17 +193,17 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         if (!preserve) cwdSource = null
         val retryFrom = if (preserve && _state.value.path.isBlank()) cwdSource else null
         disconnect()
-        connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch), retryFrom, preserve)
+        connect(Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding), retryFrom, preserve)
     }
 
     /** Reattach after returning from recovery, without replaying listing or any failed operation. */
     fun resume(
         host: HostSummary, jumpHost: HostSummary?, network: NetworkSummary?, refusal: String? = null,
-        refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L,
+        refusalRecovery: NetworkRecovery? = null, networkEpoch: Long = 0L, binding: OperationId? = null,
     ) {
         val previous = _state.value
         if (previous.host?.id != host.id) return
-        val config = Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch)
+        val config = Configuration(host, jumpHost, network, refusal, refusalRecovery, networkEpoch, binding)
         val reconnect = _viewerState.value.recovery?.kind == RecoveryKind.RETRY
         if (!reconnect && configuration == config && work.isAttached()) return
         disconnect()
@@ -212,7 +214,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     fun openTerminalViewer(source: TermSession, route: Route.Ok, path: String) {
         close()
         terminalPreviewSessionId = source.id
-        bind(Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch), FilesUiState(), loading = false)
+        bind(Configuration(route.host, route.jump, route.network, null, null, source.scopeKey.networkEpoch, source.fileBinding), FilesUiState(), loading = false)
         openViewerPath(path, path.trimEnd('/').substringAfterLast('/'))
     }
 
@@ -224,7 +226,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
             loginNetwork = config.recovery?.takeIf { config.refusal != null && it.kind == RecoveryKind.LOGIN_NETWORK }?.network,
         )
         if (config.refusal != null) return null
-        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch))
+        val ticket = work.attach(KernelFiles(config.host, config.jump, appContext, config.network, config.networkEpoch, config.binding))
         work.commit(ticket) { _state.update { it.copy(browsingActive = true) } }
         return ticket
     }

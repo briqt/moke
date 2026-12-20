@@ -53,6 +53,17 @@ class TransferStoreAdapterTest {
         }
     }
 
+    @Test(timeout = 10_000)
+    fun aStoppedWriterDoesNotReopenForALateFirstRead(): Unit = runBlocking {
+        withTimeout(5_000) {
+            val gate = CompletableDeferred<Unit>()
+            val adapter = TransferStoreAdapter(Store(), TransferTestStrings) { gate.await() }
+            val late = async(start = CoroutineStart.UNDISPATCHED) { adapter.answer(TransferCall.Restore(1u)) }
+            try { adapter.seal() } finally { gate.complete(Unit) }
+            assertEquals(HostAnswer.Failed, late.await())
+        }
+    }
+
     private fun write(run: ULong, seq: ULong) =
         TransferCall.Checkpoint(run, seq, listOf(testRow("row-$seq").row()))
 

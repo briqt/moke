@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** The storage root, effective network (including a jump) and epoch come from one read. */
 internal class FileRoute(val root: OperationId, val route: Route, val binding: ConnectionBinding?) {
+    val epoch = binding?.networkEpoch ?: 0L
     val stamp = binding?.let { b -> b.route.network?.let { TransferStamp(root, it.id, b.networkEpoch.toULong()) } }
     val target = binding?.route?.let { EffectiveTarget(it.host.routeSpec(), it.jump?.routeSpec(), it.network?.routeSpec()) }
 }

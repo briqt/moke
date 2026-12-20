@@ -58,12 +58,13 @@ internal class KernelFiles(
     context: Context,
     network: NetworkSummary? = null,
     expectedEpoch: Long? = null,
+    storageRoot: com.briqt.moke.core.uniffi.OperationId? = null,
     private val dialsDrained: suspend (String) -> Boolean = { network == null || fileDialsDrained(it) },
 ) : Closeable {
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
-    private val expectedBinding = app.sessions.fileBinding()
-    private val resolveBeforeAdmission = expectedEpoch != null
+    private val expectedBinding = storageRoot ?: app.sessions.fileBinding()
+    private val resolveBeforeAdmission = expectedEpoch != null && storageRoot == null
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
     internal val networkId = network?.id
     /** The attempt of the admitted root, or the one the next admission uses. */

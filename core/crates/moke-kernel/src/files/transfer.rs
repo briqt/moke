@@ -107,6 +107,7 @@ pub struct Transfers {
     root: OperationId,
     pub run: u64,
     finished: watch::Sender<bool>,
+    bulk: Owner,
 }
 impl Transfers {
     pub fn start(kernel: &'static Kernel, root: OperationId) -> Option<Arc<Self>> {
@@ -116,6 +117,7 @@ impl Transfers {
             root,
             run,
             finished: watch::Sender::new(false),
+            bulk: Owner::default(),
         });
         let worker = this.clone();
         kernel.handle().spawn(async move {
@@ -126,7 +128,47 @@ impl Transfers {
     }
     pub async fn stop(&self) {
         self.kernel.files.stop_queue(self.run);
+        self.bulk.revoke();
         let _ = self.finished.subscribe().wait_for(|v| *v).await;
+    }
+    /// Keep large restores, checkpoint copies and foreign projections off
+    /// the runtime workers. Never hold the admission lock while awaiting a slot.
+    pub async fn rows<T: Send + 'static>(
+        &self,
+        incoming: usize,
+        work: impl FnOnce(&Registry, u64) -> T + Send + 'static,
+    ) -> Option<T> {
+        let kernel = self.kernel;
+        let run = self.run;
+        let owner = self.bulk.clone();
+        kernel
+            .handle()
+            .spawn(async move {
+                let count = kernel.files.book.lock().unwrap().queue.entries.len();
+                if count.saturating_add(incoming) <= 1024 {
+                    return Some(work(&kernel.files, run));
+                }
+                loop {
+                    if owner.phase() != Phase::Open {
+                        return None;
+                    }
+                    if let Ok(permit) = kernel.pools.acquire(Work::Cpu, &owner).await {
+                        return tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            work(&kernel.files, run)
+                        })
+                        .await
+                        .ok();
+                    }
+                    tokio::select! {
+                        _=owner.cancelled()=>return None,
+                        _=tokio::time::sleep(crate::platform::RETRY)=>(),
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten()
     }
     async fn checkpoints(&self) {
         let registry = &self.kernel.files;
@@ -134,23 +176,28 @@ impl Transfers {
         let mut delay = Duration::from_millis(500);
         loop {
             signal.borrow_and_update();
-            let (request, retry) = {
-                let book = registry.book.lock().unwrap();
-                let q = &book.queue;
-                if !q.live(self.run) {
-                    return;
-                }
-                let call = if matches!(q.storage, Storage::Loading | Storage::ReadFailed) {
-                    Some(TransferCall::Restore { run: self.run })
-                } else {
-                    q.checkpoint().map(|(seq, rows)| TransferCall::Checkpoint {
-                        run: self.run,
-                        seq,
-                        rows,
-                    })
-                };
-                (call, q.retry_storage)
+            let Some((request, retry)) = self
+                .rows(0, |registry, run| {
+                    let book = registry.book.lock().unwrap();
+                    let q = &book.queue;
+                    let call = if matches!(q.storage, Storage::Loading | Storage::ReadFailed) {
+                        Some(TransferCall::Restore { run })
+                    } else {
+                        q.checkpoint().map(|(seq, rows)| TransferCall::Checkpoint {
+                            run,
+                            seq,
+                            rows,
+                        })
+                    };
+                    (call, q.retry_storage)
+                })
+                .await
+            else {
+                return;
             };
+            if !registry.running(self.run) {
+                return;
+            }
             let Some(call) = request else {
                 let _ = signal.changed().await;
                 continue;
@@ -165,41 +212,50 @@ impl Transfers {
                 .ask(self.root, call.request())
                 .await
                 .map(|v| v.0);
-            let failed = {
-                let mut b = registry.book.lock().unwrap();
-                let q = &mut b.queue;
-                if !q.live(self.run) {
-                    return;
-                }
-                match (writing, answer) {
-                    (
-                        None,
-                        Ok(Answer::Restored {
-                            rows,
-                            discarded,
-                            reset,
-                        }),
-                    ) => {
-                        q.restore(self.run, rows, discarded, reset);
-                        false
+            let count = match &answer {
+                Ok(Answer::Restored { rows, .. }) => rows.len(),
+                _ => 0,
+            };
+            let Some(failed) = self
+                .rows(count, move |registry, run| {
+                    let mut b = registry.book.lock().unwrap();
+                    let q = &mut b.queue;
+                    if !q.live(run) {
+                        return false;
                     }
-                    (None, _) => {
-                        q.storage = Storage::ReadFailed;
-                        true
+                    match (writing, answer) {
+                        (
+                            None,
+                            Ok(Answer::Restored {
+                                rows,
+                                discarded,
+                                reset,
+                            }),
+                        ) => {
+                            q.restore(run, rows, discarded, reset);
+                            false
+                        }
+                        (None, _) => {
+                            q.storage = Storage::ReadFailed;
+                            true
+                        }
+                        (Some(seq), Ok(Answer::Done)) => {
+                            q.saved(run, seq, Ok(()));
+                            false
+                        }
+                        (Some(seq), other) => {
+                            q.saved(
+                                run,
+                                seq,
+                                Err(matches!(other, Ok(Answer::WriteFailed { io: true }))),
+                            );
+                            true
+                        }
                     }
-                    (Some(seq), Ok(Answer::Done)) => {
-                        q.saved(self.run, seq, Ok(()));
-                        false
-                    }
-                    (Some(seq), other) => {
-                        q.saved(
-                            self.run,
-                            seq,
-                            Err(matches!(other, Ok(Answer::WriteFailed { io: true }))),
-                        );
-                        true
-                    }
-                }
+                })
+                .await
+            else {
+                return;
             };
             registry.notify();
             if !failed {
@@ -312,6 +368,7 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
     let Ok(owner) = registry.accept_attempt(t, root, stamp(binding, &target, epoch)) else {
         return settle(registry, t, Err(Failure::Interrupted), None);
     };
+    let worker = owner.enter();
     let local = HostFiles {
         port: kernel.port.clone(),
         root,
@@ -402,6 +459,7 @@ async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
             _ => tokio::time::sleep(crate::platform::RETRY).await,
         }
     }
+    drop(worker);
     registry.drain(root).await;
     registry.book.lock().unwrap().targets.exit(t);
     registry.notify();
@@ -917,10 +975,12 @@ impl Attempt<'_> {
         path: &str,
         expected: Option<&SftpAttrs>,
     ) -> ResultOf<()> {
+        self.destination().await?;
+        // The route request may have waited for storage. Recheck the name
+        // after it returns, immediately before registering the rename.
         if inspect(remote, path).await?.as_ref() != expected {
             return Err(confirm());
         }
-        self.destination().await?;
         self.begin(Purpose::Replace, Operation::Commit(tmp.into()))?;
         let result = remote.rename(tmp, path, expected.is_some()).await;
         self.end(outcome(&result));
@@ -1209,11 +1269,11 @@ impl Attempt<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 impl Registry {
-    pub fn issue(&self,root:OperationId)->Option<FileError>{
+    pub fn issue(&self, root: OperationId) -> Option<FileError> {
         self.book.lock().unwrap().errors.get(&root).cloned()
     }
 }
+
+#[cfg(test)]
+mod tests;

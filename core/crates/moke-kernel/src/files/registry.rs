@@ -205,6 +205,9 @@ impl Registry {
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.signal.subscribe()
     }
+    pub fn running(&self, run: u64) -> bool {
+        self.book.lock().unwrap().queue.live(run)
+    }
     pub fn start_queue(&self) -> Option<u64> {
         let mut b = self.book.lock().unwrap();
         if b.queue.live(b.queue.run) {

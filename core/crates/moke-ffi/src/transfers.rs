@@ -165,10 +165,13 @@ impl TransferQueue {
         items: Vec<TransferItem>,
         stamp: Option<TransferStamp>,
     ) -> Result<(), FileError> {
-        let rows = items.into_iter().map(|v| (v.row, v.approval)).collect();
-        kernel()
-            .files
-            .enqueue(self.0.run, rows, stamp.map(Into::into))
+        self.0
+            .rows(items.len(), move |registry, run| {
+                let rows = items.into_iter().map(|v| (v.row, v.approval)).collect();
+                registry.enqueue(run, rows, stamp.map(Into::into))
+            })
+            .await
+            .ok_or(FileError::Gone)?
             .map_err(|_| FileError::Busy)
     }
     pub async fn retry(&self, id: String, restart: Option<u64>, stamp: Option<TransferStamp>) {
@@ -180,15 +183,19 @@ impl TransferQueue {
         kernel().files.command(self.0.run, command)
     }
     pub async fn snapshot(&self) -> Option<TransferUpdate> {
-        kernel().files.snapshot(self.0.run)
+        self.0
+            .rows(0, |registry, run| registry.snapshot(run))
+            .await
+            .flatten()
     }
     pub async fn after(&self, revision: u64) -> Option<TransferUpdate> {
         let files = &kernel().files;
         let mut watch = files.changes();
-        if *watch.borrow_and_update() <= revision && files.snapshot(self.0.run).is_some() {
+        let current = *watch.borrow_and_update();
+        if current <= revision && files.running(self.0.run) {
             watch.changed().await.ok()?;
         }
-        files.snapshot(self.0.run)
+        self.snapshot().await
     }
     pub async fn stop(&self) {
         self.0.stop().await

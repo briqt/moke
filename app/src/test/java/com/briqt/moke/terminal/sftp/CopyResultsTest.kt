@@ -7,6 +7,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -90,6 +92,37 @@ class CopyResultsTest {
         }
         withTimeout(5_000) {
             for (id in 1uL..4uL) assertEquals(HostAnswer.Done, copies.finish(1u, id, false))
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun sealingADownloadWaitsForTheActualProviderWriteToExit(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val copies = CopyResults()
+            copies.register(1u, emptySet())
+            val entered = CompletableDeferred<Unit>()
+            val closed = CompletableDeferred<Unit>()
+            val resume = CountDownLatch(1)
+            val sink = object : java.io.OutputStream() {
+                override fun write(value: Int) {
+                    entered.complete(Unit)
+                    check(resume.await(8, TimeUnit.SECONDS))
+                    throw IOException("closed")
+                }
+                override fun close() { closed.complete(Unit) }
+            }
+            assertTrue(copies.start(1u, 2u, "x".byteInputStream(), sink))
+            try {
+                entered.await()
+                val drain = async { copies.drain(1u) }
+                closed.await()
+                assertFalse(drain.isCompleted)
+                resume.countDown()
+                drain.await()
+                assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), copies.finish(1u, 2u, false))
+            } finally {
+                resume.countDown()
+            }
         }
     }
 }

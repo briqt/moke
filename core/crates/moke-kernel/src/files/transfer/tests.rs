@@ -57,6 +57,7 @@ impl Drop for Fixture {
 enum Change {
     None,
     Swap,
+    Replace,
     Before,
     After,
 }
@@ -177,11 +178,16 @@ impl Fixture {
                         }
                         HostRequest::Transfer {
                             call: TransferCall::Destination { .. },
-                        } => Answer::Destination {
-                            target: target(),
-                            epoch: 0,
-                            binding: root(1),
-                        },
+                        } => {
+                            if change == Change::Replace {
+                                self.fs.file("/item", b"third party");
+                            }
+                            Answer::Destination {
+                                target: target(),
+                                epoch: 0,
+                                binding: root(1),
+                            }
+                        }
                         _ => panic!("unexpected request"),
                     };
                     assert_eq!(
@@ -334,10 +340,10 @@ async fn lost_batches_replay_original_bytes_and_replace_only_after_confirmation(
             .unwrap();
         assert!(conn.rename("/tmp1", "/item", true).await.is_err());
         f.fs.file("/tmp2", b"last");
-        f.fs.file("/item", b"third party");
+        // The target changes while the host checks the route for commit.
         assert!(
             f.drive(
-                Change::None,
+                Change::Replace,
                 attempt.commit(&*conn, "/tmp2", "/item", attrs.as_ref())
             )
             .await

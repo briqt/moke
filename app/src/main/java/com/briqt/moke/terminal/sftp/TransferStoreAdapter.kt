@@ -54,14 +54,13 @@ internal class TransferStoreAdapter(
             try {
                 when (call) {
                     is TransferCall.Restore -> {
-                        if (call.run < active) return@withLock HostAnswer.Failed
+                        if (sealed || call.run < active) return@withLock HostAnswer.Failed
                         if (call.run > active) {
                             active = call.run
                             written = 0u
                             restored = false
-                            sealed = false
                         }
-                        if (sealed || written != 0uL) return@withLock HostAnswer.Failed
+                        if (written != 0uL) return@withLock HostAnswer.Failed
                         val (rows, notice) = store.load()
                         val result = HostAnswer.Restored(rows.map { it.row() }, notice?.discarded?.toULong(),
                             notice != null && notice.discarded == null)
