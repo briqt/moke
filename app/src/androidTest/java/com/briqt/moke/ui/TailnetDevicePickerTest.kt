@@ -2,6 +2,7 @@ package com.briqt.moke.ui
 
 import com.briqt.moke.data.summary
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.ui.theme.MokeTheme
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
@@ -97,15 +99,21 @@ class TailnetDevicePickerTest {
                     lastState = "calls=${calls.get()}, activeWindow=null"
                     return@await false
                 }
-                val staleVisible = findIn(root, staleNotice) != null
+                val staleNode = findIn(root, staleNotice)
+                val staleVisible = staleNode?.isVisibleToUser == true
+                val staleState = when {
+                    staleNode == null -> "missing"
+                    staleVisible -> "visible"
+                    else -> "present(visible=false)"
+                }
                 val row = findIn(root, peer.name)
                 if (row == null) {
-                    lastState = "calls=${calls.get()}, staleNoticeVisible=$staleVisible, row=missing"
+                    lastState = "calls=${calls.get()}, staleNotice=$staleState, row=missing"
                     return@await false
                 }
                 val chain = ancestorStates(row)
                 val clickableAncestor = chain.firstOrNull { it.clickable }
-                lastState = "calls=${calls.get()}, staleNoticeVisible=$staleVisible, row=${formatAncestorStates(chain)}"
+                lastState = "calls=${calls.get()}, staleNotice=$staleState, row=${formatAncestorStates(chain)}"
                 staleVisible && clickableAncestor != null && !clickableAncestor.enabled
             }
             assertNull("Stale refresh must not trigger selection", selected.get())
@@ -267,13 +275,25 @@ class TailnetDevicePickerTest {
         inst.waitForIdleSync()
     }
     private fun await(label: String, detail: () -> String? = { null }, predicate: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 10_000
-        while (!predicate()) {
-            if (SystemClock.uptimeMillis() >= deadline) {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "await must run on the test thread" }
+        val deadline = SystemClock.uptimeMillis() + AWAIT_TIMEOUT_MILLIS
+        while (true) {
+            if (predicate()) return
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining <= 0) {
                 val extra = detail()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                 throw AssertionError("Timed out: $label$extra")
             }
-            SystemClock.sleep(50)
+            try {
+                inst.uiAutomation.executeAndWaitForEvent({}, { true }, minOf(remaining, EVENT_WAIT_MILLIS))
+            } catch (_: TimeoutException) {
+                // Bounded fallback when an event preceded the wait or the predicate waits on non-accessibility state.
+            }
         }
+    }
+
+    private companion object {
+        const val AWAIT_TIMEOUT_MILLIS = 10_000L
+        const val EVENT_WAIT_MILLIS = 200L
     }
 }
