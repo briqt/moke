@@ -8,6 +8,7 @@ pub mod files;
 #[cfg(feature = "vt")]
 pub mod forward;
 pub mod identity;
+pub mod network;
 pub mod platform;
 pub mod port;
 pub mod projection;
