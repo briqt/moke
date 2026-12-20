@@ -13,6 +13,13 @@ use tokio::{
     task::JoinSet,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadPolicy {
+    Immediate,
+    Wait,
+    Backup,
+}
+
 pub(super) enum Message {
     Cancelled,
     Backup(OperationId, BackupCommand, watch::Receiver<bool>),
@@ -20,7 +27,7 @@ pub(super) enum Message {
     Step(Box<flows::Step>, oneshot::Sender<StoreResult>),
     View {
         names: Vec<Block>,
-        wait: bool,
+        policy: ReadPolicy,
         refresh: bool,
         tx: oneshot::Sender<StoreView>,
     },
@@ -305,18 +312,29 @@ impl<B: Blobs> Executor<B> {
             }
             Message::View {
                 names,
-                wait,
+                policy,
                 refresh,
                 tx,
             } => {
                 if tx.is_closed() {
                     return;
                 }
-                if wait && names.iter().any(|n| self.cache.pending.contains(n)) {
+                // A backup must not wait for another operation's fingerprint
+                // write. Check before parking, including on every resumption.
+                if policy == ReadPolicy::Backup
+                    && ((self.cache.trust_reserved && names.iter().any(|n| n.route()))
+                        || (names.contains(&Block::Trust)
+                            && self.cache.pending.contains(&Block::Trust)))
+                {
+                    return;
+                }
+                if policy != ReadPolicy::Immediate
+                    && names.iter().any(|n| self.cache.pending.contains(n))
+                {
                     if self.parked.len() < 64 {
                         self.parked.push(Message::View {
                             names,
-                            wait,
+                            policy,
                             refresh,
                             tx,
                         });

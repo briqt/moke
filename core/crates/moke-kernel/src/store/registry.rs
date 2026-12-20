@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    exec::{Executor, Message},
+    exec::{Executor, Message, ReadPolicy},
     host::{Blobs, Host},
     *,
 };
@@ -260,6 +260,20 @@ impl Storage {
         wait: bool,
         refresh: bool,
     ) -> Option<StoreView> {
+        let policy = if wait {
+            ReadPolicy::Wait
+        } else {
+            ReadPolicy::Immediate
+        };
+        self.read_view(root, names, policy, refresh).await
+    }
+    pub(super) async fn read_view(
+        &self,
+        root: OperationId,
+        names: Vec<Block>,
+        policy: ReadPolicy,
+        refresh: bool,
+    ) -> Option<StoreView> {
         if names.len() > 6 {
             return None;
         }
@@ -272,7 +286,7 @@ impl Storage {
                 .filter(|b| b.root == root && !*b.stop.borrow())?;
             b.tx.try_send(Message::View {
                 names,
-                wait,
+                policy,
                 refresh,
                 tx,
             })

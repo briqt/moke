@@ -190,9 +190,18 @@ impl<B: Blobs> Flow<B> {
     // Only standalone backup operations can wait for reload. No caller of this
     // interface may hold a host storage lock. Ordinary flow steps never wait.
     async fn read_backup(&self, names: &[Block], refresh: bool) -> Result<StoreView> {
+        self.read_with_policy(names, refresh, exec::ReadPolicy::Backup)
+            .await
+    }
+    async fn read_with_policy(
+        &self,
+        names: &[Block],
+        refresh: bool,
+        policy: exec::ReadPolicy,
+    ) -> Result<StoreView> {
         tokio::select! {biased;
             _=self.stopped()=>Err(StoreStatus::Cancelled),
-            view=self.store.view(self.root,names.to_vec(),true,refresh)=>readable(view.ok_or(StoreStatus::Busy)?),
+            view=self.store.read_view(self.root,names.to_vec(),policy,refresh)=>readable(view.ok_or(StoreStatus::Busy)?),
         }
     }
     async fn sync_call(&self, call: SyncCall) -> Result<SyncReply> {
@@ -688,7 +697,14 @@ impl<B: Blobs> Flow<B> {
             Ok(_) => Ok(changed),
             Err(e @ (StoreStatus::Conflict | StoreStatus::Busy | StoreStatus::Cancelled)) => Err(e),
             Err(e) => {
-                let actual = self.read_backup(&[name], e != StoreStatus::Unknown).await?;
+                let actual = if e == StoreStatus::Unknown {
+                    // This is the restore's own submitted write. Its dependents
+                    // must wait for resolution and a confirmed snapshot.
+                    self.read_with_policy(&[name], false, exec::ReadPolicy::Wait)
+                        .await?
+                } else {
+                    self.read_backup(&[name], true).await?
+                };
                 if actual.raw(name) == expected {
                     Ok(changed)
                 } else {

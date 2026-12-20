@@ -50,6 +50,7 @@ impl Blobs for Backend {
             StoreCall::Write {
                 name,
                 bytes: Some(doc),
+                waiter,
                 ..
             } => {
                 let mut d = self.disk.lock().unwrap();
@@ -58,7 +59,9 @@ impl Blobs for Backend {
                     return Ok(StoreReply::Conflict);
                 }
                 d.docs.insert(name, json_value(&doc)?);
-                if name == Block::Networks && std::mem::take(&mut d.lose_network) {
+                if waiter.is_some()
+                    || name == Block::Networks && std::mem::take(&mut d.lose_network)
+                {
                     return Err(StoreStatus::Unknown);
                 }
                 StoreReply::Durable { version: 2 }
@@ -469,6 +472,61 @@ async fn a_blocked_host_keeps_its_jump_and_a_changed_host_invalidates_the_previe
             }
             f.finish().await
         }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn preview_never_parks_behind_a_handshake_write() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new(
+            [(Block::Hosts, json!([{"id":"h","persistence":"TMUX"}]))],
+            json!({}),
+        );
+        let (_, host) = super::super::tests::route_cache();
+        let request = id(1 << 63);
+        f.flow.port.gates.register(
+            request,
+            Proof {
+                target: Arc::new(moke_domain::EffectiveTarget {
+                    host,
+                    jump: None,
+                    network: None,
+                }),
+                epoch: 0,
+                jump: false,
+                fingerprint: "current".into(),
+                deadline: Duration::from_secs(150),
+            },
+        );
+        let store = &f.flow.store;
+        let edit = StoreEdit::TrustSet {
+            key: ":22".into(),
+            expected: None,
+            waiter: Some(request.serial),
+        };
+        assert_eq!(store.submit(id(1), id(3), edit), Admission::Accepted);
+        let resolve = f.resolve.recv().await.unwrap();
+        assert_eq!(
+            store.result(id(1), id(3)).await.unwrap().status,
+            StoreStatus::Unavailable
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            f.flow.backup(preview(), &mut f.session, Serial::default()),
+        )
+        .await
+        .expect("preview waited for fingerprint resolution");
+        assert_eq!(result.err(), Some(StoreStatus::Busy));
+        assert!(f.calls.try_recv().is_err());
+        resolve.send(()).unwrap();
+        store
+            .view(id(1), vec![Block::Trust], true, false)
+            .await
+            .unwrap();
+        f.preview().await;
+        f.finish().await;
     })
     .await
     .unwrap()

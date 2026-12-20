@@ -299,7 +299,7 @@ fn record(cache: &mut exec::Cache, name: Block, raw: &[u8]) {
     );
     cache.physical.insert(name, 42);
 }
-fn route_cache() -> (exec::Cache, moke_domain::RouteHost) {
+pub(super) fn route_cache() -> (exec::Cache, moke_domain::RouteHost) {
     let mut c = exec::Cache::default();
     record(
         &mut c,
