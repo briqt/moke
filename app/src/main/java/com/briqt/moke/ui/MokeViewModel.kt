@@ -850,12 +850,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         _sessionCollapsedGroups.update { if (group in it) it - group else it + group }
 
     /** 连接页分组之间的顺序（长按分组头拖动后持久化）。 */
-    fun setHostGroupOrder(order: List<String>) = viewModelScope.launch { settings.setHostGroupOrder(order) }
+    fun setHostGroupOrder(order: List<String>) = viewModelScope.launch { writes.setLayout(order = order) }
 
     /** 折叠/展开某个连接分组（跨重启记忆）。 */
     fun toggleHostGroupCollapsed(group: String) = viewModelScope.launch {
         val cur = hostCollapsedGroups.value
-        settings.setHostCollapsedGroups(if (group in cur) cur - group else cur + group)
+        writes.setLayout(collapsed = (if (group in cur) cur - group else cur + group).toList())
     }
 
     /** 手动拖动重排：持久化新的连接顺序（组内拖动 / 无分组平铺拖动均走此处）。 */

@@ -31,7 +31,7 @@ class StoreEpochTest {
     // Serialize the first native call with startup maintenance, which also initializes the bindings.
     @Before fun openKernel(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
-        withTimeout(5_000) { app.storeMutex.withLock { app.kernelHost.start() } }
+        withTimeout(5_000) { app.maintenance?.join(); app.storeMutex.withLock { app.kernelHost.start() } }
     }
 
     @Test(timeout = 20_000) fun retiringTheObserverStillUpdatesTheMirror(): Unit = runBlocking {

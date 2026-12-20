@@ -38,6 +38,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class LegacyBlobsTest {
+    @org.junit.Before fun isolateStorage() = com.briqt.moke.ui.finishTerminalApplication()
+
+    @org.junit.After fun releaseApplication() = com.briqt.moke.ui.finishTerminalApplication()
+
     @get:Rule val tmp = TemporaryFolder()
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val encrypt: (String) -> String = { "sealed:$it" }
@@ -200,10 +204,9 @@ class LegacyBlobsTest {
                     }
                     assertTrue(replacement.await())
                     assertEquals(2, attempts)
-                    val edits = listOf(
-                        StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
-                        StoreEdit.TrustSet("record", "sample", null))
-                    for (edit in edits) assertEquals(StoreStatus.SAVED, stores.submit(edit).status)
+                    assertTrue(stores.setLayout(listOf("new"), emptyList(), true))
+                    assertTrue(stores.mergeLayout(listOf("new", "next")))
+                    assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.TrustSet("record", "sample", null)).status)
                     assertEquals(42L, hosts.hosts.first().single().lastConnectedAt)
                     assertEquals("updated", hosts.hosts.first().single().label)
                     val doc = data.getValue(Block.HOSTS).data.first()[stringPreferencesKey("hosts_json")]!!
@@ -222,7 +225,8 @@ class LegacyBlobsTest {
                     assertNull(sync.settings.first())
                     assertNull(app.knownHosts.stored("record"))
                     val settings = SettingsStore(tmp.root, data.getValue(Block.LAYOUT))
-                    assertEquals(listOf("new"), settings.hostGroupOrder.first())
+                    assertEquals(listOf("new", "next"), settings.hostGroupOrder.first())
+                    assertTrue(settings.danglingJumpsCleared.first())
                     assertTrue(settings.hostCollapsedGroups.first().isEmpty())
                     val after = data.getValue(Block.LAYOUT).data.first().asMap()
                     for ((k, v) in before) if (k.name !in setOf("host_group_order", "host_collapsed_groups")) assertEquals(v, after[k])

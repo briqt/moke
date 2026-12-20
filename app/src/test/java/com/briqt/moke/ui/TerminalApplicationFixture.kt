@@ -17,6 +17,7 @@ internal fun finishTerminalApplication(timeoutMs: Long = 5_000L, advanceMain: Bo
     val app = ApplicationProvider.getApplicationContext<MokeApplication>()
     try {
         withTimeout(timeoutMs) {
+            app.maintenance?.join()
             app.sessions.sessions.value.forEach { app.sessions.close(it.id) }
             suspend fun finish() {
                 while (!app.kernelHost.idle) yield()

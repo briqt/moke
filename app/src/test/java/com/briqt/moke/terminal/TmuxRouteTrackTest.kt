@@ -32,6 +32,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
 class TmuxRouteTrackTest {
+    @org.junit.Before fun isolateStorage() = com.briqt.moke.ui.finishTerminalApplication()
+
     @After fun finish() = finishTerminalApplication()
 
     @Test(timeout = 20_000) fun pendingWriteRechecksWithoutInvalidatingTheTarget(): Unit = runBlocking {

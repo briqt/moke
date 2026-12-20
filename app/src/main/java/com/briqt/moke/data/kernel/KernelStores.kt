@@ -144,6 +144,12 @@ internal class KernelStores(
         for (name in listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) refresh(name)
     }
 
+    override suspend fun setLayout(order: List<String>?, collapsed: List<String>?, cleared: Boolean) =
+        submit(StoreEdit.LayoutSet(order, collapsed, cleared)).status.saved
+
+    override suspend fun mergeLayout(incoming: List<String>) =
+        submit(StoreEdit.LayoutMerge(incoming)).status.saved
+
     suspend fun saveSync(settings: SyncSettings) =
         submit(StoreEdit.SyncPut(settings.configJson().encodeToByteArray())).status.saved
 
@@ -160,6 +166,8 @@ private val StoreStatus.saved get() = this == StoreStatus.SAVED || this == Store
 internal typealias HostRestore = (List<Host>, List<NetworkEntry>, List<KeyEntry>) -> List<Host>?
 
 internal interface RecordUpdates {
+    suspend fun setLayout(order: List<String>? = null, collapsed: List<String>? = null, cleared: Boolean = false): Boolean
+    suspend fun mergeLayout(incoming: List<String>): Boolean
     suspend fun restoreHosts(transform: HostRestore): Boolean
     suspend fun updateHosts(transform: (List<Host>) -> List<Host>?): Boolean
     suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean

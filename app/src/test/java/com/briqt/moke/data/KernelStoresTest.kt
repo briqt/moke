@@ -23,6 +23,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class KernelStoresTest : PreferencesStoreFixture() {
+    @org.junit.Before fun isolateStorage() = com.briqt.moke.ui.finishTerminalApplication()
+
     private val app get() = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val host = Host(id = "source", host = "test", persistence = SessionPersistence.TMUX)
     private val stamp get() = TmuxTargetStamp.of(host.summary(), null, null)

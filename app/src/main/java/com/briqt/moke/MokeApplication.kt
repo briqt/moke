@@ -137,9 +137,12 @@ class MokeApplication : Application() {
         }
     }
 
+    internal var maintenance: kotlinx.coroutines.Job? = null
+        private set
+
     private fun maintainStores() {
         appScope.launch(Dispatchers.IO) { settingsStore.repairUnavailableFontSelections() }
-        appScope.launch(Dispatchers.IO) {
+        maintenance = appScope.launch(Dispatchers.IO) {
             storeMutex.withLock {
                 val saved = hostStore.state.first() as? ListState.Ready ?: return@withLock
                 if (saved.items.any { Tmux.isLegacyInjectedLoginCommand(it.loginCommand) }) {
@@ -151,7 +154,7 @@ class MokeApplication : Application() {
                 }
                 if (!settingsStore.danglingJumpsCleared.first() &&
                     (saved.items.none { it.jumpHostId.isNotBlank() } || kernelStores.updateHosts(::clearDanglingJumps))) {
-                    settingsStore.setDanglingJumpsCleared()
+                    kernelStores.setLayout(cleared = true)
                 }
             }
             migrateInlineKeysIfNeeded(hostStore, keyStore, storeMutex, kernelStores)

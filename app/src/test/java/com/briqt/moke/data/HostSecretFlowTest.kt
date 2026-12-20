@@ -35,6 +35,8 @@ import org.robolectric.shadows.ShadowLog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = MokeApplication::class)
 class HostSecretFlowTest : PreferencesStoreFixture() {
+    @org.junit.After fun releaseApplication() = com.briqt.moke.ui.finishTerminalApplication()
+
     @Test fun retainedConnectionObjectsDoNotHaveStorageRecordFields() {
         val types = listOf(HostSummary::class.java, KeySummary::class.java, NetworkSummary::class.java,
             Route.Ok::class.java, ConnectionBinding::class.java, com.briqt.moke.terminal.TermSession::class.java,

@@ -104,6 +104,8 @@ import org.robolectric.shadows.ShadowToast
 // The terminal never starts; pane changes reach it through the application's coroutine scope.
 @Config(sdk = [36], application = MokeApplication::class)
 class AttachmentInsertionTest {
+    @org.junit.After fun releaseApplication() = com.briqt.moke.ui.finishTerminalApplication()
+
     private object NoCommands : TmuxCommands {
         override fun post(input: TmuxInput): Nothing = error("Unexpected input")
         override suspend fun fact(input: TmuxInput): Nothing = error("Unexpected input")

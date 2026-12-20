@@ -33,6 +33,11 @@ import org.robolectric.shadows.ShadowToast
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class AttachmentsTest {
+    @org.junit.After fun finishApplication() {
+        if (ApplicationProvider.getApplicationContext<Application>() is MokeApplication) {
+            com.briqt.moke.ui.finishTerminalApplication()
+        }
+    }
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val photo = Uri.parse("content://media/external/images/media/42")
     private val second = Uri.parse("content://com.example.docs/files/7")

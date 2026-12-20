@@ -86,7 +86,7 @@ class RestoreApplyTest {
         hosts = HostStore(data("hosts"), { it }, { it })
         keys = KeyStore(data("keys"), { it }, { it })
         runBlocking { keys.update { emptyList() } }
-        val updates = LocalUpdates(hosts, keys, networks)
+        val updates = LocalUpdates(hosts, keys, networks, settings)
         controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, updates, ops)
     }
 

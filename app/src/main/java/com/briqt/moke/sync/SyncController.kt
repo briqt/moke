@@ -396,13 +396,9 @@ class SyncController internal constructor(
         val layoutBefore = layout()
         val layoutWritten = try {
             when (mode) {
-                RestoreMode.MERGE -> settingsStore.mergeHostGroupOrder(bundle.hostGroupOrder)
-                RestoreMode.REPLACE -> {
-                    settingsStore.setHostGroupOrder(hp.groupOrder)
-                    settingsStore.setHostCollapsedGroups(hp.collapsedGroups.toSet())
-                }
+                RestoreMode.MERGE -> updates.mergeLayout(bundle.hostGroupOrder)
+                RestoreMode.REPLACE -> updates.setLayout(hp.groupOrder, hp.collapsedGroups.distinct())
             }
-            true
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

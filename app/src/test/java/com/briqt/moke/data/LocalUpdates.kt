@@ -9,7 +9,19 @@ internal class LocalUpdates(
     private val hosts: HostStore,
     private val keys: KeyStore,
     private val networks: NetworkStore? = null,
+    private val settings: SettingsStore? = null,
 ) : RecordUpdates {
+    override suspend fun setLayout(order: List<String>?, collapsed: List<String>?, cleared: Boolean): Boolean {
+        val files = checkNotNull(settings)
+        if (order != null) files.setHostGroupOrder(order)
+        if (collapsed != null) files.setHostCollapsedGroups(collapsed.toSet())
+        if (cleared) files.setDanglingJumpsCleared()
+        return true
+    }
+    override suspend fun mergeLayout(incoming: List<String>): Boolean {
+        checkNotNull(settings).mergeHostGroupOrder(incoming)
+        return true
+    }
     override suspend fun restoreHosts(transform: HostRestore): Boolean {
         val routes = (checkNotNull(networks).state.first() as? ListState.Ready)?.items ?: return false
         val credentials = (keys.state.first() as? ListState.Ready)?.items ?: return false
