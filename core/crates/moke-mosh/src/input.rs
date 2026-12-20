@@ -23,6 +23,21 @@ struct Prefix {
     end: u64,
 }
 
+/// Prepared state is not an acknowledgment target until all packets have
+/// been handed to the network. A retry retains only the prefix, not bytes.
+#[derive(Clone, Copy)]
+pub(super) struct Reservation {
+    prefix: Prefix,
+    pub probe: bool,
+    blocked_at: Option<u64>,
+}
+
+impl Reservation {
+    pub fn number(self) -> u64 {
+        self.prefix.number
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Journal {
     events: VecDeque<Segment>,
@@ -30,6 +45,8 @@ pub(super) struct Journal {
     segments: usize,
     head: Prefix,
     tip: Prefix,
+    serial: u64,
+    frozen: u64,
     end: u64,
     sent: VecDeque<Prefix>,
     probe: Option<Prefix>,
@@ -65,12 +82,15 @@ impl Journal {
                     if *last == grid {
                         return Ok(());
                     }
-                    if self.end > self.tip.end {
+                    if self.end > self.frozen {
                         *last = grid;
                         return Ok(());
                     }
+                    // An outstanding size cannot be rewritten or followed
+                    // by another size without an intervening data segment.
+                    return Err(Error::Busy);
                 }
-                if self.events.len() - self.segments >= 4097 {
+                if self.events.len() - self.segments > self.segments {
                     return Err(Error::Busy);
                 }
                 self.end = self.end.checked_add(1).ok_or(Error::Exhausted)?;
@@ -152,36 +172,92 @@ impl Journal {
         (diff, end)
     }
 
-    pub fn frame(&mut self, ack: u64, allow_input: bool, probe: bool) -> Result<Instruction> {
-        let extend = allow_input && self.changed();
-        let (diff, end) = self.suffix(if extend { self.end } else { self.tip.end });
-        if end < self.tip.end {
+    pub fn has_sent(&self) -> bool {
+        self.tip.number != 0
+    }
+
+    pub fn covered(&self, r: Reservation) -> bool {
+        r.prefix.end <= self.head.end && r.prefix.number <= self.head.number
+    }
+
+    /// A path probe may pass a failed batch but must use the last sent
+    /// position. If it does, re-number that batch when it is retried.
+    pub fn prepare(
+        &mut self,
+        ack: u64,
+        allow_input: bool,
+        probe: bool,
+        retry: Option<Reservation>,
+    ) -> Result<(Instruction, Reservation)> {
+        let probe = probe && self.has_sent();
+        let retry = retry.filter(|_| !probe);
+        let extend = allow_input && !probe && retry.is_none() && self.changed();
+        let limit = retry.map_or(if extend { self.end } else { self.tip.end }, |r| {
+            r.prefix.end
+        });
+        let (diff, end) = self.suffix(limit);
+        if end < self.tip.end || retry.is_some() && end != limit {
             return Err(Error::Malformed);
         }
-        if extend {
-            self.constrained = end < self.end;
-        }
-        if probe || end > self.tip.end || (diff.is_empty() && self.sent.len() < WINDOW) {
-            let number = self
-                .tip
-                .number
+        let number = if let Some(r) = retry
+            && r.prefix.number >= self.tip.number
+        {
+            r.prefix.number
+        } else if probe || end > self.tip.end || (diff.is_empty() && self.sent.len() < WINDOW) {
+            self.serial = self
+                .serial
                 .checked_add(1)
                 .filter(|n| *n != u64::MAX)
                 .ok_or(Error::Exhausted)?;
-            self.tip = Prefix { number, end };
-            if probe {
-                self.probe = Some(self.tip);
+            self.serial
+        } else {
+            self.tip.number
+        };
+        self.frozen = self.frozen.max(end);
+        let reservation = Reservation {
+            prefix: Prefix { number, end },
+            probe: probe || retry.is_some_and(|r| r.probe),
+            blocked_at: if extend {
+                (end < self.end).then_some(self.head.number)
             } else {
-                self.sent.push_back(self.tip);
-            }
+                retry.and_then(|r| r.blocked_at)
+            },
+        };
+        Ok((
+            Instruction {
+                old: self.head.number,
+                new: number,
+                ack,
+                discard: self.head.number,
+                diff,
+            },
+            reservation,
+        ))
+    }
+
+    /// Returns whether this send advanced the actual input position.
+    pub fn sent(&mut self, r: Reservation) -> bool {
+        if r.prefix.number <= self.tip.number {
+            return false;
         }
-        Ok(Instruction {
-            old: self.head.number,
-            new: self.tip.number,
-            ack,
-            discard: self.head.number,
-            diff,
-        })
+        let advanced = r.prefix.end > self.tip.end;
+        self.tip = r.prefix;
+        if r.probe {
+            self.probe = Some(self.tip);
+        } else {
+            self.sent.push_back(self.tip);
+        }
+        if advanced {
+            self.constrained = r.blocked_at == Some(self.head.number);
+        }
+        advanced
+    }
+
+    #[cfg(test)]
+    fn frame(&mut self, ack: u64, allow_input: bool, probe: bool) -> Result<Instruction> {
+        let (frame, r) = self.prepare(ack, allow_input, probe, None)?;
+        self.sent(r);
+        Ok(frame)
     }
 
     /// Closing must never introduce an additional keystroke. Reference the
@@ -190,8 +266,7 @@ impl Journal {
         let new = if request {
             u64::MAX
         } else {
-            self.tip
-                .number
+            self.serial
                 .checked_add(1)
                 .filter(|n| *n != u64::MAX)
                 .ok_or(Error::Exhausted)?
@@ -259,5 +334,21 @@ mod tests {
         assert!(probe.diff.is_empty());
         assert!(j.acknowledge(probe.new));
         assert!(j.changed());
+    }
+
+    #[test]
+    fn size_only_log_backpressures_distinct_unconfirmed_resizes() {
+        let mut j = Journal::default();
+        j.append(Input::Resize(Grid::INITIAL)).unwrap();
+        let first = j.frame(0, true, false).unwrap();
+        for rows in [30, 40] {
+            assert_eq!(
+                j.append(Input::Resize(Grid { cols: 80, rows })),
+                Err(Error::Busy)
+            );
+        }
+        assert!(j.acknowledge(first.new));
+        j.append(Input::Resize(Grid { cols: 80, rows: 40 }))
+            .unwrap();
     }
 }

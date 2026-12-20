@@ -4,7 +4,10 @@
 //! A fresh test server prints its bootstrap on a private pipe and writes
 //! a marker before waiting for input. Never persist the bootstrap or packets.
 
-use moke_mosh::{Change, Grid, Peer, Phase, Receipt, SendResult, Time, Transport, Visibility};
+use moke_mosh::{
+    Change, Grid, Input, Peer, Phase, Receipt, SendResult, Time, Transport, Visibility,
+};
+use std::io::{BufRead, Read};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -12,8 +15,17 @@ use zeroize::Zeroizing;
 #[test]
 #[ignore = "requires a fresh, isolated test server on loopback"]
 fn server_vectors() {
-    let mut line = Zeroizing::new(String::new());
-    std::io::stdin().read_line(&mut line).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut line = Zeroizing::new(String::new());
+        let mut pipe = std::io::stdin().lock().take(129);
+        if pipe.read_line(&mut line).is_ok() && line.len() <= 128 && line.ends_with('\n') {
+            let _ = tx.send(line);
+        }
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("missing bounded bootstrap");
     let mut words = line.split_whitespace();
     assert!(words.next() == Some("MOSH") && words.next() == Some("CONNECT"));
     let port: u16 = words.next().unwrap().parse().unwrap();
@@ -32,6 +44,10 @@ fn server_vectors() {
             elapsed: ms,
         }
     };
+    peer.input(now(), Input::Keys(b"first\r")).unwrap();
+    let mut attempts = 0;
+    let mut second = false;
+    let mut ordered = false;
     let mut marker = false;
     let mut sized = false;
     let mut received = 0;
@@ -40,10 +56,22 @@ fn server_vectors() {
         let time = now();
         assert!(time.elapsed < 8000, "server did not acknowledge the vector");
         if let Some(batch) = peer.poll(time, &[]).unwrap() {
-            for data in batch {
-                socket.send(&data).unwrap();
+            // Drop the first batch after local success. Probe before reading
+            // a reply to the retry, so the same prefix reaches the server twice.
+            attempts += 1;
+            if attempts > 1 {
+                for data in batch {
+                    socket.send(&data).unwrap();
+                }
             }
             peer.sent(now(), SendResult::Sent);
+            if attempts == 1 {
+                continue;
+            }
+            if attempts == 2 {
+                peer.path_changed(now());
+                continue;
+            }
         }
         if peer.phase() == Phase::Finished {
             break;
@@ -67,7 +95,10 @@ fn server_vectors() {
         peer.receive(now(), true, Visibility(None), &packet[..n], |u| {
             for change in u.changes {
                 match change {
-                    Change::Draw(data) => marker |= data.windows(8).any(|s| s == b"screenOK"),
+                    Change::Draw(data) => {
+                        marker |= data.windows(8).any(|s| s == b"screenOK");
+                        ordered |= data.windows(7).any(|s| s == b"inputOK");
+                    }
                     Change::Resize(size) => sized |= *size == grid,
                     Change::Echo(_) => {}
                 }
@@ -79,9 +110,13 @@ fn server_vectors() {
             panic!("duplicate delivery")
         })
         .unwrap();
-        if marker && sized {
+        if marker && sized && !second {
+            peer.input(now(), Input::Keys(b"second\r")).unwrap();
+            second = true;
+        }
+        if ordered {
             peer.close(now());
         }
     }
-    assert!(marker && sized && received >= 2);
+    assert!(marker && sized && ordered && received >= 3);
 }

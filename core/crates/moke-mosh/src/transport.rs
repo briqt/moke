@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 
 const SERVER: u64 = 1 << 63;
 const HEADER: usize = 8 + 16 + 4 + 10;
+// Local per-group limit for both compressed and expanded data. A peer
+// with a larger buffer may exceed this budget even with valid input.
 pub(super) const MAX_BYTES: usize = 2 << 20;
 const MAX_PARTS: usize = MAX_BYTES.div_ceil(500 - HEADER);
 const WINDOW: usize = 8192;
@@ -334,13 +336,6 @@ impl Transport {
             return Ok(None);
         };
         let fresh = newest && current_path;
-        if fresh {
-            self.timing.observe(
-                now.runnable,
-                u16::from_be_bytes([plain[0], plain[1]]),
-                u16::from_be_bytes([plain[2], plain[3]]),
-            );
-        }
         let id = u64::from_be_bytes(plain[4..12].try_into().unwrap());
         let part = u16::from_be_bytes([plain[12], plain[13]]);
         self.expire(now);
@@ -370,6 +365,13 @@ impl Transport {
             Err(Error::Malformed) => return Ok(None),
             Err(e) => return Err(e),
         };
+        if fresh {
+            self.timing.observe(
+                now.runnable,
+                u16::from_be_bytes([plain[0], plain[1]]),
+                u16::from_be_bytes([plain[2], plain[3]]),
+            );
+        }
         if complete {
             let visibility = g.visibility;
             return Ok(Some(Reception {
@@ -390,6 +392,26 @@ impl Transport {
         }
         self.groups.push_back(g);
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+impl Transport {
+    // Read a single locally produced packet for wire-level assertions.
+    pub(super) fn inspect(&self, packets: &[Vec<u8>]) -> Instruction {
+        let [packet] = packets else {
+            panic!("expected a single packet")
+        };
+        let seq = u64::from_be_bytes(packet[..8].try_into().unwrap());
+        let plain = self
+            .cipher
+            .decrypt(&nonce(seq).into(), &packet[8..])
+            .unwrap();
+        assert_eq!(plain[12..14], [0x80, 0]);
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&plain[14..]), &mut data)
+            .unwrap();
+        Instruction::decode(&data).unwrap()
     }
 }
 
@@ -491,6 +513,24 @@ mod tests {
             assert!(t.receive(now, true, v, packet).unwrap().is_none());
         }
         assert!(t.receive(now, true, v, &packets[1]).unwrap().is_none());
+        // Finish a different group while the first is still missing slot zero.
+        let other = Instruction {
+            old: 0,
+            new: 3,
+            ack: 1,
+            discard: 0,
+            diff: vec![],
+        };
+        let other_packets = t.seal(now, &other, &[]).unwrap();
+        let interleaved = from_server(&t, &other_packets[0]);
+        assert_eq!(
+            t.receive(now, true, v, &interleaved)
+                .unwrap()
+                .unwrap()
+                .instruction
+                .new,
+            3
+        );
         let result = t
             .receive(now, true, Visibility(Some(9)), &packets[0])
             .unwrap()
@@ -504,10 +544,52 @@ mod tests {
         assert!(retry.iter().all(|p| p.len() <= 500));
         assert_eq!(
             u64::from_be_bytes(retry[0][..8].try_into().unwrap()),
-            packets.len() as u64
+            packets.len() as u64 + 1
         );
         t.next = SERVER;
         assert!(matches!(t.seal(now, &frame, &[]), Err(Error::Exhausted)));
+    }
+
+    #[test]
+    fn conflicting_fragment_cannot_change_echo_or_rto() {
+        let mut t = transport();
+        for seq in 0..2 {
+            let mut pkt = (seq | SERVER).to_be_bytes().to_vec();
+            let data = vec![
+                0,
+                30 + seq as u8,
+                0,
+                10,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                7,
+                0,
+                0,
+                seq as u8,
+            ];
+            pkt.extend(
+                t.cipher
+                    .encrypt(&nonce(seq | SERVER).into(), data.as_slice())
+                    .unwrap(),
+            );
+            let now = Time {
+                elapsed: 20 + 200 * seq,
+                runnable: 20 + 200 * seq,
+            };
+            assert!(
+                t.receive(now, true, Visibility(None), &pkt)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(t.replay.high, Some(seq));
+            assert_eq!((t.rto_ms(), t.timing.echo), (50, Some((30, 20))));
+        }
+        assert!(t.groups.is_empty());
     }
 
     #[test]

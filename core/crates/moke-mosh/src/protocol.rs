@@ -7,9 +7,10 @@
 
 use crate::{
     Error, Grid, Input, Receipt, Reception, Result, Time, Transport, Update, Visibility,
-    input::Journal, payload,
+    input::{Journal, Reservation},
+    payload,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FIN: u64 = u64::MAX;
 const IDLE: u64 = 86_400_000;
@@ -59,6 +60,9 @@ struct Screens {
     floor: u64,
     pending: Option<Candidate>,
     full_since: Option<u64>,
+    // A rejected candidate may return with a different base or visibility.
+    evidence: BTreeMap<u64, Visibility>,
+    revoked_through: u64,
 }
 
 impl Screens {
@@ -69,18 +73,41 @@ impl Screens {
             floor: 0,
             pending: None,
             full_since: None,
+            evidence: BTreeMap::new(),
+            revoked_through: 0,
         }
+    }
+
+    fn eligibility(&mut self, number: u64, seen: Visibility) -> Visibility {
+        if number <= self.revoked_through {
+            return Visibility(None);
+        }
+        if !self.evidence.contains_key(&number) && self.evidence.len() >= 128 {
+            // Retire a whole prefix rather than granting a fresh epoch
+            // to a retry whose original evidence can no longer be kept.
+            let (oldest, _) = self.evidence.pop_first().unwrap();
+            self.revoked_through = oldest;
+            if number <= oldest {
+                return Visibility(None);
+            }
+        }
+        let first = self.evidence.entry(number).or_insert(seen);
+        if *first != seen {
+            *first = Visibility(None);
+        }
+        *first
     }
 
     fn apply(
         &mut self,
-        c: Candidate,
+        mut c: Candidate,
         now: Time,
         store: &mut impl FnMut(Update<'_>) -> Receipt,
     ) -> Result<bool> {
         if c.number < self.floor || self.retained.contains(&c.number) {
             return Ok(false);
         }
+        c.visibility = self.eligibility(c.number, c.visibility);
         if !self.retained.contains(&c.base) {
             if c.number == FIN && c.base != FIN {
                 self.pending = Some(c);
@@ -105,6 +132,7 @@ impl Screens {
             Receipt::Stored => {
                 self.retained.retain(|n| *n >= floor);
                 self.retained.insert(c.number);
+                self.evidence.retain(|&n, _| n >= floor && n != c.number);
                 self.floor = floor;
                 self.latest = self.latest.max(c.number);
                 if publish {
@@ -124,8 +152,15 @@ impl Screens {
     }
 }
 
-struct Flight {
-    ack: u64,
+enum Flight {
+    State(Reservation),
+    Request,
+    Reply { terminal: bool },
+}
+
+struct Retry {
+    batch: Reservation,
+    failed_at: u64,
 }
 
 pub struct Peer {
@@ -141,14 +176,18 @@ pub struct Peer {
     last_send: Option<u64>,
     dirty: Option<u64>,
     ack_due: Option<u64>,
-    retry_after: u64,
+    last_input: Option<u64>,
+    retry: Option<Retry>,
     flight: Option<Flight>,
     fault: Option<Error>,
     local_close: bool,
     local_confirmed: bool,
+    request_sent: bool,
+    reply_deadline: Option<u64>,
+    replies: u8,
     remote_deadline: Option<u64>,
-    stop_at: Option<u64>,
-    tries: u8,
+    local_deadline: Option<u64>,
+    requests: u8,
     linger_until: u64,
 }
 
@@ -170,14 +209,18 @@ impl Peer {
             last_send: None,
             dirty: None,
             ack_due: None,
-            retry_after: 0,
+            last_input: None,
+            retry: None,
             flight: None,
             fault: None,
             local_close: false,
             local_confirmed: false,
+            request_sent: false,
+            reply_deadline: None,
+            replies: 0,
             remote_deadline: None,
-            stop_at: None,
-            tries: 0,
+            local_deadline: None,
+            requests: 0,
             linger_until: 0,
         })
     }
@@ -234,7 +277,6 @@ impl Peer {
         if self.phase == Phase::Active {
             self.probe = true;
             self.first_on_path = FIN;
-            self.retry_after = 0;
         }
     }
 
@@ -243,8 +285,8 @@ impl Peer {
         if self.phase == Phase::Active {
             self.phase = Phase::Draining;
             self.local_close = true;
-            self.stop_at = Some(now.runnable.saturating_add(BUDGET));
-            self.retry_after = now.runnable;
+            self.local_deadline = Some(now.runnable.saturating_add(BUDGET));
+            self.retry = None;
             self.ack_due = Some(now.runnable);
         }
     }
@@ -265,7 +307,11 @@ impl Peer {
             Phase::Finished | Phase::Interrupted => return,
             Phase::Linger => {
                 if now.elapsed >= self.linger_until {
-                    self.phase = Phase::Finished;
+                    self.phase = if self.local_close && !self.local_confirmed {
+                        Phase::Interrupted
+                    } else {
+                        Phase::Finished
+                    };
                 }
                 return;
             }
@@ -274,9 +320,7 @@ impl Peer {
             }
             _ => {}
         }
-        if self.remote_deadline.is_some_and(|by| now.elapsed >= by)
-            || self.stop_at.is_some_and(|by| now.runnable >= by)
-        {
+        if self.drain_delay(now) == Some(0) {
             self.phase = Phase::Interrupted;
         }
         if self
@@ -340,6 +384,9 @@ impl Peer {
     ) -> Result<()> {
         let msg = r.instruction;
         let shutdown = msg.new == FIN;
+        if self.local_close && self.request_sent && msg.ack == FIN {
+            self.local_confirmed = true;
+        }
         if self.phase == Phase::Linger {
             if shutdown {
                 self.schedule_ack(now.runnable);
@@ -348,6 +395,13 @@ impl Peer {
         }
         let changes = payload::host(&msg.diff)?;
         if self.input.acknowledge(msg.ack) {
+            if self
+                .retry
+                .as_ref()
+                .is_some_and(|r| self.input.covered(r.batch))
+            {
+                self.retry = None;
+            }
             if r.fresh && msg.ack >= self.first_on_path {
                 self.replied = now.elapsed;
             }
@@ -359,22 +413,15 @@ impl Peer {
             self.phase = Phase::Draining;
             self.remote_deadline
                 .get_or_insert(now.elapsed.saturating_add(BUDGET));
-            // A retransmission must not restore eligibility lost while
-            // waiting for an earlier screen or storage reservation.
-            if let Some(tail) = &mut self.screens.pending
-                && tail.visibility != r.visibility
-            {
-                tail.visibility = Visibility(None);
-            }
+            self.retry = None;
         }
-        if self.local_close && self.tries > 0 && msg.ack == FIN {
-            self.local_confirmed = true;
-            if self.remote_deadline.is_none() && self.latest() != FIN {
+        if self.latest() == FIN {
+            return Ok(());
+        }
+        if self.local_close && self.remote_deadline.is_none() {
+            if self.local_confirmed {
                 self.phase = Phase::Finished;
-                return Ok(());
             }
-        }
-        if self.latest() == FIN || self.local_close && self.remote_deadline.is_none() {
             return Ok(());
         }
         let candidate = Candidate {
@@ -382,14 +429,7 @@ impl Peer {
             number: msg.new,
             discard: msg.discard,
             changes,
-            visibility: if shutdown {
-                self.screens
-                    .pending
-                    .as_ref()
-                    .map_or(r.visibility, |c| c.visibility)
-            } else {
-                r.visibility
-            },
+            visibility: r.visibility,
         };
         let advanced = self.screens.apply(candidate, now, store)?;
         if advanced && r.fresh {
@@ -409,68 +449,79 @@ impl Peer {
         if self.latest() == FIN {
             self.screens.pending = None;
             self.remote_deadline = None;
-            self.stop_at = Some(now.runnable.saturating_add(BUDGET));
-            self.tries = 0;
-            self.retry_after = now.runnable;
+            self.reply_deadline = Some(now.runnable.saturating_add(BUDGET));
+            self.retry = None;
             self.schedule_ack(now.runnable);
         }
         Ok(())
     }
 
+    // Once a remote shutdown is observed, its recovery and final reply
+    // deadlines are independent of the remaining local request budget.
+    fn drain_delay(&self, now: Time) -> Option<u64> {
+        if let Some(by) = self.remote_deadline {
+            return Some(by.saturating_sub(now.elapsed));
+        }
+        self.reply_deadline
+            .or(self.local_deadline)
+            .map(|by| by.saturating_sub(now.runnable))
+    }
+
+    fn input_due(&self) -> u64 {
+        let Some(last) = self.last_input else {
+            return 0;
+        };
+        if let Some(dirty) = self.dirty
+            && self.input.changed()
+        {
+            dirty
+                .saturating_add(1)
+                .max(last.saturating_add(self.transport.interval_ms()))
+        } else {
+            FIN
+        }
+    }
+
     fn due(&self, now: Time) -> u64 {
-        let mut due = self.ack_due.unwrap_or(FIN);
+        let ack = self.ack_due.unwrap_or(FIN);
+        let last = self.last_send.unwrap_or(0);
         match self.phase {
             Phase::Active => {
-                let Some(last) = self.last_send else {
-                    return 0;
-                };
-                if self.probe {
+                if self.probe || self.last_send.is_none() {
                     return 0;
                 }
-                due = due.min(last.saturating_add(HEARTBEAT));
-                if let Some(dirty) = self.dirty
-                    && self.input.changed()
-                {
-                    due = due.min(
-                        dirty
-                            .saturating_add(1)
-                            .max(last.saturating_add(self.transport.interval_ms())),
-                    );
-                }
-                if self.input.pending() && now.elapsed.saturating_sub(self.replied) < BUDGET {
-                    due = due.min(last.saturating_add(self.transport.rto_ms() + 100));
-                }
-            }
-            Phase::Draining => {
-                if self.tries >= RETRIES {
-                    return FIN;
-                }
-                if let Some(last) = self.last_send {
-                    let interval = if self.local_close || self.latest() == FIN {
-                        self.transport.interval_ms()
-                    } else {
+                let stalled = now.elapsed.saturating_sub(self.replied) >= BUDGET;
+                if let Some(retry) = &self.retry {
+                    let backoff = if stalled {
                         HEARTBEAT
+                    } else {
+                        self.transport.interval_ms()
                     };
-                    due = due.min(last.saturating_add(interval));
+                    return ack.min(retry.failed_at.saturating_add(backoff));
                 }
+                let wait = if self.input.pending() && !stalled {
+                    self.transport.rto_ms() + 100
+                } else {
+                    HEARTBEAT
+                };
+                ack.min(self.input_due()).min(last.saturating_add(wait))
             }
-            Phase::Linger => {}
-            _ => return FIN,
+            Phase::Draining if self.remote_deadline.is_some() => {
+                ack.min(last.saturating_add(HEARTBEAT))
+            }
+            Phase::Draining if self.latest() == FIN || self.requests < RETRIES => {
+                ack.min(last.saturating_add(self.transport.interval_ms()))
+            }
+            Phase::Linger => ack,
+            _ => FIN,
         }
-        due.max(self.retry_after)
     }
 
     /// Delay to the next protocol action. Re-evaluate after every event or wake.
     pub fn delay_ms(&self, now: Time) -> Option<u64> {
         let mut delay = match self.phase {
             Phase::Active => self.retention_deadline().saturating_sub(now.elapsed),
-            Phase::Draining => self
-                .remote_deadline
-                .map_or(FIN, |by| by.saturating_sub(now.elapsed))
-                .min(
-                    self.stop_at
-                        .map_or(FIN, |by| by.saturating_sub(now.runnable)),
-                ),
+            Phase::Draining => self.drain_delay(now).unwrap_or(FIN),
             Phase::Linger => self.linger_until.saturating_sub(now.elapsed),
             _ => return None,
         };
@@ -514,32 +565,31 @@ impl Peer {
             return Err(Error::Limit);
         }
         let ack = self.latest();
-        let frame = if self.phase == Phase::Active {
-            let can_extend = self.last_send.is_none()
-                || self.dirty.is_some_and(|t| now.runnable > t)
-                    && self.last_send.is_some_and(|s| {
-                        now.runnable >= s.saturating_add(self.transport.interval_ms())
-                    });
-            let inst = self.input.frame(ack, can_extend, self.probe)?;
-            if self.probe {
-                self.first_on_path = inst.new;
-                self.probe = false;
-            }
-            if can_extend {
-                self.dirty = None;
-            }
-            inst
+        let (frame, flight) = if self.phase == Phase::Active {
+            let extend = now.runnable >= self.input_due();
+            let retry = self.retry.as_ref().map(|r| r.batch);
+            let (frame, batch) = self.input.prepare(ack, extend, self.probe, retry)?;
+            (frame, Flight::State(batch))
+        } else if self.local_close && self.remote_deadline.is_none() && ack != FIN {
+            (self.input.closing(ack, true)?, Flight::Request)
         } else {
-            let request = self.local_close && !self.local_confirmed;
-            self.input.closing(ack, request)?
+            (
+                self.input.closing(ack, false)?,
+                Flight::Reply {
+                    terminal: ack == FIN,
+                },
+            )
         };
         let packets = self.transport.seal(now, &frame, chaff)?;
         self.ack_due = None;
         self.last_send = Some(now.runnable);
-        if self.phase == Phase::Draining && (frame.new == FIN || ack == FIN) {
-            self.tries += 1;
+        match flight {
+            Flight::State(_) => self.probe = false,
+            Flight::Request => self.requests += 1,
+            Flight::Reply { terminal: true } if self.phase == Phase::Draining => self.replies += 1,
+            _ => {}
         }
-        self.flight = Some(Flight { ack });
+        self.flight = Some(flight);
         Ok(Some(packets))
     }
 
@@ -557,21 +607,51 @@ impl Peer {
         if result == SendResult::TooLarge {
             self.transport.reduce_mtu();
         }
-        if result != SendResult::Sent
-            && (self.phase == Phase::Active || flight.ack == FIN || self.latest() != FIN)
-        {
-            self.retry_after = now.runnable.saturating_add(self.transport.interval_ms());
-            self.schedule_ack(self.retry_after);
-        }
-        if flight.ack == FIN && result == SendResult::Sent {
-            self.phase = Phase::Linger;
-            self.linger_until = now.elapsed.saturating_add(1000);
-            return;
-        }
-        // Allow the last request a reply interval before giving up.
-        if self.tries >= RETRIES && self.remote_deadline.is_none() {
-            let limit = now.runnable.saturating_add(self.transport.interval_ms());
-            self.stop_at = Some(self.stop_at.unwrap_or(limit).min(limit));
+        let success = result == SendResult::Sent;
+        match flight {
+            Flight::State(batch) => {
+                if success {
+                    if !self.probe && (batch.probe || self.first_on_path == FIN) {
+                        self.first_on_path = batch.number();
+                    }
+                    if self.input.sent(batch) {
+                        self.last_input = self.last_send;
+                    }
+                    // A probe may pass an unsent retry but cannot retire it.
+                    if !batch.probe || self.retry.as_ref().is_some_and(|r| r.batch.probe) {
+                        self.retry = None;
+                    }
+                    if !self.input.changed() {
+                        self.dirty = None;
+                    }
+                } else if self.phase == Phase::Active && !self.input.covered(batch) {
+                    let reserved = if batch.probe {
+                        self.retry.take().map_or(batch, |r| r.batch)
+                    } else {
+                        batch
+                    };
+                    self.retry = Some(Retry {
+                        batch: reserved,
+                        failed_at: now.runnable,
+                    });
+                }
+            }
+            Flight::Request => {
+                self.request_sent |= success;
+                if self.requests >= RETRIES {
+                    let limit = now.runnable.saturating_add(self.transport.interval_ms());
+                    self.local_deadline = Some(self.local_deadline.unwrap_or(limit).min(limit));
+                }
+            }
+            Flight::Reply { terminal: true } => {
+                if success {
+                    self.phase = Phase::Linger;
+                    self.linger_until = now.elapsed.saturating_add(1000);
+                } else if self.replies >= RETRIES {
+                    self.phase = Phase::Interrupted;
+                }
+            }
+            Flight::Reply { terminal: false } => {}
         }
     }
 }
@@ -771,5 +851,209 @@ mod tests {
             Instruction::decode(&[8, 1, 16, 0, 24, 1, 32, 0, 40, 0]),
             Err(Error::Version)
         ));
+    }
+
+    fn emit(p: &mut Peer, ms: u64, result: SendResult) -> Instruction {
+        let batch = p.poll(at(ms), &[]).unwrap().expect("transmission due");
+        let frame = p.transport.inspect(&batch);
+        p.sent(at(ms), result);
+        frame
+    }
+
+    fn advance(p: &mut Peer, ms: u64, n: u64, ack: u64) {
+        let mut r = packet(n - 1, n, ack);
+        r.instruction.diff = vec![10, 5, 18, 3, 34, 1, b'x'];
+        p.accept(at(ms), r, &mut |_| Receipt::Stored).unwrap();
+    }
+
+    #[test]
+    fn screen_acks_never_postpone_input() {
+        let mut p = peer();
+        let mut ack = emit(&mut p, 0, SendResult::Sent).new;
+        p.input(at(5), Input::Keys(b"A")).unwrap();
+        let mut typed = None;
+        for i in 0..100 {
+            let ms = 6 + 101 * i;
+            advance(&mut p, ms, i + 1, ack);
+            let delay = p.delay_ms(at(ms)).unwrap();
+            assert!(delay <= 100);
+            let out = emit(&mut p, ms + delay, SendResult::Sent);
+            assert_eq!(out.ack, i + 1);
+            if !out.diff.is_empty() {
+                assert_eq!(out.diff, [10, 5, 18, 3, 34, 1, b'A']);
+                assert!(typed.replace(ms + delay).is_none());
+            }
+            ack = out.new;
+        }
+        assert_eq!(typed, Some(250));
+    }
+
+    fn failed_third() -> Peer {
+        let mut p = peer();
+        sent(&mut p, at(0));
+        advance(&mut p, 5, 1, 1);
+        assert_eq!(emit(&mut p, 105, SendResult::Sent).new, 2);
+        p.input(at(110), Input::Keys(b"A")).unwrap();
+        let failed = emit(&mut p, 400, SendResult::TooLarge);
+        assert_eq!((failed.new, failed.old), (3, 1));
+        p
+    }
+
+    #[test]
+    fn failed_reservation_cannot_retire_input_or_anchor_shutdown() {
+        let mut p = failed_third();
+        advance(&mut p, 410, 2, 3);
+        p.close(at(420));
+        assert_eq!(emit(&mut p, 420, SendResult::Sent).old, 2);
+        let mut p = failed_third();
+        p.input(at(401), Input::Keys(b"B")).unwrap();
+        p.accept(at(402), packet(0, 1, 3), &mut |_| panic!())
+            .unwrap();
+        p.accept(at(403), packet(0, 1, 2), &mut |_| panic!())
+            .unwrap();
+        let retry = emit(&mut p, 650, SendResult::Sent);
+        assert_eq!((retry.old, retry.new), (2, 3));
+        assert_eq!(retry.diff, [10, 5, 18, 3, 34, 1, b'A']);
+        p.accept(at(660), packet(0, 1, 3), &mut |_| panic!())
+            .unwrap();
+        assert_eq!(
+            emit(&mut p, 900, SendResult::Sent).diff,
+            [10, 5, 18, 3, 34, 1, b'B']
+        );
+        let replay = emit(&mut p, 2000, SendResult::Lost);
+        assert_eq!(replay.new, 4);
+        p.accept(at(2001), packet(0, 1, 4), &mut |_| panic!())
+            .unwrap();
+        assert!(!p.input.pending());
+        assert!(p.poll(at(2250), &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn repeated_send_failures_back_off_without_delaying_real_acks() {
+        let mut p = peer();
+        sent(&mut p, at(0));
+        p.accept(at(1), packet(0, 1, 1), &mut |_| Receipt::Stored)
+            .unwrap();
+        p.input(at(2), Input::Keys(b"A")).unwrap();
+        sent(&mut p, at(250));
+        for ms in (1350..=10601).step_by(250) {
+            if p.poll(at(ms), &[]).unwrap().is_some() {
+                p.sent(at(ms), SendResult::Lost);
+            }
+        }
+        assert!(p.delay_ms(at(10601)).unwrap() >= 2000);
+        advance(&mut p, 10700, 2, 1);
+        assert!(p.delay_ms(at(10700)).unwrap() <= 100);
+        assert_eq!(emit(&mut p, 10800, SendResult::Lost).ack, 2);
+        assert_eq!(p.delay_ms(at(10800)), Some(3000));
+        p.path_changed(at(10801));
+        assert!(p.poll(at(10801), &[]).unwrap().is_some());
+    }
+
+    #[test]
+    fn retransmits_can_only_reduce_visibility() {
+        for missing in [true, false] {
+            let mut p = peer();
+            let base = u64::from(missing);
+            p.accept(at(1), packet(base, 2, 0), &mut |u| {
+                assert!(!missing);
+                assert_eq!(u.visibility, Visibility(Some(1)));
+                Receipt::Full
+            })
+            .unwrap();
+            if missing {
+                p.accept(at(2), packet(0, 1, 0), &mut |_| Receipt::Stored)
+                    .unwrap();
+            }
+            let mut r = packet(base, 2, 0);
+            r.visibility = Visibility(Some(3));
+            p.accept(at(3), r, &mut |u| {
+                assert_eq!(u.visibility, Visibility(None));
+                Receipt::Stored
+            })
+            .unwrap();
+            assert_eq!(p.latest(), 2);
+        }
+        let mut p = peer();
+        for n in 1..=150 {
+            p.accept(at(n), packet(0, n, 0), &mut |_| Receipt::Full)
+                .unwrap();
+        }
+        p.accept(at(160), packet(0, 1, 0), &mut |u| {
+            assert_eq!(u.visibility, Visibility(None));
+            Receipt::Stored
+        })
+        .unwrap();
+        assert_eq!(p.latest(), 1);
+    }
+
+    fn exhausted_close() -> Peer {
+        let mut p = peer();
+        p.close(at(0));
+        for i in 0..16 {
+            assert_eq!(emit(&mut p, i * 250, SendResult::Sent).new, FIN);
+        }
+        p
+    }
+
+    #[test]
+    fn simultaneous_shutdown_keeps_local_and_remote_budgets_separate() {
+        for confirmed in [false, true] {
+            let mut p = exhausted_close();
+            p.accept(at(3800), packet(0, FIN, 0), &mut |_| Receipt::Stored)
+                .unwrap();
+            let reply = emit(&mut p, 3800, SendResult::Sent);
+            assert_eq!(reply.ack, FIN);
+            assert_ne!(reply.new, FIN);
+            assert_eq!(p.phase(), Phase::Linger);
+            p.accept(
+                at(3900),
+                packet(FIN, FIN, if confirmed { FIN } else { 0 }),
+                &mut |_| panic!(),
+            )
+            .unwrap();
+            assert_ne!(emit(&mut p, 3900, SendResult::Sent).new, FIN);
+            p.tick(at(4800));
+            assert_eq!(
+                p.phase(),
+                if confirmed {
+                    Phase::Finished
+                } else {
+                    Phase::Interrupted
+                }
+            );
+        }
+        let mut p = exhausted_close();
+        p.accept(at(3800), packet(3, FIN, 0), &mut |_| panic!())
+            .unwrap();
+        p.tick(at(4000));
+        assert_eq!(p.phase(), Phase::Draining);
+        assert_ne!(emit(&mut p, 4000, SendResult::Sent).new, FIN);
+        p.tick(at(13799));
+        assert_eq!(p.phase(), Phase::Draining);
+        p.tick(at(13800));
+        assert_eq!(p.phase(), Phase::Interrupted);
+    }
+
+    #[test]
+    fn path_probe_uses_only_the_confirmed_or_sent_prefix() {
+        let mut p = peer();
+        p.path_changed(at(0));
+        assert_eq!(
+            emit(&mut p, 0, SendResult::Sent).diff,
+            [10, 6, 26, 4, 40, 80, 48, 24]
+        );
+        p.accept(at(1), packet(0, 1, 1), &mut |_| Receipt::Stored)
+            .unwrap();
+        p.input(at(2), Input::Keys(b"A")).unwrap();
+        p.path_changed(at(300));
+        let probe = emit(&mut p, 300, SendResult::Sent);
+        assert_eq!(probe.new, 2);
+        assert!(probe.diff.is_empty());
+        p.accept(at(301), packet(0, 1, 2), &mut |_| panic!())
+            .unwrap();
+        let key = emit(&mut p, 301, SendResult::Sent);
+        assert_eq!((key.new, key.old), (3, 2));
+        assert_eq!(key.diff, [10, 5, 18, 3, 34, 1, b'A']);
     }
 }
