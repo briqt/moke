@@ -31,6 +31,22 @@ pub struct Reception {
     pub fresh: bool,
 }
 
+/// A complete compressed group. Expansion may be moved to a bounded worker.
+pub struct Assembly {
+    group: Group,
+    fresh: bool,
+}
+
+impl Assembly {
+    pub fn decode(self) -> Result<Reception> {
+        Ok(Reception {
+            visibility: self.group.visibility,
+            fresh: self.fresh,
+            instruction: self.group.finish()?,
+        })
+    }
+}
+
 pub struct Transport {
     cipher: Ocb3<Aes128>,
     next: u64,
@@ -322,6 +338,18 @@ impl Transport {
         visibility: Visibility,
         packet: &[u8],
     ) -> Result<Option<Reception>> {
+        self.collect(now, current_path, visibility, packet)?
+            .map(Assembly::decode)
+            .transpose()
+    }
+
+    pub(super) fn collect(
+        &mut self,
+        now: Time,
+        current_path: bool,
+        visibility: Visibility,
+        packet: &[u8],
+    ) -> Result<Option<Assembly>> {
         if !(HEADER + 1..=2048).contains(&packet.len()) {
             return Ok(None);
         }
@@ -373,12 +401,7 @@ impl Transport {
             );
         }
         if complete {
-            let visibility = g.visibility;
-            return Ok(Some(Reception {
-                instruction: g.finish()?,
-                visibility,
-                fresh,
-            }));
+            return Ok(Some(Assembly { group: g, fresh }));
         }
         if self.groups.len() == 4 {
             let oldest = self

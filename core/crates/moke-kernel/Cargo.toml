@@ -6,11 +6,12 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-vt = ["dep:moke-vt"]
+vt = ["dep:moke-vt", "dep:moke-mosh"]
 
 [dependencies]
 zeroize.workspace = true
 moke-vt = { path = "../moke-vt", optional = true }
+moke-mosh = { path = "../moke-mosh", optional = true }
 getrandom.workspace = true
 moke-domain.workspace = true
 moke-pty.workspace = true

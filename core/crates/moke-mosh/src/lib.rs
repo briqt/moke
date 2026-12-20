@@ -70,10 +70,10 @@ mod payload;
 mod protocol;
 mod transport;
 
-pub use protocol::{Peer, Phase, SendResult, Status};
+pub use protocol::{Decoded, Peer, Pending, Phase, SendResult, Status};
 
 pub use codec::Instruction;
-pub use transport::{Reception, Transport};
+pub use transport::{Assembly, Reception, Transport};
 
 /// Errors carry no peer-supplied bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

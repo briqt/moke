@@ -111,3 +111,5 @@ mod tests {
     }
 }
 pub mod tmux;
+#[cfg(feature = "vt")]
+pub mod udp;

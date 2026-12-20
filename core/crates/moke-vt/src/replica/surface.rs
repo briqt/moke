@@ -157,6 +157,18 @@ impl Effects {
     }
 }
 
+/// An uncommitted reconstruction. The work allocation remains charged until
+/// publication or cancellation. No native terminal crosses the thread boundary.
+pub struct Reconstruction {
+    _work: Charge,
+    source: Arc<Picture>,
+    grid: Arc<Checkpoint>,
+    echo: u64,
+    movement: Option<Scroll>,
+    clipboard: Option<String>,
+    missed: u64,
+}
+
 struct Accepted {
     number: u64,
     row_revision: u64,
@@ -168,12 +180,16 @@ struct Flight {
     token: Weak<()>,
     target: Option<Accepted>,
     ids: [Option<u64>; 2],
+    gap: Option<Gap>,
 }
 
 /// A single-use, unforgeable delivery token. Dropping it rejects the drawing.
 pub struct Paint {
     token: Arc<()>,
     bytes: Vec<u8>,
+    layout: Option<Layout>,
+    title: Option<Title>,
+    missed: Option<Gap>,
     effects: Effects,
     _charge: Charge,
 }
@@ -185,6 +201,63 @@ pub struct Delivery {
     pub title: Option<Title>,
     pub missed: Option<Gap>,
     pub visibility: Option<u64>,
+}
+
+/// Returned only after the terminal owner has applied the complete batch.
+pub struct Confirmation {
+    token: Arc<()>,
+    revision: Option<u64>,
+}
+
+impl Paint {
+    /// Consume in the terminal owner's turn, using its current visibility.
+    /// A layout rejection or failed callback leaves no live confirmation.
+    pub fn present(
+        self,
+        current: Layout,
+        visibility: Option<u64>,
+        apply: impl FnOnce(Delivery) -> Result<()>,
+    ) -> Result<Option<Confirmation>> {
+        if self.layout.is_some_and(|layout| layout != current) {
+            return Ok(None);
+        }
+        let mut missed = self.missed;
+        let mut bytes = self.bytes;
+        if let Some(id) = self.effects.bell {
+            if bytes.len() < WORK_LIMIT {
+                bytes.push(7);
+            } else {
+                record(&mut missed, id);
+            }
+        }
+        if let Some(clip) = self.effects.clipboard {
+            if visibility == Some(clip.epoch) && bytes.len() + clip.wire.len() <= WORK_LIMIT {
+                bytes.extend_from_slice(&clip.wire);
+            } else {
+                record(&mut missed, clip.id);
+            }
+        }
+        let revision = self.title.as_ref().map(|title| title.revision);
+        apply(Delivery {
+            bytes,
+            title: self.title,
+            missed,
+            visibility,
+        })?;
+        Ok(Some(Confirmation {
+            token: self.token,
+            revision,
+        }))
+    }
+}
+
+fn record(gap: &mut Option<Gap>, id: u64) {
+    let gap = gap.get_or_insert(Gap {
+        first: id,
+        last: id,
+    });
+    gap.first = gap.first.min(id);
+    gap.last = gap.last.max(id);
 }
 
 pub struct Surface {
@@ -252,14 +325,20 @@ impl Surface {
         if number <= base || discard > base || self.states.contains_key(&number) {
             return Err(Error::Stale);
         }
+        let candidate = self.reconstruct(base, operations)?;
+        self.install(base, number, discard, visibility, candidate)
+    }
+
+    pub fn reconstruct<'a>(
+        &self,
+        base: u64,
+        operations: impl IntoIterator<Item = Operation<'a>>,
+    ) -> Result<Reconstruction> {
         let source = self.states.get(&base).ok_or(Error::Stale)?;
-        if self.states.range(discard..).count() >= 128 {
-            return Err(Error::Limit);
-        }
         // Keep a full work slot charged through the atomic resident
         // adjustment, even for metadata-only commits. Once this turn
         // returns, at least one slot can be reused for painting or work.
-        let _work = self.charge.budget.reserve(WORK_LIMIT)?;
+        let work = self.charge.budget.reserve(WORK_LIMIT)?;
         let mut echo = source.echo;
         let mut clipboard = None;
         let mut resized = false;
@@ -294,7 +373,7 @@ impl Surface {
                 Operation::Echo(_) => unreachable!(),
             }
         }
-        let (grid, rows) = if let Some(t) = &mut worker {
+        let (grid, movement) = if let Some(t) = &mut worker {
             // The decoded text is still live until publication. Charge its
             // allocation before sizing either snapshot bytes or grid rows.
             let held = clipboard.as_ref().map_or(0, String::capacity);
@@ -305,20 +384,59 @@ impl Surface {
             } else {
                 Scroll::Observed(t.shift().saturating_sub(shift))
             };
-            let rows =
-                if matches!(movement, Scroll::Observed(0)) && grid.rows() == source.grid.rows() {
-                    source.rows
-                } else {
-                    RowOrigin {
-                        revision: number,
-                        base: source.rows.revision,
-                        movement,
-                    }
-                };
-            (grid, rows)
+            let changed =
+                !matches!(movement, Scroll::Observed(0)) || grid.rows() != source.grid.rows();
+            (grid, changed.then_some(movement))
         } else {
-            (source.grid.clone(), source.rows)
+            (source.grid.clone(), None)
         };
+        let missed = worker.as_mut().map_or(0, |t| std::mem::take(&mut t.missed));
+        Ok(Reconstruction {
+            _work: work,
+            source: source.clone(),
+            grid,
+            echo,
+            movement,
+            clipboard,
+            missed,
+        })
+    }
+
+    pub fn install(
+        &mut self,
+        base: u64,
+        number: u64,
+        discard: u64,
+        visibility: Option<u64>,
+        candidate: Reconstruction,
+    ) -> Result<()> {
+        let Reconstruction {
+            _work,
+            source,
+            grid,
+            echo,
+            movement,
+            clipboard,
+            missed,
+        } = candidate;
+        if number <= base
+            || discard > base
+            || self.states.contains_key(&number)
+            || !self
+                .states
+                .get(&base)
+                .is_some_and(|old| Arc::ptr_eq(old, &source))
+        {
+            return Err(Error::Stale);
+        }
+        if self.states.range(discard..).count() >= 128 {
+            return Err(Error::Limit);
+        }
+        let rows = movement.map_or(source.rows, |movement| RowOrigin {
+            revision: number,
+            base: source.rows.revision,
+            movement,
+        });
         let mut next = self.states.clone();
         next.retain(|&n, _| n >= discard);
         next.insert(
@@ -335,7 +453,6 @@ impl Surface {
         if usage > self.charge.amount {
             self.charge.adjust(usage)?;
         }
-        let missed = worker.as_mut().map_or(0, |t| std::mem::take(&mut t.missed));
         if number > self.latest {
             if missed > 0 {
                 self.miss(self.sequence + 1);
@@ -349,19 +466,11 @@ impl Surface {
         if usage < self.charge.amount {
             self.charge.shrink(usage);
         }
-        // The live native instance is temporary. Only its immutable
-        // checkpoint survives the work reservation.
-        drop(worker);
         Ok(())
     }
 
     fn miss(&mut self, id: u64) {
-        let gap = self.gap.get_or_insert(Gap {
-            first: id,
-            last: id,
-        });
-        gap.first = gap.first.min(id);
-        gap.last = gap.last.max(id);
+        record(&mut self.gap, id);
     }
 
     fn publish(
@@ -419,6 +528,10 @@ impl Surface {
     }
 
     fn reject(&mut self, flight: Flight) {
+        if let Some(gap) = flight.gap {
+            self.miss(gap.first);
+            self.miss(gap.last);
+        }
         for id in flight.ids.into_iter().flatten() {
             self.miss(id);
         }
@@ -489,12 +602,18 @@ impl Surface {
             effects = std::mem::take(&mut self.effects);
         }
         let token = Arc::new(());
+        let layout = target.as_ref().map(|target| target.layout);
+        let missed = self.gap.take();
         self.flight = Some(Flight {
+            gap: missed,
             token: Arc::downgrade(&token),
             target,
             ids: effects.ids(),
         });
         Ok(Some(Paint {
+            layout,
+            missed,
+            title: self.title.clone(),
             token,
             bytes,
             effects,
@@ -512,51 +631,40 @@ impl Surface {
         visibility: Option<u64>,
         apply: impl FnOnce(Delivery) -> Result<()>,
     ) -> Result<bool> {
+        self.check(&paint.token)?;
+        let mut paint = paint;
+        paint.title = self.title.clone();
+        if let Some(gap) = self.gap.take() {
+            record(&mut paint.missed, gap.first);
+            record(&mut paint.missed, gap.last);
+            self.flight.as_mut().unwrap().gap = paint.missed;
+        }
+        let Some(receipt) = paint.present(current, visibility, apply)? else {
+            return Ok(false);
+        };
+        self.confirm(receipt)?;
+        Ok(true)
+    }
+
+    fn check(&self, token: &Arc<()>) -> Result<()> {
         let flight = self.flight.as_ref().ok_or(Error::Stale)?;
-        if !flight.token.ptr_eq(&Arc::downgrade(&paint.token)) {
+        if !flight.token.ptr_eq(&Arc::downgrade(token)) {
             return Err(Error::Stale);
         }
+        Ok(())
+    }
+
+    pub fn confirm(&mut self, receipt: Confirmation) -> Result<()> {
+        self.check(&receipt.token)?;
         let flight = self.flight.take().unwrap();
-        if flight.target.as_ref().is_some_and(|a| a.layout != current) {
-            self.reject(flight);
-            return Ok(false);
-        }
-        // The single output allocation already includes the effect tail.
-        // Keep it charged during the copy and throughout the callback.
-        let _delivery_charge = paint._charge;
-        let mut bytes = paint.bytes;
-        if let Some(id) = paint.effects.bell {
-            if bytes.len() < WORK_LIMIT {
-                bytes.push(7);
-            } else {
-                self.miss(id);
-            }
-        }
-        if let Some(clip) = paint.effects.clipboard {
-            if visibility == Some(clip.epoch) && bytes.len() + clip.wire.len() <= WORK_LIMIT {
-                bytes.extend_from_slice(&clip.wire);
-            } else {
-                self.miss(clip.id);
-            }
-        }
-        let delivery = Delivery {
-            bytes,
-            title: self.title.clone(),
-            missed: self.gap,
-            visibility,
-        };
-        if let Err(e) = apply(delivery) {
-            self.reject(flight);
-            return Err(e);
-        }
         if flight.target.is_some() {
             self.accepted = flight.target;
         }
-        self.title = None;
-        self.gap = None;
+        if self.title.as_ref().map(|t| t.revision) == receipt.revision {
+            self.title = None;
+        }
         self.charge
-            .adjust(retained(&self.states, self.accepted.as_ref(), None)?)?;
-        Ok(true)
+            .adjust(retained(&self.states, self.accepted.as_ref(), None)?)
     }
 }
 

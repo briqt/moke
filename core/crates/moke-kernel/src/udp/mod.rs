@@ -1,0 +1,641 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A single datagram owner. The ordered client, the display consumer and
+//! the resource owner have separate completion and cancellation signals.
+
+mod controls;
+mod cpu;
+mod path;
+
+pub use controls::{Client, Control, Event, Offer, Reader, Refresh, Write, Writer};
+pub use path::Request;
+
+use crate::{
+    clock::Clock,
+    executor::{Owner, Pools},
+};
+use controls::{Entry, Facts, Flight, Ports};
+use cpu::{Job, Output, Task};
+use moke_mosh::{
+    Assembly, Error, Grid, Input, Peer, Phase, Receipt, SendResult, Time, Transport, Visibility,
+};
+use moke_vt::replica::{Budget, Layout, Surface};
+use path::{INTERVAL, Sockets};
+use std::{collections::VecDeque, future::pending, io, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::sync::{mpsc, oneshot};
+use zeroize::Zeroizing;
+
+fn sample(clock: &dyn Clock) -> Time {
+    let t = clock.sample();
+    Time {
+        elapsed: t.elapsed.as_millis() as u64,
+        runnable: t.runnable.as_millis() as u64,
+    }
+}
+
+pub struct Config {
+    pub target: SocketAddr,
+    pub key: Zeroizing<Vec<u8>>,
+    pub layout: Layout,
+    pub clock: Arc<dyn Clock>,
+    pub budget: Budget,
+    /// Inject a backend owner for paths that require an external refresh.
+    pub refresh: Option<mpsc::Sender<Refresh>>,
+}
+
+struct Batch {
+    packets: VecDeque<Vec<u8>>,
+    until: u64,
+}
+
+struct Backend {
+    requests: mpsc::Sender<Refresh>,
+    schedule: path::Refresh,
+    blocked: bool,
+    pending: Option<(Request, oneshot::Receiver<bool>)>,
+}
+
+struct Display {
+    surface: Option<Surface>,
+    receipt: Option<Flight>,
+    dirty: bool,
+    final_sent: bool,
+    retry: Option<(u64, u64)>,
+}
+
+pub struct Driver {
+    ports: Ports,
+    clock: Arc<dyn Clock>,
+    peer: Peer,
+    sockets: Option<Sockets>,
+    backend: Option<Backend>,
+    view: Display,
+    write: Option<Entry>,
+    batch: Option<Batch>,
+    assembly: Option<(Assembly, u64)>,
+    path: u64,
+    resume: u64,
+    layout: Layout,
+    closing: bool,
+    owner: Owner,
+}
+
+impl Driver {
+    pub async fn open(config: Config, pools: &Pools) -> Result<(Self, Client), Error> {
+        let owner = Owner::default();
+        let Output::Open(result) =
+            cpu::start(pools, owner.clone(), Job::Open(config.budget)).await?
+        else {
+            unreachable!()
+        };
+        let surface = result.map_err(|_| Error::Limit)?;
+        let now = sample(&*config.clock);
+        let transport = Transport::new(config.key, now)?;
+        let layout = config.layout;
+        let peer = Peer::new(
+            transport,
+            Grid {
+                cols: layout.cols,
+                rows: layout.rows,
+            },
+            now,
+        )?;
+        let sockets = Sockets::new(config.target, now.elapsed).map_err(|_| Error::Closed)?;
+        let (ports, client) = Ports::new(layout);
+        Ok((
+            Self {
+                ports,
+                clock: config.clock,
+                peer,
+                sockets: Some(sockets),
+                backend: config.refresh.map(|requests| Backend {
+                    requests,
+                    schedule: Default::default(),
+                    blocked: false,
+                    pending: None,
+                }),
+                view: Display {
+                    surface: Some(surface),
+                    receipt: None,
+                    dirty: false,
+                    final_sent: false,
+                    retry: None,
+                },
+                batch: None,
+                write: None,
+                assembly: None,
+                path: 0,
+                resume: 0,
+                layout,
+                closing: false,
+                owner,
+            },
+            client,
+        ))
+    }
+
+    /// The caller owns this future independently of the session reader.
+    /// Its completion includes the last worker and the duplicate reply window.
+    pub async fn run(mut self, pools: &Pools) -> Result<(), Error> {
+        let owner = self.owner.clone();
+        let result = self.drive(pools).await;
+        self.ports.end(result);
+        owner.revoke();
+        drop(self);
+        owner.reclaimed().await;
+        result
+    }
+
+    fn abandon_batch(&mut self, now: Time) {
+        if self.batch.take().is_some() {
+            self.peer.sent(now, SendResult::Lost);
+        }
+    }
+
+    fn probe(&mut self, now: Time) {
+        self.abandon_batch(now);
+        self.peer.path_changed(now);
+    }
+
+    fn route(&mut self, now: Time, facts: Facts) -> Result<u64, Error> {
+        let mut delay = u64::MAX;
+        let changed = self.path != facts.path;
+        let resumed = self.resume != facts.resume;
+        self.resume = facts.resume;
+        self.path = facts.path;
+        let sockets = self.sockets.as_mut().unwrap();
+        sockets.expire(now.elapsed);
+        if let Some((_, until)) = sockets.old.as_ref() {
+            delay = *until - now.elapsed;
+        }
+        if self.peer.phase() != Phase::Active {
+            return Ok(delay);
+        }
+        let reply = self.peer.last_reply();
+        if let Some(backend) = &mut self.backend {
+            if let Some(request) = backend.schedule.start(now.elapsed, self.path, reply) {
+                let (tx, rx) = oneshot::channel();
+                backend
+                    .requests
+                    .try_send(Refresh { request, reply: tx })
+                    .map_err(|_| Error::Closed)?;
+                backend.pending = Some((request, rx));
+            }
+            if let Some(at) = backend.schedule.due(self.path, reply) {
+                delay = delay.min(at.saturating_sub(now.elapsed));
+            }
+            if changed || resumed && backend.pending.is_some() {
+                backend.blocked = true;
+                sockets.generation += 1;
+                self.abandon_batch(now);
+            } else if resumed && !backend.blocked {
+                sockets.generation += 1;
+                self.probe(now);
+            }
+        } else {
+            let at = reply.max(sockets.changed).saturating_add(INTERVAL);
+            if changed || now.elapsed >= at {
+                sockets.switch(now.elapsed).map_err(|_| Error::Closed)?;
+                self.probe(now);
+                delay = delay.min(INTERVAL);
+            } else {
+                delay = delay.min(at - now.elapsed);
+                if resumed {
+                    sockets.generation += 1;
+                    self.probe(now);
+                }
+            }
+        }
+        Ok(delay)
+    }
+
+    fn blocked(&self) -> bool {
+        self.peer.phase() == Phase::Active && self.backend.as_ref().is_some_and(|b| b.blocked)
+    }
+
+    fn admit(&mut self, now: Time) {
+        let Some(entry) = self.write.take() else {
+            return;
+        };
+        if entry.reply.is_closed() {
+            return;
+        }
+        let input = match &entry.write {
+            Write::Keys(bytes) => Input::Keys(bytes),
+            Write::Resize(size) => Input::Resize(*size),
+        };
+        match self.peer.input(now, input) {
+            Err(Error::Busy) => self.write = Some(entry),
+            result => {
+                let _ = entry.reply.send(result);
+            }
+        }
+    }
+
+    fn transmit(&mut self, now: Time, facts: Facts) -> Result<(), Error> {
+        if self.batch.as_ref().is_some_and(|b| now.runnable >= b.until) {
+            self.abandon_batch(now);
+        }
+        if self.batch.is_none() && self.peer.delay_ms(now) == Some(0) {
+            let mut padding = [0; 17];
+            getrandom::getrandom(&mut padding).map_err(|_| Error::Closed)?;
+            let len = usize::from(padding[16]) % 17;
+            if let Some(packets) = self.peer.poll(now, &padding[..len])? {
+                self.batch = Some(Batch {
+                    packets: packets.into(),
+                    until: now.runnable.saturating_add(100),
+                });
+            }
+        }
+        let Some(batch) = &mut self.batch else {
+            return Ok(());
+        };
+        let sockets = self.sockets.as_ref().unwrap();
+        // At most eight datagrams (9600 bytes) per turn. A blocked write
+        // leaves read readiness, revocation and all clocks in the select.
+        for _ in 0..8 {
+            let live = self.ports.facts.borrow();
+            if *live != facts {
+                return Ok(());
+            }
+            let bytes = batch.packets.front().unwrap();
+            let result = match sockets.current.try_send_to(bytes, sockets.target) {
+                Ok(n) if n == bytes.len() => {
+                    batch.packets.pop_front();
+                    if !batch.packets.is_empty() {
+                        continue;
+                    }
+                    SendResult::Sent
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if too_large(&e) => SendResult::TooLarge,
+                Err(e) if permanent(&e) => return Err(Error::Closed),
+                _ => SendResult::Lost,
+            };
+            self.peer.sent(now, result);
+            self.batch = None;
+            break;
+        }
+        Ok(())
+    }
+
+    fn completed(
+        &mut self,
+        now: Time,
+        output: Output,
+        current: bool,
+    ) -> Result<Option<Job>, Error> {
+        let generation = self
+            .sockets
+            .as_ref()
+            .filter(|_| current && !self.blocked())
+            .map(|s| s.generation);
+        match output {
+            Output::Open(_) => unreachable!(),
+            Output::Decoded(result, origin) => {
+                if let Ok(Some(work)) = self.peer.begin(now, generation == Some(origin), result) {
+                    return Ok(Some(Job::Restore(
+                        self.view.surface.take().unwrap(),
+                        work,
+                        origin,
+                    )));
+                }
+            }
+            Output::Restored(mut surface, work, result, origin) => {
+                let mut result = Some(result);
+                let latest = surface.latest();
+                let tail = self
+                    .peer
+                    .finish(now, work, generation == Some(origin), |update| {
+                        let candidate = result.take().unwrap();
+                        match candidate.and_then(|candidate| {
+                            surface.install(
+                                update.base,
+                                update.number,
+                                update.discard,
+                                update.visibility.0,
+                                candidate,
+                            )
+                        }) {
+                            Ok(()) => Receipt::Stored,
+                            Err(moke_vt::Error::Limit) => Receipt::Full,
+                            Err(_) => Receipt::Invalid,
+                        }
+                    });
+                self.view.dirty |= surface.latest() != latest;
+                if let Ok(Some(tail)) = tail {
+                    return Ok(Some(Job::Restore(surface, tail, origin)));
+                }
+                self.view.surface = Some(surface);
+            }
+            Output::Drawn(surface, result, layout, last) => {
+                self.view.surface = Some(surface);
+                self.view.dirty |= layout != self.layout;
+                match result {
+                    Err(moke_vt::Error::Limit) => {
+                        let start = self.view.retry.map_or(now.runnable, |r| r.0);
+                        if now.runnable.saturating_sub(start) >= INTERVAL {
+                            return Err(Error::Limit);
+                        }
+                        self.view.retry = Some((start, now.runnable.saturating_add(50)));
+                        self.view.dirty = true;
+                    }
+                    Err(_) => return Err(Error::Malformed),
+                    Ok(paint) => {
+                        self.view.retry = None;
+                        if let Some(paint) = paint
+                            && !self.closing
+                        {
+                            let guard = self.owner.reserve_resource().ok_or(Error::Closed)?;
+                            self.view.receipt = Some(self.ports.offer(paint, last, guard)?);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn next_job(&mut self, now: Time, final_screen: bool) -> Option<Job> {
+        if !self.closing
+            && self.view.receipt.is_none()
+            && !self.view.final_sent
+            && (self.view.dirty || final_screen)
+            && self.peer.latest() != 0
+            && self.view.retry.is_none_or(|(_, at)| now.runnable >= at)
+        {
+            self.view.dirty = false;
+            return Some(Job::Draw(
+                self.view.surface.take().unwrap(),
+                self.layout,
+                final_screen,
+            ));
+        }
+        self.assembly
+            .take()
+            .map(|(group, generation)| Job::Decode(group, generation))
+    }
+
+    // Hold the view observation only across the nonblocking read. In
+    // particular, a focus change cannot move an already read fragment
+    // into the new visibility epoch.
+    fn read(&mut self, current: bool) {
+        let mut buf = [0; 2049];
+        let (data, facts) = {
+            let facts = self.ports.facts.borrow();
+            if facts.paused || facts.revoked {
+                return;
+            }
+            let sockets = self.sockets.as_ref().unwrap();
+            let socket = if current {
+                &sockets.current
+            } else {
+                let (old, until) = sockets.old.as_ref().unwrap();
+                if sample(&*self.clock).elapsed >= *until {
+                    return;
+                }
+                old
+            };
+            (socket.try_recv_from(&mut buf), *facts)
+        };
+        self.receive(data, &buf, current, facts);
+    }
+
+    fn receive(
+        &mut self,
+        data: io::Result<(usize, SocketAddr)>,
+        buf: &[u8],
+        current: bool,
+        facts: Facts,
+    ) {
+        let Ok((len, source)) = data else {
+            if data.as_ref().is_err_and(permanent) {
+                self.peer.interrupt(Error::Closed);
+            }
+            return;
+        };
+        let sockets = self.sockets.as_ref().unwrap();
+        if source != sockets.target || len > 2048 {
+            return;
+        }
+        let now = sample(&*self.clock);
+        let visibility = Visibility(facts.visible);
+        let current = current && facts.path == self.path && facts.resume == self.resume;
+        if let Ok(Some(group)) =
+            self.peer
+                .collect(now, current && !self.blocked(), visibility, &buf[..len])
+        {
+            self.assembly = Some((group, sockets.generation));
+        }
+    }
+
+    async fn drive(&mut self, pools: &Pools) -> Result<(), Error> {
+        let mut task: Option<Task<'_>> = None;
+        let mut completed = None;
+        let authority = self.ports.facts.clone();
+        let mut turns = 0;
+        let mut controls_open = true;
+        loop {
+            if turns == 16 {
+                tokio::task::yield_now().await;
+                turns = 0;
+            }
+            turns += 1;
+            let facts = *self.ports.facts.borrow_and_update();
+            let now = sample(&*self.clock);
+            self.peer.tick(now);
+            let ended = self.ports.end.is_none();
+            let abandoned =
+                !ended && (facts.closed || !controls_open || self.ports.paint.is_closed());
+            if facts.revoked {
+                self.peer.interrupt(Error::Closed);
+            }
+            if abandoned && !self.closing {
+                self.closing = true;
+                self.write = None;
+                self.view.receipt = None;
+                self.ports.end(Err(Error::Closed));
+                self.abandon_batch(now);
+                if facts.paused {
+                    return Err(Error::Closed);
+                }
+                self.peer.close(now);
+            }
+            if facts.paused && !matches!(self.peer.phase(), Phase::Interrupted | Phase::Finished) {
+                if self.closing || ended {
+                    return Err(Error::Closed);
+                }
+                tokio::select! {
+                    changed = self.ports.facts.changed() => controls_open = changed.is_ok(),
+                    _ = self.ports.paint.closed() => return Err(Error::Closed),
+                }
+                continue;
+            }
+            if completed.is_some() {
+                let live = authority.borrow();
+                if *live != facts {
+                    continue;
+                }
+                let output = completed.take().unwrap();
+                let current = self.path == facts.path && self.resume == facts.resume;
+                if let Some(job) = self.completed(now, output, current)? {
+                    task = Some(cpu::start(pools, self.owner.clone(), job));
+                }
+            }
+            if self.peer.phase() != Phase::Active && self.ports.draining.is_some() {
+                self.abandon_batch(now);
+                self.write = None;
+                self.ports.drain();
+            }
+            let status = self.peer.status(now);
+            self.ports.status.send_if_modified(|s| {
+                let changed = *s != status;
+                *s = status;
+                changed
+            });
+            let phase = self.peer.phase();
+            let stopped = matches!(phase, Phase::Finished | Phase::Interrupted);
+            let final_screen = stopped || phase == Phase::Linger || self.peer.latest() == u64::MAX;
+            if stopped {
+                self.sockets = None;
+                self.batch = None;
+                self.assembly = None;
+                self.backend = None;
+            }
+            let result = if phase == Phase::Interrupted {
+                Err(self.peer.fault().unwrap_or(Error::Closed))
+            } else {
+                Ok(())
+            };
+            if stopped || phase == Phase::Linger {
+                if !self.closing && (self.peer.latest() == 0 || self.view.final_sent) {
+                    self.ports.end(result);
+                }
+                if stopped && self.ports.end.is_none() {
+                    return result;
+                }
+            }
+            if self.layout != facts.layout {
+                self.layout = facts.layout;
+                self.view.dirty = true;
+            }
+            let mut delay = u64::MAX;
+            if !stopped {
+                // Recheck under the publication lock before issuing a refresh
+                // or taking ownership of input. No lock spans an await.
+                let live = authority.borrow();
+                if *live != facts {
+                    continue;
+                }
+                match self.route(now, facts) {
+                    Ok(wait) => delay = wait,
+                    Err(error) => {
+                        self.peer.interrupt(error);
+                        continue;
+                    }
+                }
+                self.admit(now);
+                drop(live);
+                if self.blocked() {
+                    delay = delay.min(self.peer.timer_ms(now).unwrap_or(0));
+                } else {
+                    if let Err(error) = self.transmit(now, facts) {
+                        self.peer.interrupt(error);
+                        continue;
+                    }
+                    if self.peer.phase() != phase {
+                        continue;
+                    }
+                    delay = delay.min(self.peer.delay_ms(now).unwrap_or(0));
+                }
+                if let Some(batch) = &self.batch {
+                    delay = delay.min(batch.until.saturating_sub(now.runnable));
+                }
+            }
+            if task.is_none()
+                && let Some(job) = self.next_job(now, final_screen)
+            {
+                task = Some(cpu::start(pools, self.owner.clone(), job));
+            }
+            if task.is_none()
+                && !self.closing
+                && let Some((_, retry)) = self.view.retry
+            {
+                delay = delay.min(retry.saturating_sub(now.runnable));
+            }
+            let sockets = self.sockets.as_ref();
+            let read = sockets.is_some() && self.assembly.is_none();
+            let refreshing = self.backend.as_ref().is_some_and(|b| b.pending.is_some());
+            let can_confirm = self.view.surface.is_some() && self.view.receipt.is_some();
+            tokio::select! {
+                changed = self.ports.facts.changed(), if controls_open => controls_open = changed.is_ok(),
+                _ = self.ports.paint.closed(), if !ended => (),
+                entry = self.ports.writes.recv(), if self.write.is_none() && phase == Phase::Active
+                    && !self.ports.writes.is_closed() => self.write = entry,
+                _ = async { self.write.as_mut().unwrap().reply.closed().await }, if self.write.is_some() => self.write = None,
+                _ = async { sockets.unwrap().current.writable().await }, if self.batch.is_some() => (),
+                _ = async { sockets.unwrap().current.readable().await }, if read => self.read(true),
+                _ = async { sockets.unwrap().old.as_ref().unwrap().0.readable().await },
+                    if read && sockets.is_some_and(|s| s.old.is_some()) => self.read(false),
+                result = async { task.as_mut().unwrap().await }, if task.is_some() => {
+                    task = None;
+                    completed = Some(result?);
+                }
+                result = async { (&mut self.view.receipt.as_mut().unwrap().reply).await }, if can_confirm => {
+                    let last = self.view.receipt.take().unwrap().last;
+                    if let Ok(receipt) = result {
+                        self.view.surface.as_mut().unwrap().confirm(receipt).map_err(|_|Error::Malformed)?;
+                        self.view.final_sent = last;
+                    } else {
+                        self.view.dirty = true;
+                    }
+                }
+                result = async { (&mut self.backend.as_mut().unwrap().pending.as_mut().unwrap().1).await }, if refreshing => {
+                    let backend = self.backend.as_mut().unwrap();
+                    let (request, _) = backend.pending.take().unwrap();
+                    let live = *self.ports.facts.borrow();
+                    if self.peer.phase() == Phase::Active {
+                        let Ok(usable) = result else {
+                            self.peer.interrupt(Error::Closed);
+                            continue;
+                        };
+                        if backend.schedule.finish(request, live.path, usable) && !live.revoked && !live.closed {
+                            backend.blocked = false;
+                            if !live.paused {
+                                self.sockets.as_mut().unwrap().generation += 1;
+                                self.probe(sample(&*self.clock));
+                            }
+                        }
+                    }
+                }
+                _ = async {
+                    if delay == u64::MAX { pending::<()>().await; }
+                    tokio::time::sleep(Duration::from_millis(delay)).await
+                } => (),
+            }
+        }
+    }
+}
+
+fn permanent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+    )
+}
+
+fn too_large(error: &io::Error) -> bool {
+    // EMSGSIZE for the supported socket ABIs.
+    let code = if cfg!(target_vendor = "apple") {
+        40
+    } else if cfg!(windows) {
+        10040
+    } else {
+        90
+    };
+    error.raw_os_error() == Some(code)
+}
+
+#[cfg(test)]
+mod tests;

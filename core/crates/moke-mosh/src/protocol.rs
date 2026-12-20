@@ -54,6 +54,42 @@ struct Candidate {
     visibility: Visibility,
 }
 
+/// A validated instruction with its display operations decoded off the I/O path.
+pub struct Decoded {
+    reception: Reception,
+    changes: Vec<crate::Change>,
+}
+
+impl crate::Assembly {
+    pub fn expand(self) -> Result<Decoded> {
+        Decoded::new(self.decode()?)
+    }
+}
+
+impl Decoded {
+    fn new(reception: Reception) -> Result<Self> {
+        let changes = payload::host(&reception.instruction.diff)?;
+        Ok(Self { reception, changes })
+    }
+}
+
+/// One store transaction. Finish this before starting the next instruction.
+/// Time, path changes, sends and cancellation can still advance independently.
+pub struct Pending {
+    candidate: Candidate,
+    fresh: bool,
+    retry_tail: bool,
+}
+
+impl Pending {
+    pub fn base(&self) -> u64 {
+        self.candidate.base
+    }
+    pub fn changes(&self) -> &[crate::Change] {
+        &self.candidate.changes
+    }
+}
+
 struct Screens {
     retained: BTreeSet<u64>,
     latest: u64,
@@ -353,44 +389,98 @@ impl Peer {
         packet: &[u8],
         mut store: impl FnMut(Update<'_>) -> Receipt,
     ) -> Result<()> {
-        self.tick(now);
-        if matches!(self.phase, Phase::Interrupted | Phase::Finished) {
-            return Ok(());
-        }
-        let result = match self
-            .transport
-            .receive(now, current_path, visibility, packet)
-        {
-            Ok(Some(r)) => self.accept(now, r, &mut store),
-            Ok(None) => Ok(()),
-            Err(Error::Limit) => {
-                self.screens.full_since.get_or_insert(now.runnable);
-                Ok(())
+        if let Some(group) = self.collect(now, current_path, visibility, packet)? {
+            let mut work = self.begin(now, true, group.expand())?;
+            while let Some(item) = work {
+                work = self.finish(now, item, true, &mut store)?;
             }
-            Err(e) => Err(e),
-        };
-        if let Err(error) = result
-            && self.phase != Phase::Linger
-        {
+        }
+        Ok(())
+    }
+
+    pub fn last_reply(&self) -> u64 {
+        self.replied
+    }
+
+    pub fn interrupt(&mut self, error: Error) {
+        if !matches!(self.phase, Phase::Finished | Phase::Interrupted) {
             self.fault = Some(error);
             self.phase = Phase::Interrupted;
             self.screens.pending = None;
         }
-        result
+    }
+
+    fn failure<T>(&mut self, now: Time, error: Error) -> Result<Option<T>> {
+        if error == Error::Limit {
+            self.screens.full_since.get_or_insert(now.runnable);
+            return Ok(None);
+        }
+        if self.phase != Phase::Linger {
+            self.interrupt(error);
+        }
+        Err(error)
+    }
+
+    /// Sample visibility when taking the datagram, before queuing any work.
+    pub fn collect(
+        &mut self,
+        now: Time,
+        current_path: bool,
+        visibility: Visibility,
+        packet: &[u8],
+    ) -> Result<Option<crate::Assembly>> {
+        self.tick(now);
+        if matches!(self.phase, Phase::Interrupted | Phase::Finished) {
+            return Ok(None);
+        }
+        match self
+            .transport
+            .collect(now, current_path, visibility, packet)
+        {
+            Ok(group) => Ok(group),
+            Err(error) => self.failure(now, error),
+        }
     }
 
     fn schedule_ack(&mut self, deadline: u64) {
         self.ack_due = Some(self.ack_due.map_or(deadline, |d| d.min(deadline)));
     }
 
+    #[cfg(test)]
     fn accept(
         &mut self,
         now: Time,
         r: Reception,
         store: &mut impl FnMut(Update<'_>) -> Receipt,
     ) -> Result<()> {
+        let mut work = self.begin(now, true, Decoded::new(r))?;
+        while let Some(item) = work {
+            work = self.finish(now, item, true, &mut *store)?;
+        }
+        Ok(())
+    }
+
+    /// Recheck the path after expansion. A valid shutdown closes input
+    /// immediately, even if restoring its base will require another worker.
+    pub fn begin(
+        &mut self,
+        now: Time,
+        same_path: bool,
+        decoded: Result<Decoded>,
+    ) -> Result<Option<Pending>> {
+        self.tick(now);
+        if matches!(self.phase, Phase::Interrupted | Phase::Finished) {
+            return Ok(None);
+        }
+        let Decoded {
+            reception: mut r,
+            changes,
+        } = match decoded {
+            Ok(item) => item,
+            Err(error) => return self.failure(now, error),
+        };
+        r.fresh &= same_path;
         let msg = r.instruction;
-        let changes = payload::host(&msg.diff)?;
         let shutdown = msg.new == FIN;
         if self.local_close && self.request_sent && msg.ack == FIN {
             self.local_confirmed = true;
@@ -399,7 +489,7 @@ impl Peer {
             if shutdown {
                 self.schedule_ack(now.runnable);
             }
-            return Ok(());
+            return Ok(None);
         }
         if self.input.acknowledge(msg.ack) {
             if self
@@ -423,13 +513,13 @@ impl Peer {
             self.retry = None;
         }
         if self.latest() == FIN {
-            return Ok(());
+            return Ok(None);
         }
         if self.local_close && self.remote_deadline.is_none() {
             if self.local_confirmed {
                 self.phase = Phase::Finished;
             }
-            return Ok(());
+            return Ok(None);
         }
         let candidate = Candidate {
             base: msg.old,
@@ -438,20 +528,54 @@ impl Peer {
             changes,
             visibility: r.visibility,
         };
-        let advanced = self.screens.apply(candidate, now, store)?;
-        if advanced && r.fresh {
-            self.contact = now.elapsed;
-        }
-        if shutdown || !msg.diff.is_empty() || !self.screens.retained.contains(&msg.new) {
+        if shutdown || !msg.diff.is_empty() || !self.screens.retained.contains(&msg.old) {
             self.schedule_ack(now.runnable.saturating_add(100));
         }
-        if (!shutdown || msg.old == FIN)
+        Ok(Some(Pending {
+            candidate,
+            fresh: r.fresh,
+            retry_tail: !shutdown || msg.old == FIN,
+        }))
+    }
+
+    /// Discard late work before the atomic store callback. One ordinary
+    /// state can unblock a retained final state, never a chain of jobs.
+    pub fn finish(
+        &mut self,
+        now: Time,
+        work: Pending,
+        same_path: bool,
+        mut store: impl FnMut(Update<'_>) -> Receipt,
+    ) -> Result<Option<Pending>> {
+        self.tick(now);
+        if !matches!(self.phase, Phase::Active | Phase::Draining)
+            || self.local_close && self.remote_deadline.is_none()
+        {
+            return Ok(None);
+        }
+        let seen = work.candidate.visibility;
+        let number = work.candidate.number;
+        let advanced = match self.screens.apply(work.candidate, now, &mut store) {
+            Ok(advanced) => advanced,
+            Err(error) => return self.failure(now, error),
+        };
+        if advanced && work.fresh && same_path {
+            self.contact = now.elapsed;
+        }
+        if !self.screens.retained.contains(&number) {
+            self.schedule_ack(now.runnable.saturating_add(100));
+        }
+        if work.retry_tail
             && let Some(mut tail) = self.screens.pending.take()
         {
-            if tail.visibility != r.visibility {
+            if tail.visibility != seen {
                 tail.visibility = Visibility(None);
             }
-            self.screens.apply(tail, now, store)?;
+            return Ok(Some(Pending {
+                candidate: tail,
+                fresh: false,
+                retry_tail: false,
+            }));
         }
         if self.latest() == FIN {
             self.screens.pending = None;
@@ -460,7 +584,7 @@ impl Peer {
             self.retry = None;
             self.schedule_ack(now.runnable);
         }
-        Ok(())
+        Ok(None)
     }
 
     // Once a remote shutdown is observed, its recovery and final reply
@@ -528,6 +652,16 @@ impl Peer {
 
     /// Delay to the next protocol action. Re-evaluate after every event or wake.
     pub fn delay_ms(&self, now: Time) -> Option<u64> {
+        let timer = self.timer_ms(now)?;
+        Some(if self.flight.is_none() {
+            timer.min(self.due(now).saturating_sub(now.runnable))
+        } else {
+            timer
+        })
+    }
+
+    /// Deadlines that remain active while the path cannot send.
+    pub fn timer_ms(&self, now: Time) -> Option<u64> {
         let mut delay = match self.phase {
             Phase::Active => self.retention_deadline().saturating_sub(now.elapsed),
             Phase::Draining => self.drain_delay(now).unwrap_or(FIN),
@@ -555,9 +689,6 @@ impl Peer {
             && self.phase != Phase::Linger
         {
             delay = delay.min(start.saturating_add(BUDGET).saturating_sub(now.runnable));
-        }
-        if self.flight.is_none() {
-            delay = delay.min(self.due(now).saturating_sub(now.runnable));
         }
         Some(delay)
     }
@@ -793,6 +924,29 @@ mod tests {
             assert_eq!(p.phase(), Phase::Finished);
             assert_eq!(committed, [3, FIN]);
         }
+    }
+
+    #[test]
+    fn closing_evidence_precedes_restoration_and_expiry_beats_a_late_worker() {
+        let mut p = peer();
+        let tail = p
+            .begin(at(7), true, Decoded::new(packet(0, FIN, 0)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.phase(), Phase::Draining);
+        assert_eq!(p.input(at(8), Input::Keys(b"late")), Err(Error::Closed));
+        assert_eq!(p.latest(), 0);
+        let wake = Time {
+            elapsed: 10007,
+            runnable: 9,
+        };
+        assert!(
+            p.finish(wake, tail, true, |_| panic!("late commit"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(p.phase(), Phase::Interrupted);
+        assert_eq!(p.latest(), 0);
     }
 
     #[test]

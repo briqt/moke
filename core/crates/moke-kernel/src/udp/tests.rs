@@ -1,0 +1,301 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{clock::Sample, executor::Work};
+use std::net::Ipv4Addr;
+use tokio::{
+    net::UdpSocket,
+    runtime::Handle,
+    time::{Instant, advance},
+};
+
+const GRID: Layout = Layout {
+    cols: 80,
+    rows: 24,
+    epoch: 1,
+};
+
+struct TestClock(Instant);
+
+impl Clock for TestClock {
+    fn sample(&self) -> Sample {
+        let elapsed = self.0.elapsed();
+        Sample {
+            elapsed,
+            runnable: elapsed,
+        }
+    }
+}
+
+// Keep virtual time under test control while waiting for real loopback I/O
+// and CPU work. The wall deadline also covers a notification that never comes.
+async fn bounded<F: Future>(future: F) -> F::Output {
+    let start = std::time::Instant::now();
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut future => return result,
+            _ = tokio::task::yield_now() => assert!(start.elapsed() < Duration::from_secs(8)),
+        }
+    }
+}
+
+async fn setup(
+    refresh: Option<mpsc::Sender<Refresh>>,
+) -> (Pools, UdpSocket, Driver, Client, Budget) {
+    let pools = Pools::new(Handle::current(), 1, 1, 1);
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let budget = Budget::default();
+    let (driver, client) = Driver::open(
+        Config {
+            target: socket.local_addr().unwrap(),
+            key: Zeroizing::new(vec![b'A'; 22]),
+            layout: GRID,
+            clock: Arc::new(TestClock(Instant::now())),
+            budget: budget.clone(),
+            refresh,
+        },
+        &pools,
+    )
+    .await
+    .unwrap();
+    (pools, socket, driver, client, budget)
+}
+
+async fn packet(socket: &UdpSocket, expected: u64) -> SocketAddr {
+    let mut buf = [0; 2049];
+    let (len, addr) = socket.recv_from(&mut buf).await.unwrap();
+    assert!((39..=1200).contains(&len));
+    assert_eq!(u64::from_be_bytes(buf[..8].try_into().unwrap()), expected);
+    addr
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_rebind_and_reordered_screen_keep_one_owner_through_shutdown() {
+    bounded(async {
+        let (pools, socket, mut driver, mut client, budget) = setup(None).await;
+        let remote = socket.local_addr().unwrap();
+        client.control.view(GRID, Some(1));
+        // Observe the last fragment first. Lose visibility before fragment zero.
+        let facts = *driver.ports.facts.borrow();
+        driver.receive(Ok((P1_1.len(), remote)), P1_1, true, facts);
+        client.control.view(GRID, None);
+        client.control.view(GRID, Some(3));
+        let scenario = async {
+            let first = packet(&socket, 0).await;
+            advance(Duration::from_millis(1101)).await;
+            assert_eq!(packet(&socket, 1).await, first);
+            client.control.path_changed();
+            let next = packet(&socket, 2).await;
+            assert_ne!(first.port(), next.port());
+            for bytes in [P1_0, P1_0, P1_1] {
+                socket.send_to(bytes, first).await.unwrap();
+            }
+            let Event::Paint(screen) = client.reader.next().await else {
+                panic!("missing screen")
+            };
+            client
+                .writer
+                .send(Write::Keys(Zeroizing::new(vec![b'A'; 1 << 20])))
+                .await
+                .unwrap();
+            let blocked = client.writer.send(Write::Keys(Zeroizing::new(vec![b'B'])));
+            tokio::pin!(blocked);
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(blocked.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            socket.send_to(P2_0, next).await.unwrap();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert_eq!(blocked.await, Err(Error::Closed));
+            // The final acknowledgment precedes both display receipts.
+            assert_eq!(packet(&socket, 3).await, next);
+            assert!(
+                screen
+                    .present(GRID, Some(3), |d| {
+                        assert!(d.bytes.windows(5).any(|w| w == b"first"));
+                        assert!(!d.bytes.windows(4).any(|w| w == b"]52;"));
+                        assert!(d.missed.is_some());
+                        assert_eq!(&*d.title.unwrap().text, "A");
+                        Ok(())
+                    })
+                    .unwrap()
+            );
+            let Event::Paint(tail) = client.reader.next().await else {
+                panic!("missing tail")
+            };
+            assert!(
+                tail.present(GRID, Some(3), |d| {
+                    assert!(d.bytes.windows(4).any(|w| w == b"tail"));
+                    assert!(d.title.is_none());
+                    Ok(())
+                })
+                .unwrap()
+            );
+            assert!(matches!(client.reader.next().await, Event::Ended(Ok(()))));
+            client.control.close();
+            socket.send_to(P3_0, next).await.unwrap();
+            assert_eq!(packet(&socket, 4).await, next);
+            advance(Duration::from_millis(1001)).await;
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Ok(()));
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_releases_a_waiting_screen_without_a_cpu_slot() {
+    bounded(async {
+        let (pools, socket, mut driver, mut client, budget) = setup(None).await;
+        let holder = Owner::default();
+        let _held = pools.acquire(Work::Cpu, &holder).await.unwrap();
+        let remote = socket.local_addr().unwrap();
+        for bytes in [P1_0, P1_1] {
+            let facts = *driver.ports.facts.borrow();
+            driver.receive(Ok((bytes.len(), remote)), bytes, true, facts);
+        }
+        assert!(driver.assembly.is_some());
+        let scenario = async {
+            packet(&socket, 0).await;
+            client.control.suspend();
+            advance(Duration::from_secs(4)).await;
+            client.control.revoke();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert!(matches!(
+                client.reader.next().await,
+                Event::Ended(Err(Error::Closed))
+            ));
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Closed));
+        assert_eq!(budget.used(), 0);
+        assert_eq!(
+            socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_waits_for_the_current_refresh_and_probes_once() {
+    bounded(async {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (pools, socket, driver, mut client, budget) = setup(Some(tx)).await;
+        let scenario = async {
+            let addr = packet(&socket, 0).await;
+            for bytes in [P1_0, P1_1] {
+                socket.send_to(bytes, addr).await.unwrap();
+            }
+            let Event::Paint(held) = client.reader.next().await else {
+                panic!("missing paint")
+            };
+            client.control.suspend();
+            advance(Duration::from_secs(11)).await;
+            client.control.resume();
+            let first = rx.recv().await.unwrap();
+            assert_eq!(first.request.path, 0);
+            client.control.path_changed();
+            first.finish(true);
+            // The first response belongs to the previous path. No probe
+            // or accumulated timer traffic can escape on the old backend.
+            advance(Duration::from_secs(10)).await;
+            let current = rx.recv().await.unwrap();
+            assert_eq!(current.request.path, 1);
+            assert_eq!(
+                socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            current.finish(true);
+            assert_eq!(packet(&socket, 1).await, addr);
+            client.control.close();
+            client.control.revoke();
+            assert!(matches!(client.reader.next().await, Event::Draining));
+            assert!(matches!(client.reader.next().await, Event::Ended(Err(_))));
+            held
+        };
+        let (result, held) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Closed));
+        assert_eq!(budget.used(), 0);
+        assert!(
+            held.present(GRID, None, |_| panic!("stale display"))
+                .is_err()
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_close_wakes_backpressure_and_expires_without_confirmation() {
+    bounded(async {
+        let (pools, socket, driver, mut client, budget) = setup(None).await;
+        let scenario = async {
+            packet(&socket, 0).await;
+            client
+                .writer
+                .send(Write::Keys(Zeroizing::new(vec![1; 1 << 20])))
+                .await
+                .unwrap();
+            let write = client.writer.send(Write::Keys(Zeroizing::new(vec![2])));
+            tokio::pin!(write);
+            let close = async {
+                client.control.close();
+                client.control.close();
+            };
+            let (result, ()) = tokio::join!(biased; &mut write, close);
+            assert_eq!(result, Err(Error::Closed));
+            packet(&socket, 1).await;
+            advance(Duration::from_secs(10)).await;
+        };
+        let (result, ()) = tokio::join!(driver.run(&pools), scenario);
+        assert_eq!(result, Err(Error::Closed));
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[test]
+fn one_refresh_per_interval_only_the_current_result_can_probe() {
+    let mut r = path::Refresh::default();
+    assert!(r.start(9999, 0, 0).is_none());
+    let first = r.start(10000, 0, 0).unwrap();
+    assert!(r.start(20001, 1, 0).is_none());
+    assert!(!r.finish(first, 1, true));
+    let second = r.start(20002, 1, 20000).unwrap();
+    assert!(!r.finish(first, 1, true));
+    assert!(r.finish(second, 1, true));
+    assert!(r.start(30001, 2, 20000).is_none());
+    let third = r.start(30002, 2, 20000).unwrap();
+    assert!(r.finish(third, 2, true));
+    assert_eq!(r.due(2, 39900), Some(49900));
+}
+
+// Synthetic server packets with a zero test key. Group one draws "first",
+// title A and a clipboard update. Group two appends "tail" and closes.
+// Group three repeats shutdown with a new datagram number.
+const P1_0: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 0, 173, 211, 2, 215, 215, 111, 156, 209, 253, 69, 46, 137, 187, 180, 75,
+    236, 55, 79, 235, 68, 81, 152, 35, 50, 252, 182, 108, 162, 115, 31, 81, 33, 65, 150, 160, 195,
+    105, 22, 251, 183, 38, 220, 176, 197, 7, 158, 7, 132, 250, 79, 87, 185, 118, 168, 12, 168,
+];
+const P1_1: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 1, 130, 42, 99, 197, 196, 110, 168, 103, 177, 35, 254, 91, 161, 9, 208,
+    8, 223, 21, 22, 145, 45, 54, 83, 165, 230, 53, 220, 81, 180, 28, 207, 0, 56, 228, 41, 131, 231,
+    105, 35, 31, 28, 155, 148, 192, 108, 65, 38, 98, 155, 67, 49, 244, 31, 70, 27, 180,
+];
+const P2_0: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 2, 243, 56, 9, 232, 125, 8, 94, 72, 196, 139, 87, 149, 109, 249, 80, 28,
+    10, 144, 101, 178, 176, 151, 42, 29, 175, 237, 1, 31, 224, 49, 25, 48, 104, 229, 25, 127, 238,
+    67, 8, 119, 197, 29, 230, 87, 22, 26, 20, 174, 9, 254, 223, 47, 41, 213, 225, 83, 215, 115,
+    225, 141, 254, 176,
+];
+const P3_0: &[u8] = &[
+    128, 0, 0, 0, 0, 0, 0, 3, 72, 5, 240, 138, 130, 211, 48, 137, 17, 129, 114, 92, 172, 17, 142,
+    239, 185, 250, 180, 92, 129, 184, 239, 78, 211, 90, 15, 47, 144, 238, 171, 27, 158, 138, 188,
+    246, 19, 235, 23, 14, 155, 92, 26, 229, 207, 194, 201, 109, 64, 63, 142, 83,
+];

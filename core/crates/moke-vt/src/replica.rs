@@ -450,4 +450,6 @@ mod tests {
 }
 
 mod surface;
-pub use surface::{Budget, Delivery, Gap, Layout, Operation, Paint, Surface, Title};
+pub use surface::{
+    Budget, Confirmation, Delivery, Gap, Layout, Operation, Paint, Reconstruction, Surface, Title,
+};
