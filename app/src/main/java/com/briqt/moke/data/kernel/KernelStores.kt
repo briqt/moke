@@ -97,9 +97,11 @@ internal class KernelStores(
         return if (result.status.saved) EditResult.Saved(checkNotNull(result.prepared)) else result.status.failure()
     }
 
-    suspend fun retireNetwork(entry: NetworkSummary, delete: Boolean): EditResult<Pair<Prepared, Boolean>> {
+    suspend fun retireNetwork(
+        entry: NetworkSummary, delete: Boolean, preview: NetworkEntry? = null,
+    ): EditResult<Pair<Prepared, Boolean>> {
         val expected = entry.routeSpec()
-        val result = submit(if (delete) StoreEdit.NetworkDelete(expected) else StoreEdit.NetworkLogout(expected))
+        val result = submit(if (delete) StoreEdit.NetworkDelete(expected) else StoreEdit.NetworkLogout(expected, preview?.toJson()?.bytes()))
         if (!result.status.saved) return result.status.failure()
         val loggedOut = (result.cleanup as? NetworkCleanupResult.Cleared)?.loggedOut ?: true
         return EditResult.Saved(checkNotNull(result.prepared) to loggedOut)

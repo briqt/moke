@@ -235,6 +235,7 @@ async fn intents() {
             if serial == 3 {
                 StoreEdit::NetworkLogout {
                     expected: expected.clone(),
+                    preview: None,
                 }
             } else {
                 StoreEdit::NetworkDelete {
@@ -406,11 +407,17 @@ async fn intents() {
         12,
         StoreEdit::NetworkLogout {
             expected: proxy.clone(),
+            preview: None,
         },
     );
     let (call, blocked) = host.recv().await.unwrap();
     assert!(matches!(call, HostRequest::NetworkCancelLogin { .. }));
-    submit(13, StoreEdit::NetworkPrepare { expected: proxy });
+    submit(
+        13,
+        StoreEdit::NetworkPrepare {
+            expected: proxy.clone(),
+        },
+    );
     let barrier = store.view(root, vec![], false, false).await.unwrap();
     assert_eq!(barrier.epochs, current.epochs);
     assert!(store.cancel(root, id(13)));
@@ -423,6 +430,46 @@ async fn intents() {
         store.result(root, id(12)).await.unwrap().status,
         StoreStatus::Busy
     );
+    assert_eq!(
+        store.view(root, vec![], false, false).await.unwrap().epochs,
+        current.epochs
+    );
+    let rows = edit::networks(current.blocks[0].bytes.as_ref().unwrap().as_ref(), &p).unwrap();
+    let logout = |serial, bytes: Vec<u8>| {
+        submit(
+            serial,
+            StoreEdit::NetworkLogout {
+                expected: proxy.clone(),
+                preview: Some(bytes.into()),
+            },
+        );
+    };
+    // A rename does not advance the proxy revision.
+    logout(14, br#"{"id":"n","name":"previous"}"#.to_vec());
+    tokio::select! {
+        result = store.result(root, id(14)) => assert_eq!(result.unwrap().status, StoreStatus::Conflict),
+        _ = host.recv() => panic!("cancelled login on a different record"),
+    }
+    logout(15, rows[0].value().to_string().into_bytes());
+    let (req, cancel) = host.recv().await.unwrap();
+    assert!(matches!(req, HostRequest::NetworkCancelLogin { .. }));
+    submit(
+        16,
+        StoreEdit::NetworkPut {
+            entry: br#"{"id":"n","name":"later"}"#.to_vec().into(),
+            editing: true,
+        },
+    );
+    commit(&mut rx, 11).await;
+    assert_eq!(
+        store.result(root, id(16)).await.unwrap().status,
+        StoreStatus::Saved
+    );
+    assert!(cancel.send(Ok(HostAnswer::Done)).is_ok());
+    tokio::select! {
+        result = store.result(root, id(15)) => assert_eq!(result.unwrap().status, StoreStatus::Conflict),
+        _ = host.recv() => panic!("cleaned a record changed during cancellation"),
+    }
     assert_eq!(
         store.view(root, vec![], false, false).await.unwrap().epochs,
         current.epochs

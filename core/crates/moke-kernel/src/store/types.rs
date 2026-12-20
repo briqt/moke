@@ -109,6 +109,7 @@ pub enum StoreEdit {
     },
     NetworkLogout {
         expected: RouteNetwork,
+        preview: Option<StoreBytes>,
     },
     NetworkDelete {
         expected: RouteNetwork,

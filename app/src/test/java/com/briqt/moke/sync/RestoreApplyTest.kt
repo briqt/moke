@@ -27,7 +27,9 @@ import com.briqt.moke.terminal.KnownHosts
 import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -43,6 +46,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -252,6 +256,46 @@ class RestoreApplyTest {
         }
         assertTrue(controller.apply(plan, bundle).failed.isEmpty())
         assertEquals(listOf(imported), savedNetworks())
+    }
+
+    @Test
+    fun `preparation after preflight prevents cancellation and cleanup of the next network`() = bounded {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val first = NetworkEntry(id = "a", name = "first")
+        val second = NetworkEntry(id = "b", name = "second", kind = NetworkKind.TAILSCALE)
+        assertTrue(writes.updateNetworks { listOf(first, second) })
+        val plan = preview(emptyBundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val cancelled = mutableListOf<String>()
+        app.kernelHost.networkActions.register(scope) { cancelled.add(it) }
+        cleanup = { entry ->
+            if (entry == first) {
+                entered.complete(Unit)
+                resume.await()
+                StoreResult.Failed(StoreFailure.IO)
+            } else {
+                when (val result = writes.retireNetwork(entry.summary(), delete = false, preview = entry)) {
+                    is StoreResult.Failed -> result
+                    is StoreResult.Saved -> StoreResult.Saved(result.value.first)
+                }
+            }
+        }
+        val applying = async { controller.apply(plan, emptyBundle) }
+        try {
+            entered.await()
+            assertTrue(writes.prepareNetwork(second.summary()) is StoreResult.Saved)
+        } finally {
+            resume.complete(Unit)
+        }
+        while (!applying.isCompleted) {
+            shadowOf(app.mainLooper).idle()
+            yield()
+        }
+        val result = applying.await()
+        assertEquals(emptyList<String>(), cancelled)
+        assertTrue(result.stale)
+        assertEquals(listOf(first, second.copy(revision = second.revision + 1)), savedNetworks())
     }
 
     @Test

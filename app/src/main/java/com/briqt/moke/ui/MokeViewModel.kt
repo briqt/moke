@@ -622,8 +622,10 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-    private suspend fun retireNetwork(entry: NetworkEntry, delete: Boolean): StoreResult<Prepared> {
-        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete) }
+    private suspend fun retireNetwork(
+        entry: NetworkEntry, delete: Boolean, restoring: Boolean = false,
+    ): StoreResult<Prepared> {
+        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete, entry.takeIf { restoring }) }
         refreshNetworksOnce()
         return when (result) {
             is StoreResult.Failed -> result
@@ -654,8 +656,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             object : com.briqt.moke.sync.SyncController.Ops {
                 override suspend fun <T> withStoreLock(block: suspend () -> T): T = storeMutex.withLock { block() }
                 // Restore commits the removal after the runtime cleanup succeeds.
-                override suspend fun deleteNetwork(entry: NetworkEntry) = retireNetwork(entry, delete = false)
-                override suspend fun resetTailnetIdentity(entry: NetworkEntry) = retireNetwork(entry, delete = false)
+                override suspend fun deleteNetwork(entry: NetworkEntry) = retireNetwork(entry, delete = false, restoring = true)
+                override suspend fun resetTailnetIdentity(entry: NetworkEntry) = retireNetwork(entry, delete = false, restoring = true)
                 override suspend fun hasLoggedIn(entry: NetworkEntry): Boolean = withContext(Dispatchers.IO) { networkManager.hasLoggedIn(entry.summary()) }
                 override fun refreshNetworks() { refreshNetworksOnce() }
                 override fun defaultDeviceName(): String = NetworkManager.defaultDeviceName()

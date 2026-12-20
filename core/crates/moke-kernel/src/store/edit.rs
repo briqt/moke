@@ -53,7 +53,7 @@ pub(super) fn networks(raw: &[u8], port: &Port) -> Result<Vec<Stored<RestoreNetw
 pub(super) fn credentials(raw: &[u8]) -> Result<Vec<Stored<RestoreKey>>, Error> {
     keys(raw, storage_id, random_id)
 }
-fn draft<T: Record>(raw: &StoreBytes) -> Result<Stored<T>, Error> {
+pub(super) fn draft<T: Record>(raw: &StoreBytes) -> Result<Stored<T>, Error> {
     Stored::decode(parse(raw.as_ref())?, storage_id, || Err(Error::Invalid))
 }
 fn original<T: Record>(raw: &Option<StoreBytes>) -> Result<Option<T>, Error> {

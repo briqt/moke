@@ -25,7 +25,7 @@ impl StoreEdit {
         match self {
             Self::KeysMigrate { .. } | Self::Maintain { .. } => Some(""),
             Self::NetworkPrepare { expected }
-            | Self::NetworkLogout { expected }
+            | Self::NetworkLogout { expected, .. }
             | Self::NetworkDelete { expected } => Some(&expected.id),
             _ => None,
         }
@@ -136,7 +136,9 @@ impl<B: Blobs> Flow<B> {
             StoreEdit::KeysMigrate { now } => self.migrate(now, false).await,
             StoreEdit::Maintain { now } => self.migrate(now, true).await,
             StoreEdit::NetworkPrepare { expected } => self.network(expected, Intent::Prepare).await,
-            StoreEdit::NetworkLogout { expected } => self.network(expected, Intent::Logout).await,
+            StoreEdit::NetworkLogout { expected, preview } => {
+                self.network(expected, Intent::Logout(preview)).await
+            }
             StoreEdit::NetworkDelete { expected } => self.network(expected, Intent::Delete).await,
             _ => unreachable!(),
         };
@@ -299,7 +301,20 @@ impl<B: Blobs> Flow<B> {
         if id.is_empty() {
             return Err(StoreStatus::Invalid);
         }
-        if intent != Intent::Prepare
+        // Restore may have waited behind a login after its initial preflight.
+        // Do not even cancel that login unless this is still the previewed identity.
+        let checked = if let Intent::Logout(Some(preview)) = &intent {
+            let (view, row) = self.record(id).await?;
+            let expected_row =
+                edit::draft::<RestoreNetwork>(preview).map_err(|_| StoreStatus::Invalid)?;
+            if row.record != expected_row.record || !matches_expected(&row.record, &expected) {
+                return Err(StoreStatus::Conflict);
+            }
+            Some((row, view.epoch(id)))
+        } else {
+            None
+        };
+        if !matches!(intent, Intent::Prepare)
             && !matches!(
                 self.ask(HostRequest::NetworkCancelLogin {
                     id: id.to_owned(),
@@ -311,10 +326,15 @@ impl<B: Blobs> Flow<B> {
         {
             return Err(StoreStatus::Io);
         }
-        let (view, mut row) = self.record(id).await?;
-        if !matches_expected(&row.record, &expected) {
-            return Err(StoreStatus::Conflict);
-        }
+        let (view, mut row) = if let Some((row, epoch)) = checked {
+            (self.check(&row, epoch).await?, row)
+        } else {
+            let (view, row) = self.record(id).await?;
+            if !matches_expected(&row.record, &expected) {
+                return Err(StoreStatus::Conflict);
+            }
+            (view, row)
+        };
         let tailnet = row.record.kind == RestoreNetworkKind::Tailscale;
         let next = if tailnet {
             row.record
@@ -380,14 +400,14 @@ impl<B: Blobs> Flow<B> {
             epoch: Some(epoch),
             ..StoreStatus::Saved.into()
         };
-        if intent == Intent::Prepare {
+        if matches!(intent, Intent::Prepare) {
             return Ok(result);
         }
         let HostAnswer::NetworkCleaned { result: reply } = self
             .ask(HostRequest::NetworkCleanup {
                 prepared,
                 device_name: row.record.device_name.clone(),
-                deleting: intent == Intent::Delete,
+                deleting: matches!(intent, Intent::Delete),
                 operation: self.operation,
             })
             .await?
@@ -403,7 +423,7 @@ impl<B: Blobs> Flow<B> {
             result.status = StoreStatus::Io;
             return Ok(result);
         }
-        if intent == Intent::Delete {
+        if matches!(intent, Intent::Delete) {
             let remove = StoreEdit::NetworkRemove {
                 id: id.to_owned(),
                 expected: row.value().to_string().into_bytes().into(),
@@ -415,10 +435,9 @@ impl<B: Blobs> Flow<B> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
 enum Intent {
     Prepare,
-    Logout,
+    Logout(Option<StoreBytes>),
     Delete,
 }
 
