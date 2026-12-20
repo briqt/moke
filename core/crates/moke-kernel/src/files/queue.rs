@@ -49,6 +49,15 @@ impl Row {
     pub fn active(&self) -> bool {
         matches!(self.state, State::Queued | State::Running)
     }
+    fn compatible_source(&self, other: &Self) -> bool {
+        let size = self.size.or(self.total);
+        let other_size = other.size.or(other.total);
+        size.zip(other_size).is_none_or(|(a, b)| a == b)
+            && self
+                .modified
+                .zip(other.modified)
+                .is_none_or(|(a, b)| a == b)
+    }
     pub fn changed(&self) -> Failure {
         Failure::Destination {
             upload: self.upload,
@@ -179,9 +188,11 @@ impl Queue {
                 let other = &entry.row;
                 !other.upload
                     && other.active()
+                    && entry.stamp == stamp
                     && other.host == row.host
                     && other.destination == row.destination
                     && other.path == row.path
+                    && other.compatible_source(&row)
                     && other.name == row.name
                     && other.tree == row.tree
             })
@@ -615,6 +626,53 @@ mod tests {
         q.entries[0].interrupt();
         q.add(item, None, None, true);
         assert_eq!(q.entries.len(), 7);
+    }
+
+    #[test]
+    fn queued_downloads_keep_conflicting_source_versions_and_network_stamps() {
+        use moke_domain::{RouteEndpoint, transfer_destination};
+        let mut item = row("first");
+        item.destination = Some(transfer_destination(
+            RouteEndpoint {
+                address: "server".into(),
+                port: 22,
+                username: String::new(),
+            },
+            None,
+            None,
+        ));
+        item.total = Some(4);
+        item.size = Some(4);
+        item.modified = Some(100);
+        let network = stamp("net").unwrap();
+        for (size, modified, epoch, binding, distinct) in [
+            (Some(4), Some(100), 0, 1, false),
+            (None, None, 0, 1, false),
+            (Some(8), Some(100), 0, 1, true),
+            (Some(4), Some(101), 0, 1, true),
+            (Some(4), Some(100), 1, 1, true),
+            (Some(4), Some(100), 0, 2, true),
+        ] {
+            let mut q = Queue::default();
+            q.add(row("busy"), None, None, true);
+            assert_eq!(q.claim().unwrap().row.id, "busy");
+            q.add(item.clone(), Some(network.clone()), None, true);
+            let mut next = item.clone();
+            next.id = "next".into();
+            next.size = size;
+            next.total = size;
+            next.modified = modified;
+            let mut current = network.clone();
+            current.epoch = Epoch(epoch);
+            current.binding = op(binding);
+            q.add(next, Some(current), None, true);
+            assert_eq!(q.entries[1].row.id, "first");
+            assert_eq!(
+                q.entries.len(),
+                2 + usize::from(distinct),
+                "size {size:?}, mtime {modified:?}, epoch {epoch}, binding {binding}"
+            );
+        }
     }
 
     #[test]
