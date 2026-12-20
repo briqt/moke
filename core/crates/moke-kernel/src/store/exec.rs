@@ -128,7 +128,6 @@ impl<B: Blobs> Executor<B> {
         loop {
             self.parked.retain(|msg| match msg {
                 Message::View { tx, .. } => !tx.is_closed(),
-                Message::Step(step, tx) => !tx.is_closed() && !step.cancelled(),
                 _ => false,
             });
             let expiry = self.registry.expire(self.port.clock.sample().elapsed);
@@ -157,9 +156,6 @@ impl<B: Blobs> Executor<B> {
                             }
                             if name == Block::Trust {
                                 self.cache.trust_reserved = false;
-                                for message in std::mem::take(&mut self.parked) {
-                                    self.receive(message).await;
-                                }
                             }
                             self.resolving.spawn(reload(
                                 self.backend.clone(), self.port.clone(), name, self.root.serial,
@@ -254,10 +250,11 @@ impl<B: Blobs> Executor<B> {
                 if tx.is_closed() {
                     return;
                 }
+                // A step is never parked: its flow's caller may hold the store
+                // lock. While a fingerprint write is unresolved, commit_edit
+                // refuses route writes with Busy.
                 if step.cancelled() {
                     let _ = tx.send(StoreStatus::Cancelled.into());
-                } else if self.cache.trust_reserved && step.wait_for_trust() {
-                    self.parked.push(Message::Step(step, tx));
                 } else if !step.matches(&self.cache) {
                     let _ = tx.send(StoreStatus::Conflict.into());
                 } else if let Some(edit) = step.edit {

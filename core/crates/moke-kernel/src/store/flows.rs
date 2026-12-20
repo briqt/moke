@@ -79,11 +79,6 @@ impl Step {
             .as_ref()
             .is_none_or(|(id, epoch)| cache.epochs.get(id).copied().unwrap_or(0) == *epoch)
     }
-    pub fn wait_for_trust(&self) -> bool {
-        self.edit
-            .as_ref()
-            .is_some_and(|e| e.blocks().1.is_some_and(Block::route))
-    }
 }
 
 impl StoreView {

@@ -160,8 +160,8 @@ impl Storage {
             return false;
         };
         cancel.send_replace(true);
-        // Wake the executor even when the cancelled step was parked. If its
-        // queue is full it already has a reason to check for cancellation.
+        // Wake the executor so it drops waiters that have left. If its queue
+        // is full it already has a reason to run.
         let _ = binding.tx.try_send(Message::Cancelled);
         true
     }

@@ -656,3 +656,141 @@ async fn flows_end_instead_of_waiting_for_a_block_that_keeps_failing_to_reload()
     .await
     .unwrap()
 }
+
+// A fingerprint write with an unknown outcome keeps route writes out until
+// it is resolved. A flow step is refused instead of parked behind it.
+#[tokio::test(start_paused = true)]
+async fn an_unresolved_fingerprint_write_refuses_flow_route_steps() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &p, root);
+        let status = async |serial| {
+            tokio::time::timeout(Duration::from_secs(1), store.result(root, id(serial)))
+                .await
+                .unwrap_or_else(|_| panic!("operation {serial} did not return"))
+                .unwrap()
+                .status
+        };
+        let hosts: &[u8] = br#"[{"id":"h","persistence":"TMUX"},{"id":"m","privateKeyPem":"inline","passphrase":" p "}]"#;
+        let op = id(1 << 63);
+        p.gates.register(
+            op,
+            Proof {
+                target: Arc::new(moke_domain::EffectiveTarget {
+                    host: moke_domain::RouteHost {
+                        id: "h".into(),
+                        endpoint: moke_domain::RouteEndpoint {
+                            address: String::new(),
+                            port: 22,
+                            username: String::new(),
+                        },
+                        jump_id: String::new(),
+                        network_id: String::new(),
+                        auth: moke_domain::RouteAuth::Password,
+                        telnet: false,
+                        use_mosh: false,
+                    },
+                    jump: None,
+                    network: None,
+                }),
+                fingerprint: "proof".into(),
+                epoch: 0,
+                jump: false,
+                deadline: Duration::from_secs(150),
+            },
+        );
+        let trust = StoreEdit::TrustSet {
+            key: ":22".into(),
+            expected: None,
+            waiter: Some(op.serial),
+        };
+        assert_eq!(store.submit(root, id(2), trust), Admission::Accepted);
+        for _ in 0..4 {
+            let (call, tx) = next(&mut rx).await;
+            let StoreCall::Read { name, .. } = call else {
+                panic!("expected a read")
+            };
+            let bytes: &[u8] = match name {
+                Block::Hosts => hosts,
+                Block::Trust => b"{}",
+                _ => b"[]",
+            };
+            answer(tx, present(1, bytes));
+        }
+        let (call, write) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Trust,
+                waiter: Some(_),
+                ..
+            }
+        ));
+        drop(write);
+        let (call, resolve) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Resolve {
+                name: Block::Trust,
+                ..
+            }
+        ));
+        assert_eq!(status(2).await, StoreStatus::Unavailable);
+
+        // Resolve stays unanswered. Adoption is refused before it writes keys.
+        assert_eq!(
+            store.submit(root, id(3), StoreEdit::KeysMigrate { now: 10 }),
+            Admission::Accepted
+        );
+        assert_eq!(status(3).await, StoreStatus::Busy);
+        assert!(rx.try_recv().is_err());
+
+        // Once resolved, the same migration completes.
+        answer(resolve, StoreReply::NotApplied);
+        let (call, reload) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Trust,
+                ..
+            }
+        ));
+        answer(reload, present(1, b"{}"));
+        assert_eq!(
+            store.submit(root, id(4), StoreEdit::KeysMigrate { now: 11 }),
+            Admission::Accepted
+        );
+        let (call, tx) = next(&mut rx).await;
+        let StoreCall::Write {
+            name: Block::Keys,
+            bytes: Some(keys),
+            ..
+        } = call
+        else {
+            panic!("expected keys")
+        };
+        answer(tx, StoreReply::Durable { version: 2 });
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        answer(tx, present(2, keys.as_ref()));
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        answer(tx, StoreReply::Durable { version: 2 });
+        assert_eq!(status(4).await, StoreStatus::Saved);
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
+}
