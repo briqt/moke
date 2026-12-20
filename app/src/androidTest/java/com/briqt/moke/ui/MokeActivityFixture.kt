@@ -47,10 +47,36 @@ internal class MokeActivityFixture private constructor(private val activity: Mai
         private const val TASK_TIMEOUT_SECONDS = 5L
         private const val RESUME_TIMEOUT_MILLIS = 10_000L
         private const val FOCUS_RECOVERY_MILLIS = 3_000L
+        private const val AWAIT_TIMEOUT_MILLIS = 10_000L
+        private const val EVENT_WAIT_MILLIS = 200L
         private const val TAG = "MokeActivityFixture"
         private val dumped = AtomicBoolean(false)
         private val mainHandler = Handler(Looper.getMainLooper())
         private val qualifiedName = Regex("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+")
+
+        fun await(
+            label: String,
+            timeoutMillis: Long = AWAIT_TIMEOUT_MILLIS,
+            detail: () -> String? = { null },
+            predicate: () -> Boolean,
+        ) {
+            checkTestThread()
+            val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val deadline = SystemClock.uptimeMillis() + timeoutMillis
+            while (true) {
+                if (predicate()) return
+                val remaining = deadline - SystemClock.uptimeMillis()
+                if (remaining <= 0) {
+                    val extra = detail()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    throw AssertionError("Timed out: $label$extra")
+                }
+                try {
+                    uiAutomation.executeAndWaitForEvent({}, { true }, minOf(remaining, EVENT_WAIT_MILLIS))
+                } catch (_: TimeoutException) {
+                    // Bounded fallback when an event preceded the wait or the predicate waits on non-accessibility state.
+                }
+            }
+        }
 
         fun open(): MokeActivityFixture {
             checkTestThread()

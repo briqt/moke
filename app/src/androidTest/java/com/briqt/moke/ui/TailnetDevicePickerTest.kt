@@ -1,15 +1,14 @@
 package com.briqt.moke.ui
 
-import com.briqt.moke.data.summary
 import android.os.Bundle
-import android.os.Looper
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -21,12 +20,17 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.summary
 import com.briqt.moke.net.NetworkException
+import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.ui.theme.MokeTheme
-import java.util.concurrent.TimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,158 +57,191 @@ class TailnetDevicePickerTest {
                     }
                 }
             }
-            click(text(R.string.tailnet_choose_device))
-            await("visible peer") { hasText(peer.name) }
-            assertNull(saved.get())
-            click(peer.name)
-            await("selected target") { hasText(peer.address) }
-            assertNull("Selecting a peer must not save or connect", saved.get())
+            click(text(R.string.tailnet_choose_device), phase = "hostForm")
+            await("hostForm: visible peer") { hasText(peer.name) }
+            assertNull("hostForm: opening picker must not save", saved.get())
+            click(peer.name, phase = "hostForm")
+            await("hostForm: selected target") { hasText(peer.address) }
+            assertNull("hostForm: Selecting a peer must not save or connect", saved.get())
             // The username may be below the IME-clipped viewport; the saved value is the contract.
-            click(text(R.string.action_save))
-            await("explicit save callback") { saved.get() != null }
-            assertEquals(peer.address, saved.get()!!.host)
-            assertEquals(network.id, saved.get()!!.networkId)
-            assertEquals("operator", saved.get()!!.username)
+            click(text(R.string.action_save), phase = "hostForm")
+            await("hostForm: explicit save callback") { saved.get() != null }
+            assertEquals("hostForm: saved host", peer.address, saved.get()!!.host)
+            assertEquals("hostForm: saved networkId", network.id, saved.get()!!.networkId)
+            assertEquals("hostForm: saved username", "operator", saved.get()!!.username)
         }
     }
 
-    @Test fun searchEmptyStateAndCancelDoNotSelectADevice() {
-        val selected = AtomicReference<TailnetDevice?>()
-        withPicker(load = { listOf(peer) }, select = { selected.set(it) }) {
-            await("visible peer") { hasText(peer.name) }
-            setSearch("not-a-device")
-            await("search empty state") { hasText(text(R.string.tailnet_devices_no_matches)) }
-            assertNull(selected.get())
-            click(text(R.string.tailnet_devices_clear_search), description = true)
-            await("cleared search") { hasText(peer.name) }
-            click(text(R.string.action_close), description = true)
-            assertNull(selected.get())
-        }
-    }
-
-    @Test fun failedRefreshCannotSelectStaleResultsAndRetryRecovers() {
-        val calls = AtomicInteger()
-        val selected = AtomicReference<TailnetDevice?>()
-        withPicker(load = {
-            if (calls.incrementAndGet() == 2) throw NetworkException("INTERNAL", network.summary(), "controlled failure")
-            listOf(peer)
-        }, select = { selected.set(it) }) {
-            await("initial peer") { hasText(peer.name) }
-            click(text(R.string.action_refresh), description = true)
-            val staleNotice = text(R.string.tailnet_devices_stale)
-            var lastState = "not polled"
-            await("failed refresh with disabled stale row", detail = { lastState }) {
-                val root = inst.uiAutomation.rootInActiveWindow
-                if (root == null) {
-                    lastState = "calls=${calls.get()}, activeWindow=null"
-                    return@await false
-                }
-                val staleNode = findIn(root, staleNotice)
-                val staleVisible = staleNode?.isVisibleToUser == true
-                val staleState = when {
-                    staleNode == null -> "missing"
-                    staleVisible -> "visible"
-                    else -> "present(visible=false)"
-                }
-                val row = findIn(root, peer.name)
-                if (row == null) {
-                    lastState = "calls=${calls.get()}, staleNotice=$staleState, row=missing"
-                    return@await false
-                }
-                val chain = ancestorStates(row)
-                val clickableAncestor = chain.firstOrNull { it.clickable }
-                lastState = "calls=${calls.get()}, staleNotice=$staleState, row=${formatAncestorStates(chain)}"
-                staleVisible && clickableAncestor != null && !clickableAncestor.enabled
-            }
-            assertNull("Stale refresh must not trigger selection", selected.get())
-            click(text(R.string.action_retry))
-            await("retry succeeded") { calls.get() == 3 && !hasText(staleNotice) }
-            click(peer.name)
-            await("fresh peer selected") { selected.get() == peer }
-        }
-    }
-
-    @Test fun cancelledLoadCannotPopulateTheNextNetwork() {
-        val current = mutableStateOf(network)
-        val firstStarted = java.util.concurrent.CountDownLatch(1)
-        val releaseFirst = java.util.concurrent.CountDownLatch(1)
-        val next = network.copy(id = "picker-other-network", name = "Other network")
+    @Test fun pickerStatesRecoveryCancellationSearchAndLargeFontSelection() {
+        val emptyNet = network.copy(id = "picker-empty-network", name = "Empty network")
+        val loginNet = network.copy(id = "picker-login-network", name = "Login network")
+        val refreshNet = network.copy(id = "picker-refresh-network", name = "Refresh network")
+        val cancelFirstNet = network.copy(id = "picker-cancel-first", name = "First network")
+        val cancelNextNet = network.copy(id = "picker-cancel-next", name = "Other network")
+        val searchNet = network.copy(id = "picker-search-network", name = "Search network")
+        val offlineNet = network.copy(id = "picker-offline-network", name = "Offline network")
         val other = peer.copy(id = "other-peer", hostname = "other-device", dnsName = "other.tailnet.example")
-        MokeActivityFixture.open().use { fixture ->
-            fixture.onActivity { activity ->
-                activity.setContent {
-                    MokeTheme {
-                        TailnetDevicePicker(current.value.summary(), load = { selected ->
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                if (selected.id == network.id) {
-                                    firstStarted.countDown()
-                                    check(releaseFirst.await(10, java.util.concurrent.TimeUnit.SECONDS))
-                                    listOf(peer)
-                                } else listOf(other)
-                            }
-                        }, onSelect = {}, onOpenNetwork = {}, onDismiss = {})
-                    }
-                }
-            }
-            try {
-                assertTrue(firstStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                fixture.onActivity { current.value = next }
-                await("new network result") { hasText(other.name) }
-                releaseFirst.countDown()
-                inst.waitForIdleSync()
-                assertFalse("Cancelled request must not replace the new network", hasText(peer.name))
-            } finally { releaseFirst.countDown() }
-        }
-    }
-
-    @Test fun emptyNetworkStillExplainsManualAddressEntry() {
-        withPicker(load = { emptyList() }, select = { fail("Empty network cannot select a device") }) {
-            await("honest empty state") { hasText(text(R.string.tailnet_devices_empty)) }
-            assertTrue(find(text(R.string.tailnet_search_devices)) != null)
-        }
-    }
-
-    @Test fun unregisteredNetworkOffersItsExistingLoginRecovery() {
-        val opened = AtomicInteger()
-        withPicker(load = { throw NetworkException("NEEDS_LOGIN", network.summary(), "controlled missing login") },
-            select = { fail("Unregistered network cannot select a device") }, open = { opened.incrementAndGet() }) {
-            val action = text(recoveryActionLabel(com.briqt.moke.net.RecoveryKind.LOGIN_NETWORK))
-            await("login recovery action") { hasText(action) }
-            click(action)
-            assertEquals(1, opened.get())
-        }
-    }
-
-    @Test fun offlineDevicesRemainSelectableAtLargeFontWithoutClaimingLoginAccess() {
-        val selected = AtomicReference<TailnetDevice?>()
         val offline = peer.copy(online = false)
-        withPicker(load = { listOf(offline) }, select = { selected.set(it) }, scale = 2f) {
-            await("offline status") { hasText(text(R.string.tailnet_device_offline)) }
-            assertTrue(hasText(peer.name))
-            click(peer.name)
-            await("offline selected") { selected.get() == offline }
-        }
-    }
 
-    private fun withPicker(
-        load: suspend (com.briqt.moke.data.NetworkSummary) -> List<TailnetDevice>, select: (TailnetDevice) -> Unit,
-        scale: Float = 1f, open: () -> Unit = {}, block: () -> Unit,
-    ) {
+        val currentNetwork = mutableStateOf(emptyNet)
+        val fontScale = mutableFloatStateOf(1f)
+        val shown = mutableStateOf(true)
+        val opened = AtomicInteger()
+        val refreshCalls = AtomicInteger()
+        val refreshSelected = AtomicReference<TailnetDevice?>()
+        val searchSelected = AtomicReference<TailnetDevice?>()
+        val offlineSelected = AtomicReference<TailnetDevice?>()
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val firstFinished = CountDownLatch(1)
+
         MokeActivityFixture.open().use { fixture ->
-            val shown = mutableStateOf(true)
             fixture.onActivity { activity ->
                 activity.setContent {
                     val density = LocalDensity.current
-                    CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) {
+                    val activeNetwork = currentNetwork.value
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale.floatValue)) {
                         MokeTheme {
                             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                                if (shown.value) TailnetDevicePicker(network.summary(), load, select, open, { shown.value = false })
+                                if (shown.value) {
+                                    TailnetDevicePicker(
+                                        network = activeNetwork.summary(),
+                                        load = { selected ->
+                                            when (selected.id) {
+                                                emptyNet.id -> emptyList()
+                                                loginNet.id -> throw NetworkException("NEEDS_LOGIN", selected, "controlled missing login")
+                                                refreshNet.id -> {
+                                                    if (refreshCalls.incrementAndGet() == 2) {
+                                                        throw NetworkException("INTERNAL", selected, "controlled failure")
+                                                    }
+                                                    listOf(peer)
+                                                }
+                                                cancelFirstNet.id -> withContext(Dispatchers.IO) {
+                                                    firstStarted.countDown()
+                                                    try {
+                                                        check(releaseFirst.await(10, TimeUnit.SECONDS))
+                                                        listOf(peer)
+                                                    } finally {
+                                                        firstFinished.countDown()
+                                                    }
+                                                }
+                                                cancelNextNet.id -> withContext(Dispatchers.IO) { listOf(other) }
+                                                searchNet.id -> listOf(peer)
+                                                offlineNet.id -> listOf(offline)
+                                                else -> error("Unexpected network load: ${selected.id}")
+                                            }
+                                        },
+                                        onSelect = { device ->
+                                            when (activeNetwork.id) {
+                                                emptyNet.id -> fail("emptyNetwork: Empty network cannot select a device")
+                                                loginNet.id -> fail("unregisteredLogin: Unregistered network cannot select a device")
+                                                refreshNet.id -> refreshSelected.set(device)
+                                                searchNet.id -> searchSelected.set(device)
+                                                offlineNet.id -> offlineSelected.set(device)
+                                                else -> fail("Unexpected device selection for ${activeNetwork.id}: ${device.id}")
+                                            }
+                                        },
+                                        onOpenNetwork = {
+                                            if (activeNetwork.id == loginNet.id) opened.incrementAndGet()
+                                            else fail("Unexpected network recovery action for ${activeNetwork.id}")
+                                        },
+                                        onDismiss = { shown.value = false },
+                                    )
+                                } else {
+                                    Text(PICKER_CLOSED_SENTINEL)
+                                }
                             }
                         }
                     }
                 }
             }
-            block()
+
+            try {
+                // Phase 1: Empty network still explains manual address entry.
+                await("emptyNetwork: honest empty state") { hasText(emptyNet.name) && hasText(text(R.string.tailnet_devices_empty)) }
+                assertNotNull("emptyNetwork: search field must remain available", find(text(R.string.tailnet_search_devices)))
+
+                // Phase 2: Unregistered network offers its existing login recovery.
+                fixture.onActivity { currentNetwork.value = loginNet }
+                val action = text(recoveryActionLabel(RecoveryKind.LOGIN_NETWORK))
+                await("unregisteredLogin: login recovery action") { hasText(loginNet.name) && hasText(action) }
+                click(action, phase = "unregisteredLogin")
+                assertEquals("unregisteredLogin: login recovery callback count", 1, opened.get())
+
+                // Phase 3: Failed refresh cannot select stale results and retry recovers.
+                fixture.onActivity { currentNetwork.value = refreshNet }
+                await("failedRefreshAndRetry: initial peer") { refreshCalls.get() == 1 && hasText(refreshNet.name) && hasText(peer.name) }
+                click(text(R.string.action_refresh), description = true, phase = "failedRefreshAndRetry")
+                val staleNotice = text(R.string.tailnet_devices_stale)
+                var lastState = "not polled"
+                await("failedRefreshAndRetry: failed refresh with disabled stale row", detail = { lastState }) {
+                    val root = inst.uiAutomation.rootInActiveWindow
+                    if (root == null) {
+                        lastState = "calls=${refreshCalls.get()}, activeWindow=null"
+                        return@await false
+                    }
+                    val staleNode = findIn(root, staleNotice)
+                    val staleVisible = staleNode?.isVisibleToUser == true
+                    val staleState = when {
+                        staleNode == null -> "missing"
+                        staleVisible -> "visible"
+                        else -> "present(visible=false)"
+                    }
+                    val row = findIn(root, peer.name)
+                    if (row == null) {
+                        lastState = "calls=${refreshCalls.get()}, staleNotice=$staleState, row=missing"
+                        return@await false
+                    }
+                    val chain = ancestorStates(row)
+                    val clickableAncestor = chain.firstOrNull { it.clickable }
+                    lastState = "calls=${refreshCalls.get()}, staleNotice=$staleState, row=${formatAncestorStates(chain)}"
+                    staleVisible && clickableAncestor != null && !clickableAncestor.enabled
+                }
+                assertNull("failedRefreshAndRetry: Stale refresh must not trigger selection", refreshSelected.get())
+                click(text(R.string.action_retry), phase = "failedRefreshAndRetry")
+                await("failedRefreshAndRetry: retry succeeded") { refreshCalls.get() == 3 && !hasText(staleNotice) }
+                click(peer.name, phase = "failedRefreshAndRetry")
+                await("failedRefreshAndRetry: fresh peer selected") { refreshSelected.get() == peer }
+
+                // Phase 4: Cancelled load cannot populate the next network.
+                fixture.onActivity { currentNetwork.value = cancelFirstNet }
+                assertTrue("cancelledLoad: first load started", firstStarted.await(5, TimeUnit.SECONDS))
+                fixture.onActivity { currentNetwork.value = cancelNextNet }
+                await("cancelledLoad: new network result") { hasText(cancelNextNet.name) && hasText(other.name) }
+                releaseFirst.countDown()
+                assertTrue("cancelledLoad: cancelled loader finished", firstFinished.await(5, TimeUnit.SECONDS))
+                inst.waitForIdleSync()
+                assertFalse("cancelledLoad: Cancelled request must not replace the new network", hasText(peer.name))
+
+                // Phase 5: Search empty state and cancel do not select a device.
+                fixture.onActivity { currentNetwork.value = searchNet }
+                await("searchEmptyAndCancel: visible peer") { hasText(searchNet.name) && hasText(peer.name) }
+                setSearch("not-a-device", phase = "searchEmptyAndCancel")
+                await("searchEmptyAndCancel: search empty state") { hasText(text(R.string.tailnet_devices_no_matches)) }
+                assertNull("searchEmptyAndCancel: empty search must not select", searchSelected.get())
+                click(text(R.string.tailnet_devices_clear_search), description = true, phase = "searchEmptyAndCancel")
+                await("searchEmptyAndCancel: cleared search") { hasText(peer.name) }
+                click(text(R.string.action_close), description = true, phase = "searchEmptyAndCancel")
+                await("searchEmptyAndCancel: picker dismissed") {
+                    !shown.value && inst.uiAutomation.rootInActiveWindow?.let { root ->
+                        findIn(root, PICKER_CLOSED_SENTINEL) != null && findIn(root, searchNet.name) == null
+                    } == true
+                }
+                assertNull("searchEmptyAndCancel: close must not select", searchSelected.get())
+
+                // Phase 6: Offline devices remain selectable at large font without claiming login access.
+                fixture.onActivity {
+                    fontScale.floatValue = 2f
+                    currentNetwork.value = offlineNet
+                    shown.value = true
+                }
+                await("offlineLargeFont: offline status") { hasText(offlineNet.name) && hasText(text(R.string.tailnet_device_offline)) }
+                assertTrue("offlineLargeFont: offline peer name must be visible", hasText(peer.name))
+                click(peer.name, phase = "offlineLargeFont")
+                await("offlineLargeFont: offline selected") { offlineSelected.get() == offline }
+            } finally {
+                releaseFirst.countDown()
+            }
         }
     }
 
@@ -247,53 +284,46 @@ class TailnetDevicePickerTest {
         }
     private fun clickable(node: AccessibilityNodeInfo): Boolean =
         ancestorStates(node).firstOrNull { it.clickable }?.enabled == true
-    private fun click(value: String, description: Boolean = false) {
-        await("actionable control: $value") { find(value, description, actionable = true) != null }
-        var node = find(value, description, actionable = true)!!
+    private fun click(value: String, description: Boolean = false, phase: String) {
+        var target: AccessibilityNodeInfo? = null
+        await("$phase: actionable control: $value") {
+            target = find(value, description, actionable = true)
+            target != null
+        }
+        var node = checkNotNull(target)
         repeat(6) {
             if (node.isClickable) {
-                assertTrue("Control must be enabled: $value", node.isEnabled)
-                assertTrue("Click rejected: $value", node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue("$phase: Control must be enabled: $value", node.isEnabled)
+                assertTrue("$phase: Click rejected: $value", node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 inst.waitForIdleSync()
                 return
             }
-            node = node.parent ?: throw AssertionError("No actionable parent: $value")
+            node = node.parent ?: throw AssertionError("$phase: No actionable parent: $value")
         }
-        fail("No actionable parent: $value")
+        fail("$phase: No actionable parent: $value")
     }
-    private fun setSearch(value: String) {
+    private fun setSearch(value: String, phase: String) {
         fun editable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             if (node.isEditable) return node
             for (i in 0 until node.childCount) node.getChild(i)?.let { editable(it)?.let { found -> return found } }
             return null
         }
-        val root = inst.uiAutomation.rootInActiveWindow ?: error("No window")
-        val field = editable(root) ?: error("No search editor")
-        assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-        }))
+        var field: AccessibilityNodeInfo? = null
+        await("$phase: search editor") {
+            field = inst.uiAutomation.rootInActiveWindow?.let(::editable)
+            field != null
+        }
+        assertTrue("$phase: failed to set search text", checkNotNull(field).performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) },
+        ))
         inst.waitForIdleSync()
     }
     private fun await(label: String, detail: () -> String? = { null }, predicate: () -> Boolean) {
-        check(Looper.myLooper() != Looper.getMainLooper()) { "await must run on the test thread" }
-        val deadline = SystemClock.uptimeMillis() + AWAIT_TIMEOUT_MILLIS
-        while (true) {
-            if (predicate()) return
-            val remaining = deadline - SystemClock.uptimeMillis()
-            if (remaining <= 0) {
-                val extra = detail()?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                throw AssertionError("Timed out: $label$extra")
-            }
-            try {
-                inst.uiAutomation.executeAndWaitForEvent({}, { true }, minOf(remaining, EVENT_WAIT_MILLIS))
-            } catch (_: TimeoutException) {
-                // Bounded fallback when an event preceded the wait or the predicate waits on non-accessibility state.
-            }
-        }
+        MokeActivityFixture.await(label = label, detail = detail, predicate = predicate)
     }
 
     private companion object {
-        const val AWAIT_TIMEOUT_MILLIS = 10_000L
-        const val EVENT_WAIT_MILLIS = 200L
+        const val PICKER_CLOSED_SENTINEL = "picker-closed"
     }
 }

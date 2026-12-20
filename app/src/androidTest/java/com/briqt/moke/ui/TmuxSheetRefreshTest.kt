@@ -17,6 +17,7 @@ import com.briqt.moke.terminal.TmuxSession
 import com.briqt.moke.terminal.TmuxUiState
 import com.briqt.moke.ui.theme.MokeTheme
 import java.io.File
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,70 +35,118 @@ class TmuxSheetRefreshTest {
     private val refreshLabel get() = context.getString(R.string.tmux_refresh)
     private val checkingLabel get() = context.getString(R.string.tmux_checking)
 
-    @Test fun initialCheckingRemainsVisibleAndReadyPollingDoesNotAnimateTheRefreshButton() = withSheet { fixture ->
+    @Test fun refreshLifecycleCheckingFastExplicitAndDismiss() = withSheet { fixture ->
+        // Phase 1: Initial checking remains visible and ready polling does not animate the refresh button.
+        fixture.currentPhase = "initialCheckingAndBackgroundPolling"
         fixture.window.onActivity { fixture.state.value = TmuxUiState(phase = TmuxPhase.CHECKING) }
-        awaitNode("initial checking") { it.text?.toString() == checkingLabel }
+        awaitNodeExists("initialCheckingAndBackgroundPolling: initial checking") { it.text?.toString() == checkingLabel }
         fixture.window.onActivity { fixture.state.value = ready() }
-        awaitNode("known row") { it.contentDescription?.toString() == "alpha" }
+        awaitNodeExists("initialCheckingAndBackgroundPolling: known row") { it.contentDescription?.toString() == "alpha" }
         for (reading in listOf(true, false, true, false)) {
             fixture.window.onActivity { fixture.state.value = ready().copy(refreshing = reading) }
-            awaitRefresh("background read must be silent") { it.isEnabled && it.stateDescription.isNullOrEmpty() }
-            awaitNode("known list survives polling") { it.contentDescription?.toString() == "beta" }
+            awaitRefresh("initialCheckingAndBackgroundPolling: background read must be silent (reading=$reading)") {
+                it.isEnabled && it.stateDescription.isNullOrEmpty()
+            }
+            awaitNodeExists("initialCheckingAndBackgroundPolling: known list survives polling (reading=$reading)") {
+                it.contentDescription?.toString() == "beta"
+            }
         }
         capture("background-stable.png")
-    }
 
-    @Test fun explicitRefreshShowsLocalProgressKeepsRowsAndRestoresTheButton() = withSheet { fixture ->
-        awaitRefresh("ready refresh") { it.isEnabled }
-        clickRefresh()
-        awaitRefresh("explicit request is pending") { !it.isEnabled && it.stateDescription?.toString() == checkingLabel }
-        awaitNode("rows remain during a user read") { it.contentDescription?.toString() == "alpha" }
+        // Phase 2: An already completed refresh cannot leave a window spinner.
+        fixture.currentPhase = "alreadyCompletedRefresh"
+        fixture.window.onActivity {
+            fixture.state.value = ready()
+            fixture.newRequest(completed = true)
+        }
+        awaitRefresh("alreadyCompletedRefresh: ready refresh") { it.isEnabled }
+        clickRefresh("alreadyCompletedRefresh")
+        await("alreadyCompletedRefresh: fast request executed") { fixture.calls == 1 }
+        awaitRefresh("alreadyCompletedRefresh: fast completion") { it.isEnabled && it.stateDescription.isNullOrEmpty() }
+        assertFalse("alreadyCompletedRefresh: feedback must not remain refreshing", fixture.feedback.refreshing.value)
+
+        // Phase 3: Explicit refresh shows local progress, keeps rows, and restores the button.
+        fixture.currentPhase = "explicitRefreshAndCompletion"
+        val explicitRequest = fixture.window.onActivity {
+            fixture.state.value = ready()
+            fixture.newRequest()
+        }
+        awaitRefresh("explicitRefreshAndCompletion: ready refresh") { it.isEnabled }
+        clickRefresh("explicitRefreshAndCompletion")
+        awaitRefresh("explicitRefreshAndCompletion: explicit request is pending") {
+            !it.isEnabled && it.stateDescription?.toString() == checkingLabel
+        }
+        awaitNodeExists("explicitRefreshAndCompletion: rows remain during a user read") { it.contentDescription?.toString() == "alpha" }
         val bounds = Rect()
-        awaitRefresh("refresh keeps its touch area") { node ->
+        awaitRefresh("explicitRefreshAndCompletion: refresh keeps its touch area") { node ->
             node.getBoundsInScreen(bounds)
             val minimum = (48 * context.resources.displayMetrics.density).toInt()
             bounds.width() >= minimum && bounds.height() >= minimum
         }
-        assertEquals(1, fixture.calls)
+        assertEquals("explicitRefreshAndCompletion: explicit refresh call count", 2, fixture.calls)
         capture("explicit-refresh.png")
-        fixture.window.onActivity { fixture.request.complete() }
-        awaitRefresh("request completion clears progress") { it.isEnabled && it.stateDescription.isNullOrEmpty() }
+        fixture.window.onActivity { explicitRequest.complete() }
+        awaitRefresh("explicitRefreshAndCompletion: request completion clears progress") {
+            it.isEnabled && it.stateDescription.isNullOrEmpty()
+        }
         fixture.window.onActivity { fixture.state.value = ready().copy(refreshing = true) }
-        awaitRefresh("later polling cannot revive the spinner") { it.isEnabled && it.stateDescription.isNullOrEmpty() }
+        awaitRefresh("explicitRefreshAndCompletion: later polling cannot revive the spinner") {
+            it.isEnabled && it.stateDescription.isNullOrEmpty()
+        }
         capture("completed.png")
-    }
 
-    @Test fun dismissingDuringRefreshDoesNotCancelTheReadOrLeaveALatchedIndicator() = withSheet { fixture ->
-        awaitRefresh("ready refresh") { it.isEnabled }
-        clickRefresh()
-        awaitRefresh("pending read") { !it.isEnabled && it.stateDescription?.toString() == checkingLabel }
-        val dismiss = awaitNode("sheet dismiss action") { node ->
+        // Phase 4: Dismissing during refresh does not cancel the read or leave a latched indicator.
+        fixture.currentPhase = "dismissDuringRefresh"
+        val dismissRequest = fixture.window.onActivity {
+            fixture.state.value = ready()
+            fixture.newRequest()
+        }
+        awaitRefresh("dismissDuringRefresh: ready refresh") { it.isEnabled }
+        clickRefresh("dismissDuringRefresh")
+        awaitRefresh("dismissDuringRefresh: pending read") {
+            !it.isEnabled && it.stateDescription?.toString() == checkingLabel
+        }
+        assertEquals("dismissDuringRefresh: dismiss refresh call count", 3, fixture.calls)
+        val dismiss = awaitNode("dismissDuringRefresh: sheet dismiss action") { node ->
             node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id }
         }
-        try { assertTrue(dismiss.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id)) }
-        finally { dismiss.recycle() }
-        await("sheet dismissed while observation remains active") { !fixture.visible.value }
-        assertTrue("Only the sheet waiter is cancelled", fixture.request.isActive)
-        await("disposed feedback cleared") { !fixture.feedback.refreshing.value }
-        fixture.window.onActivity { fixture.request.complete() }
-        assertFalse(fixture.feedback.refreshing.value)
-    }
-
-    @Test fun anAlreadyCompletedRefreshCannotLeaveAWindowSpinner() = withSheet { fixture ->
-        fixture.window.onActivity { fixture.request.complete() }
-        awaitRefresh("ready refresh") { it.isEnabled }
-        clickRefresh()
-        await("fast request executed") { fixture.calls == 1 }
-        awaitRefresh("fast completion") { it.isEnabled && it.stateDescription.isNullOrEmpty() }
-        assertFalse(fixture.feedback.refreshing.value)
+        try {
+            assertTrue(
+                "dismissDuringRefresh: sheet dismiss action rejected",
+                dismiss.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id),
+            )
+        } finally {
+            dismiss.recycle()
+        }
+        await("dismissDuringRefresh: sheet dismissed while observation remains active") { !fixture.visible.value }
+        assertTrue("dismissDuringRefresh: Only the sheet waiter is cancelled", dismissRequest.isActive)
+        await("dismissDuringRefresh: disposed feedback cleared") { !fixture.feedback.refreshing.value }
+        fixture.window.onActivity { dismissRequest.complete() }
+        assertFalse("dismissDuringRefresh: completed request after dispose cannot revive refreshing", fixture.feedback.refreshing.value)
     }
 
     private class Fixture(val window: MokeActivityFixture, scope: CoroutineScope) {
         val feedback = TmuxRefreshFeedback(scope)
         val state = mutableStateOf(ready())
         val visible = mutableStateOf(true)
-        val request = Job()
+        private val requests = mutableListOf<CompletableJob>()
+        @Volatile var currentPhase = "setup"
+        @Volatile var currentRequest: CompletableJob = newRequest()
+            private set
         @Volatile var calls = 0
+
+        fun newRequest(completed: Boolean = false): CompletableJob {
+            val job = Job()
+            if (completed) job.complete()
+            synchronized(requests) { requests += job }
+            currentRequest = job
+            return job
+        }
+
+        fun cancelAllRequests() {
+            val snapshot = synchronized(requests) { requests.toList() }
+            snapshot.forEach { it.cancel() }
+        }
     }
 
     private fun withSheet(test: (Fixture) -> Unit) {
@@ -119,16 +168,21 @@ class TmuxSheetRefreshTest {
                                     onOpen = { error("This fixture cannot open a remote session") },
                                     onOpened = {},
                                     onNew = { error("This fixture cannot create a remote session") },
-                                    onRefresh = { fixture.feedback.refresh { fixture.calls++; fixture.request } },
+                                    onRefresh = { fixture.feedback.refresh { fixture.calls++; fixture.currentRequest } },
                                 )
                             }
                         }
                     }
                 }
-                try { test(fixture) } catch (error: Throwable) {
+                try {
+                    test(fixture)
+                } catch (error: Throwable) {
                     capture("failure-${SystemClock.uptimeMillis()}.png")
                     val root = instrumentation.uiAutomation.rootInActiveWindow
-                    val report = StringBuilder().appendLine("calls=${fixture.calls} feedback=${fixture.feedback.refreshing.value} requestActive=${fixture.request.isActive}")
+                    val report = StringBuilder().appendLine(
+                        "phase=${fixture.currentPhase} calls=${fixture.calls} " +
+                            "feedback=${fixture.feedback.refreshing.value} requestActive=${fixture.currentRequest.isActive}",
+                    )
                     fun visit(node: AccessibilityNodeInfo) {
                         report.appendLine("text=${node.text} desc=${node.contentDescription} state=${node.stateDescription} enabled=${node.isEnabled} clickable=${node.isClickable}")
                         repeat(node.childCount) { index -> node.getChild(index)?.let { child -> try { visit(child) } finally { child.recycle() } } }
@@ -139,17 +193,28 @@ class TmuxSheetRefreshTest {
                     file.writeText(report.toString())
                     throw error
                 } finally {
-                    window.onActivity { fixture.feedback.dispose(); fixture.request.cancel() }
+                    try {
+                        window.onActivity { fixture.feedback.dispose() }
+                    } finally {
+                        fixture.cancelAllRequests()
+                    }
                 }
             }
-        } finally { scope.cancel() }
+        } finally {
+            scope.cancel()
+        }
     }
 
-    private fun clickRefresh() {
-        val label = awaitNode("refresh action") { it.contentDescription?.toString() == refreshLabel }
+    private fun clickRefresh(phase: String) {
+        val label = awaitNode("$phase: refresh action") { it.contentDescription?.toString() == refreshLabel }
         val button = clickTarget(label)
-        try { assertTrue(button.isEnabled); assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) }
-        finally { button.recycle(); label.recycle() }
+        try {
+            assertTrue("$phase: refresh button must be enabled", button.isEnabled)
+            assertTrue("$phase: refresh click rejected", button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            button.recycle()
+            label.recycle()
+        }
     }
 
     private fun awaitRefresh(label: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
@@ -165,11 +230,18 @@ class TmuxSheetRefreshTest {
     private fun clickTarget(label: AccessibilityNodeInfo): AccessibilityNodeInfo {
         var current = AccessibilityNodeInfo.obtain(label)
         while (!current.isClickable) {
-            val parent = current.parent ?: error("Refresh label has no clickable ancestor")
+            val parent = current.parent ?: run {
+                current.recycle()
+                error("Refresh label has no clickable ancestor")
+            }
             current.recycle()
             current = parent
         }
         return current
+    }
+
+    private fun awaitNodeExists(label: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
+        awaitNode(label, predicate).recycle()
     }
 
     private fun awaitNode(label: String, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
@@ -192,9 +264,7 @@ class TmuxSheetRefreshTest {
     }
 
     private fun await(label: String, predicate: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 10_000
-        do { if (predicate()) return; SystemClock.sleep(25) } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Timed out: $label")
+        MokeActivityFixture.await(label = label, predicate = predicate)
     }
 
     private fun capture(name: String) {
