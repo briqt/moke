@@ -15,6 +15,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CopyResultsTest {
+    @Test(timeout = 15_000)
+    fun aClippingProviderCannotAcknowledgeAnOversizedDownload(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val copies = CopyResults()
+            copies.register(1u, emptySet())
+            suspend fun download(capacity: Long): HostAnswer {
+                val sink = object : ByteArrayOutputStream() {
+                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                        // A bounded asset silently drops bytes beyond the declared range.
+                        val allowed = if (capacity < 0) length else minOf(length, capacity.toInt() - size())
+                        super.write(bytes, offset, allowed)
+                    }
+                }
+                assertTrue(copies.start(1u, 2u, "data".byteInputStream(), sink, outputCapacity = capacity))
+                val receipt = copies.finish(1u, 2u, false)
+                assertEquals(receipt, copies.finish(1u, 2u, false))
+                assertEquals(HostAnswer.Done, copies.finish(1u, 2u, true))
+                if (capacity < 0 || capacity >= 4) assertEquals("data", sink.toString())
+                return receipt
+            }
+            for (capacity in listOf(-1L, 4L, 8L)) assertEquals(HostAnswer.Done, download(capacity))
+            for (capacity in listOf(2L, 0L)) {
+                assertEquals(HostAnswer.Refused(LocalRefusal.UNREADABLE), download(capacity))
+            }
+        }
+    }
+
     @Test(timeout = 20_000)
     fun aDeclaredLengthRequiresExactlyThatManyBytes(): Unit = runBlocking {
         withTimeout(10_000) {

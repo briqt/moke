@@ -96,9 +96,23 @@ internal class CopyResults {
 
     @Synchronized fun allowed(root: ULong, uri: String) = roots[root]?.allowed?.contains(uri) == true
 
+    // Some bounded provider streams silently clip a write. Reject the
+    // overflowing block before it reaches the provider, even if stat is unavailable.
+    private fun copyWithinCapacity(input: InputStream, output: OutputStream, capacity: Long) {
+        val bytes = ByteArray(DEFAULT_BUFFER_SIZE)
+        var remaining = capacity
+        while (true) {
+            val n = input.read(bytes)
+            if (n < 0) return
+            check(n > 0 && n <= remaining)
+            output.write(bytes, 0, n)
+            remaining -= n
+        }
+    }
+
     @Synchronized fun start(
         root: ULong, id: ULong, input: InputStream, output: OutputStream,
-        declaredLength: Long = -1L, checkSource: () -> Unit = {},
+        declaredLength: Long = -1L, outputCapacity: Long = -1L, checkSource: () -> Unit = {},
     ): Boolean {
         val batch = roots[root] ?: return false
         if (batch.pending.size >= 16 || id in batch.pending || !slots.tryAcquire()) return false
@@ -109,9 +123,13 @@ internal class CopyResults {
                 val answer = try {
                     output.use { sink ->
                         input.use {
-                            val copied = it.copyTo(sink)
+                            if (outputCapacity >= 0) {
+                                copyWithinCapacity(it, sink, outputCapacity)
+                            } else {
+                                val copied = it.copyTo(sink)
+                                check(declaredLength < 0 || copied == declaredLength)
+                            }
                             checkSource()
-                            check(declaredLength < 0 || copied == declaredLength)
                         }
                     }
                     HostAnswer.Done

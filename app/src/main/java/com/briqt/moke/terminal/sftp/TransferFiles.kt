@@ -115,7 +115,7 @@ internal class TransferFiles(
                 val input = ParcelFileDescriptor.AutoCloseInputStream(pipe[0])
                 try {
                     val output = asset.createOutputStream()
-                    if (!sources.copies.start(root.serial, id, input, output) {
+                    if (!sources.copies.start(root.serial, id, input, output, outputCapacity = asset.declaredLength) {
                             if (descriptor.canDetectErrors()) descriptor.checkError()
                         }) return HostAnswer.Refused(LocalRefusal.BUSY)
                     transferred = true

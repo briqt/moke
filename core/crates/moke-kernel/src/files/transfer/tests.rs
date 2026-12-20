@@ -57,6 +57,7 @@ impl Drop for Fixture {
 enum Change {
     None,
     Swap,
+    ShortOutput,
     Replace,
     Before,
     After,
@@ -143,7 +144,7 @@ impl Fixture {
                             Answer::Stat {
                                 size: Some(len),
                                 modified: Some(modified),
-                                length: Some(len),
+                                length: (change != Change::ShortOutput).then_some(len),
                             }
                         }
                         HostRequest::FileOpen { .. } | HostRequest::FileCreate { .. } => {
@@ -169,12 +170,24 @@ impl Fixture {
                                 fd: HostFd::from(OwnedFd::from(fd)),
                                 uri,
                                 token: 0,
-                                seekable: true,
-                                syncable: true,
-                                adapted: false,
+                                seekable: change != Change::ShortOutput,
+                                syncable: change != Change::ShortOutput,
+                                adapted: change == Change::ShortOutput,
                                 size: None,
                                 modified: None,
                             }
+                        }
+                        HostRequest::FileFinish { ack: false, .. }
+                            if change == Change::ShortOutput =>
+                        {
+                            Answer::Refused {
+                                reason: crate::files::LocalRefusal::Unreadable,
+                            }
+                        }
+                        HostRequest::FileFinish { ack: true, .. }
+                            if change == Change::ShortOutput =>
+                        {
+                            Answer::Done
                         }
                         HostRequest::Transfer {
                             call: TransferCall::Destination { .. },
@@ -199,6 +212,34 @@ impl Fixture {
         };
         tokio::select! {out=work=>out,_=serve=>unreachable!()}
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_final_length_cannot_hide_a_refused_download_copy() {
+    bounded(async {
+        let f = Fixture::new();
+        f.fs.file("/item", b"data");
+        let (job, owner) = f.start(f.task(false));
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let result = f
+            .drive(
+                Change::ShortOutput,
+                f.attempt(&job, &owner).download(&*conn),
+            )
+            .await;
+        // The pipe accepted all four bytes. Only the provider's finish receipt
+        // can tell us that its bounded output could not store them.
+        assert_eq!(fs::read(&f.path).unwrap(), b"data");
+        assert!(matches!(
+            result,
+            Err(Error::File(FileError::Local {
+                kind: crate::files::LocalRefusal::Unreadable,
+            }))
+        ));
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
