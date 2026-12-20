@@ -245,12 +245,29 @@ class RustSshHooksTest {
     }
 
     @Test fun rejectedChannelCannotLookLikeAnEmptySuccessfulResponse() {
-        withForwardedSocket({ throw IOException("refused") }) { client ->
-            assertThrows(SocketException::class.java) { client.getInputStream().read() }
+        // The reset for a refused open can reach the client before its connect returns.
+        val refused = CountDownLatch(1)
+        withForwardedPort({ refused.countDown(); throw IOException("refused") }) { port ->
+            assertThrows(SocketException::class.java) {
+                Socket("127.0.0.1", port).use { client ->
+                    client.soTimeout = 5000
+                    client.getInputStream().read()
+                }
+            }
+            assertTrue(refused.await(3, TimeUnit.SECONDS))
         }
     }
 
     private fun withForwardedSocket(open: () -> SshStream, checkClient: (Socket) -> Unit) {
+        withForwardedPort(open) { port ->
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 5000
+                checkClient(client)
+            }
+        }
+    }
+
+    private fun withForwardedPort(open: () -> SshStream, usePort: (Int) -> Unit) {
         val done = CountDownLatch(1)
         val native = object : SshConnection(NoHandle) {
             override fun alive() = true
@@ -260,10 +277,7 @@ class RustSshHooksTest {
         }
         RustSshConnection(native, hooks).use { connection ->
             listening(connection, PortForwards.Target(80)) { port, stop ->
-                Socket("127.0.0.1", port).use { client ->
-                    client.soTimeout = 5000
-                    checkClient(client)
-                }
+                usePort(port)
                 stop()
             }
         }
