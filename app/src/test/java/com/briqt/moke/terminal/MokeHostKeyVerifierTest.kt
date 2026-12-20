@@ -35,7 +35,7 @@ class MokeHostKeyVerifierTest {
 
     private val stores get() = context.kernelStores
     private fun seed(values: Map<String, String>) = runBlocking {
-        withTimeout(5000) { check(stores.restoreFingerprints { values }) }
+        withTimeout(5000) { check(stores.restoreFingerprints { _, _ -> values }) }
     }
 
     // These prompt tests have no SSH transport. Model the peer's conditional
@@ -47,7 +47,7 @@ class MokeHostKeyVerifierTest {
             runBlocking {
                 withTimeout(5000) {
                     var outcome: KnownHosts.Commit = KnownHosts.Commit.Unavailable
-                    check(stores.restoreFingerprints { rows ->
+                    check(stores.restoreFingerprints { rows, _ ->
                         when (val decision = fingerprintCommit(rows[id], expected, presented.sha256)) {
                             FingerprintCommit.Write -> {
                                 outcome = KnownHosts.Commit.Written

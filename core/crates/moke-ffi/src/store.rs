@@ -152,6 +152,7 @@ pub enum StoreEdit {
         waiter: Option<u64>,
     },
     Replace {
+        networks_revision: Option<u64>,
         cleaned: Vec<Prepared>,
         name: Block,
         expected: u64,

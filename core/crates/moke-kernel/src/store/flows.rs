@@ -100,6 +100,7 @@ impl StoreView {
     }
     pub(super) fn replace(&self, name: Block, doc: Vec<u8>) -> Option<StoreEdit> {
         (doc != self.raw(name)).then(|| StoreEdit::Replace {
+            networks_revision: (name == Block::Trust).then(|| self.block(Block::Networks).revision),
             cleaned: Vec::new(),
             name,
             expected: self.block(name).revision,

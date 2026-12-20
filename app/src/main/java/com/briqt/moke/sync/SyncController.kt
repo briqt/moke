@@ -431,10 +431,9 @@ class SyncController internal constructor(
     private suspend fun applyFingerprints(fp: FingerprintPlan, base: RestoreBaseline): StepOutcome {
         var applied: RestoreFingerprintApply? = null
         val written = ops.withStoreLock {
-            val networks = (networkStore.state.first() as? ListState.Ready)?.items ?: return@withStoreLock false
-            val blocked = restoreBlocked(base.changes, base.file, with(RestorePlanner) { base.local.snapshot() },
-                snapshot(networks = networks)).fingerprintKeys
-            writes.restoreFingerprints { current ->
+            writes.restoreFingerprints { current, networks ->
+                val blocked = restoreBlocked(base.changes, base.file, with(RestorePlanner) { base.local.snapshot() },
+                    snapshot(networks = networks)).fingerprintKeys
                 applyFingerprintPlan(current, base.local.knownHosts, fp.upserts, fp.removedKeys.toList(), blocked)
                     .also { applied = it }.result
             }

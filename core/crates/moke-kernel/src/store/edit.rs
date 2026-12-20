@@ -184,6 +184,7 @@ impl StoreEdit {
             | NetworkLogout { .. }
             | NetworkDelete { .. } => unreachable!(),
             EpochAdvance { .. } => return (vec![], None),
+            Replace { name: Trust, .. } => return (vec![Networks, Trust], Some(Trust)),
             Replace { name, .. } => *name,
             HostPut { .. }
             | HostRemove { .. }
@@ -226,8 +227,14 @@ impl StoreEdit {
                 expected,
                 doc,
                 cleaned,
+                networks_revision,
                 ..
             } => {
+                if name == Block::Trust
+                    && *networks_revision != Some(cache.blocks[&Block::Networks].revision)
+                {
+                    return Err(Error::Conflict.into());
+                }
                 if !cleaned.is_empty() {
                     if name != Block::Networks {
                         return Err(Error::Invalid.into());

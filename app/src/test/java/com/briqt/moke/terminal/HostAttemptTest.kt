@@ -62,10 +62,10 @@ class HostAttemptTest {
 
         try {
             // Synthetic work has no live verification in the kernel. Seed via restore.
-            assertTrue(app.kernelStores.restoreFingerprints { mapOf(gateway to "SHA256:jump") })
+            assertTrue(app.kernelStores.restoreFingerprints { _, _ -> mapOf(gateway to "SHA256:jump") })
             assertTrue((verify(true, "SHA256:jump", 1u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
-            assertTrue(app.kernelStores.restoreFingerprints { it + (destination to "SHA256:target") })
+            assertTrue(app.kernelStores.restoreFingerprints { rows, _ -> rows + (destination to "SHA256:target") })
             assertTrue((verify(false, "SHA256:target", 2u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump", destination to "SHA256:target"), known.all())
 

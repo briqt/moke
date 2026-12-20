@@ -411,6 +411,7 @@ async fn intents() {
         .await
         .unwrap();
     let stale = StoreEdit::Replace {
+        networks_revision: None,
         name: Block::Networks,
         expected: current.blocks[0].revision,
         doc: Some(b"[]".to_vec().into()),

@@ -141,7 +141,7 @@ internal class KernelStores(
                 ?: return@withContext false else emptyList()
             val next = transform(records, networks, keys) ?: return@withContext true
             val doc = JSONArray(next.map(encode)).toString().encodeToByteArray()
-            val status = submit(StoreEdit.Replace(proofs(records), name, current.revision, doc), root).status
+            val status = submit(StoreEdit.Replace(null, proofs(records), name, current.revision, doc), root).status
             if (status != StoreStatus.CONFLICT) return@withContext status.saved
         }
         false
@@ -215,15 +215,18 @@ internal class KernelStores(
         }
     }
 
-    suspend fun restoreFingerprints(transform: (Map<String, String>) -> Map<String, String>): Boolean {
+    suspend fun restoreFingerprints(
+        transform: (Map<String, String>, List<NetworkEntry>) -> Map<String, String>,
+    ): Boolean {
         val (kernel, root) = host.storeBinding()
         repeat(3) {
-            val view = kernel.storeView(root, listOf(Block.TRUST), false) ?: return false
-            val block = view.blocks.single()
+            val view = kernel.storeView(root, listOf(Block.NETWORKS, Block.TRUST), false) ?: return false
+            val (networkBlock, block) = view.blocks
+            val networks = networkBlock.readable(NetworkEntry::fromJson) ?: return false
             val before = block.fingerprints() ?: return false
-            val next = transform(before)
+            val next = transform(before, networks)
             if (next == before) return true
-            val edit = StoreEdit.Replace(emptyList(), Block.TRUST, block.revision, JSONObject(next).bytes())
+            val edit = StoreEdit.Replace(networkBlock.revision, emptyList(), Block.TRUST, block.revision, JSONObject(next).bytes())
             val status = submit(edit, root).status
             if (status != StoreStatus.CONFLICT) return status.saved
         }

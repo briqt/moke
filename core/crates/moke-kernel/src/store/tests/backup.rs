@@ -531,3 +531,107 @@ async fn preview_never_parks_behind_a_handshake_write() {
     .await
     .unwrap()
 }
+
+#[tokio::test(start_paused = true)]
+async fn fingerprint_restore_rechecks_the_network_revision_at_commit() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let f = Fixture::new(
+            [(
+                Block::Networks,
+                json!([{"id":"n","name":"N","proxyHost":"old"}]),
+            )],
+            json!({}),
+        );
+        let store = &f.flow.store;
+        let view = store
+            .view(id(1), vec![Block::Networks, Block::Trust], false, false)
+            .await
+            .unwrap();
+        let restore = view
+            .replace(Block::Trust, br#"{"n/h:22":"saved"}"#.to_vec())
+            .unwrap();
+        let change = StoreEdit::NetworkPut {
+            entry: bytes(json!({"id":"n","name":"N","proxyHost":"new"})),
+            editing: true,
+        };
+        assert_eq!(store.submit(id(1), id(3), change), Admission::Accepted);
+        assert_eq!(
+            store.result(id(1), id(3)).await.unwrap().status,
+            StoreStatus::Saved
+        );
+        assert_eq!(store.submit(id(1), id(4), restore), Admission::Accepted);
+        assert_eq!(
+            store.result(id(1), id(4)).await.unwrap().status,
+            StoreStatus::Conflict
+        );
+        assert_eq!(
+            f.flow.backend.disk.lock().unwrap().writes,
+            [Block::Networks]
+        );
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_proof_cannot_follow_a_changed_jump_after_a_conflict() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let f = Fixture::new(
+            [(
+                Block::Hosts,
+                json!([
+                    {"id":"h","host":"destination","jumpHostId":"j"},{"id":"j","host":"old"}
+                ]),
+            )],
+            json!({}),
+        );
+        let store = &f.flow.store;
+        let v = store
+            .view(id(1), vec![Block::Hosts], false, false)
+            .await
+            .unwrap();
+        let rows = edit::hosts(v.raw(Block::Hosts)).unwrap();
+        let request = id(1 << 63);
+        f.flow.port.gates.register(
+            request,
+            Proof {
+                target: Arc::new(moke_domain::EffectiveTarget {
+                    host: route_host(&rows[0].record),
+                    jump: Some(route_host(&rows[1].record)),
+                    network: None,
+                }),
+                epoch: 0,
+                jump: false,
+                fingerprint: "current".into(),
+                deadline: Duration::from_secs(150),
+            },
+        );
+        let verify = |expected| StoreEdit::TrustSet {
+            key: "destination:22".into(),
+            expected,
+            waiter: Some(request.serial),
+        };
+        let submit = |n, edit| async move {
+            assert_eq!(store.submit(id(1), id(n), edit), Admission::Accepted);
+            store.result(id(1), id(n)).await.unwrap().status
+        };
+        assert_eq!(
+            submit(3, verify(Some("legacy".into()))).await,
+            StoreStatus::Conflict
+        );
+        let change = StoreEdit::HostPut {
+            entry: bytes(json!({"id":"j","host":"new"})),
+            editing: true,
+            base: None,
+        };
+        assert_eq!(submit(4, change).await, StoreStatus::Saved);
+        assert!(f.flow.port.gates.inspect(request).is_some());
+        let status = submit(5, verify(None)).await;
+        assert_eq!(f.flow.backend.disk.lock().unwrap().writes, [Block::Hosts]);
+        assert_eq!(status, StoreStatus::Cancelled);
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}

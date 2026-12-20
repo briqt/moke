@@ -1,6 +1,9 @@
 package com.briqt.moke.sync
 
 import com.briqt.moke.core.uniffi.Prepared
+import com.briqt.moke.core.uniffi.StoreCall
+import com.briqt.moke.core.uniffi.StoreReply
+import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.data.kernel.KernelStores
@@ -134,10 +137,10 @@ class RestoreApplyTest {
         val remove = NetworkEntry(id = "remove")
         val imported = NetworkEntry(id = "new", name = "New")
         assertTrue(writes.updateNetworks { listOf(reset, remove) })
-        check(writes.restoreFingerprints { it + ("old" to "before") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("old" to "before") })
         val bundle = emptyBundle.copy(networks = listOf(reset.copy(controlUrl = "new"), imported))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS, RestoreCategory.FINGERPRINTS)
-        check(writes.restoreFingerprints { it + ("later" to "after") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("later" to "after") })
         assertEquals(setOf(RestoreCategory.NETWORKS), controller.apply(plan, bundle).failed)
         assertEquals(listOf(reset.id, remove.id), calls)
         assertEquals(listOf(reset, imported, remove), savedNetworks())
@@ -146,7 +149,7 @@ class RestoreApplyTest {
 
     @Test
     fun `merge writes only backup fingerprints and retains later local edits`() = bounded {
-        check(writes.restoreFingerprints {
+        check(writes.restoreFingerprints { _, _ ->
             mapOf("changed" to "original", "forgotten" to "original", "imported" to "original")
         })
         val bundle = emptyBundle.copy(knownHosts = mapOf("imported" to "backup"))
@@ -154,9 +157,9 @@ class RestoreApplyTest {
         val fp = requireNotNull(plan.fingerprints)
         assertEquals(3, fp.result.size)
         assertEquals(bundle.knownHosts, fp.upserts)
-        check(writes.restoreFingerprints { it + ("changed" to "current") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("changed" to "current") })
         assertEquals(KnownHosts.Commit.Written, writes.fingerprint("forgotten", "original"))
-        check(writes.restoreFingerprints { it + ("later" to "new") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("later" to "new") })
         assertTrue(controller.apply(plan, bundle).failed.isEmpty())
         assertEquals(mapOf("changed" to "current", "imported" to "backup", "later" to "new"), trust.all())
     }
@@ -325,10 +328,10 @@ class RestoreApplyTest {
 
     @Test
     fun `a fingerprint trusted again after the preview is kept`() = bounded {
-        check(writes.restoreFingerprints { it + ("b" to "original") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("b" to "original") })
         val bundle = emptyBundle.copy(knownHosts = mapOf("b" to "backup", "c" to "backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
-        check(writes.restoreFingerprints { it + ("b" to "trusted-again") })
+        check(writes.restoreFingerprints { rows, _ -> rows + ("b" to "trusted-again") })
         val result = controller.apply(plan, bundle)
         assertEquals(mapOf(RestoreCategory.FINGERPRINTS to StepOutcome.Partial(StepReason.STALE)), result.outcomes)
         assertEquals(RestoreOverall.PARTLY_RESTORED, result.overall)
@@ -357,4 +360,46 @@ class RestoreApplyTest {
         assertEquals(mapOf("free.example:22" to "SHA256:free"), trust.all())
     }
 
+    @Test fun pendingNetworkCannotAuthorizeFingerprintRestore() = bounded {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val original = checkNotNull(app.kernelHost.storeRequests)
+        val old = NetworkEntry(id = "n", name = "network", proxyHost = "old")
+        val moved = old.copy(proxyHost = "new")
+        check(writes.updateNetworks { listOf(old) })
+        val bundle = emptyBundle.copy(networks = listOf(old), knownHosts = mapOf("n/entry:22" to "saved"))
+        val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
+        val pending = CompletableDeferred<StoreCall.Write>()
+        val release = CompletableDeferred<Unit>()
+        val completed = CompletableDeferred<Unit>()
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        app.kernelHost.storeRequests = object : KernelHost.StoreRequests {
+            override suspend fun answer(request: StoreCall, authorize: () -> Boolean): StoreReply {
+                if (request is StoreCall.Write && request.name == Block.NETWORKS) {
+                    pending.complete(request)
+                    throw IOException("Lost receipt")
+                }
+                if (request is StoreCall.Resolve && request.name == Block.NETWORKS) {
+                    return withTimeout(5000) {
+                        release.await()
+                        original.answer(pending.await()).also { completed.complete(Unit) }
+                    }
+                }
+                if (request is StoreCall.Write && request.name == Block.TRUST) count.incrementAndGet()
+                return original.answer(request, authorize)
+            }
+        }
+        try {
+            assertTrue(!writes.updateNetworks { listOf(moved) })
+            assertEquals(listOf(old), savedNetworks())
+            val result = withTimeout(2500) { controller.apply(plan, bundle) }
+            assertEquals(0, count.get())
+            assertEquals(StepOutcome.Failed, result.outcomes[RestoreCategory.FINGERPRINTS])
+        } finally {
+            release.complete(Unit)
+            if (pending.isCompleted) withTimeout(5000) { completed.await() }
+            app.kernelHost.storeRequests = original
+        }
+        assertEquals(listOf(moved), savedNetworks())
+        assertTrue(trust.all().isEmpty())
+    }
 }

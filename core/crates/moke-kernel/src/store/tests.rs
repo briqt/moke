@@ -43,6 +43,7 @@ pub(super) fn port() -> Port {
 }
 fn replace(name: Block, expected: u64) -> StoreEdit {
     StoreEdit::Replace {
+        networks_revision: None,
         cleaned: Vec::new(),
         name,
         expected,
