@@ -13,7 +13,6 @@ import com.briqt.moke.core.uniffi.TextEntity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import com.briqt.moke.terminal.ContentSelection
-import com.briqt.moke.terminal.toRowSpans
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.PortForwards
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -445,16 +444,6 @@ fun TerminalScreen(
         }
         controller.onHeldEnded = { selected -> if (entityMenu?.selection === selected) entityMenu = null }
         controller.cardAnchorsTop = ::entityMenuAnchorsTop
-        view.onSelectionFrame = Runnable {
-            // Engine-held selections are checked after each frame is drawn instead.
-            entityMenu?.takeIf { it.selection.held == null }?.let { menu ->
-                if (!controller.current(menu.selection)) {
-                    dropCard()
-                } else {
-                    menu.session.syncHit(menu.selection.hit)
-                }
-            }
-        }
         controller.onContentAction = { action, selected, choice ->
             openingContent?.cancel()
             val url = choice?.url ?: selected.hit.copyText
@@ -525,7 +514,6 @@ fun TerminalScreen(
                 controller.forgetPaneDirectory()
             }
             openingContent?.cancel()
-            view.onSelectionFrame = null
             view.mokeCancelScroll()
             view.clearMokeSearch()
             view.mokeSearchListener = null
@@ -657,26 +645,15 @@ fun TerminalScreen(
         if (!searchOpen) searchBarHeightPx = 0
         view.setMokeSearchQuery(if (searchOpen) searchQuery else "")
     }
-    // Keep TerminalView's bound entity selection and single-tap highlight synchronized with entityMenu,
+    // Keep TerminalView's bound entity selection synchronized with entityMenu,
     // so clearing entityMenu (for example when opening Search) never leaves orphan selection handles.
     LaunchedEffect(entityMenu, entityMenu?.session?.choice, entityMenu?.session?.hit) {
         val current = entityMenu
-        if (current == null) {
-            view.setTapHighlightSpans(null)
-            if (boundSelectionOwner != null) {
-                boundSelectionOwner = null
-                if (view.isSelectingText) view.dismissTextSelectionMode()
-            }
-        } else if (current.bound) {
+        if (current != null && current.bound) {
             boundSelectionOwner = current.selection
-            view.setTapHighlightSpans(null)
-        } else {
-            if (boundSelectionOwner != null) {
-                boundSelectionOwner = null
-                if (view.isSelectingText) view.dismissTextSelectionMode()
-            }
-            // The engine draws its own tap highlight.
-            view.setTapHighlightSpans(current.session.activeSpans.toRowSpans().takeIf { current.selection.held == null })
+        } else if (boundSelectionOwner != null) {
+            boundSelectionOwner = null
+            if (view.isSelectingText) view.dismissTextSelectionMode()
         }
     }
     LaunchedEffect(windowFocused) {
@@ -740,7 +717,6 @@ fun TerminalScreen(
                     ) {
                         boundSelectionOwner = null
                         dropCard()
-                        view.setTapHighlightSpans(null)
                         if (view.isSelectingText) view.dismissTextSelectionMode()
                         selectingText = view.isSelectingText
                         ts.attachmentInputTracker.setBlocked(false)
@@ -788,15 +764,7 @@ fun TerminalScreen(
                 }
                 val entityAnchorsTop = entityMenu?.let { menu ->
                     // An engine-held selection is placed by the record of the frame last drawn.
-                    if (menu.selection.held != null) {
-                        heldPlacement?.takeIf { it.selection === menu.selection }?.anchorsTop ?: false
-                    } else {
-                        entityMenuAnchorsTop(
-                            spans = menu.session.activeSpans,
-                            topRow = topRow,
-                            visibleRows = view.mEmulator?.rows ?: 0,
-                        )
-                    }
+                    heldPlacement?.takeIf { it.selection === menu.selection }?.anchorsTop ?: false
                 }
                 val attachmentIsAtTop = attachment?.let { status ->
                     attachmentAtTop(
@@ -910,35 +878,20 @@ fun TerminalScreen(
                                 if (entityMenu !== menu) return
                                 boundSelectionOwner = null
                                 dropCard()
-                                view.setTapHighlightSpans(null)
                                 if (menu.bound && view.isSelectingText) view.dismissTextSelectionMode()
                             }
                             EntityActionMenu(
                                 session = session,
                                 alive = alive,
                                 previewTarget = previewTarget,
-                                onChoiceChanged = { choice ->
-                                    if (entityMenu === menu) {
-                                        if (menu.bound) {
-                                            controller.updateEntitySelection(link, choice)
-                                        } else if (link.held == null) {
-                                            view.setTapHighlightSpans(session.activeSpans.toRowSpans())
-                                        }
-                                    }
-                                },
                                 onInteract = { entityMenuTouched = true },
                                 directoryUnknown = hit.entity == TextEntity.RELATIVE_PATH &&
                                     hit.path?.resolved == null && previewAvailable,
                                 onAction = { action, choice ->
                                     if (entityMenu === menu) {
-                                        if (link.held != null) {
-                                            // Read from the engine first; the card closes when that finishes.
-                                            // Until a drawn frame carries this selection the buttons do nothing.
-                                            controller.performContentAction(action, link, choice)
-                                        } else {
-                                            close()
-                                            controller.performContentAction(action, link, choice)
-                                        }
+                                        // Read from the engine first; the card closes when that finishes.
+                                        // Until a drawn frame carries this selection the buttons do nothing.
+                                        controller.performContentAction(action, link, choice)
                                     }
                                 },
                                 onDismiss = ::close,

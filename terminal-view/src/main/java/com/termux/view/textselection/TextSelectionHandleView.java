@@ -153,12 +153,6 @@ public class TextSelectionHandleView extends View {
         }
     }
 
-    public void positionAtCursor(final int cx, final int cy, boolean forceOrientationCheck) {
-        int x = terminalView.getPointX(cx);
-        int y = terminalView.getPointY(cy + 1);
-        moveTo(x, y, forceOrientationCheck);
-    }
-
     /** Place the handle under column [cx] at view pixel row [y]. */
     public void positionAtPixel(final int cx, final int y, boolean forceOrientationCheck) {
         moveTo(terminalView.getPointX(cx), y, forceOrientationCheck);

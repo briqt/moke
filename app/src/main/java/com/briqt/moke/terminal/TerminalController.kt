@@ -491,8 +491,6 @@ class TerminalController(
             (emulator as? KernelScreen)?.projectionBasis())
             .also { evidenceCache = key to it }
     }
-    private fun sessionId(v: TerminalView) = selectionSessionId ?: engineId ?: v.currentSession?.mHandle
-
     internal fun current(link: ContentSelection): Boolean {
         val v = view ?: return false
         return link.refresh(v.mEmulator, v.bindingGeneration)
@@ -501,17 +499,7 @@ class TerminalController(
     /** Only index `0` (the primary recognized address displayed in the action card) may be executed. */
     internal fun performContentAction(action: TextAction, link: ContentSelection, choice: Int = 0) {
         if (choice != 0) return
-        link.held?.let { held -> return heldAction(held, action, card = true) }
-        if (!current(link)) return
-        val target = link.hit.linkChoices.firstOrNull()
-        if (link.hit.url != null && target == null) return
-        if (action !in (target?.actions ?: link.hit.actions)) return
-        link.consume()
-        when (action) {
-            TextAction.COPY_LINK -> setClipboard(target?.url)
-            TextAction.COPY -> setClipboard(link.hit.copyText)
-            else -> onContentAction?.invoke(action, link, target)
-        }
+        link.held?.let { held -> heldAction(held, action, card = true) }
     }
 
     /** Binds an "Upload and paste" menu label to the exact clipboard generation and description shown to the user. */
@@ -688,25 +676,6 @@ class TerminalController(
     }
 
 
-    /** Synchronizes the highlighted per-row spans and selection handles for the primary recognized target (`choice == 0`). */
-    internal fun updateEntitySelection(link: ContentSelection, choice: Int) {
-        if (choice != 0 || link.held != null) return
-        val v = view ?: return
-        if (!current(link)) return
-        val target = link.hit.linkChoices.firstOrNull()
-        val spans = target?.spans ?: link.hit.spans
-        val first = spans.firstOrNull() ?: return
-        val last = spans.lastOrNull() ?: return
-        v.updateEntitySelection(
-            first.row,
-            first.startCol,
-            last.row,
-            (last.endCol - 1).coerceAtLeast(last.startCol),
-            spans.toRowSpans(),
-            link.hit.copyText,
-        )
-    }
-
     override fun onSingleTapUp(e: MotionEvent?) {
         val v = view ?: return
         val screen = v.mEmulator as? KernelScreen
@@ -717,17 +686,12 @@ class TerminalController(
 
     override fun onMouseTap(e: MotionEvent?) { showKeyboard() }
 
-    override fun selectText(view: TerminalView, column: Int, row: Int): SelectionContent =
-        selectionContent(view, column, row, null, null)
-
-    /** The selection menu for a local selection, or for an engine-held one when [held] is set. */
-    private fun selectionContent(view: TerminalView, column: Int, row: Int, selected: ContentSelection?,
-                                 held: HeldSelection?): SelectionContent {
-        val plain = selected == null && view.mEmulator is KernelScreen
+    /** The selection menu for an engine-held selection. */
+    private fun selectionContent(view: TerminalView, selected: ContentSelection?,
+                                 held: HeldSelection): SelectionContent {
+        val plain = selected == null
         val binding = view.bindingGeneration
         val hit = selected?.hit
-        val first = hit?.spans?.firstOrNull()
-        val last = hit?.spans?.lastOrNull()
         val session = view.currentSession
         val entity = hit?.takeUnless { it.entity == TextEntity.TEXT }
         val entityMenu = selected != null && entity != null && onEntitySelected != null
@@ -766,7 +730,6 @@ class TerminalController(
                 action.ordinal + 1,
                 view.context.getString(titleRes),
                 false,
-                action == TextAction.COPY,
             )
         }
         fun itemFor(action: TextAction): SelectionContent.Item {
@@ -781,27 +744,14 @@ class TerminalController(
                 itemId,
                 view.context.getString(titleRes),
                 true,
-                false,
             )
         }
-        if (entityMenu && held == null) onEntitySelected?.invoke(selected)
-        val entitySpans = if (held != null) null else entity?.spans?.toRowSpans()
         var handleMoved = false
-        return object : SelectionContent(
-            first?.row ?: row,
-            first?.startCol ?: column,
-            last?.row ?: row,
-            last?.endCol?.minus(1)?.coerceAtLeast(last.startCol) ?: column,
-            entity?.copyText,
-        ) {
+        return object : SelectionContent(entity?.copyText) {
             override fun hostShowsActions() = entityMenu
-            override fun rowSpans() = entitySpans
-            override fun isCurrent() = if (held != null) {
+            override fun isCurrent() =
                 !held.ended && this@TerminalController.view === view && view.bindingGeneration == binding &&
                     !held.lost()
-            } else if (plain) {
-                this@TerminalController.view === view && view.currentSession === session && view.bindingGeneration == binding
-            } else selected != null && current(selected)
             override fun onFreeSelection() {
                 handleMoved = true
                 detachFocusListener()
@@ -811,46 +761,42 @@ class TerminalController(
 
             override fun onDismiss() {
                 detachFocusListener()
-                if (held != null) end(held, release = true)
+                end(held, release = true)
             }
 
             override fun onDismissTap() {
-                if (held == null || held.ended || held.clearing) return
+                if (held.ended || held.clearing) return
                 held.clearing = true
                 held.operation = null
                 held.screen.release(held.held)
             }
 
             override fun onHandleDragged(start: Boolean, x: Float, y: Float, scrolled: Boolean) {
-                if (held != null) drag(held, start, x, y, scrolled)
+                drag(held, start, x, y, scrolled)
             }
 
-            private val menu = held?.let { owner ->
-                HeldMenu(
-                    allowed = { free ->
-                        if (this@TerminalController.view === view && view.currentSession === session) allowedActions(free)
-                        else emptyList()
-                    },
-                    close = { if (view.isSelectingText) view.dismissTextSelectionMode() },
-                    paste = { upload ->
-                        val token = if (upload) pasteSession?.activeToken(view.hasWindowFocus()) else null
-                        Runnable { paste(session, expectedUpload = upload, token = token) }
-                    },
-                    act = { action -> heldAction(owner, action, card = false) },
-                )
-            }
+            private val menu = HeldMenu(
+                allowed = { free ->
+                    if (this@TerminalController.view === view && view.currentSession === session) allowedActions(free)
+                    else emptyList()
+                },
+                close = { if (view.isSelectingText) view.dismissTextSelectionMode() },
+                paste = { upload ->
+                    val token = if (upload) pasteSession?.activeToken(view.hasWindowFocus()) else null
+                    Runnable { paste(session, expectedUpload = upload, token = token) }
+                },
+                act = { action -> heldAction(held, action, card = false) },
+            )
 
             override fun click(id: Int, free: Boolean): Boolean {
-                if (held?.clearing == true) return true
-                menu?.click(id, free) ?: return false
+                if (held.clearing) return true
+                menu.click(id, free)
                 return true
             }
 
             private fun allowedActions(free: Boolean): List<TextAction> = when {
                 free || handleMoved || plain -> freeActions
-                selected == null -> emptyList()
-                held != null && !isCurrent() -> emptyList()
-                held == null && !current(selected) -> emptyList()
+                !isCurrent() -> emptyList()
                 entityMenu -> emptyList()
                 selected.hit.url != null && selected.hit.mayBeCut ->
                     selected.hit.actions.filter { it == TextAction.COPY_LINK || it == TextAction.COPY }
@@ -859,34 +805,6 @@ class TerminalController(
 
             override fun actions(free: Boolean): List<SelectionContent.Item> =
                 allowedActions(free).map(::itemFor)
-
-            override fun perform(id: Int, free: Boolean, selectedText: String) {
-                if (this@TerminalController.view !== view || view.currentSession !== session) return
-                val allowed = allowedActions(free)
-                if (id == ITEM_PASTE_PLAIN || id == ITEM_PASTE_UPLOAD) {
-                    if (TextAction.PASTE !in allowed) return
-                    val expectedUpload = id == ITEM_PASTE_UPLOAD
-                    paste(
-                        session,
-                        expectedUpload = expectedUpload,
-                        token = if (expectedUpload) pasteSession?.activeToken(view.hasWindowFocus()) else null,
-                    )
-                    return
-                }
-                val action = TextAction.entries.getOrNull(id - 1) ?: return
-                if (action !in allowed || action == TextAction.PASTE) return
-                if (held != null) return heldAction(held, action, card = false)
-                when (action) {
-                    TextAction.COPY -> setClipboard(selectedText)
-                    TextAction.COPY_LINK -> if (selected != null) {
-                        performContentAction(TextAction.COPY_LINK, selected, choice = 0)
-                    }
-                    else -> if (selected != null) {
-                        if (selected.hit.url != null && selected.hit.mayBeCut) return
-                        performContentAction(action, selected, choice = 0)
-                    }
-                }
-            }
         }
     }
 
@@ -1073,7 +991,7 @@ class TerminalController(
             return end(held, release = true)
         }
         val frame = screen.drawnRecord(held.held)?.takeIf { it.selectionRevision() == held.held.revision } ?: return
-        val content = selectionContent(v, frame.selectionStartColumn(), frame.selectionStartRow(), held.link, held)
+        val content = selectionContent(v, held.link, held)
         held.content = content
         v.startHeldSelection(content, frame, frame.selectionStartRow(), frame.selectionStartColumn(),
             frame.selectionEndRow(), frame.selectionEndColumn())

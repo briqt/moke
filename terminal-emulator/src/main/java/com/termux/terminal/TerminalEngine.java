@@ -56,9 +56,6 @@ public interface TerminalEngine {
     default boolean needsSearchRefresh() { return true; }
     default void clearSearch() {}
     int route(int mode, boolean selecting, boolean running);
-    /** Drag from the current view selection, which may not have been drawn yet. Returns inclusive row/column pairs. */
-    default int[] dragSelection(boolean startHandle, int row, int column,
-                                int y1, int y2, int x1, int x2, int[] spans) { return null; }
     void resize(int columns, int rows, int cellWidth, int cellHeight);
     void resetPalette();
     void setResizeAnchor(int row, int column);

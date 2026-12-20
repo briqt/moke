@@ -11,14 +11,7 @@ import com.termux.view.TerminalView;
  */
 public interface CursorController extends ViewTreeObserver.OnTouchModeChangeListener {
     /**
-     * Show the cursors on screen. Will be drawn by {@link #render()} by a call during onDraw.
-     * See also {@link #hide()}.
-     */
-    void show(MotionEvent event);
-
-    /**
      * Hide the cursors from screen.
-     * See also {@link #show(MotionEvent event)}.
      */
     boolean hide();
 

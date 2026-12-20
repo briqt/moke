@@ -131,18 +131,6 @@ internal data class LinkChoice(
     val spans: List<GridSpan>,
 )
 
-/** Flat triples `[row, startCol, endColInclusive, ...]` for [com.termux.view.TerminalRenderer]. */
-internal fun List<GridSpan>.toRowSpans(): IntArray {
-    val out = IntArray(size * 3)
-    forEachIndexed { index, span ->
-        val base = index * 3
-        out[base] = span.row
-        out[base + 1] = span.startCol
-        out[base + 2] = (span.endCol - 1).coerceAtLeast(span.startCol)
-    }
-    return out
-}
-
 /**
  * Index `0` is always the primary recognized address used by the unified link action card; any shorter
  * inferred row-boundary prefixes returned by the recognizer follow for refresh equality and diagnostics.
@@ -164,12 +152,8 @@ internal class ContentSelection(
     /** Set when the engine holds this selection: validity follows drawn frames, not new recognition. */
     internal var held: HeldSelection? = null
 
-    private var consumed = false
-
-    fun consume() { consumed = true }
-
     fun refresh(current: TerminalEngine?, binding: Long): Boolean =
-        held?.let { !consumed && current === emulator && binding == it.binding && !it.ended } ?: false
+        held?.let { current === emulator && binding == it.binding && !it.ended } ?: false
 }
 
 /** One engine sample for a pane observation ([key], [generation], [invalidation]) requested on a screen. */
