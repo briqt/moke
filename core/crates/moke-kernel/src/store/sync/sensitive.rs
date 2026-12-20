@@ -22,6 +22,12 @@ impl std::ops::Deref for Opened {
     }
 }
 
+impl std::ops::DerefMut for Opened {
+    fn deref_mut(&mut self) -> &mut Bundle {
+        &mut self.0
+    }
+}
+
 fn hosts(rows: &mut [RestoreHost]) {
     for row in rows {
         row.username.zeroize();
@@ -70,6 +76,8 @@ impl Zeroize for Opened {
     fn zeroize(&mut self) {
         snapshot(&mut self.0.snapshot);
         strings(&mut self.0.settings);
+        #[cfg(test)]
+        super::tests::after_wipe(&self.0);
     }
 }
 

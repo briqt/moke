@@ -433,8 +433,17 @@ impl<B: Blobs> Flow<B> {
     }
     async fn upload(&self) -> Result<StoreResult> {
         let cfg = self.settings().await?;
-        let snapshot = self.snapshot(&self.read_backup(ALL, false).await?)?;
+        // Keep the snapshot guarded across both host calls, even when no
+        // complete backup can be assembled.
+        let mut bundle = Opened::protect(Bundle {
+            snapshot: self.snapshot(&self.read_backup(ALL, false).await?)?,
+            meta: Value::Null,
+            settings: Value::Null,
+            language: None,
+        });
         let (settings, language) = self.preferences().await?;
+        bundle.settings = settings;
+        bundle.language = Some(language);
         let SyncReply::Device {
             version,
             platform,
@@ -445,13 +454,7 @@ impl<B: Blobs> Flow<B> {
             return Err(StoreStatus::Io);
         };
         let stamp = local_stamp(&created_at).ok_or(StoreStatus::Invalid)?;
-        let meta = json!({"app":"moke","version":version,"platform":platform,"device":device,"createdAt":created_at});
-        let bundle = Opened::protect(Bundle {
-            snapshot,
-            meta,
-            settings,
-            language: Some(language),
-        });
+        bundle.meta = json!({"app":"moke","version":version,"platform":platform,"device":device,"createdAt":created_at});
         let password = Zeroizing::new(cfg["syncPassword"].as_str().unwrap_or_default().to_owned());
         let blob = self
             .port

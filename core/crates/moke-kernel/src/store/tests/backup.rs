@@ -130,7 +130,7 @@ struct Fixture {
     calls: mpsc::UnboundedReceiver<Pending<SyncCall, SyncReply>>,
     cleanup: mpsc::UnboundedReceiver<Pending<String, NetworkCleanupResult>>,
     resolve: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
-    _live: watch::Sender<bool>,
+    cancel: watch::Sender<bool>,
 }
 impl Fixture {
     fn new(docs: impl IntoIterator<Item = (Block, Value)>, file: Value) -> Self {
@@ -171,7 +171,7 @@ impl Fixture {
             calls: requests,
             cleanup: events,
             resolve: replies,
-            _live: tx,
+            cancel: tx,
         }
     }
     fn verified_write(&self) -> StoreEdit {
@@ -966,4 +966,96 @@ async fn busy_keeps_each_confirmed_cleanup_before_the_network_list_commit() {
     })
     .await
     .unwrap();
+}
+
+// Inspect fields at the end of zeroization while the allocation is still live.
+// The probe is scoped to the upload future, not to other sessions or tests.
+tokio::task_local! {
+    static WIPED_UPLOADS: std::cell::Cell<(usize, bool)>;
+}
+
+pub(super) fn after_wipe(bundle: &Bundle) {
+    let _ = WIPED_UPLOADS.try_with(|observed| {
+        assert!(bundle.snapshot.hosts[0].password.is_empty());
+        assert!(bundle.snapshot.keys[0].private_key_pem.is_empty());
+        if !bundle.settings.is_null() {
+            assert_eq!(bundle.settings["extra"]["v"], "");
+        }
+        observed.set((observed.get().0 + 1, !bundle.settings.is_null()));
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn upload_wipes_its_snapshot_on_preparation_failure_or_cancellation() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for case in ["preferences", "device", "cancel", "timestamp"] {
+            let mut f = Fixture::new(
+                [
+                    (Block::Sync, json!({"url":"https://example.invalid"})),
+                    (Block::Hosts, json!([{"id":"h","password":"secret"}])),
+                    (
+                        Block::Keys,
+                        json!([{"id":"k","name":"key","privateKeyPem":"material"}]),
+                    ),
+                ],
+                json!({}),
+            );
+            let (result, ()) = tokio::join!(
+                WIPED_UPLOADS.scope(std::cell::Cell::new((0, false)), async {
+                    let result = f.flow.upload().await;
+                    assert_eq!(
+                        WIPED_UPLOADS.with(std::cell::Cell::get),
+                        (1, case != "preferences"),
+                        "missing wipe on {case}"
+                    );
+                    result
+                }),
+                async {
+                    let (SyncCall::PrefsExport, tx) = f.calls.recv().await.unwrap() else {
+                        panic!()
+                    };
+                    if case == "preferences" {
+                        drop(tx);
+                        return;
+                    }
+                    assert!(
+                        tx.send(SyncReply::Exported {
+                            values: bytes(json!({"extra":{"t":"s","v":"command"}})),
+                            language: String::new(),
+                        })
+                        .is_ok()
+                    );
+                    let (SyncCall::DeviceInfo, mut tx) = f.calls.recv().await.unwrap() else {
+                        panic!()
+                    };
+                    match case {
+                        "cancel" => {
+                            f.cancel.send(true).unwrap();
+                            tx.closed().await;
+                        }
+                        "timestamp" => assert!(
+                            tx.send(SyncReply::Device {
+                                version: String::new(),
+                                platform: String::new(),
+                                device: String::new(),
+                                created_at: "invalid".into()
+                            })
+                            .is_ok()
+                        ),
+                        _ => drop(tx),
+                    }
+                }
+            );
+            let expected = match case {
+                "cancel" => StoreStatus::Cancelled,
+                "timestamp" => StoreStatus::Invalid,
+                _ => StoreStatus::Io,
+            };
+            assert_eq!(result.err(), Some(expected));
+            assert!(f.calls.try_recv().is_err());
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap()
 }
