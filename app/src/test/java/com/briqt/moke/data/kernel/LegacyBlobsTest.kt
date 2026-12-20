@@ -221,11 +221,50 @@ class LegacyBlobsTest {
             assertEquals(0, count)
             gate.register(verify, 101u, true)
             gate.register(write, 101u, false)
-            assertEquals(StoreReply.Io, adapter.answer(cmd.copy(commit = 4u)) {
+            assertEquals(StoreReply.TrustRolledBack, adapter.answer(cmd.copy(commit = 4u)) {
                 gate.claim(write, verify.serial).also { now = 102u }
             })
             assertEquals(2, count)
             assertNull(known.stored("new"))
+        }
+    }
+
+    @Test fun authorizationFailureAndAnExceptionAfterPersistHaveDifferentOutcomes(): Unit = runBlocking {
+        withTimeout(10_000) {
+            var writes = 0
+            val known = KnownHosts(app) { editor ->
+                val saved = editor.commit()
+                if (++writes == 1) error("after commit")
+                saved
+            }
+            val adapter = LegacyBlobs(emptyMap(), known, encrypt, decrypt)
+            val before = known.all()
+            val old = adapter.answer(StoreCall.Read(Block.TRUST, 1u)) as StoreReply.Present
+            val write = StoreCall.Write(Block.TRUST, 1u, 1u, old.version,
+                """{"new":"value"}""".encodeToByteArray(), 7u)
+            val denied = adapter.answer(write) { error("not claimed") }
+            assertEquals(0, writes)
+            assertEquals(before, known.all())
+            val restored = adapter.answer(write.copy(commit = 2u)) { true }
+            assertEquals(before, known.all())
+            assertEquals(2, writes)
+            assertEquals(StoreReply.Io, denied)
+            assertEquals(StoreReply.TrustRolledBack, restored)
+            var attempts = 0
+            val uncertain = LegacyBlobs(emptyMap(), KnownHosts(app) { editor ->
+                ++attempts
+                if (attempts == 1) {
+                    editor.commit()
+                    error("lost receipt")
+                }
+                attempts > 3 && editor.commit()
+            }, encrypt, decrypt)
+            assertEquals(StoreReply.TrustUnconfirmed, uncertain.answer(write) { true })
+            assertEquals(StoreReply.TrustUnconfirmed, uncertain.answer(StoreCall.Resolve(Block.TRUST, 1u, 1u)))
+            assertEquals(StoreReply.Io, uncertain.answer(StoreCall.Read(Block.TRUST, 1u)))
+            val recovered = uncertain.answer(StoreCall.Read(Block.TRUST, 1u)) as StoreReply.Present
+            assertEquals(old.version, recovered.version)
+            assertEquals(before, known.all())
         }
     }
 

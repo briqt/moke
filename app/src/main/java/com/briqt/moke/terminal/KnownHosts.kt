@@ -93,21 +93,44 @@ class KnownHosts internal constructor(
         }
     }
 
-    /** Readers see either the old table or its committed replacement. */
-    internal fun <T> withRecords(
-        block: (Map<String, String>, (Map<String, String>) -> Boolean) -> T,
-    ): T = synchronized(lock) {
-        val before = all()
-        fun applyChanges(from: Map<String, String>, to: Map<String, String>): Boolean {
-            val editor = prefs.edit()
-            for (k in from.keys - to.keys) editor.remove(k)
-            for ((k, v) in to) if (from[k] != v) editor.putString(k, v)
-            return persist(editor)
+    internal enum class SaveResult { DURABLE, RESTORED, UNCONFIRMED }
+
+    // A failed commit can already have published its value to the process.
+    // Retry only the rollback, never the original trust decision.
+    private var pendingRollback: (() -> Boolean)? = null
+
+    private fun applyChanges(from: Map<String, String>, to: Map<String, String>): Boolean {
+        val editor = prefs.edit()
+        for (k in from.keys - to.keys) editor.remove(k)
+        for ((k, v) in to) if (from[k] != v) editor.putString(k, v)
+        return try {
+            persist(editor)
+        } catch (_: Exception) {
+            false
         }
+    }
+
+    /** Keep the write and its verified rollback under the same lock as the readers. */
+    internal fun <T> withRecords(
+        block: (Map<String, String>, (Map<String, String>) -> SaveResult) -> T,
+    ): T = synchronized(lock) {
+        pendingRollback?.let { restore ->
+            check(restore()) { "Fingerprint storage is unavailable" }
+            pendingRollback = null
+        }
+        val before = all()
         block(before) { next ->
-            if (applyChanges(before, next)) true else {
-                if (!applyChanges(next, before)) Log.w(TAG, "fingerprint rollback failed")
-                false
+            if (applyChanges(before, next)) {
+                SaveResult.DURABLE
+            } else {
+                val restore = { applyChanges(next, before) && all() == before }
+                pendingRollback = restore
+                if (try { restore() } catch (_: Exception) { false }) {
+                    pendingRollback = null
+                    SaveResult.RESTORED
+                } else {
+                    SaveResult.UNCONFIRMED
+                }
             }
         }
     }

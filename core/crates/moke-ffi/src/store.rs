@@ -53,6 +53,8 @@ pub enum StoreReply {
     Unreadable,
     Conflict,
     SealFailed,
+    TrustRolledBack,
+    TrustUnconfirmed,
     Io,
     Refused,
     NotApplied,

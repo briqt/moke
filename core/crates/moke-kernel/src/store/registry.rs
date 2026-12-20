@@ -34,7 +34,7 @@ struct Binding {
 #[derive(Default)]
 struct State {
     binding: Option<Binding>,
-    last_root: u64,
+    last_root: Option<OperationId>,
 }
 #[derive(Default, Clone)]
 pub struct Storage(Arc<Mutex<State>>);
@@ -58,10 +58,13 @@ impl Storage {
         if state.binding.is_some() {
             return Admission::Busy;
         }
-        if root.serial <= state.last_root {
+        if state
+            .last_root
+            .is_some_and(|last| root.serial <= last.serial)
+        {
             return Admission::Retired;
         }
-        state.last_root = root.serial;
+        state.last_root = Some(root);
         let (tx, rx) = mpsc::channel(LIMIT);
         let (stop, shutdown) = watch::channel(false);
         let (end, done) = watch::channel(false);
@@ -84,7 +87,8 @@ impl Storage {
         let (stop, mut done) = {
             let state = self.0.lock().unwrap();
             let Some(b) = state.binding.as_ref().filter(|b| b.root == root) else {
-                return false;
+                // A caller may lose the receipt after the final detach.
+                return state.binding.is_none() && state.last_root == Some(root);
             };
             (b.stop.clone(), b.done.clone())
         };

@@ -42,6 +42,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private val resolution = Dispatchers.IO.limitedParallelism(1)
     internal lateinit var storeRoot: OperationId
         private set
+    private enum class Shutdown { OPEN, DRAINING, UNBOUND, DELIVERED }
+    @Volatile private var shutdown = Shutdown.OPEN
     private val startup = Mutex()
     private val producer = Mutex()
     private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
@@ -55,44 +57,60 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     /** Answers the file requests of file owners; without it they fail. */
     @Volatile var fileRequests: FileRequests? = null
 
-    suspend fun start(): Kernel = startup.withLock {
-        running ?: withContext(NonCancellable) {
-            val kernel = applicationKernel()
-            storeRoot = OperationId(kernel.instance(), ++serial)
-            check(kernel.storeOpen(storeRoot, NetworkEntry.OFFICIAL_CONTROL_URL) == Admission.ACCEPTED)
-            running = kernel
-            reader = scope.launch {
-                try {
-                    consume(kernel)
-                } catch (failure: Throwable) {
-                    ensureActive()
-                    // The application scope logs uncaught errors. Losing the
-                    // only control reader must instead terminate the process.
-                    val fatal = AssertionError("Terminal coordination failed", failure)
-                    Handler(Looper.getMainLooper()).post { throw fatal }
-                }
-            }
-            kernel
+    suspend fun start(): Kernel = storeBinding().first
+
+    internal suspend fun storeBinding(): Pair<Kernel, OperationId> {
+        check(shutdown == Shutdown.OPEN)
+        return startup.withLock {
+            check(shutdown == Shutdown.OPEN)
+            val kernel = running ?: open()
+            kernel to storeRoot
         }
     }
 
-    /** A test application can end while the process and its native runtime survive. */
-    internal suspend fun finishApplication() {
-        startup.withLock {
-            running?.let { kernel ->
-                check(withTimeout(65_000) { kernel.storeFinish(storeRoot) })
-                withTimeout(5_000) { while (work.isNotEmpty() || !reclaims.idle) yield() }
+    private suspend fun open(): Kernel = withContext(NonCancellable) {
+        val kernel = applicationKernel()
+        storeRoot = OperationId(kernel.instance(), ++serial)
+        check(kernel.storeOpen(storeRoot, NetworkEntry.OFFICIAL_CONTROL_URL) == Admission.ACCEPTED)
+        app.sessions.bindEpochs(storeRoot)
+        running = kernel
+        reader = scope.launch {
+            try {
+                consume(kernel)
+            } catch (failure: Throwable) {
+                ensureActive()
+                // The application scope logs uncaught errors. Losing the
+                // only control reader must instead terminate the process.
+                val fatal = AssertionError("Terminal coordination failed", failure)
+                Handler(Looper.getMainLooper()).post { throw fatal }
             }
-            check(owners.isEmpty() && work.isEmpty())
-            if (multiplexer != null) withTimeout(5_000) {
-                check(running?.tmuxFinish() != false)
+        }
+        kernel
+    }
+
+    /** A failed drain keeps its reader and completed phases for the next attempt. */
+    internal suspend fun finishApplication() = producer.withLock {
+        startup.withLock close@{
+            val kernel = running ?: return@close
+            if (shutdown == Shutdown.OPEN) shutdown = Shutdown.DRAINING
+            if (shutdown == Shutdown.DRAINING) {
+                check(withTimeout(65_000) { kernel.storeFinish(storeRoot) })
+                app.sessions.bindEpochs(null)
+                shutdown = Shutdown.UNBOUND
+            }
+            if (shutdown == Shutdown.UNBOUND) {
+                withTimeout(5_000) { while (work.isNotEmpty() || !reclaims.idle) yield() }
+                check(owners.isEmpty() && work.isEmpty())
+                if (multiplexer != null) withTimeout(5_000) { check(kernel.tmuxFinish()) }
+                shutdown = Shutdown.DELIVERED
             }
             reader?.cancelAndJoin()
             reader = null
             multiplexer = null
             delivered = 0uL
-            running?.close()
+            kernel.close()
             running = null
+            shutdown = Shutdown.OPEN
         }
     }
 
@@ -100,11 +118,15 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     suspend fun <T> admission(block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
-        return producer.withLock { block(kernel, OperationId(kernel.instance(), ++serial)) }
+        return producer.withLock {
+            check(shutdown == Shutdown.OPEN && running === kernel)
+            block(kernel, OperationId(kernel.instance(), ++serial))
+        }
     }
 
     private val resumes = java.util.concurrent.atomic.AtomicLong()
     fun resume() {
+        if (shutdown != Shutdown.OPEN) return
         val kernel = running ?: return
         val epoch = resumes.incrementAndGet().toULong()
         scope.launch {
@@ -127,6 +149,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     suspend fun <T> submit(owner: KernelOwner, block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
         return producer.withLock {
+            check(shutdown == Shutdown.OPEN && running === kernel)
             val op = OperationId(kernel.instance(), ++serial)
             owners[op.serial] = owner
             try {
@@ -153,6 +176,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     suspend fun <T> submitGuarded(owner: HostAttempt, guard: HostAttempt, block: suspend (Kernel, OperationId, OperationId) -> T): T {
         val kernel = start()
         return producer.withLock {
+            check(shutdown == Shutdown.OPEN && running === kernel)
             val op = OperationId(kernel.instance(), ++serial)
             val paired = OperationId(kernel.instance(), ++serial)
             owners[op.serial] = owner
@@ -219,7 +243,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     /** Waits until a guard has ended by itself, then releases it. */
     private suspend fun settle(root: OperationId) {
-        val kernel = start()
+        val kernel = running ?: return
         val attempt = owners[root.serial] ?: return
         attempt.terminalAck.await()
         if (kernel.dispose(root)) forget(root)
@@ -228,7 +252,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     fun forget(root: OperationId) { owners.remove(root.serial)?.cancel() }
 
     suspend fun dispose(root: OperationId) {
-        val kernel = start()
+        val kernel = running ?: return
         val attempt = owners[root.serial] ?: return
         attempt.cancel()
         kernel.cancel(root)
@@ -305,7 +329,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 }
                 val revoked = job.request as? HostRequest.NetworkRevoked
                 if (revoked != null) {
-                    app.sessions.applyNetworkEpoch(revoked.network, revoked.epoch.toLong())
+                    app.sessions.applyNetworkEpoch(OperationId(op.instance, item.source), revoked.network, revoked.epoch.toLong())
                     HostAnswer.Done
                 } else if (file) withContext(local) {
                     val files = fileRequests ?: return@withContext HostAnswer.Failed

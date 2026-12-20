@@ -43,7 +43,7 @@ class LegacyRecordsTest {
     }
 
     // Opt in with a new empty output directory. Normal tests only read packaged files.
-    @Test fun generateSamples(): Unit = runBlocking {
+    @Test(timeout = 30_000) fun generateSamples(): Unit = runBlocking {
         val path = System.getenv("MOKE_WRITE_SAMPLES") ?: return@runBlocking
         val dir = File(path)
         check(dir.mkdirs())
@@ -121,7 +121,7 @@ class LegacyRecordsTest {
         }
     }
 
-    @Test fun readFrozenRecords(): Unit = runBlocking {
+    @Test(timeout = 20_000) fun readFrozenRecords(): Unit = runBlocking {
         withTimeout(10_000) {
             val dir = java.nio.file.Files.createTempDirectory("saved").toFile()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

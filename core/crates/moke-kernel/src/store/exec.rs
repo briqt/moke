@@ -75,6 +75,13 @@ impl Cache {
     }
 }
 
+// Resolution ends the old write's claim on its route. Only a successful
+// reload makes the block itself readable again.
+enum Resolution {
+    Stopped(Block),
+    Reloaded(Block, StoreReply),
+}
+
 pub(super) struct Executor<B> {
     port: Port,
     registry: Storage,
@@ -82,7 +89,7 @@ pub(super) struct Executor<B> {
     backend: Arc<B>,
     cache: Cache,
     commit: u64,
-    resolving: JoinSet<(Block, StoreReply)>,
+    resolving: JoinSet<Resolution>,
     parked: Vec<Message>,
     notifications: JoinSet<(String, u64)>,
     notifying: HashSet<String>,
@@ -122,11 +129,23 @@ impl<B: Blobs> Executor<B> {
                     }
                 }
                 Some(done)=self.resolving.join_next(), if !self.resolving.is_empty()=>{
-                    let (name,reply)=done.expect("store resolution");
-                    self.install(name,reply);
-                    self.cache.pending.remove(&name);
-                    if name==Block::Trust{self.cache.trust_reserved=false;}
-                    for msg in std::mem::take(&mut self.parked){self.receive(msg).await}
+                    match done.expect("store resolution") {
+                        Resolution::Stopped(name) => {
+                            if name == Block::Trust {
+                                self.cache.trust_reserved = false;
+                            }
+                            self.resolving.spawn(reload(
+                                self.backend.clone(), self.port.clone(), name, self.root.serial,
+                            ));
+                        }
+                        Resolution::Reloaded(name, reply) => {
+                            self.install(name, reply);
+                            self.cache.pending.remove(&name);
+                            for msg in std::mem::take(&mut self.parked) {
+                                self.receive(msg).await;
+                            }
+                        }
+                    }
                 }
                 _=tokio::time::sleep(expiry.unwrap_or_default()), if expiry.is_some()=>{},
                 event=rx.recv()=>match event{Some(msg)=>self.receive(msg).await,None=>break}
@@ -220,6 +239,24 @@ impl<B: Blobs> Executor<B> {
         self.port.lineage.fetch_add(1, Ordering::SeqCst);
     }
     fn install(&mut self, name: Block, reply: StoreReply) {
+        // A refresh still reads and opens the file. Reuse a successful parse
+        // only for the same physical value, preserving synthesized record IDs.
+        let version = match &reply {
+            StoreReply::Present { version, .. } => Some((*version, ReadState::Values)),
+            StoreReply::Missing { version } => Some((*version, ReadState::Missing)),
+            _ => None,
+        };
+        if let Some((version, state)) = version
+            && !self.cache.pending.contains(&name)
+            && self.cache.physical.get(&name) == Some(&version)
+            && self
+                .cache
+                .blocks
+                .get(&name)
+                .is_some_and(|old| old.state == state)
+        {
+            return;
+        }
         let reply = match reply {
             StoreReply::Present { version, bytes } => {
                 match edit::canonical(name, bytes.as_ref(), &self.port) {
@@ -351,7 +388,9 @@ impl<B: Blobs> Executor<B> {
                 Ok(StoreReply::Unreadable) => StoreStatus::Unreadable,
                 Ok(StoreReply::Refused) => StoreStatus::Cancelled,
                 Ok(StoreReply::SealFailed) => StoreStatus::Encryption,
-                Ok(StoreReply::Io) if change.waiter.is_some() => StoreStatus::NotSaved,
+                Ok(StoreReply::TrustRolledBack) if change.waiter.is_some() => StoreStatus::NotSaved,
+                Ok(StoreReply::TrustRolledBack) => StoreStatus::Io,
+                Ok(StoreReply::TrustUnconfirmed) => StoreStatus::Unknown,
                 Ok(StoreReply::Io) => StoreStatus::Io,
                 _ => StoreStatus::Unknown,
             };
@@ -382,41 +421,52 @@ async fn resolve(
     name: Block,
     round: u64,
     commit: u64,
-) -> (Block, StoreReply) {
+) -> Resolution {
     let mut delay = Duration::from_millis(500);
-    let mut resolved = false;
     loop {
-        if !resolved {
-            resolved = matches!(
-                backend
-                    .request(StoreCall::Resolve {
-                        name,
-                        round,
-                        commit
-                    })
-                    .await,
-                Ok(StoreReply::Durable { .. }
-                    | StoreReply::Conflict
-                    | StoreReply::NotApplied
-                    | StoreReply::Unreadable
-                    | StoreReply::SealFailed
-                    | StoreReply::Refused
-                    | StoreReply::Io)
-            );
+        if matches!(
+            backend
+                .request(StoreCall::Resolve {
+                    name,
+                    round,
+                    commit
+                })
+                .await,
+            Ok(StoreReply::Durable { .. }
+                | StoreReply::Conflict
+                | StoreReply::NotApplied
+                | StoreReply::Unreadable
+                | StoreReply::SealFailed
+                | StoreReply::Refused
+                | StoreReply::TrustRolledBack
+                | StoreReply::TrustUnconfirmed
+                | StoreReply::Io)
+        ) {
+            return Resolution::Stopped(name);
         }
-        if resolved
-            && let Ok(reply @ (StoreReply::Present { .. } | StoreReply::Missing { .. })) =
-                backend.request(StoreCall::Read { name, round }).await
-        {
-            return (name, reply);
-        }
-        let until = port.clock.sample().elapsed + delay;
-        while let Some(left) = until
-            .checked_sub(port.clock.sample().elapsed)
-            .filter(|d| !d.is_zero())
-        {
-            tokio::time::sleep(left.min(Duration::from_secs(2))).await;
-        }
-        delay = (delay * 2).min(Duration::from_secs(30));
+        backoff(&port, &mut delay).await;
     }
+}
+
+async fn reload(backend: Arc<impl Blobs>, port: Port, name: Block, round: u64) -> Resolution {
+    let mut delay = Duration::from_millis(500);
+    loop {
+        if let Ok(reply @ (StoreReply::Present { .. } | StoreReply::Missing { .. })) =
+            backend.request(StoreCall::Read { name, round }).await
+        {
+            return Resolution::Reloaded(name, reply);
+        }
+        backoff(&port, &mut delay).await;
+    }
+}
+
+async fn backoff(port: &Port, delay: &mut Duration) {
+    let until = port.clock.sample().elapsed + *delay;
+    while let Some(left) = until
+        .checked_sub(port.clock.sample().elapsed)
+        .filter(|d| !d.is_zero())
+    {
+        tokio::time::sleep(left.min(Duration::from_secs(2))).await;
+    }
+    *delay = (*delay * 2).min(Duration::from_secs(30));
 }

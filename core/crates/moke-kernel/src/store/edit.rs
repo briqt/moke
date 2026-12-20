@@ -307,7 +307,7 @@ impl StoreEdit {
                     .unwrap()
                     .upgrade()
                     .ok_or(Error::Conflict)?;
-                if !hub.lock().unwrap().commit_remember(check) {
+                if !hub.lock().unwrap().commit_remember_named(check, session) {
                     return Err(Error::Conflict.into());
                 }
                 h.tmux_target_stamp = stamp;

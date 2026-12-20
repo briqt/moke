@@ -61,6 +61,8 @@ pub enum StoreReply {
     Unreadable,
     Conflict,
     SealFailed,
+    TrustRolledBack,
+    TrustUnconfirmed,
     Io,
     Refused,
     NotApplied,
@@ -71,6 +73,16 @@ impl StoreCall {
         use StoreReply::*;
         match reply {
             Io | Refused => true,
+            TrustRolledBack | TrustUnconfirmed => matches!(
+                self,
+                Self::Write {
+                    name: Block::Trust,
+                    ..
+                } | Self::Resolve {
+                    name: Block::Trust,
+                    ..
+                }
+            ),
             Present { .. } | Missing { .. } => matches!(self, Self::Read { .. }),
             Sealed => matches!(self, Self::Seal { .. }),
             NotApplied => matches!(self, Self::Resolve { .. }),

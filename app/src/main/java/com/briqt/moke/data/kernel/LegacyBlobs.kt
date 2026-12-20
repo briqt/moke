@@ -189,10 +189,13 @@ internal class LegacyBlobs(
             else -> {
                 val obj = JSONObject(requireNotNull(call.bytes).decodeToString(throwOnInvalidSequence = true))
                 val next = obj.keys().asSequence().associateWith { obj.getString(it) }
-                when {
-                    call.waiter != null && !authorize() -> StoreReply.Refused
-                    !save(next) -> StoreReply.Io
-                    else -> StoreReply.Durable(version(encode(next)))
+                val nextVersion = version(encode(next))
+                if (call.waiter != null && !authorize()) return@withRecords StoreReply.Refused
+                when (save(next)) {
+                    KnownHosts.SaveResult.DURABLE -> StoreReply.Durable(nextVersion)
+                    KnownHosts.SaveResult.RESTORED ->
+                        if (call.waiter != null) StoreReply.TrustRolledBack else StoreReply.Io
+                    KnownHosts.SaveResult.UNCONFIRMED -> StoreReply.TrustUnconfirmed
                 }
             }
         }

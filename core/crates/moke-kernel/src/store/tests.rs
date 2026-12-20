@@ -185,7 +185,10 @@ async fn roots_drain_before_rebinding_and_receipts_are_bounded() {
         assert!(matches!(call, StoreCall::Seal { round: 1 }));
         answer(tx, StoreReply::Sealed);
         assert!(end.await);
+        assert!(store.finish(root).await);
+        assert!(!store.finish(id(69)).await);
         let mut rx = start(&store, &port, id(70));
+        assert!(!store.finish(root).await);
         assert_eq!(store.submit(root, id(71), advance()), Admission::Retired);
         assert!(
             store
@@ -357,10 +360,19 @@ async fn fingerprint_proof_is_bound_to_the_hop_epoch_and_absolute_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn remember_checks_the_hub_once_at_the_current_epoch() {
+    for session in ["second", "first"] {
+        check_remember(session).await;
+    }
+}
+
+async fn check_remember(session: &str) {
     use moke_domain::{tmux_machine::*, *};
     let p = port();
     let (c, h) = route_cache();
-    let hub = p.tmux_start().await.unwrap();
+    let hub = tokio::time::timeout(Duration::from_secs(3), p.tmux_start())
+        .await
+        .unwrap()
+        .unwrap();
     let raw = include_str!("../../../moke-domain/tests/fixtures/tmux-traces/07-choice.jsonl");
     let seed = serde_json::from_str::<serde_json::Value>(raw.lines().next().unwrap()).unwrap();
     let mut hub = hub.lock().unwrap();
@@ -411,10 +423,19 @@ async fn remember_checks_the_hub_once_at_the_current_epoch() {
         step,
         captured: h,
         persistent: true,
-        session: "first".into(),
+        session: session.into(),
         network: None,
     };
-    assert!(edit.evaluate(&c, &p).is_ok());
+    if session == "second" {
+        assert_eq!(
+            edit.evaluate(&c, &p).err().unwrap().status,
+            StoreStatus::Conflict
+        );
+        return;
+    }
+    let change = edit.evaluate(&c, &p).ok().unwrap();
+    let saved = moke_domain::store::parse(change.bytes.unwrap().as_ref()).unwrap();
+    assert_eq!(saved[0]["tmuxSessionName"], "first");
     assert_eq!(
         edit.evaluate(&c, &p).err().unwrap().status,
         StoreStatus::Conflict
@@ -494,15 +515,92 @@ async fn trust_retains_route_order_until_the_old_write_is_excluded() {
         }
         answer(resolve, StoreReply::NotApplied);
         let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::Io);
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Trust,
+                ..
+            }
+        ));
+        assert_eq!(store.submit(root, id(7), advance()), Admission::Accepted);
+        assert_eq!(store.result(root, id(7)).await.unwrap().epoch, Some(1));
+        let pending = store
+            .view(root, vec![Block::Trust], false, false)
+            .await
+            .unwrap();
+        assert_eq!(pending.blocks[0].state, ReadState::Pending);
+        assert_eq!(store.submit(root, id(8), trust()), Admission::Accepted);
+        assert_eq!(
+            store.result(root, id(8)).await.unwrap().status,
+            StoreStatus::Unavailable
+        );
         answer(tx, StoreReply::Missing { version: 1 });
         store
             .view(root, vec![Block::Trust], true, false)
             .await
             .unwrap();
-        assert_eq!(store.submit(root, id(7), advance()), Admission::Accepted);
-        assert_eq!(store.result(root, id(7)).await.unwrap().epoch, Some(1));
+        register();
+        assert_eq!(store.submit(root, id(9), trust()), Admission::Accepted);
+        let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::Io);
+        assert_eq!(
+            store.result(root, id(9)).await.unwrap().status,
+            StoreStatus::Unavailable
+        );
+        register();
+        assert_eq!(store.submit(root, id(10), trust()), Admission::Accepted);
+        let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::Missing { version: 1 });
+        let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::TrustRolledBack);
+        assert_eq!(
+            store.result(root, id(10)).await.unwrap().status,
+            StoreStatus::NotSaved
+        );
         finish(&store, root, &mut rx).await;
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn refreshing_unchanged_records_keeps_their_revision_and_generated_identity() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &port, root);
+        for name in [Block::Hosts, Block::Networks] {
+            let mut previous: Option<BlockView> = None;
+            for version in [4, 4, 5] {
+                let (view, ()) = tokio::join!(store.view(root, vec![name], false, true), async {
+                    let (call, tx) = next(&mut rx).await;
+                    assert!(matches!(call, StoreCall::Read { .. }));
+                    answer(
+                        tx,
+                        StoreReply::Present {
+                            version,
+                            bytes: b"[{}]".to_vec().into(),
+                        },
+                    );
+                });
+                let row = view.unwrap().blocks.pop().unwrap();
+                if let Some(old) = previous {
+                    if version == 4 {
+                        assert_eq!(old.revision, row.revision);
+                        assert_eq!(
+                            old.bytes.unwrap().as_ref(),
+                            row.bytes.as_ref().unwrap().as_ref()
+                        );
+                    } else {
+                        assert!(row.revision > old.revision);
+                    }
+                }
+                previous = Some(row);
+            }
+        }
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
 }

@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 /** Captures the binding together with the operation so a late observer cannot cross a rebind. */
 internal class KernelStores(
     private val host: KernelHost,
-    private val updateEpoch: (String, Long) -> Unit,
+    private val updateEpoch: (OperationId, String, Long) -> Boolean,
 ) {
     suspend fun submit(edit: StoreEdit): StoreResult {
         val (kernel, root, id) = withContext(NonCancellable) {
@@ -19,19 +19,27 @@ internal class KernelStores(
             }
         } ?: return StoreResult(StoreStatus.BUSY, null, null)
         return try {
-            kernel.storeResult(root, id) ?: StoreResult(StoreStatus.UNKNOWN, null, null)
+            val result = kernel.storeResult(root, id) ?: return StoreResult(StoreStatus.UNKNOWN, null, null)
+            val epoch = result.epoch
+            if (edit is StoreEdit.EpochAdvance && epoch != null && !updateEpoch(root, edit.network, epoch.toLong())) {
+                StoreResult(StoreStatus.CANCELLED, null, null)
+            } else result
         } finally {
             withContext(NonCancellable) { kernel.storeRetire(root, id) }
         }
     }
 
-    private fun reflect(view: StoreView) {
-        for ((id, value) in view.epochs) updateEpoch(id, value.toLong())
+    private fun reflect(root: OperationId, view: StoreView) {
+        for ((id, value) in view.epochs) updateEpoch(root, id, value.toLong())
     }
 
-    suspend fun view(vararg names: Block, wait: Boolean = false): StoreView? =
-        host.start().storeView(host.storeRoot, names.toList(), wait)?.also(::reflect)
+    suspend fun view(vararg names: Block, wait: Boolean = false): StoreView? {
+        val (kernel, root) = host.storeBinding()
+        return kernel.storeView(root, names.toList(), wait)?.also { reflect(root, it) }
+    }
 
-    suspend fun refresh(name: Block): BlockView? =
-        host.start().storeRefresh(host.storeRoot, name)?.also(::reflect)?.blocks?.singleOrNull()
+    suspend fun refresh(name: Block): BlockView? {
+        val (kernel, root) = host.storeBinding()
+        return kernel.storeRefresh(root, name)?.also { reflect(root, it) }?.blocks?.singleOrNull()
+    }
 }

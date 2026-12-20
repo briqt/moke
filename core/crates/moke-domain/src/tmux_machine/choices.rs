@@ -286,6 +286,15 @@ impl TmuxHub {
     /// Called once in the local storage transaction immediately before assigning
     /// the new value. The original ticket is never reconstructed from the host.
     pub fn commit_remember(&mut self, check: TmuxRememberCheck) -> bool {
+        self.check_remember(check, None)
+    }
+
+    /// Bind the proposed value to the same evidence as the ticket and route.
+    pub fn commit_remember_named(&mut self, check: TmuxRememberCheck, name: &str) -> bool {
+        self.check_remember(check, Some(name))
+    }
+
+    fn check_remember(&mut self, check: TmuxRememberCheck, proposed: Option<&str>) -> bool {
         let Some(j) = self.jobs.get_mut(&check.step.op_id) else {
             return false;
         };
@@ -302,6 +311,9 @@ impl TmuxHub {
             return false;
         }
         *checked = true;
+        if proposed.is_some_and(|name| name != evidence.target.name) {
+            return false;
+        }
         let e = evidence.clone();
         let source = j.source.clone();
         let Some(c) = self.get(&e.step.scope) else {

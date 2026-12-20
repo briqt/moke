@@ -3,6 +3,7 @@ package com.briqt.moke.terminal
 import android.content.Context
 import android.os.SystemClock
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
@@ -178,7 +179,8 @@ class SessionManager internal constructor(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val titleJobs = ConcurrentHashMap<String, Job>()
-    private val networkEpochs = ConcurrentHashMap<String, AtomicLong>()
+    private var epochRoot: OperationId? = null
+    private val networkEpochs = mutableMapOf<String, Long>()
     internal val connectionAccess = ConnectionAccess(hostStore, networkStore, keyStore, storeMutex, ::networkEpoch)
     val attachmentUploads = AttachmentUploads(appContext, scope) { get(it.id) === it }
     val tmuxMemoryMutex: Mutex get() = storeMutex
@@ -361,18 +363,26 @@ class SessionManager internal constructor(
 
     suspend fun nextTmuxChoice(hostId: String): Long = tmux.issue(hostId)
 
-    fun networkEpoch(id: String?): Long = id?.let { networkEpochs[it]?.get() } ?: 0L
+    internal fun bindEpochs(root: OperationId?) = synchronized(networkEpochs) {
+        epochRoot = root
+        networkEpochs.clear()
+    }
 
-    internal fun applyNetworkEpoch(id: String, epoch: Long) {
-        val counter = networkEpochs.computeIfAbsent(id) { AtomicLong() }
-        if (counter.getAndUpdate { maxOf(it, epoch) } < epoch) tmux.invalidateNetwork(id, epoch)
+    fun networkEpoch(id: String?): Long = synchronized(networkEpochs) { networkEpochs[id] ?: 0L }
+
+    internal fun applyNetworkEpoch(root: OperationId, id: String, epoch: Long): Boolean {
+        synchronized(networkEpochs) {
+            if (root != epochRoot) return false
+            if (epoch <= (networkEpochs[id] ?: 0L)) return true
+            networkEpochs[id] = epoch
+        }
+        tmux.invalidateNetwork(id, epoch)
+        return true
     }
 
     suspend fun invalidateTmuxNetwork(id: String): Boolean = withContext(NonCancellable) {
         val stores = (appContext as MokeApplication).kernelStores
-        val epoch = stores.submit(StoreEdit.EpochAdvance(id)).epoch ?: return@withContext false
-        applyNetworkEpoch(id, epoch.toLong())
-        true
+        stores.submit(StoreEdit.EpochAdvance(id)).epoch != null
     }
 
     private fun refreshDisplayTitles() {

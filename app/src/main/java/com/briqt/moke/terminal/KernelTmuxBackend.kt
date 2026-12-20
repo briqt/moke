@@ -28,10 +28,12 @@ internal class KernelTmuxBackend(
 
     private suspend fun start(): Kernel {
         val kernel = host.start()
-        if (!::authorization.isInitialized) {
-            check(host.multiplexer == null || host.multiplexer === this)
+        if (host.multiplexer !== this) {
+            check(host.multiplexer == null)
+            val current = kernel.tmuxStart()
+            if (::authorization.isInitialized) authorization.close()
+            authorization = current
             host.multiplexer = this
-            authorization = kernel.tmuxStart()
         }
         return kernel
     }

@@ -58,7 +58,7 @@ class MokeApplication : Application() {
     /** The private copies file owners write for their reads. */
     internal val viewerFiles by lazy { ViewerFiles(cacheDir) }
     internal val legacyBlobs by lazy { LegacyBlobs(this, knownHosts) }
-    internal val kernelStores by lazy { KernelStores(kernelHost) { id, epoch -> sessions.applyNetworkEpoch(id, epoch) } }
+    internal val kernelStores by lazy { KernelStores(kernelHost, sessions::applyNetworkEpoch) }
     val storeMutex by lazy { Mutex() }
     val hostStore by lazy { HostStore(this) }
     val networkStore by lazy { NetworkStore(this) }
