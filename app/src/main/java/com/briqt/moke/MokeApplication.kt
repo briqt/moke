@@ -14,6 +14,7 @@ import com.briqt.moke.core.uniffi.Phase
 import com.briqt.moke.diag.Breadcrumb
 import com.briqt.moke.diag.CrashBreadcrumbs
 import com.briqt.moke.diag.CrashHandler
+import com.briqt.moke.net.NetHost
 import com.briqt.moke.sync.SyncConfigStore
 import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KernelHost
@@ -47,6 +48,7 @@ class MokeApplication : Application() {
     internal val kernelHost by lazy {
         KernelHost(this, appScope).also { host ->
             host.syncRequests = com.briqt.moke.sync.SyncHost(this)
+            host.netRequests = NetHost(this, appScope, host::networkPathChanged)
             host.fileRequests = FileHost(viewerFiles, sources = attachmentSources, live = { source ->
                 val kernel = host.start()
                 kernel.filesLookup(OperationId(kernel.instance(), source)) == Phase.OPEN

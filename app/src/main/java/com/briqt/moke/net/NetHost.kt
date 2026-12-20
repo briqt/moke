@@ -1,0 +1,320 @@
+package com.briqt.moke.net
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import com.briqt.moke.BuildConfig
+import com.briqt.moke.core.uniffi.NetCall
+import com.briqt.moke.core.uniffi.NetReply
+import com.briqt.moke.go.netbridge.Netbridge
+import com.briqt.moke.go.netbridge.StateStore
+import java.io.File
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** Blocking bridge operations. Configuration and result decoding stay on the host. */
+internal interface NetworkBridge {
+    fun initialize(snapshot: String)
+    fun replaceInterfaces(snapshot: String)
+    fun startNode(config: String)
+    fun startProxy(config: String)
+    fun stop(instance: String)
+    fun logout(instance: String)
+    fun loginUrl(instance: String): String
+    fun status(instance: String): String
+    fun peers(instance: String): String
+    fun resolve(instance: String, target: String): String
+    fun leases(instance: String): Long
+    fun sweepTickets()
+    fun dialError(username: String): String
+    fun openDial(instance: String, fileRoot: String?): String
+    fun cancelDial(username: String)
+    fun openRelay(config: String): String
+    fun startRelay(relay: String, port: Long, key: String)
+    fun closeRelay(relay: String)
+}
+
+private class GoBridge(private val app: Context) : NetworkBridge {
+    override fun initialize(snapshot: String) {
+        Netbridge.setDebugLogging(BuildConfig.DEBUG)
+        Netbridge.setStateStore(object : StateStore {
+            private val stores = ConcurrentHashMap<String, TailnetStateStore>()
+            private fun store(id: String) = stores.getOrPut(id) { TailnetStateStore(app) }
+            override fun read(networkID: String, key: String) = store(networkID).read(networkID, key)
+            override fun write(networkID: String, key: String, value: ByteArray?) =
+                store(networkID).write(networkID, key, value)
+        })
+        Netbridge.setLogsDir(File(app.noBackupFilesDir, "ts-logs").absolutePath)
+        Netbridge.setTrustAnchors(NetworkManager.systemTrustAnchors())
+        Netbridge.initialize(snapshot)
+    }
+
+    override fun replaceInterfaces(snapshot: String) = Netbridge.replaceInterfaces(snapshot)
+    override fun startNode(config: String) = Netbridge.startNode(config)
+    override fun startProxy(config: String) = Netbridge.startProxy(config)
+    override fun stop(instance: String) = Netbridge.stop(instance)
+    override fun logout(instance: String) = Netbridge.logout(instance)
+    override fun loginUrl(instance: String): String = Netbridge.loginURL(instance)
+    override fun status(instance: String): String = Netbridge.nodeStatus(instance)
+    override fun peers(instance: String): String = Netbridge.nodePeers(instance)
+    override fun resolve(instance: String, target: String): String = Netbridge.resolveTarget(instance, target)
+    override fun leases(instance: String) = Netbridge.leases(instance)
+    override fun sweepTickets() = Netbridge.sweepTickets()
+    override fun dialError(username: String): String = Netbridge.dialError(username)
+    override fun openDial(instance: String, fileRoot: String?): String =
+        if (fileRoot == null) Netbridge.openDial(instance) else Netbridge.openFileDial(instance, fileRoot)
+    override fun cancelDial(username: String) = Netbridge.cancelDial(username)
+    override fun openRelay(config: String): String = Netbridge.openUDPRelay(config)
+    override fun startRelay(relay: String, port: Long, key: String) = Netbridge.startUDPRelay(relay, port, key)
+    override fun closeRelay(relay: String) = Netbridge.closeUDPRelay(relay)
+}
+
+/** Separate workers keep releases available when all ordinary calls are blocked. */
+private object NetworkLanes {
+    private fun lane(name: String, count: Int) = ThreadPoolExecutor(
+        count, count, 60, TimeUnit.SECONDS, LinkedBlockingQueue(),
+    ) { task -> Thread(task, "moke-net-$name").apply { isDaemon = true } }
+        .apply { allowCoreThreadTimeOut(true) }.asCoroutineDispatcher()
+
+    private val normal = lane("call", 4)
+    private val release = lane("release", 2)
+    private val files = lane("files", 1)
+
+    fun forCall(call: NetCall) = when (call) {
+        is NetCall.CancelDial, is NetCall.CloseRelay -> release
+        is NetCall.MarkerRead, is NetCall.MarkerWrite, is NetCall.MarkerClear,
+        is NetCall.StateExists, is NetCall.StateDelete, NetCall.RetireList,
+        is NetCall.RetireWrite, is NetCall.RetireClear -> files
+        else -> normal
+    }
+}
+
+/** Performs one operation per request. The kernel owns all leases and retries. */
+internal class NetHost(
+    app: Context,
+    private val scope: CoroutineScope,
+    private val pathChanged: suspend () -> Unit,
+    private val bridge: NetworkBridge = GoBridge(app),
+    private val home: () -> File = { app.noBackupFilesDir },
+    private val snapshot: () -> String = { InterfaceSnapshot.collect(app) },
+    private val observe: ((() -> Unit) -> Unit) = { registerPaths(app, it) },
+    private val evicted: suspend (String, ULong) -> Boolean = { _, _ -> false },
+) {
+    private val files by lazy { IdentityFiles(home().toPath()) }
+    private val paths = Dispatchers.IO.limitedParallelism(1)
+    private val initialized by lazy {
+        bridge.initialize(snapshot())
+        observe {
+            scope.launch(paths) {
+                runCatching { bridge.replaceInterfaces(snapshot()) }
+                    .onSuccess { pathChanged() }
+            }
+        }
+        bridge
+    }
+
+    /** Safe to call repeatedly, including before the first node is needed. */
+    suspend fun watchPaths() = withContext(paths) {
+        initialized
+        Unit
+    }
+
+    suspend fun answer(instance: ULong, call: NetCall): NetReply = withContext(NetworkLanes.forCall(call)) {
+        try {
+            execute(instance, call)
+        } catch (_: InvalidIdentity) {
+            NetReply.Error("""{"code":"INVALID_ARGUMENT","detail":"invalid network id"}""")
+        } catch (failure: Throwable) {
+            // Only the bridge's structured failure is suitable for the kernel.
+            val raw = failure.message?.takeIf {
+                runCatching { JSONObject(it).optString("code").isNotBlank() }.getOrDefault(false)
+            }
+            NetReply.Error(raw ?: INTERNAL)
+        }
+    }
+
+    private suspend fun execute(instance: ULong, call: NetCall): NetReply {
+        when (call) {
+            is NetCall.StartNode -> {
+                val dir = files.path("tailnet", call.network)
+                checkId(call.instance)
+                initialized.startNode(JSONObject()
+                    .put("id", call.instance).put("dir", dir.toString())
+                    .put("controlURL", call.control).put("hostname", call.hostname)
+                    .put("authKey", call.authKey).toString())
+            }
+            is NetCall.StartProxy -> initialized.startProxy(JSONObject()
+                .put("id", call.instance).put("type", call.kind)
+                .put("host", call.host).put("port", call.port.toInt())
+                .put("username", call.username).put("password", call.password)
+                .apply { if (call.ca.isNotEmpty()) put("tlsRootsPEM", call.ca) }.toString())
+            is NetCall.Stop -> initialized.stop(call.instance)
+            is NetCall.Logout -> initialized.logout(call.instance)
+            is NetCall.LoginUrl -> return NetReply.Text(initialized.loginUrl(call.instance))
+            is NetCall.Status -> return NetReply.Json(initialized.status(call.instance))
+            is NetCall.Peers -> return NetReply.Json(initialized.peers(call.instance))
+            is NetCall.Resolve -> return NetReply.Text(initialized.resolve(call.instance, call.target))
+            is NetCall.Leases -> {
+                val count = initialized.leases(call.instance)
+                check(count in 0L..UInt.MAX_VALUE.toLong())
+                return NetReply.Count(count.toUInt())
+            }
+            NetCall.SweepTickets -> initialized.sweepTickets()
+            is NetCall.DialError -> return NetReply.Text(initialized.dialError(call.username))
+            is NetCall.OpenDial -> {
+                val root = call.fileRoot?.let { "$instance:$it" }
+                val ticket = JSONObject(initialized.openDial(call.instance, root))
+                val address = ticket.getString("addr")
+                val host = address.substringBeforeLast(':', "").removeSurrounding("[", "]")
+                val port = address.substringAfterLast(':').toUShort()
+                check(host.isNotEmpty() && port != 0.toUShort())
+                return NetReply.Dial(host, port, ticket.getString("username"), ticket.getString("password"))
+            }
+            is NetCall.CancelDial -> initialized.cancelDial(call.username)
+            is NetCall.OpenRelay -> {
+                val config = JSONObject().put("id", call.relay).put("networkID", call.instance)
+                    .put("targetHost", call.target)
+                val port = JSONObject(initialized.openRelay(config.toString())).getInt("localPort")
+                check(port in 1..65535)
+                return NetReply.Port(port.toUShort())
+            }
+            is NetCall.StartRelay -> initialized.startRelay(call.relay, call.port.toLong(), call.key)
+            is NetCall.CloseRelay -> initialized.closeRelay(call.relay)
+            is NetCall.MarkerRead -> return NetReply.Exists(files.markerExists(call.network))
+            is NetCall.MarkerWrite -> files.writeMarker("tailnet-login", call.network)
+            is NetCall.MarkerClear -> files.clearMarker("tailnet-login", call.network)
+            is NetCall.StateExists -> return NetReply.Exists(files.hasState(call.network))
+            is NetCall.StateDelete -> files.deleteState(call.network)
+            NetCall.RetireList -> return NetReply.Ids(files.retiring())
+            is NetCall.RetireWrite -> files.writeMarker("tailnet-retire", call.network)
+            is NetCall.RetireClear -> files.clearMarker("tailnet-retire", call.network)
+            is NetCall.Evicted -> if (!evicted(call.network, call.epoch)) return NetReply.NotExecuted
+        }
+        return NetReply.Done
+    }
+
+    companion object {
+        const val INTERNAL = """{"code":"INTERNAL","detail":"network operation failed"}"""
+    }
+}
+
+private fun registerPaths(app: Context, report: () -> Unit) {
+    val manager = app.getSystemService(ConnectivityManager::class.java) ?: return
+    manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = report()
+        override fun onLost(network: Network) = report()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = report()
+    })
+}
+
+private class InvalidIdentity : IllegalArgumentException()
+
+private fun checkId(id: String) {
+    if (id.length !in 1..64 || id.all { it == '.' } ||
+        id.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it !in "-_." }
+    ) throw InvalidIdentity()
+}
+
+private class IdentityFiles(private val home: Path) {
+    // Only absence means empty. In particular an unreadable directory must
+    // keep startup blocked until the kernel can list it successfully.
+    private fun attributes(path: Path): BasicFileAttributes? = try {
+        Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        null
+    }
+
+    private fun directory(name: String): Path {
+        val dir = home.resolve(name)
+        attributes(dir)?.let { check(it.isDirectory) }
+        return dir
+    }
+
+    fun path(name: String, id: String): Path {
+        checkId(id)
+        val path = directory(name).resolve(id)
+        check(attributes(path)?.isSymbolicLink != true)
+        return path
+    }
+
+    fun markerExists(id: String): Boolean {
+        val marker = attributes(path("tailnet-login", id)) ?: return false
+        check(marker.isRegularFile)
+        return true
+    }
+
+    fun writeMarker(name: String, id: String) {
+        val file = path(name, id)
+        Files.createDirectories(file.parent)
+        try {
+            Files.write(file, "1".toByteArray(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                StandardOpenOption.SYNC)
+        } catch (_: FileAlreadyExistsException) {
+            check(attributes(file)?.isRegularFile == true)
+        }
+    }
+
+    fun clearMarker(name: String, id: String) {
+        val file = path(name, id)
+        attributes(file)?.let { check(it.isRegularFile) }
+        Files.deleteIfExists(file)
+    }
+
+    fun retiring(): List<String> {
+        val dir = directory("tailnet-retire")
+        if (attributes(dir) == null) return emptyList()
+        return Files.newDirectoryStream(dir).use { entries ->
+            entries.map { file ->
+                val id = file.fileName.toString()
+                checkId(id)
+                check(attributes(file)?.isRegularFile == true)
+                id
+            }.sorted()
+        }
+    }
+
+    fun hasState(id: String): Boolean {
+        val state = path("tailnet-state", id)
+        if (attributes(state) != null && Files.newDirectoryStream(state).use { entries ->
+                entries.any { !it.fileName.toString().endsWith(".tmp") }
+            }) return true
+        return attributes(path("tailnet", id)) != null
+    }
+
+    fun deleteState(id: String) {
+        for (name in listOf("tailnet-state", "tailnet")) {
+            val root = path(name, id)
+            if (attributes(root) == null) continue
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    Files.delete(file)
+                    return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) throw exc
+                    Files.delete(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+    }
+}

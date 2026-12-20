@@ -7,6 +7,7 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.*
 import com.briqt.moke.net.DialTicket
+import com.briqt.moke.net.NetHost
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
@@ -30,7 +31,11 @@ import kotlinx.coroutines.sync.withPermit
 internal const val FILE_RETIREMENT_MILLIS = 30_000L
 
 /** One application reader. Views may disappear while a prompt or ticket is outstanding. */
-internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
+internal class KernelHost(
+    private val app: MokeApplication,
+    val scope: CoroutineScope,
+    private val acquire: suspend () -> Kernel = ::applicationKernel,
+) {
     internal interface TmuxDeliveries {
         val busy: Boolean
         suspend fun deliver(kernel: Kernel, packet: TmuxDelivery)
@@ -65,6 +70,12 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     private val local = Dispatchers.IO.limitedParallelism(4)
     /** Answers the file requests of file owners; without it they fail. */
     @Volatile var fileRequests: FileRequests? = null
+    @Volatile var netRequests: NetHost? = null
+    @Volatile var networkSource: OperationId? = null
+
+    internal suspend fun networkPathChanged() {
+        running?.networkPathChanged()
+    }
 
     internal fun boundTo(kernel: Kernel, root: OperationId): Boolean =
         shutdown == Shutdown.OPEN && running === kernel && storeRoot == root
@@ -93,7 +104,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     }
 
     private suspend fun open(): Kernel = withContext(NonCancellable) {
-        val kernel = applicationKernel()
+        val kernel = acquire()
         storeRoot = OperationId(kernel.instance(), ++serial)
         check(kernel.storeOpen(storeRoot, NetworkEntry.OFFICIAL_CONTROL_URL) == Admission.ACCEPTED)
         app.sessions.bindEpochs(storeRoot)
@@ -137,6 +148,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             }
             reader?.cancelAndJoin()
             reader = null
+            networkSource = null
             multiplexer = null
             delivered = 0uL
             deliveringTmux = false
@@ -408,8 +420,36 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         item.ticket = null
     }
 
+    // Delivery commits us to one answer, even if the body is gone or the
+    // scope is cancelled before a worker starts. The reader only dispatches.
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun launchNetwork(kernel: Kernel, id: RequestId, adapter: NetHost?) {
+        scope.launch(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                val job = runCatching { kernel.hostWork(id) }.getOrNull()
+                val response = when (val request = job?.request) {
+                    null -> HostAnswer.Net(NetReply.NotExecuted)
+                    is HostRequest.Net -> HostAnswer.Net(
+                        adapter?.answer(id.owner.instance, request.call) ?: NetReply.NotExecuted,
+                    )
+                    else -> HostAnswer.Failed
+                }
+                work.close(id.owner)
+                val decision = kernel.answerHost(id, response)
+                reclaims.answered(id.owner, response, decision)
+            }
+        }
+    }
+
     private fun launchWork(kernel: Kernel, item: Notice.Request) {
         val op = item.id.owner
+        // Classify by the source, since an expired request has no body.
+        val source = networkSource
+        if (source != null && source.instance == op.instance && source.serial == item.source) {
+            work.begin(op, null) ?: return
+            launchNetwork(kernel, item.id, netRequests)
+            return
+        }
         val task = work.begin(op, owners[item.source]) ?: return
         scope.launch {
             val owner = task.owner as? HostAttempt

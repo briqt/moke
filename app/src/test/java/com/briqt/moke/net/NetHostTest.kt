@@ -1,0 +1,312 @@
+package com.briqt.moke.net
+
+import androidx.test.core.app.ApplicationProvider
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.*
+import com.briqt.moke.terminal.KernelHost
+import com.briqt.moke.ui.PreviewTestStorage
+import com.briqt.moke.ui.finishTerminalApplication
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = MokeApplication::class, shadows = [PreviewTestStorage::class])
+class NetHostTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    // Use native permission notices, acknowledgements and disposal. Generic
+    // submissions have no body, so supply it here and map their operation
+    // numbers into the child namespace used by the reader.
+    private class Port(val real: Kernel) : Kernel(NoHandle) {
+        class Entry(val call: NetCall?) {
+            val answer = CompletableDeferred<HostAnswer>()
+            val answers = AtomicInteger()
+        }
+        val entries = ConcurrentHashMap<OperationId, Entry>()
+        private fun OperationId.flip(): OperationId {
+            val other = copy(serial = serial xor (1uL shl 63))
+            return if (entries.containsKey(this) || entries.containsKey(other)) other else this
+        }
+        private fun RequestId.flip() = copy(owner = owner.flip())
+
+        override suspend fun instance() = real.instance()
+        override suspend fun storeOpen(root: OperationId, defaultControl: String) =
+            real.storeOpen(root, defaultControl)
+        override suspend fun storeFinish(root: OperationId) = real.storeFinish(root)
+        override suspend fun nextControl(): ControlBatch {
+            val batch = real.nextControl()
+            return batch.copy(items = batch.items.map { notice ->
+                when (notice) {
+                    is Notice.Request -> notice.copy(id = notice.id.flip())
+                    is Notice.Interrupt -> notice.copy(id = notice.id.flip())
+                    is Notice.Result -> notice.copy(op = notice.op.flip())
+                    is Notice.Terminal -> notice.copy(op = notice.op.flip())
+                    else -> error("unexpected notice")
+                }
+            })
+        }
+        override suspend fun ack(instance: ULong, sequence: ULong) = real.ack(instance, sequence)
+        override suspend fun dispose(op: OperationId) = real.dispose(op.flip())
+        override suspend fun hostWork(id: RequestId): HostWork? {
+            val entry = entries[id.owner.flip()] ?: return real.hostWork(id)
+            return entry.call?.let { HostWork(HostRequest.Net(it), ULong.MAX_VALUE) }
+        }
+
+        override suspend fun answerHost(id: RequestId, value: HostAnswer): Decision {
+            val entry = entries[id.owner.flip()] ?: return real.answerHost(id, value)
+            entry.answers.incrementAndGet()
+            val decision = real.reply(id.flip(), PlatformReply.Permission(true))
+            entry.answer.complete(value)
+            return decision
+        }
+    }
+
+    private class Bridge : NetworkBridge {
+        val calls = ConcurrentHashMap<String, String>()
+        val setups = AtomicInteger()
+        val watchers = AtomicInteger()
+        val starts = CountDownLatch(4)
+        val unblock = CountDownLatch(1)
+        var changed: (() -> Unit)? = null
+        val notified = CompletableDeferred<String>()
+        val raw = """{ "code" : "BUSY", "detail":"hold" }"""
+        override fun initialize(snapshot: String) {
+            setups.incrementAndGet()
+            calls["init"] = snapshot
+        }
+        override fun replaceInterfaces(snapshot: String) { calls["interfaces"] = snapshot }
+        override fun startNode(config: String) { calls["node"] = config }
+        override fun startProxy(config: String) { calls["proxy"] = config }
+        override fun stop(instance: String) { throw Exception(raw) }
+        override fun logout(instance: String) { calls["logout"] = instance }
+        override fun loginUrl(instance: String) = "url-$instance"
+        override fun status(instance: String): String {
+            if (instance == "block") {
+                starts.countDown()
+                check(unblock.await(10, TimeUnit.SECONDS))
+            }
+            if (instance == "throw") throw CancellationException("interrupted call")
+            return """{ "state" : "Running", "id":"$instance" }"""
+        }
+        override fun peers(instance: String) = """{ "peers" : [], "id":"$instance" }"""
+        override fun resolve(instance: String, target: String) = "$instance-$target"
+        override fun leases(instance: String) = if (instance == "node") 3L else -1L
+        override fun sweepTickets() { calls["sweep"] = "done" }
+        override fun dialError(username: String) = "detail-$username"
+        override fun openDial(instance: String, fileRoot: String?): String {
+            calls["dial"] = "$instance/$fileRoot"
+            return """{"addr":"gateway.example:1080","username":"user","password":"pass"}"""
+        }
+        override fun cancelDial(username: String) { calls["cancel"] = username }
+        override fun openRelay(config: String): String {
+            calls["open"] = config
+            return """{"localPort":61234}"""
+        }
+        override fun startRelay(relay: String, port: Long, key: String) { calls["start"] = "$relay/$port/$key" }
+        override fun closeRelay(relay: String) { calls["close"] = relay }
+    }
+
+    private class Reader(val host: KernelHost, val port: Port, val bridge: Bridge, val source: OperationId) {
+        suspend fun submit(call: NetCall?, origin: ULong = source.serial): Deferred<HostAnswer> =
+            host.admission { _, op ->
+                val entry = Port.Entry(call)
+                port.entries[op] = entry
+                check(port.real.submit(op, ReplyKind.PERMISSION, origin, 20_000uL) == Admission.ACCEPTED)
+                entry.answer
+            }
+
+        suspend fun ask(call: NetCall?): NetReply = (submit(call).await() as HostAnswer.Net).reply
+    }
+
+    private fun withReader(test: suspend Reader.() -> Unit) {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        // There must be only one reader of the process ledger.
+        finishTerminalApplication(timeoutMs = 20_000L)
+        runBlocking {
+            withTimeout(30_000) {
+                val testJob = currentCoroutineContext().job
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+                    testJob.cancel(CancellationException("control request failed", t))
+                })
+                val bridge = Bridge()
+                val snapshots = AtomicInteger()
+                applicationKernel().use { real ->
+                    val port = Port(real)
+                    val host = KernelHost(app, scope) { port }
+                    host.netRequests = NetHost(
+                        app, scope,
+                        pathChanged = { bridge.notified.complete(bridge.calls["interfaces"].orEmpty()) },
+                        bridge = bridge, home = { temporary.root },
+                        snapshot = { "interfaces-" + snapshots.incrementAndGet() },
+                        observe = {
+                            bridge.watchers.incrementAndGet()
+                            bridge.changed = it
+                        },
+                        evicted = { id, epoch -> id == "node" && epoch == 3uL },
+                    )
+                    try {
+                        val source = host.admission { _, op -> op }
+                        while (!host.idle) yield()
+                        host.networkSource = source
+                        Reader(host, port, bridge, source).test()
+                    } finally {
+                        bridge.unblock.countDown()
+                        withContext(NonCancellable) {
+                            try {
+                                withTimeout(10_000) {
+                                    while (!host.idle) yield()
+                                    host.finishApplication()
+                                }
+                            } finally {
+                                scope.cancel()
+                            }
+                        }
+                    }
+                    assertTrue(port.entries.isNotEmpty())
+                    port.entries.values.forEach { assertEquals(1, it.answers.get()) }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 65_000)
+    fun requestsPreserveArgumentsRepliesAndFailures() = withReader {
+        assertEquals(NetReply.NotExecuted, ask(null))
+        assertEquals(HostAnswer.Failed, submit(NetCall.SweepTickets, source.serial + 1uL).await())
+        host.networkSource = source.copy(instance = source.instance + 1uL)
+        assertEquals(HostAnswer.Failed, submit(NetCall.SweepTickets).await())
+        host.networkSource = source
+        assertEquals(0, bridge.setups.get())
+        assertEquals(NetReply.Done, ask(NetCall.StartNode("node", "node", "https://control.example", "device", "key")))
+        val node = JSONObject(bridge.calls.getValue("node"))
+        assertEquals("node", node.getString("id"))
+        assertEquals(File(temporary.root, "tailnet/node").absolutePath, node.getString("dir"))
+        assertEquals("https://control.example", node.getString("controlURL"))
+        assertEquals("device", node.getString("hostname"))
+        assertEquals("key", node.getString("authKey"))
+        assertEquals(NetReply.Done, ask(NetCall.StartProxy("p", "https", "proxy.example", 443u, "u", "p", "ca")))
+        val proxy = JSONObject(bridge.calls.getValue("proxy"))
+        assertEquals("p", proxy.getString("id"))
+        assertEquals("https", proxy.getString("type"))
+        assertEquals("proxy.example", proxy.getString("host"))
+        assertEquals(443, proxy.getInt("port"))
+        assertEquals("u", proxy.getString("username"))
+        assertEquals("p", proxy.getString("password"))
+        assertEquals("ca", proxy.getString("tlsRootsPEM"))
+        assertEquals(NetReply.Json(bridge.status("node")), ask(NetCall.Status("node")))
+        assertEquals(NetReply.Json(bridge.peers("node")), ask(NetCall.Peers("node")))
+        assertEquals(NetReply.Text("url-node"), ask(NetCall.LoginUrl("node")))
+        assertEquals(NetReply.Text("node-target:22"), ask(NetCall.Resolve("node", "target:22")))
+        assertEquals(NetReply.Count(3u), ask(NetCall.Leases("node")))
+        assertEquals(NetReply.Done, ask(NetCall.SweepTickets))
+        assertEquals("done", bridge.calls["sweep"])
+        val dial = NetReply.Dial("gateway.example", 1080u, "user", "pass")
+        assertEquals(dial, ask(NetCall.OpenDial("node", null)))
+        assertEquals("node/null", bridge.calls["dial"])
+        assertEquals(dial, ask(NetCall.OpenDial("p", 7uL)))
+        assertEquals("p/${source.instance}:7", bridge.calls["dial"])
+        assertEquals(NetReply.Text("detail-user"), ask(NetCall.DialError("user")))
+        assertEquals(NetReply.Done, ask(NetCall.CancelDial("user")))
+        assertEquals("user", bridge.calls["cancel"])
+        assertEquals(NetReply.Port(61234u), ask(NetCall.OpenRelay("r", "node", "target")))
+        val relay = JSONObject(bridge.calls.getValue("open"))
+        assertEquals("r", relay.getString("id"))
+        assertEquals("node", relay.getString("networkID"))
+        assertEquals("target", relay.getString("targetHost"))
+        assertEquals(NetReply.Done, ask(NetCall.StartRelay("r", 60123u, "secret")))
+        assertEquals("r/60123/secret", bridge.calls["start"])
+        assertEquals(NetReply.Done, ask(NetCall.CloseRelay("r")))
+        assertEquals("r", bridge.calls["close"])
+        assertEquals(NetReply.Done, ask(NetCall.Logout("node")))
+        assertEquals("node", bridge.calls["logout"])
+        assertEquals(NetReply.Done, ask(NetCall.Evicted("node", 3uL)))
+        assertEquals(NetReply.Error(bridge.raw), ask(NetCall.Stop("node")))
+        assertEquals(NetReply.Error(NetHost.INTERNAL), ask(NetCall.Status("throw")))
+        checkNotNull(host.netRequests).watchPaths()
+        assertEquals(1, bridge.setups.get())
+        assertEquals(1, bridge.watchers.get())
+        assertEquals("interfaces-1", bridge.calls["init"])
+        checkNotNull(bridge.changed).invoke()
+        assertEquals("interfaces-2", bridge.notified.await())
+    }
+
+    @Test(timeout = 65_000)
+    fun privateFilesStayWithinTheirIdentityAndListingFailsClosed() = withReader {
+        assertEquals(NetReply.Ids(emptyList()), ask(NetCall.RetireList))
+        assertEquals(NetReply.Exists(false), ask(NetCall.MarkerRead("node")))
+        repeat(2) { assertEquals(NetReply.Done, ask(NetCall.MarkerWrite("node"))) }
+        assertEquals(NetReply.Exists(true), ask(NetCall.MarkerRead("node")))
+        repeat(2) { assertEquals(NetReply.Done, ask(NetCall.MarkerClear("node"))) }
+        assertEquals(NetReply.Exists(false), ask(NetCall.MarkerRead("node")))
+        assertEquals(NetReply.Exists(false), ask(NetCall.StateExists("node")))
+        val state = File(temporary.root, "tailnet-state/node").apply { mkdirs() }
+        File(state, "state.tmp").writeText("pending")
+        assertEquals(NetReply.Exists(false), ask(NetCall.StateExists("node")))
+        File(state, "state").writeText("saved")
+        assertEquals(NetReply.Exists(true), ask(NetCall.StateExists("node")))
+        assertEquals(NetReply.Done, ask(NetCall.StateDelete("node")))
+        assertEquals(NetReply.Exists(false), ask(NetCall.StateExists("node")))
+        val dir = File(temporary.root, "tailnet/node").apply { mkdirs() }
+        assertEquals(NetReply.Exists(true), ask(NetCall.StateExists("node")))
+        File(state, "nested").mkdirs()
+        File(dir, "cache").writeText("saved")
+        val other = File(temporary.root, "tailnet/other").apply { mkdirs() }
+        repeat(2) { assertEquals(NetReply.Done, ask(NetCall.RetireWrite("node"))) }
+        assertEquals(NetReply.Ids(listOf("node")), ask(NetCall.RetireList))
+        repeat(2) { assertEquals(NetReply.Done, ask(NetCall.StateDelete("node"))) }
+        assertFalse(state.exists() || dir.exists())
+        assertTrue(other.exists())
+        java.nio.file.Files.createSymbolicLink(dir.toPath(), other.toPath())
+        assertTrue(ask(NetCall.StateDelete("node")) is NetReply.Error)
+        assertTrue(other.exists())
+        java.nio.file.Files.delete(dir.toPath())
+        assertEquals(NetReply.Ids(listOf("node")), ask(NetCall.RetireList))
+        repeat(2) { assertEquals(NetReply.Done, ask(NetCall.RetireClear("node"))) }
+        val markers = File(temporary.root, "tailnet-retire")
+        assertTrue(markers.delete())
+        markers.writeText("not a directory")
+        assertTrue(ask(NetCall.RetireList) is NetReply.Error)
+        for (id in listOf("", "..", "...", "../other", "a/b", "a".repeat(65), "ü")) {
+            assertTrue(ask(NetCall.StateDelete(id)) is NetReply.Error)
+            assertTrue(ask(NetCall.MarkerWrite(id)) is NetReply.Error)
+            assertTrue(ask(NetCall.StartNode("node", id, "control", "device", "")) is NetReply.Error)
+        }
+        assertEquals(0, bridge.setups.get())
+    }
+
+    @Test(timeout = 65_000)
+    fun releasesAndFilesPassBlockedCallsAndCancellationCannotLoseAnAnswer() = withReader {
+        val parent = host.scope.coroutineContext.job
+        val existing = parent.children.toSet()
+        val pending = List(4) { submit(NetCall.Status("block")) }
+        assertTrue(bridge.starts.await(5, TimeUnit.SECONDS))
+        val workers = parent.children.filterNot(existing::contains).toList()
+        try {
+            assertEquals(4, workers.size)
+            workers.forEach { it.cancel() }
+            withTimeout(3_000) {
+                assertEquals(NetReply.Done, ask(NetCall.CancelDial("release")))
+                assertEquals(NetReply.Done, ask(NetCall.MarkerWrite("node")))
+            }
+        } finally {
+            bridge.unblock.countDown()
+        }
+        workers.joinAll()
+        assertTrue(pending.all { it.isCompleted })
+        pending.forEach {
+            assertEquals(HostAnswer.Net(NetReply.Json(bridge.status("block"))), it.await())
+        }
+    }
+}
