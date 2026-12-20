@@ -1350,7 +1350,9 @@ impl Attempt<'_> {
             e.row.modified = source.modified;
             e.row.uid = source.uid;
             e.row.gid = source.gid;
-            e.row.append = can_position(&output);
+            if !existing {
+                e.row.append = can_position(&output);
+            }
         })?;
         self.destination().await?;
         if !remote

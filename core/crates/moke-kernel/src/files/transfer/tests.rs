@@ -388,6 +388,67 @@ async fn seekable_downloads_still_require_the_provider_receipt() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn interrupted_read_only_verification_never_grants_append_on_restore() {
+    bounded(async {
+        let f = Fixture::new();
+        f.fs.file("/item", b"abcd");
+        fs::write(&f.path, b"abcd").unwrap();
+        let mut row = f.task(false);
+        row.uri = f.path.display().to_string();
+        row.done = 4;
+        row.size = Some(4);
+        row.modified = Some(100);
+        row.verified = true;
+        row.append = false;
+        let (job, owner) = f.start(row);
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let attempt = f.attempt(&job, &owner);
+        // The remote sample is requested after the read-only local handle is positioned.
+        f.fs.hold("read");
+        let ((result, _), ()) =
+            tokio::join!(f.drive(Change::None, attempt.execute(&*conn)), async {
+                f.fs.entered("read", 1).await;
+                f.files.command(1, super::super::queue::Command::Interrupt);
+            });
+        f.fs.release("read");
+        assert!(matches!(result, Err(Error::Reason(Failure::Interrupted))));
+        let saved = f.files.book.lock().unwrap().queue.checkpoint().unwrap().1;
+        drop(conn);
+        assert!(f.files.drain(root(2)).await);
+        f.files.book.lock().unwrap().targets.exit(&job.ticket);
+        f.files.stop_queue(1);
+        fs::write(&f.path, b"ab").unwrap();
+        let run = f.files.start_queue().unwrap();
+        f.files
+            .book
+            .lock()
+            .unwrap()
+            .queue
+            .restore(run, saved, None, false);
+        f.files.retry(run, "id", None, None);
+        let job = f.files.claim_task(run).unwrap();
+        let owner = f.files.accept_attempt(&job.ticket, root(2), None).unwrap();
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let result = f
+            .drive(Change::None, f.attempt(&job, &owner).download(&*conn))
+            .await;
+        assert!(matches!(
+            result,
+            Err(Error::Reason(Failure::Result(
+                ResultKind::NeedsConfirmation
+            )))
+        ));
+        assert!(!job.row.append);
+        assert_eq!(fs::read(&f.path).unwrap(), b"ab");
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn resume_verifies_and_writes_through_the_same_descriptor() {
     bounded(async {
         for resume in [false, true] {
