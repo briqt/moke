@@ -109,5 +109,12 @@ class SshKeysTest {
             KeyParseResult.Invalid(KeyParseError.WRONG_PASSPHRASE),
             SshKeys.inspectPrivateKey(validHeaderPuttyV3, "wrong-passphrase"),
         )
+        assertTrue(SshKeys.isEncryptedPrivateKey(fixture("p8-ecdsa256-enc")))
+        assertFalse(SshKeys.isEncryptedPrivateKey("-----BEGIN PRIVATE KEY-----"))
+        assertTrue(SshKeys.isEncryptedPrivateKey("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED"))
+        assertFalse(SshKeys.isEncryptedPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----"))
+        val ecWithParams = fixture("py-ec256-params-aes128")
+        assertTrue(ecWithParams.contains("BEGIN EC PARAMETERS"))
+        assertTrue(SshKeys.isEncryptedPrivateKey(ecWithParams))
     }
 }
