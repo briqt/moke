@@ -33,6 +33,10 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
+    pub fn covers(self, other: Self) -> bool {
+        self.prefix.end >= other.prefix.end
+    }
+
     pub fn number(self) -> u64 {
         self.prefix.number
     }

@@ -631,10 +631,9 @@ impl Peer {
                     if self.input.sent(batch) {
                         self.last_input = self.last_send;
                     }
-                    // A probe may pass an unsent retry but cannot retire it.
-                    if !batch.probe {
-                        self.retry = None;
-                    }
+                    // A probe can replace the retry timer, never the
+                    // acknowledgment that releases the journal prefix.
+                    self.retry = self.retry.take().filter(|r| !batch.covers(r.batch));
                     if !self.input.changed() {
                         self.dirty = None;
                     }
@@ -1073,6 +1072,7 @@ mod tests {
             assert_eq!(emit(&mut p, 1351, SendResult::Lost).new, 3);
             assert!(p.poll(at(1600), &[]).unwrap().is_none());
             let probe = emit(&mut p, 1601, SendResult::Sent);
+            assert!(p.poll(at(1601), &[]).unwrap().is_none());
             assert!(p.input.pending());
             p.accept(at(1602), packet(0, 1, 2), &mut |_| panic!())
                 .unwrap();
