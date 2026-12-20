@@ -1,0 +1,412 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One private upload connection per batch. Only verified paths may be rolled back.
+use super::{
+    FileError, LocalRefusal,
+    local::{Lane, Opened, Reservation},
+    remote::{Connector, Remote, RemoteFile, Stop, connect_owned},
+};
+use crate::executor::{Owner, Phase, Pools, Work};
+use moke_domain::{attachment_candidate, attachment_directory, attachment_name};
+use moke_ssh::{SftpAttrs, SshError};
+use std::{io::Read, time::Duration};
+use tokio::sync::watch;
+
+pub struct Source {
+    pub uri: String,
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    pub fallback: String,
+}
+
+pub struct Uploaded {
+    pub directory: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum Error {
+    Unsafe(String),
+    NoName,
+    MissingUser,
+    File(FileError),
+}
+
+impl From<FileError> for Error {
+    fn from(error: FileError) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<SshError> for Error {
+    fn from(error: SshError) -> Self {
+        Self::File(FileError::operation(error))
+    }
+}
+
+const CANCELLED: Error = Error::File(FileError::Cancelled);
+const UNREADABLE: Error = Error::File(FileError::Local {
+    kind: LocalRefusal::Unreadable,
+});
+const CREATE_EXCLUSIVE: u32 = 2 | 8 | 32;
+
+pub trait Sources: Send + Sync {
+    fn open(
+        &self,
+        uri: &str,
+        reservation: Reservation,
+    ) -> impl Future<Output = Result<Opened, FileError>> + Send;
+    fn finish(&self, resource: u64) -> impl Future<Output = Result<(), FileError>> + Send;
+}
+
+pub struct Attachment<'a, C, L> {
+    pub owner: Owner,
+    pub connector: C,
+    pub local: L,
+    pub lane: Lane,
+    pub pools: &'a Pools,
+    pub progress: watch::Sender<u64>,
+}
+
+fn private(attrs: &SftpAttrs, kind: u32) -> bool {
+    attrs.uid.is_some() && attrs.gid.is_some() && attrs.mode.is_some_and(|m| m & 0o170077 == kind)
+}
+
+async fn prepare(remote: &impl Remote, directory: &str) -> Result<(), Error> {
+    match remote.lstat(directory).await {
+        Ok(_) => {}
+        Err(SshError::Sftp { status: 2 }) => {
+            // A concurrent creator may have won. Always recheck without following links.
+            if let Err(error) = remote.mkdir(directory, Some(0o700)).await
+                && remote.lstat(directory).await.is_err()
+            {
+                return Err(error.into());
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    if !remote
+        .lstat(directory)
+        .await
+        .is_ok_and(|a| private(&a, 0o040000))
+    {
+        return Err(Error::Unsafe(directory.into()));
+    }
+    Ok(())
+}
+
+impl<C: Connector, L: Sources> Attachment<'_, C, L> {
+    fn check(&self) -> Result<(), Error> {
+        if self.owner.phase() == Phase::Open {
+            Ok(())
+        } else {
+            Err(CANCELLED)
+        }
+    }
+
+    /// A stop wakes the job even when no network event arrives. Give a pending
+    /// write and rollback three seconds on the live connection before dropping it.
+    pub async fn upload(
+        &self,
+        username: &str,
+        sources: Vec<Source>,
+        stopping: impl Future<Output = ()>,
+    ) -> Result<Uploaded, Error> {
+        let _worker = self.owner.enter().ok_or(CANCELLED)?;
+        let upload = self.run(username, sources);
+        tokio::pin!(upload);
+        tokio::select! {
+            biased;
+            _ = stopping => self.owner.revoke(),
+            _ = self.owner.cancelled() => (),
+            result = &mut upload => return result,
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), upload).await;
+        Err(CANCELLED)
+    }
+
+    async fn run(&self, username: &str, sources: Vec<Source>) -> Result<Uploaded, Error> {
+        let directory = attachment_directory(username).ok_or(Error::MissingUser)?;
+        if sources.is_empty() {
+            return Err(UNREADABLE);
+        }
+        let remote = connect_owned(&self.owner, &self.connector, &Stop::default())
+            .await
+            .map_err(|d| FileError::Connect {
+                error: d.error,
+                dial: d.dial,
+            })?;
+        prepare(&*remote, &directory).await?;
+        let mut paths = Vec::new();
+        for source in sources {
+            if let Err(error) = self.one(&*remote, &directory, source, &mut paths).await {
+                if !matches!(error, Error::Unsafe(_)) {
+                    for path in paths {
+                        let _ = remote.remove(&path).await;
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(Uploaded { directory, paths })
+    }
+
+    async fn one(
+        &self,
+        remote: &C::Remote,
+        directory: &str,
+        source: Source,
+        paths: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        let name = attachment_name(
+            source.name.as_deref(),
+            source.mime.as_deref(),
+            &source.fallback,
+        );
+        for index in 0..100 {
+            self.check()?;
+            let path = format!("{directory}/{}", attachment_candidate(&name, index));
+            let file = match remote.open(&path, CREATE_EXCLUSIVE, Some(0o600)).await {
+                Ok(file) => file,
+                Err(error @ SshError::Sftp { .. }) => match remote.lstat(&path).await {
+                    Ok(_) => continue,
+                    Err(SshError::Sftp { status: 2 }) => return Err(error.into()),
+                    Err(_) => return Err(Error::Unsafe(directory.into())),
+                },
+                Err(error) => return Err(error.into()),
+            };
+            // The file handle tells us the uploading account's uid. Never open
+            // the source or unlink by name until this directory is trusted.
+            let verified = match (file.stat().await, remote.lstat(directory).await) {
+                (Ok(f), Ok(d)) => private(&f, 0o100000) && private(&d, 0o040000) && f.uid == d.uid,
+                _ => false,
+            };
+            if !verified {
+                let _ = file.close().await;
+                return Err(Error::Unsafe(directory.into()));
+            }
+            paths.push(path);
+            let written = self.write(&source.uri, &file).await;
+            let closed = file.close().await;
+            written?;
+            closed?;
+            return self.check();
+        }
+        Err(Error::NoName)
+    }
+
+    async fn write(&self, uri: &str, file: &impl RemoteFile) -> Result<(), Error> {
+        self.check()?;
+        let reservation = self.lane.reserve(&self.owner)?;
+        let opened = tokio::select! {
+            biased;
+            _ = self.owner.cancelled() => return Err(CANCELLED),
+            result = self.local.open(uri, reservation) => result?,
+        };
+        let mut descriptor = opened.descriptor;
+        let mut offset = 0;
+        let mut buffer = vec![0; 32 * 1024];
+        loop {
+            self.check()?;
+            let permit = self
+                .pools
+                .acquire(Work::File, &self.owner)
+                .await
+                .map_err(|_| FileError::Busy)?;
+            // A blocked reader keeps both its permit and the root until it actually exits.
+            let reading = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let n = descriptor.file().read(&mut buffer)?;
+                if n == 0 {
+                    descriptor.close(false)?;
+                    Ok(None)
+                } else {
+                    Ok::<_, std::io::Error>(Some((descriptor, buffer, n)))
+                }
+            });
+            let block = tokio::select! {
+                biased;
+                _ = self.owner.cancelled() => return Err(CANCELLED),
+                result = reading => result.map_err(|_| UNREADABLE)?.map_err(|_| UNREADABLE)?,
+            };
+            let Some((fd, bytes, n)) = block else { break };
+            descriptor = fd;
+            buffer = bytes;
+            self.check()?;
+            file.write_at(offset, &buffer[..n]).await?;
+            offset += n as u64;
+            self.progress.send_modify(|total| *total += n as u64);
+        }
+        if opened.adapted {
+            tokio::select! {
+                biased;
+                _ = self.owner.cancelled() => return Err(CANCELLED),
+                result = self.local.finish(opened.resource) => result?,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        control::OperationId,
+        files::{
+            Registry,
+            fake::{FakeConnector, Fs, Node, bounded},
+            local::Descriptor,
+            registry::Kind,
+        },
+    };
+    use std::{future::pending, io::Write, os::unix::net::UnixStream, sync::Arc};
+    use tokio::{runtime::Handle, sync::oneshot};
+
+    struct Input(Lane);
+    impl Sources for Input {
+        async fn open(&self, uri: &str, reservation: Reservation) -> Result<Opened, FileError> {
+            if uri == "denied" {
+                return Err(FileError::Local {
+                    kind: LocalRefusal::Denied,
+                });
+            }
+            let (read, mut write) = UnixStream::pair().unwrap();
+            write.set_nonblocking(true).unwrap();
+            write.write_all(b"data").unwrap();
+            Ok(Opened {
+                descriptor: Descriptor::adopt(read.into(), reservation, self.0.clone()),
+                resource: 1,
+                uri: uri.to_owned(),
+                token: 0,
+                seekable: false,
+                syncable: false,
+                adapted: uri == "short",
+                size: None,
+                modified: None,
+            })
+        }
+        async fn finish(&self, _: u64) -> Result<(), FileError> {
+            Err(FileError::Local {
+                kind: LocalRefusal::Unreadable,
+            })
+        }
+    }
+    fn source(uri: &str) -> Source {
+        Source {
+            uri: uri.into(),
+            name: Some("a".into()),
+            mime: None,
+            fallback: "item".into(),
+        }
+    }
+    fn batch(fs: &Arc<Fs>, owner: Owner) -> Attachment<'static, FakeConnector, Input> {
+        let pools = Box::leak(Box::new(Pools::new(Handle::current(), 1, 2, 1)));
+        let lane = Lane::new(pools.cleanup().clone());
+        fs.dir("/tmp");
+        Attachment {
+            owner,
+            connector: fs.connector(),
+            local: Input(lane.clone()),
+            lane,
+            pools,
+            progress: watch::Sender::new(0),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attachment_batch_is_all_or_nothing() {
+        bounded(async {
+            let fs = Fs::new();
+            let job = batch(&fs, Owner::default());
+            let result = job
+                .upload("u", vec![source("ok"), source("denied")], pending())
+                .await;
+            assert_eq!(
+                result.err(),
+                Some(Error::File(FileError::Local {
+                    kind: LocalRefusal::Denied
+                }))
+            );
+            assert_eq!(fs.node("/tmp/moke-u/a"), None);
+            assert_eq!(fs.node("/tmp/moke-u/a-1"), None);
+            assert_eq!(fs.handles(), (2, 2));
+            assert_eq!(fs.node("/tmp/moke-u"), Some(Node::Dir { mode: 0o700 }));
+            fs.file("/tmp/moke-u/a", b"old");
+            let result = job
+                .upload("u", vec![source("ok")], pending())
+                .await
+                .unwrap();
+            assert_eq!(result.paths, ["/tmp/moke-u/a-1"]);
+            assert!(matches!(
+                fs.node(&result.paths[0]),
+                Some(Node::File { mode: 0o600, .. })
+            ));
+
+            let fs = Fs::new();
+            let job = batch(&fs, Owner::default());
+            // The directory becomes public between opening the second file and checking it.
+            fs.stall("close", {
+                let fs = fs.clone();
+                move || fs.put("/tmp/moke-u", Node::Dir { mode: 0o755 })
+            });
+            let result = job
+                .upload("u", vec![source("ok"), source("ok")], pending())
+                .await;
+            assert_eq!(result.err(), Some(Error::Unsafe("/tmp/moke-u".into())));
+            assert_eq!(fs.calls("remove"), 0);
+            assert_eq!(fs.calls("write"), 1);
+            assert_eq!(fs.handles(), (2, 2));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_adapted_source_that_fails_midway_is_never_a_success() {
+        bounded(async {
+            let fs = Fs::new();
+            let job = batch(&fs, Owner::default());
+            let result = job.upload("u", vec![source("short")], pending()).await;
+            assert_eq!(result.err(), Some(UNREADABLE));
+            assert_eq!(fs.calls("write"), 1);
+            assert_eq!(fs.node("/tmp/moke-u/a"), None);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closing_session_wakes_a_stuck_batch_and_aborts_at_three_seconds() {
+        bounded(async {
+            let files = Registry::default();
+            let root = OperationId {
+                instance: 1,
+                serial: 2,
+            };
+            for op in ["connect", "write"] {
+                let fs = Fs::new();
+                fs.hold(op);
+                let owner = files
+                    .admit(root, Kind::Attachment { session: None })
+                    .unwrap();
+                let job = batch(&fs, owner.clone());
+                let (stop, stopped) = oneshot::channel();
+                let worker = tokio::spawn(async move {
+                    job.upload("u", vec![source("ok")], async { stopped.await.unwrap() })
+                        .await
+                        .err()
+                });
+                fs.entered(op, 1).await;
+                stop.send(()).unwrap();
+                owner.cancelled().await;
+                let started = tokio::time::Instant::now();
+                assert_eq!(worker.await.unwrap(), Some(CANCELLED));
+                assert_eq!(started.elapsed(), Duration::from_secs(3));
+                assert_eq!(fs.aborts(), usize::from(op == "write"));
+                assert!(files.drain(root).await);
+                assert!(files.is_empty());
+            }
+        })
+        .await;
+    }
+}

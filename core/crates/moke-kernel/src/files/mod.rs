@@ -3,6 +3,7 @@
 
 //! File pages, transfers and attachments. Each owner opens its own SFTP
 //! connections and never borrows a terminal's.
+pub mod attach;
 #[cfg(test)]
 mod fake;
 pub mod fault;
