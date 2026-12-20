@@ -730,6 +730,52 @@ async fn a_stalled_temporary_removal_has_a_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_final_lstat_cannot_start_temporary_removal() {
+    use std::{future::poll_fn, task::Poll};
+
+    bounded(async {
+        for (seconds, removals) in [(2, 1), (4, 0), (3, 0)] {
+            let fs = Fs::new();
+            let conn = connect_owned(&Owner::default(), &fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let path = "/temporary";
+            fs.file(path, b"data");
+            let mut digest = TransferDigest::default();
+            digest.update(b"data");
+            let tmp = Temporary {
+                path: path.into(),
+                before_close: conn.stat(path).await.unwrap(),
+                digest: digest.finish(),
+                chmod: None,
+            };
+            fs.stall("close", {
+                let fs = fs.clone();
+                move || fs.hold("lstat")
+            });
+            let mut cleanup = std::pin::pin!(tmp.cleanup(&*conn));
+            poll_fn(|cx| {
+                assert!(cleanup.as_mut().poll(cx).is_pending());
+                if fs.calls("lstat") == 2 {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            // Do not poll the timeout until both the reply and (at or
+            // beyond the deadline) the timer are ready.
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            fs.release("lstat");
+            cleanup.await;
+            assert_eq!(fs.calls("remove"), removals, "after {seconds}s");
+            assert_eq!(fs.node(path).is_some(), removals == 0);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn temporary_cleanup_checks_the_last_byte_across_multiple_batches() {
     bounded(async {
         for replace in [false, true] {

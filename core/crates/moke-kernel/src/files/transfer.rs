@@ -751,7 +751,12 @@ struct Temporary {
 }
 
 impl Temporary {
-    async fn discard(self, remote: &impl Remote) -> ResultOf<()> {
+    async fn cleanup(self, remote: &impl Remote) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let _ = tokio::time::timeout_at(deadline, self.discard(remote, deadline)).await;
+    }
+
+    async fn discard(self, remote: &impl Remote, deadline: Instant) -> ResultOf<()> {
         let mut expected = self.before_close;
         let Some(size) = expected.size else {
             return Ok(());
@@ -798,6 +803,10 @@ impl Temporary {
         }
         file.close().await?;
         if remote.lstat(&self.path).await? == expected {
+            // The final reply and the timer can become ready in the same poll.
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
             remote.remove(&self.path).await?;
         }
         Ok(())
@@ -856,7 +865,7 @@ impl Attempt<'_> {
                 .held(self.ticket())
                 .is_ok_and(|e| e.can_discard_temporary());
             if discard {
-                let _ = tokio::time::timeout(Duration::from_secs(3), tmp.discard(remote)).await;
+                tmp.cleanup(remote).await;
             }
         }
         result
