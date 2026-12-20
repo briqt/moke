@@ -280,8 +280,8 @@ jobs:
           tar -xf netbridge.tar
           bash scripts/verify-netbridge.sh check
 
-      - name: Assemble debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Assemble debug APK, run unit tests and lint all modules
+        run: ./gradlew assembleDebug testDebugUnitTest lintDebug --stacktrace
 
       - name: Verify bundled fonts
         run: bash scripts/verify-bundled-fonts.sh apk app/build/outputs/apk/debug/app-debug.apk
@@ -294,9 +294,6 @@ jobs:
           bash scripts/test-verify-rust-core.sh
           mkdir -p build
           bash scripts/verify-core-distribution.sh apk app/build/outputs/apk/debug/app-debug.apk > build/debug-checksums.txt
-
-      - name: Unit tests and Android lint (all modules)
-        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
