@@ -273,7 +273,10 @@ mod tests {
     }
 
     /// Leases one loopback gateway and dials only through it.
-    struct Gateway(u16);
+    struct Gateway {
+        port: u16,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
     impl AsyncHooks for Gateway {
         fn before_dial(&self, _: Hop) -> Hook<()> {
             Box::pin(async { Ok(()) })
@@ -281,15 +284,27 @@ mod tests {
         fn open_dial(&self, _: Hop) -> Hook<Option<GatewayLease>> {
             let ticket = DialTicket {
                 host: "127.0.0.1".into(),
-                port: self.0,
+                port: self.port,
                 username: "u".into(),
                 password: "p".into(),
             };
-            let finish = Box::new(|_, _| -> Hook<()> { Box::pin(async { Ok(()) }) });
+            let events = self.events.clone();
+            let finish = Box::new(move |_, consumed| -> Hook<()> {
+                events
+                    .lock()
+                    .unwrap()
+                    .push(if consumed { "consumed" } else { "returned" });
+                Box::pin(async { Ok(()) })
+            });
             Box::pin(async move { Ok(Some(GatewayLease::new(ticket, finish))) })
         }
-        fn dial_error(&self, _: Arc<DialTicket>) -> Hook<Option<String>> {
-            Box::pin(async { Ok(None) })
+        fn dial_error(&self, ticket: Arc<DialTicket>) -> Hook<Option<String>> {
+            assert_eq!(ticket.port, self.port);
+            let events = self.events.clone();
+            Box::pin(async move {
+                events.lock().unwrap().push("diagnosed");
+                Ok(Some("TARGET_REFUSED".into()))
+            })
         }
         fn verify_host_key(&self, _: Hop, _: HostKeyInfo) -> Hook<HostKeyVerdict> {
             unreachable!()
@@ -302,9 +317,50 @@ mod tests {
         }
     }
 
+    fn gateway_exchange(
+        host: &str,
+        port: u16,
+        request: &[u8],
+        status: u8,
+        expected_events: &[&str],
+    ) -> Result<(TcpStream, Option<SocketAddr>), SshError> {
+        crate::runtime::block_on(async {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let gateway = Gateway {
+                port: listener.local_addr().unwrap().port(),
+                events: Arc::default(),
+            };
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 64];
+                socket.read_exact(&mut buf[..3]).await.unwrap();
+                assert_eq!(&buf[..3], &[5, 1, 2]);
+                socket.write_all(&[5, 2]).await.unwrap();
+                socket.read_exact(&mut buf[..5]).await.unwrap();
+                assert_eq!(&buf[..5], &[1, 1, b'u', 1, b'p']);
+                socket.write_all(&[1, 0]).await.unwrap();
+                socket.read_exact(&mut buf[..request.len()]).await.unwrap();
+                assert_eq!(&buf[..request.len()], request);
+                socket
+                    .write_all(&[5, status, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+                socket
+            };
+            let dial = first_hop_peer(&gateway, Hop::Target, host, port, false);
+            let (result, _socket) =
+                timeout(Duration::from_secs(5), async { tokio::join!(dial, serve) })
+                    .await
+                    .expect("gateway exchange timed out");
+            assert_eq!(*gateway.events.lock().unwrap(), expected_events);
+            result
+        })
+    }
+
     #[test]
     fn only_a_direct_socket_names_its_peer() {
-        use std::io::{Read, Write};
         let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = target.local_addr().unwrap().port();
         let hooks = Recorder {
@@ -316,30 +372,30 @@ mod tests {
                 .unwrap();
         assert_eq!(peer, Some(target.local_addr().unwrap()));
         // A gateway that accepts the request: its socket is not the host.
-        let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let lease = Gateway(gateway.local_addr().unwrap().port());
-        let socks = std::thread::spawn(move || {
-            let (mut s, _) = gateway.accept().unwrap();
-            let mut buf = [0u8; 64];
-            s.read_exact(&mut buf[..3]).unwrap();
-            s.write_all(&[5, 2]).unwrap();
-            s.read_exact(&mut buf[..1 + 1 + 1 + 1 + 1]).unwrap();
-            s.write_all(&[1, 0]).unwrap();
-            s.read_exact(&mut buf[..4 + 4 + 2]).unwrap();
-            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
-            s
-        });
-        let (stream, peer) = crate::runtime::block_on(first_hop_peer(
-            &lease,
-            Hop::Target,
-            "127.0.0.1",
-            port,
-            false,
-        ))
-        .unwrap();
-        let _held = socks.join().unwrap();
+        let mut request = vec![5, 1, 0, 1, 127, 0, 0, 1];
+        request.extend_from_slice(&port.to_be_bytes());
+        let (stream, peer) =
+            gateway_exchange("127.0.0.1", port, &request, 0, &["consumed"]).unwrap();
         assert_ne!(stream.peer_addr().unwrap().port(), port);
         assert_eq!(peer, None);
+    }
+
+    #[test]
+    fn gateway_refusal_is_diagnosed_before_returning_the_lease_once() {
+        let error = gateway_exchange(
+            "service.invalid",
+            2222,
+            b"\x05\x01\0\x03\x0fservice.invalid\x08\xae",
+            5,
+            &["diagnosed", "returned"],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            SshError::Dial {
+                code: "TARGET_REFUSED".into()
+            }
+        );
     }
 
     #[test]

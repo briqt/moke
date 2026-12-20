@@ -7,7 +7,9 @@ import com.briqt.moke.core.uniffi.HostRequest
 import com.briqt.moke.core.uniffi.HostWork
 import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
+import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.ui.PreviewTestStorage
@@ -28,6 +30,53 @@ import org.robolectric.annotation.Config
 class HostAttemptTest {
     @org.junit.After fun closeKernel() = com.briqt.moke.ui.finishTerminalApplication()
 
+    private val relays = object : RelayBook {
+        override fun keep(relay: UdpRelay) = error("no relay")
+        override fun find(resource: ULong): UdpRelay? = null
+    }
+
+    @Test(timeout = 30_000)
+    fun verificationCommitsOnlyForTheCurrentRouteAndHop(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val network = NetworkEntry(proxyHost = "proxy.example")
+        val jump = Host(host = "jump.example", port = 2222, networkId = network.id)
+        val target = Host(host = "target.example", jumpHostId = jump.id)
+        assertTrue(app.kernelStores.updateNetworks { listOf(network) })
+        assertTrue(app.kernelStores.updateHosts { listOf(jump, target) })
+        val access = app.connectionAccess
+        val route = Route.Ok(target.summary(), jump.summary(), network.summary())
+        val attempt = HostAttempt(app, access, access.bind(route)) {}
+        val known = app.knownHosts
+        val gateway = KnownHosts.idOf(jump.host, jump.port, network.id)
+        val destination = KnownHosts.idOf(target.host, target.port)
+
+        suspend fun verify(viaJump: Boolean, key: String, serial: ULong): HostAnswer {
+            val host = if (viaJump) jump else target
+            // Resolve either prompt so a wrong namespace fails the record assertion immediately.
+            return withTrustedHostKey(KnownHosts.idOf(host.host, host.port)) {
+                withTrustedHostKey(KnownHosts.idOf(host.host, host.port, network.id)) {
+                    val request = HostRequest.Verify(viaJump, "ssh-ed25519", key, null)
+                    attempt.answer(HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays)
+                }
+            }
+        }
+
+        try {
+            assertTrue((verify(true, "SHA256:jump", 1u) as HostAnswer.Verified).trusted)
+            assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
+            assertTrue((verify(false, "SHA256:target", 2u) as HostAnswer.Verified).trusted)
+            assertEquals(mapOf(gateway to "SHA256:jump", destination to "SHA256:target"), known.all())
+
+            known.forget(destination)
+            assertTrue(app.kernelStores.updateHosts { listOf(jump) })
+            val failure = runCatching { verify(false, "SHA256:late", 3u) }.exceptionOrNull()
+            assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
+            assertTrue(failure is RouteUnavailable)
+        } finally {
+            attempt.cancel()
+        }
+    }
+
     @Test(timeout = 60_000)
     fun aLateEndOfOneDialLeavesThePromptOfTheNextDial(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
@@ -36,10 +85,6 @@ class HostAttemptTest {
         val access = app.connectionAccess
         val cancelled = AtomicInteger()
         val attempt = HostAttempt(app, access, access.bind(Route.Ok(host.summary(), null, null))) { cancelled.incrementAndGet() }
-        val relays = object : RelayBook {
-            override fun keep(relay: UdpRelay) = error("no relay")
-            override fun find(resource: ULong): UdpRelay? = null
-        }
         val dismissed = AtomicInteger()
         fun ask(request: HostRequest, serial: ULong) = attempt.answer(
             HostWork(request, ULong.MAX_VALUE), TailscaleSshAuth.Owner(), serial, {}, relays) { dismissed.incrementAndGet() }
