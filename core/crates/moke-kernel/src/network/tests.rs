@@ -2443,10 +2443,16 @@ async fn e15a_unowned_identities_are_marked_before_any_file_is_removed() {
         rig.bridge
             .reply(rig.next(is("RetireList")).await, NetReply::Ids(vec![]));
         rig.listed().await;
-        for id in ["state", "both", "dir"] {
-            let clear = rig
-                .next(|c| matches!(c, NetCall::RetireClear {network} if network==id))
-                .await;
+        // The file lane has two slots. Settle calls as they arrive so
+        // neither can block the third identity behind a pending reply.
+        let mut expected = HashSet::from(["state", "both", "dir"]);
+        while !expected.is_empty() {
+            let clear = rig.next(is("RetireClear")).await;
+            let Some(NetCall::RetireClear { network }) = rig.bridge.call(clear) else {
+                unreachable!();
+            };
+            let id = network.as_str();
+            assert!(expected.remove(id));
             let trace: Vec<_> = rig
                 .bridge
                 .calls()
