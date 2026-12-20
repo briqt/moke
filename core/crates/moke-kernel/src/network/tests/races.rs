@@ -180,29 +180,46 @@ impl Review for Reviewed {
 
 #[tokio::test(start_paused = true)]
 async fn e8_lineage_moves_after_the_review_read() {
-    let r = Rig::new().await;
-    r.put(proxy("p", 1));
-    let (read, mut views) = mpsc::channel(1);
-    let mut review = Reviewed {
-        route: r.route("p"),
-        read,
-    };
-    let grant = r.grant("p");
-    let net = r.net.clone();
-    let holder = r.holder(1, HolderKind::Session);
-    let f = tokio::spawn(async move { net.open_dial(holder, grant, None, &mut review).await });
-    let open = r.next(is("OpenDial")).await;
-    r.bump_lineage();
-    r.bridge.reply(open, dial("late"));
-    for _ in 0..3 {
-        let release = within(views.recv()).await.unwrap();
-        r.bump_lineage();
-        release.send(()).unwrap();
+    // Admission and delivery share one budget, even when a write lands
+    // between reading the reviewed view and sending it to the executor.
+    for stale_at_admission in [false, true] {
+        let r = Rig::new().await;
+        r.put(proxy("p", 1));
+        let (read, mut views) = mpsc::channel(1);
+        let mut review = Reviewed {
+            route: r.route("p"),
+            read,
+        };
+        let grant = r.grant("p");
+        let net = r.net.clone();
+        let holder = r.holder(1, HolderKind::Session);
+        if stale_at_admission {
+            r.bump_lineage();
+        }
+        let dialing = async move { net.open_dial(holder, grant, None, &mut review).await };
+        let writes = async {
+            let mut reviews = 0;
+            if stale_at_admission {
+                within(views.recv()).await.unwrap().send(()).unwrap();
+                reviews += 1;
+            }
+            let open = r.next(is("OpenDial")).await;
+            r.bump_lineage();
+            r.bridge.reply(open, dial("late"));
+            while let Some(release) = within(views.recv()).await {
+                reviews += 1;
+                r.bump_lineage();
+                release.send(()).unwrap();
+            }
+            reviews
+        };
+        let (result, reviews) = within(async { tokio::join!(dialing, writes) }).await;
+        assert_eq!(reviews, 3);
+        assert_eq!(result.unwrap_err(), NetCode::Busy);
+        r.seen(1, is("CancelDial")).await;
+        assert_eq!(r.count(is("OpenDial")), 1);
+        assert_eq!(r.count(is("CancelDial")), 1);
     }
-    assert_eq!(within(f).await.unwrap().unwrap_err(), NetCode::Busy);
-    r.seen(1, is("CancelDial")).await;
-    assert_eq!(r.count(is("OpenDial")), 1);
-    assert_eq!(r.count(is("CancelDial")), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

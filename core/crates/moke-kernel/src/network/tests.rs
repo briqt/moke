@@ -1215,7 +1215,8 @@ async fn e8_authority_and_fences_decide_what_is_delivered() {
     assert_eq!(within(refused).await.unwrap_err(), NetCode::RouteChanged);
     assert_eq!(rig.count(is("StartProxy")), 0);
 
-    // 2. An unrelated write moved the lineage: one review and it goes on.
+    // 2. Unrelated writes at admission and again while the bridge holds
+    // the request: recheck the same route and deliver the original ticket.
     let grant = rig.grant("p");
     let mut route = rig.route("p");
     rig.bump_lineage();
@@ -1226,9 +1227,12 @@ async fn e8_authority_and_fences_decide_what_is_delivered() {
         (result, route.reviews.load(Ordering::SeqCst))
     });
     let open = rig.next(is("OpenDial")).await;
+    rig.bump_lineage();
     rig.bridge.reply(open, dial("two"));
     let (lease, reviews) = within(dialing).await.unwrap();
-    assert_eq!((lease.unwrap().username, reviews), ("two".into(), 1));
+    assert_eq!((lease.unwrap().username, reviews), ("two".into(), 2));
+    assert_eq!(rig.count(is("StartProxy")), 1);
+    assert_eq!(rig.count(is("OpenDial")), 1);
 
     // 7. The proxy changed its configuration after the route was checked:
     //    refused, and nothing opens with the new configuration.
@@ -1298,6 +1302,57 @@ async fn e8_authority_and_fences_decide_what_is_delivered() {
     );
     assert_eq!(rig.count(is("OpenDial")), 3);
     drop(fence);
+}
+
+/// A later view may authorize the same open relay, but never a replacement
+/// route or network. Each case settles exactly the lease that was opened.
+#[tokio::test(start_paused = true)]
+async fn e8_a_relay_in_flight_rechecks_the_original_route() {
+    for change in ["unrelated", "jump", "epoch"] {
+        let rig = Rig::with(manual_open).await;
+        rig.put(proxy("p", 1));
+        let mut route = rig.route("p");
+        let opening = rig.net.open_relay(
+            rig.holder(1, HolderKind::Guard),
+            rig.grant("p"),
+            "target".into(),
+            &mut route,
+        );
+        let write = async {
+            let open = rig.next(is("OpenRelay")).await;
+            match change {
+                "jump" => rig.changed.store(true, Ordering::SeqCst),
+                "epoch" => rig.put(Config {
+                    epoch: 2,
+                    ..proxy("p", 1)
+                }),
+                _ => {}
+            }
+            rig.bump_lineage();
+            let Some(NetCall::OpenRelay { relay, .. }) = rig.bridge.call(open) else {
+                unreachable!()
+            };
+            rig.bridge.reply(open, NetReply::Port(40001));
+            relay
+        };
+        let (result, id) = within(async { tokio::join!(opening, write) }).await;
+        assert_eq!(route.reviews.load(Ordering::SeqCst), 1);
+        if change == "unrelated" {
+            let lease = result.unwrap();
+            assert_eq!(lease.relay, id);
+            assert_eq!(rig.count(is("CloseRelay")), 0);
+            drop(lease);
+        } else {
+            assert_eq!(result.unwrap_err(), NetCode::RouteChanged);
+        }
+        rig.seen(
+            1,
+            |c| matches!(c, NetCall::CloseRelay { relay } if relay == &id),
+        )
+        .await;
+        assert_eq!(rig.count(is("OpenRelay")), 1);
+        assert_eq!(rig.count(is("CloseRelay")), 1);
+    }
 }
 
 /// E8: a host route that changed while the node became ready is reviewed

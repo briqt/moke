@@ -1119,7 +1119,7 @@ impl Runtime {
             if !fresh.same(grant) {
                 return Err(NetCode::RouteChanged);
             }
-            *grant = fresh;
+            grant.lineage = fresh.lineage;
             Ok(())
         };
         'submit: loop {
@@ -1164,15 +1164,13 @@ impl Runtime {
                         continue 'submit;
                     }
                     UseReply::Review { round } => {
-                        let fresh = review.review().await?;
-                        if !fresh.same(&grant) {
-                            return Err(NetCode::RouteChanged);
-                        }
-                        grant = fresh.clone();
+                        // A successful open stays with its executor. Spend the
+                        // same review budget as admission and never reopen it.
+                        stale(&mut grant, review, &mut reviews).await?;
                         let _ = actor.now.send(Now::Reviewed {
                             op,
                             round,
-                            grant: fresh,
+                            grant: grant.clone(),
                         });
                     }
                     UseReply::Failed(code) => return Err(code),
