@@ -3,6 +3,7 @@
 
 //! Asynchronous application dispatch. Dropping an observer never cancels an operation.
 use moke_domain::EffectiveTarget;
+use moke_kernel::files::{queue::Row as TransferRow,transfer::TransferCall};
 use moke_kernel::files::{
     LocalRefusal,
     local::{CreateKind, HostFd, OpenMode},
@@ -78,6 +79,7 @@ pub enum HostRequest {
         resource: u64,
         ack: bool,
     },
+    Transfer { call: TransferCall },
 }
 
 #[uniffi::remote(Enum)]
@@ -180,6 +182,11 @@ pub enum HostAnswer {
         message: String,
         code: Option<String>,
     },
+    Attempt { resource: u64, target: EffectiveTarget, epoch: u64, binding: OperationId },
+    Destination { target: EffectiveTarget, epoch: u64, binding: OperationId },
+    Restored { rows: Vec<TransferRow>, discarded: Option<u64>, reset: bool },
+    Explained { text: String },
+    WriteFailed { io: bool },
 }
 
 impl HostAnswer {
@@ -264,6 +271,11 @@ impl HostAnswer {
             },
             Self::Refused { reason } => K::Refused { reason },
             Self::Settled { insert } => K::Settled { insert },
+            Self::Attempt {resource,target,epoch,binding} => K::Attempt {resource,target,epoch,binding},
+            Self::Destination {target,epoch,binding} => K::Destination {target,epoch,binding},
+            Self::Restored {rows,discarded,reset} => K::Restored {rows,discarded,reset},
+            Self::Explained {text} => K::Explained {text},
+            Self::WriteFailed {io} => K::WriteFailed {io},
             Self::Done => K::Done,
             Self::Failed => K::Failed,
             Self::Failure { message, code } => K::Failure { message, code },

@@ -92,6 +92,7 @@ pub(super) struct Book {
     below: HashMap<String, u64>,
     pub queue: Queue,
     pub targets: Targets,
+    pub errors: HashMap<OperationId, super::FileError>,
 }
 impl Book {
     pub fn allowed(&self, stamp: Option<&Stamp>) -> bool {

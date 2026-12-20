@@ -14,6 +14,7 @@ use crate::{
     port::{Port, Unanswered},
 };
 use moke_domain::EffectiveTarget;
+use crate::files::{queue::Row as TransferRow,transfer::TransferCall};
 use moke_ssh::{
     Credential, DialTicket, Hop, HostKeyInfo, HostKeyVerdict, SshError,
     hooks::{AsyncHooks, GatewayLease, Hook},
@@ -109,6 +110,7 @@ pub enum HostRequest {
         resource: u64,
         ack: bool,
     },
+    Transfer { call: TransferCall },
 }
 
 #[allow(
@@ -191,6 +193,11 @@ pub enum HostAnswer {
         message: String,
         code: Option<String>,
     },
+    Attempt { resource: u64, target: EffectiveTarget, epoch: u64, binding: OperationId },
+    Destination { target: EffectiveTarget, epoch: u64, binding: OperationId },
+    Restored { rows: Vec<TransferRow>, discarded: Option<u64>, reset: bool },
+    Explained { text: String },
+    WriteFailed { io: bool },
 }
 
 impl HostRequest {
@@ -198,6 +205,9 @@ impl HostRequest {
         use HostAnswer as A;
         if let (Self::Storage { call }, A::Storage { reply }) = (self, answer) {
             return call.accepts(reply);
+        }
+        if let Self::Transfer { call } = self {
+            return call.accepts(answer);
         }
         matches!(
             (self, answer),
@@ -230,7 +240,7 @@ impl HostRequest {
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Storage { .. } | Self::NetworkCleanup { .. } => 60,
+            Self::Storage { .. } | Self::NetworkCleanup { .. } | Self::Transfer { .. } => 60,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
@@ -244,6 +254,7 @@ impl HostRequest {
         if matches!(
             self,
             Self::Gateway { .. }
+                | Self::Transfer { call: TransferCall::Attempt { .. } }
                 | Self::RelayOpen { .. }
                 | Self::FileOpen { .. }
                 | Self::FileCreate { .. }
@@ -261,6 +272,7 @@ impl HostAnswer {
     pub(crate) fn report(&self) -> Option<PlatformReply> {
         Some(match self {
             Self::Ticket { resource, .. }
+            | Self::Attempt { resource, .. }
             | Self::Relay { resource, .. }
             | Self::File { resource, .. }
                 if *resource != 0 =>
@@ -269,7 +281,7 @@ impl HostAnswer {
                     resource: *resource,
                 }
             }
-            Self::Ticket { .. } | Self::Relay { .. } | Self::File { .. } => return None,
+            Self::Ticket { .. } | Self::Relay { .. } | Self::File { .. } | Self::Attempt { .. } => return None,
             Self::Failed | Self::Failure { .. } | Self::Refused { .. } => PlatformReply::Abandoned,
             _ => PlatformReply::Permission { granted: true },
         })

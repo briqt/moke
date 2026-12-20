@@ -12,6 +12,8 @@ use moke_kernel::{
         local::{CreateKind, HostFd, HostFiles, Local},
         page::{Change, Changed, Kept, Page, Preview},
         registry::Kind,
+        transfer::{TransferCall,Transfers},
+        queue::{Row,Command},
         remote::{Dialer, SshHandshake},
     },
     platform::{HostAnswer, HostRequest},
@@ -55,6 +57,8 @@ type Copies = Arc<Mutex<HashMap<u64, PathBuf>>>;
 async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
     let port = &kernel.port;
     let mut next = 0u64;
+    let mut attempt = 0;
+    let mut offered = std::collections::HashSet::new();
     loop {
         let batch = port.next_control().await.unwrap();
         for item in batch.items {
@@ -63,7 +67,29 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                     let Some((request, _)) = port.host_request(id).await.unwrap() else {
                         continue;
                     };
+                    let mut interrupt=false;
                     let answer = match request {
+                        HostRequest::Transfer { call } => match call {
+                            TransferCall::Attempt{attempt:sequence,..}=>{
+                                attempt=sequence;
+                                assert!(offered.insert(id.owner));
+                                HostAnswer::Attempt{resource:100+attempt,target:target(),epoch:0,binding:id.owner}
+                            }
+                            TransferCall::Destination{..}=>{
+                                if attempt==1 && kernel.files.snapshot(1).unwrap().rows[0].done>0{
+                                    kernel.files.command(1,Command::Interrupt);
+                                    interrupt=true;
+                                }
+                                HostAnswer::Destination{target:target(),epoch:0,binding:id.owner}
+                            }
+                            TransferCall::Restore{..}=>HostAnswer::Restored{rows:vec![],discarded:None,reset:false},
+                            TransferCall::Checkpoint{..}|TransferCall::Drain=>HostAnswer::Done,
+                            TransferCall::Explain{..}=>HostAnswer::Explained{text:"transfer failed".into()},
+                        },
+                        HostRequest::FileStat{uri}=>{
+                            let len=std::fs::metadata(uri).unwrap().len();
+                            HostAnswer::Stat{size:Some(len),modified:Some(1),length:Some(len)}
+                        }
                         HostRequest::Prepare => HostAnswer::Commands {
                             startup: None,
                             login: String::new(),
@@ -91,11 +117,16 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                         } => {
                             let input = dir.join("source");
                             assert_eq!(uri, input.display().to_string());
+                            let fd = std::fs::File::open(&input).unwrap();
+                            if attempt==2 {
+                                // Replace the path after opening. Both the sample and all
+                                // subsequent reads still have to use the original descriptor.
+                                std::fs::rename(&input,dir.join("original")).unwrap();
+                                std::fs::write(&input,vec![b'x';fd.metadata().unwrap().len() as usize]).unwrap();
+                            }
                             HostAnswer::File {
                                 resource: id.owner.serial,
-                                fd: HostFd::from(OwnedFd::from(
-                                    std::fs::File::open(input).unwrap(),
-                                )),
+                                fd: HostFd::from(OwnedFd::from(fd)),
                                 uri,
                                 token: 0,
                                 seekable: true,
@@ -129,8 +160,9 @@ async fn host(kernel: &'static Kernel, dir: PathBuf, copies: Copies) {
                     };
                     // Accepted: a descriptor is the kernel's unless a release follows.
                     let decision = port.host_answer(id, answer).await.unwrap();
-                    assert_eq!(decision, Decision::Accepted);
+                    if !interrupt {assert_eq!(decision, Decision::Accepted);}
                 }
+                Notice::Release{id,..} if offered.remove(&id.owner)=>(),
                 Notice::Handoff {
                     id,
                     accepted: false,
@@ -500,6 +532,57 @@ fn attachment_uses_a_private_directory_and_cleans_up_on_cancel() {
             kernel.files.cancel(root);
             assert!(kernel.files.drain(root).await);
         }
+    });
+    fixture.close();
+}
+
+#[test]
+#[ignore = "requires a local secure shell fixture"]
+fn transfer_resumes_after_abort_through_the_same_descriptor(){
+    use moke_domain::{CheckpointState as State,transfer_destination};
+    let fixture=Fixture::open(6);
+    let kernel=fixture.kernel;
+    let source=fixture.dir.join("source");
+    let len=1_048_589;
+    std::fs::write(&source,vec![b'a';len]).unwrap();
+    fixture.run(async{
+        let home=fixture.page.home().await.unwrap();
+        let path=format!("{home}/resume-{}",fixture.root.instance);
+        let root=OperationId{serial:7,..fixture.root};
+        let queue=Transfers::start(kernel,root).unwrap();
+        let files=&kernel.files;
+        let row=Row{
+            id:"one".into(),host:"a".into(),label:String::new(),upload:true,path:path.clone(),
+            name:"resume".into(),uri:source.display().to_string(),tree:String::new(),
+            total:Some(len as i64),done:0,state:State::Queued,error:None,size:None,modified:None,
+            verified:false,uid:None,gid:None,append:true,created:0,
+            destination:Some(transfer_destination(target().host.endpoint,None,None)),restart:None,
+        };
+        files.enqueue(queue.run,vec![(row,None)],None).unwrap();
+        for pass in 0..2{
+            let mut changes=files.changes();
+            let ended=loop{
+                changes.borrow_and_update();
+                let task=files.snapshot(queue.run).unwrap().rows.remove(0);
+                if !task.active(){break task}
+                changes.changed().await.unwrap();
+            };
+            if pass==0{
+                assert_eq!(ended.state,State::Failed);
+                assert_eq!(ended.done,524288);
+                assert_eq!(remote(&fixture.page,format!("stat -c %s {path}")).await.trim(),"524288");
+                files.retry(queue.run,"one",None,None);
+            }else{
+                assert_eq!(ended.state,State::Done,"{:?}",ended.error);
+                assert_eq!(ended.done,len as i64);
+            }
+        }
+        queue.stop().await;
+        let hashes=remote(&fixture.page,format!("sha256sum {path}; head -c {len} /dev/zero | tr '\\000' a | sha256sum")).await;
+        let digests:Vec<_>=hashes.lines().map(|line|line.split_whitespace().next().unwrap()).collect();
+        assert_eq!(digests.len(),2);
+        assert_eq!(digests[0],digests[1]);
+        remote(&fixture.page,format!("rm -- {path}")).await;
     });
     fixture.close();
 }

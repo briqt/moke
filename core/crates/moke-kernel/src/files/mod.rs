@@ -17,3 +17,4 @@ pub use registry::Registry;
 
 pub mod queue;
 pub mod targets;
+pub mod transfer;

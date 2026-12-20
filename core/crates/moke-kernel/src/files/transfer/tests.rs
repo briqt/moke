@@ -1,0 +1,395 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{
+    control::{Decision, Notice},
+    files::{
+        fake::{Fs, Node, bounded, reset},
+        local::{HostFd, Lane},
+        queue::row,
+    },
+    port::{Port, SystemClock},
+};
+use moke_domain::{RouteAuth, RouteEndpoint, RouteHost, transfer_destination};
+use std::{fs, os::fd::OwnedFd, path::PathBuf};
+use tokio::runtime::Handle;
+
+fn root(serial: u64) -> OperationId {
+    OperationId {
+        instance: 1,
+        serial,
+    }
+}
+fn target() -> EffectiveTarget {
+    EffectiveTarget {
+        host: RouteHost {
+            id: "host".into(),
+            telnet: false,
+            use_mosh: false,
+            auth: RouteAuth::Password,
+            network_id: String::new(),
+            jump_id: String::new(),
+            endpoint: RouteEndpoint {
+                address: "server".into(),
+                port: 22,
+                username: String::new(),
+            },
+        },
+        jump: None,
+        network: None,
+    }
+}
+
+struct Fixture {
+    files: Registry,
+    pools: crate::executor::Pools,
+    local: HostFiles,
+    fs: Arc<Fs>,
+    path: PathBuf,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.path.parent().unwrap());
+    }
+}
+#[derive(PartialEq, Eq, Copy, Clone)]
+enum Change {
+    None,
+    Swap,
+    Before,
+    After,
+}
+impl Fixture {
+    fn new() -> Self {
+        let files = Registry::default();
+        assert_eq!(files.start_queue(), Some(1));
+        files
+            .book
+            .lock()
+            .unwrap()
+            .queue
+            .restore(1, vec![], None, false);
+        let pools = crate::executor::Pools::new(Handle::current(), 1, 2, 1);
+        let local = HostFiles {
+            root: root(2),
+            port: Port::start(&Handle::current(), 1, Arc::new(SystemClock(Instant::now()))),
+            lane: Lane::new(pools.cleanup().clone()),
+        };
+        let dir = std::env::temp_dir().join(temporary("item").unwrap());
+        fs::create_dir(&dir).unwrap();
+        Self {
+            files,
+            pools,
+            local,
+            fs: Fs::new(),
+            path: dir.join("actual"),
+        }
+    }
+    fn task(&self, upload: bool) -> Row {
+        let mut r = row("id");
+        r.upload = upload;
+        r.destination = Some(transfer_destination(target().host.endpoint, None, None));
+        if upload {
+            r.uri = self.path.display().to_string()
+        }
+        r
+    }
+    fn start(&self, row: Row) -> (Job, Owner) {
+        self.files.enqueue(1, vec![(row, None)], None).unwrap();
+        self.next(2)
+    }
+    fn next(&self, n: u64) -> (Job, Owner) {
+        let j = self.files.claim_task(1).unwrap();
+        let owner = self.files.accept_attempt(&j.ticket, root(n), None).unwrap();
+        (j, owner)
+    }
+    fn attempt<'a>(&'a self, job: &'a Job, owner: &'a Owner) -> Attempt<'a> {
+        Attempt {
+            job,
+            files: &self.files,
+            owner,
+            local: &self.local,
+            pools: &self.pools,
+            started: Instant::now(),
+        }
+    }
+    async fn drive<T>(&self, change: Change, work: impl Future<Output = T>) -> T {
+        let port = &self.local.port;
+        let serve = async {
+            let mut stats = 0;
+            loop {
+                let batch = port.next_control().await.unwrap();
+                assert!(port.ack(1, batch.sequence).await.unwrap());
+                for n in batch.items {
+                    let Notice::Request { id, .. } = n else {
+                        continue;
+                    };
+                    let (req, _) = port.host_request(id).await.unwrap().unwrap();
+                    let uri = self.path.display().to_string();
+                    let answer = match req {
+                        HostRequest::FileStat { uri: given } => {
+                            assert_eq!(uri, given);
+                            stats += 1;
+                            let len = fs::metadata(&self.path).unwrap().len();
+                            let modified = if (change == Change::Before && stats == 2)
+                                || (change == Change::After && stats == 3)
+                            {
+                                2
+                            } else {
+                                1
+                            };
+                            Answer::Stat {
+                                size: Some(len),
+                                modified: Some(modified),
+                                length: Some(len),
+                            }
+                        }
+                        HostRequest::FileOpen { .. } | HostRequest::FileCreate { .. } => {
+                            let mut options = fs::OpenOptions::new();
+                            match req {
+                                HostRequest::FileOpen { mode, .. } => {
+                                    options
+                                        .read(true)
+                                        .write(matches!(mode, OpenMode::ReadWrite));
+                                }
+                                _ => {
+                                    options.create_new(true).write(true);
+                                }
+                            }
+                            let fd = options.open(&self.path).unwrap();
+                            if change == Change::Swap {
+                                fs::rename(&self.path, self.path.with_extension("original"))
+                                    .unwrap();
+                                fs::write(&self.path, b"x").unwrap();
+                            }
+                            Answer::File {
+                                resource: id.owner.serial,
+                                fd: HostFd::from(OwnedFd::from(fd)),
+                                uri,
+                                token: 0,
+                                seekable: true,
+                                syncable: true,
+                                adapted: false,
+                                size: None,
+                                modified: None,
+                            }
+                        }
+                        HostRequest::Transfer {
+                            call: TransferCall::Destination { .. },
+                        } => Answer::Destination {
+                            target: target(),
+                            epoch: 0,
+                            binding: root(1),
+                        },
+                        _ => panic!("unexpected request"),
+                    };
+                    assert_eq!(
+                        port.host_answer(id, answer).await.unwrap(),
+                        Decision::Accepted
+                    );
+                }
+            }
+        };
+        tokio::select! {out=work=>out,_=serve=>unreachable!()}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_verifies_and_writes_through_the_same_descriptor() {
+    bounded(async {
+        for resume in [false, true] {
+            let f = Fixture::new();
+            let mut row = f.task(false);
+            f.fs.file("/item", b"abcd");
+            if resume {
+                fs::write(&f.path, b"ab").unwrap();
+                row.uri = f.path.display().to_string();
+                row.done = 2;
+                row.size = Some(4);
+                row.modified = Some(100);
+                row.verified = true;
+            }
+            let (job, owner) = f.start(row);
+            let attempt = f.attempt(&job, &owner);
+            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let change = if resume { Change::Swap } else { Change::None };
+            let result = f.drive(change, attempt.download(&*conn)).await;
+            if resume {
+                assert!(matches!(
+                    result,
+                    Err(Error::Reason(Failure::Result(
+                        ResultKind::LengthMismatch { .. }
+                    )))
+                ));
+                assert_eq!(
+                    fs::read(f.path.with_extension("original")).unwrap(),
+                    b"abcd"
+                );
+                assert_eq!(fs::read(&f.path).unwrap(), b"x");
+            } else {
+                assert_eq!(result.unwrap(), 4);
+                let mut book = f.files.book.lock().unwrap();
+                let uri = f.path.display().to_string();
+                assert_eq!(book.queue.checkpoint().unwrap().1[0].uri, uri);
+                let other = Ticket {
+                    run: 1,
+                    task: "other".into(),
+                    attempt: 4,
+                };
+                assert_eq!(
+                    book.targets.claim(&Key::Local(uri), &other),
+                    Err(Refused::Wait)
+                );
+            }
+        }
+        for change in [Change::Before, Change::After] {
+            let f = Fixture::new();
+            fs::write(&f.path, b"abcd").unwrap();
+            let (job, owner) = f.start(f.task(true));
+            let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+                .await
+                .unwrap();
+            let result = f
+                .drive(change, f.attempt(&job, &owner).upload(&*conn))
+                .await;
+            let Err(Error::Reason(Failure::Result(result))) = result else {
+                panic!("expected failure")
+            };
+            if change == Change::Before {
+                assert_eq!(result, ResultKind::NeedsConfirmation);
+                assert_eq!(f.fs.calls("write"), 0)
+            } else {
+                assert_eq!(result, ResultKind::Changed)
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_batches_replay_original_bytes_and_replace_only_after_confirmation() {
+    bounded(async {
+        let f = Fixture::new();
+        fs::write(&f.path, b"abcd").unwrap();
+        let (job, owner) = f.start(f.task(true));
+        let conn = connect_owned(&owner, &f.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        f.fs.fail("write", reset());
+        assert!(
+            f.drive(Change::None, f.attempt(&job, &owner).upload(&*conn))
+                .await
+                .is_err()
+        );
+        let files = &f.files;
+        settle(files, &job.ticket, Err(Failure::Interrupted), None);
+        files.book.lock().unwrap().targets.exit(&job.ticket);
+        files.cancel(root(2));
+        files.drain(root(2)).await;
+        fs::write(&f.path, b"edit").unwrap();
+        files.retry(1, "id", None, None);
+        let (next, owner) = f.next(3);
+        let attempt = f.attempt(&next, &owner);
+        assert_eq!(
+            f.drive(Change::None, attempt.upload(&*conn)).await.unwrap(),
+            4
+        );
+        let Some(Node::File { bytes, .. }) = f.fs.node("/item") else {
+            panic!()
+        };
+        assert_eq!(bytes, b"abcd");
+        let attrs = inspect(&*conn, "/item").await.unwrap();
+        f.fs.file("/tmp1", b"new");
+        f.fs.fail("rename", SshError::Sftp { status: 8 });
+        assert!(
+            f.drive(
+                Change::None,
+                attempt.commit(&*conn, "/tmp1", "/item", attrs.as_ref())
+            )
+            .await
+            .is_err()
+        );
+        assert!(attempt.evidence(|e| Ok(e.dirty())).unwrap());
+        f.fs.fail("rename", reset());
+        assert!(
+            f.drive(
+                Change::None,
+                attempt.commit(&*conn, "/tmp1", "/item", attrs.as_ref())
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            attempt
+                .evidence(|e| Ok(e.rename().map(str::to_owned)))
+                .unwrap()
+                .as_deref(),
+            Some("/tmp1")
+        );
+        f.drive(Change::None, attempt.isolate(&*conn, "/tmp1"))
+            .await
+            .unwrap();
+        assert!(conn.rename("/tmp1", "/item", true).await.is_err());
+        f.fs.file("/tmp2", b"last");
+        f.fs.file("/item", b"third party");
+        assert!(
+            f.drive(
+                Change::None,
+                attempt.commit(&*conn, "/tmp2", "/item", attrs.as_ref())
+            )
+            .await
+            .is_err()
+        );
+        let fresh = inspect(&*conn, "/item").await.unwrap();
+        f.drive(
+            Change::None,
+            attempt.commit(&*conn, "/tmp2", "/item", fresh.as_ref()),
+        )
+        .await
+        .unwrap();
+        assert!(!attempt.evidence(|e| Ok(e.dirty())).unwrap());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_successor_does_not_release_the_original_writer() {
+    bounded(async {
+        let f = Fixture::new();
+        let (first, _) = f.start(f.task(false));
+        let key = Key::Local("provider".into());
+        f.files
+            .book
+            .lock()
+            .unwrap()
+            .targets
+            .claim(&key, &first.ticket)
+            .unwrap();
+        f.files.command(1, super::super::queue::Command::Interrupt);
+        for serial in [3, 4] {
+            f.files.retry(1, "id", None, None);
+            let (job, owner) = f.next(serial);
+            let a = f.attempt(&job, &owner);
+            let start = Instant::now();
+            assert!(matches!(
+                a.claim(key.clone()).await,
+                Err(Error::Reason(Failure::Result(
+                    ResultKind::NeedsConfirmation
+                )))
+            ));
+            assert_eq!(start.elapsed(), Duration::from_secs(10));
+            f.files.command(1, super::super::queue::Command::Interrupt);
+            f.files.book.lock().unwrap().targets.exit(&job.ticket);
+            f.files.drain(root(serial)).await;
+        }
+        f.files.book.lock().unwrap().targets.exit(&first.ticket);
+        f.files.drain(root(2)).await;
+        f.files.retry(1, "id", None, None);
+        let (job, owner) = f.next(5);
+        f.attempt(&job, &owner).claim(key).await.unwrap();
+    })
+    .await
+}

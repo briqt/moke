@@ -40,6 +40,23 @@ pub trait Remote: Send + Sync + 'static {
         flags: u32,
         mode: Option<u32>,
     ) -> impl Future<Output = Result<Self::File, SshError>> + Send;
+    fn open_upload_checked(
+        &self,
+        path: &str,
+        expected: Option<&SftpAttrs>,
+        offset: u64,
+        total: Option<u64>,
+        sample: &[u8],
+        proof: &moke_ssh::UploadCheckpoint,
+    ) -> impl Future<Output = Result<Option<Self::File>, SshError>> + Send;
+    fn verify_download(
+        &self,
+        file: &Self::File,
+        path: &str,
+        expected: &SftpAttrs,
+        offset: u64,
+        sample: &[u8],
+    ) -> impl Future<Output = Result<bool, SshError>> + Send;
     fn mkdir(
         &self,
         path: &str,
@@ -78,6 +95,13 @@ pub trait RemoteFile: Send + Sync + 'static {
         &self,
         offset: u64,
         data: &[u8],
+    ) -> impl Future<Output = Result<(), SshError>> + Send;
+    fn upload_batch(
+        &self,
+        proof: &moke_ssh::UploadCheckpoint,
+        path: &str,
+        offset: u64,
+        bytes: &[u8],
     ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn set_len(&self, len: u64) -> impl Future<Output = Result<(), SshError>> + Send;
     fn stat(&self) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
@@ -381,6 +405,31 @@ impl Remote for Sftp {
     async fn open(&self, path: &str, flags: u32, mode: Option<u32>) -> Result<SftpFile, SshError> {
         self.client.open(path, flags, mode).await
     }
+    async fn open_upload_checked(
+        &self,
+        path: &str,
+        expected: Option<&SftpAttrs>,
+        offset: u64,
+        total: Option<u64>,
+        sample: &[u8],
+        proof: &moke_ssh::UploadCheckpoint,
+    ) -> Result<Option<SftpFile>, SshError> {
+        self.client
+            .open_upload_checked(path, expected, offset, total, sample, proof)
+            .await
+    }
+    async fn verify_download(
+        &self,
+        file: &SftpFile,
+        path: &str,
+        expected: &SftpAttrs,
+        offset: u64,
+        sample: &[u8],
+    ) -> Result<bool, SshError> {
+        self.client
+            .verify_download(file, path, expected, offset, sample)
+            .await
+    }
     async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
         self.client.mkdir(path, mode).await
     }
@@ -432,6 +481,15 @@ impl RemoteFile for SftpFile {
     }
     async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
         SftpFile::write_at(self, offset, data).await
+    }
+    async fn upload_batch(
+        &self,
+        proof: &moke_ssh::UploadCheckpoint,
+        path: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), SshError> {
+        proof.write(self, path, offset, bytes.to_vec()).await
     }
     async fn set_len(&self, len: u64) -> Result<(), SshError> {
         SftpFile::set_len(self, len).await

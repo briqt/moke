@@ -61,6 +61,7 @@ struct Batch {
     offset: u64,
     bytes: Option<Arc<[u8]>>,
     replay: bool,
+    proof: Option<Arc<moke_ssh::UploadCheckpoint>>,
 }
 #[derive(Default)]
 pub struct Evidence {
@@ -102,6 +103,13 @@ impl Evidence {
             return Ok(());
         }
         Err(Refused::Confirm)
+    }
+    pub fn proof(&self, offset: u64) -> Arc<moke_ssh::UploadCheckpoint> {
+        self.batches
+            .iter()
+            .find(|b| b.offset == offset)
+            .and_then(|b| b.proof.clone())
+            .unwrap_or_default()
     }
     pub fn retained(&self) -> Vec<(u64, Arc<[u8]>)> {
         let mut v: Vec<_> = self
@@ -237,6 +245,7 @@ impl Targets {
                     .min_by_key(|e| e.age)
                     .ok_or(Refused::Full)?;
                 for b in &mut victim.batches {
+                    b.proof = None;
                     b.bytes = None
                 }
             }
@@ -246,6 +255,7 @@ impl Targets {
                 offset,
                 bytes: Some(bytes),
                 replay: false,
+                proof: Some(Arc::default()),
             });
         }
         self.held(t)?.pending = Some(Operation::Batch(offset));
@@ -266,6 +276,7 @@ impl Targets {
                 .is_some_and(|(r, id)| *r == run && id == task)
             {
                 for b in &mut e.batches {
+                    b.proof = None;
                     b.bytes = None
                 }
             }

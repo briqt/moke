@@ -1,0 +1,1213 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A queue run has one checkpoint writer and one current attempt. A cancelled
+//! attempt can drain in parallel, keeping its destination and quota until exit.
+use super::{
+    FileError, Registry,
+    attach::Sources,
+    local::{CreateKind, HostFiles, OpenMode, Opened},
+    queue::{Failure, Job, Row, Storage, Ticket},
+    registry::Stamp,
+    remote::{Dialer, Remote, RemoteFile, SshHandshake, Stop, connect_owned},
+    targets::{Evidence, Key, Operation, Outcome, Purpose, Refused},
+};
+use crate::{
+    Kernel,
+    control::OperationId,
+    executor::{Owner, Phase, Work},
+    identity::SessionNetworkEpoch,
+    platform::{HostAnswer as Answer, HostRequest},
+    port::Unanswered,
+};
+use moke_domain::{
+    EffectiveTarget, TransferAction, TransferEffect, TransferFacts, TransferInput, TransferPlan,
+    TransferResult as ResultKind, TransferSource, TransferStage, UPLOAD_BATCH_BYTES,
+    finish_transfer, plan_transfer, transfer_authorized,
+};
+use moke_ssh::{SftpAttrs, SshError};
+use std::{
+    io::{Read, Seek, SeekFrom, Write},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{sync::watch, time::Instant};
+
+#[derive(Clone)]
+pub enum TransferCall {
+    Attempt {
+        run: u64,
+        task: String,
+        attempt: u64,
+        host: String,
+        upload: bool,
+        uri: String,
+        tree: String,
+        name: String,
+    },
+    Destination {
+        host: String,
+    },
+    Restore {
+        run: u64,
+    },
+    Checkpoint {
+        run: u64,
+        seq: u64,
+        rows: Vec<Row>,
+    },
+    Explain {
+        root: OperationId,
+        notice: Option<String>,
+    },
+    Drain,
+}
+impl TransferCall {
+    pub(crate) fn accepts(&self, a: &Answer) -> bool {
+        matches!(
+            (self, a),
+            (_, Answer::Failed | Answer::Failure { .. })
+                | (Self::Attempt { .. }, Answer::Attempt { .. })
+                | (Self::Destination { .. }, Answer::Destination { .. })
+                | (Self::Restore { .. }, Answer::Restored { .. })
+                | (
+                    Self::Checkpoint { .. },
+                    Answer::Done | Answer::WriteFailed { .. }
+                )
+                | (Self::Explain { .. }, Answer::Explained { .. })
+                | (Self::Drain, Answer::Done)
+        )
+    }
+    fn request(self) -> HostRequest {
+        HostRequest::Transfer { call: self }
+    }
+}
+
+pub fn stamp(binding: OperationId, target: &EffectiveTarget, epoch: u64) -> Option<Stamp> {
+    target.network.as_ref().map(|n| Stamp {
+        binding,
+        network: n.id.clone(),
+        epoch: SessionNetworkEpoch(epoch),
+    })
+}
+
+fn authorized(row: &Row, target: &EffectiveTarget) -> bool {
+    row.host == target.host.id
+        && transfer_authorized(
+            row.destination.as_ref(),
+            target.host.telnet,
+            target.host.endpoint.clone(),
+            target.jump.as_ref().map(|j| j.endpoint.clone()),
+            target.network.as_ref(),
+        )
+}
+
+pub struct Transfers {
+    kernel: &'static Kernel,
+    root: OperationId,
+    pub run: u64,
+    finished: watch::Sender<bool>,
+}
+impl Transfers {
+    pub fn start(kernel: &'static Kernel, root: OperationId) -> Option<Arc<Self>> {
+        let run = kernel.files.start_queue()?;
+        let this = Arc::new(Self {
+            kernel,
+            root,
+            run,
+            finished: watch::Sender::new(false),
+        });
+        let worker = this.clone();
+        kernel.handle().spawn(async move {
+            tokio::join!(worker.checkpoints(), worker.pump());
+            worker.finished.send_replace(true);
+        });
+        Some(this)
+    }
+    pub async fn stop(&self) {
+        self.kernel.files.stop_queue(self.run);
+        let _ = self.finished.subscribe().wait_for(|v| *v).await;
+    }
+    async fn checkpoints(&self) {
+        let registry = &self.kernel.files;
+        let mut signal = registry.changes();
+        let mut delay = Duration::from_millis(500);
+        loop {
+            signal.borrow_and_update();
+            let (request, retry) = {
+                let book = registry.book.lock().unwrap();
+                let q = &book.queue;
+                if !q.live(self.run) {
+                    return;
+                }
+                let call = if matches!(q.storage, Storage::Loading | Storage::ReadFailed) {
+                    Some(TransferCall::Restore { run: self.run })
+                } else {
+                    q.checkpoint().map(|(seq, rows)| TransferCall::Checkpoint {
+                        run: self.run,
+                        seq,
+                        rows,
+                    })
+                };
+                (call, q.retry_storage)
+            };
+            let Some(call) = request else {
+                let _ = signal.changed().await;
+                continue;
+            };
+            let writing = match &call {
+                TransferCall::Checkpoint { seq, .. } => Some(*seq),
+                _ => None,
+            };
+            let answer = self
+                .kernel
+                .port
+                .ask(self.root, call.request())
+                .await
+                .map(|v| v.0);
+            let failed = {
+                let mut b = registry.book.lock().unwrap();
+                let q = &mut b.queue;
+                if !q.live(self.run) {
+                    return;
+                }
+                match (writing, answer) {
+                    (
+                        None,
+                        Ok(Answer::Restored {
+                            rows,
+                            discarded,
+                            reset,
+                        }),
+                    ) => {
+                        q.restore(self.run, rows, discarded, reset);
+                        false
+                    }
+                    (None, _) => {
+                        q.storage = Storage::ReadFailed;
+                        true
+                    }
+                    (Some(seq), Ok(Answer::Done)) => {
+                        q.saved(self.run, seq, Ok(()));
+                        false
+                    }
+                    (Some(seq), other) => {
+                        q.saved(
+                            self.run,
+                            seq,
+                            Err(matches!(other, Ok(Answer::WriteFailed { io: true }))),
+                        );
+                        true
+                    }
+                }
+            };
+            registry.notify();
+            if !failed {
+                delay = Duration::from_millis(500);
+                continue;
+            }
+            let until = Instant::now() + delay;
+            loop {
+                signal.borrow_and_update();
+                {
+                    let b = registry.book.lock().unwrap();
+                    if !b.queue.live(self.run) || b.queue.retry_storage != retry {
+                        break;
+                    }
+                }
+                if tokio::time::timeout_at(until, signal.changed())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            delay = (delay * 2).min(Duration::from_secs(30));
+        }
+    }
+    async fn pump(&self) {
+        let files = &self.kernel.files;
+        let mut signal = files.changes();
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            signal.borrow_and_update();
+            if !files.book.lock().unwrap().queue.live(self.run) {
+                break;
+            }
+            if tasks.len() < super::registry::ATTEMPTS
+                && let Some(job) = files.claim_task(self.run)
+            {
+                let kernel = self.kernel;
+                let root = self.root;
+                tasks.spawn(async move { acquire(kernel, root, job).await });
+            }
+            tokio::select! {
+                _=signal.changed()=>(),
+                Some(result)=tasks.join_next(),if !tasks.is_empty()=>{result.expect("transfer worker failed");}
+            }
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.expect("transfer worker failed");
+        }
+    }
+}
+
+fn settle(files: &Registry, t: &Ticket, result: Result<i64, Failure>, attrs: Option<SftpAttrs>) {
+    if files.book.lock().unwrap().queue.settle(t, result, attrs) {
+        files.notify()
+    }
+}
+
+async fn acquire(kernel: &'static Kernel, source: OperationId, job: Job) {
+    let registry = &kernel.files;
+    let t = &job.ticket;
+    let row = &job.row;
+    let request = TransferCall::Attempt {
+        run: t.run,
+        task: t.task.clone(),
+        attempt: t.attempt,
+        host: row.host.clone(),
+        upload: row.upload,
+        uri: row.uri.clone(),
+        tree: row.tree.clone(),
+        name: row.name.clone(),
+    };
+    let mut changes = registry.changes();
+    let retired = async {
+        loop {
+            changes.borrow_and_update();
+            if registry.book.lock().unwrap().queue.current(t).is_none() {
+                return;
+            }
+            let _ = changes.changed().await;
+        }
+    };
+    let answer = tokio::select! {
+        biased;
+        _=retired=>return,
+        answer=kernel.port.ask(source,request.request())=>answer
+    };
+    let (resource, target, epoch, binding, child) = match answer {
+        Ok((
+            Answer::Attempt {
+                resource,
+                target,
+                epoch,
+                binding,
+            },
+            child,
+        )) => (resource, target, epoch, binding, child),
+        Ok((Answer::Failure { message, .. }, _)) => {
+            return settle(registry, t, Err(Failure::Text(message)), None);
+        }
+        _ => return settle(registry, t, Err(row.changed()), None),
+    };
+    if !authorized(row, &target) {
+        return settle(registry, t, Err(row.changed()), None);
+    }
+    let root = OperationId {
+        instance: source.instance,
+        serial: resource,
+    };
+    let Ok(owner) = registry.accept_attempt(t, root, stamp(binding, &target, epoch)) else {
+        return settle(registry, t, Err(Failure::Interrupted), None);
+    };
+    let local = HostFiles {
+        port: kernel.port.clone(),
+        root,
+        lane: kernel.lane.clone(),
+    };
+    let target = Arc::new(target);
+    let connector = Dialer {
+        port: kernel.port.clone(),
+        root,
+        target: target.clone(),
+        epoch,
+        handshake: SshHandshake {
+            target,
+            executor: kernel.ssh.clone(),
+        },
+        notice: Arc::default(),
+    };
+    let attempt = Attempt {
+        job: &job,
+        files: registry,
+        owner: &owner,
+        local: &local,
+        pools: &kernel.pools,
+        started: Instant::now(),
+    };
+    let (result, observed) = match connect_owned(&owner, &connector, &Stop::default()).await {
+        Err(d) => (
+            Err(Error::File(FileError::Connect {
+                error: d.error,
+                dial: d.dial,
+            })),
+            None,
+        ),
+        Ok(connection) => {
+            let work = async {
+                let result = if row.upload {
+                    attempt.upload(&*connection).await
+                } else {
+                    attempt.download(&*connection).await
+                };
+                if row.upload
+                    && matches!(
+                        result,
+                        Err(Error::Reason(Failure::Result(
+                            ResultKind::NeedsConfirmation
+                        )))
+                    )
+                {
+                    match inspect(&*connection, &row.path).await {
+                        Ok(attrs) => (result, attrs),
+                        Err(_) => (Err(unverified()), None),
+                    }
+                } else {
+                    (result, None)
+                }
+            };
+            tokio::select! {biased; _=owner.cancelled()=>(Err(interrupted()),None), value=work=>value}
+        }
+    };
+    let result = match result {
+        Ok(pos) => Ok(pos),
+        Err(Error::Reason(f)) => Err(f),
+        Err(Error::File(error)) => {
+            let notice = connector.notice.lock().unwrap().take();
+            registry.book.lock().unwrap().errors.insert(root, error);
+            let reply = kernel
+                .port
+                .ask(root, TransferCall::Explain { root, notice }.request())
+                .await;
+            registry.book.lock().unwrap().errors.remove(&root);
+            Err(match reply {
+                Ok((Answer::Explained { text }, _)) => Failure::Text(text),
+                _ => Failure::Result(ResultKind::Unverifiable),
+            })
+        }
+    };
+    settle(registry, t, result, observed);
+    owner.revoke();
+    // The host seals the copy group before it waits. A lost answer can
+    // safely be requested again, and never grants the next writer a turn.
+    loop {
+        match kernel
+            .port
+            .try_ask(root, TransferCall::Drain.request())
+            .await
+        {
+            Ok((Answer::Done, _)) | Err(Unanswered::Closed) => break,
+            _ => tokio::time::sleep(crate::platform::RETRY).await,
+        }
+    }
+    registry.drain(root).await;
+    registry.book.lock().unwrap().targets.exit(t);
+    registry.notify();
+    drop(child);
+}
+
+#[derive(Debug)]
+enum Error {
+    Reason(Failure),
+    File(FileError),
+}
+type ResultOf<T> = Result<T, Error>;
+fn confirm() -> Error {
+    Error::Reason(Failure::Result(ResultKind::NeedsConfirmation))
+}
+fn interrupted() -> Error {
+    Error::Reason(Failure::Interrupted)
+}
+fn unverified() -> Error {
+    Error::Reason(Failure::Result(ResultKind::Unverifiable))
+}
+fn changed() -> Error {
+    Error::Reason(Failure::Result(ResultKind::Changed))
+}
+fn failed(stage: TransferStage, confirmed: i64, effect: TransferEffect) -> Error {
+    Error::Reason(Failure::Result(ResultKind::Failed {
+        stage,
+        confirmed,
+        effect,
+    }))
+}
+impl From<FileError> for Error {
+    fn from(e: FileError) -> Self {
+        Self::File(e)
+    }
+}
+impl From<SshError> for Error {
+    fn from(e: SshError) -> Self {
+        Self::File(FileError::operation(e))
+    }
+}
+impl From<Refused> for Error {
+    fn from(_: Refused) -> Self {
+        confirm()
+    }
+}
+struct Attempt<'a> {
+    job: &'a Job,
+    files: &'a Registry,
+    owner: &'a Owner,
+    local: &'a HostFiles,
+    pools: &'a crate::executor::Pools,
+    started: Instant,
+}
+
+async fn inspect(remote: &impl Remote, path: &str) -> ResultOf<Option<SftpAttrs>> {
+    match remote.lstat(path).await {
+        Ok(a)
+            if a.mode.is_some_and(|m| m & 0o170000 == 0o100000)
+                && a.size.is_some()
+                && a.mtime.is_some() =>
+        {
+            Ok(Some(a))
+        }
+        Ok(_) => Err(unverified()),
+        Err(SshError::Sftp { status: 2 }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn outcome<T>(result: &Result<T, SshError>) -> Outcome {
+    match result {
+        Ok(_) => Outcome::Done,
+        Err(SshError::Sftp { .. }) => Outcome::Failed,
+        _ => Outcome::Unknown,
+    }
+}
+
+impl Attempt<'_> {
+    fn ticket(&self) -> &Ticket {
+        &self.job.ticket
+    }
+    fn check(&self) -> ResultOf<()> {
+        if self.owner.phase() == Phase::Open {
+            Ok(())
+        } else {
+            Err(interrupted())
+        }
+    }
+    async fn destination(&self) -> ResultOf<()> {
+        self.check()?;
+        let row = &self.job.row;
+        let request = TransferCall::Destination {
+            host: row.host.clone(),
+        };
+        if let Ok((
+            Answer::Destination {
+                target,
+                binding,
+                epoch,
+            },
+            _,
+        )) = self
+            .local
+            .port
+            .ask(self.local.root, request.request())
+            .await
+            && stamp(binding, &target, epoch) == self.job.stamp
+            && authorized(row, &target)
+        {
+            return self.check();
+        }
+        Err(Error::Reason(row.changed()))
+    }
+    async fn claim(&self, key: Key) -> ResultOf<()> {
+        let mut signal = self.files.changes();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                signal.borrow_and_update();
+                {
+                    let mut b = self.files.book.lock().unwrap();
+                    self.check()?;
+                    if b.queue.current(self.ticket()).is_none() {
+                        return Err(interrupted());
+                    }
+                    match b.targets.claim(&key, self.ticket()) {
+                        Ok(()) => return Ok(()),
+                        Err(Refused::Wait) => (),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                let _ = signal.changed().await;
+            }
+        })
+        .await
+        .map_err(|_| confirm())?
+    }
+    fn evidence<T>(&self, action: impl FnOnce(&mut Evidence) -> ResultOf<T>) -> ResultOf<T> {
+        let mut b = self.files.book.lock().unwrap();
+        self.check()?;
+        if b.queue.current(self.ticket()).is_none() {
+            return Err(interrupted());
+        }
+        action(b.targets.held(self.ticket())?)
+    }
+    fn begin(&self, p: Purpose, op: Operation) -> ResultOf<()> {
+        self.evidence(|e| Ok(e.begin(self.ticket(), p, op)?))
+    }
+    fn end(&self, status: Outcome) {
+        if let Ok(e) = self.files.book.lock().unwrap().targets.held(self.ticket()) {
+            e.end(status)
+        }
+    }
+    fn update(&self, edit: impl FnOnce(&mut super::queue::Entry)) -> ResultOf<()> {
+        if !self
+            .files
+            .book
+            .lock()
+            .unwrap()
+            .queue
+            .update(self.ticket(), edit)
+        {
+            return Err(interrupted());
+        }
+        self.files.notify();
+        Ok(())
+    }
+    fn progress(&self, pos: i64) {
+        if self.files.book.lock().unwrap().queue.progress(
+            self.ticket(),
+            pos,
+            self.started.elapsed(),
+        ) {
+            self.files.notify()
+        }
+    }
+    async fn stat(&self, uri: &str) -> ResultOf<(TransferSource, Option<i64>)> {
+        self.check()?;
+        let result = self
+            .local
+            .port
+            .ask(self.local.root, HostRequest::FileStat { uri: uri.into() })
+            .await;
+        match result {
+            Ok((
+                Answer::Stat {
+                    size,
+                    modified,
+                    length,
+                },
+                _,
+            )) => Ok((
+                TransferSource {
+                    path: uri.into(),
+                    size: bounded_size(size)?,
+                    modified,
+                    uid: None,
+                    gid: None,
+                },
+                bounded_size(length)?,
+            )),
+            Ok((Answer::Refused { reason }, _)) => Err(FileError::Local { kind: reason }.into()),
+            _ => Err(unverified()),
+        }
+    }
+    async fn local_open(&self, request: HostRequest) -> ResultOf<Opened> {
+        self.check()?;
+        let reservation = self.local.lane.reserve(self.owner)?;
+        Ok(self.local.receive(request, reservation).await?)
+    }
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> ResultOf<T> + Send + 'static,
+    ) -> ResultOf<T> {
+        let permit = self
+            .pools
+            .acquire(Work::File, self.owner)
+            .await
+            .map_err(|_| FileError::Busy)?;
+        self.check()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f()
+        })
+        .await
+        .map_err(|_| unverified())?
+    }
+    async fn close(&self, opened: Opened, write: bool, pos: i64) -> ResultOf<()> {
+        let sync = write && opened.syncable;
+        self.blocking(move || {
+            opened
+                .descriptor
+                .close(sync)
+                .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))
+        })
+        .await?;
+        if opened.adapted {
+            self.local.finish(opened.resource).await?
+        }
+        Ok(())
+    }
+}
+fn bounded_size(n: Option<u64>) -> ResultOf<Option<i64>> {
+    n.map(i64::try_from).transpose().map_err(|_| unverified())
+}
+fn checked(plan: TransferPlan) -> ResultOf<TransferPlan> {
+    match plan.action {
+        TransferAction::Confirm => Err(confirm()),
+        TransferAction::Changed => Err(changed()),
+        TransferAction::Unverifiable => Err(unverified()),
+        _ => Ok(plan),
+    }
+}
+fn finished(
+    plan: &TransferPlan,
+    pos: i64,
+    source_size: Option<i64>,
+    target_size: Option<i64>,
+) -> ResultOf<i64> {
+    match finish_transfer(TransferFacts {
+        start: plan.offset,
+        pos,
+        expected: plan.total,
+        eof: true,
+        closed: true,
+        source_size,
+        target_size,
+        stop: None,
+        failure: None,
+        effect: TransferEffect::PossiblyPartial,
+    }) {
+        ResultKind::Completed { pos } => Ok(pos),
+        other => Err(Error::Reason(Failure::Result(other))),
+    }
+}
+
+// Sample and position the same descriptor used for the subsequent copy.
+fn position(opened: &Opened, length: i64, plan: &TransferPlan) -> ResultOf<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let mut fd = opened.descriptor.file();
+    if !opened.seekable
+        || opened.adapted
+        || fd.metadata().map_err(|_| confirm())?.len() != length as u64
+    {
+        return Err(confirm());
+    }
+    let offset = plan.offset as u64;
+    let mut sample = vec![0; plan.sample_size as usize];
+    fd.read_exact_at(&mut sample, offset - u64::from(plan.sample_size))
+        .map_err(|_| confirm())?;
+    if fd.seek(SeekFrom::Start(offset)).map_err(|_| confirm())? != offset {
+        return Err(confirm());
+    }
+    Ok(sample)
+}
+
+fn temporary(path: &str) -> ResultOf<String> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes).map_err(|_| unverified())?;
+    let parent = path.rfind('/').map_or("", |n| &path[..=n]);
+    Ok(format!(
+        "{parent}.transfer-{:032x}",
+        u128::from_ne_bytes(bytes)
+    ))
+}
+impl Attempt<'_> {
+    async fn upload(&self, remote: &impl Remote) -> ResultOf<i64> {
+        let row = &self.job.row;
+        let path = &row.path;
+        self.claim(Key::remote(
+            row.destination.clone().ok_or_else(unverified)?,
+            path,
+        ))
+        .await?;
+        let (source, _) = self.stat(&row.uri).await?;
+        let dirty = self.evidence(|e| Ok(e.dirty()))?;
+        let purpose = if dirty && (self.job.restart || self.job.replace.is_some()) {
+            Purpose::Replace
+        } else if row.done > 0 || dirty {
+            Purpose::Resume
+        } else {
+            Purpose::Write
+        };
+        let (rename, batches) = self.evidence(|e| {
+            e.guard(self.ticket(), purpose)?;
+            Ok((e.rename().map(str::to_owned), e.retained()))
+        })?;
+        if purpose == Purpose::Replace
+            && let Some(old) = rename
+        {
+            self.isolate(remote, &old).await?;
+        }
+        let current = inspect(remote, path).await?;
+        if purpose == Purpose::Replace && current != self.job.replace {
+            return Err(confirm());
+        }
+        let first_replay = purpose == Purpose::Resume && row.done == 0;
+        if first_replay {
+            let Some((0, bytes)) = batches.first() else {
+                return Err(confirm());
+            };
+            if self.job.saved.as_ref() != Some(&source)
+                || source.size.is_none()
+                || source.modified.is_none()
+            {
+                return Err(confirm());
+            }
+            let len = current.as_ref().and_then(|a| a.size).ok_or_else(confirm)?;
+            if len > bytes.len() as u64 {
+                return Err(confirm());
+            }
+            let file = remote.open(path, 1, None).await.map_err(|_| confirm())?;
+            let mut pos = 0;
+            while pos < len {
+                let data = file.read_at(pos, (len - pos).min(32768) as u32).await?;
+                if data.is_empty() || !bytes[pos as usize..].starts_with(&data) {
+                    return Err(confirm());
+                }
+                pos += data.len() as u64;
+            }
+            file.close().await?;
+        }
+        let plan = checked(plan_transfer(TransferInput {
+            upload: true,
+            done: row.done,
+            expected: row.total,
+            source: source.clone(),
+            saved: self.job.saved.clone(),
+            target_exists: current.is_some(),
+            target_size: bounded_size(current.as_ref().and_then(|a| a.size))?,
+            replace_confirmed: self.job.replace.is_some() || first_replay,
+            append_supported: true,
+        }))?;
+        let expected = if plan.offset == 0 && !first_replay {
+            self.job.replace.as_ref()
+        } else {
+            current.as_ref()
+        };
+        self.update(|e| {
+            e.row.total = plan.total;
+            if e.saved.is_none() && row.done == 0 {
+                e.saved = Some(source.clone())
+            }
+        })?;
+        let input = self
+            .local_open(HostRequest::FileOpen {
+                uri: row.uri.clone(),
+                mode: OpenMode::Read,
+            })
+            .await
+            .map_err(|e| {
+                if purpose == Purpose::Resume {
+                    confirm()
+                } else {
+                    e
+                }
+            })?;
+        let (input, sample, plan) = if purpose == Purpose::Resume {
+            let length = plan.total.ok_or_else(confirm)?;
+            self.blocking(move || {
+                let bytes = position(&input, length, &plan)?;
+                Ok((input, bytes, plan))
+            })
+            .await?
+        } else {
+            (input, vec![], plan)
+        };
+        if self.stat(&row.uri).await?.0 != source {
+            return Err(confirm());
+        }
+        self.destination().await?;
+        if purpose == Purpose::Replace {
+            let tmp = temporary(path)?;
+            self.evidence(|e| Ok(e.guard(self.ticket(), purpose)?))?;
+            let file = remote.open(&tmp, 2 | 8 | 32, Some(0o600)).await?;
+            let result = async {
+                let pos = self.send(&file, input, &plan, purpose, &[]).await?;
+                file.close()
+                    .await
+                    .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
+                let n = self.check_upload(remote, &tmp, &source, &plan, pos).await?;
+                if let Some(mode) = expected.and_then(|a| a.mode) {
+                    self.destination().await?;
+                    remote.chmod(&tmp, mode & 0o7777).await?;
+                }
+                self.commit(remote, &tmp, path, expected).await?;
+                Ok(n)
+            }
+            .await;
+            if result.is_err() && self.evidence(|e| Ok(e.rename().is_none())).unwrap_or(false) {
+                let _ = remote.remove(&tmp).await;
+            }
+            return result;
+        }
+        let offset = plan.offset as u64;
+        let proof = self.evidence(|e| Ok(e.proof(offset)))?;
+        self.begin(purpose, Operation::open(expected, offset))?;
+        let result = remote
+            .open_upload_checked(
+                path,
+                expected,
+                offset,
+                plan.total.map(|v| v as u64),
+                &sample,
+                &proof,
+            )
+            .await;
+        self.end(outcome(&result));
+        let file = match result {
+            Ok(Some(file)) => file,
+            Ok(None) | Err(SshError::Sftp { status: 2 }) => return Err(confirm()),
+            Err(SshError::Sftp { status: 3 }) if offset > 0 => return Err(confirm()),
+            Err(e) => return Err(e.into()),
+        };
+        let pos = self.send(&file, input, &plan, purpose, &batches).await?;
+        let size = bounded_size(file.stat().await?.size)?;
+        file.close()
+            .await
+            .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
+        if let Some(n) = size
+            && n != pos
+        {
+            return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
+                expected: pos,
+                actual: n,
+            })));
+        }
+        self.check_upload(remote, path, &source, &plan, pos).await
+    }
+    async fn check_upload(
+        &self,
+        remote: &impl Remote,
+        path: &str,
+        source: &TransferSource,
+        plan: &TransferPlan,
+        pos: i64,
+    ) -> ResultOf<i64> {
+        let attrs = inspect(remote, path).await?.ok_or_else(unverified)?;
+        let end = self.stat(&source.path).await?.0;
+        if source
+            .modified
+            .zip(end.modified)
+            .is_some_and(|(a, b)| a != b)
+        {
+            return Err(changed());
+        }
+        finished(
+            plan,
+            pos,
+            source.size.or(end.size),
+            bounded_size(attrs.size)?,
+        )
+    }
+    async fn isolate(&self, remote: &impl Remote, source: &str) -> ResultOf<()> {
+        let void = temporary(source)?;
+        self.destination().await?;
+        self.begin(Purpose::Replace, Operation::Isolate)?;
+        let result = remote.rename(source, &void, false).await;
+        if matches!(result, Ok(()) | Err(SshError::Sftp { status: 2 })) {
+            self.end(Outcome::Done);
+            if result.is_ok() {
+                let _ = remote.remove(&void).await;
+            }
+            return Ok(());
+        }
+        self.end(outcome(&result));
+        Err(confirm())
+    }
+    async fn commit(
+        &self,
+        remote: &impl Remote,
+        tmp: &str,
+        path: &str,
+        expected: Option<&SftpAttrs>,
+    ) -> ResultOf<()> {
+        if inspect(remote, path).await?.as_ref() != expected {
+            return Err(confirm());
+        }
+        self.destination().await?;
+        self.begin(Purpose::Replace, Operation::Commit(tmp.into()))?;
+        let result = remote.rename(tmp, path, expected.is_some()).await;
+        self.end(outcome(&result));
+        result.map_err(|_| confirm())
+    }
+    async fn send(
+        &self,
+        file: &impl RemoteFile,
+        mut input: Opened,
+        plan: &TransferPlan,
+        purpose: Purpose,
+        batches: &[(u64, Arc<[u8]>)],
+    ) -> ResultOf<i64> {
+        let mut pos = plan.offset;
+        for (offset, bytes) in batches {
+            if *offset != pos as u64 {
+                return Err(confirm());
+            }
+            self.write_batch(file, purpose, pos, bytes.clone(), true)
+                .await?;
+            pos += bytes.len() as i64;
+        }
+        if !batches.is_empty() {
+            input = self
+                .blocking(move || {
+                    let mut fd = input.descriptor.file();
+                    if fd
+                        .seek(SeekFrom::Start(pos as u64))
+                        .map_err(|_| confirm())?
+                        != pos as u64
+                    {
+                        return Err(confirm());
+                    }
+                    Ok(input)
+                })
+                .await?;
+        }
+        loop {
+            let (back, bytes) = self
+                .blocking(move || {
+                    let mut buf = vec![0; UPLOAD_BATCH_BYTES as usize];
+                    let n = input.descriptor.file().read(&mut buf).map_err(|_| {
+                        failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial)
+                    })?;
+                    buf.truncate(n);
+                    Ok((input, buf))
+                })
+                .await?;
+            input = back;
+            if bytes.is_empty() {
+                break;
+            }
+            let next = pos.checked_add(bytes.len() as i64).ok_or_else(unverified)?;
+            if let Some(expected) = plan.total
+                && next > expected
+            {
+                return Err(Error::Reason(Failure::Result(ResultKind::LengthMismatch {
+                    expected,
+                    actual: next,
+                })));
+            }
+            self.write_batch(file, purpose, pos, bytes.into(), false)
+                .await?;
+            pos = next;
+        }
+        self.close(input, false, pos).await?;
+        Ok(pos)
+    }
+    async fn write_batch(
+        &self,
+        file: &impl RemoteFile,
+        p: Purpose,
+        pos: i64,
+        bytes: Arc<[u8]>,
+        replay: bool,
+    ) -> ResultOf<()> {
+        self.destination().await?;
+        let t = self.ticket();
+        let result = if p == Purpose::Replace {
+            // This descriptor can affect only the fresh exclusive temporary file.
+            self.evidence(|e| Ok(e.guard(t, p)?))?;
+            file.write_at(pos as u64, &bytes).await
+        } else {
+            let proof = {
+                let mut b = self.files.book.lock().unwrap();
+                self.check()?;
+                if b.queue.current(t).is_none() {
+                    return Err(interrupted());
+                }
+                b.targets.batch(t, p, pos as u64, bytes.clone(), replay)?;
+                b.targets.held(t)?.proof(pos as u64)
+            };
+            file.upload_batch(&proof, &self.job.row.path, pos as u64, &bytes)
+                .await
+        };
+        let next = pos + bytes.len() as i64;
+        let mut b = self.files.book.lock().unwrap();
+        if p != Purpose::Replace {
+            let e = b.targets.held(t)?;
+            // Losing the race with cancellation leaves the bytes replayable.
+            let done = result.is_ok() && self.owner.phase() == Phase::Open;
+            e.end(if done {
+                Outcome::Done
+            } else {
+                Outcome::Unknown
+            });
+        }
+        result.map_err(|_| failed(TransferStage::Write, pos, TransferEffect::Unknown))?;
+        if p != Purpose::Replace && b.queue.progress(t, next, self.started.elapsed()) {
+            self.files.notify()
+        }
+        Ok(())
+    }
+}
+
+impl Attempt<'_> {
+    async fn download(&self, remote: &impl Remote) -> ResultOf<i64> {
+        let row = &self.job.row;
+        let path = &row.path;
+        let initial = remote.stat(path).await?;
+        if initial.mode.is_some_and(|m| m & 0o170000 != 0o100000) {
+            return Err(unverified());
+        }
+        let file = remote.open(path, 1, None).await?;
+        let mut attrs = file.stat().await?;
+        if !remote
+            .verify_download(&file, path, &initial, 0, &[])
+            .await?
+        {
+            return Err(changed());
+        }
+        attrs.size = attrs.size.or(initial.size);
+        attrs.mtime = attrs.mtime.or(initial.mtime);
+        attrs.mode = attrs.mode.or(initial.mode);
+        if attrs.uid.zip(attrs.gid).is_none() {
+            attrs.uid = initial.uid;
+            attrs.gid = initial.gid;
+        }
+        let source = TransferSource {
+            path: path.clone(),
+            size: bounded_size(attrs.size)?,
+            modified: attrs.mtime.map(i64::from),
+            uid: attrs.uid,
+            gid: attrs.gid,
+        };
+        let existing = !row.uri.is_empty();
+        let length = if existing {
+            self.claim(Key::Local(row.uri.clone())).await?;
+            self.stat(&row.uri).await.map_err(|_| confirm())?.1
+        } else {
+            None
+        };
+        let plan = checked(plan_transfer(TransferInput {
+            upload: false,
+            done: row.done,
+            expected: row.total,
+            source: source.clone(),
+            saved: row.verified.then(|| TransferSource {
+                path: path.clone(),
+                size: row.size,
+                modified: row.modified,
+                uid: row.uid,
+                gid: row.gid,
+            }),
+            target_exists: existing,
+            target_size: length,
+            replace_confirmed: false,
+            append_supported: row.append,
+        }))?;
+        let verify = plan.action == TransferAction::Verify;
+        let (mut output, sample, plan) = if existing {
+            let opened = self
+                .local_open(HostRequest::FileOpen {
+                    uri: row.uri.clone(),
+                    mode: if verify {
+                        OpenMode::Read
+                    } else {
+                        OpenMode::ReadWrite
+                    },
+                })
+                .await
+                .map_err(|_| confirm())?;
+            self.blocking(move || {
+                let sample = position(&opened, plan.offset, &plan)?;
+                Ok((opened, sample, plan))
+            })
+            .await?
+        } else {
+            self.destination().await?;
+            let request = HostRequest::FileCreate {
+                kind: CreateKind::Download {
+                    name: row.name.clone(),
+                    tree: (!row.tree.is_empty()).then(|| row.tree.clone()),
+                },
+                read: self.ticket().attempt,
+            };
+            let opened = self.local_open(request).await?;
+            if opened.uri.is_empty() {
+                return Err(unverified());
+            }
+            self.claim(Key::Local(opened.uri.clone())).await?;
+            (opened, vec![], plan)
+        };
+        let uri = output.uri.clone();
+        if existing && uri != row.uri {
+            return Err(confirm());
+        }
+        self.update(|e| {
+            e.row.uri = uri.clone();
+            e.row.total = plan.total;
+            e.row.verified = true;
+            e.row.size = source.size;
+            e.row.modified = source.modified;
+            e.row.uid = source.uid;
+            e.row.gid = source.gid;
+            e.row.append = output.seekable && !output.adapted;
+        })?;
+        self.destination().await?;
+        if !remote
+            .verify_download(&file, path, &attrs, plan.offset as u64, &sample)
+            .await?
+        {
+            return Err(confirm());
+        }
+        let mut pos = plan.offset;
+        self.progress(pos);
+        loop {
+            let data = file
+                .read_at(pos as u64, 128 * 1024)
+                .await
+                .map_err(|_| failed(TransferStage::Read, pos, TransferEffect::PossiblyPartial))?;
+            if data.is_empty() {
+                break;
+            }
+            let next = pos.checked_add(data.len() as i64).ok_or_else(unverified)?;
+            if verify || plan.total.is_some_and(|n| next > n) {
+                return Err(changed());
+            }
+            self.destination().await?;
+            self.evidence(|e| Ok(e.guard(self.ticket(), Purpose::Write)?))?;
+            let owner = self.owner.clone();
+            output = self
+                .blocking(move || {
+                    let mut fd = output.descriptor.file();
+                    if output.seekable && fd.metadata().map_err(|_| confirm())?.len() != pos as u64
+                    {
+                        return Err(confirm());
+                    }
+                    if owner.phase() != Phase::Open {
+                        return Err(interrupted());
+                    }
+                    fd.write_all(&data).map_err(|_| {
+                        failed(TransferStage::Write, pos, TransferEffect::PossiblyPartial)
+                    })?;
+                    Ok(output)
+                })
+                .await?;
+            pos = next;
+            self.progress(pos);
+        }
+        self.close(output, !verify, pos).await?;
+        let end = file.stat().await?;
+        if let Some(owner) = attrs.uid.zip(attrs.gid) {
+            let actual = match end.uid.zip(end.gid) {
+                Some(pair) => Some(pair),
+                None => {
+                    let a = remote.stat(path).await?;
+                    a.uid.zip(a.gid)
+                }
+            };
+            if Some(owner) != actual {
+                return Err(changed());
+            }
+        }
+        if attrs.mtime.zip(end.mtime).is_some_and(|(a, b)| a != b) {
+            return Err(changed());
+        }
+        file.close()
+            .await
+            .map_err(|_| failed(TransferStage::Close, pos, TransferEffect::Unknown))?;
+        let length = self.stat(&uri).await?.1;
+        if existing && length.is_none() {
+            return Err(confirm());
+        }
+        finished(&plan, pos, bounded_size(end.size)?.or(source.size), length)
+    }
+}
+
+#[cfg(test)]
+mod tests;

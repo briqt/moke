@@ -389,6 +389,52 @@ impl Remote for FakeRemote {
             closed: AtomicBool::new(false),
         })
     }
+    async fn open_upload_checked(
+        &self,
+        path: &str,
+        expected: Option<&SftpAttrs>,
+        offset: u64,
+        _total: Option<u64>,
+        sample: &[u8],
+        _proof: &moke_ssh::UploadCheckpoint,
+    ) -> Result<Option<FakeFile>, SshError> {
+        let Some(expected) = expected else {
+            return self.open(path, 2 | 8 | 32, None).await.map(Some);
+        };
+        if &self.lstat(path).await? != expected {
+            return Ok(None);
+        }
+        let file = self.open(path, 3, None).await?;
+        if &file.stat().await? != expected
+            || (!sample.is_empty()
+                && file
+                    .read_at(offset - sample.len() as u64, sample.len() as u32)
+                    .await?
+                    != sample)
+        {
+            return Ok(None);
+        }
+        if offset == 0 || expected.size.is_some_and(|n| n > offset) {
+            file.set_len(offset).await?;
+        }
+        Ok(Some(file))
+    }
+    async fn verify_download(
+        &self,
+        file: &FakeFile,
+        path: &str,
+        expected: &SftpAttrs,
+        offset: u64,
+        sample: &[u8],
+    ) -> Result<bool, SshError> {
+        Ok(&file.stat().await? == expected
+            && &self.stat(path).await? == expected
+            && (sample.is_empty()
+                || file
+                    .read_at(offset - sample.len() as u64, sample.len() as u32)
+                    .await?
+                    == sample))
+    }
     async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SshError> {
         self.step("mkdir").await?;
         if self.fs.node(path).is_some() {
@@ -575,6 +621,15 @@ impl RemoteFile for FakeFile {
         }
         bytes[offset as usize..end].copy_from_slice(data);
         Ok(())
+    }
+    async fn upload_batch(
+        &self,
+        _proof: &moke_ssh::UploadCheckpoint,
+        _path: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), SshError> {
+        self.write_at(offset, bytes).await
     }
     async fn set_len(&self, len: u64) -> Result<(), SshError> {
         self.step("set_len").await?;

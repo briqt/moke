@@ -794,6 +794,7 @@ internal class HostAttempt(
                     HostAnswer.Done
                 }
                 HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)
+                is HostRequest.Transfer -> HostAnswer.Failed
                 HostRequest.AttachSettle -> HostAnswer.Settled(false)
                 // The file owner's host answers these.
                 is HostRequest.FileOpen, is HostRequest.FileCreate, is HostRequest.FileStat,
