@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 
 internal class TransferDocuments(
     private val resolver: ContentResolver,
@@ -23,9 +24,14 @@ internal class TransferDocuments(
         }
     }
 
+    // A viewer hint such as text/plain can make a provider append an unrelated extension.
+    private fun downloadMime(name: String): String =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+
     private fun createInTree(tree: Uri, name: String): Uri {
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        return DocumentsContract.createDocument(resolver, parent, RemotePath.guessMime(name), name)
+        return DocumentsContract.createDocument(resolver, parent, downloadMime(name), name)
             ?: throw IllegalStateException(strings.createFailed())
     }
 
@@ -52,7 +58,7 @@ internal class TransferDocuments(
     private fun insertDownload(name: String, relativePath: String): Uri? = runCatching {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, RemotePath.guessMime(name))
+            put(MediaStore.Downloads.MIME_TYPE, downloadMime(name))
             put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
         }
         resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
