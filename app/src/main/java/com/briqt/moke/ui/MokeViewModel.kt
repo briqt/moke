@@ -614,9 +614,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private suspend fun retireNetwork(
-        entry: NetworkEntry, delete: Boolean, restoring: Boolean = false,
+        entry: NetworkEntry, delete: Boolean,
     ): StoreResult<Prepared> {
-        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete, entry.takeIf { restoring }) }
+        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete) }
         refreshNetworksOnce()
         return when (result) {
             is StoreResult.Failed -> result

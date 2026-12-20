@@ -206,6 +206,34 @@ fn portable_bundle_matches_the_frozen_body_and_strips_local_fields() {
             |_, _, _| String::new(),
         )
     };
+    let contract = parse(include_bytes!(
+        "../../../../../app/src/test/resources/host-contract/backup-v1.json"
+    ))
+    .unwrap();
+    let imported = decode(&contract).unwrap();
+    assert_eq!(imported.encode(), contract);
+    let entry = &imported.snapshot.hosts[0];
+    assert!(entry.private_key_pem.is_empty() && entry.passphrase.is_empty());
+    assert_eq!(entry.last_connected_at, 0);
+    assert!(entry.tmux_session_name.is_empty() && entry.tmux_target_stamp.is_empty());
+    let legacy = parse(include_bytes!(
+        "../../../../../app/src/test/resources/storage/no-keys.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        decode(&legacy).unwrap().snapshot.keys[0].private_key_pem,
+        "replacement"
+    );
+    let empty = parse(include_bytes!(
+        "../../../../../app/src/test/resources/storage/empty-keys.json"
+    ))
+    .unwrap();
+    assert!(decode(&empty).unwrap().snapshot.keys.is_empty());
+    let newer = parse(include_bytes!(
+        "../../../../../app/src/test/resources/storage/future.json"
+    ))
+    .unwrap();
+    assert!(matches!(decode(&newer), Err(BundleError::Newer)));
     let mut input = frozen.clone();
     input["hosts"]["items"][0]["unknown"] = json!("local");
     input["hosts"]["items"][0]["lastConnectedAt"] = json!(10);

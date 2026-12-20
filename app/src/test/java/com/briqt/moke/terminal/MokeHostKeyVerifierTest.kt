@@ -149,12 +149,12 @@ class MokeHostKeyVerifierTest {
         val flaky = KnownHosts(context) { editor -> editor.commit(); failures-- <= 0 }
         HostKeyPrompt.autoTrust = true
         val v = MokeHostKeyVerifier(flaky, context, { notices += it }, read = flaky::all) { id, expected ->
-            flaky.compareAndSet(id, expected, key.sha256)
+            flaky.writeForTest(id, expected, key.sha256)
         }
         assertEquals(SshHostKeyVerdict.TRUST, v.verifyFingerprint("host.example", 22, key))
         assertNull(flaky.stored(direct))
         assertEquals(listOf(context.getString(R.string.hostkey_first_seen_unsaved, direct, key.sha256)), notices)
-        assertEquals(KnownHosts.Commit.Written, flaky.compareAndSet(direct, null, key.sha256))
+        assertEquals(KnownHosts.Commit.Written, flaky.writeForTest(direct, null, key.sha256))
     }
 
     @Test fun aHandshakeCancelledWhileWaitingForTheLocksWritesNothing() {
@@ -162,7 +162,7 @@ class MokeHostKeyVerifierTest {
         val gate = Gate()
         val owner = TailscaleSshAuth.Owner()
         val waiting = MokeHostKeyVerifier(known, context, { notices += it }, read = known::all) { id, expected ->
-            gate.hold { known.compareAndSet(id, expected, key.sha256) { !owner.isCancelled } }
+            gate.hold { known.writeForTest(id, expected, key.sha256) { !owner.isCancelled } }
         }
         val result = verifyAsync(waiting, key, owner)
         try {
@@ -185,7 +185,7 @@ class MokeHostKeyVerifierTest {
             if (first) { first = false; inWrite.countDown(); check(release.await(5, TimeUnit.SECONDS)); false } else true
         }
         val writer = ArrayBlockingQueue<KnownHosts.Commit>(1)
-        Thread { writer.put(flaky.compareAndSet(direct, null, key.sha256)) }.start()
+        Thread { writer.put(flaky.writeForTest(direct, null, key.sha256)) }.start()
         assertTrue(inWrite.await(2, TimeUnit.SECONDS))
         val read = ArrayBlockingQueue<Any>(1)
         Thread { read.put(flaky.stored(direct) ?: "none") }.start()

@@ -22,6 +22,7 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KnownHosts
+import com.briqt.moke.terminal.store
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -59,7 +60,7 @@ class LegacyBlobsTest {
         try {
             val known = KnownHosts(app)
             val xml = File(app.applicationInfo.dataDir, "shared_prefs/moke_known_hosts.xml")
-            check(known.replaceAll(mapOf("record" to "sample")))
+            check(known.withRecords { _, save -> save(mapOf("record" to "sample")) } == KnownHosts.SaveResult.DURABLE)
             assertArrayEquals(fixture("trust.xml"), xml.readBytes())
             run(LegacyBlobs(stores, known, encrypt, decrypt))
         } finally {

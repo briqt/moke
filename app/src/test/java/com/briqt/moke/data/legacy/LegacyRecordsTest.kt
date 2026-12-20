@@ -3,7 +3,6 @@ package com.briqt.moke.data.legacy
 import android.app.Application
 import androidx.datastore.preferences.core.*
 import com.briqt.moke.data.*
-import com.briqt.moke.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -64,11 +63,5 @@ class LegacyRecordsTest {
         }
         val old = Host.fromJson(JSONObject(fixture("original-migration.json").decodeToString()))
         assertEquals(host.copy(privateKeyPem = "", passphrase = "", keyId = key.id), old)
-        val backup = SyncBundle.decode(fixture("backup.json"))
-        assertEquals(key, backup.keys.single())
-        assertEquals("", backup.hosts.single().privateKeyPem)
-        assertTrue(SyncBundle.decode(fixture("empty-keys.json")).keys.isEmpty())
-        assertEquals("replacement", SyncBundle.decode(fixture("no-keys.json")).keys.single().privateKeyPem)
-        assertThrows(SyncBundle.NewerFormatException::class.java) { SyncBundle.decode(fixture("future.json")) }
     }
 }

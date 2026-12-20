@@ -2,8 +2,6 @@ package com.briqt.moke.data
 
 import com.briqt.moke.net.TailnetDevice
 import com.briqt.moke.net.selectTailnetDevice
-import com.briqt.moke.sync.BundleMeta
-import com.briqt.moke.sync.SyncBundle
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,7 +11,7 @@ import org.junit.Test
 class TelnetHostRouteTest {
 
     @Test
-    fun `legacy ssh json defaults to SSH while telnet host round-trips via Host and SyncBundle`() {
+    fun `legacy ssh json defaults to SSH while telnet host round-trips via Host`() {
         val legacyJson = JSONObject().apply {
             put("id", "h-legacy")
             put("host", "10.0.0.5")
@@ -38,19 +36,7 @@ class TelnetHostRouteTest {
         assertEquals("telnet 192.0.2.10", sw.connectCommand)
         assertFalse(sw.summary().usesKeyStore())
 
-        val bundle = SyncBundle(
-            meta = BundleMeta("0.2.5", "android", "test", "2026-11-28T12:00:00Z"),
-            hosts = listOf(legacy, sw),
-            hostGroupOrder = emptyList(),
-            hostCollapsedGroups = emptyList(),
-            networks = emptyList(),
-            knownHosts = emptyMap(),
-            settings = emptyMap(),
-            language = null,
-            keys = emptyList(),
-        )
-        val decoded = SyncBundle.decode(bundle.encode())
-        val restoredSw = decoded.hosts.first { it.id == "h-sw1" }
+        val restoredSw = Host.fromJson(sw.toJson())
         assertEquals(HostProtocol.TELNET, restoredSw.hostProtocol)
         assertEquals(23, restoredSw.port)
         assertEquals(TelnetCharset.GB18030, restoredSw.telnetCharset)

@@ -6,9 +6,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MainActivity
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.diag.CrashReport
-import com.briqt.moke.sync.BundleMeta
-import com.briqt.moke.sync.SyncBundle
-import com.briqt.moke.sync.SyncCrypto
+import com.briqt.moke.sync.*
+import com.briqt.moke.core.uniffi.Block
+import com.briqt.moke.core.uniffi.SyncCall
+import com.briqt.moke.core.uniffi.SyncReply
+import com.briqt.moke.core.uniffi.DavOp
+import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.ui.finishTerminalApplication
+import kotlinx.coroutines.withTimeout
 import com.briqt.moke.terminal.TerminalAlerts
 import com.briqt.moke.terminal.sftp.TransferDirection
 import com.briqt.moke.terminal.sftp.TransferStore
@@ -105,21 +110,48 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
             safe(crash.toDiskJson())
             safe(crash.toWireJson())
             safe(ShadowLog.getLogs().joinToString { it.msg.orEmpty() })
-
-            val bundle = SyncBundle(BundleMeta("1", "android", "test", "2026-01-01T00:00:00Z"),
-                listOf(host, jump), emptyList(), emptyList(), listOf(network), emptyMap(), emptyMap(), null, listOf(key))
-            val encrypted = SyncCrypto.encrypt(bundle.encode(), "backup-password")
-            safe(encrypted.toString(Charsets.ISO_8859_1))
-            val payload = JSONObject(SyncCrypto.decrypt(encrypted, "backup-password").decodeToString())
-            val item = payload.getJSONObject("hosts").getJSONArray("items").getJSONObject(0)
-            assertEquals(key.privateKeyPem, item.getString("privateKeyPem"))
-            assertEquals(key.passphrase, item.getString("passphrase"))
         } finally {
             TerminalAlerts.cancel(app, session.id)
             TerminalAlerts.enabled = false
             files.close()
             scope.cancel()
             app.sessions.close(session.id)
+        }
+        withTimeout(20_000) {
+            finishTerminalApplication()
+            val bridge = app.kernelHost
+            val previous = checkNotNull(bridge.syncRequests)
+            val cfg = SyncSettings(WebDavConfig("https://example.invalid", "", ""), "backup-password")
+            val stores = mapOf(
+                Block.SYNC to preferences("config", encrypt(cfg.configJson())),
+                Block.HOSTS to preferences("hosts_json", JSONArray().put(host.toJson()).put(jump.toJson()).toString()),
+                Block.KEYS to preferences("keys_json", JSONArray().put(key.toJson()).toString()),
+                Block.NETWORKS to preferences("networks_json", JSONArray().put(network.toJson()).toString()),
+                Block.LAYOUT to preferences("host_group_order", "[]"),
+            )
+            bridge.storeRequests = LegacyBlobs(stores, app.knownHosts, encrypt, decrypt)
+            var encrypted: ByteArray? = null
+            bridge.syncRequests = SyncRequests { request, waiter ->
+                if (request is SyncCall.Dav) {
+                    encrypted = (request.op as DavOp.Create).bytes
+                    SyncReply.Created
+                } else previous.answer(request, waiter)
+            }
+            try {
+                val sync = KernelSync(app)
+                assertTrue(sync.upload() is SyncOutcome.Ok)
+                val blob = checkNotNull(encrypted)
+                safe(blob.toString(Charsets.ISO_8859_1))
+                val file = (sync.open(blob, null) as OpenOutcome.Ready).file
+                assertEquals(2, file.hosts)
+                assertEquals(1, file.keys)
+                safe(file)
+                sync.close(file)
+            } finally {
+                bridge.finishApplication()
+                bridge.syncRequests = previous
+                bridge.storeRequests = null
+            }
         }
     }
 }

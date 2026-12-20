@@ -1,7 +1,5 @@
 package com.briqt.moke.data
 
-import com.briqt.moke.sync.BundleMeta
-import com.briqt.moke.sync.SyncBundle
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.sftp.TransferTask
 import com.briqt.moke.terminal.sftp.UploadDestination
@@ -27,17 +25,11 @@ class HostContractTest {
 
     private fun checkFixture(name: String, actual: String) = assertEquals(fixture(name), actual)
 
-    @Test fun storageAndBackup() {
+    @Test fun storage() {
         checkFixture("host.json", target.toJson().toString())
         checkFixture("key.json", key.toJson().toString())
         assertEquals(target, Host.fromJson(JSONObject(fixture("host.json"))))
         assertEquals(key, KeyEntry.fromJson(JSONObject(fixture("key.json"))))
-        val backup = SyncBundle(BundleMeta("1", "android", "test", "2026-01-01T00:00:00Z"),
-            listOf(target), listOf("Group"), emptyList(), emptyList(), emptyMap(), emptyMap(), null, listOf(key))
-        checkFixture("backup-v1.json", backup.encode().decodeToString())
-        val restored = SyncBundle.decode(fixture("backup-v1.json").toByteArray())
-        assertEquals(listOf(target.copy(lastConnectedAt = 0, tmuxSessionName = "", tmuxTargetStamp = "")), restored.hosts)
-        assertEquals(listOf(key), restored.keys)
     }
 
     @Test fun targetIdentities() {
