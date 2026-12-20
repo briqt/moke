@@ -174,7 +174,7 @@ pub fn forget(rows: &mut [Stored<RestoreHost>], network: &str) -> Result<(), Err
     Ok(())
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     fn fold(c: char) -> char {
         let mut upper = c.to_uppercase();
         let first = upper.next().unwrap_or(c);

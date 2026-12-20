@@ -3,6 +3,8 @@
 
 //! In-memory record and edit rules, independent of the persistence adapter.
 mod edits;
+mod migrate;
+pub use migrate::*;
 mod records;
 pub use edits::*;
 pub use records::*;

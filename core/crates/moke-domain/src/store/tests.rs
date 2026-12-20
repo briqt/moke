@@ -115,3 +115,73 @@ fn backup_history_follows_the_destination() {
     assert!(!next.contains_key("lastBackupMillis"));
     assert_eq!(next["future"], true);
 }
+
+#[test]
+fn migration_selects_once_and_does_not_recreate_removed_or_rotated_keys() {
+    let hosts: Vec<Stored<RestoreHost>> = vec![
+        sample(json!({"id":"a","privateKeyPem":"\u{feff}x\r\n","passphrase":" p ","label":"Key"})),
+        sample(json!({"id":"b","privateKeyPem":"x","passphrase":" p "})),
+        sample(json!({"id":"c","privateKeyPem":"y","passphrase":"p"})),
+        sample(json!({"id":"d","privateKeyPem":"z"})),
+    ];
+    let mut keys: Vec<Stored<RestoreKey>> = vec![
+        sample(json!({"id":"manual","name":"key","privateKeyPem":"y","passphrase":"p"})),
+        sample(json!({"id":"z","name":"changed","privateKeyPem":"other"})),
+    ];
+    let (selected, conflicts) = select_keys(
+        &hosts,
+        &mut keys,
+        99,
+        |pem, _| pem.to_owned(),
+        |_, _| KeyDescription {
+            comment: String::new(),
+            public_key: "pub".into(),
+            fingerprint: "f".into(),
+            algorithm: "type".into(),
+        },
+        |_, _, name| name.to_string(),
+    );
+    assert_eq!(conflicts, ["d"]);
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[2].record.name, "Key (2)");
+    assert_eq!(keys[2].record.passphrase, " p ");
+    assert_eq!(selected[2].key.as_deref(), Some("manual"));
+    let mut next = hosts.clone();
+    next[0].record.label = "edited".into();
+    next[1].record.passphrase = "p".into();
+    keys[0].record.name = "renamed".into();
+    assert_eq!(link_keys(&hosts, &mut next, &keys, &selected), ["b"]);
+    assert_eq!(next[0].record.key_id, "x");
+    assert_eq!(next[0].record.label, "edited");
+    assert_eq!(next[2].record.key_id, "manual");
+    assert_eq!(next[1].record.private_key_pem, "x");
+    assert_eq!(next[3].record.private_key_pem, "z");
+    keys[2].record.private_key_pem = "rotated".into();
+    keys.remove(0);
+    let mut intact = hosts.clone();
+    assert_eq!(
+        link_keys(&hosts, &mut intact, &keys, &selected),
+        ["a", "b", "c"]
+    );
+    assert!(intact == hosts);
+}
+
+#[test]
+fn maintenance_only_clears_legacy_commands_and_once_only_jump_references() {
+    let mut rows: Vec<Stored<RestoreHost>> = vec![
+        sample(
+            json!({"id":"a","loginCommand":" tmux attach-session -t '$42' ","jumpHostId":"gone"}),
+        ),
+        sample(json!({"id":"b","loginCommand":"tmux attach-session -t name","jumpHostId":"a"})),
+        sample(json!({"id":"c","loginCommand":"tmux attach-session -t $4; exit","jumpHostId":"c"})),
+    ];
+    maintain_hosts(&mut rows, false);
+    assert!(rows[0].record.login_command.is_empty());
+    assert_eq!(rows[0].record.jump_host_id, "gone");
+    maintain_hosts(&mut rows, true);
+    assert!(rows[0].record.jump_host_id.is_empty());
+    assert_eq!(rows[1].record.jump_host_id, "a");
+    assert!(rows[2].record.jump_host_id.is_empty());
+    assert_eq!(rows[1].record.login_command, "tmux attach-session -t name");
+    assert!(rows[2].record.login_command.ends_with("exit"));
+}
