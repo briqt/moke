@@ -495,6 +495,13 @@ impl Ledger {
         e.closed = true;
         if let Some(call) = &mut e.call {
             call.sink.take();
+            // A late answer needs the operation kind and settlement channel only.
+            if let HostRequest::Net {
+                call: crate::network::bridge::NetCall::StartLocalRelay { auth, .. },
+            } = &mut call.request
+            {
+                *auth = crate::network::bridge::RelayAuth::new(Vec::new());
+            }
         }
         if e.outcome == Outcome::Pending {
             e.outcome = reason;
@@ -835,6 +842,68 @@ mod tests {
         assert_eq!(l.open_pair(id(3), id(4)), Admission::Accepted);
         assert_eq!(l.open_pair(id(4), id(6)), Admission::Duplicate);
         assert_eq!(l.open_pair(id(5), id(6)), Admission::Busy);
+    }
+    #[test]
+    fn relay_auth_ends_at_the_first_answer_or_close_before_disposal() {
+        use crate::network::bridge::{NetCall, NetReply, RelayAuth};
+        for ended in [Outcome::Succeeded, Outcome::Cancelled, Outcome::TimedOut] {
+            let mut ledger = Ledger::new(7, 1);
+            let (send, mut reports) = tokio::sync::mpsc::unbounded_channel();
+            let call = Pending {
+                request: HostRequest::Net {
+                    call: NetCall::StartLocalRelay {
+                        relay: "relay".into(),
+                        port: 1,
+                        auth: RelayAuth::new(vec![7; 32]),
+                    },
+                },
+                sink: None,
+                settle: Some((42, send)),
+            };
+            let op = ledger.request(OP, call, Duration::ZERO).unwrap();
+            let batch = ledger.next().unwrap();
+            let Notice::Request { id, .. } = batch.items[0] else {
+                panic!()
+            };
+            let auth_len = |l: &Ledger| {
+                let HostRequest::Net {
+                    call: NetCall::StartLocalRelay { auth, .. },
+                } = &l.entries[&op].call.as_ref().unwrap().request
+                else {
+                    panic!()
+                };
+                auth.expose().len()
+            };
+            assert_eq!(auth_len(&ledger), 32);
+            let answer = || HostAnswer::Net {
+                reply: NetReply::Done,
+            };
+            match ended {
+                Outcome::Succeeded => assert_eq!(ledger.answer(id, answer()), Decision::Accepted),
+                Outcome::Cancelled => {
+                    ledger.cancel(op);
+                }
+                _ => ledger.expire(Duration::from_secs(31)),
+            }
+            assert_eq!(auth_len(&ledger), 0);
+            assert!(ledger.body(id).is_none());
+            if ended != Outcome::Succeeded {
+                assert_eq!(reports.try_recv().unwrap().settle, Settle::Overdue);
+                assert!(!ledger.dispose(op));
+                assert_eq!(ledger.answer(id, answer()), Decision::Rejected);
+            }
+            let report = reports.try_recv().unwrap();
+            assert_eq!((report.due, report.serial), (42, op.serial));
+            assert_eq!(
+                report.settle,
+                Settle::Answer(NetAnswer::Reply(NetReply::Done))
+            );
+            assert!(reports.try_recv().is_err());
+            while let Some(batch) = ledger.next() {
+                assert!(ledger.ack(7, batch.sequence));
+            }
+            assert!(ledger.dispose(op));
+        }
     }
     #[test]
     fn finishing_a_ticket_reports_only_a_conversion() {

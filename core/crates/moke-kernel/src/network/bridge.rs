@@ -108,16 +108,6 @@ pub enum NetCall {
         port: u16,
         key: Secret,
     },
-    StartLocalRelay {
-        relay: String,
-        port: u16,
-        auth: RelayAuth,
-    },
-    RefreshLocalRelay {
-        relay: String,
-        backend: u64,
-        request: u64,
-    },
     CancelDial {
         username: String,
     },
@@ -151,6 +141,16 @@ pub enum NetCall {
         epoch: u64,
     },
     IdentityList,
+    StartLocalRelay {
+        relay: String,
+        port: u16,
+        auth: RelayAuth,
+    },
+    RefreshLocalRelay {
+        relay: String,
+        backend: u64,
+        request: u64,
+    },
 }
 
 /// Successful payload expected for one submission. Keep no copy of the call.
@@ -262,7 +262,6 @@ pub enum NetReply {
     /// A login URL, a resolved address or a dial error, unchanged.
     Text(String),
     Count(u32),
-    Backend(u64),
     /// The local port of an opened relay.
     Port(u16),
     Exists(bool),
@@ -279,6 +278,7 @@ pub enum NetReply {
     },
     /// The call never reached the bridge or the file system.
     NotExecuted,
+    Backend(u64),
 }
 
 /// What the host answered: a reply, or the generic failure that carries no

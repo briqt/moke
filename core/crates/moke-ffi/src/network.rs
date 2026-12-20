@@ -87,16 +87,6 @@ pub enum NetCall {
         port: u16,
         key: Secret,
     },
-    StartLocalRelay {
-        relay: String,
-        port: u16,
-        auth: RelayAuth,
-    },
-    RefreshLocalRelay {
-        relay: String,
-        backend: u64,
-        request: u64,
-    },
     CancelDial {
         username: String,
     },
@@ -130,6 +120,16 @@ pub enum NetCall {
         epoch: u64,
     },
     IdentityList,
+    StartLocalRelay {
+        relay: String,
+        port: u16,
+        auth: RelayAuth,
+    },
+    RefreshLocalRelay {
+        relay: String,
+        backend: u64,
+        request: u64,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -138,7 +138,6 @@ pub enum NetReply {
     Json(String),
     Text(String),
     Count(u32),
-    Backend(u64),
     Port(u16),
     Exists(bool),
     Ids(Vec<String>),
@@ -152,6 +151,7 @@ pub enum NetReply {
         raw: String,
     },
     NotExecuted,
+    Backend(u64),
 }
 
 use crate::Kernel;
