@@ -55,6 +55,7 @@ internal class NetworkRuntime(
     }
 
     private class Identity {
+        var removal: ULong? = null
         var generation = 0L
         var loggedIn: Boolean? = null // null means not read, never "logged out".
         var markerSaved = false
@@ -79,14 +80,18 @@ internal class NetworkRuntime(
     private fun gate(id: String) = gates.getOrPut(id) { ReentrantLock() }
     private fun current(run: Run): Boolean = synchronized(lock) {
         val identity = identity(run.network.id)
-        running[run.network.instanceId] === run && identity.generation == run.generation && identity.pendingDelete == null
+        running[run.network.instanceId] === run && identity.generation == run.generation &&
+            identity.pendingDelete == null && identity.removal == null
     }
     private fun sameControl(run: Run, network: Network): Boolean =
         !network.tailnet || run.network.controlUrl == network.controlUrl
     private fun matchesBinding(identity: Identity, network: Network): Boolean =
         !network.tailnet || identity.controlUrl == null || identity.controlUrl == network.controlUrl
     private fun checkGeneration(network: Network, generation: Long) {
-        if (!synchronized(lock) { identity(network.id).generation == generation }) cancelled()
+        if (!synchronized(lock) {
+            checkStarting(network.id)
+            identity(network.id).generation == generation
+        }) cancelled()
     }
     private fun cancelled(): Nothing = throw Failure("CANCELLED", "network operation is no longer current")
     private fun controlChanged(): Nothing = throw Failure("CONTROL_CHANGED", "control server differs from this identity; use a new network or explicitly forget the old identity")
@@ -137,7 +142,10 @@ internal class NetworkRuntime(
 
     /** Install before dispatching a login Job, so a queued/cancelled Job cannot recreate its hold. */
     fun holdLogin(network: Network, attempt: Long) {
-        synchronized(lock) { identity(network.id).hold = Hold(attempt, now() + LOGIN_HOLD_MS) }
+        synchronized(lock) {
+            checkStarting(network.id)
+            identity(network.id).hold = Hold(attempt, now() + LOGIN_HOLD_MS)
+        }
     }
     fun endLogin(network: Network, attempt: Long? = null) {
         synchronized(lock) {
@@ -148,11 +156,15 @@ internal class NetworkRuntime(
         }
     }
     private fun checkHold(network: Network, hold: Hold) {
-        if (!synchronized(lock) { identity(network.id).hold === hold }) cancelled()
+        if (!synchronized(lock) {
+            checkStarting(network.id)
+            identity(network.id).hold === hold
+        }) cancelled()
     }
 
     fun beginLogin(network: Network, freshIdentity: Boolean, attempt: Long? = null): String {
         val hold = synchronized(lock) {
+            checkStarting(network.id)
             val identity = identity(network.id)
             // Legacy callers have no request identity; they cannot replace a different
             // control binding or overwrite the explicit hold belonging to its login.
@@ -226,7 +238,10 @@ internal class NetworkRuntime(
     /** The IO gate spans startup, readiness AND acquisition of the Go-owned connection/relay lease. */
     fun <T> withStarted(network: Network, discard: (T) -> Unit = {}, action: () -> T): T {
         // An operation queued before retirement must not borrow the replacement's generation.
-        val generation = synchronized(lock) { identity(network.id).generation }
+        val generation = synchronized(lock) {
+            checkStarting(network.id)
+            identity(network.id).generation
+        }
         onGenerationCaptured?.invoke()
         return gate(network.id).withLock {
             checkGeneration(network, generation)
@@ -335,6 +350,31 @@ internal class NetworkRuntime(
             if (stale) { files.clearLoggedIn(run.network.id); return null }
         }
         return status.takeIf { current(run) }
+    }
+
+    /** Only the deletion that paused this identity can resume it. */
+    internal fun pauseForRemoval(id: String, owner: ULong) = synchronized(lock) {
+        val identity = identity(id)
+        check(identity.removal == null || identity.removal == owner)
+        identity.removal = owner
+    }
+
+    internal fun resumeAfterRemoval(id: String, owner: ULong) = synchronized(lock) {
+        val identity = identity(id)
+        if (identity.removal == owner) identity.removal = null
+    }
+
+    internal fun retirementPending(id: String): Boolean = synchronized(lock) {
+        identities[id]?.pendingDelete != null || running.values.any { it.network.id == id }
+    }
+
+    internal fun absent(network: Network): Boolean = gate(network.id).withLock {
+        !retirementPending(network.id) && (!network.tailnet ||
+            (!files.hasState(network.id) && !files.hasLoggedIn(network.id)))
+    }
+
+    private fun checkStarting(id: String) {
+        if (identity(id).removal != null) throw Failure("BUSY", "network removal in progress")
     }
 
     /** First phase of forget: makes old status, marker reads and login attempts obsolete immediately. */

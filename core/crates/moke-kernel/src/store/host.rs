@@ -10,6 +10,10 @@ use crate::{
 use std::sync::Arc;
 
 pub(super) trait Blobs: Send + Sync + 'static {
+    fn network(
+        &self,
+        request: HostRequest,
+    ) -> impl Future<Output = Result<HostAnswer, StoreStatus>> + Send;
     fn revoked(&self, network: String, epoch: u64) -> impl Future<Output = ()> + Send;
     fn request(
         &self,
@@ -22,6 +26,17 @@ pub(super) struct Host {
     pub root: OperationId,
 }
 impl Blobs for Host {
+    async fn network(&self, request: HostRequest) -> Result<HostAnswer, StoreStatus> {
+        self.port
+            .try_ask(self.root, request)
+            .await
+            .map(|(answer, _)| answer)
+            .map_err(|e| match e {
+                Unanswered::Refused => StoreStatus::Busy,
+                _ => StoreStatus::Unknown,
+            })
+    }
+
     async fn revoked(&self, network: String, epoch: u64) {
         let event = HostRequest::NetworkRevoked { network, epoch };
         loop {

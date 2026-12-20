@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.core.uniffi.Prepared
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -133,8 +134,8 @@ class SyncController internal constructor(
 ) {
     interface Ops {
         suspend fun <T> withStoreLock(block: suspend () -> T): T
-        suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Unit>
-        suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Unit>
+        suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Prepared>
+        suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Prepared>
         suspend fun hasLoggedIn(entry: NetworkEntry): Boolean
         fun refreshNetworks()
         fun defaultDeviceName(): String
@@ -232,7 +233,6 @@ class SyncController internal constructor(
     fun plan(bundle: SyncBundle, local: LocalState, categories: Set<RestoreCategory>, mode: RestoreMode): RestorePlan =
         RestorePlanner.plan(bundle, local, categories, mode, ops.defaultDeviceName())
 
-    private fun StoreResult<Unit>.cleanupFailed(): Boolean = this is StoreResult.Failed && reason != StoreFailure.MISSING
 
     private fun snapshot(
         hosts: List<Host> = emptyList(),
@@ -295,6 +295,11 @@ class SyncController internal constructor(
     }
 
     private suspend fun applyNetworks(np: NetworkPlan, base: RestoreBaseline): StepOutcome {
+        val cleaned = mutableListOf<Prepared>()
+        fun StoreResult<Prepared>.cleanupFailed(): Boolean = when (this) {
+            is StoreResult.Saved -> { cleaned += value; false }
+            is StoreResult.Failed -> reason != StoreFailure.MISSING
+        }
         val failedResetIds = np.identityReset.filter { ops.resetTailnetIdentity(it).cleanupFailed() }.map { it.id }.toSet()
         val failedRemoveIds = np.diff.removed.filter { ops.deleteNetwork(it).cleanupFailed() }.map { it.id }.toSet()
         // Cleanup moved these records on purpose; every other network must still be the previewed one.
@@ -304,7 +309,7 @@ class SyncController internal constructor(
         var skipped = false
         var changed = touched.size > failedResetIds.size + failedRemoveIds.size
         val written = ops.withStoreLock {
-            updates.updateNetworks { current ->
+            updates.updateNetworks(cleaned) { current ->
                 // Others must be untouched; a record being reset or removed may only have moved its revision,
                 // and a reset one must still exist, so an edit or deletion during cleanup is never overwritten.
                 fun NetworkEntry.content() = copy(revision = 0)

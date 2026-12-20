@@ -245,6 +245,11 @@ class NetworkManager(context: Context) {
         return guard(e) { runtime.forget(if (e.kind == NetworkKind.TAILSCALE && !e.invalidControl) configured(e) else ref(e), deletion, localOnly = e.invalidControl) }
     }
 
+    internal fun pauseForRemoval(id: String, owner: ULong) = runtime.pauseForRemoval(id, owner)
+    internal fun resumeAfterRemoval(id: String, owner: ULong) = runtime.resumeAfterRemoval(id, owner)
+    internal fun absent(entry: NetworkSummary) = runtime.absent(ref(entry))
+    internal fun retirementPending(id: String) = runtime.retirementPending(id)
+
     private inline fun <T> guard(e: NetworkSummary, action: () -> T): T = try { action() } catch (t: Throwable) {
         throw NetworkException.from(t, e)
     }

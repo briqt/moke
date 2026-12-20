@@ -55,6 +55,7 @@ pub fn check<T>(
 mod edit;
 mod exec;
 mod host;
+mod flows;
 mod registry;
 mod types;
 pub use host::{Proof, TrustGates};

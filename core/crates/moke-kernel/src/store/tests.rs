@@ -15,6 +15,12 @@ use tokio::{
 type Job = (StoreCall, oneshot::Sender<Result<StoreReply, StoreStatus>>);
 struct Fake(mpsc::UnboundedSender<Job>);
 impl host::Blobs for Fake {
+    async fn network(
+        &self,
+        _: crate::platform::HostRequest,
+    ) -> Result<crate::platform::HostAnswer, StoreStatus> {
+        panic!("unexpected network request")
+    }
     async fn revoked(&self, _: String, _: u64) {}
     async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
         let (tx, rx) = oneshot::channel();
@@ -37,6 +43,7 @@ fn port() -> Port {
 }
 fn replace(name: Block, expected: u64) -> StoreEdit {
     StoreEdit::Replace {
+        cleaned: Vec::new(),
         name,
         expected,
         doc: Some(b"[]".to_vec().into()),
@@ -752,3 +759,5 @@ async fn route_lineage_advances_before_write_and_survives_a_lost_receipt() {
     .await
     .unwrap()
 }
+
+mod flows;

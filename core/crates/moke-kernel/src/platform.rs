@@ -3,7 +3,7 @@
 
 //! A request has one receiver. Secrets move into that receiver and never into
 //! the replayable control batch.
-use crate::store::{StoreCall, StoreReply};
+use crate::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply};
 use crate::{
     control::*,
     files::{
@@ -32,6 +32,8 @@ use tokio::sync::{oneshot, watch};
 /// File requests serve the local files of a file owner.
 #[derive(Clone)]
 pub enum HostRequest {
+    NetworkCancelLogin { id: String, operation: u64 },
+    NetworkCleanup { prepared: Prepared, device_name: String, deleting: bool, operation: u64 },
     NetworkRevoked {
         network: String,
         epoch: u64,
@@ -114,6 +116,7 @@ pub enum HostRequest {
     reason = "The host exchanges one owned route by value per hop."
 )]
 pub enum HostAnswer {
+    NetworkCleaned { result: NetworkCleanupResult },
     Storage {
         reply: StoreReply,
     },
@@ -199,7 +202,8 @@ impl HostRequest {
         matches!(
             (self, answer),
             (_, A::Failed | A::Failure { .. })
-                | (Self::NetworkRevoked { .. }, A::Done)
+                | (Self::NetworkRevoked { .. } | Self::NetworkCancelLogin { .. }, A::Done)
+                | (Self::NetworkCleanup { .. }, A::NetworkCleaned { .. })
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Gateway { .. }, A::Ticket { .. })
@@ -226,7 +230,7 @@ impl HostRequest {
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
-            Self::Storage { .. } => 60,
+            Self::Storage { .. } | Self::NetworkCleanup { .. } => 60,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,

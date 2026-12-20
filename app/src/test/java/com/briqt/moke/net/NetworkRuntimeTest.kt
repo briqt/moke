@@ -722,4 +722,23 @@ class NetworkRuntimeTest {
     companion object {
         private fun running() = NetworkRuntime.Status("Running", emptyList(), "", "", false, true, 0)
     }
+
+    @Test fun removalKeepsStartsPausedUntilItsOwnResult() {
+        val f = Fixture()
+        f.runtime.ensureStarted(a)
+        f.runtime.pauseForRemoval(a.id, 1u)
+        assertTrue(f.runtime.forget(a))
+        assertFalse(f.runtime.retirementPending(a.id))
+        failure("BUSY") { f.runtime.ensureStarted(a) }
+        failure("BUSY") { f.runtime.withStarted(a) { error("unexpected ticket") } }
+        failure("BUSY") { f.runtime.holdLogin(a, 1) }
+        f.runtime.ensureStarted(b)
+        f.runtime.resumeAfterRemoval(a.id, 1u)
+        f.runtime.ensureStarted(a)
+        f.runtime.pauseForRemoval(a.id, 2u)
+        f.runtime.resumeAfterRemoval(a.id, 1u)
+        failure("BUSY") { f.runtime.ensureStarted(a) }
+        f.runtime.resumeAfterRemoval(a.id, 2u)
+        assertTrue(f.runtime.isRunning(a))
+    }
 }

@@ -14,7 +14,8 @@ use tokio::{
 };
 
 pub(super) enum Message {
-    Submit(OperationId, Box<StoreEdit>),
+    Submit(OperationId, Box<StoreEdit>, Option<watch::Receiver<bool>>),
+    Step(Box<flows::Step>, oneshot::Sender<StoreResult>),
     View {
         names: Vec<Block>,
         wait: bool,
@@ -91,6 +92,8 @@ pub(super) struct Executor<B> {
     commit: u64,
     resolving: JoinSet<Resolution>,
     parked: Vec<Message>,
+    tasks: JoinSet<(OperationId, StoreResult)>,
+    serial: flows::Serial,
     notifications: JoinSet<(String, u64)>,
     notifying: HashSet<String>,
 }
@@ -106,6 +109,8 @@ impl<B: Blobs> Executor<B> {
             commit: 0,
             resolving: JoinSet::new(),
             parked: vec![],
+            tasks: JoinSet::new(),
+            serial: flows::Serial::default(),
             notifications: JoinSet::new(),
             notifying: HashSet::new(),
         }
@@ -120,6 +125,10 @@ impl<B: Blobs> Executor<B> {
             tokio::select! {
                 biased;
                 _=stop.changed()=>break,
+                Some(done)=self.tasks.join_next(), if !self.tasks.is_empty()=>{
+                    let (id, result) = done.expect("storage flow");
+                    self.registry.publish(id, result, self.port.clock.sample().elapsed);
+                }
                 Some(done)=self.notifications.join_next(), if !self.notifications.is_empty()=>{
                     let (network, epoch) = done.expect("network epoch delivery");
                     self.notifying.remove(&network);
@@ -133,6 +142,9 @@ impl<B: Blobs> Executor<B> {
                         Resolution::Stopped(name) => {
                             if name == Block::Trust {
                                 self.cache.trust_reserved = false;
+                                for message in std::mem::take(&mut self.parked) {
+                                    self.receive(message).await;
+                                }
                             }
                             self.resolving.spawn(reload(
                                 self.backend.clone(), self.port.clone(), name, self.root.serial,
@@ -154,7 +166,7 @@ impl<B: Blobs> Executor<B> {
         rx.close();
         self.parked.clear();
         while let Ok(msg) = rx.try_recv() {
-            if let Message::Submit(id, _) = msg {
+            if let Message::Submit(id, _, _) = msg {
                 self.registry.publish(
                     id,
                     StoreStatus::Cancelled.into(),
@@ -162,6 +174,7 @@ impl<B: Blobs> Executor<B> {
                 );
             }
         }
+        while self.tasks.join_next().await.is_some() {}
         self.resolving.shutdown().await;
         self.notifications.shutdown().await;
         // The platform serializes sealing with every actual edit, including a
@@ -193,7 +206,36 @@ impl<B: Blobs> Executor<B> {
     }
     async fn receive(&mut self, msg: Message) {
         match msg {
-            Message::Submit(id, edit) => {
+            Message::Submit(id, edit, Some(cancel)) => {
+                let lock = self.serial.for_edit(&edit);
+                let flow = flows::Flow::new(
+                    self.registry.clone(),
+                    id.serial,
+                    self.root,
+                    self.port.clone(),
+                    self.backend.clone(),
+                    cancel,
+                );
+                self.tasks
+                    .spawn(async move { (id, flow.run(*edit, lock).await) });
+            }
+            Message::Step(step, tx) => {
+                if tx.is_closed() {
+                    return;
+                }
+                if step.cancelled() {
+                    let _ = tx.send(StoreStatus::Cancelled.into());
+                } else if self.cache.trust_reserved && step.wait_for_trust() {
+                    self.parked.push(Message::Step(step, tx));
+                } else if !step.matches(&self.cache) {
+                    let _ = tx.send(StoreStatus::Conflict.into());
+                } else if let Some(edit) = step.edit {
+                    let _ = tx.send(self.commit_edit(edit, false).await);
+                } else {
+                    let _ = tx.send(StoreStatus::Unchanged.into());
+                }
+            }
+            Message::Submit(id, edit, None) => {
                 let result = self.apply(*edit).await;
                 self.registry
                     .publish(id, result, self.port.clock.sample().elapsed);
@@ -208,8 +250,11 @@ impl<B: Blobs> Executor<B> {
                     return;
                 }
                 if wait && names.iter().any(|n| self.cache.pending.contains(n)) {
-                    self.parked
-                        .retain(|m| matches!(m,Message::View{tx,..} if !tx.is_closed()));
+                    self.parked.retain(|m| match m {
+                        Message::View { tx, .. } => !tx.is_closed(),
+                        Message::Step(_, tx) => !tx.is_closed(),
+                        Message::Submit(..) => false,
+                    });
                     if self.parked.len() < 64 {
                         self.parked.push(Message::View {
                             names,
@@ -332,7 +377,7 @@ impl<B: Blobs> Executor<B> {
                 ..
             }
         );
-        let mut result = self.commit_edit(edit).await;
+        let mut result = self.commit_edit(edit, true).await;
         if trust {
             result.status = match result.status {
                 StoreStatus::Busy
@@ -344,7 +389,7 @@ impl<B: Blobs> Executor<B> {
         }
         result
     }
-    async fn commit_edit(&mut self, edit: StoreEdit) -> StoreResult {
+    async fn commit_edit(&mut self, edit: StoreEdit, retry: bool) -> StoreResult {
         let (reads, write) = edit.blocks();
         if self.cache.trust_reserved && write.is_none_or(Block::route) {
             return StoreStatus::Busy.into();
@@ -381,6 +426,30 @@ impl<B: Blobs> Executor<B> {
             };
             if name.route() {
                 self.advance()
+            }
+            if name == Block::Networks {
+                let before = edit::networks(self.cache.raw(name), &self.port);
+                let after = edit::networks(
+                    change.bytes.as_ref().expect("network document").as_ref(),
+                    &self.port,
+                );
+                let ids =
+                    |rows: Vec<moke_domain::store::Stored<moke_domain::store::RestoreNetwork>>| {
+                        rows.into_iter()
+                            .map(|v| v.record.id)
+                            .collect::<HashSet<_>>()
+                    };
+                let (Ok(before), Ok(after)) = (before, after) else {
+                    return StoreStatus::Unreadable.into();
+                };
+                let (before, after) = (ids(before), ids(after));
+                for id in before.symmetric_difference(&after) {
+                    if before.contains(id) || self.cache.epochs.contains_key(id) {
+                        let next = self.cache.epochs.get(id).copied().unwrap_or(0) + 1;
+                        self.cache.epochs.insert(id.clone(), next);
+                        self.notify_epoch(id.clone(), next);
+                    }
+                }
             }
             self.commit += 1;
             let round = self.root.serial;
@@ -422,7 +491,7 @@ impl<B: Blobs> Executor<B> {
                     commit,
                 ));
             }
-            if status == StoreStatus::Conflict && attempt == 0 && edit.retryable() {
+            if status == StoreStatus::Conflict && attempt == 0 && retry && edit.retryable() {
                 continue;
             }
             return status.into();

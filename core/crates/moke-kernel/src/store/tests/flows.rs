@@ -1,0 +1,352 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::platform::{HostAnswer, HostRequest};
+use moke_domain::{RouteNetwork, RouteNetworkConfig};
+
+fn present(version: u64, bytes: &[u8]) -> StoreReply {
+    StoreReply::Present {
+        version,
+        bytes: bytes.to_vec().into(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_adoption_receipt_waits_for_reload_and_never_recreates_a_deleted_key() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &p, root);
+        assert_eq!(
+            store.submit(root, id(2), StoreEdit::KeysMigrate { now: 10 }),
+            Admission::Accepted
+        );
+        let (_, tx) = next(&mut rx).await;
+        answer(
+            tx,
+            present(
+                1,
+                br#"[{"id":"h","privateKeyPem":"inline","passphrase":" p "}]"#,
+            ),
+        );
+        let (_, tx) = next(&mut rx).await;
+        answer(tx, StoreReply::Missing { version: 1 });
+        let (call, tx) = next(&mut rx).await;
+        let StoreCall::Write {
+            name: Block::Keys,
+            bytes: Some(bytes),
+            ..
+        } = call
+        else {
+            panic!("expected keys")
+        };
+        let key = edit::credentials(bytes.as_ref())
+            .unwrap()
+            .remove(0)
+            .record
+            .id;
+        drop(tx);
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Resolve {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        assert_eq!(
+            store
+                .view(root, vec![Block::Keys], false, false)
+                .await
+                .unwrap()
+                .blocks[0]
+                .state,
+            ReadState::Pending
+        );
+        assert!(rx.try_recv().is_err());
+        answer(tx, StoreReply::Durable { version: 2 });
+        for _ in 0..2 {
+            let (call, tx) = next(&mut rx).await;
+            assert!(matches!(
+                call,
+                StoreCall::Read {
+                    name: Block::Keys,
+                    ..
+                }
+            ));
+            answer(tx, present(2, bytes.as_ref()));
+        }
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        answer(tx, StoreReply::Durable { version: 2 });
+        assert_eq!(
+            store.result(root, id(2)).await.unwrap().status,
+            StoreStatus::Saved
+        );
+
+        // A repeat after a crash finds the durable key; remove it during the forced reread.
+        let (v, ()) = tokio::join!(store.view(root, vec![Block::Hosts], false, true), async {
+            let (_, tx) = next(&mut rx).await;
+            answer(
+                tx,
+                present(
+                    3,
+                    br#"[{"id":"h","privateKeyPem":"inline","passphrase":" p "}]"#,
+                ),
+            );
+        });
+        assert!(v.is_some());
+        assert_eq!(
+            store.submit(root, id(3), StoreEdit::KeysMigrate { now: 11 }),
+            Admission::Accepted
+        );
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Read {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        assert_eq!(
+            store.submit(root, id(4), StoreEdit::KeyRemove { id: key }),
+            Admission::Accepted
+        );
+        answer(tx, present(2, bytes.as_ref()));
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Keys,
+                ..
+            }
+        ));
+        answer(tx, StoreReply::Durable { version: 3 });
+        assert_eq!(
+            store.result(root, id(4)).await.unwrap().status,
+            StoreStatus::Saved
+        );
+        assert_eq!(store.result(root, id(3)).await.unwrap().conflicts, ["h"]);
+        let v = store
+            .view(root, vec![Block::Hosts, Block::Keys], true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            edit::hosts(v.blocks[0].bytes.as_ref().unwrap().as_ref()).unwrap()[0]
+                .record
+                .private_key_pem,
+            "inline"
+        );
+        assert_eq!(v.blocks[1].bytes.as_ref().unwrap().as_ref(), b"[]");
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
+}
+
+type Request = (
+    HostRequest,
+    oneshot::Sender<Result<HostAnswer, StoreStatus>>,
+);
+struct NetworkBackend(Fake, mpsc::UnboundedSender<Request>);
+impl host::Blobs for NetworkBackend {
+    async fn revoked(&self, _: String, _: u64) {}
+    async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
+        self.0.request(call).await
+    }
+    async fn network(&self, request: HostRequest) -> Result<HostAnswer, StoreStatus> {
+        let (tx, rx) = oneshot::channel();
+        self.1.send((request, tx)).unwrap();
+        rx.await.unwrap_or(Err(StoreStatus::Unknown))
+    }
+}
+async fn commit(rx: &mut mpsc::UnboundedReceiver<Job>, version: u64) {
+    let (call, tx) = next(rx).await;
+    assert!(matches!(
+        call,
+        StoreCall::Write {
+            name: Block::Networks,
+            ..
+        }
+    ));
+    answer(tx, StoreReply::Durable { version });
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_intents_use_their_own_epoch_and_require_the_same_record_after_cleanup() {
+    tokio::time::timeout(Duration::from_secs(30), intents())
+        .await
+        .unwrap();
+}
+
+async fn intents() {
+    let (store, p, root) = (Storage::default(), port(), id(1));
+    let (writes, mut rx) = mpsc::unbounded_channel();
+    let (calls, mut host) = mpsc::unbounded_channel();
+    assert_eq!(
+        store.bind(&p, root, NetworkBackend(Fake(writes), calls)),
+        Admission::Accepted
+    );
+    let expected = RouteNetwork {
+        id: "n".into(),
+        revision: 1,
+        config: RouteNetworkConfig::Tailscale {
+            control_url: "control".into(),
+        },
+    };
+    let submit =
+        |serial, edit| assert_eq!(store.submit(root, id(serial), edit), Admission::Accepted);
+    submit(
+        2,
+        StoreEdit::NetworkPrepare {
+            expected: expected.clone(),
+        },
+    );
+    let (_, tx) = next(&mut rx).await;
+    answer(
+        tx,
+        present(
+            1,
+            br#"[{"id":"n","kind":"TAILSCALE","name":"first","controlUrl":"control"}]"#,
+        ),
+    );
+    commit(&mut rx, 2).await;
+    let (call, tx) = next(&mut rx).await;
+    assert!(matches!(
+        call,
+        StoreCall::Read {
+            name: Block::Hosts,
+            ..
+        }
+    ));
+    answer(tx, StoreReply::Missing { version: 1 });
+    let prepared = store.result(root, id(2)).await.unwrap().prepared.unwrap();
+    assert_eq!((prepared.revision, prepared.epoch), (2, 1));
+    assert!(host.try_recv().is_err());
+    for serial in [3, 4, 6, 7, 8] {
+        submit(
+            serial,
+            if serial == 3 {
+                StoreEdit::NetworkLogout {
+                    expected: expected.clone(),
+                }
+            } else {
+                StoreEdit::NetworkDelete {
+                    expected: expected.clone(),
+                }
+            },
+        );
+        let (req, tx) = host.recv().await.unwrap();
+        assert!(matches!(req,HostRequest::NetworkCancelLogin{operation,..} if operation==serial));
+        assert!(tx.send(Ok(HostAnswer::Done)).is_ok());
+        commit(&mut rx, serial).await;
+        let (req, tx) = host.recv().await.unwrap();
+        let HostRequest::NetworkCleanup {
+            prepared, deleting, ..
+        } = req
+        else {
+            panic!("missing cleanup")
+        };
+        assert_eq!(deleting, serial != 3);
+        assert_eq!(prepared.epoch + 1, prepared.revision as u64);
+        if serial == 4 {
+            submit(
+                5,
+                StoreEdit::NetworkPut {
+                    entry:
+                        br#"{"id":"n","kind":"TAILSCALE","name":"renamed","controlUrl":"control"}"#
+                            .to_vec()
+                            .into(),
+                    editing: true,
+                },
+            );
+            commit(&mut rx, 5).await;
+            assert_eq!(
+                store.result(root, id(5)).await.unwrap().status,
+                StoreStatus::Saved
+            );
+        }
+        if serial == 6 {
+            assert!(store.cancel(root, id(serial)));
+            assert_eq!(
+                store.result(root, id(serial)).await.unwrap().status,
+                StoreStatus::Cancelled
+            );
+            assert!(tx.is_closed());
+        } else {
+            let reply = match serial {
+                3 => NetworkCleanupResult::Cleared { logged_out: false },
+                7 => NetworkCleanupResult::Unfinished,
+                _ => NetworkCleanupResult::Cleared { logged_out: true },
+            };
+            assert!(
+                tx.send(Ok(HostAnswer::NetworkCleaned { result: reply }))
+                    .is_ok()
+            );
+            if serial == 8 {
+                commit(&mut rx, 9).await;
+            }
+            let result = store.result(root, id(serial)).await.unwrap();
+            let expected = match serial {
+                4 => StoreStatus::Conflict,
+                7 => StoreStatus::Io,
+                _ => StoreStatus::Saved,
+            };
+            assert_eq!(result.status, expected);
+        }
+        let view = store
+            .view(root, vec![Block::Networks], false, false)
+            .await
+            .unwrap();
+        let list = edit::networks(view.blocks[0].bytes.as_ref().unwrap().as_ref(), &p).unwrap();
+        if serial == 8 {
+            assert!(list.is_empty());
+            assert!(view.epochs["n"] > prepared.epoch);
+        } else {
+            assert_eq!(
+                list[0].record.name,
+                if serial == 3 { "first" } else { "renamed" }
+            );
+        }
+        assert!(host.try_recv().is_err());
+    }
+    let removed = store.view(root, vec![], false, false).await.unwrap().epochs["n"];
+    submit(
+        10,
+        StoreEdit::NetworkPut {
+            entry: br#"{"id":"n","name":"new"}"#.to_vec().into(),
+            editing: false,
+        },
+    );
+    commit(&mut rx, 10).await;
+    assert_eq!(
+        store.result(root, id(10)).await.unwrap().status,
+        StoreStatus::Saved
+    );
+    assert!(store.view(root, vec![], false, false).await.unwrap().epochs["n"] > removed);
+    let current = store
+        .view(root, vec![Block::Networks], false, false)
+        .await
+        .unwrap();
+    let stale = StoreEdit::Replace {
+        name: Block::Networks,
+        expected: current.blocks[0].revision,
+        doc: Some(b"[]".to_vec().into()),
+        cleaned: vec![Prepared {
+            revision: 1,
+            ..prepared
+        }],
+    };
+    submit(11, stale);
+    assert_eq!(
+        store.result(root, id(11)).await.unwrap().status,
+        StoreStatus::Conflict
+    );
+    finish(&store, root, &mut rx).await;
+}

@@ -30,6 +30,7 @@ struct Binding {
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
     slots: HashMap<u64, Slot>,
+    flows: HashMap<u64, watch::Sender<bool>>,
 }
 #[derive(Default)]
 struct State {
@@ -75,6 +76,7 @@ impl Storage {
             stop,
             done,
             slots: HashMap::new(),
+            flows: HashMap::new(),
         });
         let worker = Executor::new(port.clone(), self.clone(), root, backend);
         port.handle.spawn(async move {
@@ -84,15 +86,18 @@ impl Storage {
         Admission::Accepted
     }
     pub async fn finish(&self, root: OperationId) -> bool {
-        let (stop, mut done) = {
+        let mut done = {
             let state = self.0.lock().unwrap();
             let Some(b) = state.binding.as_ref().filter(|b| b.root == root) else {
                 // A caller may lose the receipt after the final detach.
                 return state.binding.is_none() && state.last_root == Some(root);
             };
-            (b.stop.clone(), b.done.clone())
+            b.stop.send_replace(true);
+            for cancel in b.flows.values() {
+                cancel.send_replace(true);
+            }
+            b.done.clone()
         };
-        stop.send_replace(true);
         if done.wait_for(|v| *v).await.is_err() {
             return false;
         }
@@ -120,7 +125,7 @@ impl Storage {
         if id.serial <= b.high {
             return Admission::Retired;
         }
-        if b.slots.len() >= LIMIT {
+        if b.slots.len() >= LIMIT || b.flows.len() >= LIMIT {
             return Admission::Busy;
         }
         let Ok(permit) = b.tx.try_reserve() else {
@@ -134,12 +139,51 @@ impl Storage {
                 expires: None,
             },
         );
-        permit.send(Message::Submit(id, Box::new(edit)));
+        let cancel = edit.flow_key().map(|_| {
+            let (tx, rx) = watch::channel(false);
+            b.flows.insert(id.serial, tx);
+            rx
+        });
+        permit.send(Message::Submit(id, Box::new(edit), cancel));
         Admission::Accepted
+    }
+    pub fn cancel(&self, root: OperationId, id: OperationId) -> bool {
+        let state = self.0.lock().unwrap();
+        let Some(cancel) = state
+            .binding
+            .as_ref()
+            .filter(|b| b.root == root && id.instance == root.instance)
+            .and_then(|b| b.flows.get(&id.serial))
+        else {
+            return false;
+        };
+        cancel.send_replace(true);
+        true
+    }
+
+    pub(super) async fn step(&self, root: OperationId, step: flows::Step) -> StoreResult {
+        let (tx, rx) = oneshot::channel();
+        {
+            let state = self.0.lock().unwrap();
+            let Some(b) = state
+                .binding
+                .as_ref()
+                .filter(|b| b.root == root && !*b.stop.borrow())
+            else {
+                return StoreStatus::Cancelled.into();
+            };
+            if b.tx.try_send(Message::Step(Box::new(step), tx)).is_err() {
+                return StoreStatus::Busy.into();
+            }
+        }
+        rx.await.unwrap_or_else(|_| StoreStatus::Cancelled.into())
     }
     pub(super) fn publish(&self, id: OperationId, value: StoreResult, now: Duration) {
         let tx = {
             let mut state = self.0.lock().unwrap();
+            if let Some(b) = &mut state.binding {
+                b.flows.remove(&id.serial);
+            }
             let Some(slot) = state
                 .binding
                 .as_mut()

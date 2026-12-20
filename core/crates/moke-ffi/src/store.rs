@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::Kernel;
-use moke_domain::{RouteHost, tmux_machine::TmuxStep};
+use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
 use moke_kernel::{
     control::{Admission, OperationId},
     store::*,
@@ -66,6 +66,21 @@ pub enum StoreReply {
     reason = "Edits cross the bindings by value and enter a bounded queue."
 )]
 pub enum StoreEdit {
+    KeysMigrate {
+        now: i64,
+    },
+    Maintain {
+        now: i64,
+    },
+    NetworkPrepare {
+        expected: RouteNetwork,
+    },
+    NetworkLogout {
+        expected: RouteNetwork,
+    },
+    NetworkDelete {
+        expected: RouteNetwork,
+    },
     HostPut {
         entry: StoreBytes,
         editing: bool,
@@ -96,6 +111,8 @@ pub enum StoreEdit {
     },
     NetworkRemove {
         id: String,
+        expected: StoreBytes,
+        epoch: u64,
     },
     NetworkAdvance {
         id: String,
@@ -130,6 +147,7 @@ pub enum StoreEdit {
         waiter: Option<u64>,
     },
     Replace {
+        cleaned: Vec<Prepared>,
         name: Block,
         expected: u64,
         doc: Option<StoreBytes>,
@@ -158,7 +176,26 @@ pub enum StoreStatus {
     NotSaved,
 }
 #[uniffi::remote(Record)]
+pub struct Prepared {
+    pub id: String,
+    pub revision: i32,
+    pub epoch: u64,
+    pub tailnet: bool,
+    pub control_url: String,
+    pub invalid_control: bool,
+}
+#[uniffi::remote(Enum)]
+pub enum NetworkCleanupResult {
+    Cleared { logged_out: bool },
+    Unfinished,
+    Failed,
+    Absent,
+}
+#[uniffi::remote(Record)]
 pub struct StoreResult {
+    pub prepared: Option<Prepared>,
+    pub cleanup: Option<NetworkCleanupResult>,
+    pub conflicts: Vec<String>,
     pub status: StoreStatus,
     pub value: Option<StoreBytes>,
     pub epoch: Option<u64>,
@@ -206,6 +243,9 @@ impl Kernel {
     }
     pub async fn store_result(&self, root: OperationId, id: OperationId) -> Option<StoreResult> {
         crate::legacy::kernel().store.result(root, id).await
+    }
+    pub async fn store_cancel(&self, root: OperationId, id: OperationId) -> bool {
+        crate::legacy::kernel().store.cancel(root, id)
     }
     pub async fn store_retire(&self, root: OperationId, id: OperationId) {
         crate::legacy::kernel().store.retire(root, id)

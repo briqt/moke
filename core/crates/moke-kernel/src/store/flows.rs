@@ -1,0 +1,497 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A flow never owns the storage executor while it waits for a host or CPU work.
+//! Each step is conditional on all the records used to make its decision.
+
+use super::{exec::Cache, host::Blobs, *};
+use crate::{
+    control::OperationId,
+    platform::{HostAnswer, HostRequest},
+    port::Port,
+};
+use moke_domain::{RouteNetwork, RouteNetworkConfig, control_url_has_private_parts, store::*};
+use moke_ssh::keys::{guess_kind_label, inspect, storage_id, with_comment_if_blank};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+use tokio::sync::{Mutex, watch};
+
+type Result<T> = std::result::Result<T, StoreStatus>;
+
+impl StoreEdit {
+    pub(super) fn flow_key(&self) -> Option<&str> {
+        match self {
+            Self::KeysMigrate { .. } | Self::Maintain { .. } => Some(""),
+            Self::NetworkPrepare { expected }
+            | Self::NetworkLogout { expected }
+            | Self::NetworkDelete { expected } => Some(&expected.id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Serial(HashMap<String, Weak<Mutex<()>>>);
+impl Serial {
+    pub fn for_edit(&mut self, edit: &StoreEdit) -> Arc<Mutex<()>> {
+        self.0.retain(|_, v| v.strong_count() != 0);
+        let key = edit.flow_key().expect("flow");
+        if let Some(gate) = self.0.get(key).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(Mutex::new(()));
+        self.0.insert(key.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+}
+
+pub(super) struct Step {
+    pub edit: Option<StoreEdit>,
+    revisions: Vec<(Block, u64)>,
+    epoch: Option<(String, u64)>,
+    cancel: watch::Receiver<bool>,
+}
+impl Step {
+    pub fn cancelled(&self) -> bool {
+        *self.cancel.borrow()
+    }
+    pub fn matches(&self, cache: &Cache) -> bool {
+        self.revisions.iter().all(|(name, rev)| {
+            !cache.pending.contains(name)
+                && cache.blocks.get(name).is_some_and(|v| v.revision == *rev)
+        }) && self
+            .epoch
+            .as_ref()
+            .is_none_or(|(id, epoch)| cache.epochs.get(id).copied().unwrap_or(0) == *epoch)
+    }
+    pub fn wait_for_trust(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|e| e.blocks().1.is_some_and(Block::route))
+    }
+}
+
+impl StoreView {
+    fn block(&self, name: Block) -> &BlockView {
+        self.blocks
+            .iter()
+            .find(|b| b.name == name)
+            .expect("declared read")
+    }
+    fn raw(&self, name: Block) -> &[u8] {
+        self.block(name)
+            .bytes
+            .as_ref()
+            .map_or(if name.route() { b"[]" } else { b"{}" }, StoreBytes::as_ref)
+    }
+    fn replace(&self, name: Block, doc: Vec<u8>) -> Option<StoreEdit> {
+        (doc != self.raw(name)).then(|| StoreEdit::Replace {
+            cleaned: Vec::new(),
+            name,
+            expected: self.block(name).revision,
+            doc: Some(doc.into()),
+        })
+    }
+    fn epoch(&self, id: &str) -> u64 {
+        self.epochs.get(id).copied().unwrap_or(0)
+    }
+}
+
+pub(super) struct Flow<B> {
+    store: Storage,
+    operation: u64,
+    root: OperationId,
+    port: Port,
+    backend: Arc<B>,
+    cancel: watch::Receiver<bool>,
+}
+
+impl<B: Blobs> Flow<B> {
+    pub fn new(
+        store: Storage,
+        operation: u64,
+        root: OperationId,
+        port: Port,
+        backend: Arc<B>,
+        cancel: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            store,
+            operation,
+            root,
+            port,
+            backend,
+            cancel,
+        }
+    }
+    async fn stopped(&self) {
+        let mut stop = self.cancel.clone();
+        let _ = stop.wait_for(|stopped| *stopped).await;
+    }
+    pub async fn run(&self, edit: StoreEdit, lock: Arc<Mutex<()>>) -> StoreResult {
+        let _serial = tokio::select! {biased; _=self.stopped()=>return StoreStatus::Cancelled.into(), guard=lock.lock()=>guard};
+        let result = match edit {
+            StoreEdit::KeysMigrate { now } => self.migrate(now, false).await,
+            StoreEdit::Maintain { now } => self.migrate(now, true).await,
+            StoreEdit::NetworkPrepare { expected } => self.network(expected, Intent::Prepare).await,
+            StoreEdit::NetworkLogout { expected } => self.network(expected, Intent::Logout).await,
+            StoreEdit::NetworkDelete { expected } => self.network(expected, Intent::Delete).await,
+            _ => unreachable!(),
+        };
+        result.unwrap_or_else(StoreResult::from)
+    }
+    async fn view(&self, names: &[Block], refresh: bool) -> Result<StoreView> {
+        let view = tokio::select! {
+            biased;
+            _=self.stopped()=>return Err(StoreStatus::Cancelled),
+            reply=self.store.view(self.root,names.to_vec(),true,refresh)=>reply.ok_or(StoreStatus::Busy)?,
+        };
+        for block in &view.blocks {
+            match block.state {
+                ReadState::Unreadable => return Err(StoreStatus::Unreadable),
+                ReadState::Failed => return Err(StoreStatus::Io),
+                ReadState::Pending => return Err(StoreStatus::Unknown),
+                _ => {}
+            }
+        }
+        Ok(view)
+    }
+    async fn step(
+        &self,
+        view: &StoreView,
+        network: Option<&str>,
+        edit: Option<StoreEdit>,
+    ) -> Result<StoreResult> {
+        let step = Step {
+            revisions: view.blocks.iter().map(|b| (b.name, b.revision)).collect(),
+            epoch: network.map(|id| (id.to_owned(), view.epoch(id))),
+            edit,
+            cancel: self.cancel.clone(),
+        };
+        // Cancellation is checked again at the decision point. Once a removal
+        // is admitted, keep its caller until its physical result is known.
+        let result = if matches!(step.edit, Some(StoreEdit::NetworkRemove { .. })) {
+            self.store.step(self.root, step).await
+        } else {
+            tokio::select! {
+                biased;
+                _=self.stopped()=>return Err(StoreStatus::Cancelled),
+                reply=self.store.step(self.root,step)=>reply,
+            }
+        };
+        match result.status {
+            StoreStatus::Saved | StoreStatus::Unchanged => Ok(result),
+            status => Err(status),
+        }
+    }
+    async fn maintain(&self) -> Result<()> {
+        let view = self.view(&[Block::Hosts, Block::Layout], false).await?;
+        let layout = parse(view.raw(Block::Layout)).map_err(|_| StoreStatus::Unreadable)?;
+        let clear = layout["danglingJumpsCleared"] != true;
+        let mut records = hosts(&view)?;
+        maintain_hosts(&mut records, clear);
+        let edit = view.replace(Block::Hosts, encode(&records));
+        self.step(&view, None, edit).await?;
+        if clear {
+            let current = self.view(&[Block::Layout], false).await?;
+            self.step(
+                &current,
+                None,
+                Some(StoreEdit::LayoutSet {
+                    order: None,
+                    collapsed: None,
+                    cleared: true,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn migrate(&self, now: i64, maintain: bool) -> Result<StoreResult> {
+        if maintain {
+            self.maintain().await?;
+        }
+        let names = [Block::Hosts, Block::Keys];
+        let original = self.view(&names, false).await?;
+        let input = original.clone();
+        // The per-binding migration lock limits this CPU worker to one. It
+        // stays held until the worker returns, even if its observer retires.
+        let (selected, mut conflicts, edit) = self
+            .port
+            .handle
+            .spawn_blocking(move || prepare_keys(&input, now))
+            .await
+            .map_err(|_| StoreStatus::Io)??;
+        let writing = edit.is_some();
+        let commit = self.step(&original, None, edit).await;
+        // An unknown write may have completed. Never repeat adoption.
+        if let Err(status) = commit
+            && (status != StoreStatus::Unknown || !writing)
+        {
+            return Err(status);
+        }
+        if !selected.is_empty() {
+            self.view(&[Block::Keys], true).await?;
+            let initial = hosts(&original)?;
+            for attempt in 0..3 {
+                let live = self.view(&names, false).await?;
+                let mut current = hosts(&live)?;
+                let keys = credentials(&live)?;
+                let skipped = link_keys(&initial, &mut current, &keys, &selected);
+                let update = live.replace(Block::Hosts, encode(&current));
+                match self.step(&live, None, update).await {
+                    Err(StoreStatus::Conflict) if attempt < 2 => continue,
+                    result => {
+                        result?;
+                        conflicts.extend(skipped);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(StoreResult {
+            conflicts,
+            ..StoreStatus::Saved.into()
+        })
+    }
+
+    async fn ask(&self, request: HostRequest) -> Result<HostAnswer> {
+        tokio::select! {
+            biased;
+            _=self.stopped()=>Err(StoreStatus::Cancelled),
+            answer=self.backend.network(request)=>answer,
+        }
+    }
+
+    async fn record(&self, id: &str) -> Result<(StoreView, Stored<RestoreNetwork>)> {
+        let view = self.view(&[Block::Networks], false).await?;
+        let mut records = edit::networks(view.raw(Block::Networks), &self.port)
+            .map_err(|_| StoreStatus::Unreadable)?
+            .into_iter()
+            .filter(|n| n.record.id == id);
+        let row = records.next().ok_or(StoreStatus::Missing)?;
+        if records.next().is_some() {
+            return Err(StoreStatus::Conflict);
+        }
+        Ok((view, row))
+    }
+
+    async fn check(&self, row: &Stored<RestoreNetwork>, epoch: u64) -> Result<StoreView> {
+        let id = &row.record.id;
+        let (view, current) = self.record(id).await.map_err(|e| {
+            if e == StoreStatus::Missing {
+                StoreStatus::Conflict
+            } else {
+                e
+            }
+        })?;
+        if current != *row || view.epoch(id) != epoch {
+            return Err(StoreStatus::Conflict);
+        }
+        Ok(view)
+    }
+
+    async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {
+        let id = expected.id.as_str();
+        if id.is_empty() {
+            return Err(StoreStatus::Invalid);
+        }
+        if intent != Intent::Prepare
+            && !matches!(
+                self.ask(HostRequest::NetworkCancelLogin {
+                    id: id.to_owned(),
+                    operation: self.operation
+                })
+                .await?,
+                HostAnswer::Done
+            )
+        {
+            return Err(StoreStatus::Io);
+        }
+        let (view, mut row) = self.record(id).await?;
+        if !matches_expected(&row.record, &expected) {
+            return Err(StoreStatus::Conflict);
+        }
+        let tailnet = row.record.kind == RestoreNetworkKind::Tailscale;
+        let next = if tailnet {
+            row.record
+                .revision
+                .checked_add(1)
+                .ok_or(StoreStatus::Invalid)?
+        } else {
+            row.record.revision
+        };
+        // The epoch is taken from this command, never from a later observer.
+        let advanced = self
+            .step(
+                &view,
+                Some(id),
+                Some(StoreEdit::EpochAdvance {
+                    network: id.to_owned(),
+                }),
+            )
+            .await?;
+        let epoch = advanced.epoch.ok_or(StoreStatus::Io)?;
+        if tailnet {
+            let current = self.check(&row, epoch).await?;
+            let bumped = self
+                .step(
+                    &current,
+                    Some(id),
+                    Some(StoreEdit::NetworkAdvance { id: id.to_owned() }),
+                )
+                .await;
+            if let Err(status) = bumped
+                && status != StoreStatus::Unknown
+            {
+                return Err(status);
+            }
+            row.record.revision = next;
+        }
+        self.view(&[Block::Hosts], false).await?;
+        let current = self.check(&row, epoch).await?;
+        self.step(
+            &current,
+            Some(id),
+            Some(StoreEdit::TmuxForget {
+                network: id.to_owned(),
+            }),
+        )
+        .await?;
+        self.check(&row, epoch).await?;
+        let invalid_control = tailnet && control_url_has_private_parts(&row.record.control_url);
+        let prepared = Prepared {
+            id: id.to_owned(),
+            epoch,
+            revision: next,
+            tailnet,
+            invalid_control,
+            control_url: if tailnet && !invalid_control {
+                row.record.control_url.clone()
+            } else {
+                String::new()
+            },
+        };
+        let mut result = StoreResult {
+            prepared: Some(prepared.clone()),
+            epoch: Some(epoch),
+            ..StoreStatus::Saved.into()
+        };
+        if intent == Intent::Prepare {
+            return Ok(result);
+        }
+        let HostAnswer::NetworkCleaned { result: reply } = self
+            .ask(HostRequest::NetworkCleanup {
+                prepared,
+                device_name: row.record.device_name.clone(),
+                deleting: intent == Intent::Delete,
+                operation: self.operation,
+            })
+            .await?
+        else {
+            return Err(StoreStatus::Io);
+        };
+        let current = self.check(&row, epoch).await?;
+        result.cleanup = Some(reply);
+        if !matches!(
+            reply,
+            NetworkCleanupResult::Cleared { .. } | NetworkCleanupResult::Absent
+        ) {
+            result.status = StoreStatus::Io;
+            return Ok(result);
+        }
+        if intent == Intent::Delete {
+            let remove = StoreEdit::NetworkRemove {
+                id: id.to_owned(),
+                expected: row.value().to_string().into_bytes().into(),
+                epoch,
+            };
+            if let Err(status) = self.step(&current, Some(id), Some(remove)).await {
+                if status != StoreStatus::Unknown {
+                    return Err(status);
+                }
+                let view = self
+                    .store
+                    .view(self.root, vec![Block::Networks], true, false)
+                    .await
+                    .ok_or(StoreStatus::Unknown)?;
+                let block = view.block(Block::Networks);
+                if !matches!(block.state, ReadState::Values | ReadState::Missing)
+                    || edit::networks(view.raw(Block::Networks), &self.port)
+                        .map_err(|_| StoreStatus::Unknown)?
+                        .iter()
+                        .any(|r| r.record.id == id)
+                {
+                    return Err(StoreStatus::Unknown);
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Prepare,
+    Logout,
+    Delete,
+}
+
+fn matches_expected(row: &RestoreNetwork, expected: &RouteNetwork) -> bool {
+    match &expected.config {
+        RouteNetworkConfig::Proxy { .. } => row.kind == RestoreNetworkKind::Proxy,
+        RouteNetworkConfig::InvalidControl => {
+            row.kind == RestoreNetworkKind::Tailscale
+                && control_url_has_private_parts(&row.control_url)
+        }
+        RouteNetworkConfig::Tailscale { control_url, .. } => {
+            row.kind == RestoreNetworkKind::Tailscale
+                && !control_url_has_private_parts(&row.control_url)
+                && row.control_url == *control_url
+        }
+    }
+}
+
+fn hosts(view: &StoreView) -> Result<Vec<Stored<RestoreHost>>> {
+    edit::hosts(view.raw(Block::Hosts)).map_err(|_| StoreStatus::Unreadable)
+}
+fn credentials(view: &StoreView) -> Result<Vec<Stored<RestoreKey>>> {
+    edit::credentials(view.raw(Block::Keys)).map_err(|_| StoreStatus::Unreadable)
+}
+
+fn prepare_keys(
+    view: &StoreView,
+    now: i64,
+) -> Result<(Vec<Selection>, Vec<String>, Option<StoreEdit>)> {
+    let hosts = hosts(view)?;
+    let mut keys = credentials(view)?;
+    let (selected, conflicts) = select_keys(
+        &hosts,
+        &mut keys,
+        now,
+        storage_id,
+        |pem, pass| match inspect(pem, pass, None) {
+            Ok(key) => KeyDescription {
+                comment: key.comment,
+                public_key: key.public_key,
+                fingerprint: key.fingerprint,
+                algorithm: key.algorithm_label,
+            },
+            Err(_) => KeyDescription {
+                comment: String::new(),
+                public_key: String::new(),
+                fingerprint: String::new(),
+                algorithm: guess_kind_label(pem).to_owned(),
+            },
+        },
+        with_comment_if_blank,
+    );
+    Ok((
+        selected,
+        conflicts,
+        view.replace(Block::Keys, encode(&keys)),
+    ))
+}

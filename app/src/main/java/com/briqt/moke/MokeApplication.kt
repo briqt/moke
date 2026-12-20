@@ -5,13 +5,10 @@ import android.os.StrictMode
 import android.util.Log
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
-import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
-import com.briqt.moke.data.clearDanglingJumps
 import com.briqt.moke.data.kernel.KernelStores
 import com.briqt.moke.data.kernel.LegacyBlobs
-import com.briqt.moke.data.migrateInlineKeysIfNeeded
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.Phase
 import com.briqt.moke.diag.Breadcrumb
@@ -22,12 +19,10 @@ import com.briqt.moke.terminal.HostKeyPrompt
 import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.SessionManager
-import com.briqt.moke.terminal.Tmux
 import com.briqt.moke.terminal.sftp.AttachmentSources
 import com.briqt.moke.terminal.sftp.FileHost
 import com.briqt.moke.terminal.sftp.TransferManager
 import com.briqt.moke.terminal.sftp.ViewerFiles
-import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,21 +138,7 @@ class MokeApplication : Application() {
     private fun maintainStores() {
         appScope.launch(Dispatchers.IO) { settingsStore.repairUnavailableFontSelections() }
         maintenance = appScope.launch(Dispatchers.IO) {
-            storeMutex.withLock {
-                val saved = hostStore.state.first() as? ListState.Ready ?: return@withLock
-                if (saved.items.any { Tmux.isLegacyInjectedLoginCommand(it.loginCommand) }) {
-                    kernelStores.updateHosts { current ->
-                        current.map { host ->
-                            if (Tmux.isLegacyInjectedLoginCommand(host.loginCommand)) host.copy(loginCommand = "") else host
-                        }.takeIf { it != current }
-                    }
-                }
-                if (!settingsStore.danglingJumpsCleared.first() &&
-                    (saved.items.none { it.jumpHostId.isNotBlank() } || kernelStores.updateHosts(::clearDanglingJumps))) {
-                    kernelStores.setLayout(cleared = true)
-                }
-            }
-            migrateInlineKeysIfNeeded(hostStore, keyStore, storeMutex, kernelStores)
+            storeMutex.withLock { kernelStores.maintain() }
         }
     }
 

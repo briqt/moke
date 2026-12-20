@@ -174,8 +174,8 @@ class LegacyBlobsTest {
                     // Seed an extended record as if written by a newer reader.
                     data.getValue(Block.HOSTS).edit { it[stringPreferencesKey("hosts_json")] = encrypt(raw.toString()) }
                     val fresh = checkNotNull(stores.refresh(Block.HOSTS))
-                    assertEquals(StoreStatus.CONFLICT, stores.submit(StoreEdit.Replace(Block.HOSTS, initial.revision, initial.bytes)).status)
-                    assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.Replace(Block.HOSTS, fresh.revision, initial.bytes)).status)
+                    assertEquals(StoreStatus.CONFLICT, stores.submit(StoreEdit.Replace(emptyList(), Block.HOSTS, initial.revision, initial.bytes)).status)
+                    assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.Replace(emptyList(), Block.HOSTS, fresh.revision, initial.bytes)).status)
                     val before = data.getValue(Block.LAYOUT).data.first().asMap()
                     val network = NetworkEntry(id = "n", name = " saved ", controlUrl = "")
                     val saved = stores.putNetwork(network, true) as EditResult.Saved

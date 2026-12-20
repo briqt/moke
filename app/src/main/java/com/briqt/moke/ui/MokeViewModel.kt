@@ -1,5 +1,6 @@
 package com.briqt.moke.ui
 
+import com.briqt.moke.core.uniffi.Prepared
 import android.app.Application
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -42,8 +43,6 @@ import com.briqt.moke.data.UserFont
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.hostsUsingKey
 import com.briqt.moke.data.hostsUsingNetwork
-import com.briqt.moke.data.migrateInlineKeysIfNeeded
-import com.briqt.moke.data.migrateInlineKeysLocked
 import com.briqt.moke.net.NetworkException
 import com.briqt.moke.net.NetworkManager
 import com.briqt.moke.net.NetworkRecovery
@@ -435,7 +434,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun saveHost(host: Host, editing: Boolean, original: Host? = null): StoreResult<Host> = storeMutex.withLock {
         val committed = writes.putHost(host, editing, original)
         if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
-            migrateInlineKeysLocked(store, keyStore, writes)
+            writes.migrateKeys()
             val migrated = (store.state.first() as? ListState.Ready)?.items?.firstOrNull { it.id == committed.value.id }
             if (migrated != null) return@withLock StoreResult.Saved(migrated)
         }
@@ -505,7 +504,9 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             is NetworkLoginPreparationException -> str(storeFailureMessage(t.reason))
             is NetworkException -> t.describe(getApplication())
             else -> str(R.string.store_failure_io)
-        } }
+        } }.also { controller ->
+            application.kernelHost.networkActions.register(viewModelScope) { id -> controller.cancel(id) }
+        }
     }
     val loginFlows: StateFlow<Map<String, LoginFlow>> get() = networkLogins.flows
     val loginUrl: StateFlow<LoginUrlRequest?> get() = networkLogins.url
@@ -551,7 +552,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         networkStore.refresh()
         keyStore.refresh()
         store.refresh()
-        migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes)
+        storeMutex.withLock { writes.migrateKeys() }
         refreshNetworksOnce()
         Unit
     }
@@ -613,55 +614,37 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun reopenLoginUrl(id: String) = networkLogins.reopen(id)
     fun cancelLogin(entry: NetworkEntry) = networkLogins.cancel(entry.summary())
 
-    /** Durable revision + preference invalidation precede any replacement of a tailnet identity. */
     private suspend fun prepareTmuxNetworkIdentity(entry: NetworkSummary): StoreResult<NetworkSummary> =
         storeMutex.withLock {
-            val state = networkStore.state.first()
-            if (state !is ListState.Ready) return@withLock StoreResult.Failed(StoreFailure.UNREADABLE)
-            val current = state.items.singleOrNull { it.id == entry.id }
-                ?: return@withLock StoreResult.Failed(StoreFailure.MISSING)
-            if (current.kind != entry.kind || current.summary().let { it.controlUrl != entry.controlUrl || it.invalidControl != entry.invalidControl }) {
-                return@withLock StoreResult.Failed(StoreFailure.CONFLICT)
-            }
-            if (!sessions.invalidateTmuxNetwork(entry.id)) return@withLock StoreResult.Failed(StoreFailure.IO)
-            val advanced = if (current.kind == NetworkKind.TAILSCALE) writes.advanceNetwork(entry.id)
-                else StoreResult.Saved(current)
-            val updated = when (advanced) {
-                is StoreResult.Failed -> return@withLock advanced
-                is StoreResult.Saved -> advanced.value.summary()
-            }
-            when (val cleared = writes.forgetNetwork(entry.id)) {
-                is StoreResult.Failed -> cleared
-                is StoreResult.Saved -> StoreResult.Saved(updated)
+            when (val result = writes.prepareNetwork(entry)) {
+                is StoreResult.Failed -> result
+                is StoreResult.Saved -> StoreResult.Saved(entry.copy(revision = result.value.revision))
             }
         }
 
-    suspend fun logoutTailnet(entry: NetworkEntry): StoreResult<Unit> = viewModelScope.async {
-        cancelLogin(entry)
-        when (val prepared = prepareTmuxNetworkIdentity(entry.summary())) {
-            is StoreResult.Failed -> prepared
+    private suspend fun retireNetwork(entry: NetworkEntry, delete: Boolean): StoreResult<Prepared> {
+        val result = storeMutex.withLock { writes.retireNetwork(entry.summary(), delete) }
+        refreshNetworksOnce()
+        return when (result) {
+            is StoreResult.Failed -> result
             is StoreResult.Saved -> {
-                closeSessionsUsing(entry.id)
-                forgetNetwork(prepared.value)
+                val (prepared, loggedOut) = result.value
+                if (!loggedOut) _networkNotice.value = str(R.string.network_logout_offline, entry.name)
+                StoreResult.Saved(prepared)
             }
+        }
+    }
+
+    private suspend fun changeNetwork(entry: NetworkEntry, delete: Boolean): StoreResult<Unit> = viewModelScope.async {
+        when (val result = retireNetwork(entry, delete)) {
+            is StoreResult.Failed -> result
+            is StoreResult.Saved -> StoreResult.Saved(Unit)
         }
     }.await()
 
-    suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Unit> = viewModelScope.async {
-        cancelLogin(entry)
-        when (val prepared = prepareTmuxNetworkIdentity(entry.summary())) {
-            is StoreResult.Failed -> prepared
-            is StoreResult.Saved -> {
-                when (val removed = storeMutex.withLock { writes.removeNetwork(entry.id) }) {
-                    is StoreResult.Failed -> removed
-                    is StoreResult.Saved -> {
-                        closeSessionsUsing(entry.id)
-                        forgetNetwork(prepared.value)
-                    }
-                }
-            }
-        }
-    }.await()
+    suspend fun logoutTailnet(entry: NetworkEntry) = changeNetwork(entry, delete = false)
+
+    suspend fun deleteNetwork(entry: NetworkEntry) = changeNetwork(entry, delete = true)
 
     // ---------- 同步（WebDAV 配置网盘） ----------
 
@@ -671,8 +654,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             object : com.briqt.moke.sync.SyncController.Ops {
                 override suspend fun <T> withStoreLock(block: suspend () -> T): T = storeMutex.withLock { block() }
                 // Restore commits the removal after the runtime cleanup succeeds.
-                override suspend fun deleteNetwork(entry: NetworkEntry) = logoutTailnet(entry)
-                override suspend fun resetTailnetIdentity(entry: NetworkEntry) = logoutTailnet(entry)
+                override suspend fun deleteNetwork(entry: NetworkEntry) = retireNetwork(entry, delete = false)
+                override suspend fun resetTailnetIdentity(entry: NetworkEntry) = retireNetwork(entry, delete = false)
                 override suspend fun hasLoggedIn(entry: NetworkEntry): Boolean = withContext(Dispatchers.IO) { networkManager.hasLoggedIn(entry.summary()) }
                 override fun refreshNetworks() { refreshNetworksOnce() }
                 override fun defaultDeviceName(): String = NetworkManager.defaultDeviceName()
@@ -742,23 +725,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun consumeRestoredLanguage(): Boolean = _restoredLanguagePending.getAndUpdate { false }
 
     fun clearRestore(visit: String) = _restoreRun.update { if (it?.visit == visit && it.result != null) null else it }
-
-    private suspend fun forgetNetwork(entry: NetworkSummary): StoreResult<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val ok = networkManager.forget(entry)
-            if (!ok) _networkNotice.value = str(R.string.network_logout_offline, entry.name)
-            refreshNetworkLive()
-            StoreResult.Saved(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            StoreResult.Failed(StoreFailure.IO)
-        }
-    }
-
-    private fun closeSessionsUsing(networkId: String) {
-        sessions.sessions.value.filter { it.network?.id == networkId }.forEach { sessions.close(it.id) }
-    }
 
     /** 当前连接路径依赖此网络的主机数，包含跳板依赖，不把被覆盖的配置引用当作断连。 */
     fun hostsUsing(networkId: String): Int = hostsUsingNetwork(networkId, hostsState.value, networksState.value)
@@ -830,7 +796,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             )
             val committed = writes.putHost(copy, editing = false)
             if (committed is StoreResult.Saved && (committed.value.privateKeyPem.isNotEmpty() || committed.value.passphrase.isNotEmpty())) {
-                migrateInlineKeysLocked(store, keyStore, writes)
+                writes.migrateKeys()
             }
             committed
         }

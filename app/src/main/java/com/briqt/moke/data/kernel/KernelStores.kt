@@ -5,6 +5,7 @@ import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostSummary
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult as EditResult
@@ -13,6 +14,8 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.configJson
 import com.briqt.moke.terminal.KernelHost
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -24,27 +27,51 @@ internal class KernelStores(
     private val host: KernelHost,
     private val updateEpoch: (OperationId, String, Long) -> Boolean,
 ) : RecordUpdates {
+    private fun failed(status: StoreStatus) = StoreResult(null, null, emptyList(), status, null, null)
+
     suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
         val (kernel, root, id) = withContext(NonCancellable) {
             host.admission { kernel, id ->
                 val root = host.storeRoot
                 if (expectedRoot != null && root != expectedRoot) return@admission null
-                val admission = kernel.storeSubmit(root, id, edit)
-                if (admission == Admission.ACCEPTED) Triple(kernel, root, id) else null
+                host.networkActions.begin(id.serial, edit)
+                var accepted = false
+                try {
+                    accepted = kernel.storeSubmit(root, id, edit) == Admission.ACCEPTED
+                    if (accepted) Triple(kernel, root, id) else null
+                } finally {
+                    if (!accepted) host.networkActions.end(id.serial)
+                }
             }
-        } ?: return StoreResult(StoreStatus.BUSY, null, null)
-        // Receiving a result retires its slot. Only an abandoned wait needs explicit cleanup.
+        } ?: return failed(StoreStatus.BUSY)
+        val flow = edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
+            edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
         val result = try {
-            kernel.storeResult(root, id)
+            if (!flow) kernel.storeResult(root, id) else {
+                // The observer may leave while a physical write still owns its result.
+                val task = host.scope.async(start = CoroutineStart.UNDISPATCHED) { kernel.storeResult(root, id) }
+                try {
+                    task.await()
+                } catch (failure: Throwable) {
+                    withContext(NonCancellable) {
+                        host.withStoreRoot(root) { it.storeCancel(root, id) }
+                        task.join()
+                    }
+                    throw failure
+                }
+            }
         } catch (failure: Throwable) {
             withContext(NonCancellable) {
                 host.withStoreRoot(root) { it.storeRetire(root, id) }
             }
             throw failure
-        } ?: return StoreResult(StoreStatus.UNKNOWN, null, null)
+        } finally {
+            if (flow) withContext(NonCancellable) { host.networkActions.end(id.serial) }
+        } ?: return failed(StoreStatus.UNKNOWN)
+        val network = (edit as? StoreEdit.EpochAdvance)?.network ?: result.prepared?.id
         val epoch = result.epoch
-        return if (edit is StoreEdit.EpochAdvance && epoch != null && !updateEpoch(root, edit.network, epoch.toLong())) {
-            StoreResult(StoreStatus.CANCELLED, null, null)
+        return if (network != null && epoch != null && !updateEpoch(root, network, epoch.toLong())) {
+            failed(StoreStatus.CANCELLED)
         } else result
     }
 
@@ -65,13 +92,23 @@ internal class KernelStores(
     suspend fun putNetwork(entry: NetworkEntry, editing: Boolean) =
         submit(StoreEdit.NetworkPut(entry.toJson().bytes(), editing)).record(NetworkEntry::fromJson)
 
-    suspend fun advanceNetwork(id: String) =
-        submit(StoreEdit.NetworkAdvance(id)).record(NetworkEntry::fromJson)
+    suspend fun prepareNetwork(entry: NetworkSummary): EditResult<Prepared> {
+        val result = submit(StoreEdit.NetworkPrepare(entry.routeSpec()))
+        return if (result.status.saved) EditResult.Saved(checkNotNull(result.prepared)) else result.status.failure()
+    }
 
-    suspend fun removeNetwork(id: String) = submit(StoreEdit.NetworkRemove(id)).done()
+    suspend fun retireNetwork(entry: NetworkSummary, delete: Boolean): EditResult<Pair<Prepared, Boolean>> {
+        val expected = entry.routeSpec()
+        val result = submit(if (delete) StoreEdit.NetworkDelete(expected) else StoreEdit.NetworkLogout(expected))
+        if (!result.status.saved) return result.status.failure()
+        val loggedOut = (result.cleanup as? NetworkCleanupResult.Cleared)?.loggedOut ?: true
+        return EditResult.Saved(checkNotNull(result.prepared) to loggedOut)
+    }
 
-    override suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?) =
-        replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, transform)
+    override suspend fun updateNetworks(cleaned: List<Prepared>, transform: (List<NetworkEntry>) -> List<NetworkEntry>?) =
+        replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, dependencies = false, cleaned = cleaned) {
+            rows, _, _ -> transform(rows)
+        }
 
     override suspend fun restoreHosts(transform: HostRestore) =
         replace(Block.HOSTS, Host::fromJson, Host::toJson, dependencies = true, transform = transform)
@@ -84,7 +121,8 @@ internal class KernelStores(
     /** Recompute only after a definite conflict. A revision is local to its binding. */
     private suspend fun <T> replace(
         name: Block, decode: (JSONObject) -> T, encode: (T) -> JSONObject,
-        dependencies: Boolean, transform: (List<T>, List<NetworkEntry>, List<KeyEntry>) -> List<T>?,
+        dependencies: Boolean, cleaned: List<Prepared> = emptyList(),
+        transform: (List<T>, List<NetworkEntry>, List<KeyEntry>) -> List<T>?,
     ): Boolean = withContext(Dispatchers.Default) {
         val (kernel, root) = host.storeBinding()
         val names = if (dependencies) listOf(name, Block.NETWORKS, Block.KEYS) else listOf(name)
@@ -99,7 +137,7 @@ internal class KernelStores(
                 ?: return@withContext false else emptyList()
             val next = transform(records, networks, keys) ?: return@withContext true
             val doc = JSONArray(next.map(encode)).toString().encodeToByteArray()
-            val status = submit(StoreEdit.Replace(name, current.revision, doc), root).status
+            val status = submit(StoreEdit.Replace(cleaned, name, current.revision, doc), root).status
             if (status != StoreStatus.CONFLICT) return@withContext status.saved
         }
         false
@@ -122,7 +160,9 @@ internal class KernelStores(
 
     suspend fun reorderHosts(ids: List<String>) = submit(StoreEdit.HostReorder(ids)).status.saved
 
-    suspend fun forgetNetwork(id: String) = submit(StoreEdit.TmuxForget(id)).done()
+    suspend fun migrateKeys() = submit(StoreEdit.KeysMigrate(System.currentTimeMillis()))
+
+    suspend fun maintain() = submit(StoreEdit.Maintain(System.currentTimeMillis()))
 
     override suspend fun updateHosts(transform: (List<Host>) -> List<Host>?) =
         replace(Block.HOSTS, Host::fromJson, Host::toJson, transform)
@@ -171,7 +211,7 @@ internal interface RecordUpdates {
     suspend fun restoreHosts(transform: HostRestore): Boolean
     suspend fun updateHosts(transform: (List<Host>) -> List<Host>?): Boolean
     suspend fun updateKeys(transform: (List<KeyEntry>) -> List<KeyEntry>?): Boolean
-    suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
+    suspend fun updateNetworks(cleaned: List<Prepared> = emptyList(), transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
 }
 
 private fun JSONObject.bytes() = toString().encodeToByteArray()

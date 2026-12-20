@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.core.uniffi.Prepared
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.data.kernel.KernelStores
@@ -76,11 +77,11 @@ class RestoreApplyTest {
         trust = KnownHosts(app)
         val ops = object : SyncController.Ops {
             override suspend fun <T> withStoreLock(block: suspend () -> T) = block()
-            override suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Unit> {
+            override suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Prepared> {
                 calls += entry.id
                 return StoreResult.Failed(cleanupFailure)
             }
-            override suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Unit> {
+            override suspend fun deleteNetwork(entry: NetworkEntry): StoreResult<Prepared> {
                 calls += entry.id
                 return StoreResult.Failed(cleanupFailure)
             }

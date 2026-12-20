@@ -39,10 +39,10 @@ fn random_id() -> Result<String, Error> {
         &s[20..]
     ))
 }
-fn hosts(raw: &[u8]) -> Result<Vec<Stored<RestoreHost>>, Error> {
+pub(super) fn hosts(raw: &[u8]) -> Result<Vec<Stored<RestoreHost>>, Error> {
     rows(raw, storage_id, random_id)
 }
-fn networks(raw: &[u8], port: &Port) -> Result<Vec<Stored<RestoreNetwork>>, Error> {
+pub(super) fn networks(raw: &[u8], port: &Port) -> Result<Vec<Stored<RestoreNetwork>>, Error> {
     network_rows(
         raw,
         storage_id,
@@ -50,7 +50,7 @@ fn networks(raw: &[u8], port: &Port) -> Result<Vec<Stored<RestoreNetwork>>, Erro
         port.default_control.get().map_or("", String::as_str),
     )
 }
-fn credentials(raw: &[u8]) -> Result<Vec<Stored<RestoreKey>>, Error> {
+pub(super) fn credentials(raw: &[u8]) -> Result<Vec<Stored<RestoreKey>>, Error> {
     keys(raw, storage_id, random_id)
 }
 fn draft<T: Record>(raw: &StoreBytes) -> Result<Stored<T>, Error> {
@@ -130,7 +130,7 @@ fn replace(name: Block, current: &[u8], doc: &StoreBytes, port: &Port) -> Result
     })
 }
 impl Cache {
-    fn raw(&self, name: Block) -> &[u8] {
+    pub(super) fn raw(&self, name: Block) -> &[u8] {
         self.blocks[&name]
             .bytes
             .as_ref()
@@ -172,6 +172,11 @@ impl StoreEdit {
         use Block::*;
         use StoreEdit::*;
         let dest = match self {
+            KeysMigrate { .. }
+            | Maintain { .. }
+            | NetworkPrepare { .. }
+            | NetworkLogout { .. }
+            | NetworkDelete { .. } => unreachable!(),
             EpochAdvance { .. } => return (vec![], None),
             Replace { name, .. } => *name,
             HostPut { .. }
@@ -204,8 +209,34 @@ impl StoreEdit {
         let mut value = None;
         let mut waiter = None;
         let data = match self {
-            EpochAdvance { .. } => unreachable!(),
-            Replace { expected, doc, .. } => {
+            KeysMigrate { .. }
+            | Maintain { .. }
+            | NetworkPrepare { .. }
+            | NetworkLogout { .. }
+            | NetworkDelete { .. }
+            | EpochAdvance { .. } => unreachable!(),
+            Replace {
+                expected,
+                doc,
+                cleaned,
+                ..
+            } => {
+                if !cleaned.is_empty() {
+                    if name != Block::Networks {
+                        return Err(Error::Invalid.into());
+                    }
+                    let current = networks(raw, port)?;
+                    for proof in cleaned {
+                        let mut rows = current.iter().filter(|n| n.record.id == proof.id);
+                        let row = &rows.next().ok_or(Error::Conflict)?.record;
+                        if rows.next().is_some()
+                            || row.revision != proof.revision
+                            || cache.epochs.get(&proof.id) != Some(&proof.epoch)
+                        {
+                            return Err(Error::Conflict.into());
+                        }
+                    }
+                }
                 if cache.blocks[&name].revision != *expected {
                     return Err(Error::Conflict.into());
                 }
@@ -345,9 +376,22 @@ impl StoreEdit {
                 value = Some(row.value());
                 encode(&list)
             }
-            NetworkRemove { id } => {
+            NetworkRemove {
+                id,
+                expected,
+                epoch,
+            } => {
                 let mut list = networks(raw, port)?;
-                list.retain(|v| &v.record.id != id);
+                let index = list
+                    .iter()
+                    .position(|v| &v.record.id == id)
+                    .ok_or(Error::Missing)?;
+                if cache.epochs.get(id) != Some(epoch)
+                    || list[index].value().to_string().as_bytes() != expected.as_ref()
+                {
+                    return Err(Error::Conflict.into());
+                }
+                list.remove(index);
                 encode(&list)
             }
             SyncClear => return Ok(clear()),
@@ -464,7 +508,7 @@ impl StoreEdit {
         let result = StoreResult {
             status: StoreStatus::Saved,
             value: value.map(|v: Value| v.to_string().into_bytes().into()),
-            epoch: None,
+            ..StoreStatus::Saved.into()
         };
         if data == raw && !matches!(self, Replace { .. }) {
             return Err(StoreResult {

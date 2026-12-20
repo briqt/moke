@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use moke_domain::{RouteHost, tmux_machine::TmuxStep};
+use moke_domain::{RouteHost, RouteNetwork, tmux_machine::TmuxStep};
 use std::{collections::HashMap, sync::Arc};
 use zeroize::Zeroizing;
 
@@ -98,6 +98,21 @@ impl StoreCall {
     reason = "Edits cross the bindings by value and enter a bounded queue."
 )]
 pub enum StoreEdit {
+    KeysMigrate {
+        now: i64,
+    },
+    Maintain {
+        now: i64,
+    },
+    NetworkPrepare {
+        expected: RouteNetwork,
+    },
+    NetworkLogout {
+        expected: RouteNetwork,
+    },
+    NetworkDelete {
+        expected: RouteNetwork,
+    },
     HostPut {
         entry: StoreBytes,
         editing: bool,
@@ -128,6 +143,8 @@ pub enum StoreEdit {
     },
     NetworkRemove {
         id: String,
+        expected: StoreBytes,
+        epoch: u64,
     },
     NetworkAdvance {
         id: String,
@@ -162,6 +179,7 @@ pub enum StoreEdit {
         waiter: Option<u64>,
     },
     Replace {
+        cleaned: Vec<Prepared>,
         name: Block,
         expected: u64,
         doc: Option<StoreBytes>,
@@ -191,7 +209,26 @@ pub enum StoreStatus {
     NotSaved,
 }
 #[derive(Clone)]
+pub struct Prepared {
+    pub id: String,
+    pub revision: i32,
+    pub epoch: u64,
+    pub tailnet: bool,
+    pub control_url: String,
+    pub invalid_control: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkCleanupResult {
+    Cleared { logged_out: bool },
+    Unfinished,
+    Failed,
+    Absent,
+}
+#[derive(Clone)]
 pub struct StoreResult {
+    pub prepared: Option<Prepared>,
+    pub cleanup: Option<NetworkCleanupResult>,
+    pub conflicts: Vec<String>,
     pub status: StoreStatus,
     pub value: Option<StoreBytes>,
     pub epoch: Option<u64>,
@@ -199,6 +236,9 @@ pub struct StoreResult {
 impl From<StoreStatus> for StoreResult {
     fn from(status: StoreStatus) -> Self {
         Self {
+            prepared: None,
+            cleanup: None,
+            conflicts: Vec::new(),
             status,
             value: None,
             epoch: None,

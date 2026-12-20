@@ -143,15 +143,17 @@ internal class NetworkLoginController(
         }
     }
 
-    fun cancel(entry: NetworkSummary) {
+    fun cancel(entry: NetworkSummary) = cancel(entry.id, entry)
+
+    fun cancel(id: String, fallback: NetworkSummary? = null) {
         val (attempt, job, owner) = synchronized(lock) {
-            val owned = Triple(attempts.remove(entry.id), jobs.remove(entry.id), entries.remove(entry.id) ?: entry)
-            _flows.update { it - entry.id }
-            _url.update { if (it?.networkId == entry.id) null else it }
+            val owned = Triple(attempts.remove(id), jobs.remove(id), entries.remove(id) ?: fallback)
+            _flows.update { it - id }
+            _url.update { if (it?.networkId == id) null else it }
             owned
         }
         job?.cancel()
-        if (attempt != null) backend.end(owner, attempt)
+        if (attempt != null && owner != null) backend.end(owner, attempt)
     }
 
     fun complete(entry: NetworkSummary, attempt: Long) {
