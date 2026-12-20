@@ -217,6 +217,7 @@ fn prepared() -> Prepared {
         epoch: 7,
         tailnet: true,
         control: "https://control.example".into(),
+        invalid_control: false,
     }
 }
 
@@ -1554,13 +1555,14 @@ fn u4_login_follows_watermarks_credentials_and_samples() {
 
     // The prepared identity is compared with the stored record.
     type Change = (&'static str, fn(&mut Prepared), Result<(), NetCode>);
-    let changes: [Change; 6] = [
+    let changes: [Change; 7] = [
         ("unchanged", |_| {}, Ok(())),
         ("revision", |p| p.revision += 1, Err(NetCode::RouteChanged)),
         ("rebuilt under the same ID", |p| p.epoch = 0, Err(NetCode::RouteChanged)),
         ("control", |p| p.control = NEW.into(), Err(NetCode::RouteChanged)),
         ("another network", |p| p.network = "b".into(), Err(NetCode::RouteChanged)),
         ("became a proxy", |p| p.tailnet = false, Err(NetCode::RouteChanged)),
+        ("invalid control", |p| p.invalid_control = true, Err(NetCode::RouteChanged)),
     ];
     for (name, change, want) in changes {
         let mut stored = prepared();
@@ -1573,6 +1575,9 @@ fn u4_login_follows_watermarks_credentials_and_samples() {
     let mut invalid = prepared();
     invalid.control = "https://user@control.example".into();
     assert_eq!(machine::check_prepared(&invalid, &invalid), Err(NetCode::RouteChanged));
+    let mut flagged = prepared();
+    flagged.invalid_control = true;
+    assert_eq!(machine::check_prepared(&flagged, &flagged), Err(NetCode::RouteChanged));
 
     // The step after starting, from the attempt's latest sample.
     let steps = [
@@ -1671,4 +1676,33 @@ fn u4_idle_and_reclaim_stop_only_unclaimed_instances() {
     for (n, (c, want)) in rows.into_iter().enumerate() {
         assert_eq!(c.reclaimable(), want, "reclaim row {n}");
     }
+}
+
+#[test]
+fn node_status_samples_parse_as_the_bridge_reports_them() {
+    let sample = machine::parse_status(
+        r#"{"id":"a","state":"Running","ips":["100.64.0.2"],"tailnet":"t","loginName":"u",
+            "keyExpiry":1700000000,"expired":false,"haveNodeKey":true,"leases":3}"#,
+    )
+    .unwrap();
+    assert_eq!(sample.leases, 3);
+    assert_eq!(
+        sample.status,
+        NodeStatus {
+            state: NodeState::Running,
+            self_expired: false,
+            key_expiry: 1_700_000_000,
+            ever_logged_in: true,
+            identified: true,
+        }
+    );
+    let bare = machine::parse_status(r#"{"state":"NeedsLogin"}"#).unwrap();
+    assert_eq!(bare.leases, 0);
+    assert_eq!(bare.status, status(NodeState::NeedsLogin, false, 0, false));
+    assert_eq!(
+        machine::parse_status(r#"{"state":"Stopped"}"#).unwrap().status.state,
+        NodeState::Other
+    );
+    assert_eq!(machine::parse_status("[]"), None);
+    assert_eq!(machine::parse_status("not json"), None);
 }

@@ -73,6 +73,8 @@ pub struct Prepared {
     pub epoch: u64,
     pub tailnet: bool,
     pub control: String,
+    /// The stored control server is not a valid address.
+    pub invalid_control: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +120,50 @@ impl NodeStatus {
     pub fn expired(&self, now: i64) -> bool {
         self.self_expired || (self.key_expiry != 0 && self.key_expiry < now)
     }
+}
+
+/// A node status sample as the network bridge reports it: `{"state",
+/// "ips", "tailnet", "loginName", "keyExpiry", "expired", "haveNodeKey",
+/// "leases"}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sampled {
+    pub status: NodeStatus,
+    pub leases: u32,
+}
+
+/// `None` unless the sample is a JSON object.
+pub fn parse_status(json: &str) -> Option<Sampled> {
+    use serde_json::Value;
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(json) else {
+        return None;
+    };
+    let text = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("");
+    let flag = |k: &str| o.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let state = match text("state") {
+        "NoState" => NodeState::NoState,
+        "Starting" => NodeState::Starting,
+        "NeedsLogin" => NodeState::NeedsLogin,
+        "NeedsMachineAuth" => NodeState::NeedsMachineAuth,
+        "Running" => NodeState::Running,
+        _ => NodeState::Other,
+    };
+    let addresses = o
+        .get("ips")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    Some(Sampled {
+        status: NodeStatus {
+            state,
+            self_expired: flag("expired"),
+            key_expiry: o.get("keyExpiry").and_then(Value::as_i64).unwrap_or(0),
+            ever_logged_in: flag("haveNodeKey"),
+            identified: addresses || !text("loginName").is_empty() || !text("tailnet").is_empty(),
+        },
+        leases: o
+            .get("leases")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| n.min(u32::MAX as u64) as u32),
+    })
 }
 
 /// The facts an operation brings to the admission check.
@@ -826,7 +872,11 @@ pub fn poll_delay(waited: Duration) -> Duration {
 /// The login's prepared identity must still be the stored record, a
 /// tailnet with a valid control server.
 pub fn check_prepared(prepared: &Prepared, stored: &Prepared) -> Result<(), NetCode> {
-    if prepared == stored && stored.tailnet && url::valid(&stored.control) {
+    if prepared == stored
+        && stored.tailnet
+        && !stored.invalid_control
+        && url::valid(&stored.control)
+    {
         Ok(())
     } else {
         Err(NetCode::RouteChanged)
