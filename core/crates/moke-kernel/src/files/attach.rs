@@ -73,8 +73,26 @@ fn private(attrs: &SftpAttrs, kind: u32) -> bool {
     attrs.uid.is_some() && attrs.gid.is_some() && attrs.mode.is_some_and(|m| m & 0o170077 == kind)
 }
 
-fn same_account(file: &SftpAttrs, directory: &SftpAttrs) -> bool {
-    private(file, 0o100000) && private(directory, 0o040000) && file.uid == directory.uid
+fn verified_uid(file: &SftpAttrs, directory: &SftpAttrs) -> Option<u32> {
+    file.uid.filter(|_| {
+        private(file, 0o100000) && private(directory, 0o040000) && file.uid == directory.uid
+    })
+}
+
+// A path can change after verification. Recheck both names before each
+// removal, and leave the file alone if we cannot establish ownership.
+async fn rollback(remote: &impl Remote, directory: &str, paths: Vec<(String, u32)>) {
+    for (path, uid) in paths {
+        if let Ok(parent) = remote.lstat(directory).await
+            && private(&parent, 0o040000)
+            && parent.uid == Some(uid)
+            && let Ok(file) = remote.lstat(&path).await
+            && private(&file, 0o100000)
+            && file.uid == Some(uid)
+        {
+            let _ = remote.remove(&path).await;
+        }
+    }
 }
 
 async fn prepare(remote: &impl Remote, directory: &str) -> Result<(), Error> {
@@ -146,14 +164,15 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
         for source in sources {
             if let Err(error) = self.one(&*remote, &directory, source, &mut paths).await {
                 if !matches!(error, Error::Unsafe(_)) {
-                    for path in paths {
-                        let _ = remote.remove(&path).await;
-                    }
+                    rollback(&*remote, &directory, paths).await;
                 }
                 return Err(error);
             }
         }
-        Ok(Uploaded { directory, paths })
+        Ok(Uploaded {
+            directory,
+            paths: paths.into_iter().map(|(path, _)| path).collect(),
+        })
     }
 
     async fn one(
@@ -161,7 +180,7 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
         remote: &C::Remote,
         directory: &str,
         source: Source,
-        paths: &mut Vec<String>,
+        paths: &mut Vec<(String, u32)>,
     ) -> Result<(), Error> {
         let name = attachment_name(
             source.name.as_deref(),
@@ -183,14 +202,14 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
             // The file handle tells us the uploading account's uid. Never open
             // the source or unlink by name until this directory is trusted.
             let verified = match (file.stat().await, remote.lstat(directory).await) {
-                (Ok(f), Ok(d)) => same_account(&f, &d),
-                _ => false,
+                (Ok(f), Ok(d)) => verified_uid(&f, &d),
+                _ => None,
             };
-            if !verified {
+            let Some(uid) = verified else {
                 let _ = file.close().await;
                 return Err(Error::Unsafe(directory.into()));
-            }
-            paths.push(path);
+            };
+            paths.push((path, uid));
             let written = self.write(&source.uri, &file).await;
             let closed = file.close().await;
             written?;
@@ -433,7 +452,7 @@ mod tests {
             mode: Some(0o040700),
             ..file.clone()
         };
-        assert!(same_account(&file, &dir));
+        assert_eq!(verified_uid(&file, &dir), Some(0));
         for unsafe_attrs in [
             SftpAttrs {
                 uid: None,
@@ -461,7 +480,7 @@ mod tests {
             },
             dir.clone(),
         ] {
-            assert!(!same_account(&unsafe_attrs, &dir));
+            assert_eq!(verified_uid(&unsafe_attrs, &dir), None);
         }
         for unsafe_dir in [
             SftpAttrs {
@@ -490,7 +509,7 @@ mod tests {
             },
             file.clone(),
         ] {
-            assert!(!same_account(&file, &unsafe_dir));
+            assert_eq!(verified_uid(&file, &unsafe_dir), None);
         }
     }
 
@@ -537,6 +556,41 @@ mod tests {
             assert_eq!(fs.calls("remove"), 0);
             assert_eq!(fs.calls("write"), 1);
             assert_eq!(fs.handles(), (2, 2));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rollback_rechecks_the_parent_and_file_after_the_last_close() {
+        bounded(async {
+            const DIR: &str = "/tmp/moke-u";
+            const PATH: &str = "/tmp/moke-u/a";
+            for (dir, mode) in [
+                (Node::Link { target: "/other".into() }, 0o600),
+                (Node::Dir { mode: 0o755 }, 0o600),
+                (Node::Dir { mode: 0o700 }, 0o644),
+            ] {
+                let fs = Fs::new();
+                let job = batch(&fs, Owner::default());
+                let replacement = Node::File {
+                    bytes: b"replacement".to_vec(),
+                    mode,
+                    mtime: 1,
+                };
+                fs.stall("close", {
+                    let fs = fs.clone();
+                    let file = replacement.clone();
+                    move || {
+                        fs.put(DIR, dir);
+                        fs.put(PATH, file);
+                    }
+                });
+                let result = job.upload("u", vec![source("short")], pending()).await;
+                assert_eq!(result.err(), Some(UNREADABLE));
+                assert_eq!(fs.handles(), (1, 1));
+                assert_eq!(fs.node(PATH), Some(replacement));
+                assert_eq!(fs.calls("remove"), 0);
+            }
         })
         .await;
     }
