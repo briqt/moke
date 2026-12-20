@@ -691,6 +691,7 @@ impl Replay {
                 assert_eq!(e["revoked"], self.hub.is_current("shared", t));
             }
             "networkInvalidated" => self.send(I::NetworkInvalidated {
+                before_epoch: e["beforeEpoch"].as_i64(),
                 network_id: key.unwrap().target_stamp,
             }),
             "rememberPrepare" => {

@@ -2,6 +2,8 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import android.os.SystemClock
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
 import com.briqt.moke.core.uniffi.commitListOrder
@@ -31,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -360,9 +363,16 @@ class SessionManager internal constructor(
 
     fun networkEpoch(id: String?): Long = id?.let { networkEpochs[it]?.get() } ?: 0L
 
-    fun invalidateTmuxNetwork(id: String) {
-        networkEpochs.computeIfAbsent(id) { AtomicLong() }.incrementAndGet()
-        tmux.invalidateNetwork(id)
+    internal fun applyNetworkEpoch(id: String, epoch: Long) {
+        val counter = networkEpochs.computeIfAbsent(id) { AtomicLong() }
+        if (counter.getAndUpdate { maxOf(it, epoch) } < epoch) tmux.invalidateNetwork(id, epoch)
+    }
+
+    suspend fun invalidateTmuxNetwork(id: String): Boolean = withContext(NonCancellable) {
+        val stores = (appContext as MokeApplication).kernelStores
+        val epoch = stores.submit(StoreEdit.EpochAdvance(id)).epoch ?: return@withContext false
+        applyNetworkEpoch(id, epoch.toLong())
+        true
     }
 
     private fun refreshDisplayTitles() {

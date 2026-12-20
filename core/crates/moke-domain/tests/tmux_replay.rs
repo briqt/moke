@@ -300,6 +300,7 @@ fn invalidation_revokes_only_the_current_host_ticket() {
         let old = r.hub.assigned(&r.scopes["a"]).unwrap();
         assert_eq!(r.hub.is_current("shared", old), revoked);
         r.send(I::NetworkInvalidated {
+            before_epoch: None,
             network_id: "old".into(),
         });
         assert!(!r.hub.is_current("shared", old));
@@ -481,6 +482,7 @@ fn plain_ssh_distinguishes_profile_edits_from_network_invalidation() {
             assert_eq!(view.can_open, stamp == "route" && !view.target_changed);
         }
         hub.dispatch(I::NetworkInvalidated {
+            before_epoch: None,
             network_id: "network".into(),
         });
         let (_, view) = hub.snapshot(&scope).unwrap();
@@ -898,5 +900,36 @@ fn only_a_live_reuse_reports_a_failed_preference_write() {
             b.effects.iter().any(|e| matches!(e, E::Published { .. })),
             !ended
         );
+    }
+}
+
+#[test]
+fn delayed_invalidation_does_not_close_the_replacement() {
+    let (mut hub, old) = ready_session(false, true);
+    let scope = TmuxScope {
+        connection_id: "replacement".into(),
+        network_epoch: old.network_epoch + 1,
+        ..old.clone()
+    };
+    let connection = TmuxRegistration {
+        scope: scope.clone(),
+        host_id: "new".into(),
+        network_id: Some("network".into()),
+        intent: TmuxIntent::None,
+        ready: None,
+        ticket: 0,
+        persistent: true,
+        uses_mosh: false,
+        ssh_fallback: false,
+    };
+    assert!(hub.dispatch(I::Register { connection }).accepted);
+    for _ in 0..2 {
+        let batch = hub.dispatch(I::NetworkInvalidated {
+            network_id: "network".into(),
+            before_epoch: Some(scope.network_epoch),
+        });
+        assert!(!batch.effects.iter().any(|e| matches!(e, E::CloseSession { scope: s } if s == &scope)));
+        assert!(!hub.snapshot(&scope).unwrap().1.target_changed);
+        assert!(hub.snapshot(&old).unwrap().1.target_changed);
     }
 }

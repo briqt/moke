@@ -178,6 +178,7 @@ pub enum TmuxInput {
     },
     NetworkInvalidated {
         network_id: String,
+        before_epoch: Option<i64>,
     },
     /// Always claim each Reuse, OpenTemp and OpenSession step, even when
     /// route lookup fails. Supply None in that case so the step can settle.

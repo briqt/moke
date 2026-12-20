@@ -616,7 +616,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             if (current.kind != entry.kind || current.summary().let { it.controlUrl != entry.controlUrl || it.invalidControl != entry.invalidControl }) {
                 return@withLock StoreResult.Failed(StoreFailure.CONFLICT)
             }
-            sessions.invalidateTmuxNetwork(entry.id)
+            if (!sessions.invalidateTmuxNetwork(entry.id)) return@withLock StoreResult.Failed(StoreFailure.IO)
             val advanced = if (current.kind == NetworkKind.TAILSCALE) networkStore.advanceTailnetIdentity(entry.id)
                 else StoreResult.Saved(current)
             val updated = when (advanced) {

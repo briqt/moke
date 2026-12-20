@@ -94,6 +94,7 @@ fn host_plane(
                     Notice::Request { id, .. } => {
                         let (request, _) = port.host_request(id).await.unwrap().unwrap();
                         log.lock().unwrap().push(match &request {
+                            HostRequest::NetworkRevoked { .. } => "revoked".into(),
                             HostRequest::Storage { .. } => "store".into(),
                             HostRequest::Prepare => "prepare".to_string(),
                             HostRequest::Route { jump, .. } => format!("route {jump}"),

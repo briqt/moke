@@ -15,6 +15,7 @@ use tokio::{
 type Job = (StoreCall, oneshot::Sender<Result<StoreReply, StoreStatus>>);
 struct Fake(mpsc::UnboundedSender<Job>);
 impl host::Blobs for Fake {
+    async fn revoked(&self, _: String, _: u64) {}
     async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
         let (tx, rx) = oneshot::channel();
         self.0.send((call, tx)).unwrap();

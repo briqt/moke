@@ -18,6 +18,10 @@ use moke_kernel::{
 use std::sync::Arc;
 #[uniffi::remote(Enum)]
 pub enum HostRequest {
+    NetworkRevoked {
+        network: String,
+        epoch: u64,
+    },
     Storage {
         call: StoreCall,
     },

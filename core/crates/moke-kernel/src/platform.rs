@@ -32,6 +32,10 @@ use tokio::sync::{oneshot, watch};
 /// File requests serve the local files of a file owner.
 #[derive(Clone)]
 pub enum HostRequest {
+    NetworkRevoked {
+        network: String,
+        epoch: u64,
+    },
     Storage {
         call: StoreCall,
     },
@@ -191,6 +195,7 @@ impl HostRequest {
         matches!(
             (self, answer),
             (_, A::Failed | A::Failure { .. })
+                | (Self::NetworkRevoked { .. }, A::Done)
                 | (Self::Prepare, A::Commands { .. })
                 | (Self::Route { .. }, A::Route { .. })
                 | (Self::Gateway { .. }, A::Ticket { .. })

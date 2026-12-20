@@ -192,8 +192,8 @@ impl TmuxHub {
                 &scope,
                 stamp.as_deref() == Some(&scope.target_stamp) && scope.network_epoch == epoch,
             ),
-            NetworkInvalidated { network_id } => {
-                self.invalidate(&network_id);
+            NetworkInvalidated { network_id, before_epoch } => {
+                self.invalidate(&network_id, before_epoch);
                 true
             }
             Claim { step, route } => self.claim_step(&step, route.as_ref()),
@@ -339,13 +339,15 @@ impl TmuxHub {
         self.publish(scope);
         true
     }
-    fn invalidate(&mut self, network: &str) {
+    fn invalidate(&mut self, network: &str, before_epoch: Option<i64>) {
         let affected: Vec<_> = self
             .order
             .iter()
             .filter_map(|id| {
                 let c = &self.connections[id];
-                (c.reg.network_id.as_deref() == Some(network)).then(|| c.reg.clone())
+                (c.reg.network_id.as_deref() == Some(network)
+                    && before_epoch.is_none_or(|limit| c.reg.scope.network_epoch < limit))
+                    .then(|| c.reg.clone())
             })
             .collect();
         for reg in affected {

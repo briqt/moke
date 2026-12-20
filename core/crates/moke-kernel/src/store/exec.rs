@@ -84,6 +84,8 @@ pub(super) struct Executor<B> {
     commit: u64,
     resolving: JoinSet<(Block, StoreReply)>,
     parked: Vec<Message>,
+    notifications: JoinSet<(String, u64)>,
+    notifying: HashSet<String>,
 }
 
 impl<B: Blobs> Executor<B> {
@@ -97,6 +99,8 @@ impl<B: Blobs> Executor<B> {
             commit: 0,
             resolving: JoinSet::new(),
             parked: vec![],
+            notifications: JoinSet::new(),
+            notifying: HashSet::new(),
         }
     }
     pub(super) async fn run(
@@ -109,6 +113,14 @@ impl<B: Blobs> Executor<B> {
             tokio::select! {
                 biased;
                 _=stop.changed()=>break,
+                Some(done)=self.notifications.join_next(), if !self.notifications.is_empty()=>{
+                    let (network, epoch) = done.expect("network epoch delivery");
+                    self.notifying.remove(&network);
+                    let latest = self.cache.epochs[&network];
+                    if latest > epoch {
+                        self.notify_epoch(network,latest);
+                    }
+                }
                 Some(done)=self.resolving.join_next(), if !self.resolving.is_empty()=>{
                     let (name,reply)=done.expect("store resolution");
                     self.install(name,reply);
@@ -132,6 +144,7 @@ impl<B: Blobs> Executor<B> {
             }
         }
         self.resolving.shutdown().await;
+        self.notifications.shutdown().await;
         // The platform serializes sealing with every actual edit, including a
         // detached one whose reply was lost. No new root until it acknowledges.
         loop {
@@ -146,6 +159,18 @@ impl<B: Blobs> Executor<B> {
                 _ => tokio::time::sleep(Duration::from_millis(500)).await,
             }
         }
+    }
+    // Acknowledgements run independently of storage. A slow host needs only
+    // the highest pending epoch for each network, even if the caller retires.
+    fn notify_epoch(&mut self, network: String, epoch: u64) {
+        if !self.notifying.insert(network.clone()) {
+            return;
+        }
+        let backend = self.backend.clone();
+        self.notifications.spawn(async move {
+            backend.revoked(network.clone(), epoch).await;
+            (network, epoch)
+        });
     }
     async fn receive(&mut self, msg: Message) {
         match msg {
@@ -289,8 +314,10 @@ impl<B: Blobs> Executor<B> {
                 self.advance();
                 let epoch = self.cache.epochs.entry(network.clone()).or_default();
                 *epoch += 1;
+                let current = *epoch;
+                self.notify_epoch(network.clone(), current);
                 return StoreResult {
-                    epoch: Some(*epoch),
+                    epoch: Some(current),
                     ..StoreStatus::Saved.into()
                 };
             }

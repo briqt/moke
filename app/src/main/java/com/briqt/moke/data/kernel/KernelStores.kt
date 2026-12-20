@@ -6,7 +6,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Captures the binding together with the operation so a late observer cannot cross a rebind. */
-internal class KernelStores(private val host: KernelHost) {
+internal class KernelStores(
+    private val host: KernelHost,
+    private val updateEpoch: (String, Long) -> Unit,
+) {
     suspend fun submit(edit: StoreEdit): StoreResult {
         val (kernel, root, id) = withContext(NonCancellable) {
             host.admission { kernel, id ->
@@ -22,9 +25,13 @@ internal class KernelStores(private val host: KernelHost) {
         }
     }
 
+    private fun reflect(view: StoreView) {
+        for ((id, value) in view.epochs) updateEpoch(id, value.toLong())
+    }
+
     suspend fun view(vararg names: Block, wait: Boolean = false): StoreView? =
-        host.start().storeView(host.storeRoot, names.toList(), wait)
+        host.start().storeView(host.storeRoot, names.toList(), wait)?.also(::reflect)
 
     suspend fun refresh(name: Block): BlockView? =
-        host.start().storeRefresh(host.storeRoot, name)?.blocks?.singleOrNull()
+        host.start().storeRefresh(host.storeRoot, name)?.also(::reflect)?.blocks?.singleOrNull()
 }

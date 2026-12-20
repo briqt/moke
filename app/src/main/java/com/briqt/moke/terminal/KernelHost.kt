@@ -303,7 +303,11 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     trust.register(op, job.deadlineMs, job.request is HostRequest.Verify)
                     task.waiter.onCancel { trust.close(op) }
                 }
-                if (file) withContext(local) {
+                val revoked = job.request as? HostRequest.NetworkRevoked
+                if (revoked != null) {
+                    app.sessions.applyNetworkEpoch(revoked.network, revoked.epoch.toLong())
+                    HostAnswer.Done
+                } else if (file) withContext(local) {
                     val files = fileRequests ?: return@withContext HostAnswer.Failed
                     files.answer(item.source, op.serial, job) { task.handed = it }
                 } else if (call != null) {
@@ -641,7 +645,7 @@ internal class HostAttempt(
                 else -> true
             })
             return when (request) {
-                is HostRequest.Storage -> HostAnswer.Failed
+                is HostRequest.NetworkRevoked, is HostRequest.Storage -> HostAnswer.Failed
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
                     check(jump == null || validTailscaleSshRoute(jump, null, route.network))
