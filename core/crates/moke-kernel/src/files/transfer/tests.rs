@@ -58,6 +58,7 @@ enum Change {
     None,
     Swap,
     ShortOutput,
+    NewSource,
     Replace,
     Before,
     After,
@@ -116,6 +117,52 @@ impl Fixture {
             started: Instant::now(),
         }
     }
+    async fn upload_once(&self, change: Change) -> Row {
+        let (job, owner) = self.next(2);
+        let conn = connect_owned(&owner, &self.fs.connector(), &Stop::default())
+            .await
+            .unwrap();
+        let result = self
+            .drive(change, self.attempt(&job, &owner).upload(&*conn))
+            .await;
+        let result = result.map_err(|e| match e {
+            Error::Reason(reason) => reason,
+            Error::File(_) => Failure::Interrupted,
+        });
+        let observed = if matches!(result, Err(Failure::Result(ResultKind::NeedsConfirmation))) {
+            inspect(&*conn, "/item").await.unwrap()
+        } else {
+            None
+        };
+        settle(&self.files, &job.ticket, result, observed);
+        self.files.cancel(root(2));
+        assert!(self.files.drain(root(2)).await);
+        self.files.book.lock().unwrap().targets.exit(&job.ticket);
+        self.files.snapshot(1).unwrap().rows.remove(0)
+    }
+
+    async fn lose_first_reply(&self) {
+        fs::write(&self.path, b"aaaa").unwrap();
+        self.files
+            .enqueue(1, vec![(self.task(true), None)], None)
+            .unwrap();
+        self.fs.fail("write", reset());
+        let failed = self.upload_once(Change::None).await;
+        assert_eq!(failed.done, 0);
+        assert_eq!(failed.state, moke_domain::CheckpointState::Failed);
+        // The server applied the write despite the missing reply.
+        self.fs.file("/item", b"aaaa");
+    }
+
+    async fn approve_new_source(&self) {
+        self.lose_first_reply().await;
+        fs::write(&self.path, b"bbbb").unwrap();
+        self.files.retry(1, "id", None, None);
+        let conflict = self.upload_once(Change::NewSource).await;
+        let approval = conflict.restart.unwrap();
+        self.files.retry(1, "id", Some(approval), None);
+    }
+
     async fn drive<T>(&self, change: Change, work: impl Future<Output = T>) -> T {
         let port = &self.local.port;
         let serve = async {
@@ -134,7 +181,8 @@ impl Fixture {
                             assert_eq!(uri, given);
                             stats += 1;
                             let len = fs::metadata(&self.path).unwrap().len();
-                            let modified = if (change == Change::Before && stats == 2)
+                            let modified = if change == Change::NewSource
+                                || (change == Change::Before && stats == 2)
                                 || (change == Change::After && stats == 3)
                             {
                                 2
@@ -439,4 +487,36 @@ async fn a_timed_out_successor_does_not_release_the_original_writer() {
         f.attempt(&job, &owner).claim(key).await.unwrap();
     })
     .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_restart_cannot_replay_a_previous_source_version() {
+    bounded(async {
+        let f = Fixture::new();
+        f.approve_new_source().await;
+        f.fs.fail("write", reset());
+        let failed = f.upload_once(Change::NewSource).await;
+        assert_eq!(failed.state, moke_domain::CheckpointState::Failed);
+        assert_eq!(f.fs.calls("write"), 2);
+        assert_eq!(f.fs.calls("rename"), 0);
+        let truncations = f.fs.calls("set_len");
+        f.files.retry(1, "id", None, None);
+        let again = f.upload_once(Change::NewSource).await;
+        assert_eq!(
+            (f.fs.calls("set_len"), f.fs.calls("write"), again.state),
+            (truncations, 2, moke_domain::CheckpointState::Failed)
+        );
+        assert_eq!(
+            again.error,
+            Some(Failure::Result(ResultKind::NeedsConfirmation))
+        );
+        f.files.retry(1, "id", Some(again.restart.unwrap()), None);
+        assert_eq!(
+            f.upload_once(Change::NewSource).await.state,
+            moke_domain::CheckpointState::Done
+        );
+        assert_eq!(f.fs.calls("rename"), 1);
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"bbbb"));
+    })
+    .await;
 }

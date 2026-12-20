@@ -181,12 +181,19 @@ impl Queue {
         self.entries.push(entry);
         self.seq += 1;
     }
-    pub fn retry(&mut self, id: &str, restart: Option<u64>, stamp: Option<Stamp>, valid: bool) {
+    /// True only when an approved restart begins a new source version.
+    pub fn retry(
+        &mut self,
+        id: &str,
+        restart: Option<u64>,
+        stamp: Option<Stamp>,
+        valid: bool,
+    ) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.row.id == id) else {
-            return;
+            return false;
         };
         if !matches!(e.row.state, State::Failed | State::Cancelled) || e.row.restart != restart {
-            return;
+            return false;
         }
         if !valid {
             e.interrupt()
@@ -205,6 +212,7 @@ impl Queue {
             e.stamp = stamp;
         }
         self.seq += 1;
+        valid && restart.is_some()
     }
     pub fn claim(&mut self) -> Option<Job> {
         if self.stopped || self.entries.iter().any(|e| e.ticket.is_some()) {

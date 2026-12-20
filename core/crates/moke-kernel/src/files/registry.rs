@@ -247,7 +247,9 @@ impl Registry {
         let mut b = self.book.lock().unwrap();
         if b.queue.live(run) {
             let valid = b.allowed(stamp.as_ref());
-            b.queue.retry(task, restart, stamp, valid);
+            if b.queue.retry(task, restart, stamp, valid) {
+                b.targets.forget(run, task);
+            }
             self.notify();
         }
     }

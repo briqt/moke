@@ -269,12 +269,15 @@ impl Targets {
         }
         self.slots.retain(|(_, e)| e.holder.is_some() || e.dirty());
     }
+    /// End the source version on removal or restart. Preserve every hazard
+    /// until a replacement commits, including previously covered ranges.
     pub fn forget(&mut self, run: u64, task: &str) {
         for (_, e) in &mut self.slots {
             if e.task
                 .as_ref()
                 .is_some_and(|(r, id)| *r == run && id == task)
             {
+                e.task = None;
                 for b in &mut e.batches {
                     b.proof = None;
                     b.bytes = None
