@@ -8,6 +8,7 @@ use moke_kernel::files::{
     LocalRefusal,
     local::{CreateKind, HostFd, OpenMode},
 };
+use moke_kernel::network::bridge::{NetCall, NetReply};
 use moke_kernel::platform::{self, HostRequest};
 use moke_kernel::store::{NetworkCleanupResult, Prepared, StoreCall, StoreReply};
 use moke_kernel::{
@@ -80,6 +81,9 @@ pub enum HostRequest {
         ack: bool,
     },
     Transfer { call: TransferCall },
+    Net {
+        call: NetCall,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -176,6 +180,9 @@ pub enum HostAnswer {
         reason: LocalRefusal,
     },
     Settled { insert: bool },
+    Net {
+        reply: NetReply,
+    },
     Done,
     Failed,
     Failure {
@@ -276,6 +283,7 @@ impl HostAnswer {
             Self::Restored {rows,discarded,reset} => K::Restored {rows,discarded,reset},
             Self::Explained {text} => K::Explained {text},
             Self::WriteFailed {io} => K::WriteFailed {io},
+            Self::Net { reply } => K::Net { reply },
             Self::Done => K::Done,
             Self::Failed => K::Failed,
             Self::Failure { message, code } => K::Failure { message, code },

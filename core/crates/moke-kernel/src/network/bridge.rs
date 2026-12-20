@@ -7,7 +7,7 @@
 //! ledger reports how it ended through the call's settlement channel.
 
 use moke_domain::network::codes::{NetCode, NetError};
-use moke_domain::network::due::{Channel, Settlement, Verdict};
+use moke_domain::network::due::{Channel, Event, Settlement, Verdict};
 use std::fmt;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -169,8 +169,11 @@ pub enum NetReply {
     Done,
     /// Bridge output passed back unchanged, for the core to parse.
     Json(String),
-    Url(String),
+    /// A login URL, a resolved address or a dial error, unchanged.
+    Text(String),
     Count(u32),
+    /// The local port of an opened relay.
+    Port(u16),
     Exists(bool),
     Ids(Vec<String>),
     Dial {
@@ -195,11 +198,18 @@ pub enum NetAnswer {
     Failed,
 }
 
-/// The ledger's messages on a call's settlement channel. `Undelivered` and
-/// `Answer` are final; after `Overdue` exactly one `Answer` still follows.
+/// The messages on a call's settlement channel, in order: `Admitted` or
+/// `Refused` first; after `Admitted`, exactly one of `Undelivered` and
+/// `Answer` ends the request, and `Overdue` may come before an `Answer`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settle {
+    /// The ledger admitted the call as request `serial`.
+    Admitted,
+    /// The call was not admitted: certainly not executed.
+    Refused,
+    /// The request closed before the host took it: certainly not executed.
     Undelivered,
+    /// The deadline passed while the host held the request.
     Overdue,
     Answer(NetAnswer),
 }
@@ -213,19 +223,40 @@ pub struct Settled {
 }
 
 impl Settle {
-    /// The settlement the responsibility rules see. A success needs the
-    /// delivery verdict, which only the opening call's caller can give.
-    pub fn settlement(&self, verdict: Verdict) -> Settlement {
-        match self {
-            Self::Undelivered | Self::Answer(NetAnswer::Reply(NetReply::NotExecuted)) => {
-                Settlement::NotExecuted
-            }
+    /// How the request ended, for the responsibility rules. A success needs
+    /// the delivery verdict, which only the opening call's caller can give.
+    /// `None` for an admission.
+    pub fn settlement(&self, verdict: Verdict) -> Option<Settlement> {
+        Some(match self {
+            Self::Admitted => return None,
+            Self::Refused
+            | Self::Undelivered
+            | Self::Answer(NetAnswer::Reply(NetReply::NotExecuted)) => Settlement::NotExecuted,
             Self::Overdue => Settlement::Overdue,
             Self::Answer(NetAnswer::Failed) => Settlement::Failed,
             Self::Answer(NetAnswer::Reply(NetReply::Error { raw })) => {
                 Settlement::Error(error_code(raw))
             }
             Self::Answer(NetAnswer::Reply(_)) => Settlement::Done(verdict),
+        })
+    }
+
+    /// Whether this ends the request and frees its call slot.
+    pub fn final_for_request(&self) -> bool {
+        matches!(self, Self::Refused | Self::Undelivered | Self::Answer(_))
+    }
+}
+
+impl Settled {
+    /// The event this message is for the record it names. A refusal comes
+    /// before any request number.
+    pub fn event(&self, verdict: Verdict) -> Event {
+        match self.settle.settlement(verdict) {
+            None => Event::Sent(self.serial),
+            Some(how) => Event::Settle {
+                serial: (self.settle != Settle::Refused).then_some(self.serial),
+                how,
+            },
         }
     }
 }
@@ -243,15 +274,15 @@ pub enum Refused {
 }
 
 /// The way into the bridge. Production sends permission requests on the
-/// network root through the ledger; tests use a fake. `submit` registers
-/// the call under the responsibility record `due` before it can be answered
-/// and returns its request number; every later message for it arrives on
-/// `settle`.
+/// network root through the ledger; tests use a fake. `submit` hands the
+/// call over under the responsibility record `due`, which exists before the
+/// call can be answered; its admission and every later message about it
+/// arrive on `settle`, in order. An error means it was certainly not sent.
 pub trait NetBridge: Send + Sync + 'static {
     fn submit(
         &self,
         due: u64,
         call: NetCall,
         settle: mpsc::UnboundedSender<Settled>,
-    ) -> Result<u64, Refused>;
+    ) -> Result<(), Refused>;
 }

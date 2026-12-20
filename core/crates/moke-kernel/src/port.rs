@@ -229,6 +229,7 @@ impl Port {
                     Pending {
                         request,
                         sink: Some(sink),
+                        settle: None,
                     },
                     now,
                 )?;

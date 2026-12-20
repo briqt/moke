@@ -41,6 +41,7 @@ pub use host_form::*;
 pub use host_trust::*;
 pub use kernel::*;
 pub use lists::*;
+pub use network::*;
 pub use preview::*;
 pub use restore::*;
 pub use route::*;

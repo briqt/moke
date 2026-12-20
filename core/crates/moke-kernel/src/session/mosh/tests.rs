@@ -1458,6 +1458,7 @@ mod approval {
                 let filler = Pending {
                     request: HostRequest::Prepare,
                     sink: None,
+                    settle: None,
                 };
                 l.request(op(1), filler, now)
             })

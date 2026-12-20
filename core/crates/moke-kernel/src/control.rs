@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reliable, single-consumer delivery. No I/O runs during a transition.
+use crate::network::bridge::{NetAnswer, Settle, Settled};
 use crate::platform::{HostAnswer, HostRequest, Pending};
 use crate::{executor::Phase, projection::Views};
 use std::{
@@ -375,8 +376,29 @@ impl Ledger {
         let Some(report) = value.report() else {
             return Decision::Invalid;
         };
+        let first = e.report.is_none();
         let sink = call.sink.take();
         let decision = self.reply(id, report);
+        // A network request takes its first recorded answer, closed or not,
+        // as its one final settlement.
+        let settle = self
+            .entries
+            .get_mut(&id.owner)
+            .filter(|e| first && e.report.is_some())
+            .and_then(|e| e.call.as_mut())
+            .and_then(|c| c.settle.take());
+        if let Some((due, to)) = settle {
+            let answer = match value {
+                HostAnswer::Net { reply } => NetAnswer::Reply(reply),
+                _ => NetAnswer::Failed,
+            };
+            let _ = to.send(Settled {
+                due,
+                serial: id.owner.serial,
+                settle: Settle::Answer(answer),
+            });
+            return decision;
+        }
         if decision == Decision::Accepted
             && let Some(tx) = sink
         {
@@ -471,11 +493,28 @@ impl Ledger {
         }
         if e.outcome == Outcome::Pending {
             e.outcome = reason;
-            if e.executing() {
+            let executing = e.executing();
+            if executing {
                 self.waiting.push_back(Notice::Interrupt { id: e.id });
             } else {
                 self.waiting
                     .retain(|n| !matches!(n,Notice::Request{id,..} if id.owner==op));
+            }
+            // Removing an undelivered request proves it never ran; a
+            // delivered one still owes its answer.
+            if let Some(call) = &mut e.call {
+                let settle = if executing {
+                    call.settle.clone().map(|to| (to, Settle::Overdue))
+                } else {
+                    call.settle.take().map(|to| (to, Settle::Undelivered))
+                };
+                if let Some(((due, to), settle)) = settle {
+                    let _ = to.send(Settled {
+                        due,
+                        serial: op.serial,
+                        settle,
+                    });
+                }
             }
             self.waiting.push_back(Notice::Result {
                 op,
@@ -807,6 +846,7 @@ mod tests {
             let call = Pending {
                 request: HostRequest::RelayOpen { target: "t".into() },
                 sink: None,
+                settle: None,
             };
             let op = l.request(OP, call, Duration::ZERO).unwrap();
             let id = drain(l)

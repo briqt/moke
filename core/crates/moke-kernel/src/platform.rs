@@ -30,7 +30,8 @@ use tokio::sync::{oneshot, watch};
 /// `Gateway`, `Diagnostic`) serve every link. `Verify`, `Authenticate`,
 /// `Banner` and `Authenticated` serve one secure shell hop. `Resolve`,
 /// `RelayOpen` and `RelayStart` serve a datagram link through a network.
-/// File requests serve the local files of a file owner.
+/// File requests serve the local files of a file owner. `Net` calls the
+/// network bridge or the local identity files for the network runtime.
 #[derive(Clone)]
 pub enum HostRequest {
     NetworkCancelLogin { id: String, operation: u64 },
@@ -111,6 +112,9 @@ pub enum HostRequest {
         ack: bool,
     },
     Transfer { call: TransferCall },
+    Net {
+        call: crate::network::bridge::NetCall,
+    },
 }
 
 #[allow(
@@ -187,6 +191,9 @@ pub enum HostAnswer {
         reason: LocalRefusal,
     },
     Settled { insert: bool },
+    Net {
+        reply: crate::network::bridge::NetReply,
+    },
     Done,
     Failed,
     Failure {
@@ -236,10 +243,12 @@ impl HostRequest {
                 | (Self::FileStat { .. }, A::Stat { .. } | A::Refused { .. })
                 | (Self::AttachSettle, A::Settled { .. })
                 | (Self::FileFinish { .. }, A::Done | A::Refused { .. })
+                | (Self::Net { .. }, A::Net { .. })
         )
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
+            Self::Net { call } => return call.timeout(),
             Self::Storage { .. } | Self::NetworkCleanup { .. } | Self::Transfer { .. } => 60,
             Self::Verify { .. } => 150,
             Self::AttachSettle => 60,
@@ -291,7 +300,16 @@ impl HostAnswer {
 pub(crate) struct Pending {
     pub request: HostRequest,
     pub sink: Option<oneshot::Sender<HostAnswer>>,
+    /// A network request reports how it ends here, under its responsibility
+    /// record, instead of through `sink`.
+    pub settle: Option<SettleTo>,
 }
+
+/// A responsibility record and the channel its settlements go to.
+pub(crate) type SettleTo = (
+    u64,
+    tokio::sync::mpsc::UnboundedSender<crate::network::bridge::Settled>,
+);
 
 /// Owned by the caller until a ticket is transferred to the socket.
 pub(crate) struct Child {
