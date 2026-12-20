@@ -174,6 +174,29 @@ impl Fixture {
             _live: tx,
         }
     }
+    fn verified_write(&self) -> StoreEdit {
+        let (_, host) = super::super::tests::route_cache();
+        let request = id(1 << 63);
+        self.flow.port.gates.register(
+            request,
+            Proof {
+                target: Arc::new(moke_domain::EffectiveTarget {
+                    host,
+                    jump: None,
+                    network: None,
+                }),
+                epoch: 0,
+                jump: false,
+                fingerprint: "current".into(),
+                deadline: Duration::from_secs(150),
+            },
+        );
+        StoreEdit::TrustSet {
+            key: ":22".into(),
+            expected: None,
+            waiter: Some(request.serial),
+        }
+    }
     async fn preview(&mut self) {
         let (r, ()) = tokio::join!(
             self.flow
@@ -510,28 +533,8 @@ async fn preview_never_parks_behind_a_handshake_write() {
             [(Block::Hosts, json!([{"id":"h","persistence":"TMUX"}]))],
             json!({}),
         );
-        let (_, host) = super::super::tests::route_cache();
-        let request = id(1 << 63);
-        f.flow.port.gates.register(
-            request,
-            Proof {
-                target: Arc::new(moke_domain::EffectiveTarget {
-                    host,
-                    jump: None,
-                    network: None,
-                }),
-                epoch: 0,
-                jump: false,
-                fingerprint: "current".into(),
-                deadline: Duration::from_secs(150),
-            },
-        );
+        let edit = f.verified_write();
         let store = &f.flow.store;
-        let edit = StoreEdit::TrustSet {
-            key: ":22".into(),
-            expected: None,
-            waiter: Some(request.serial),
-        };
         assert_eq!(store.submit(id(1), id(3), edit), Admission::Accepted);
         let resolve = f.resolve.recv().await.unwrap();
         assert_eq!(
@@ -714,29 +717,9 @@ async fn busy_returns_only_the_steps_committed_before_the_interruption() {
             f.preview().await;
             let disk = f.flow.backend.disk.clone();
             if at == "hosts" {
-                let (_, host) = super::super::tests::route_cache();
-                let request = id(1 << 63);
-                f.flow.port.gates.register(
-                    request,
-                    Proof {
-                        target: Arc::new(moke_domain::EffectiveTarget {
-                            host,
-                            jump: None,
-                            network: None,
-                        }),
-                        epoch: 0,
-                        jump: false,
-                        fingerprint: "current".into(),
-                        deadline: Duration::from_secs(150),
-                    },
-                );
+                let verify = f.verified_write();
                 let store = f.flow.store.clone();
                 disk.lock().unwrap().after_keys = Some(Box::new(move || {
-                    let verify = StoreEdit::TrustSet {
-                        key: ":22".into(),
-                        expected: None,
-                        waiter: Some(request.serial),
-                    };
                     assert_eq!(store.submit(id(1), id(3), verify), Admission::Accepted);
                 }));
             } else {
@@ -894,4 +877,93 @@ async fn session_guards_clear_credentials_and_share_the_expected_write_buffer() 
     })
     .await
     .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_keeps_each_confirmed_cleanup_before_the_network_list_commit() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        // Interrupt the final list read, preparation of the next identity,
+        // or the list read after both cleanups. Also check normal completion.
+        for (total, interrupt_after) in [(1, 1), (2, 1), (2, 2), (2, 0)] {
+            let mut rows = vec![
+                json!({"id":"a","name":"A","kind":"TAILSCALE","revision":4}),
+                json!({"id":"b","name":"B","kind":"TAILSCALE","revision":4}),
+            ];
+            rows.truncate(total);
+            let mut f = Fixture::new(
+                [
+                    (Block::Hosts, json!([{"id":"h","persistence":"TMUX"}])),
+                    (Block::Networks, json!(rows)),
+                ],
+                json!({"keys":[{"id":"k","name":"K","privateKeyPem":"material"}]}),
+            );
+            f.preview().await;
+            let store = &f.flow.store;
+            let verify = f.verified_write();
+            let count = if interrupt_after == 0 {
+                total
+            } else {
+                interrupt_after
+            };
+            let cleared = &["a", "b"][..count];
+            let (result, pending) = tokio::join!(
+                f.flow.backup(apply(), &mut f.session, Serial::default()),
+                async {
+                    for (i, expected) in cleared.iter().enumerate() {
+                        let (network, reply) = f.cleanup.recv().await.unwrap();
+                        assert_eq!(&network, expected);
+                        let done = NetworkCleanupResult::Cleared { logged_out: true };
+                        if i + 1 == interrupt_after {
+                            assert_eq!(store.submit(id(1), id(3), verify), Admission::Accepted);
+                            let resolve = f.resolve.recv().await.unwrap();
+                            assert_eq!(
+                                store.result(id(1), id(3)).await.unwrap().status,
+                                StoreStatus::Unavailable
+                            );
+                            reply.send(done).unwrap();
+                            return Some(resolve);
+                        }
+                        reply.send(done).unwrap();
+                    }
+                    None
+                }
+            );
+            let result = result.unwrap();
+            let report = json_value(&result.value.unwrap()).unwrap();
+            let steps = &report["steps"];
+            let network = &steps["networks"];
+            if let Some(resolve) = pending {
+                assert_eq!(result.status, StoreStatus::Busy);
+                assert_eq!(report["abortedAt"], "networks");
+                assert_eq!(network["step"], "Partial");
+                assert_eq!(network["clearedIdentities"], json!(cleared));
+                assert_eq!(network["listCommitConfirmed"], false);
+                assert_eq!(steps.as_object().unwrap().len(), 1);
+                let stored = f.flow.backend.disk.lock().unwrap().docs[&Block::Networks].clone();
+                assert_eq!(stored.as_array().unwrap().len(), total);
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(stored[i]["id"], row["id"]);
+                    assert_eq!(stored[i]["revision"], if i < count { 5 } else { 4 });
+                }
+                assert!(f.cleanup.try_recv().is_err());
+                assert!(f.calls.try_recv().is_err());
+                resolve.send(()).unwrap();
+                store
+                    .view(id(1), vec![Block::Trust], true, false)
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(result.status, StoreStatus::Saved);
+                assert_eq!(network, &json!({"step":"Committed","reason":null}));
+                assert_eq!(steps["keys"]["step"], "Committed");
+                assert_eq!(
+                    f.flow.backend.disk.lock().unwrap().docs[&Block::Networks],
+                    json!([])
+                );
+            }
+            f.finish().await;
+        }
+    })
+    .await
+    .unwrap();
 }

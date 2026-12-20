@@ -343,10 +343,15 @@ impl<B: Blobs> Flow<B> {
         Ok(view)
     }
 
-    pub(super) async fn network(
+    async fn network(&self, expected: RouteNetwork, intent: Intent) -> Result<StoreResult> {
+        self.network_with_cleanup(expected, intent, |_| {}).await
+    }
+
+    pub(super) async fn network_with_cleanup(
         &self,
         expected: RouteNetwork,
         intent: Intent,
+        on_cleared: impl FnOnce(&str),
     ) -> Result<StoreResult> {
         let id = expected.id.as_str();
         if id.is_empty() {
@@ -460,12 +465,18 @@ impl<B: Blobs> Flow<B> {
         else {
             return Err(StoreStatus::Io);
         };
-        let current = self.check(&row, epoch).await?;
-        result.cleanup = Some(reply);
-        if !matches!(
+        let cleared = matches!(
             reply,
             NetworkCleanupResult::Cleared { .. } | NetworkCleanupResult::Absent
-        ) {
+        );
+        // The identity is gone even if the next check cannot run. This
+        // notification is not authority to change the network list.
+        if cleared {
+            on_cleared(id);
+        }
+        let current = self.check(&row, epoch).await?;
+        result.cleanup = Some(reply);
+        if !cleared {
             result.status = StoreStatus::Io;
             return Ok(result);
         }

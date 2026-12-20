@@ -581,10 +581,19 @@ struct RestoreProgress {
     steps: Value,
     at: &'static str,
     language_changed: bool,
+    cleared_identities: Vec<String>,
 }
 
 impl RestoreProgress {
-    fn busy(self) -> StoreResult {
+    fn busy(mut self) -> StoreResult {
+        // Once the network step returns normally its final grade takes precedence.
+        if self.at == "networks" && !self.cleared_identities.is_empty() {
+            self.steps["networks"] = json!({
+                "step":"Partial", "reason":"Cleanup",
+                "clearedIdentities":self.cleared_identities,
+                "listCommitConfirmed":false
+            });
+        }
         StoreResult {
             status: StoreStatus::Busy,
             ..output(json!({"steps":self.steps,"abortedAt":self.at,
@@ -619,6 +628,7 @@ impl<B: Blobs> Flow<B> {
             steps: json!({}),
             at: "preflight",
             language_changed: false,
+            cleared_identities: Vec::new(),
         };
         let stale = match self.apply_steps(file, plan, gates, &mut progress).await {
             Err(StoreStatus::Busy) => return Ok(progress.busy()),
@@ -667,7 +677,8 @@ impl<B: Blobs> Flow<B> {
             let outcome = if stale {
                 skip()
             } else {
-                self.restore_networks(plan, p, gates).await
+                self.restore_networks(plan, p, gates, &mut progress.cleared_identities)
+                    .await
             };
             progress.record(progress.at, outcome)?;
         }
@@ -765,36 +776,34 @@ impl<B: Blobs> Flow<B> {
         plan: &Preview,
         p: &RestoreNetworkPlan,
         gates: Serial,
+        cleared: &mut Vec<String>,
     ) -> Result<Outcome> {
         let removed = p.removed.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
         let mut proofs = HashMap::new();
         let mut failed = vec![];
-        let mut cleared = false;
-        let stale = |changed| Ok(grade(changed, Some(StepReason::Stale)));
+        let stale = |ids: &[String]| Ok(grade(!ids.is_empty(), Some(StepReason::Stale)));
         for n in p.identity_reset.iter().chain(&p.removed) {
             let gate = gates.gate(&n.id);
             let result = {
                 let _guard = tokio::select! {biased;_=self.stopped()=>return Err(StoreStatus::Cancelled),g=gate.lock()=>g};
-                self.network(
+                self.network_with_cleanup(
                     route_network(n),
                     Intent::Logout(Some(bytes(json!(fields_of(n))))),
+                    |id| cleared.push(id.to_owned()),
                 )
                 .await
             };
             match result {
                 Ok(r) => {
-                    if matches!(
-                        r.cleanup,
-                        Some(NetworkCleanupResult::Cleared { .. } | NetworkCleanupResult::Absent)
-                    ) {
-                        cleared = true;
-                    } else {
+                    if r.status != StoreStatus::Saved {
                         failed.push(n.id.clone());
                     }
                     proofs.insert(n.id.clone(), r.prepared.ok_or(StoreStatus::Io)?);
                 }
                 Err(StoreStatus::Missing) if removed.contains(&n.id) => {}
-                Err(StoreStatus::Missing | StoreStatus::Conflict) => return stale(cleared),
+                Err(StoreStatus::Missing | StoreStatus::Conflict) => {
+                    return stale(cleared);
+                }
                 Err(e @ (StoreStatus::Busy | StoreStatus::Cancelled)) => return Err(e),
                 Err(StoreStatus::Unknown) => {
                     self.read_backup(&[Block::Networks, Block::Hosts], false)
@@ -849,7 +858,7 @@ impl<B: Blobs> Flow<B> {
             .write_restore(&v, Block::Networks, rows_value(&next), checked)
             .await
         {
-            Ok(written) => Ok(grade(written || cleared, reason)),
+            Ok(written) => Ok(grade(written || !cleared.is_empty(), reason)),
             Err(StoreStatus::Conflict) => stale(cleared),
             Err(e) => Err(e),
         }
