@@ -27,7 +27,12 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.AttachResult
 import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.terminal.KernelScreen
+import com.briqt.moke.terminal.KernelTerminal
+import com.briqt.moke.terminal.TerminalAlerts
+import com.termux.terminal.TerminalSessionClient
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.TerminalContext
 import com.briqt.moke.data.Route
@@ -113,7 +118,10 @@ class AttachmentInsertionTest {
     private val controller = TerminalController(app)
     private val transport = RecordingTerminal(app)
     private val session = TerminalSession(transport, 2000, controller, transport)
-    private fun target(host: Host = Host(), persistent: Boolean = true) = TermSession(
+    private fun target(
+        host: Host = Host(), persistent: Boolean = true,
+        session: TerminalSession = this.session, transport: KernelTerminal = this.transport,
+    ) = TermSession(
         id = "s", host = host.summary(), keepAliveEligible = persistent, controller = controller, session = session, transport = transport,
         jumpHost = null, network = null, scopeKey = TmuxScope("host", "session"), tmuxIntent = TmuxIntent.None,
         title = MutableStateFlow(""), baseTitleState = MutableStateFlow(""), customTitle = MutableStateFlow(null),
@@ -136,6 +144,89 @@ class AttachmentInsertionTest {
 
     @Test(timeout = 30_000)
     fun closingWithAnEnqueuedBarrierSettlesOnceWithoutInserting() = settleWithPump(close = true)
+
+    @Test(timeout = 30_000)
+    fun backgroundAfterQueueingTheBarrierLeavesAManualReceipt() = changeAfterBarrier { TerminalAlerts.onAppStopped() }
+
+    @Test(timeout = 30_000)
+    fun returningToTheSameSessionCannotRestoreTheVisibleEpoch() = changeAfterBarrier {
+        TerminalAlerts.visibleSessionId = null
+        TerminalAlerts.visibleSessionId = it.id
+    }
+
+    @Test(timeout = 30_000)
+    fun typingAfterQueueingTheBarrierLeavesAManualReceipt() = changeAfterBarrier { it.noteUserInput() }
+
+    private fun changeAfterBarrier(change: (TermSession) -> Unit): Unit = runBlocking {
+        val application = app as MokeApplication
+        val access = application.connectionAccess
+        val attempt = HostAttempt(application, access, access.bind(Route.Ok(ts.host, null, null))) {}
+        val terminal = PreviewTransport(application)
+        val client = object : TerminalSessionClient by controller {
+            override fun engineSessionId() = ts.id
+            override fun activeTerminalId() = TerminalAlerts.visibleSessionId
+            override fun observeTerminalVisibility(callback: Runnable?) = controller.observeTerminalVisibility(callback)
+            override fun terminalVisible() = TerminalAlerts.appVisible
+        }
+        val local = TerminalSession(terminal, 200, client, terminal)
+        val live = target(session = local, transport = terminal)
+        val uploads = AttachmentUploads(app, scope) { it === live }
+        val paused = CompletableDeferred<Unit>()
+        val queued = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        suspend fun until(ready: () -> Boolean) = withTimeout(10_000) {
+            while (!ready()) {
+                shadowOf(Looper.getMainLooper()).idle()
+                yield()
+            }
+        }
+        try {
+            TerminalAlerts.onAppStarted()
+            TerminalAlerts.visibleSessionId = live.id
+            local.updateSize(40, 10, 8, 16)
+            val screen = local.emulator as KernelScreen
+            screen.viewport(1, 0, 0f)
+            val expected = screen.context()
+            assertTrue(expected.visible)
+            assertTrue(terminal.dispatch {
+                paused.complete(Unit)
+                withTimeout(15_000) { release.await() }
+            })
+            until { paused.isCompleted }
+            val uri = Uri.parse("content://files/document")
+            shadowOf(app.packageManager).addOrUpdateProvider(ProviderInfo().apply {
+                authority = uri.authority
+                packageName = "documents"
+                name = "documents.Provider"
+            })
+            uploads.uploaderForTest = { _, _, batch ->
+                attempt.attachmentBarrier = {
+                    checkNotNull(uploads.barrier(live, batch) {}).also { queued.complete(Unit) }
+                }
+                val answer = attempt.settleAttachment(TailscaleSshAuth.Owner())
+                AttachResult.Uploaded("/dir", listOf("/dir/file"), answer.insert)
+            }
+            assertTrue(uploads.start(live, listOf(uri)))
+            until { queued.isCompleted }
+            // Hold the next context behind the barrier until the host has answered.
+            assertTrue(terminal.dispatch { withTimeout(15_000) { resume.await() } })
+            change(live)
+            assertTrue(screen.context() != expected)
+            release.complete(Unit)
+            until { live.attachments.value is AttachmentStatus.Uploaded }
+            assertEquals(false, (live.attachments.value as AttachmentStatus.Uploaded).inserted)
+        } finally {
+            release.complete(Unit)
+            resume.complete(Unit)
+            uploads.forget(live.id)
+            terminal.close()
+            local.dispose()
+            TerminalAlerts.visibleSessionId = null
+            TerminalAlerts.resetVisibilityForTest()
+            finishTerminalApplication()
+        }
+    }
 
     private fun settleWithPump(close: Boolean): Unit = runBlocking {
         val application = app as MokeApplication
@@ -164,7 +255,7 @@ class AttachmentInsertionTest {
             until { paused.isCompleted }
             assertTrue(terminal.dispatch { it.changeContext(expected.copy(visible = false, epoch = 2), 0u) })
             attempt.attachmentBarrier = {
-                terminal.barrier().also { queued.complete(Unit) }
+                AttachmentBarrier(checkNotNull(terminal.barrier())) { true }.also { queued.complete(Unit) }
             }
             val result = async(Dispatchers.Default) {
                 attempt.settleAttachment(TailscaleSshAuth.Owner()).also { answers++ }

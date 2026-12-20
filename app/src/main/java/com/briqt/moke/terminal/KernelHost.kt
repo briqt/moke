@@ -10,6 +10,7 @@ import com.briqt.moke.net.DialTicket
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkException
 import com.briqt.moke.net.routeUnavailable
+import com.briqt.moke.terminal.attach.AttachmentBarrier
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -572,7 +573,7 @@ internal class HostAttempt(
     /** Set before publishing a file owner. Terminal dials have no file root. */
     internal var fileRoot: String? = null
     internal val cleanupFailed = AtomicBoolean()
-    internal var attachmentBarrier: (() -> Deferred<Boolean>?)? = null
+    internal var attachmentBarrier: (() -> AttachmentBarrier?)? = null
 
     /** The control reader never waits for the terminal pump. Interrupt, close and pump exit all
      * settle this one request, even when the command it waits for never runs. */
@@ -581,14 +582,15 @@ internal class HostAttempt(
         val unregister = owner.onCancel(waiter::cancel)
         val release = waiter.onCancel { interrupted.complete(Unit) }
         return try {
-            val gate = withContext(Dispatchers.Main.immediate) {
-                if (waiter.isCancelled) null else attachmentBarrier?.invoke()
+            withContext(Dispatchers.Main.immediate) {
+                val barrier = if (waiter.isCancelled) null else attachmentBarrier?.invoke()
+                val passed = barrier != null && kotlinx.coroutines.selects.select {
+                    interrupted.onAwait { false }
+                    barrier.gate.onAwait { it }
+                }
+                // A later context command may still be waiting behind this barrier.
+                HostAnswer.Settled(passed && !waiter.isCancelled && barrier.current())
             }
-            val passed = gate != null && kotlinx.coroutines.selects.select {
-                interrupted.onAwait { false }
-                gate.onAwait { it }
-            }
-            HostAnswer.Settled(passed && !waiter.isCancelled)
         } catch (_: Exception) {
             HostAnswer.Settled(false)
         } finally {

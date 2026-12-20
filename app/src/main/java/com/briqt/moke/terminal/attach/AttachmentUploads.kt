@@ -57,8 +57,8 @@ sealed interface AttachmentStatus {
  * Uploads pasted or shared files to the session's host, under `/tmp/moke-<user>/`, then inserts their
  * paths without a newline when the session is still exactly where the user left it.
  *
- * One batch per session at a time, and a batch is all or nothing: if any file fails, the files it already
- * wrote are removed, so a retry never leaves numbered copies behind. Each batch opens its own SFTP
+ * One batch per session at a time. A failed batch returns no paths and attempts to remove files
+ * whose directory and ownership can still be verified. Each batch opens its own SFTP
  * connection bound to the session's route and network epoch, so SSH, mosh and SSH-instead-of-mosh sessions
  * behave the same; Telnet has no upload.
  */
@@ -277,6 +277,17 @@ class AttachmentUploads(
             TerminalAlerts.lastBackgroundedAtElapsedMs == batch.background &&
             batch.input != null && ts.attachmentInput() == batch.input
 
+    internal fun barrier(ts: TermSession, batch: Batch, withdraw: () -> Unit): AttachmentBarrier? {
+        val terminal = ts.transport as? KernelTerminal ?: return null
+        val expected = batch.expected ?: return null
+        fun eligible() = batch.session != null && terminal.root == batch.session && current(ts, batch) &&
+            (ts.session.emulator as? KernelScreen)?.context() == expected
+        if (!eligible()) return null
+        val gate = terminal.barrier() ?: return null
+        batch.withdraw = withdraw
+        return AttachmentBarrier(gate, ::eligible)
+    }
+
     private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): AttachResult.Uploaded {
         if (attachmentDirectory(ts.host.username) == null) throw AttachmentProblem(R.string.attach_missing_user)
         val described = uris.map {
@@ -293,12 +304,7 @@ class AttachmentUploads(
         return uploadAttachments(
             appContext as MokeApplication, Route.Ok(ts.host, ts.jumpHost, ts.network), ts.scopeKey.networkEpoch,
             batch.session, sources, batch.expected,
-            barrier = { withdraw ->
-                val terminal = ts.transport as? KernelTerminal
-                if (terminal != null && terminal.root == batch.session && current(ts, batch)) {
-                    terminal.barrier()?.also { batch.withdraw = withdraw }
-                } else null
-            },
+            barrier = { withdraw -> barrier(ts, batch, withdraw) },
         ) { bytes ->
             batch.reportProgress(scope, AttachmentStatus.Uploading(sources.size, bytes, total), ts.attachments) { batches[ts.id] }
         }

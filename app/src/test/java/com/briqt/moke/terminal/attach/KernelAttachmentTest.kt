@@ -171,7 +171,7 @@ class KernelAttachmentTest {
                         uploadAttachments(app, route, 0, root,
                             listOf(AttachSource(file.path, "$tag.txt", "text/plain", "file")), expected,
                             barrier = {
-                                checkNotNull(terminal.barrier()).also { queued.complete(Unit) }
+                                AttachmentBarrier(checkNotNull(terminal.barrier())) { true }.also { queued.complete(Unit) }
                             }) {}
                     }
                     until("source requested") { opening.isCompleted }
@@ -201,7 +201,7 @@ class KernelAttachmentTest {
                     val same = async(Dispatchers.IO) {
                         uploadAttachments(app, route, 0, root,
                             listOf(AttachSource(file.path, "$tag.txt", "text/plain", "file")), current,
-                            barrier = { terminal.barrier() }) {}
+                            barrier = { AttachmentBarrier(checkNotNull(terminal.barrier())) { true } }) {}
                     }
                     until("unchanged batch") { same.isCompleted }
                     val inserted = same.await()

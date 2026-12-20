@@ -26,6 +26,8 @@ import kotlinx.coroutines.withContext
 
 internal class AttachmentProblem(val text: Int, val directory: String? = null) : Exception()
 
+internal class AttachmentBarrier(val gate: Deferred<Boolean>, val current: () -> Boolean)
+
 /** A fresh owner and a separate connection for each batch. The application owns cleanup. */
 internal suspend fun uploadAttachments(
     app: MokeApplication,
@@ -34,7 +36,7 @@ internal suspend fun uploadAttachments(
     session: OperationId?,
     sources: List<AttachSource>,
     insert: TerminalContext? = null,
-    barrier: ((withdraw: () -> Unit) -> Deferred<Boolean>?)? = null,
+    barrier: ((withdraw: () -> Unit) -> AttachmentBarrier?)? = null,
     progress: (Long) -> Unit,
 ): AttachResult.Uploaded {
     val host = app.kernelHost
