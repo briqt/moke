@@ -36,6 +36,9 @@ pub enum NetCode {
     ControlChanged,
     /// The operation is no longer current.
     Cancelled,
+    /// The stored network or route no longer matches what the operation was
+    /// authorized with.
+    RouteChanged,
 }
 
 /// What a failure asks the user to do.
@@ -51,7 +54,7 @@ pub enum Recovery {
 use NetCode::*;
 use Recovery::*;
 
-const TABLE: [(NetCode, &str, Option<Recovery>); 24] = [
+const TABLE: [(NetCode, &str, Option<Recovery>); 25] = [
     (InvalidArgument, "INVALID_ARGUMENT", Some(EditNetwork)),
     (NotInitialized, "NOT_INITIALIZED", Some(Retry)),
     (NotStarted, "NOT_STARTED", Some(Retry)),
@@ -76,6 +79,7 @@ const TABLE: [(NetCode, &str, Option<Recovery>); 24] = [
     (Internal, "INTERNAL", Some(Retry)),
     (ControlChanged, "CONTROL_CHANGED", Some(EditNetwork)),
     (Cancelled, "CANCELLED", None),
+    (RouteChanged, "ROUTE_CHANGED", Some(EditHost)),
 ];
 
 impl NetCode {

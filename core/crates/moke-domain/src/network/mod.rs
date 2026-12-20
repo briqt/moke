@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Network rules without I/O: control server addresses, error codes,
-//! device listings and generated device names.
+//! device listings, generated device names, the per-network state machine,
+//! responsibility records and retirement.
 
 pub mod codes;
 pub mod devices;
+pub mod due;
+pub mod machine;
 pub mod names;
+pub mod retire;
 pub mod url;
 
 use serde_json::Value;

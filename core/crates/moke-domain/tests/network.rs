@@ -1,9 +1,11 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Network rules against samples frozen from the platform implementation
-//! they replace: the URI parser and form check, the error recovery table,
-//! the device listing and the generated device name.
+//! Network rules. U1–U3 hold the address, code, device and name rules to
+//! samples frozen from the platform implementation they replace. U4 holds
+//! the network state machine, responsibility records, outcome classes,
+//! retirement and login rules to their frozen transition tables: one row
+//! per transition or per sequence of events.
 
 use moke_domain::control_url_has_private_parts;
 use moke_domain::network::codes::{NetCode, NetError, Recovery};
@@ -85,6 +87,12 @@ fn every_code_has_one_recovery_and_retry_rule() {
         assert_eq!(parsed.shown().as_str(), shown, "{line}");
     }
     assert_eq!(NetCode::Limit.shown(), NetCode::Busy);
+    // Made only by the kernel, so absent from the platform samples; it is
+    // handled like a route that is no longer available.
+    let route = NetCode::parse("ROUTE_CHANGED");
+    assert_eq!(route.as_str(), "ROUTE_CHANGED");
+    assert_eq!(route.recovery(), Some(Recovery::EditHost));
+    assert!(!route.retryable());
     for row in json_rows(include_str!("fixtures/network/errors.jsonl")) {
         let error = NetError::parse(row["message"].as_str().unwrap());
         assert_eq!(
@@ -123,5 +131,1499 @@ fn device_listings_and_generated_names_match_the_samples() {
         let name = default_device_name(row["model"].as_str().unwrap());
         assert_eq!(name, row["name"], "{row}");
         assert!(name.len() <= DEVICE_NAME_BYTES, "{row}");
+    }
+}
+
+// ---- U4: state machine, responsibility records, outcomes, retirement, login ----
+
+use moke_domain::network::due::{
+    self, Action, Channel, Event, Kind, Quota, Record, Settlement, Stage, Verdict,
+};
+use moke_domain::network::machine::{
+    self, Candidate, Check, Gate, LoginStep, LogoutEnd, Machine, Marker, NetKind, NodeState,
+    NodeStatus, Phase, Prepared, Ready, Sample, Start, Stop,
+};
+use moke_domain::network::retire::{Outcome, Step};
+use std::time::Duration;
+
+const NOW: i64 = 1_000;
+const fn status(state: NodeState, self_expired: bool, key_expiry: i64, ever: bool) -> NodeStatus {
+    NodeStatus {
+        state,
+        self_expired,
+        key_expiry,
+        ever_logged_in: ever,
+        identified: ever,
+    }
+}
+const RUNNING: NodeStatus = status(NodeState::Running, false, 0, true);
+const EXPIRED: NodeStatus = status(NodeState::Running, true, 0, true);
+const KEY_PAST: NodeStatus = status(NodeState::Running, false, NOW - 1, true);
+const KEY_FUTURE: NodeStatus = status(NodeState::Running, false, NOW + 1, true);
+const NEEDS_LOGIN: NodeStatus = status(NodeState::NeedsLogin, false, 0, false);
+const LOGGED_OUT: NodeStatus = status(NodeState::NeedsLogin, false, 0, true);
+const APPROVAL: NodeStatus = status(NodeState::NeedsMachineAuth, false, 0, false);
+const STARTING: NodeStatus = status(NodeState::Starting, false, 0, false);
+
+fn prepared() -> Prepared {
+    Prepared {
+        network: "a".into(),
+        revision: 1,
+        epoch: 7,
+        tailnet: true,
+        control: "https://control.example".into(),
+    }
+}
+
+const DONE: Settlement = Settlement::Done(Verdict::Deliver);
+
+fn reviewed(round: u8, verdict: Verdict) -> Event {
+    Event::Reviewed { round, verdict }
+}
+const BUSY: Settlement = Settlement::Error(NetCode::Busy);
+
+/// One input to a network, or one expectation about it.
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Begin(u64, Result<(), NetCode>),
+    End(u64),
+    Current(u64, bool),
+    Sampling(u64, bool),
+    Ticket(Option<u64>),
+    Sampled(Option<u64>, NodeStatus, bool),
+    Completed(Option<u64>),
+    Revoke(bool),
+    SwitchBegin(u64, Result<u64, NetCode>),
+    SwitchFinish(u64, u64, Result<(), NetCode>),
+    /// Admission of an operation queued at this generation, for this control.
+    Admit(u64, &'static str, Gate),
+    StartSent(&'static str, u64),
+    TempStart,
+    Changes(&'static str, bool),
+    StartDone(&'static str, Settlement, Start),
+    StopSent(&'static str),
+    StopDone(&'static str, Settlement, Stop),
+    LogoutSent(&'static str),
+    LogoutDone(&'static str, Settlement, LogoutEnd),
+    /// Whether the idle tick stops the instance this long after it started.
+    Idle(&'static str, u64, bool),
+    Leases(&'static str, u32),
+    Observe(u64, NodeStatus, Sample),
+    MarkerWritten(u64, bool, bool),
+    MarkerRead(u64, bool),
+    DialFailed(u64, NetCode),
+    /// Plan the next retire step with these drain and node state facts.
+    Next(bool, Option<bool>, Option<StepIs>),
+    Apply(Outcome),
+    Gen(u64),
+    MarkerIs(Marker),
+    Expired(bool),
+    Control(Option<&'static str>),
+    Instances(&'static [&'static str]),
+    Retired(Option<u64>),
+    Fault(bool),
+}
+
+/// [Step] without owned data, for tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepIs {
+    WriteMarker,
+    Drain,
+    CheckState,
+    TempStart,
+    Logout(&'static str),
+    Settle,
+    Stop(&'static str),
+    Wait,
+    ClearLogin,
+    DeleteState,
+    ClearMarker,
+    Fault,
+    Cleared(bool),
+}
+
+impl StepIs {
+    fn is(self, step: &Step) -> bool {
+        match (self, step) {
+            (Self::Logout(a), Step::Logout(b)) | (Self::Stop(a), Step::Stop(b)) => a == b,
+            (Self::Cleared(a), Step::Cleared { logged_out }) => a == *logged_out,
+            (Self::WriteMarker, Step::WriteMarker)
+            | (Self::Drain, Step::Drain)
+            | (Self::CheckState, Step::CheckState)
+            | (Self::TempStart, Step::TempStart)
+            | (Self::Settle, Step::Settle)
+            | (Self::Wait, Step::Wait)
+            | (Self::ClearLogin, Step::ClearLogin)
+            | (Self::DeleteState, Step::DeleteState)
+            | (Self::ClearMarker, Step::ClearMarker)
+            | (Self::Fault, Step::Fault) => true,
+            _ => false,
+        }
+    }
+}
+
+fn run(name: &str, mut m: Machine, ops: &[Op]) -> Machine {
+    for (n, op) in ops.iter().enumerate() {
+        let at = format!("{name}, step {n}: {op:?}");
+        fn check<'a>(m: &'a Machine, generation: u64, control: &'a str) -> Check<'a> {
+            Check {
+                listed: true,
+                lineage: 1,
+                grant: 1,
+                generation,
+                control: Some(control),
+                instance: m.instances.first().map(|i| i.id.as_str()),
+            }
+        }
+        match *op {
+            Op::Begin(a, want) => assert_eq!(m.login_begin(a, prepared(), Duration::ZERO), want, "{at}"),
+            Op::End(a) => m.login_end(a, Duration::ZERO),
+            Op::Current(a, want) => assert_eq!(m.login_current(a), want, "{at}"),
+            Op::Sampling(a, want) => assert_eq!(m.login_sampling(a), want, "{at}"),
+            Op::Ticket(want) => assert_eq!(m.sample_ticket(), want, "{at}"),
+            Op::Sampled(t, s, want) => assert_eq!(m.login_sampled(t, &s, NOW), want, "{at}"),
+            Op::Completed(want) => {
+                assert_eq!(m.completed.as_ref().map(|c| c.attempt), want, "{at}");
+                if want.is_some() {
+                    assert_eq!(m.completed.as_ref().unwrap().prepared, prepared(), "{at}");
+                }
+            }
+            Op::Revoke(local_only) => m.revoke(local_only),
+            Op::SwitchBegin(a, want) => assert_eq!(m.switch_begin(a), want, "{at}"),
+            Op::SwitchFinish(a, g, want) => assert_eq!(m.switch_finish(a, g), want, "{at}"),
+            Op::Idle(id, secs, want) => {
+                assert_eq!(m.idle(id, Duration::from_secs(secs), 1), want, "{at}")
+            }
+            Op::Leases(id, leases) => m.sampled(id, Some(leases), Duration::ZERO),
+            Op::Admit(g, control, want) => assert_eq!(m.admit(&check(&m, g, control)), want, "{at}"),
+            Op::StartSent(control, g) => {
+                let id = if m.kind == NetKind::Proxy { control } else { "a" };
+                m.start_sent(id, g, 1, Some(control), Duration::ZERO)
+            }
+            Op::TempStart => m.temp_start_sent("a", 1, Some(OLD), Duration::ZERO),
+            Op::Changes(control, want) => assert_eq!(m.changes_control(control), want, "{at}"),
+            Op::StartDone(id, how, want) => assert_eq!(m.start_settled(id, how, false), want, "{at}"),
+            Op::StopSent(id) => m.stop_sent(id),
+            Op::StopDone(id, how, want) => assert_eq!(m.stop_settled(id, how), want, "{at}"),
+            Op::LogoutSent(id) => m.logout_sent(id),
+            Op::LogoutDone(id, how, want) => assert_eq!(m.logout_settled(id, how), want, "{at}"),
+            Op::Observe(g, s, want) => assert_eq!(m.observe(g, &s, NOW), want, "{at}"),
+            Op::MarkerWritten(g, ok, remove) => assert_eq!(m.marker_written(g, ok), remove, "{at}"),
+            Op::MarkerRead(g, present) => m.marker_read(g, present, "https://read.example"),
+            Op::DialFailed(g, code) => m.dial_failed(g, code),
+            Op::Next(drained, state, want) => {
+                let step = m.retire_next(drained, state);
+                match (want, &step) {
+                    (None, None) => {}
+                    (Some(w), Some(s)) if w.is(s) => {}
+                    _ => panic!("{at}: planned {step:?}"),
+                }
+            }
+            Op::Apply(outcome) => m.retire_apply(outcome),
+            Op::Gen(g) => assert_eq!(m.generation, g, "{at}"),
+            Op::MarkerIs(want) => assert_eq!(m.marker, want, "{at}"),
+            Op::Expired(want) => assert_eq!(m.expired, want, "{at}"),
+            Op::Control(want) => assert_eq!(m.control.as_deref(), want, "{at}"),
+            Op::Instances(want) => {
+                let ids: Vec<_> = m.instances.iter().map(|i| i.id.as_str()).collect();
+                assert_eq!(ids, want, "{at}");
+            }
+            Op::Retired(want) => assert_eq!(m.retire.map(|r| r.retired), want, "{at}"),
+            Op::Fault(want) => assert_eq!(m.fault, want, "{at}"),
+        }
+    }
+    m
+}
+
+fn tailnet() -> Machine {
+    Machine::new(NetKind::Tailnet)
+}
+
+const OLD: &str = "https://old.example";
+const NEW: &str = "https://new.example";
+const NEWEST: &str = "https://newest.example";
+const BOUND: [Op; 2] = [
+    Op::StartSent(OLD, 0),
+    Op::StartDone("a", DONE, Start::Running),
+];
+const STOPPED: [Op; 2] = [Op::StopSent("a"), Op::StopDone("a", DONE, Stop::Stopped)];
+
+/// Drives a local-only retirement with every call succeeding.
+const RETIRED: [Op; 8] = [
+    Op::Next(false, None, Some(StepIs::WriteMarker)),
+    Op::Apply(Outcome::MarkerWritten),
+    Op::Next(true, None, Some(StepIs::ClearLogin)),
+    Op::Apply(Outcome::LoginCleared),
+    Op::Next(true, None, Some(StepIs::DeleteState)),
+    Op::Apply(Outcome::StateDeleted),
+    Op::Next(true, None, Some(StepIs::ClearMarker)),
+    Op::Apply(Outcome::MarkerCleared),
+];
+
+fn seq(parts: &[&[Op]]) -> Vec<Op> {
+    parts.concat()
+}
+
+#[test]
+fn u4_network_state_follows_the_frozen_rules() {
+    use Op::*;
+    let switched: Vec<Op> = seq(&[
+        &[Begin(1, Ok(()))],
+        &BOUND,
+        &STOPPED,
+        &[
+            SwitchBegin(1, Ok(0)),
+            SwitchBegin(1, Err(NetCode::Cancelled)),
+            SwitchFinish(1, 0, Ok(())),
+            Gen(1),
+            Admit(0, NEW, Gate::Refuse(NetCode::Busy)),
+        ],
+        &RETIRED,
+        &[Next(true, None, Some(StepIs::Cleared(true))), Control(None), Current(1, true)],
+    ]);
+    let rows: Vec<(&str, Vec<Op>)> = vec![
+        (
+            "the control binding survives an idle stop and refuses another control",
+            seq(&[
+                &BOUND,
+                &[Control(Some(OLD))],
+                &STOPPED,
+                &[
+                    Instances(&[]),
+                    Control(Some(OLD)),
+                    Admit(0, NEW, Gate::Refuse(NetCode::ControlChanged)),
+                    Admit(0, OLD, Gate::Pass),
+                ],
+            ]),
+        ),
+        (
+            "a switch retires the old files locally while the login keeps its hold",
+            switched.clone(),
+        ),
+        (
+            "a login for the bound control keeps the live node",
+            seq(&[
+                &[Begin(1, Ok(()))],
+                &BOUND,
+                &[Changes(OLD, false), Changes(NEW, true), Admit(0, OLD, Gate::Pass), Instances(&["a"]), Gen(0)],
+            ]),
+        ),
+        (
+            "a switch whose login is cancelled still retires the old files and nothing else",
+            seq(&[
+                &[Begin(1, Ok(()))],
+                &BOUND,
+                &STOPPED,
+                &[SwitchBegin(1, Ok(0)), End(1), Current(1, false), SwitchFinish(1, 0, Err(NetCode::Cancelled))],
+                &RETIRED,
+                &[Next(true, None, Some(StepIs::Cleared(true))), Gen(1), Retired(None)],
+            ]),
+        ),
+        (
+            "a switch cancelled while its stop is in flight still retires the old files for the next attempt",
+            seq(&[
+                &[Begin(1, Ok(()))],
+                &BOUND,
+                &[
+                    End(1),
+                    Begin(2, Ok(())),
+                    SwitchBegin(2, Ok(0)),
+                    StopSent("a"),
+                    End(2),
+                    Begin(3, Ok(())),
+                    Retired(None),
+                    StopDone("a", DONE, Stop::Stopped),
+                    Gen(1),
+                    Retired(Some(0)),
+                    SwitchFinish(2, 0, Err(NetCode::Cancelled)),
+                    Current(3, true),
+                    Admit(1, NEWEST, Gate::Refuse(NetCode::Busy)),
+                ],
+                &RETIRED,
+                &[
+                    Next(true, None, Some(StepIs::Cleared(true))),
+                    Control(None),
+                    Changes(NEWEST, false),
+                    StartSent(NEWEST, 1),
+                    StartDone("a", DONE, Start::Running),
+                    Control(Some(NEWEST)),
+                    End(2),
+                    Current(3, true),
+                ],
+            ]),
+        ),
+        (
+            "a revocation during the switch's stop takes over the old files",
+            seq(&[
+                &[Begin(2, Ok(()))],
+                &BOUND,
+                &[
+                    SwitchBegin(2, Ok(0)),
+                    StopSent("a"),
+                    Revoke(false),
+                    StopDone("a", DONE, Stop::Stopped),
+                    Gen(1),
+                    Retired(Some(0)),
+                    SwitchFinish(2, 0, Err(NetCode::Cancelled)),
+                    Next(true, None, Some(StepIs::WriteMarker)),
+                    Apply(Outcome::MarkerWritten),
+                    Next(true, None, Some(StepIs::CheckState)),
+                ],
+            ]),
+        ),
+        (
+            "outcomes of a cleared retirement do not touch the identity started after it",
+            seq(&[
+                &switched,
+                &[StartSent(NEW, 1), StartDone("a", DONE, Start::Running), Control(Some(NEW))],
+                &[
+                    Apply(Outcome::StateDeleted),
+                    Apply(Outcome::MarkerCleared),
+                    Next(true, Some(true), None),
+                    Revoke(false),
+                    Retired(Some(1)),
+                    Control(Some(NEW)),
+                ],
+            ]),
+        ),
+        (
+            "an operation queued before a switch cannot use the new generation",
+            seq(&[&switched, &[Admit(0, NEW, Gate::Refuse(NetCode::Cancelled)), Admit(1, NEW, Gate::Pass)]]),
+        ),
+        (
+            "a busy old node is never replaced by a registration",
+            seq(&[
+                &[Begin(1, Ok(()))],
+                &BOUND,
+                &[
+                    SwitchBegin(1, Ok(0)),
+                    StopSent("a"),
+                    StopDone("a", BUSY, Stop::Busy),
+                    SwitchFinish(1, 0, Err(NetCode::Busy)),
+                    SwitchBegin(1, Ok(0)),
+                    Gen(0),
+                    Retired(None),
+                    Instances(&["a"]),
+                ],
+            ]),
+        ),
+        (
+            "a cancelled login neither switches nor retires",
+            vec![
+                Begin(2, Ok(())),
+                End(2),
+                Begin(3, Ok(())),
+                SwitchBegin(2, Err(NetCode::Cancelled)),
+                Retired(None),
+                Current(3, true),
+            ],
+        ),
+        (
+            "a status sent before revocation changes nothing afterwards",
+            seq(&[
+                &BOUND,
+                &[
+                    Observe(0, RUNNING, Sample::WriteMarker),
+                    Revoke(false),
+                    Observe(0, EXPIRED, Sample::Stale),
+                    Expired(false),
+                    MarkerIs(Marker::Absent),
+                ],
+            ]),
+        ),
+        (
+            "a marker write that finishes after revocation is removed",
+            seq(&[
+                &BOUND,
+                &[
+                    Observe(0, RUNNING, Sample::WriteMarker),
+                    Revoke(false),
+                    MarkerWritten(0, true, true),
+                    MarkerIs(Marker::Absent),
+                ],
+            ]),
+        ),
+        (
+            "a marker read that finishes after revocation does not bring the identity back",
+            vec![
+                MarkerIs(Marker::Unread),
+                Revoke(false),
+                MarkerRead(0, true),
+                MarkerIs(Marker::Absent),
+                Control(None),
+            ],
+        ),
+        (
+            "the marker is read once and a stored one binds the control",
+            vec![
+                MarkerRead(0, true),
+                MarkerIs(Marker::Present),
+                Control(Some("https://read.example")),
+                MarkerRead(0, false),
+                MarkerIs(Marker::Present),
+            ],
+        ),
+        (
+            "a stored marker never replaces a bound control",
+            seq(&[&BOUND, &[MarkerRead(0, true), MarkerIs(Marker::Present), Control(Some(OLD))]]),
+        ),
+        (
+            "status samples judge expiry as dialing does and write the marker once",
+            seq(&[
+                &BOUND,
+                &[
+                    Observe(0, KEY_PAST, Sample::Current),
+                    Expired(true),
+                    Observe(0, KEY_FUTURE, Sample::WriteMarker),
+                    Expired(false),
+                    Observe(0, LOGGED_OUT, Sample::Current),
+                    Expired(true),
+                    Observe(0, NEEDS_LOGIN, Sample::Current),
+                    Expired(true),
+                    Observe(0, RUNNING, Sample::WriteMarker),
+                    MarkerWritten(0, false, false),
+                    MarkerIs(Marker::Unread),
+                    Observe(0, RUNNING, Sample::WriteMarker),
+                    MarkerWritten(0, true, false),
+                    MarkerIs(Marker::Present),
+                    Observe(0, RUNNING, Sample::Current),
+                ],
+            ]),
+        ),
+        (
+            "an expired login seen by a dial is remembered for the current generation only",
+            vec![
+                DialFailed(0, NetCode::Timeout),
+                Expired(false),
+                DialFailed(0, NetCode::LoginExpired),
+                Expired(true),
+                Revoke(false),
+                Expired(false),
+                DialFailed(0, NetCode::LoginExpired),
+                Expired(false),
+            ],
+        ),
+        (
+            "a start that returns after revocation still runs and joins the stop set",
+            vec![
+                StartSent(OLD, 0),
+                Revoke(false),
+                StartDone("a", DONE, Start::Running),
+                Instances(&["a"]),
+                Control(None),
+                Retired(Some(0)),
+            ],
+        ),
+        (
+            "retirement refuses new operations until the old node stops and its files go",
+            seq(&[
+                &BOUND,
+                &[
+                    Revoke(true),
+                    Admit(1, OLD, Gate::Refuse(NetCode::Busy)),
+                    Next(true, None, Some(StepIs::WriteMarker)),
+                    Apply(Outcome::MarkerWritten),
+                    Next(true, None, Some(StepIs::Stop("a"))),
+                    StopSent("a"),
+                    StopDone("a", BUSY, Stop::Busy),
+                    Admit(1, OLD, Gate::Refuse(NetCode::Busy)),
+                    Next(true, None, Some(StepIs::Stop("a"))),
+                    StopSent("a"),
+                    StopDone("a", DONE, Stop::Stopped),
+                ],
+                &RETIRED[2..],
+                &[Next(true, None, Some(StepIs::Cleared(true))), Admit(1, NEW, Gate::Pass)],
+            ]),
+        ),
+        (
+            "an untracked node already started under the ID is never adopted",
+            vec![
+                StartSent(NEW, 0),
+                StartDone("a", Settlement::Error(NetCode::AlreadyStarted), Start::Fault),
+                Fault(true),
+                Admit(0, NEW, Gate::Refuse(NetCode::Internal)),
+            ],
+        ),
+    ];
+    for (name, ops) in rows {
+        run(name, tailnet(), &ops);
+    }
+
+    // Switching the control server, copied from the current rule.
+    let unregistered = status(NodeState::NeedsLogin, false, 0, false);
+    let registered = NodeStatus {
+        identified: true,
+        ..unregistered
+    };
+    // running, leases, status, marker, known logged in
+    type Switch = (bool, u32, NodeStatus, bool, bool, Result<(), NetCode>);
+    let switches: [Switch; 10] = [
+        (true, 0, unregistered, false, false, Ok(())),
+        (false, 0, unregistered, false, false, Err(NetCode::ControlChanged)),
+        (true, 1, unregistered, false, false, Err(NetCode::Busy)),
+        (true, 0, unregistered, true, false, Err(NetCode::ControlChanged)),
+        (true, 0, unregistered, false, true, Err(NetCode::ControlChanged)),
+        (true, 0, RUNNING, false, false, Err(NetCode::ControlChanged)),
+        (true, 0, LOGGED_OUT, false, false, Err(NetCode::ControlChanged)),
+        (true, 0, APPROVAL, false, false, Err(NetCode::ControlChanged)),
+        (true, 0, STARTING, false, false, Err(NetCode::ControlChanged)),
+        (true, 0, registered, false, false, Err(NetCode::ControlChanged)),
+    ];
+    for (n, (running, leases, s, marker, known, want)) in switches.into_iter().enumerate() {
+        assert_eq!(machine::may_switch_control(running, leases, &s, marker, known), want, "switch row {n}");
+    }
+    let expired_flag = NodeStatus {
+        self_expired: true,
+        ..unregistered
+    };
+    assert_eq!(machine::may_switch_control(true, 0, &expired_flag, false, false), Err(NetCode::ControlChanged));
+    let mut m = tailnet();
+    m.control = Some(OLD.into());
+    assert!(m.changes_control(NEW) && !m.changes_control(OLD));
+    assert!(!Machine::new(NetKind::Proxy).changes_control(NEW));
+
+    // Readiness.
+    let ready = [
+        (RUNNING, Ready::Pass),
+        (KEY_FUTURE, Ready::Pass),
+        (EXPIRED, Ready::Fail(NetCode::LoginExpired)),
+        (KEY_PAST, Ready::Fail(NetCode::LoginExpired)),
+        (LOGGED_OUT, Ready::Fail(NetCode::LoginExpired)),
+        (NEEDS_LOGIN, Ready::Fail(NetCode::NeedsLogin)),
+        (APPROVAL, Ready::Fail(NetCode::NeedsMachineAuth)),
+        (STARTING, Ready::Wait),
+        (status(NodeState::NoState, false, 0, false), Ready::Wait),
+    ];
+    for (s, want) in ready {
+        assert_eq!(machine::ready(&s, NOW), want, "{s:?}");
+    }
+    assert_eq!(machine::poll_delay(Duration::from_millis(1999)), Duration::from_millis(200));
+    assert_eq!(machine::poll_delay(Duration::from_secs(2)), Duration::from_millis(500));
+}
+
+#[test]
+fn u4_admission_checks_eight_items_in_order() {
+    // listed, startup, fault, fence, retiring, stale, old generation, other
+    // control, busy instance; then admission and the delivery verdict.
+    type Row = ([bool; 9], Gate, Verdict);
+    use NetCode::*;
+    use Verdict::{Deliver, Forbid};
+    let (t, f) = (true, false);
+    let rows: [Row; 15] = [
+        ([t, f, f, f, f, f, f, f, f], Gate::Pass, Deliver),
+        ([f, f, t, t, t, t, t, t, t], Gate::Refuse(Busy), Forbid(Busy)),
+        ([t, t, t, f, f, f, f, f, f], Gate::Refuse(Busy), Forbid(Busy)),
+        ([t, f, t, t, t, t, t, t, t], Gate::Refuse(Internal), Forbid(Internal)),
+        ([t, f, f, t, f, t, t, t, t], Gate::Refuse(Busy), Forbid(Busy)),
+        ([t, f, f, f, t, t, t, t, t], Gate::Refuse(Busy), Forbid(Busy)),
+        ([t, f, f, f, f, t, t, t, t], Gate::Stale, Forbid(Cancelled)),
+        ([t, f, f, f, f, f, t, t, t], Gate::Refuse(Cancelled), Forbid(Cancelled)),
+        ([t, f, f, f, f, f, f, t, t], Gate::Refuse(ControlChanged), Forbid(ControlChanged)),
+        ([t, f, f, f, f, f, f, f, t], Gate::Refuse(Busy), Forbid(Busy)),
+        ([t, f, f, f, f, f, f, t, f], Gate::Refuse(ControlChanged), Forbid(ControlChanged)),
+        ([t, f, f, f, f, t, f, f, f], Gate::Stale, Verdict::Review),
+        // A stale route never hides another failing item at delivery.
+        ([t, f, f, f, f, t, t, f, f], Gate::Stale, Forbid(Cancelled)),
+        ([t, f, f, f, f, t, f, t, f], Gate::Stale, Forbid(ControlChanged)),
+        ([t, f, f, f, f, t, f, f, t], Gate::Stale, Forbid(Busy)),
+    ];
+    for (n, (f, gate, verdict)) in rows.into_iter().enumerate() {
+        let mut m = if f[1] { Machine::startup() } else { tailnet() };
+        m.generation = 3;
+        m.control = Some(OLD.into());
+        m.fault = f[2];
+        m.fence = f[3] as u32;
+        if f[4] && !f[1] {
+            m.revoke(true);
+            m.generation = 3;
+        }
+        m.start_sent("a", 3, 1, Some(OLD), Duration::ZERO);
+        if !f[8] {
+            m.start_settled("a", DONE, false);
+        }
+        let check = Check {
+            listed: f[0],
+            lineage: 5,
+            grant: if f[5] { 4 } else { 5 },
+            generation: if f[6] { 2 } else { 3 },
+            control: Some(if f[7] { NEW } else { OLD }),
+            instance: Some("a"),
+        };
+        assert_eq!(m.admit(&check), gate, "admission row {n}");
+        assert_eq!(m.verdict(&check), verdict, "delivery row {n}");
+    }
+    // A fence raised and lowered.
+    let mut m = tailnet();
+    m.fence(true);
+    m.fence(true);
+    m.fence(false);
+    assert_eq!(m.fence, 1);
+    m.fence(false);
+    m.fence(false);
+    assert_eq!(m.fence, 0);
+}
+
+#[test]
+fn u4_responsibility_records_follow_the_frozen_table() {
+    use Action::{Answer, Deliver, Discard, Overdue, Return, ReturnLater, Tell};
+    use NetCode::*;
+    use Stage::*;
+    let settle = |how| Event::Settle { serial: Some(1), how };
+    let revoke = Event::Revoke { waiter_left: true };
+    let seal = Event::Revoke { waiter_left: false };
+    let t = Kind::Ticket;
+    let r = Kind::Relay;
+    let read = Kind::Call { lifecycle: false };
+    let life = Kind::Call { lifecycle: true };
+    let ms = Duration::from_millis;
+    // row, kind, stage, revoked, waiter, current call, event, stage after, action
+    type Row = (&'static str, Kind, Stage, bool, bool, Option<u64>, Event, Stage, Option<Action>);
+    let rows: Vec<Row> = vec![
+        ("1", t, Registered, false, true, Some(1), settle(Settlement::NotExecuted), Settled, Some(Tell(Busy))),
+        ("1 refused", r, Registered, false, true, None, Event::Settle { serial: None, how: Settlement::NotExecuted }, Settled, Some(Tell(Busy))),
+        ("2", t, Registered, false, true, Some(1), settle(Settlement::Error(ProxyAuth)), Settled, Some(Tell(ProxyAuth))),
+        ("2 failed", r, Registered, false, true, Some(1), settle(Settlement::Failed), Settled, Some(Tell(Internal))),
+        ("2 gone", t, Registered, true, false, Some(1), settle(Settlement::Error(Timeout)), Settled, None),
+        ("3", r, Registered, false, true, Some(1), settle(DONE), Held, Some(Deliver)),
+        ("4 forbidden", r, Registered, false, true, Some(1), settle(Settlement::Done(Verdict::Forbid(Busy))), Returning, Some(Return(Some(Busy)))),
+        ("4 revoked", t, Registered, true, false, Some(1), settle(DONE), Returning, Some(Return(None))),
+        ("4 overdue waiter", t, Registered, false, false, Some(1), settle(DONE), Returning, Some(Return(None))),
+        ("4 sealed", t, Registered, true, true, Some(1), settle(Settlement::Done(Verdict::Review)), Returning, Some(Return(Some(Cancelled)))),
+        ("5", t, Registered, false, true, Some(1), settle(Settlement::Done(Verdict::Review)), Review(1), Some(Action::Review(1))),
+        ("6", r, Registered, false, true, Some(1), revoke, Registered, None),
+        ("6 sealed", r, Registered, false, true, Some(1), seal, Registered, None),
+        ("7", t, Review(1), false, true, None, reviewed(1, Verdict::Deliver), Held, Some(Deliver)),
+        ("7'", t, Review(1), false, true, None, reviewed(1, Verdict::Review), Review(2), Some(Action::Review(2))),
+        ("7' last", t, Review(2), false, true, None, reviewed(2, Verdict::Review), Review(3), Some(Action::Review(3))),
+        ("7' other round", t, Review(2), false, true, None, reviewed(1, Verdict::Review), Review(2), None),
+        ("7 other round", t, Review(2), false, true, None, reviewed(3, Verdict::Deliver), Review(2), None),
+        ("8 route", r, Review(1), false, true, None, reviewed(1, Verdict::Forbid(RouteChanged)), Returning, Some(Return(Some(RouteChanged)))),
+        ("8 fenced", r, Review(2), false, true, None, reviewed(2, Verdict::Forbid(Busy)), Returning, Some(Return(Some(Busy)))),
+        ("8 cancelled", t, Review(1), false, true, None, reviewed(1, Verdict::Forbid(Cancelled)), Returning, Some(Return(Some(Cancelled)))),
+        ("8 budget", t, Review(3), false, true, None, reviewed(3, Verdict::Review), Returning, Some(Return(Some(Busy)))),
+        ("8 revoked", t, Review(1), false, true, None, revoke, Returning, Some(Return(None))),
+        ("8 sealed", t, Review(1), false, true, None, seal, Returning, Some(Return(Some(Cancelled)))),
+        ("9", t, Held, false, true, None, Event::Consume, Settled, None),
+        ("10", r, Held, false, true, None, seal, Returning, Some(Return(None))),
+        ("10 ticket", t, Held, false, true, None, revoke, Returning, Some(Return(None))),
+        ("11", r, Returning, true, true, Some(1), settle(DONE), Settled, None),
+        ("12 not executed", t, Returning, true, true, Some(1), settle(Settlement::NotExecuted), Returning, Some(ReturnLater(ms(500)))),
+        ("12 refused", t, Returning, true, true, None, Event::Settle { serial: None, how: Settlement::NotExecuted }, Returning, Some(ReturnLater(ms(500)))),
+        ("12 overdue", r, Returning, true, true, Some(1), settle(Settlement::Overdue), Returning, Some(ReturnLater(ms(500)))),
+        ("12 error", r, Returning, true, true, Some(1), settle(Settlement::Error(Internal)), Returning, Some(ReturnLater(ms(500)))),
+        ("12 failed", t, Returning, true, true, Some(1), settle(Settlement::Failed), Returning, Some(ReturnLater(ms(500)))),
+        ("12 superseded", r, Returning, true, true, Some(2), settle(DONE), Returning, None),
+        ("13", t, Settled, true, true, None, revoke, Settled, None),
+        ("13 receipt", r, Settled, true, true, None, Event::Settle { serial: None, how: DONE }, Settled, None),
+        ("14 revoke twice", r, Registered, true, false, Some(1), revoke, Registered, None),
+        ("14 consume returning", t, Returning, true, true, Some(1), Event::Consume, Returning, None),
+        ("14 revoke returning", t, Returning, true, true, Some(1), seal, Returning, None),
+        ("14 relay consume", r, Held, false, true, None, Event::Consume, Held, None),
+        ("receipt while held", t, Held, false, true, None, Event::Settle { serial: None, how: DONE }, Held, None),
+        ("overdue open", t, Registered, false, true, Some(1), settle(Settlement::Overdue), Registered, Some(Overdue)),
+        ("overdue open gone", t, Registered, true, false, Some(1), settle(Settlement::Overdue), Registered, None),
+        ("call answered", read, Registered, false, true, Some(1), settle(DONE), Settled, Some(Answer)),
+        ("call refused", read, Registered, false, true, Some(1), settle(Settlement::NotExecuted), Settled, Some(Answer)),
+        ("call overdue", life, Registered, false, true, Some(1), settle(Settlement::Overdue), Registered, Some(Overdue)),
+        ("lifecycle late", life, Registered, false, false, Some(1), settle(Settlement::Error(Internal)), Settled, Some(Action::Machine)),
+        ("read late", read, Registered, false, false, Some(1), settle(DONE), Settled, Some(Discard)),
+    ];
+    for (row, kind, stage, revoked, waiter, call, event, after, action) in rows {
+        let record = Record { kind, stage, revoked, waiter, call, failures: 0 };
+        let (next, got) = due::step(record, event);
+        assert_eq!((next.stage, got), (after, action), "row {row}");
+        if matches!(got, Some(Return(_) | ReturnLater(_))) || after == Returning && stage != Returning {
+            assert!(next.revoked, "row {row}: a returning record stays revoked");
+        }
+        assert_eq!(next.outstanding(), after != Settled, "row {row}");
+    }
+}
+
+#[test]
+fn u4_every_resource_ends_once_whatever_the_order() {
+    use Action::*;
+    let receipt = |serial, how| Event::Settle { serial: Some(serial), how };
+    let revoke = Event::Revoke { waiter_left: true };
+    // events after the opening call was sent as request 1; delivered, returned
+    type Order = (&'static str, Kind, Vec<Event>, usize, usize, bool);
+    let rows: [Order; 9] = [
+        ("revoke, receipt, consume", Kind::Ticket, vec![revoke, receipt(1, DONE), Event::Consume], 0, 1, false),
+        ("receipt, revoke, consume", Kind::Ticket, vec![receipt(1, DONE), revoke, Event::Consume], 1, 1, false),
+        ("receipt, consume, revoke", Kind::Ticket, vec![receipt(1, DONE), Event::Consume, revoke], 1, 0, true),
+        ("receipt twice", Kind::Ticket, vec![receipt(1, DONE), receipt(1, DONE), revoke, revoke], 1, 1, false),
+        ("relay revoked before its receipt", Kind::Relay, vec![revoke, revoke, receipt(1, DONE)], 0, 1, false),
+        ("relay revoked, open failed", Kind::Relay, vec![revoke, receipt(1, Settlement::Error(NetCode::Timeout))], 0, 0, true),
+        ("fenced receipt", Kind::Relay, vec![receipt(1, Settlement::Done(Verdict::Forbid(NetCode::Busy))), revoke], 0, 1, false),
+        ("overdue, late receipt", Kind::Ticket, vec![receipt(1, Settlement::Overdue), receipt(1, DONE), revoke], 0, 1, false),
+        ("review, then fenced", Kind::Ticket, vec![receipt(1, Settlement::Done(Verdict::Review)), reviewed(1, Verdict::Forbid(NetCode::Busy)), reviewed(1, Verdict::Deliver), revoke], 0, 1, false),
+    ];
+    for (name, kind, events, delivered, returned, settled) in rows {
+        let mut r = Record::open(kind);
+        r = due::step(r, Event::Sent(1)).0;
+        let mut actions = Vec::new();
+        for e in events {
+            let (next, a) = due::step(r, e);
+            r = next;
+            actions.extend(a);
+        }
+        let count = |f: fn(&Action) -> bool| actions.iter().filter(|a| f(a)).count();
+        assert_eq!(count(|a| *a == Deliver), delivered, "{name}: {actions:?}");
+        assert_eq!(count(|a| matches!(a, Return(_))), returned, "{name}: {actions:?}");
+        assert_eq!(r.stage == Stage::Settled, settled, "{name}");
+    }
+
+    // A fence raised before the generation moves turns an opened relay into
+    // a return: nothing is delivered, the waiter gets BUSY, one return goes.
+    let mut m = tailnet();
+    let check = Check {
+        listed: true,
+        lineage: 1,
+        grant: 1,
+        generation: 0,
+        control: None,
+        instance: None,
+    };
+    let (open, _) = due::step(Record::open(Kind::Relay), Event::Sent(1));
+    m.fence(true);
+    let (r, a) = due::step(open, receipt(1, Settlement::Done(m.verdict(&check))));
+    assert_eq!((r.stage, a), (Stage::Returning, Some(Return(Some(NetCode::Busy)))));
+    // The same fence raised while the route is reviewed.
+    m.fence(false);
+    let stale = Check { grant: 0, ..check };
+    let (r, a) = due::step(open, receipt(1, Settlement::Done(m.verdict(&stale))));
+    assert_eq!((r.stage, a), (Stage::Review(1), Some(Action::Review(1))));
+    m.fence(true);
+    let (r, a) = due::step(r, reviewed(1, m.verdict(&check)));
+    assert_eq!((r.stage, a), (Stage::Returning, Some(Return(Some(NetCode::Busy)))));
+    m.fence(false);
+    // A stale route with an old generation returns at once, without review.
+    let old = Check { grant: 0, generation: 9, ..check };
+    let (r, a) = due::step(open, receipt(1, Settlement::Done(m.verdict(&old))));
+    assert_eq!((r.stage, a), (Stage::Returning, Some(Return(Some(NetCode::Cancelled)))));
+    // Each new grant falls behind again: three reviews, then one return
+    // with BUSY; the result of an earlier round sent again changes nothing.
+    let mut r = open;
+    let mut actions = Vec::new();
+    let mut lineage = 1;
+    let mut round = 0;
+    let first = receipt(1, Settlement::Done(m.verdict(&Check { grant: 0, ..check })));
+    for event in std::iter::once(first).chain(std::iter::repeat_n(reviewed(0, Verdict::Deliver), 3)) {
+        let event = match event {
+            Event::Reviewed { .. } => {
+                lineage += 1;
+                let behind = Check { lineage, grant: lineage - 1, ..check };
+                reviewed(round, m.verdict(&behind))
+            }
+            other => other,
+        };
+        let (next, a) = due::step(r, event);
+        if let Some(Action::Review(n)) = a {
+            round = n;
+            assert_eq!(due::step(next, reviewed(n - 1, Verdict::Deliver)), (next, None));
+        }
+        r = next;
+        actions.extend(a);
+    }
+    assert_eq!(
+        actions,
+        [
+            Action::Review(1),
+            Action::Review(2),
+            Action::Review(3),
+            Return(Some(NetCode::Busy))
+        ]
+    );
+    assert_eq!(r.stage, Stage::Returning);
+
+    // A return is retried for the same resource until a success receipt;
+    // receipts of superseded requests change nothing.
+    let mut r = Record::open(Kind::Relay);
+    r = due::step(r, Event::Sent(1)).0;
+    r = due::step(r, receipt(1, DONE)).0;
+    let (next, a) = due::step(r, revoke);
+    assert_eq!(a, Some(Return(None)));
+    r = due::step(next, Event::Sent(2)).0;
+    let endings = [
+        Settlement::Overdue,
+        Settlement::Error(NetCode::Internal),
+        Settlement::Failed,
+        Settlement::NotExecuted,
+        Settlement::Overdue,
+        Settlement::Overdue,
+    ];
+    let delays = [500, 1000, 2000, 4000, 5000, 5000];
+    for (n, (how, delay)) in endings.into_iter().zip(delays).enumerate() {
+        let serial = 2 + n as u64;
+        let (next, a) = due::step(r, receipt(serial, how));
+        assert_eq!(a, Some(ReturnLater(Duration::from_millis(delay))), "retry {n}");
+        assert_eq!(next.call, None);
+        r = due::step(next, Event::Sent(serial + 1)).0;
+    }
+    assert_eq!(due::step(r, receipt(2, DONE)), (r, None), "a superseded receipt");
+    let (done, a) = due::step(r, receipt(8, DONE));
+    assert_eq!((done.stage, a), (Stage::Settled, None));
+    assert_eq!(due::step(done, receipt(3, DONE)), (done, None));
+
+    // Slots belong to calls: eight held relays occupy none.
+    let mut quota = Quota::default();
+    let mut held = Vec::new();
+    for serial in 1..=8 {
+        assert!(quota.take(Channel::Normal));
+        let mut r = due::step(Record::open(Kind::Relay), Event::Sent(serial)).0;
+        let how = DONE;
+        r = due::step(r, receipt(serial, how)).0;
+        if how.final_for_call() {
+            quota.give(Channel::Normal);
+        }
+        held.push(r);
+    }
+    assert!(held.iter().all(|r| r.stage == Stage::Held && r.outstanding()));
+    assert_eq!(quota.used(Channel::Normal), 0);
+    for _ in 0..8 {
+        assert!(quota.take(Channel::Normal));
+    }
+    assert!(!quota.take(Channel::Normal), "eight normal calls in flight");
+    for _ in 0..4 {
+        assert!(quota.take(Channel::Release), "returns never wait behind normal calls");
+    }
+    assert!(!quota.take(Channel::Release));
+    assert!(quota.take(Channel::File) && quota.take(Channel::File) && !quota.take(Channel::File));
+    assert!(!Settlement::Overdue.final_for_call(), "an overdue call keeps its slot");
+    for how in [Settlement::NotExecuted, Settlement::Failed, Settlement::Error(NetCode::Busy), DONE] {
+        assert!(how.final_for_call());
+    }
+    quota.give(Channel::Normal);
+    assert_eq!(quota.used(Channel::Normal), 7);
+}
+
+#[test]
+fn u4_outcomes_are_classified_by_the_frozen_table() {
+    use NetCode::*;
+    use NetKind::*;
+    let err = Settlement::Error;
+    let starts = [
+        (Tailnet, DONE, false, Start::Running),
+        (Tailnet, Settlement::NotExecuted, false, Start::Rejected),
+        (Tailnet, Settlement::Overdue, false, Start::Unsettled),
+        (Tailnet, err(NotInitialized), false, Start::NotCreated(NotInitialized)),
+        (Tailnet, err(Limit), false, Start::NotCreated(Limit)),
+        (Tailnet, err(InvalidArgument), false, Start::NotCreated(InvalidArgument)),
+        (Tailnet, err(AlreadyStarted), false, Start::Fault),
+        (Tailnet, err(Internal), false, Start::Fault),
+        (Tailnet, err(Timeout), false, Start::Fault),
+        (Tailnet, err(Busy), false, Start::Fault),
+        (Tailnet, Settlement::Failed, false, Start::Fault),
+        (Proxy, DONE, false, Start::Running),
+        (Proxy, err(Limit), false, Start::NotCreated(Limit)),
+        (Proxy, err(AlreadyStarted), false, Start::Collision),
+        (Proxy, err(AlreadyStarted), true, Start::NotCreated(Busy)),
+        (Proxy, err(ProxyAuth), false, Start::NotCreated(ProxyAuth)),
+        (Proxy, Settlement::Failed, false, Start::NotCreated(Internal)),
+        (Proxy, Settlement::Overdue, false, Start::Unsettled),
+    ];
+    for (kind, how, retried, want) in starts {
+        assert_eq!(machine::classify_start(kind, how, retried), want, "{kind:?} start {how:?}");
+    }
+    let stops = [
+        (Tailnet, DONE, Stop::Stopped),
+        (Tailnet, err(Busy), Stop::Busy),
+        (Tailnet, Settlement::NotExecuted, Stop::Rejected),
+        (Tailnet, Settlement::Overdue, Stop::Unsettled),
+        (Tailnet, err(Internal), Stop::Fault),
+        (Tailnet, Settlement::Failed, Stop::Fault),
+        (Proxy, DONE, Stop::Stopped),
+        (Proxy, err(Busy), Stop::Busy),
+        (Proxy, err(Internal), Stop::Kept),
+        (Proxy, Settlement::Failed, Stop::Kept),
+    ];
+    for (kind, how, want) in stops {
+        assert_eq!(machine::classify_stop(kind, how), want, "{kind:?} stop {how:?}");
+    }
+    let logouts = [
+        (DONE, LogoutEnd::Done),
+        (err(Internal), LogoutEnd::Failed),
+        (err(Timeout), LogoutEnd::Failed),
+        (Settlement::NotExecuted, LogoutEnd::Rejected),
+        (Settlement::Overdue, LogoutEnd::Unsettled),
+        (Settlement::Failed, LogoutEnd::Fault),
+    ];
+    for (how, want) in logouts {
+        assert_eq!(machine::classify_logout(how), want, "logout {how:?}");
+    }
+
+    // Applied to the instance table: only a confirmed stop or a start that
+    // created nothing removes an instance.
+    use Op::*;
+    let rows: Vec<(&str, NetKind, Vec<Op>)> = vec![
+        ("a stop that is not confirmed keeps the instance", Tailnet, seq(&[&BOUND, &[
+            StopSent("a"), StopDone("a", Settlement::Overdue, Stop::Unsettled), Instances(&["a"]),
+            Admit(0, OLD, Gate::Refuse(Busy)),
+            StopDone("a", Settlement::NotExecuted, Stop::Rejected), Instances(&["a"]), Admit(0, OLD, Gate::Pass),
+        ]])),
+        ("an unknown stop faults and keeps the identity", Tailnet, seq(&[&BOUND, &[
+            StopSent("a"), StopDone("a", Settlement::Failed, Stop::Fault), Fault(true), Instances(&["a"]),
+        ]])),
+        ("a start that created nothing leaves no instance", Tailnet, vec![
+            StartSent(OLD, 0), StartDone("a", err(Limit), Start::NotCreated(Limit)), Instances(&[]), Control(None), Fault(false),
+        ]),
+        ("an overdue start keeps the network busy until its receipt", Tailnet, vec![
+            StartSent(OLD, 0), StartDone("a", Settlement::Overdue, Start::Unsettled), Admit(0, OLD, Gate::Refuse(Busy)),
+            StartDone("a", DONE, Start::Running), Admit(0, OLD, Gate::Pass), Control(Some(OLD)),
+        ]),
+        ("logging out an expired node: an error fails the login, a generic failure faults", Tailnet, seq(&[&BOUND, &[
+            LogoutSent("a"), LogoutDone("a", err(Internal), LogoutEnd::Failed), Fault(false), Admit(0, OLD, Gate::Pass),
+            LogoutSent("a"), Admit(0, OLD, Gate::Refuse(Busy)),
+            LogoutDone("a", Settlement::Failed, LogoutEnd::Fault), Fault(true), Admit(0, OLD, Gate::Refuse(Internal)),
+            Instances(&["a"]),
+        ]])),
+        ("a failed idle stop is not sent again", Tailnet, seq(&[&BOUND, &[
+            Leases("a", 0), Idle("a", 60, true),
+            StopSent("a"), StopDone("a", err(Internal), Stop::Fault),
+            Leases("a", 0), Idle("a", 120, false), Instances(&["a"]),
+        ]])),
+        ("a proxy is never adopted and never faults", Proxy, vec![
+            StartSent("p-1", 0), StartDone("p-1", err(AlreadyStarted), Start::Collision), Instances(&[]),
+            StartSent("p-2", 0), StartDone("p-2", DONE, Start::Running),
+            StopSent("p-2"), StopDone("p-2", err(Internal), Stop::Kept), Instances(&["p-2"]), Fault(false),
+        ]),
+    ];
+    for (name, kind, ops) in rows {
+        run(name, Machine::new(kind), &ops);
+    }
+}
+
+#[test]
+fn u4_retirement_resumes_where_it_stopped() {
+    use Op::*;
+    use StepIs as S;
+    let deleted = |logged_out, generation| -> Vec<Op> {
+        vec![
+            Next(true, None, Some(S::ClearLogin)),
+            Apply(Outcome::StateDeleted),
+            Next(true, None, Some(S::ClearLogin)),
+            Apply(Outcome::LoginCleared),
+            Next(true, None, Some(S::DeleteState)),
+            Next(true, None, Some(S::DeleteState)),
+            Apply(Outcome::StateDeleted),
+            Next(true, None, Some(S::ClearMarker)),
+            Next(true, None, Some(S::ClearMarker)),
+            Apply(Outcome::MarkerCleared),
+            Next(true, None, Some(S::Cleared(logged_out))),
+            Next(true, None, None),
+            Control(None),
+            Admit(generation, NEW, Gate::Pass),
+        ]
+    };
+    let marked: [Op; 4] = [
+        Next(false, Some(true), Some(S::WriteMarker)),
+        Next(true, Some(true), Some(S::WriteMarker)),
+        Apply(Outcome::MarkerWritten),
+        Next(false, Some(true), Some(S::Drain)),
+    ];
+    let rows: Vec<(&str, Machine, Vec<Op>)> = vec![
+        ("a running node: marker, drain, logout once, settle, stop, delete, clear", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false), Admit(1, OLD, Gate::Refuse(NetCode::Busy))],
+            &marked,
+            &[
+                Next(true, None, Some(S::Logout("a"))),
+                LogoutSent("a"),
+                LogoutDone("a", Settlement::NotExecuted, LogoutEnd::Rejected),
+                Next(true, None, Some(S::Logout("a"))),
+                LogoutSent("a"),
+                Next(true, None, Some(S::Wait)),
+                LogoutDone("a", Settlement::Overdue, LogoutEnd::Unsettled),
+                Next(true, None, Some(S::Wait)),
+                LogoutDone("a", DONE, LogoutEnd::Done),
+                Next(true, None, Some(S::Settle)),
+                Apply(Outcome::Settled),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                Next(true, None, Some(S::Wait)),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(true, 1),
+        ])),
+        ("nothing irreversible happens before the marker is written", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false)],
+            &[
+                Next(true, Some(true), Some(S::WriteMarker)),
+                Next(true, Some(false), Some(S::WriteMarker)),
+                Apply(Outcome::LoginCleared),
+                Apply(Outcome::LoggedOut(true)),
+                Next(true, None, Some(S::WriteMarker)),
+                Instances(&["a"]),
+            ],
+        ])),
+        ("a busy stop goes back to draining and does not log out again", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, None, Some(S::Logout("a"))),
+                LogoutSent("a"),
+                LogoutDone("a", Settlement::Error(NetCode::Internal), LogoutEnd::Failed),
+                Next(true, None, Some(S::Settle)),
+                Apply(Outcome::Settled),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", BUSY, Stop::Busy),
+                Next(false, None, Some(S::Drain)),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(false, 1),
+        ])),
+        ("node state on disk and nothing running: a temporary start is stopped too", tailnet(), seq(&[
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, None, Some(S::CheckState)),
+                Next(true, Some(true), Some(S::TempStart)),
+                TempStart,
+                Next(true, Some(true), Some(S::Wait)),
+                StartDone("a", DONE, Start::Running),
+                Next(true, Some(true), Some(S::Logout("a"))),
+                LogoutSent("a"),
+                LogoutDone("a", DONE, LogoutEnd::Done),
+                Next(true, None, Some(S::Settle)),
+                Apply(Outcome::Settled),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", BUSY, Stop::Busy),
+                Next(true, Some(true), Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(true, 1),
+        ])),
+        ("a temporary start that created nothing records a failed logout", tailnet(), seq(&[
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, Some(true), Some(S::TempStart)),
+                TempStart,
+                StartDone("a", Settlement::NotExecuted, Start::Rejected),
+                Next(true, Some(true), Some(S::TempStart)),
+                TempStart,
+                StartDone("a", Settlement::Overdue, Start::Unsettled),
+                Next(true, Some(true), Some(S::Wait)),
+                StartDone("a", Settlement::Error(NetCode::NotInitialized), Start::NotCreated(NetCode::NotInitialized)),
+            ],
+            &deleted(false, 1),
+        ])),
+        ("an unknown temporary start faults and keeps the record and the files", tailnet(), seq(&[
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, Some(true), Some(S::TempStart)),
+                TempStart,
+                StartDone("a", Settlement::Error(NetCode::Internal), Start::Fault),
+                Next(true, Some(true), Some(S::Fault)),
+                Retired(Some(0)),
+            ],
+        ])),
+        ("no state on disk and nothing running: nothing to log out", tailnet(), seq(&[
+            &[Revoke(false)],
+            &marked,
+            &[Next(true, Some(false), Some(S::ClearLogin))],
+            &deleted(true, 1)[1..],
+        ])),
+        ("a start that succeeds after revocation is stopped before any file goes", tailnet(), seq(&[
+            &[StartSent(OLD, 0), Revoke(true), Next(true, None, Some(S::WriteMarker)), Apply(Outcome::MarkerWritten)],
+            &[
+                Next(true, None, Some(S::Wait)),
+                StartDone("a", DONE, Start::Running),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(true, 1),
+        ])),
+        ("a late old start that created nothing is not a failed logout", tailnet(), seq(&[
+            &[StartSent(OLD, 0), Revoke(false)],
+            &marked,
+            &[
+                Next(true, Some(false), Some(S::Wait)),
+                StartDone("a", Settlement::Error(NetCode::Limit), Start::NotCreated(NetCode::Limit)),
+                Next(true, None, Some(S::CheckState)),
+                Next(true, Some(false), Some(S::ClearLogin)),
+            ],
+            &deleted(true, 1)[1..],
+        ])),
+        ("an unsettled start outside the stop set keeps retirement out of deletion", tailnet(), seq(&[
+            &[
+                Revoke(true),
+                StartSent(NEW, 1),
+                Next(true, None, Some(S::WriteMarker)),
+                Apply(Outcome::MarkerWritten),
+                Next(true, None, Some(S::Wait)),
+                Apply(Outcome::LoginCleared),
+                Next(true, None, Some(S::Wait)),
+                StartDone("a", Settlement::Error(NetCode::Limit), Start::NotCreated(NetCode::Limit)),
+            ],
+            &deleted(true, 1),
+        ])),
+        ("stopped but the deletion failed: it resumes at deletion without starting", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, Some(true), Some(S::Logout("a"))),
+                LogoutSent("a"),
+                LogoutDone("a", DONE, LogoutEnd::Done),
+                Apply(Outcome::Settled),
+                Next(true, Some(true), Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+                Next(true, Some(true), Some(S::ClearLogin)),
+                Apply(Outcome::LoginCleared),
+                Next(true, Some(true), Some(S::DeleteState)),
+                Next(true, Some(true), Some(S::DeleteState)),
+                Apply(Outcome::StateDeleted),
+                Next(true, Some(true), Some(S::ClearMarker)),
+                Apply(Outcome::MarkerCleared),
+                Next(true, Some(true), Some(S::Cleared(true))),
+            ],
+        ])),
+        ("cleanup at start begins at deletion and blocks the ID until cleared", Machine::startup(), seq(&[
+            &[Admit(0, NEW, Gate::Refuse(NetCode::Busy))],
+            &deleted(true, 1)[..12],
+            &[Admit(0, NEW, Gate::Pass)],
+        ])),
+        ("a local-only retirement does not log out", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(true)],
+            &marked,
+            &[Next(true, None, Some(S::Stop("a"))), StopSent("a"), StopDone("a", DONE, Stop::Stopped)],
+            &deleted(true, 1),
+        ])),
+        ("a second revocation keeps the record and its earlier generation", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false), Revoke(true), Gen(2), Retired(Some(0))],
+            &marked,
+            &[Next(true, None, Some(S::Logout("a")))],
+        ])),
+        ("a logout asked for before R3 joins a local-only record", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(true), Revoke(false), Retired(Some(0))],
+            &marked,
+            &[Next(true, None, Some(S::Logout("a")))],
+        ])),
+        ("a logout asked for after R3 does not start the node again", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(true)],
+            &marked,
+            &[
+                Next(true, None, Some(S::Stop("a"))),
+                Revoke(false),
+                Gen(2),
+                StopSent("a"),
+                StopDone("a", BUSY, Stop::Busy),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(true, 2),
+        ])),
+        ("an unknown stop in R4 faults and keeps the record and the files", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(true)],
+            &marked,
+            &[
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                Next(true, None, Some(S::Wait)),
+                StopDone("a", Settlement::Failed, Stop::Fault),
+                Next(true, None, Some(S::Fault)),
+                Apply(Outcome::LoginCleared),
+                Next(true, None, Some(S::Fault)),
+                Retired(Some(0)),
+                Instances(&["a"]),
+                Admit(1, OLD, Gate::Refuse(NetCode::Internal)),
+            ],
+        ])),
+        ("a logout answered with a generic failure faults and keeps the files", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(false)],
+            &marked,
+            &[
+                Next(true, None, Some(S::Logout("a"))),
+                LogoutSent("a"),
+                LogoutDone("a", Settlement::Failed, LogoutEnd::Fault),
+                Fault(true),
+                Next(true, None, Some(S::Fault)),
+                Apply(Outcome::Settled),
+                Apply(Outcome::LoginCleared),
+                Next(true, Some(false), Some(S::Fault)),
+                Instances(&["a"]),
+                Retired(Some(0)),
+            ],
+        ])),
+        ("a busy stop after the first drain does not add a logout asked for later", tailnet(), seq(&[
+            &BOUND,
+            &[Revoke(true)],
+            &marked,
+            &[
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", BUSY, Stop::Busy),
+                Revoke(false),
+                Next(false, None, Some(S::Drain)),
+                Next(true, None, Some(S::Stop("a"))),
+                StopSent("a"),
+                StopDone("a", DONE, Stop::Stopped),
+            ],
+            &deleted(true, 2),
+        ])),
+        ("a fault before retirement still writes the marker, then stops", tailnet(), seq(&[
+            &BOUND,
+            &[
+                StopSent("a"),
+                StopDone("a", Settlement::Error(NetCode::Internal), Stop::Fault),
+                Revoke(false),
+                Next(true, None, Some(S::WriteMarker)),
+                Apply(Outcome::MarkerWritten),
+                Next(true, None, Some(S::Fault)),
+            ],
+        ])),
+        ("a proxy waits for an unsettled stop before the next one", Machine::new(NetKind::Proxy), vec![
+            StartSent("p-1", 0),
+            StartDone("p-1", DONE, Start::Running),
+            StartSent("p-2", 0),
+            StartDone("p-2", DONE, Start::Running),
+            Revoke(false),
+            Next(true, None, Some(S::Stop("p-1"))),
+            StopSent("p-1"),
+            StopDone("p-1", Settlement::Overdue, Stop::Unsettled),
+            Next(true, None, Some(S::Wait)),
+            Next(true, None, Some(S::Wait)),
+            StopDone("p-1", BUSY, Stop::Busy),
+            Next(false, None, Some(S::Drain)),
+            Next(true, None, Some(S::Stop("p-1"))),
+            StopSent("p-1"),
+            StopDone("p-1", DONE, Stop::Stopped),
+            Next(true, None, Some(S::Stop("p-2"))),
+        ]),
+        ("a proxy stops every instance, one by one", Machine::new(NetKind::Proxy), vec![
+            StartSent("p-1", 0),
+            StartDone("p-1", DONE, Start::Running),
+            StartSent("p-2", 0),
+            StartDone("p-2", DONE, Start::Running),
+            Revoke(false),
+            Next(false, None, Some(S::Drain)),
+            Next(true, None, Some(S::Stop("p-1"))),
+            StopSent("p-1"),
+            StopDone("p-1", DONE, Stop::Stopped),
+            Next(true, None, Some(S::Stop("p-2"))),
+            StopSent("p-2"),
+            StopDone("p-2", BUSY, Stop::Busy),
+            Next(false, None, Some(S::Drain)),
+            Next(true, None, Some(S::Stop("p-2"))),
+            StopSent("p-2"),
+            StopDone("p-2", DONE, Stop::Stopped),
+            Next(true, None, Some(S::Cleared(true))),
+            Retired(None),
+        ]),
+    ];
+    for (name, m, ops) in rows {
+        run(name, m, &ops);
+    }
+
+    let mut m = tailnet();
+    assert!(m.absent(false, false));
+    assert!(!m.absent(true, false) && !m.absent(false, true));
+    m.start_sent("a", 0, 1, None, Duration::ZERO);
+    assert!(!m.absent(false, false));
+    assert!(Machine::new(NetKind::Proxy).absent(true, true));
+}
+
+#[test]
+fn u4_login_follows_watermarks_credentials_and_samples() {
+    use Op::*;
+    let rows: Vec<(&str, Vec<Op>)> = vec![
+        ("a larger attempt replaces the hold; smaller ones arriving late are cancelled", vec![
+            Begin(1, Ok(())),
+            Begin(2, Ok(())),
+            Current(1, false),
+            Current(2, true),
+            Begin(1, Err(NetCode::Cancelled)),
+            End(1),
+            Current(2, true),
+            End(2),
+            Current(2, false),
+            Begin(2, Err(NetCode::Cancelled)),
+            Begin(3, Ok(())),
+        ]),
+        ("an end that arrives before its begin cancels it", vec![
+            End(5),
+            Begin(5, Err(NetCode::Cancelled)),
+            Begin(4, Err(NetCode::Cancelled)),
+            Begin(6, Ok(())),
+        ]),
+        ("revocation ends every attempt seen so far", vec![
+            Begin(4, Ok(())),
+            Revoke(false),
+            Current(4, false),
+            Begin(4, Err(NetCode::Cancelled)),
+            Begin(5, Ok(())),
+        ]),
+        ("only samples sent after the attempt prepared its instance may complete it", vec![
+            Begin(1, Ok(())),
+            Ticket(None),
+            Sampled(None, RUNNING, false),
+            Sampling(2, false),
+            Sampling(1, true),
+            Ticket(Some(1)),
+            Sampled(Some(1), EXPIRED, false),
+            Sampled(Some(1), KEY_PAST, false),
+            Sampled(Some(1), NEEDS_LOGIN, false),
+            Sampled(Some(1), APPROVAL, false),
+            Completed(None),
+            Sampled(Some(1), RUNNING, true),
+            Completed(Some(1)),
+        ]),
+        ("a sample of an earlier attempt never completes the current one", vec![
+            Begin(1, Ok(())),
+            Sampling(1, true),
+            Ticket(Some(1)),
+            Begin(2, Ok(())),
+            Ticket(None),
+            Sampled(Some(1), RUNNING, false),
+            Sampling(2, true),
+            Ticket(Some(2)),
+            End(2),
+            Sampled(Some(2), RUNNING, false),
+            Completed(None),
+        ]),
+    ];
+    for (name, ops) in rows {
+        run(name, tailnet(), &ops);
+    }
+
+    let mut m = tailnet();
+    m.login_begin(1, prepared(), Duration::from_secs(5)).unwrap();
+    assert!(m.hold_active(Duration::from_secs(604)) && !m.hold_active(Duration::from_secs(605)));
+
+    // The prepared identity is compared with the stored record.
+    type Change = (&'static str, fn(&mut Prepared), Result<(), NetCode>);
+    let changes: [Change; 6] = [
+        ("unchanged", |_| {}, Ok(())),
+        ("revision", |p| p.revision += 1, Err(NetCode::RouteChanged)),
+        ("rebuilt under the same ID", |p| p.epoch = 0, Err(NetCode::RouteChanged)),
+        ("control", |p| p.control = NEW.into(), Err(NetCode::RouteChanged)),
+        ("another network", |p| p.network = "b".into(), Err(NetCode::RouteChanged)),
+        ("became a proxy", |p| p.tailnet = false, Err(NetCode::RouteChanged)),
+    ];
+    for (name, change, want) in changes {
+        let mut stored = prepared();
+        change(&mut stored);
+        assert_eq!(machine::check_prepared(&prepared(), &stored), want, "{name}");
+    }
+    let mut proxy = prepared();
+    proxy.tailnet = false;
+    assert_eq!(machine::check_prepared(&proxy, &proxy), Err(NetCode::RouteChanged));
+    let mut invalid = prepared();
+    invalid.control = "https://user@control.example".into();
+    assert_eq!(machine::check_prepared(&invalid, &invalid), Err(NetCode::RouteChanged));
+
+    // The step after starting, from the attempt's latest sample.
+    let steps = [
+        (None, LoginStep::Sample),
+        (Some(STARTING), LoginStep::Sample),
+        (Some(status(NodeState::NoState, false, 0, false)), LoginStep::Sample),
+        (Some(NEEDS_LOGIN), LoginStep::FetchUrl),
+        (Some(LOGGED_OUT), LoginStep::FetchUrl),
+        (Some(EXPIRED), LoginStep::Relogin),
+        (Some(KEY_PAST), LoginStep::Relogin),
+        (Some(RUNNING), LoginStep::Done),
+        (Some(KEY_FUTURE), LoginStep::Done),
+        (Some(APPROVAL), LoginStep::AwaitApproval),
+    ];
+    for (s, want) in steps {
+        assert_eq!(machine::login_step(s.as_ref(), NOW), want, "{s:?}");
+    }
+    assert_eq!(machine::after_logout(&NEEDS_LOGIN), Ok(()));
+    assert_eq!(machine::after_logout(&LOGGED_OUT), Ok(()));
+    assert_eq!(machine::after_logout(&EXPIRED), Err(NetCode::NotReady));
+    assert_eq!(machine::after_logout(&STARTING), Err(NetCode::NotReady));
+}
+
+#[test]
+fn u4_idle_and_reclaim_stop_only_unclaimed_instances() {
+    let secs = Duration::from_secs;
+    // kind, hold until, leases, busy at, revision now, retiring, unsettled, now, stop
+    type Row = (NetKind, Option<u64>, Option<u32>, u64, i32, bool, bool, u64, bool);
+    let rows: [Row; 12] = [
+        (NetKind::Tailnet, None, Some(0), 0, 1, false, false, 60, true),
+        (NetKind::Tailnet, None, Some(0), 0, 1, false, false, 59, false),
+        (NetKind::Tailnet, None, Some(0), 30, 1, false, false, 60, false),
+        (NetKind::Tailnet, None, Some(2), 0, 1, false, false, 600, false),
+        (NetKind::Tailnet, None, None, 0, 1, false, false, 600, false),
+        (NetKind::Tailnet, Some(120), Some(0), 0, 1, false, false, 100, false),
+        (NetKind::Tailnet, Some(120), Some(0), 0, 1, false, false, 120, true),
+        (NetKind::Tailnet, None, Some(0), 0, 1, true, false, 600, false),
+        (NetKind::Tailnet, None, Some(0), 0, 1, false, true, 600, false),
+        (NetKind::Proxy, None, Some(0), 0, 2, false, false, 1, true),
+        (NetKind::Proxy, None, Some(1), 0, 2, false, false, 1, false),
+        (NetKind::Proxy, None, Some(0), 0, 1, false, false, 1, false),
+    ];
+    for (n, (kind, hold, leases, busy, revision, retiring, unsettled, now, want)) in
+        rows.into_iter().enumerate()
+    {
+        let mut m = Machine::new(kind);
+        m.start_sent("i", 0, 1, None, secs(busy));
+        if !unsettled {
+            m.start_settled("i", DONE, false);
+        }
+        m.sampled("i", leases, secs(busy));
+        if let Some(until) = hold {
+            m.login_begin(1, prepared(), Duration::ZERO).unwrap();
+            m.hold.as_mut().unwrap().deadline = secs(until);
+        }
+        if retiring {
+            m.revoke(true);
+        }
+        assert_eq!(m.idle("i", secs(now), revision), want, "idle row {n}");
+    }
+    // A refresh that finds no lease does not postpone the idle stop; one
+    // that finds a lease, a use or the end of a login does.
+    let mut m = tailnet();
+    m.start_sent("a", 0, 1, None, secs(0));
+    m.start_settled("a", DONE, false);
+    m.sampled("a", Some(0), secs(50));
+    assert!(m.idle("a", secs(60), 1));
+    m.sampled("a", Some(1), secs(50));
+    m.sampled("a", Some(0), secs(55));
+    assert!(!m.idle("a", secs(100), 1) && m.idle("a", secs(110), 1));
+    m.touch("a", secs(110));
+    assert!(!m.idle("a", secs(169), 1));
+    m.login_begin(1, prepared(), secs(0)).unwrap();
+    m.login_end(1, secs(700));
+    assert!(!m.idle("a", secs(759), 1) && m.idle("a", secs(760), 1));
+    assert_eq!(m.instance("a").map(|i| i.phase), Some(Phase::Running));
+
+    // Reclaiming for capacity takes only instances nobody waits for.
+    let base = Candidate {
+        hold: false,
+        waiters: false,
+        work: false,
+        sampled_idle: true,
+        fault: false,
+        unsettled: false,
+    };
+    let rows: [(Candidate, bool); 7] = [
+        (base, true),
+        (Candidate { hold: true, ..base }, false),
+        (Candidate { waiters: true, ..base }, false),
+        (Candidate { work: true, ..base }, false),
+        (Candidate { sampled_idle: false, ..base }, false),
+        (Candidate { fault: true, ..base }, false),
+        (Candidate { unsettled: true, ..base }, false),
+    ];
+    for (n, (c, want)) in rows.into_iter().enumerate() {
+        assert_eq!(c.reclaimable(), want, "reclaim row {n}");
     }
 }
