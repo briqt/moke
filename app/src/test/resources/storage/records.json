@@ -1,0 +1,47 @@
+[
+  {
+    "kind": "hosts",
+    "raw": "[{\"id\":\"a\",\"port\":\"12.5\",\"label\":null,\"group\":true,\"password\":123,\"authType\":\"?\",\"useMosh\":\"TRUE\",\"lastConnectedAt\":\"1234567890123\",\"extra\":{\"n\":7}}]",
+    "expected": "[{\"id\":\"a\",\"label\":\"null\",\"hostProtocol\":\"SSH\",\"host\":\"\",\"port\":12,\"username\":\"\",\"authType\":\"PASSWORD\",\"password\":\"123\",\"keyId\":\"\",\"privateKeyPem\":\"\",\"passphrase\":\"\",\"useMosh\":true,\"jumpHostId\":\"\",\"networkId\":\"\",\"startupCommand\":\"\",\"loginCommand\":\"\",\"group\":\"true\",\"lastConnectedAt\":1234567890123,\"persistence\":\"NONE\",\"tmuxSessionName\":\"\",\"tmuxTargetStamp\":\"\",\"forwardPorts\":\"\",\"telnetCharset\":\"UTF_8\",\"telnetBackspace\":\"DEL\"}]"
+  },
+  {
+    "kind": "hosts",
+    "raw": "[{\"id\":\"b\",\"hostProtocol\":\"TELNET\",\"password\":\"drop\",\"privateKeyPem\":\"drop\",\"persistence\":\"TMUX\"}]",
+    "expected": "[{\"id\":\"b\",\"label\":\"\",\"hostProtocol\":\"TELNET\",\"host\":\"\",\"port\":23,\"username\":\"\",\"authType\":\"PASSWORD\",\"password\":\"\",\"keyId\":\"\",\"privateKeyPem\":\"\",\"passphrase\":\"\",\"useMosh\":false,\"jumpHostId\":\"\",\"networkId\":\"\",\"startupCommand\":\"\",\"loginCommand\":\"\",\"group\":\"\",\"lastConnectedAt\":0,\"persistence\":\"NONE\",\"tmuxSessionName\":\"\",\"tmuxTargetStamp\":\"\",\"forwardPorts\":\"\",\"telnetCharset\":\"UTF_8\",\"telnetBackspace\":\"DEL\"}]"
+  },
+  {
+    "kind": "hosts",
+    "raw": "[]",
+    "expected": "[]"
+  },
+  {
+    "kind": "hosts",
+    "raw": " ",
+    "expected": "[]"
+  },
+  {
+    "kind": "hosts",
+    "raw": "[1]",
+    "expected": "unreadable"
+  },
+  {
+    "kind": "hosts",
+    "raw": "{}",
+    "expected": "unreadable"
+  },
+  {
+    "kind": "hosts",
+    "raw": "[",
+    "expected": "unreadable"
+  },
+  {
+    "kind": "keys",
+    "raw": "[{\"privateKeyPem\":\"inline\",\"passphrase\":\" p \"},{\"privateKeyPem\":\"inline\",\"passphrase\":\" p \"},{\"id\":\"empty\"}]",
+    "expected": "[{\"id\":\"38dd755b-45fe-3d81-bbb8-9264c4fc5677\",\"name\":\"\",\"privateKeyPem\":\"inline\",\"passphrase\":\" p \",\"publicKey\":\"\",\"fingerprint\":\"\",\"algorithmLabel\":\"\",\"createdAt\":0}]"
+  },
+  {
+    "kind": "networks",
+    "raw": "[{\"id\":\"n\",\"name\":42,\"revision\":-1,\"proxyType\":\"?\",\"controlUrl\":\"\"}]",
+    "expected": "[{\"id\":\"n\",\"name\":\"42\",\"kind\":\"PROXY\",\"revision\":1,\"controlUrl\":\"\",\"deviceName\":\"\",\"proxyType\":\"SOCKS5\",\"proxyHost\":\"\",\"proxyPort\":1080,\"username\":\"\",\"password\":\"\",\"extraCaPem\":\"\"}]"
+  }
+]

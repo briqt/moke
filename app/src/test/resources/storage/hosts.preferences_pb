@@ -1,0 +1,4 @@
+
+·
+
+hosts_json¨*¥sealed:[{"id":"a","label":"","hostProtocol":"SSH","host":"","port":22,"username":"","authType":"PASSWORD","password":"","keyId":"","privateKeyPem":"inline","passphrase":" p ","useMosh":false,"jumpHostId":"","networkId":"","startupCommand":"","loginCommand":"","group":"","lastConnectedAt":0,"persistence":"NONE","tmuxSessionName":"","tmuxTargetStamp":"","forwardPorts":"","telnetCharset":"UTF_8","telnetBackspace":"DEL"}]
