@@ -1,22 +1,29 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.StoreFailure
+import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.configJson
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.terminal.KernelHost
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.withContext
 
 /** Captures the binding together with the operation so a late observer cannot cross a rebind. */
 internal class KernelStores(
     private val host: KernelHost,
     private val updateEpoch: (OperationId, String, Long) -> Boolean,
-) {
-    suspend fun submit(edit: StoreEdit): StoreResult {
+) : RecordUpdates {
+    suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
         val (kernel, root, id) = withContext(NonCancellable) {
             host.admission { kernel, id ->
                 val root = host.storeRoot
+                if (expectedRoot != null && root != expectedRoot) return@admission null
                 val admission = kernel.storeSubmit(root, id, edit)
                 if (admission == Admission.ACCEPTED) Triple(kernel, root, id) else null
             }
@@ -50,6 +57,40 @@ internal class KernelStores(
         return kernel.storeRefresh(root, name)?.also { reflect(root, it) }?.blocks?.singleOrNull()
     }
 
+    suspend fun putNetwork(entry: NetworkEntry, editing: Boolean) =
+        submit(StoreEdit.NetworkPut(entry.toJson().bytes(), editing)).record(NetworkEntry::fromJson)
+
+    suspend fun advanceNetwork(id: String) =
+        submit(StoreEdit.NetworkAdvance(id)).record(NetworkEntry::fromJson)
+
+    suspend fun removeNetwork(id: String) = submit(StoreEdit.NetworkRemove(id)).done()
+
+    override suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?) =
+        replace(Block.NETWORKS, NetworkEntry::fromJson, NetworkEntry::toJson, transform)
+
+    /** Recompute only after a definite conflict. A revision is local to its binding. */
+    private suspend fun <T> replace(
+        name: Block, decode: (JSONObject) -> T, encode: (T) -> JSONObject,
+        transform: (List<T>) -> List<T>?,
+    ): Boolean = withContext(Dispatchers.Default) {
+        val (kernel, root) = host.storeBinding()
+        repeat(3) {
+            val view = kernel.storeView(root, listOf(name), false) ?: return@withContext false
+            reflect(root, view)
+            val current = view.blocks.single()
+            val records = when (current.state) {
+                ReadState.MISSING -> emptyList()
+                ReadState.VALUES -> current.records(decode) ?: return@withContext false
+                else -> return@withContext false
+            }
+            val next = transform(records) ?: return@withContext true
+            val doc = JSONArray(next.map(encode)).toString().encodeToByteArray()
+            val status = submit(StoreEdit.Replace(name, current.revision, doc), root).status
+            if (status != StoreStatus.CONFLICT) return@withContext status.saved
+        }
+        false
+    }
+
     suspend fun saveSync(settings: SyncSettings) =
         submit(StoreEdit.SyncPut(settings.configJson().encodeToByteArray())).status.saved
 
@@ -62,3 +103,33 @@ internal class KernelStores(
 }
 
 private val StoreStatus.saved get() = this == StoreStatus.SAVED || this == StoreStatus.UNCHANGED
+
+internal interface RecordUpdates {
+    suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?): Boolean
+}
+
+private fun JSONObject.bytes() = toString().encodeToByteArray()
+
+internal fun <T> BlockView.records(decode: (JSONObject) -> T): List<T>? = runCatching {
+    val list = JSONArray(checkNotNull(bytes).decodeToString(throwOnInvalidSequence = true))
+    List(list.length()) { decode(list.getJSONObject(it)) }
+}.getOrNull()
+
+private fun StoreStatus.failure() = EditResult.Failed(when (this) {
+    StoreStatus.UNREADABLE -> StoreFailure.UNREADABLE
+    StoreStatus.ENCRYPTION -> StoreFailure.ENCRYPTION
+    StoreStatus.MISSING -> StoreFailure.MISSING
+    StoreStatus.CONFLICT -> StoreFailure.CONFLICT
+    StoreStatus.DUPLICATE_NAME -> StoreFailure.DUPLICATE_NAME
+    StoreStatus.TAILNET_LIMIT -> StoreFailure.TAILNET_LIMIT
+    StoreStatus.INVALID -> StoreFailure.INVALID
+    else -> StoreFailure.IO
+})
+
+private fun StoreResult.done(): EditResult<Unit> = if (status.saved) EditResult.Saved(Unit) else status.failure()
+
+private fun <T> StoreResult.record(decode: (JSONObject) -> T): EditResult<T> {
+    if (!status.saved) return status.failure()
+    val bytes = value ?: return EditResult.Failed(StoreFailure.IO)
+    return EditResult.Saved(decode(JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))))
+}

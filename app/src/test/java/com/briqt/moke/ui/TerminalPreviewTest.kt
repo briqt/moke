@@ -139,7 +139,7 @@ class TerminalPreviewTest {
         val vm = MokeViewModel(app)
         val network = NetworkEntry(id = "proxy", proxyHost = "proxy.example")
         val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
-        assertTrue(app.networkStore.save(listOf(network)))
+        assertTrue(app.kernelStores.updateNetworks { listOf(network) })
         assertTrue(app.hostStore.save(listOf(host)))
         val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
         val ts = vm.sessions.open(route.host, route.jump, route.network, sshInsteadOfMosh = true, ephemeral = true)

@@ -1,5 +1,7 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import androidx.datastore.preferences.core.*
@@ -170,8 +172,11 @@ class LegacyBlobsTest {
                     assertEquals(StoreStatus.CONFLICT, stores.submit(StoreEdit.Replace(Block.HOSTS, initial.revision, initial.bytes)).status)
                     assertEquals(StoreStatus.SAVED, stores.submit(StoreEdit.Replace(Block.HOSTS, fresh.revision, initial.bytes)).status)
                     val before = data.getValue(Block.LAYOUT).data.first().asMap()
-                    val edits = listOf(StoreEdit.HostTouch("a", 42), StoreEdit.NetworkPut(
-                        """{"id":"n","name":"saved","controlUrl":""}""".encodeToByteArray(), true),
+                    val network = NetworkEntry(id = "n", name = " saved ", controlUrl = "")
+                    val saved = stores.putNetwork(network, true) as EditResult.Saved
+                    assertEquals("saved", saved.value.name)
+                    assertTrue(stores.updateNetworks { it.map { entry -> entry.copy(deviceName = "new") } })
+                    val edits = listOf(StoreEdit.HostTouch("a", 42),
                         StoreEdit.KeyPut("""{"id":"other","name":"other","privateKeyPem":"sample"}""".encodeToByteArray(), false, null),
                         StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
                         StoreEdit.TrustSet("record", "sample", null))

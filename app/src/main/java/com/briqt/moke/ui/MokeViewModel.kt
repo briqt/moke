@@ -96,6 +96,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val application = app as MokeApplication
     private val storeMutex = application.storeMutex
+    private val writes = application.kernelStores
     private val store = application.hostStore
     private val settings = application.settingsStore
     private val networkStore = application.networkStore
@@ -586,7 +587,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun saveNetwork(entry: NetworkEntry, editing: Boolean): StoreResult<NetworkEntry> {
         val old = networks.value.firstOrNull { it.id == entry.id }
-        val result = storeMutex.withLock { networkStore.commit(entry, editing) }
+        val result = storeMutex.withLock { writes.putNetwork(entry, editing) }
         if (result is StoreResult.Saved) {
             if (old != null && result.value.revision != old.revision && networkManager.leases(old) > 0) {
                 _networkNotice.value = str(R.string.network_saved_sessions_unaffected)
@@ -617,7 +618,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
                 return@withLock StoreResult.Failed(StoreFailure.CONFLICT)
             }
             if (!sessions.invalidateTmuxNetwork(entry.id)) return@withLock StoreResult.Failed(StoreFailure.IO)
-            val advanced = if (current.kind == NetworkKind.TAILSCALE) networkStore.advanceTailnetIdentity(entry.id)
+            val advanced = if (current.kind == NetworkKind.TAILSCALE) writes.advanceNetwork(entry.id)
                 else StoreResult.Saved(current)
             val updated = when (advanced) {
                 is StoreResult.Failed -> return@withLock advanced
@@ -645,7 +646,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         when (val prepared = prepareTmuxNetworkIdentity(entry.summary())) {
             is StoreResult.Failed -> prepared
             is StoreResult.Saved -> {
-                when (val removed = storeMutex.withLock { networkStore.remove(entry.id) }) {
+                when (val removed = storeMutex.withLock { writes.removeNetwork(entry.id) }) {
                     is StoreResult.Failed -> removed
                     is StoreResult.Saved -> {
                         closeSessionsUsing(entry.id)
@@ -660,7 +661,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     val sync: com.briqt.moke.sync.SyncController by lazy {
         com.briqt.moke.sync.SyncController(
-            getApplication(), syncConfigStore, store, keyStore, networkStore, settings, knownHosts,
+            getApplication(), syncConfigStore, store, keyStore, networkStore, settings, knownHosts, writes,
             object : com.briqt.moke.sync.SyncController.Ops {
                 override suspend fun <T> withStoreLock(block: suspend () -> T): T = storeMutex.withLock { block() }
                 // Restore commits the removal after the runtime cleanup succeeds.

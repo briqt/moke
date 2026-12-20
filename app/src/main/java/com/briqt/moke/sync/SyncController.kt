@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.data.kernel.RecordUpdates
 import com.briqt.moke.MokeApplication
 import android.content.Context
 import android.os.Build
@@ -119,7 +120,7 @@ data class ApplyResult(
  * 网络的删除与身份重置走 [Ops]（即 ViewModel 现有的删除网络 / 退出登录流程：取消登录、关闭会话、
  * 清 tmux 记忆、忘记节点状态），不在这里另写一套。
  */
-class SyncController(
+class SyncController internal constructor(
     private val context: Context,
     private val configStore: SyncConfigStore,
     private val hostStore: HostStore,
@@ -127,6 +128,7 @@ class SyncController(
     private val networkStore: NetworkStore,
     private val settingsStore: SettingsStore,
     private val knownHosts: KnownHosts,
+    private val updates: RecordUpdates,
     private val ops: Ops,
 ) {
     interface Ops {
@@ -302,7 +304,7 @@ class SyncController(
         var skipped = false
         var changed = touched.size > failedResetIds.size + failedRemoveIds.size
         val written = ops.withStoreLock {
-            networkStore.update { current ->
+            updates.updateNetworks { current ->
                 // Others must be untouched; a record being reset or removed may only have moved its revision,
                 // and a reset one must still exist, so an edit or deletion during cleanup is never overwritten.
                 fun NetworkEntry.content() = copy(revision = 0)
@@ -319,7 +321,7 @@ class SyncController(
                 }
                 if (touchedMoved || current.filter { it.id !in touched } != base.local.networks.filter { it.id !in touched }) {
                     stale = true
-                    return@update null
+                    return@updateNetworks null
                 }
                 val next = reconcileNetworks(current, np.result, removedIds, failedResetIds, failedRemoveIds)
                 val kept = next.mapTo(HashSet()) { it.id }

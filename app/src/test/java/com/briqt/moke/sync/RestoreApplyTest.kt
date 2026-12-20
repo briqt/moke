@@ -1,5 +1,6 @@
 package com.briqt.moke.sync
 
+import com.briqt.moke.data.kernel.RecordUpdates
 import android.app.Application
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -85,7 +86,10 @@ class RestoreApplyTest {
         hosts = HostStore(data("hosts"), { it }, { it })
         keys = KeyStore(data("keys"), { it }, { it })
         runBlocking { keys.update { emptyList() } }
-        controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, ops)
+        val updates = object : RecordUpdates {
+            override suspend fun updateNetworks(transform: (List<NetworkEntry>) -> List<NetworkEntry>?) = networks.update(transform)
+        }
+        controller = SyncController(app, SyncConfigStore(app), hosts, keys, networks, settings, trust, updates, ops)
     }
 
     @After
