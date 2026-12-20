@@ -34,12 +34,36 @@ class KernelSyncTest {
     @Before fun isolate() = finishTerminalApplication()
     @After fun finish() = finishTerminalApplication()
 
+    @Test fun lateLoginHintsCannotStartAnotherBinding(): Unit = runBlocking {
+        withTimeout(10_000) {
+            val host = app.kernelHost
+            val root = host.storeBinding().second
+            host.finishApplication()
+            assertTrue(KernelSync(app).loginHints(root, listOf("n")).isEmpty())
+            assertNull(app.sessions.fileBinding())
+        }
+    }
+
+    @Test fun missingStepsAfterAnInterruptionAreNotWriteFailures() {
+        val steps = JSONObject().put("networks", JSONObject().put("step", "Failed"))
+        val report = JSONObject().put("steps", steps).put("abortedAt", "keys")
+        val results = restoreOutcomes(RestoreCategory.entries.toSet(), StoreStatus.BUSY, report)
+        assertEquals(StepOutcome.Failed, results[RestoreCategory.NETWORKS])
+        assertEquals(StepOutcome.NotStarted, results[RestoreCategory.KEYS])
+        assertEquals(StepOutcome.NotStarted, results[RestoreCategory.HOSTS])
+    }
+
     @Test fun encryptedBackupRestoresIntoAnotherBinding(): Unit = runBlocking {
         withTimeout(30_000) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val host = app.kernelHost
             val original = host.syncRequests
-            val sync = KernelSync(app)
+            val busy = CompletableDeferred<Unit>()
+            val available = CompletableDeferred<Unit>()
+            val sync = KernelSync(app) {
+                busy.complete(Unit)
+                available.await()
+            }
             val stores = app.kernelStores
             var name = ""
             var blob = byteArrayOf()
@@ -95,7 +119,15 @@ class KernelSyncTest {
                     check(stores.putNetwork(NetworkEntry(id = id, name = id), false) is EditResult.Saved)
                 }
                 val cancelled = java.util.concurrent.CopyOnWriteArrayList<String>()
-                host.networkActions.register(scope) { cancelled.add(it) }
+                val paused = CompletableDeferred<Boolean>()
+                host.networkActions.register(scope) { id ->
+                    if (id == retired.last()) {
+                        val blocked = runCatching { app.networks.pauseForRemoval(retired.first(), 0u) }.isFailure
+                        app.networks.resumeAfterRemoval(retired.first(), 0u)
+                        paused.complete(blocked)
+                    }
+                    cancelled.add(id)
+                }
                 val replace = (sync.plan(file, setOf(RestoreCategory.NETWORKS), RestoreMode.REPLACE) as SyncOutcome.Ok).value
                 val applying = async { sync.apply(replace) }
                 while (!applying.isCompleted) {
@@ -104,7 +136,36 @@ class KernelSyncTest {
                 }
                 assertEquals(StepOutcome.Committed, applying.await().outcomes[RestoreCategory.NETWORKS])
                 assertEquals(retired, cancelled.toList())
+                assertTrue(paused.await())
+                for (id in retired) {
+                    app.networks.pauseForRemoval(id, 0u)
+                    app.networks.resumeAfterRemoval(id, 0u)
+                }
+                val slots = List(64) {
+                    host.admission { kernel, id ->
+                        assertEquals(Admission.ACCEPTED, kernel.storeSubmit(file.root, id, StoreEdit.EpochAdvance("other")))
+                        id
+                    }
+                }
                 sync.close(file)
+                try {
+                    withTimeout(3000) { busy.await() }
+                    sync.close(file)
+                } finally {
+                    try {
+                        host.withStoreRoot(file.root) { kernel -> slots.forEach { kernel.storeRetire(file.root, it) } }
+                    } finally {
+                        available.complete(Unit)
+                    }
+                }
+                sync.awaitRelease(file)
+                assertTrue(sync.plan(file, categories, RestoreMode.MERGE) is SyncOutcome.Failed)
+                val next = (sync.open(downloaded, null) as OpenOutcome.Ready).file
+                sync.close(file)
+                sync.awaitRelease(file)
+                assertTrue(sync.plan(next, categories, RestoreMode.MERGE) is SyncOutcome.Ok)
+                sync.close(next)
+                sync.awaitRelease(next)
             } finally {
                 host.finishApplication()
                 host.storeRequests = null

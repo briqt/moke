@@ -19,7 +19,7 @@ internal class NetworkActions(private val app: MokeApplication) {
     private class Action(val id: String?) {
         var pending: String? = null
         val lock = Mutex()
-        var paused = false
+        val paused = linkedSetOf<String>()
     }
     private val active = ConcurrentHashMap<ULong, Action>()
     private val listeners = CopyOnWriteArraySet<(String) -> Unit>()
@@ -52,7 +52,7 @@ internal class NetworkActions(private val app: MokeApplication) {
     suspend fun end(serial: ULong) {
         val action = active.remove(serial) ?: return
         action.lock.withLock {
-            if (action.paused) app.networks.resumeAfterRemoval(checkNotNull(action.id), serial)
+            action.paused.forEach { app.networks.resumeAfterRemoval(it, serial) }
         }
     }
 
@@ -71,8 +71,7 @@ internal class NetworkActions(private val app: MokeApplication) {
         val action = active[serial] ?: return HostAnswer.Failed
         val prepared = request.prepared
         return action.lock.withLock {
-            if (active[serial] !== action || prepared.id != action.pending ||
-                (request.deleting && action.id == null)) return@withLock HostAnswer.Failed
+            if (active[serial] !== action || prepared.id != action.pending) return@withLock HostAnswer.Failed
             action.pending = null
             val entry = NetworkEntry(id = prepared.id, revision = prepared.revision,
                 kind = if (prepared.tailnet) NetworkKind.TAILSCALE else NetworkKind.PROXY,
@@ -82,7 +81,7 @@ internal class NetworkActions(private val app: MokeApplication) {
                 val manager = app.networks
                 if (request.deleting) {
                     manager.pauseForRemoval(entry.id, serial)
-                    action.paused = true
+                    action.paused.add(entry.id)
                 }
                 withContext(Dispatchers.Main.immediate) {
                     app.sessions.sessions.value.filter { it.network?.id == entry.id }.forEach { app.sessions.close(it.id) }

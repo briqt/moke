@@ -593,12 +593,17 @@ struct RestoreProgress {
 }
 
 impl RestoreProgress {
-    fn busy(mut self) -> StoreResult {
+    fn busy(mut self, local: &RestoreSnapshot) -> StoreResult {
         // Once the network step returns normally its final grade takes precedence.
         if self.at == "networks" && !self.cleared_identities.is_empty() {
+            let names = self
+                .cleared_identities
+                .iter()
+                .filter_map(|id| local.networks.iter().find(|n| n.id == *id).map(|n| &n.name))
+                .collect::<Vec<_>>();
             self.steps["networks"] = json!({
                 "step":"Partial", "reason":"Cleanup",
-                "clearedIdentities":self.cleared_identities,
+                "clearedIdentities":self.cleared_identities, "clearedNames":names,
                 "listCommitConfirmed":false
             });
         }
@@ -639,7 +644,7 @@ impl<B: Blobs> Flow<B> {
             cleared_identities: Vec::new(),
         };
         let stale = match self.apply_steps(file, plan, gates, &mut progress).await {
-            Err(StoreStatus::Busy) => return Ok(progress.busy()),
+            Err(StoreStatus::Busy) => return Ok(progress.busy(&plan.local)),
             other => other?,
         };
         let mut needs_login = vec![];
@@ -796,7 +801,11 @@ impl<B: Blobs> Flow<B> {
                 let _guard = tokio::select! {biased;_=self.stopped()=>return Err(StoreStatus::Cancelled),g=gate.lock()=>g};
                 self.network_with_cleanup(
                     route_network(n),
-                    Intent::Logout(Some(bytes(json!(fields_of(n))))),
+                    if removed.contains(&n.id) {
+                        Intent::RestoreRemoval(bytes(json!(fields_of(n))))
+                    } else {
+                        Intent::Logout(Some(bytes(json!(fields_of(n)))))
+                    },
                     |id| cleared.push(id.to_owned()),
                 )
                 .await

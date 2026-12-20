@@ -100,7 +100,10 @@ impl Blobs for Backend {
     async fn network(&self, request: HostRequest) -> Result<HostAnswer> {
         match request {
             HostRequest::NetworkCancelLogin { .. } => Ok(HostAnswer::Done),
-            HostRequest::NetworkCleanup { prepared, .. } => {
+            HostRequest::NetworkCleanup {
+                prepared, deleting, ..
+            } => {
+                assert!(deleting, "removed networks must remain paused");
                 let (tx, rx) = oneshot::channel();
                 self.cleanup.send((prepared.id, tx)).unwrap();
                 Ok(HostAnswer::NetworkCleaned {
@@ -934,6 +937,7 @@ async fn busy_keeps_each_confirmed_cleanup_before_the_network_list_commit() {
                 assert_eq!(report["abortedAt"], "networks");
                 assert_eq!(network["step"], "Partial");
                 assert_eq!(network["clearedIdentities"], json!(cleared));
+                assert_eq!(network["clearedNames"], json!(&["A", "B"][..count]));
                 assert_eq!(network["listCommitConfirmed"], false);
                 assert_eq!(steps.as_object().unwrap().len(), 1);
                 let stored = f.flow.backend.disk.lock().unwrap().docs[&Block::Networks].clone();
@@ -1141,6 +1145,44 @@ async fn duplicate_uses_the_committed_source_without_copying_runtime_state() {
         assert_eq!(row["lastConnectedAt"], 0);
         assert_eq!(row["tmuxSessionName"], "");
         assert_eq!(row["tmuxTargetStamp"], "");
+        f.finish().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_restore_holds_removal_until_physical_resolution() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new(
+            [(
+                Block::Networks,
+                json!([{"id":"a","name":"A","kind":"PROXY"}]),
+            )],
+            json!({}),
+        );
+        f.preview().await;
+        {
+            let apply = f.flow.backup(apply(), &mut f.session, Serial::default());
+            tokio::pin!(apply);
+            let resolve = tokio::select! {
+                _=&mut apply=>panic!("early completion"),
+                resolve=async {
+                    let (_, reply) = f.cleanup.recv().await.unwrap();
+                    f.flow.backend.disk.lock().unwrap().lose_network = true;
+                    reply.send(NetworkCleanupResult::Absent).unwrap();
+                    f.resolve.recv().await.unwrap()
+                }=>resolve,
+            };
+            f.cancel.send_replace(true);
+            tokio::select! {
+                biased;
+                _=&mut apply=>panic!("released before resolution"),
+                _=std::future::ready(())=>{}
+            }
+            resolve.send(()).unwrap();
+            assert!(matches!(apply.await, Err(StoreStatus::Cancelled)));
+        }
         f.finish().await;
     })
     .await

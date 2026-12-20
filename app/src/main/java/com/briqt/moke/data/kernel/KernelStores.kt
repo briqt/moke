@@ -176,12 +176,14 @@ internal class KernelStores(
     suspend fun mergeLayout(incoming: List<String>) =
         submit(StoreEdit.LayoutMerge(incoming)).status.saved
 
-    suspend fun fingerprints(root: OperationId): Map<String, String>? {
-        val (kernel, current) = host.storeBinding()
-        if (current != root) return null
-        val view = kernel.storeView(root, listOf(Block.TRUST), false) ?: return null
-        return if (host.boundTo(kernel, root)) view.blocks.single().fingerprints() else null
+    suspend fun boundBlock(root: OperationId, name: Block): BlockView? {
+        val kernel = host.boundKernel(root) ?: return null
+        val view = kernel.storeView(root, listOf(name), false) ?: return null
+        return view.blocks.singleOrNull()?.takeIf { host.boundTo(kernel, root) }
     }
+
+    suspend fun fingerprints(root: OperationId): Map<String, String>? =
+        boundBlock(root, Block.TRUST)?.fingerprints()
 
     suspend fun fingerprint(
         key: String, expected: String?, waiter: ULong? = null, root: OperationId? = null,

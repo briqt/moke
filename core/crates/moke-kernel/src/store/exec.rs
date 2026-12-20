@@ -297,15 +297,11 @@ impl<B: Blobs> Executor<B> {
                 } else if !step.matches(&self.cache) {
                     let _ = tx.send(StoreStatus::Conflict.into());
                 } else if let Some(write) = step.edit {
-                    let edit = match write {
-                        flows::StepWrite::Edit(edit) => edit,
-                        flows::StepWrite::Document(doc) => {
-                            let _ = tx.send(self.commit_document(doc).await);
-                            return;
-                        }
+                    let removing = write.holds_removal();
+                    let result = match write {
+                        flows::StepWrite::Edit(edit) => self.commit_edit(*edit, false).await,
+                        flows::StepWrite::Document(doc) => self.commit_document(doc).await,
                     };
-                    let removing = matches!(*edit, StoreEdit::NetworkRemove { .. });
-                    let result = self.commit_edit(*edit, false).await;
                     if removing
                         && result.status == StoreStatus::Unknown
                         && self.cache.pending.contains(&Block::Networks)

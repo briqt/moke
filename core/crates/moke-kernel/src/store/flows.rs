@@ -76,6 +76,14 @@ pub(super) enum StepWrite {
     Edit(Box<StoreEdit>),
     Document(Document),
 }
+impl StepWrite {
+    pub fn holds_removal(&self) -> bool {
+        match self {
+            Self::Edit(edit) => matches!(**edit, StoreEdit::NetworkRemove { .. }),
+            Self::Document(doc) => doc.name == Block::Networks && !doc.cleaned.is_empty(),
+        }
+    }
+}
 impl From<StoreEdit> for StepWrite {
     fn from(value: StoreEdit) -> Self {
         Self::Edit(Box::new(value))
@@ -223,8 +231,7 @@ impl<B: Blobs> Flow<B> {
         let step = Step::new(view, network, edit.map(Into::into), self.cancel.clone());
         // Cancellation is checked again at the decision point. Once a removal
         // is admitted, keep its caller until its physical result is known.
-        let result = if matches!(&step.edit,Some(StepWrite::Edit(edit)) if matches!(**edit,StoreEdit::NetworkRemove{..}))
-        {
+        let result = if step.edit.as_ref().is_some_and(StepWrite::holds_removal) {
             self.store.step(self.root, step).await
         } else {
             tokio::select! {
@@ -394,17 +401,18 @@ impl<B: Blobs> Flow<B> {
         }
         // Restore may have waited behind a login after its initial preflight.
         // Do not even cancel that login unless this is still the previewed identity.
-        let checked = if let Intent::Logout(Some(preview)) = &intent {
-            let (view, row) = self.record(id).await?;
-            let expected_row =
-                edit::draft::<RestoreNetwork>(preview).map_err(|_| StoreStatus::Invalid)?;
-            if row.record != expected_row.record || !matches_expected(&row.record, &expected) {
-                return Err(StoreStatus::Conflict);
-            }
-            Some((row, view.epoch(id)))
-        } else {
-            None
-        };
+        let checked =
+            if let Intent::Logout(Some(preview)) | Intent::RestoreRemoval(preview) = &intent {
+                let (view, row) = self.record(id).await?;
+                let expected_row =
+                    edit::draft::<RestoreNetwork>(preview).map_err(|_| StoreStatus::Invalid)?;
+                if row.record != expected_row.record || !matches_expected(&row.record, &expected) {
+                    return Err(StoreStatus::Conflict);
+                }
+                Some((row, view.epoch(id)))
+            } else {
+                None
+            };
         if !matches!(intent, Intent::Prepare)
             && !matches!(
                 self.ask(HostRequest::NetworkCancelLogin {
@@ -493,7 +501,7 @@ impl<B: Blobs> Flow<B> {
             .ask(HostRequest::NetworkCleanup {
                 prepared,
                 device_name: row.record.device_name.clone(),
-                deleting: matches!(intent, Intent::Delete),
+                deleting: matches!(intent, Intent::Delete | Intent::RestoreRemoval(_)),
                 operation: self.operation,
             })
             .await?
@@ -530,6 +538,7 @@ impl<B: Blobs> Flow<B> {
 pub(super) enum Intent {
     Prepare,
     Logout(Option<StoreBytes>),
+    RestoreRemoval(StoreBytes),
     Delete,
 }
 

@@ -92,7 +92,7 @@ import java.time.format.FormatStyle
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.LocalUnreadable -> stringResource(R.string.sync_err_local_unreadable)
     SyncError.NotConfigured -> stringResource(R.string.sync_err_not_configured)
-    SyncError.Unavailable -> stringResource(R.string.store_failure_io)
+    SyncError.Unavailable -> stringResource(R.string.action_retry)
     SyncError.Storage -> stringResource(R.string.sync_err_storage)
     is SyncError.WebDav -> when (error.failure) {
         WebDavFailure.INVALID_URL -> stringResource(R.string.sync_err_invalid_url)
@@ -773,17 +773,25 @@ private fun RestoreResultView(
             StepReason.STALE -> R.string.sync_reason_stale
             StepReason.DEPENDENCY -> R.string.sync_reason_dependency
             StepReason.CAPACITY -> R.string.sync_reason_capacity
-            StepReason.CLEANUP -> if (result.abortedAt == "networks") R.string.store_failure_io else R.string.sync_reason_cleanup
+            StepReason.CLEANUP -> R.string.sync_reason_cleanup
             StepReason.LAYOUT -> R.string.sync_reason_layout
         })
         when (outcome) {
             StepOutcome.Committed, StepOutcome.Unchanged -> Unit
-            is StepOutcome.Partial -> InfoNote(stringResource(R.string.sync_result_line_partial, name, reason(outcome.reason)), error = true)
+            StepOutcome.NotStarted -> InfoNote(stringResource(R.string.sync_result_line_skipped, name,
+                stringResource(R.string.sync_result_repreview)), error = true)
+            is StepOutcome.Partial -> {
+                val detail = if (c == RestoreCategory.NETWORKS && result.networkListCommitConfirmed == false) {
+                    result.clearedNames.filter(String::isNotBlank).joinToString(stringResource(R.string.sync_list_separator))
+                        .ifEmpty { stringResource(R.string.sync_result_repreview) }
+                } else reason(outcome.reason)
+                InfoNote(stringResource(R.string.sync_result_line_partial, name, detail), error = true)
+            }
             is StepOutcome.Skipped -> InfoNote(stringResource(R.string.sync_result_line_skipped, name, reason(outcome.reason)), error = true)
             StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), error = true)
         }
     }
-    if (result.stale || result.abortedAt != null) {
+    if (result.stale || result.abortedAt != null || StepOutcome.NotStarted in result.outcomes.values) {
         OutlinedButton(onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.sync_result_repreview))
         }

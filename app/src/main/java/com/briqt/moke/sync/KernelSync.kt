@@ -4,6 +4,8 @@ import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
+import com.briqt.moke.data.NetworkSummary
+import java.util.concurrent.ConcurrentHashMap
 import com.briqt.moke.data.summary
 import com.briqt.moke.data.kernel.records
 import com.briqt.moke.net.NetworkManager
@@ -75,7 +77,10 @@ private fun StoreResult.error(): SyncError {
     return if (failure == null) SyncError.Storage else SyncError.WebDav(failure, info?.optInt("status") ?: 0)
 }
 
-class KernelSync internal constructor(private val app: MokeApplication) {
+class KernelSync internal constructor(
+    private val app: MokeApplication,
+    private val retryRelease: suspend () -> Unit = { delay(100) },
+) {
     private val stores get() = app.kernelStores
     private val host get() = app.kernelHost
     val settings get() = app.syncConfigStore.settings
@@ -151,13 +156,32 @@ class KernelSync internal constructor(private val app: MokeApplication) {
         }
     }
 
-    private fun release(root: OperationId, id: ULong) {
-        host.scope.launch {
-            if (app.sessions.fileBinding() == root) request(BackupCommand.Close(id), root) {}
+    // Only the idempotent release can be resubmitted. It outlives its page and
+    // never crosses a binding, including when delivery of Open was cancelled.
+    private val releasing = ConcurrentHashMap<Pair<OperationId, ULong>, Job>()
+
+    private fun release(root: OperationId, id: ULong): Job {
+        val key = root to id
+        val task = releasing.computeIfAbsent(key) {
+            host.scope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+                while (host.boundKernel(root) != null) {
+                    if (request(BackupCommand.Close(id), root) {} is SyncOutcome.Ok) break
+                    retryRelease()
+                }
+            }
         }
+        task.invokeOnCompletion { releasing.remove(key, task) }
+        task.start()
+        return task
     }
 
-    fun close(file: BackupFile) = release(file.root, file.id)
+    fun close(file: BackupFile) {
+        release(file.root, file.id)
+    }
+
+    internal suspend fun awaitRelease(file: BackupFile) {
+        releasing[file.root to file.id]?.join()
+    }
 
     suspend fun plan(file: BackupFile, categories: Set<RestoreCategory>, mode: RestoreMode): SyncOutcome<BackupPreview> {
         val options = RestoreOptions(mode == RestoreMode.REPLACE, RestoreCategory.HOSTS in categories,
@@ -170,28 +194,24 @@ class KernelSync internal constructor(private val app: MokeApplication) {
     suspend fun apply(plan: BackupPreview): ApplyResult = withContext(Dispatchers.Default) {
         val result = stores.backup(BackupCommand.Apply(plan.id), plan.file.root)
         val data = result.value?.json()
-        val steps = data?.optJSONObject("steps")
-        val outcomes = linkedMapOf<RestoreCategory, StepOutcome>()
-        for (key in listOf("networks", "keys", "hosts", "fingerprints", "settings")) {
-            val category = RestoreCategory.valueOf(key.uppercase())
-            if (category !in plan.categories) continue
-            val row = steps?.optJSONObject(key)
-            fun reason() = StepReason.valueOf(checkNotNull(row).getString("reason").uppercase())
-            outcomes[category] = when (row?.optString("step")) {
-                "Committed" -> StepOutcome.Committed
-                "Unchanged" -> StepOutcome.Unchanged
-                "Partial" -> StepOutcome.Partial(reason())
-                "Skipped" -> StepOutcome.Skipped(reason())
-                else -> if (result.status == StoreStatus.CONFLICT) StepOutcome.Skipped(StepReason.STALE) else StepOutcome.Failed
-            }
-        }
+        val outcomes = restoreOutcomes(plan.categories, result.status, data)
         val ids = data?.strings("needsLogin").orEmpty()
-        val networks = if (ids.isEmpty() || app.sessions.fileBinding() != plan.file.root) emptyList() else {
+        val networks = loginHints(plan.file.root, ids)
+        val network = data?.optJSONObject("steps")?.optJSONObject("networks")
+        ApplyResult(outcomes, networks, data?.optBoolean("languageChanged") == true,
+            abortedAt = data?.optString("abortedAt")?.takeIf { it.isNotEmpty() },
+            clearedNames = network?.strings("clearedNames").orEmpty(),
+            clearedIdentities = network?.strings("clearedIdentities").orEmpty(),
+            networkListCommitConfirmed = network?.opt("listCommitConfirmed") as? Boolean)
+    }
+
+    internal suspend fun loginHints(root: OperationId, ids: List<String>): List<NetworkSummary> =
+        if (ids.isEmpty()) emptyList() else {
             try {
-                val view = stores.view(Block.NETWORKS)
-                if (app.sessions.fileBinding() != plan.file.root) emptyList() else view?.blocks?.singleOrNull()
+                val hints = stores.boundBlock(root, Block.NETWORKS)
                     ?.records(NetworkEntry::fromJson).orEmpty()
                     .filter { it.id in ids && it.kind == NetworkKind.TAILSCALE }.map(NetworkEntry::summary)
+                if (app.sessions.fileBinding() == root) hints else emptyList()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -199,10 +219,30 @@ class KernelSync internal constructor(private val app: MokeApplication) {
                 emptyList()
             }
         }
-        val network = steps?.optJSONObject("networks")
-        ApplyResult(outcomes, networks, data?.optBoolean("languageChanged") == true,
-            abortedAt = data?.optString("abortedAt")?.takeIf { it.isNotEmpty() },
-            clearedIdentities = network?.strings("clearedIdentities").orEmpty(),
-            networkListCommitConfirmed = network?.opt("listCommitConfirmed") as? Boolean)
+}
+
+internal fun restoreOutcomes(
+    categories: Set<RestoreCategory>, status: StoreStatus, data: JSONObject?,
+): Map<RestoreCategory, StepOutcome> {
+    val steps = data?.optJSONObject("steps")
+    val outcomes = linkedMapOf<RestoreCategory, StepOutcome>()
+    for (key in listOf("networks", "keys", "hosts", "fingerprints", "settings")) {
+        val category = RestoreCategory.valueOf(key.uppercase())
+        if (category !in categories) continue
+        val row = steps?.optJSONObject(key)
+        fun reason() = StepReason.valueOf(checkNotNull(row).getString("reason").uppercase())
+        outcomes[category] = when (row?.optString("step")) {
+            "Committed" -> StepOutcome.Committed
+            "Unchanged" -> StepOutcome.Unchanged
+            "Partial" -> StepOutcome.Partial(reason())
+            "Skipped" -> StepOutcome.Skipped(reason())
+            "Failed" -> StepOutcome.Failed
+            else -> when (status) {
+                StoreStatus.CONFLICT -> StepOutcome.Skipped(StepReason.STALE)
+                StoreStatus.BUSY -> StepOutcome.NotStarted
+                else -> StepOutcome.Failed
+            }
+        }
     }
+    return outcomes
 }

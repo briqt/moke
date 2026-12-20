@@ -51,6 +51,7 @@ sealed interface StepOutcome {
     data object Unchanged : StepOutcome
     data class Partial(val reason: StepReason) : StepOutcome
     data class Skipped(val reason: StepReason) : StepOutcome
+    data object NotStarted : StepOutcome
     data object Failed : StepOutcome
 }
 
@@ -60,6 +61,7 @@ data class ApplyResult(
     val needsLogin: List<NetworkSummary>,
     val languageChanged: Boolean,
     val abortedAt: String? = null,
+    val clearedNames: List<String> = emptyList(),
     val clearedIdentities: List<String> = emptyList(),
     val networkListCommitConfirmed: Boolean? = null,
 ) {
@@ -72,7 +74,7 @@ data class ApplyResult(
             StepOutcome.Committed -> RestoreStep.COMMITTED
             StepOutcome.Unchanged -> RestoreStep.UNCHANGED
             is StepOutcome.Partial -> RestoreStep.PARTIAL
-            is StepOutcome.Skipped -> RestoreStep.SKIPPED
+            StepOutcome.NotStarted, is StepOutcome.Skipped -> RestoreStep.SKIPPED
             StepOutcome.Failed -> RestoreStep.FAILED
         }
     })

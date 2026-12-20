@@ -68,6 +68,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     internal fun boundTo(kernel: Kernel, root: OperationId): Boolean =
         shutdown == Shutdown.OPEN && running === kernel && storeRoot == root
 
+    internal suspend fun boundKernel(root: OperationId): Kernel? = startup.withLock {
+        running?.takeIf { boundTo(it, root) }
+    }
+
     suspend fun start(): Kernel = storeBinding().first
 
     internal suspend fun storeBinding(): Pair<Kernel, OperationId> {
