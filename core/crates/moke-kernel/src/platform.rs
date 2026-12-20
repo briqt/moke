@@ -100,6 +100,8 @@ pub enum HostRequest {
     FileStat {
         uri: String,
     },
+    /// Ask the host to pass the terminal command barrier before an automatic insert.
+    AttachSettle,
     /// The result of the copy behind an adapted descriptor, once it ended.
     FileFinish {
         resource: u64,
@@ -179,6 +181,7 @@ pub enum HostAnswer {
     Refused {
         reason: LocalRefusal,
     },
+    Settled { insert: bool },
     Done,
     Failed,
     Failure {
@@ -217,6 +220,7 @@ impl HostRequest {
                     A::File { .. } | A::Refused { .. }
                 )
                 | (Self::FileStat { .. }, A::Stat { .. } | A::Refused { .. })
+                | (Self::AttachSettle, A::Settled { .. })
                 | (Self::FileFinish { .. }, A::Done | A::Refused { .. })
         )
     }
@@ -224,6 +228,7 @@ impl HostRequest {
         Duration::from_secs(match self {
             Self::Storage { .. } => 60,
             Self::Verify { .. } => 150,
+            Self::AttachSettle => 60,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
             // A provider may need the user or a slow network.
             Self::FileOpen { .. } | Self::FileCreate { .. } | Self::FileStat { .. } => 300,

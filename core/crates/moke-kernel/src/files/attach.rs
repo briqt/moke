@@ -73,6 +73,10 @@ fn private(attrs: &SftpAttrs, kind: u32) -> bool {
     attrs.uid.is_some() && attrs.gid.is_some() && attrs.mode.is_some_and(|m| m & 0o170077 == kind)
 }
 
+fn same_account(file: &SftpAttrs, directory: &SftpAttrs) -> bool {
+    private(file, 0o100000) && private(directory, 0o040000) && file.uid == directory.uid
+}
+
 async fn prepare(remote: &impl Remote, directory: &str) -> Result<(), Error> {
     match remote.lstat(directory).await {
         Ok(_) => {}
@@ -179,7 +183,7 @@ impl<C: Connector, L: Sources> Attachment<'_, C, L> {
             // The file handle tells us the uploading account's uid. Never open
             // the source or unlink by name until this directory is trusted.
             let verified = match (file.stat().await, remote.lstat(directory).await) {
-                (Ok(f), Ok(d)) => private(&f, 0o100000) && private(&d, 0o040000) && f.uid == d.uid,
+                (Ok(f), Ok(d)) => same_account(&f, &d),
                 _ => false,
             };
             if !verified {
@@ -297,6 +301,59 @@ impl Sources for super::local::HostFiles {
     }
 }
 
+#[cfg(feature = "vt")]
+impl Attachment<'_, super::remote::Dialer<super::remote::SshHandshake>, super::local::HostFiles> {
+    /// Keep the same owner through the upload, the host command barrier and
+    /// the ordered insert. An absent terminal can only receive a manual receipt.
+    pub async fn run_batch(
+        self,
+        registry: &super::Registry,
+        session: Option<crate::control::OperationId>,
+        expected: Option<crate::rules::Context>,
+        sources: Vec<Source>,
+    ) -> Result<(Uploaded, bool), Error> {
+        use crate::platform::{HostAnswer, HostRequest};
+        let _worker = self.owner.enter().ok_or(CANCELLED)?;
+        let port = &self.local.port;
+        let terminal = match session {
+            Some(id) => Some(port.session(id).await.ok().flatten().ok_or(CANCELLED)?),
+            None => None,
+        };
+        let stopping = async {
+            match &terminal {
+                Some(t) => t.stopping().await,
+                None => std::future::pending().await,
+            }
+        };
+        let username = &self.connector.target.host.endpoint.username;
+        let uploaded = self.upload(username, sources, stopping).await?;
+        let (Some(terminal), Some(expected)) = (terminal, expected) else {
+            return Ok((uploaded, false));
+        };
+        let Some(claim) = registry.insertion(self.local.root) else {
+            return Ok((uploaded, false));
+        };
+        let settle = async {
+            if let Ok((HostAnswer::Settled { insert: true }, _)) =
+                port.ask(self.local.root, HostRequest::AttachSettle).await
+            {
+                let text = moke_domain::attachment_insertion(&uploaded.paths);
+                let _ = terminal.attach_insert(text, expected, claim.clone()).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = self.owner.cancelled() => (),
+            _ = terminal.stopping() => (),
+            _ = settle => (),
+        }
+        // Cancellation can beat delivery of the receipt but cannot undo a
+        // claim already made by the writer. Close the pending side first.
+        claim.withdraw();
+        Ok((uploaded, claim.claimed()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +417,80 @@ mod tests {
             lane,
             pools,
             progress: watch::Sender::new(0),
+        }
+    }
+
+    #[test]
+    fn only_verified_private_paths_belong_to_the_batch() {
+        let file = SftpAttrs {
+            mode: Some(0o100600),
+            uid: Some(0),
+            gid: Some(0),
+            size: None,
+            mtime: None,
+        };
+        let dir = SftpAttrs {
+            mode: Some(0o040700),
+            ..file.clone()
+        };
+        assert!(same_account(&file, &dir));
+        for unsafe_attrs in [
+            SftpAttrs {
+                uid: None,
+                ..file.clone()
+            },
+            SftpAttrs {
+                gid: None,
+                ..file.clone()
+            },
+            SftpAttrs {
+                mode: None,
+                ..file.clone()
+            },
+            SftpAttrs {
+                uid: Some(1),
+                ..file.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o100640),
+                ..file.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o120600),
+                ..file.clone()
+            },
+            dir.clone(),
+        ] {
+            assert!(!same_account(&unsafe_attrs, &dir));
+        }
+        for unsafe_dir in [
+            SftpAttrs {
+                uid: None,
+                ..dir.clone()
+            },
+            SftpAttrs {
+                gid: None,
+                ..dir.clone()
+            },
+            SftpAttrs {
+                mode: None,
+                ..dir.clone()
+            },
+            SftpAttrs {
+                uid: Some(1),
+                ..dir.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o040701),
+                ..dir.clone()
+            },
+            SftpAttrs {
+                mode: Some(0o120700),
+                ..dir.clone()
+            },
+            file.clone(),
+        ] {
+            assert!(!same_account(&file, &unsafe_dir));
         }
     }
 

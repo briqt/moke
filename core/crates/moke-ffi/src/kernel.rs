@@ -71,6 +71,7 @@ pub enum HostRequest {
     FileStat {
         uri: String,
     },
+    AttachSettle,
     FileFinish {
         resource: u64,
         ack: bool,
@@ -169,6 +170,7 @@ pub enum HostAnswer {
     Refused {
         reason: LocalRefusal,
     },
+    Settled { insert: bool },
     Done,
     Failed,
     Failure {
@@ -257,6 +259,7 @@ impl HostAnswer {
                 length,
             },
             Self::Refused { reason } => K::Refused { reason },
+            Self::Settled { insert } => K::Settled { insert },
             Self::Done => K::Done,
             Self::Failed => K::Failed,
             Self::Failure { message, code } => K::Failure { message, code },

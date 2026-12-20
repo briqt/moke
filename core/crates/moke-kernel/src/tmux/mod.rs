@@ -128,13 +128,61 @@ struct Packet {
 struct Link {
     #[cfg(feature = "vt")]
     native: Option<ssh::Native>,
-    pane: Option<(TmuxBinding, String)>,
+    intended: bool,
+    attachment: AttachmentKey,
     sample: u64,
     start: Option<OperationId>,
     mosh: bool,
     scroll: Option<bool>,
     unbound: bool,
     tracked: Option<(TmuxBinding, bool)>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct AttachmentKey {
+    pane: Option<(TmuxBinding, String)>,
+    target_changed: bool,
+    missing_pane: bool,
+}
+
+impl Link {
+    fn registered_link(connection: &TmuxRegistration, start: Option<OperationId>) -> Self {
+        let intended = !matches!(connection.intent, TmuxIntent::None);
+        Self {
+            mosh: connection.uses_mosh,
+            intended,
+            attachment: AttachmentKey {
+                missing_pane: intended,
+                ..Default::default()
+            },
+            start,
+            ..Default::default()
+        }
+    }
+
+    fn observe_attachment(&mut self, state: &TmuxView) {
+        let pane = state
+            .pane
+            .as_ref()
+            .filter(|p| p.binding.scope == state.scope)
+            .map(|p| (p.binding.clone(), p.pane.id.clone()));
+        let managed = self.intended || state.last_binding.is_some() || state.current().is_some();
+        let key = AttachmentKey {
+            target_changed: state.target_changed,
+            missing_pane: managed && pane.is_none(),
+            pane,
+        };
+        if self.attachment != key {
+            self.attachment = key;
+            self.sample += 1;
+            #[cfg(feature = "vt")]
+            if let Some(n) = &self.native {
+                n.session
+                    .pane
+                    .store(self.sample, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
 }
 
 pub(crate) struct Driver {
@@ -240,16 +288,10 @@ impl Driver {
 
     fn register(&mut self, connection: TmuxRegistration) -> TmuxReceipt {
         let id = connection.scope.connection_id.clone();
-        let mosh = connection.uses_mosh;
+        let link = Link::registered_link(&connection, None);
         let r = self.input(I::Register { connection });
         if r.accepted {
-            self.links.insert(
-                id,
-                Link {
-                    mosh,
-                    ..Default::default()
-                },
-            );
+            self.links.insert(id, link);
         }
         r
     }
@@ -368,20 +410,7 @@ impl Driver {
                             });
                         }
                         link.unbound = unbound;
-                        let current = state
-                            .pane
-                            .as_ref()
-                            .map(|p| (p.binding.clone(), p.pane.id.clone()));
-                        if current != link.pane {
-                            link.pane = current;
-                            link.sample += 1;
-                            #[cfg(feature = "vt")]
-                            if let Some(n) = &link.native {
-                                n.session
-                                    .pane
-                                    .store(link.sample, std::sync::atomic::Ordering::Release);
-                            }
-                        }
+                        link.observe_attachment(&state);
                         sample = link.sample;
                     }
                     delivery.samples.push(sample);
@@ -553,7 +582,7 @@ impl Driver {
                 let (columns, rows) = (*columns, *rows);
                 self.pending.remove(&id.serial);
                 let scope = connection.scope.clone();
-                let mosh = connection.uses_mosh;
+                let link = Link::registered_link(&connection, Some(id));
                 let accepted = self
                     .input(I::TempOpened {
                         step,
@@ -561,14 +590,7 @@ impl Driver {
                     })
                     .accepted;
                 if accepted {
-                    self.links.insert(
-                        scope.connection_id.clone(),
-                        Link {
-                            mosh,
-                            start: Some(id),
-                            ..Default::default()
-                        },
-                    );
+                    self.links.insert(scope.connection_id.clone(), link);
                 }
                 self.resource(TmuxResource::Handoff {
                     id,

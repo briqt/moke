@@ -1,5 +1,6 @@
 package com.briqt.moke.data.kernel
 
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
@@ -9,6 +10,7 @@ import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.data.summary
+import com.briqt.moke.ui.finishTerminalApplication
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -20,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -135,14 +138,21 @@ class StoreEpochTest {
                     assertFalse(checkNotNull(tmux.snapshot(key)).targetChanged)
                     assertTrue(sessions.applyNetworkEpoch(bridge.storeRoot, "n", 1))
                     sessions.nextTmuxChoice("host")
-                    assertTrue(checkNotNull(tmux.snapshot(key)).targetChanged)
+                    // A changed target publishes a new pane sample on the main looper
+                    // before the control reader acknowledges the snapshot.
+                    val changed = async { tmux.snapshot(key) }
+                    while (!changed.isCompleted) {
+                        shadowOf(Looper.getMainLooper()).idle()
+                        yield()
+                    }
+                    assertTrue(checkNotNull(changed.await()).targetChanged)
                 } finally {
                     sessions.dispose(link, notifyBackend = true)
-                    while (!bridge.idle) yield()
                 }
             } finally {
                 release.countDown()
-                bridge.finishApplication()
+                // The target change can still be publishing a pane sample on the main looper.
+                finishTerminalApplication()
             }
         }
     }

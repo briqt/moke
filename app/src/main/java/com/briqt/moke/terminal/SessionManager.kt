@@ -7,6 +7,8 @@ import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.StoreEdit
 import com.briqt.moke.core.uniffi.ReorderList
 import com.briqt.moke.core.uniffi.SessionTitleEntry
+import com.briqt.moke.core.uniffi.TmuxView
+import com.briqt.moke.core.uniffi.SessionTmuxPresence
 import com.briqt.moke.core.uniffi.commitListOrder
 import com.briqt.moke.data.ConnectionAccess
 import com.briqt.moke.data.HostSummary
@@ -75,7 +77,7 @@ class TermSession internal constructor(
 ) {
     /** Latest batch of files pasted or shared into this session; null when nothing to show. */
     val attachments = MutableStateFlow<AttachmentStatus?>(null)
-    internal val attachmentInputTracker = AttachmentInputTracker { revision ->
+    internal val attachmentInputTracker = AttachmentInputTracker(tmuxIntent != TmuxIntent.None) { revision ->
         if (transport is KernelTerminal) transport.paneChanged(revision)
     }
     private val userInputs = AtomicLong()
@@ -123,9 +125,10 @@ class TermSession internal constructor(
     val tmuxState: StateFlow<TmuxUiState> = tmux.state
 
     /** Tells the terminal which pane directory, if any, a just published tmux state can vouch for. */
-    internal fun notePaneSample(sample: TmuxPaneSnapshot?) {
-        val observed = sample?.takeIf { it.binding.scope == scopeKey }
-        attachmentInputTracker.observe(observed)
+    internal fun notePaneSample(view: TmuxView) {
+        val observed = view.pane?.sample()?.takeIf { it.binding.scope == scopeKey }
+        val managed = tmuxIntent != TmuxIntent.None || view.lastBinding != null || view.presence is SessionTmuxPresence.Attached
+        attachmentInputTracker.observe(observed, managed, view.targetChanged)
         controller.notePanePublished(TerminalDirectory.usablePaneKey(observed), observed?.generation ?: 0L)
     }
 

@@ -8,6 +8,7 @@ import com.briqt.moke.core.uniffi.EffectiveTarget
 import com.briqt.moke.core.uniffi.FileException
 import com.briqt.moke.core.uniffi.LocalRefusal
 import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.TerminalContext
 import com.briqt.moke.core.uniffi.openAttachment
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
@@ -15,6 +16,7 @@ import com.briqt.moke.localized
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.RustSshHooks
 import com.briqt.moke.terminal.sftp.fileFailure
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,6 +33,8 @@ internal suspend fun uploadAttachments(
     epoch: Long,
     session: OperationId?,
     sources: List<AttachSource>,
+    insert: TerminalContext? = null,
+    barrier: ((withdraw: () -> Unit) -> Deferred<Boolean>?)? = null,
     progress: (Long) -> Unit,
 ): AttachResult.Uploaded {
     val host = app.kernelHost
@@ -42,8 +46,11 @@ internal suspend fun uploadAttachments(
     try {
         currentCoroutineContext().ensureActive()
         val batch = withContext(NonCancellable) {
-            host.submitOwned(owner) { _, id ->
-                openAttachment(id, session, target, epoch.toULong()).also { root = id }
+            host.submitOwned(owner) { kernel, id ->
+                if (barrier != null) owner.attachmentBarrier = {
+                    barrier { host.scope.launch { kernel.filesCancel(id) } }
+                }
+                openAttachment(id, session, insert, target, epoch.toULong()).also { root = id }
             }
         }
         return batch.use {
@@ -88,7 +95,14 @@ internal suspend fun uploadAttachments(
         owner.cancel()
         root?.let { id ->
             app.attachmentSources.forget(id.serial)
-            withContext(NonCancellable) { host.closeOwned(id, owner) }
+            // Cleanup cannot turn a committed insertion into a retryable upload failure.
+            withContext(NonCancellable) {
+                try {
+                    host.closeOwned(id, owner)
+                } catch (_: Exception) {
+                    android.util.Log.w("moke", "Attachment cleanup did not finish")
+                }
+            }
         }
     }
 }

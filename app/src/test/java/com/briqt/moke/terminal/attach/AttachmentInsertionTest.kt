@@ -27,6 +27,17 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
+import com.briqt.moke.core.uniffi.HostAnswer
+import com.briqt.moke.core.uniffi.OperationId
+import com.briqt.moke.core.uniffi.TerminalContext
+import com.briqt.moke.data.Route
+import com.briqt.moke.terminal.HostAttempt
+import com.briqt.moke.terminal.PreviewTransport
+import com.briqt.moke.terminal.TailscaleSshAuth
+import com.briqt.moke.ui.finishTerminalApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostProtocol
 import com.briqt.moke.data.summary
@@ -118,6 +129,106 @@ class AttachmentInsertionTest {
         scope.cancel()
         session.dispose()
         controller.view = null
+    }
+
+    @Test(timeout = 30_000)
+    fun anEarlierBackgroundCommandPreventsInsertion() = settleWithPump(close = false)
+
+    @Test(timeout = 30_000)
+    fun closingWithAnEnqueuedBarrierSettlesOnceWithoutInserting() = settleWithPump(close = true)
+
+    private fun settleWithPump(close: Boolean): Unit = runBlocking {
+        val application = app as MokeApplication
+        val access = application.connectionAccess
+        val attempt = HostAttempt(application, access, access.bind(Route.Ok(ts.host, null, null))) {}
+        val terminal = PreviewTransport(application)
+        val local = TerminalSession(terminal, 200, TerminalController(application), terminal)
+        val paused = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val queued = CompletableDeferred<Unit>()
+        val expected = TerminalContext(true, 1, 0u, 0u, 0u)
+        var answers = 0
+        suspend fun until(ready: () -> Boolean) = withTimeout(10_000) {
+            while (!ready()) {
+                shadowOf(Looper.getMainLooper()).idle()
+                yield()
+            }
+        }
+        try {
+            local.updateSize(40, 10, 8, 16)
+            assertTrue(terminal.dispatch {
+                it.changeContext(expected, 0u)
+                paused.complete(Unit)
+                withTimeout(15_000) { release.await() }
+            })
+            until { paused.isCompleted }
+            assertTrue(terminal.dispatch { it.changeContext(expected.copy(visible = false, epoch = 2), 0u) })
+            attempt.attachmentBarrier = {
+                terminal.barrier().also { queued.complete(Unit) }
+            }
+            val result = async(Dispatchers.Default) {
+                attempt.settleAttachment(TailscaleSshAuth.Owner()).also { answers++ }
+            }
+            until { queued.isCompleted }
+            assertTrue(!result.isCompleted)
+            if (close) terminal.close() else release.complete(Unit)
+            until { result.isCompleted }
+            assertEquals(HostAnswer.Settled(!close), result.await())
+            assertEquals(1, answers)
+            if (!close) {
+                val inserted = async(Dispatchers.Default) { terminal.insert("file ", expected) }
+                until { inserted.isCompleted }
+                assertTrue(!inserted.await())
+            }
+        } finally {
+            release.complete(Unit)
+            terminal.close()
+            local.dispose()
+            finishTerminalApplication()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun becomingManagedWithoutAPaneInvalidatesTheOldInput(): Unit = runBlocking {
+        val input = ts.attachmentInput()
+        TmuxUiFixture(ts.scopeKey, bridge = (app as MokeApplication).kernelHost).use { fixture ->
+            val plain = fixture.state
+            fixture.refresh()
+            val bound = checkNotNull(fixture.state.pane).binding
+            ts.notePaneSample(plain.copy(lastBinding = bound, pane = null))
+            ts.notePaneSample(plain)
+            assertTrue(input != ts.attachmentInput())
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun aTargetChangeAndReturnInvalidatesTheOldInput() {
+        val input = ts.attachmentInput()
+        TmuxUiFixture(ts.scopeKey, bridge = (app as MokeApplication).kernelHost).use { fixture ->
+            ts.notePaneSample(fixture.state.copy(targetChanged = true))
+            ts.notePaneSample(fixture.state)
+            assertTrue(input != ts.attachmentInput())
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun retryAfterAPaneChangeCanOnlyUpload(): Unit = runBlocking {
+        TmuxUiFixture(ts.scopeKey, bridge = (app as MokeApplication).kernelHost).use { fixture ->
+            fixture.refresh()
+            ts.notePaneSample(fixture.state)
+            ts.tmux.publish(fixture.state)
+            val original = checkNotNull(ts.attachmentInput())
+            val context = TerminalContext(true, 1, 0u, 1u, 1u)
+            val root = OperationId(1u, 2u)
+            assertEquals(context, eligibleContext(original, ts.attachmentInput(), root, context))
+            val sample = checkNotNull(fixture.state.pane)
+            val other = fixture.state.copy(pane = sample.copy(pane = sample.pane.copy(id = "%2")))
+            ts.notePaneSample(other)
+            ts.tmux.publish(other)
+            assertNull(eligibleContext(original, ts.attachmentInput(), root, context))
+            assertNull(eligibleContext(original, original, null, context))
+            assertNull(eligibleContext(null, original, root, context))
+        }
     }
 
     @Test fun shareRejectsTelnetTemporaryReplacedAndFailedSessions() {

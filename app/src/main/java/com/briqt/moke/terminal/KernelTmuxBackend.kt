@@ -108,7 +108,7 @@ internal class KernelTmuxBackend(
         packet.views.forEachIndexed { i, view ->
             item {
                 val ts = links[view.scope]?.session ?: return@item
-                ts.notePaneSample(view.pane?.sample())
+                ts.notePaneSample(view)
                 if (packet.samples[i] > 0uL && ts.transport is KernelTransport) {
                     withContext(Dispatchers.Main.immediate) { ts.transport.projectedSample(packet.samples[i]) }
                 }

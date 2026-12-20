@@ -126,7 +126,7 @@ pub(super) const SIZE: Size = Size {
     cell_height: 16,
 };
 
-pub(super) fn seed() -> Seed {
+pub(crate) fn seed() -> Seed {
     use moke_domain::{RouteAuth, RouteEndpoint};
     Seed {
         id: "scripted".into(),
@@ -166,7 +166,7 @@ pub(super) fn seed() -> Seed {
     }
 }
 
-pub(super) fn port() -> Port {
+pub(crate) fn port() -> Port {
     Port::start(
         &tokio::runtime::Handle::current(),
         1,
@@ -179,12 +179,12 @@ pub(super) fn op(serial: u64) -> OperationId {
         serial,
     }
 }
-pub(super) fn connector(
+pub(crate) fn connector(
     run: impl Future<Output = Result<Live, Failure>> + Send + 'static,
 ) -> Connector {
     Box::new(move |_| Box::pin(run))
 }
-pub(super) async fn open(port: &Port, op: OperationId, connector: Connector) -> Session {
+pub(crate) async fn open(port: &Port, op: OperationId, connector: Connector) -> Session {
     assert_eq!(
         port.open_session(op, seed(), Membership::Absent, connector)
             .await
@@ -1250,6 +1250,12 @@ async fn automatic_forwards_are_in_place_for_a_ready_that_ends_at_once() {
 #[tokio::test(start_paused = true)]
 async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
     bounded(async {
+        use crate::files::{Registry, registry::Kind};
+        let files = Registry::default();
+        let batch = |id| {
+            files.admit(op(id), Kind::Attachment { session: Some(op(id)) }).unwrap();
+            files.insertion(op(id)).unwrap()
+        };
         let port = port();
         let visible = |epoch| Context {
             visible: true,
@@ -1288,19 +1294,18 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
             epoch: 3,
             ..Context::default()
         };
-        let claim = AttachClaim::new();
-        let waiting = tokio::spawn({
-            let session = session.clone();
-            let claim = claim.clone();
-            async move { session.attach_insert("two".into(), expected, claim).await }
-        });
-        while !queued(&session).await {
-            tokio::task::yield_now().await;
-        }
-        assert!(claim.withdraw());
+        let claim = batch(1);
+        let mut waiting = Box::pin(session.attach_insert("two".into(), expected, claim.clone()));
+        assert!(std::future::Future::poll(
+            waiting.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        ).is_pending());
+        assert!(queued(&session).await);
+        files.cancel(op(1));
+        assert!(!claim.pending());
         fake.hold(false);
         // Its receipt answers at the dequeue that skipped it.
-        assert_eq!(waiting.await.unwrap(), InputResult::Stale);
+        assert_eq!(waiting.await, InputResult::Stale);
         assert_eq!(release(&port, 1, &fake, &session, 0).await, []);
         assert!(!claim.claimed());
 
@@ -1308,7 +1313,7 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
         // waiter is gone, and a late withdrawal fails.
         let (fake, session) = held(&port, 2).await;
         show(&session, 1).await;
-        let claim = AttachClaim::new();
+        let claim = batch(2);
         {
             let mut leaving = Box::pin(session.attach_insert("three".into(), visible(1), claim.clone()));
             let polled = std::future::Future::poll(
@@ -1320,6 +1325,7 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
         assert!(queued(&session).await);
         fake.hold(false);
         fake.wait_writes(2).await;
+        files.cancel(op(2));
         assert!(claim.claimed());
         assert!(!claim.withdraw());
         // A decided claim never inserts again.

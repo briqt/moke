@@ -5,7 +5,7 @@
 mod borrow;
 mod display;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 mod link;
 mod local;
 mod mosh;

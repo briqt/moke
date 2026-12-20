@@ -471,6 +471,7 @@ impl FilePage {
 mod batches {
     use super::*;
     use moke_kernel::files::attach::{Attachment, Error, Source as AttachSource};
+    use moke_kernel::rules::Context as TerminalContext;
     use tokio::sync::watch;
 
     #[uniffi::remote(Record)]
@@ -499,6 +500,7 @@ mod batches {
     pub struct AttachBatch {
         job: Mutex<Option<Attachment<'static, Dialer<SshHandshake>, HostFiles>>>,
         session: Option<OperationId>,
+        insert: Option<TerminalContext>,
         progress: watch::Receiver<u64>,
     }
 
@@ -507,6 +509,7 @@ mod batches {
     pub async fn open_attachment(
         root: OperationId,
         session: Option<OperationId>,
+        insert: Option<TerminalContext>,
         target: EffectiveTarget,
         epoch: u64,
     ) -> Result<Arc<AttachBatch>, FileError> {
@@ -542,6 +545,7 @@ mod batches {
         Ok(Arc::new(AttachBatch {
             job: Mutex::new(Some(job)),
             session,
+            insert,
             progress: receiver,
         }))
     }
@@ -558,33 +562,15 @@ mod batches {
             let job = self.job.lock().unwrap().take().ok_or(FileError::Gone)?;
             let kernel = crate::legacy::kernel();
             let session = self.session;
+            let insert = self.insert;
             kernel
                 .handle()
                 .spawn(async move {
-                    let terminal = match session {
-                        Some(id) => Some(
-                            kernel
-                                .port
-                                .session(id)
-                                .await
-                                .ok()
-                                .flatten()
-                                .ok_or(FileError::Cancelled)?,
-                        ),
-                        None => None,
-                    };
-                    let stopping = async {
-                        match &terminal {
-                            Some(t) => t.stopping().await,
-                            None => std::future::pending().await,
-                        }
-                    };
-                    let username = &job.connector.target.host.endpoint.username;
-                    match job.upload(username, sources, stopping).await {
-                        Ok(uploaded) => Ok(AttachResult::Uploaded {
+                    match job.run_batch(&kernel.files, session, insert, sources).await {
+                        Ok((uploaded, inserted)) => Ok(AttachResult::Uploaded {
                             directory: uploaded.directory,
                             paths: uploaded.paths,
-                            inserted: false,
+                            inserted,
                         }),
                         Err(Error::Unsafe(directory)) => Ok(AttachResult::Unsafe { directory }),
                         Err(Error::NoName) => Ok(AttachResult::NoName),

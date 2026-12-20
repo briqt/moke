@@ -344,6 +344,8 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 if (revoked != null) {
                     app.sessions.applyNetworkEpoch(OperationId(op.instance, item.source), revoked.network, revoked.epoch.toLong())
                     HostAnswer.Done
+                } else if (job.request == HostRequest.AttachSettle) {
+                    owner?.settleAttachment(task.waiter) ?: HostAnswer.Settled(false)
                 } else if (file) withContext(local) {
                     val files = fileRequests ?: return@withContext HostAnswer.Failed
                     files.answer(item.source, op.serial, job) { task.handed = it }
@@ -570,6 +572,30 @@ internal class HostAttempt(
     /** Set before publishing a file owner. Terminal dials have no file root. */
     internal var fileRoot: String? = null
     internal val cleanupFailed = AtomicBoolean()
+    internal var attachmentBarrier: (() -> Deferred<Boolean>?)? = null
+
+    /** The control reader never waits for the terminal pump. Interrupt, close and pump exit all
+     * settle this one request, even when the command it waits for never runs. */
+    suspend fun settleAttachment(waiter: TailscaleSshAuth.Owner): HostAnswer.Settled {
+        val interrupted = CompletableDeferred<Unit>()
+        val unregister = owner.onCancel(waiter::cancel)
+        val release = waiter.onCancel { interrupted.complete(Unit) }
+        return try {
+            val gate = withContext(Dispatchers.Main.immediate) {
+                if (waiter.isCancelled) null else attachmentBarrier?.invoke()
+            }
+            val passed = gate != null && kotlinx.coroutines.selects.select {
+                interrupted.onAwait { false }
+                gate.onAwait { it }
+            }
+            HostAnswer.Settled(passed && !waiter.isCancelled)
+        } catch (_: Exception) {
+            HostAnswer.Settled(false)
+        } finally {
+            release()
+            unregister()
+        }
+    }
     val owner = TailscaleSshAuth.Owner()
     @Volatile var failure: Throwable? = null
     /** The prompt on show and the request whose answer showed it. */
@@ -755,6 +781,7 @@ internal class HostAttempt(
                     HostAnswer.Done
                 }
                 HostRequest.Resolve, is HostRequest.RelayOpen, is HostRequest.RelayStart -> answerMosh(request, resource, relays)
+                HostRequest.AttachSettle -> HostAnswer.Settled(false)
                 // The file owner's host answers these.
                 is HostRequest.FileOpen, is HostRequest.FileCreate, is HostRequest.FileStat,
                 is HostRequest.FileFinish -> HostAnswer.Failed

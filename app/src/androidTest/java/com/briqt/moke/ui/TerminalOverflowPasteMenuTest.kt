@@ -33,7 +33,12 @@ import com.briqt.moke.terminal.attach.AttachmentStatus
 import com.briqt.moke.terminal.attach.AttachmentUploads
 import com.briqt.moke.terminal.attach.Attachments
 import com.briqt.moke.ui.theme.MokeTheme
+import com.briqt.moke.core.uniffi.AttachResult
+import com.briqt.moke.core.uniffi.attachmentInsertion
 import com.briqt.moke.core.uniffi.TerminalContext
+import com.briqt.moke.terminal.KernelTerminal
+import com.briqt.moke.terminal.attach.attachmentInput
+import kotlinx.coroutines.withContext
 import com.briqt.moke.core.uniffi.VtInput
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.PreviewTransport
@@ -80,6 +85,17 @@ class TerminalOverflowPasteMenuTest {
         ClipDescription("file", arrayOf("image/png")),
         ClipData.Item(uri),
     )
+
+    // A recording transport has no remote batch. Simulate its result in the fixture only.
+    private suspend fun recordedUpload(ts: TermSession, batch: AttachmentUploads.Batch, path: String) =
+        withContext(Dispatchers.Main.immediate) {
+            val context = (ts.session.emulator as KernelScreen).context()
+            val inserted = batch.job.isActive && batch.input != null && batch.input == ts.attachmentInput() &&
+                TerminalAlerts.visibleSessionId == ts.id && TerminalAlerts.appVisible && context.visible &&
+                batch.background == TerminalAlerts.lastBackgroundedAtElapsedMs &&
+                (ts.transport as KernelTerminal).insert(attachmentInsertion(listOf(path)), context)
+            AttachResult.Uploaded("/dir", listOf(path), inserted)
+        }
 
     @Test
     fun popupFocusHandoffUploadsDirectlyAndExternalFocusLossGatesBehindConfirmUntilConfirmed() {
@@ -144,14 +160,14 @@ class TerminalOverflowPasteMenuTest {
                     }
                     TerminalAlerts.visibleSessionId = termSession.id
                     attachmentUploads = AttachmentUploads(activity, uploadScope) { it === termSession }.also { mgr ->
-                        mgr.uploaderForTest = { _, uris, _ ->
+                        mgr.uploaderForTest = { ts, uris, batch ->
                             uploaderRuns.incrementAndGet()
                             val single = uris.single()
                             val described = Attachments.describe(activity, single)
                             assertEquals("clip-note.png", described.displayName)
                             val readBytes = checkNotNull(activity.contentResolver.openInputStream(single)).use { it.readBytes() }
                             assertArrayEquals(TestExternalClipProvider.PAYLOAD, readBytes)
-                            "/dir" to listOf("/dir/${described.displayName}")
+                            recordedUpload(ts, batch, "/dir/${described.displayName}")
                         }
                     }
                     controller.canUploadAttachments = { attachmentUploads.canTake(termSession) }
@@ -465,11 +481,11 @@ class TerminalOverflowPasteMenuTest {
                     }
                     TerminalAlerts.visibleSessionId = termSession.id
                     attachmentUploads = AttachmentUploads(activity, uploadScope) { it === termSession }.also { mgr ->
-                        mgr.uploaderForTest = { _, uris, _ ->
+                        mgr.uploaderForTest = { ts, uris, batch ->
                             uploaderRuns.incrementAndGet()
                             val single = uris.single()
                             val described = Attachments.describe(activity, single)
-                            "/dir" to listOf("/dir/${described.displayName}")
+                            recordedUpload(ts, batch, "/dir/${described.displayName}")
                         }
                     }
                     controller.canUploadAttachments = { attachmentUploads.canTake(termSession) }

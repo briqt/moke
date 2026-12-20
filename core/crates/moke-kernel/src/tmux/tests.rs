@@ -424,3 +424,118 @@ async fn retiring_before_delivery_reclaims_only_the_cancelled_step() {
     .await
     .unwrap();
 }
+
+#[cfg(feature = "vt")]
+#[tokio::test(start_paused = true)]
+async fn attachment_key_edges_advance_the_pane_sample() {
+    use crate::session::fake::{connector, open, port, seed};
+    use moke_domain::{
+        TmuxSessionRef, TmuxWireClientId, TmuxWireOwner, TmuxWirePane, TmuxWireServer,
+    };
+    use std::sync::atomic::Ordering;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let target = TmuxSessionRef {
+            server: TmuxWireServer {
+                pid: 44,
+                started: 100,
+                socket_path: "/socket".into(),
+                boot_id: "01234567-1234-1234-1234-123456789abc".into(),
+                started_ticks: 4,
+                socket_device: 2,
+                socket_inode: 3,
+            },
+            id: "$1".into(),
+            created: 44,
+            name: "test".into(),
+        };
+        let mut driver = Driver::new(1);
+        let mut intended = reg("open");
+        intended.intent = TmuxIntent::Open {
+            target: target.clone(),
+            take_over: false,
+        };
+        assert!(driver.register(intended).accepted);
+        assert!(driver.links["open"].attachment.missing_pane);
+        assert_eq!(driver.links["open"].sample, 0);
+        let seed = seed();
+        let mut registration = reg(&seed.id);
+        registration.scope = seed.scope();
+        let scope = registration.scope.clone();
+        assert!(driver.register(registration).accepted);
+        let mut view = driver.out.back().unwrap().delivery.views[0].clone();
+        assert_eq!(view.scope, scope);
+        let binding = TmuxBinding {
+            scope: scope.clone(),
+            owner: TmuxWireOwner {
+                nonce: "a".repeat(32),
+                pid: 7,
+                uid: 1,
+                started_ticks: 99,
+                tty: "/tty".into(),
+            },
+            client: TmuxWireClientId {
+                pid: 9,
+                created: 9,
+                tty: "/tty".into(),
+            },
+            session: target,
+        };
+        let publish = |d: &mut Driver, state: &TmuxView| {
+            d.deliver(TmuxBatch {
+                batch_seq: d.last + 1,
+                op_id: None,
+                ticket: None,
+                accepted: true,
+                effects: vec![E::Published {
+                    seq: 1,
+                    state: state.clone(),
+                }],
+            });
+            d.out.back().unwrap().delivery.samples[0]
+        };
+        assert_eq!(publish(&mut driver, &view), 0);
+        view.last_binding = Some(binding.clone());
+        assert_eq!(publish(&mut driver, &view), 1);
+        assert_eq!(publish(&mut driver, &view), 1);
+        view.target_changed = true;
+        assert_eq!(publish(&mut driver, &view), 2);
+        view.target_changed = false;
+        assert_eq!(publish(&mut driver, &view), 3);
+        let port = port();
+        let session = open(&port, op(1), connector(std::future::pending())).await;
+        driver.attach(
+            op(1),
+            &seed,
+            session.clone(),
+            port.clone(),
+            moke_ssh::runtime::SshExecutor::new(port.handle.clone()),
+            true,
+        );
+        assert_eq!(session.pane.load(Ordering::Acquire), 3);
+        let mut sample = TmuxPaneSample {
+            binding,
+            generation: 1,
+            pane: TmuxWirePane {
+                id: "%1".into(),
+                title: "".into(),
+                path: None,
+                command: None,
+                in_mode: false,
+                window_panes: 2,
+            },
+        };
+        sample.binding.scope.connection_id = "other".into();
+        view.pane = Some(sample.clone());
+        assert_eq!(publish(&mut driver, &view), 3);
+        sample.binding.scope = scope;
+        view.pane = Some(sample.clone());
+        assert_eq!(publish(&mut driver, &view), 4);
+        sample.pane.id = "%2".into();
+        view.pane = Some(sample);
+        assert_eq!(publish(&mut driver, &view), 5);
+        assert_eq!(session.pane.load(Ordering::Acquire), 5);
+        session.stop();
+    })
+    .await
+    .expect("attachment sample did not settle");
+}

@@ -20,7 +20,9 @@ pub enum Kind {
     Page,
     Attempt,
     /// An attachment batch, with the session it inserts into, if any.
-    Attachment { session: Option<OperationId> },
+    Attachment {
+        session: Option<OperationId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,8 @@ pub const ATTACHMENTS: usize = 4;
 struct Root {
     kind: Kind,
     owner: Owner,
+    #[cfg(feature = "vt")]
+    insertion: Option<std::sync::Arc<crate::session::AttachClaim>>,
 }
 
 /// File owners of one kernel. A root keeps its quota until it is drained.
@@ -59,8 +63,7 @@ impl Registry {
             Kind::Attempt => count(&|k| k == Kind::Attempt) >= ATTEMPTS,
             Kind::Attachment { session } => {
                 count(&|k| matches!(k, Kind::Attachment { .. })) >= ATTACHMENTS
-                    || session.is_some()
-                        && count(&|k| k == Kind::Attachment { session }) >= 1
+                    || session.is_some() && count(&|k| k == Kind::Attachment { session }) >= 1
             }
         };
         if full {
@@ -72,10 +75,31 @@ impl Registry {
             Root {
                 kind,
                 owner: owner.clone(),
+                #[cfg(feature = "vt")]
+                insertion: None,
             },
         );
         Ok(owner)
     }
+    /// Arm at most one insertion under the same lock as revocation.
+    #[cfg(feature = "vt")]
+    pub(crate) fn insertion(
+        &self,
+        root: OperationId,
+    ) -> Option<std::sync::Arc<crate::session::AttachClaim>> {
+        let mut roots = self.roots.lock().unwrap();
+        let entry = roots.get_mut(&root)?;
+        if !matches!(entry.kind, Kind::Attachment { session: Some(_) })
+            || entry.owner.phase() != Phase::Open
+            || entry.insertion.is_some()
+        {
+            return None;
+        }
+        let claim = crate::session::AttachClaim::new();
+        entry.insertion = Some(claim.clone());
+        Some(claim)
+    }
+
     pub fn lookup(&self, root: OperationId) -> Option<Phase> {
         self.roots
             .lock()
@@ -91,6 +115,10 @@ impl Registry {
     pub fn cancel(&self, root: OperationId) -> Option<Phase> {
         let roots = self.roots.lock().unwrap();
         let entry = roots.get(&root)?;
+        #[cfg(feature = "vt")]
+        if let Some(claim) = &entry.insertion {
+            claim.withdraw();
+        }
         entry.owner.revoke();
         Some(entry.owner.phase())
     }

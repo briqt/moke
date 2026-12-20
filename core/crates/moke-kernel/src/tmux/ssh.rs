@@ -54,6 +54,8 @@ impl Driver {
             && link.mosh == mosh
             && link.native.is_none()
         {
+            // Registration can publish changes before this terminal is attached.
+            session.pane.store(link.sample, std::sync::atomic::Ordering::Release);
             link.native = Some(Native {
                 op,
                 session,

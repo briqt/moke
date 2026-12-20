@@ -8,6 +8,9 @@ import android.widget.Toast
 import com.briqt.moke.R
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.AttachSource
+import com.briqt.moke.core.uniffi.AttachResult
+import com.briqt.moke.core.uniffi.TerminalContext
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.data.Route
 import com.briqt.moke.core.uniffi.attachmentDirectory
 import com.briqt.moke.core.uniffi.attachmentInsertion
@@ -67,7 +70,7 @@ class AttachmentUploads(
 ) {
     private val appContext = context.applicationContext
     private val batches = ConcurrentHashMap<String, Batch>()
-    internal var uploaderForTest: (suspend (TermSession, List<Uri>, Batch) -> Pair<String, List<String>>)? = null
+    internal var uploaderForTest: (suspend (TermSession, List<Uri>, Batch) -> AttachResult.Uploaded)? = null
     internal fun hasActiveBatch(id: String): Boolean = batches[id]?.job?.isActive == true
     private class Source(val uris: List<Uri>, val input: AttachmentInput?)
     private val sources = ConcurrentHashMap<String, Source>()
@@ -82,8 +85,16 @@ class AttachmentUploads(
     }
 
     /** One upload run. Its identity guards every status write, so a cancelled run never touches the next one. */
-    internal class Batch {
+    internal class Batch(
+        val session: OperationId? = null,
+        val input: AttachmentInput? = null,
+        val expected: TerminalContext? = null,
+        val background: Long = TerminalAlerts.lastBackgroundedAtElapsedMs,
+    ) {
         lateinit var job: Job
+        // Once the barrier is queued, cancellation competes with the writer.
+        // Keep receiving the kernel's decision even when cancellation loses.
+        var withdraw: (() -> Unit)? = null
 
         private val pendingProgress = AtomicReference<AttachmentStatus.Uploading?>()
 
@@ -140,26 +151,23 @@ class AttachmentUploads(
         pending.remove(ts.id)
         sources[ts.id] = Source(uris, input)
         // The picker has already returned. Any subsequent background trip invalidates this batch.
-        val lastBackground = TerminalAlerts.lastBackgroundedAtElapsedMs
+        val root = (ts.transport as? KernelTerminal)?.root
         val context = (ts.session.emulator as? KernelScreen)?.context()
-        val batch = Batch()
+        val expected = eligibleContext(input, ts.attachmentInput(), root, context)
+        val batch = Batch(root, input, expected)
         ts.attachments.value = AttachmentStatus.Uploading(uris.size, 0L, null)
         // Registered before it runs, so the batch can always tell whether it is still the session's current one.
         batch.job = scope.launch(start = CoroutineStart.LAZY) {
             val uploader = uploaderForTest
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    if (uploader != null) uploader(ts, uris, batch) else upload(ts, uris, batch)
+                    if (uploader == null) upload(ts, uris, batch) else uploader(ts, uris, batch)
                 }
             }
             if (batches[ts.id] !== batch) return@launch
-            result.onSuccess { (directory, paths) ->
-                val inserted = TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
-                    TerminalAlerts.lastBackgroundedAtElapsedMs == lastBackground &&
-                    input != null && ts.attachmentInput() == input && ts.transport is KernelTerminal &&
-                    context != null && context.visible && context == (ts.session.emulator as? KernelScreen)?.context() &&
-                    canTake(ts) && ts.transport.insert(attachmentInsertion(paths), context)
+            result.onSuccess { (directory, paths, inserted) ->
                 if (!batches.remove(ts.id, batch) || !isCurrent(ts)) return@launch
+                sources.remove(ts.id)
                 receipts.remove(ts.id)
                 ts.attachments.value = AttachmentStatus.Uploaded(paths, directory, inserted)
             }.onFailure { error ->
@@ -183,6 +191,10 @@ class AttachmentUploads(
 
     fun cancel(ts: TermSession) {
         if (ts.attachments.value !is AttachmentStatus.Uploading) return
+        batches[ts.id]?.withdraw?.let { withdraw ->
+            withdraw()
+            return
+        }
         stop(ts.id)
         sources.remove(ts.id)
         ts.attachments.value = receipts.remove(ts.id)
@@ -259,7 +271,13 @@ class AttachmentUploads(
         return false
     }
 
-    private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): Pair<String, List<String>> {
+    private fun current(ts: TermSession, batch: Batch): Boolean =
+        batches[ts.id] === batch && batch.job.isActive && canTake(ts) &&
+            TerminalAlerts.appVisible && TerminalAlerts.visibleSessionId == ts.id &&
+            TerminalAlerts.lastBackgroundedAtElapsedMs == batch.background &&
+            batch.input != null && ts.attachmentInput() == batch.input
+
+    private suspend fun upload(ts: TermSession, uris: List<Uri>, batch: Batch): AttachResult.Uploaded {
         if (attachmentDirectory(ts.host.username) == null) throw AttachmentProblem(R.string.attach_missing_user)
         val described = uris.map {
             currentCoroutineContext().ensureActive()
@@ -272,13 +290,18 @@ class AttachmentUploads(
             AttachSource(source.uri.toString(), source.displayName, source.mime, fallback)
         }
         if (!isCurrent(ts)) throw CancellationException("session closed")
-        val result = uploadAttachments(
+        return uploadAttachments(
             appContext as MokeApplication, Route.Ok(ts.host, ts.jumpHost, ts.network), ts.scopeKey.networkEpoch,
-            (ts.transport as? KernelTerminal)?.root, sources,
+            batch.session, sources, batch.expected,
+            barrier = { withdraw ->
+                val terminal = ts.transport as? KernelTerminal
+                if (terminal != null && terminal.root == batch.session && current(ts, batch)) {
+                    terminal.barrier()?.also { batch.withdraw = withdraw }
+                } else null
+            },
         ) { bytes ->
             batch.reportProgress(scope, AttachmentStatus.Uploading(sources.size, bytes, total), ts.attachments) { batches[ts.id] }
         }
-        return result.directory to result.paths
     }
 
     private fun message(error: Throwable): String = when (error) {
@@ -291,3 +314,8 @@ class AttachmentUploads(
         Toast.makeText(appContext, appContext.localized(text), Toast.LENGTH_SHORT).show()
     }
 }
+
+/** A retried upload carries the original input. Recheck it at admission as well as at settlement. */
+internal fun eligibleContext(
+    input: AttachmentInput?, current: AttachmentInput?, root: OperationId?, context: TerminalContext?,
+): TerminalContext? = context?.takeIf { it.visible && root != null && input != null && input == current }
