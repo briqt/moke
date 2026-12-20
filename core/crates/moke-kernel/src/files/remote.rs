@@ -4,6 +4,7 @@
 //! One SFTP connection per file owner, dialed through the kernel's platform.
 //! Every dial has its own approval, progress and failure record.
 use super::fault::Dialed;
+use super::targets::UploadProof;
 use crate::{
     control::OperationId,
     executor::{Owner, Phase},
@@ -47,7 +48,7 @@ pub trait Remote: Send + Sync + 'static {
         offset: u64,
         total: Option<u64>,
         sample: &[u8],
-        proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
     ) -> impl Future<Output = Result<Option<Self::File>, SshError>> + Send;
     fn verify_download(
         &self,
@@ -98,15 +99,38 @@ pub trait RemoteFile: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn upload_batch(
         &self,
-        proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
         path: &str,
         offset: u64,
-        bytes: &[u8],
     ) -> impl Future<Output = Result<(), SshError>> + Send;
     fn set_len(&self, len: u64) -> impl Future<Output = Result<(), SshError>> + Send;
     fn stat(&self) -> impl Future<Output = Result<SftpAttrs, SshError>> + Send;
     /// Waits for the server to confirm the close.
     fn close(&self) -> impl Future<Output = Result<(), SshError>> + Send;
+}
+
+impl UploadProof {
+    pub(super) async fn matches(
+        &self,
+        file: &impl RemoteFile,
+        offset: u64,
+        len: u64,
+    ) -> Result<bool, SshError> {
+        if len > self.bytes.len() as u64 {
+            return Ok(false);
+        }
+        let mut pos = 0;
+        while pos < len {
+            let data = file
+                .read_at(offset + pos, (len - pos).min(32 * 1024) as u32)
+                .await?;
+            if data.is_empty() || !self.bytes[pos as usize..len as usize].starts_with(&data) {
+                return Ok(false);
+            }
+            pos += data.len() as u64;
+        }
+        Ok(true)
+    }
 }
 
 /// An established connection, aborted exactly once when dropped.
@@ -412,10 +436,10 @@ impl Remote for Sftp {
         offset: u64,
         total: Option<u64>,
         sample: &[u8],
-        proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
     ) -> Result<Option<SftpFile>, SshError> {
         self.client
-            .open_upload_checked(path, expected, offset, total, sample, proof)
+            .open_upload_checked(path, expected, offset, total, sample, &proof.checkpoint)
             .await
     }
     async fn verify_download(
@@ -484,12 +508,14 @@ impl RemoteFile for SftpFile {
     }
     async fn upload_batch(
         &self,
-        proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
         path: &str,
         offset: u64,
-        bytes: &[u8],
     ) -> Result<(), SshError> {
-        proof.write(self, path, offset, bytes.to_vec()).await
+        proof
+            .checkpoint
+            .write(self, path, offset, proof.bytes.to_vec())
+            .await
     }
     async fn set_len(&self, len: u64) -> Result<(), SshError> {
         SftpFile::set_len(self, len).await

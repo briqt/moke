@@ -7,6 +7,7 @@
 #![allow(dead_code, reason = "Each file owner's tests use a part of it.")]
 use super::fault::Dialed;
 use super::remote::{Connector, Remote, RemoteFile, Stop};
+use super::targets::UploadProof;
 use crate::executor::Owner;
 use moke_ssh::{
     IoKind, SftpAttrs, SftpEntry, SshError,
@@ -386,6 +387,7 @@ impl Remote for FakeRemote {
             fs: self.fs.clone(),
             dead: self.dead.clone(),
             path: resolved,
+            flags,
             closed: AtomicBool::new(false),
         })
     }
@@ -396,7 +398,7 @@ impl Remote for FakeRemote {
         offset: u64,
         _total: Option<u64>,
         sample: &[u8],
-        _proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
     ) -> Result<Option<FakeFile>, SshError> {
         let Some(expected) = expected else {
             return self.open(path, 2 | 8 | 32, None).await.map(Some);
@@ -413,6 +415,14 @@ impl Remote for FakeRemote {
                     != sample)
         {
             return Ok(None);
+        }
+        if offset > 0 {
+            let Some(extra) = expected.size.and_then(|n| n.checked_sub(offset)) else {
+                return Ok(None);
+            };
+            if !proof.matches(&file, offset, extra).await? {
+                return Ok(None);
+            }
         }
         if offset == 0 || expected.size.is_some_and(|n| n > offset) {
             file.set_len(offset).await?;
@@ -572,6 +582,7 @@ pub(crate) struct FakeFile {
     fs: Arc<Fs>,
     dead: Arc<watch::Sender<bool>>,
     path: String,
+    flags: u32,
     closed: AtomicBool,
 }
 impl FakeFile {
@@ -595,6 +606,9 @@ impl FakeFile {
 }
 impl RemoteFile for FakeFile {
     async fn read_at(&self, offset: u64, len: u32) -> Result<Vec<u8>, SshError> {
+        if self.flags & 1 == 0 {
+            return Err(status(3));
+        }
         self.step("read").await?;
         // Only the bytes read are copied, so large files stay cheap.
         let s = self.fs.state.lock().unwrap();
@@ -608,6 +622,9 @@ impl RemoteFile for FakeFile {
         }
     }
     async fn write_at(&self, offset: u64, data: &[u8]) -> Result<(), SshError> {
+        if self.flags & 2 == 0 {
+            return Err(status(3));
+        }
         self.step("write").await?;
         self.fs
             .record(format!("write {} {offset}+{}", self.path, data.len()));
@@ -624,14 +641,16 @@ impl RemoteFile for FakeFile {
     }
     async fn upload_batch(
         &self,
-        _proof: &moke_ssh::UploadCheckpoint,
+        proof: &UploadProof,
         _path: &str,
         offset: u64,
-        bytes: &[u8],
     ) -> Result<(), SshError> {
-        self.write_at(offset, bytes).await
+        self.write_at(offset, &proof.bytes).await
     }
     async fn set_len(&self, len: u64) -> Result<(), SshError> {
+        if self.flags & 2 == 0 {
+            return Err(status(3));
+        }
         self.step("set_len").await?;
         self.fs.record(format!("set_len {} {len}", self.path));
         if let Some(Node::File { bytes, .. }) =

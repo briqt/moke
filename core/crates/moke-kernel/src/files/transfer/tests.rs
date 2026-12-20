@@ -59,6 +59,7 @@ enum Change {
     Swap,
     ShortOutput,
     NewSource,
+    SameAttributes,
     Replace,
     Before,
     After,
@@ -240,6 +241,9 @@ impl Fixture {
                         HostRequest::Transfer {
                             call: TransferCall::Destination { .. },
                         } => {
+                            if change == Change::SameAttributes {
+                                self.fs.file("/item", b"aaax");
+                            }
                             if change == Change::Replace {
                                 self.fs.file("/item", b"third party");
                             }
@@ -517,6 +521,43 @@ async fn failed_restart_cannot_replay_a_previous_source_version() {
         );
         assert_eq!(f.fs.calls("rename"), 1);
         assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"bbbb"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_replay_rechecks_the_prefix_after_route_resolution() {
+    bounded(async {
+        let f = Fixture::new();
+        f.lose_first_reply().await;
+        f.files.retry(1, "id", None, None);
+        let writes = f.fs.calls("write");
+        let result = f.upload_once(Change::SameAttributes).await;
+        assert_eq!((f.fs.calls("set_len"), f.fs.calls("write")), (0, writes));
+        assert_eq!(
+            result.error,
+            Some(Failure::Result(ResultKind::NeedsConfirmation))
+        );
+        assert!(matches!(f.fs.node("/item"), Some(Node::File { bytes, .. }) if bytes == b"aaax"));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_replay_uses_one_read_write_handle_for_a_matching_prefix() {
+    bounded(async {
+        let f = Fixture::new();
+        f.lose_first_reply().await;
+        f.fs.file("/item", b"aa");
+        f.files.retry(1, "id", Some(99), None);
+        f.files.retry(1, "id", None, None);
+        let opened = f.fs.handles().0;
+        let result = f.upload_once(Change::None).await;
+        assert_eq!(result.state, moke_domain::CheckpointState::Done);
+        assert_eq!(f.fs.handles().0, opened + 1);
+        assert_eq!(f.fs.calls("read"), 1);
+        assert_eq!(f.fs.calls("set_len"), 1);
+        assert!(matches!(f.fs.node("/item"), Some(Node::File{bytes,..}) if bytes == b"aaaa"));
     })
     .await;
 }

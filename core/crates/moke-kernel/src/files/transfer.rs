@@ -797,46 +797,43 @@ impl Attempt<'_> {
             return Err(confirm());
         }
         let first_replay = purpose == Purpose::Resume && row.done == 0;
-        if first_replay {
+        let plan = if first_replay {
             let Some((0, bytes)) = batches.first() else {
                 return Err(confirm());
             };
+            let length = source.size.ok_or_else(confirm)?;
             if self.job.saved.as_ref() != Some(&source)
-                || source.size.is_none()
                 || source.modified.is_none()
+                || row.total != Some(length)
+                || length < bytes.len() as i64
             {
                 return Err(confirm());
             }
-            let len = current.as_ref().and_then(|a| a.size).ok_or_else(confirm)?;
-            if len > bytes.len() as u64 {
-                return Err(confirm());
+            // An unacknowledged first batch has no confirmed tail to sample.
+            // It does not grant permission to replace the destination.
+            TransferPlan {
+                action: TransferAction::Resume,
+                offset: 0,
+                total: Some(length),
+                sample_size: 0,
             }
-            let file = remote.open(path, 1, None).await.map_err(|_| confirm())?;
-            let mut pos = 0;
-            while pos < len {
-                let data = file.read_at(pos, (len - pos).min(32768) as u32).await?;
-                if data.is_empty() || !bytes[pos as usize..].starts_with(&data) {
-                    return Err(confirm());
-                }
-                pos += data.len() as u64;
-            }
-            file.close().await?;
-        }
-        let plan = checked(plan_transfer(TransferInput {
-            upload: true,
-            done: row.done,
-            expected: row.total,
-            source: source.clone(),
-            saved: self.job.saved.clone(),
-            target_exists: current.is_some(),
-            target_size: bounded_size(current.as_ref().and_then(|a| a.size))?,
-            replace_confirmed: self.job.replace.is_some() || first_replay,
-            append_supported: true,
-        }))?;
-        let expected = if plan.offset == 0 && !first_replay {
-            self.job.replace.as_ref()
         } else {
+            checked(plan_transfer(TransferInput {
+                upload: true,
+                done: row.done,
+                expected: row.total,
+                source: source.clone(),
+                saved: self.job.saved.clone(),
+                target_exists: current.is_some(),
+                target_size: bounded_size(current.as_ref().and_then(|a| a.size))?,
+                replace_confirmed: self.job.replace.is_some(),
+                append_supported: true,
+            }))?
+        };
+        let expected = if purpose == Purpose::Resume {
             current.as_ref()
+        } else {
+            self.job.replace.as_ref()
         };
         self.update(|e| {
             e.row.total = plan.total;
@@ -896,23 +893,48 @@ impl Attempt<'_> {
         }
         let offset = plan.offset as u64;
         let proof = self.evidence(|e| Ok(e.proof(offset)))?;
-        self.begin(purpose, Operation::open(expected, offset))?;
-        let result = remote
-            .open_upload_checked(
-                path,
-                expected,
-                offset,
-                plan.total.map(|v| v as u64),
-                &sample,
-                &proof,
-            )
-            .await;
-        self.end(outcome(&result));
-        let file = match result {
-            Ok(Some(file)) => file,
-            Ok(None) | Err(SshError::Sftp { status: 2 }) => return Err(confirm()),
-            Err(SshError::Sftp { status: 3 }) if offset > 0 => return Err(confirm()),
-            Err(e) => return Err(e.into()),
+        let file = if first_replay {
+            let attrs = expected.ok_or_else(confirm)?;
+            let len = attrs.size.ok_or_else(confirm)?;
+            // Do not reopen by name between comparing the retained prefix,
+            // repairing the length and replaying the batch.
+            let file = remote
+                .open(path, 1 | 2, None)
+                .await
+                .map_err(|_| confirm())?;
+            if file.stat().await.as_ref().ok() != Some(attrs)
+                || !proof.matches(&file, 0, len).await.unwrap_or(false)
+                || remote.lstat(path).await.as_ref().ok() != Some(attrs)
+                || file.stat().await.as_ref().ok() != Some(attrs)
+            {
+                return Err(confirm());
+            }
+            if len != 0 {
+                self.begin(purpose, Operation::Destructive)?;
+                let result = file.set_len(0).await;
+                self.end(outcome(&result));
+                result?;
+            }
+            file
+        } else {
+            self.begin(purpose, Operation::open(expected, offset))?;
+            let result = remote
+                .open_upload_checked(
+                    path,
+                    expected,
+                    offset,
+                    plan.total.map(|v| v as u64),
+                    &sample,
+                    &proof,
+                )
+                .await;
+            self.end(outcome(&result));
+            match result {
+                Ok(Some(file)) => file,
+                Ok(None) | Err(SshError::Sftp { status: 2 }) => return Err(confirm()),
+                Err(SshError::Sftp { status: 3 }) if offset > 0 => return Err(confirm()),
+                Err(e) => return Err(e.into()),
+            }
         };
         let pos = self.send(&file, input, &plan, purpose, &batches).await?;
         let size = bounded_size(file.stat().await?.size)?;
@@ -1073,7 +1095,7 @@ impl Attempt<'_> {
                 b.targets.batch(t, p, pos as u64, bytes.clone(), replay)?;
                 b.targets.held(t)?.proof(pos as u64)
             };
-            file.upload_batch(&proof, &self.job.row.path, pos as u64, &bytes)
+            file.upload_batch(&proof, &self.job.row.path, pos as u64)
                 .await
         };
         let next = pos + bytes.len() as i64;

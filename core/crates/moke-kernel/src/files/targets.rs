@@ -57,11 +57,15 @@ pub enum Refused {
     Full,
 }
 
+#[derive(Default)]
+pub struct UploadProof {
+    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) checkpoint: moke_ssh::UploadCheckpoint,
+}
 struct Batch {
     offset: u64,
-    bytes: Option<Arc<[u8]>>,
     replay: bool,
-    proof: Option<Arc<moke_ssh::UploadCheckpoint>>,
+    proof: Option<Arc<UploadProof>>,
 }
 #[derive(Default)]
 pub struct Evidence {
@@ -98,13 +102,13 @@ impl Evidence {
             && self.own(t)
             && !self.destructive
             && self.rename.is_none()
-            && self.batches.iter().all(|b| b.bytes.is_some())
+            && self.batches.iter().all(|b| b.proof.is_some())
         {
             return Ok(());
         }
         Err(Refused::Confirm)
     }
-    pub fn proof(&self, offset: u64) -> Arc<moke_ssh::UploadCheckpoint> {
+    pub fn proof(&self, offset: u64) -> Arc<UploadProof> {
         self.batches
             .iter()
             .find(|b| b.offset == offset)
@@ -115,7 +119,7 @@ impl Evidence {
         let mut v: Vec<_> = self
             .batches
             .iter()
-            .filter_map(|b| Some((b.offset, b.bytes.clone()?)))
+            .filter_map(|b| Some((b.offset, b.proof.as_ref()?.bytes.clone())))
             .collect();
         v.sort_by_key(|e| e.0);
         v
@@ -157,7 +161,7 @@ impl Evidence {
                     if b.replay {
                         self.covered = self
                             .covered
-                            .max(offset + b.bytes.as_ref().map_or(1, |a| a.len() as u64));
+                            .max(offset + b.proof.as_ref().map_or(1, |p| p.bytes.len() as u64));
                     }
                 }
             }
@@ -218,7 +222,10 @@ impl Targets {
                 .batches
                 .iter_mut()
                 .find(|b| {
-                    b.offset == offset && b.bytes.as_ref().is_some_and(|v| Arc::ptr_eq(v, &bytes))
+                    b.offset == offset
+                        && b.proof
+                            .as_ref()
+                            .is_some_and(|v| Arc::ptr_eq(&v.bytes, &bytes))
                 })
                 .ok_or(Refused::Confirm)?;
             b.replay = true;
@@ -233,7 +240,7 @@ impl Targets {
                 .slots
                 .iter()
                 .flat_map(|(_, e)| &e.batches)
-                .filter(|b| b.bytes.is_some())
+                .filter(|b| b.proof.is_some())
                 .count()
                 >= 8
             {
@@ -241,21 +248,22 @@ impl Targets {
                     .slots
                     .iter_mut()
                     .map(|(_, e)| e)
-                    .filter(|e| e.holder.is_none() && e.batches.iter().any(|b| b.bytes.is_some()))
+                    .filter(|e| e.holder.is_none() && e.batches.iter().any(|b| b.proof.is_some()))
                     .min_by_key(|e| e.age)
                     .ok_or(Refused::Full)?;
                 for b in &mut victim.batches {
                     b.proof = None;
-                    b.bytes = None
                 }
             }
             let e = self.held(t)?;
             e.task = Some((t.run, t.task.clone()));
             e.batches.push(Batch {
                 offset,
-                bytes: Some(bytes),
                 replay: false,
-                proof: Some(Arc::default()),
+                proof: Some(Arc::new(UploadProof {
+                    bytes,
+                    checkpoint: Default::default(),
+                })),
             });
         }
         self.held(t)?.pending = Some(Operation::Batch(offset));
@@ -280,7 +288,6 @@ impl Targets {
                 e.task = None;
                 for b in &mut e.batches {
                     b.proof = None;
-                    b.bytes = None
                 }
             }
         }
