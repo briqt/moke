@@ -60,6 +60,8 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
     private val done = CompletableDeferred<Unit>()
     private val nextWarning = AtomicLong()
     private val barriers = java.util.concurrent.ConcurrentHashMap.newKeySet<CompletableDeferred<Boolean>>()
+    /** Set under the command lock once the pump can no longer run; no barrier is queued after it. */
+    private var exited = false
 
     /** The host owner registered with the admission. */
     protected abstract val owner: KernelOwner
@@ -157,7 +159,7 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
             } finally {
                 ready = false
                 commandPump?.cancel()
-                failBarriers()
+                exit()
                 withContext(NonCancellable) {
                     root?.let { bridge.dispose(it) }
                     handle?.close()
@@ -183,8 +185,14 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
             }
         } finally {
             // The pump ends with its terminal, and so does every barrier it did not reach.
-            failBarriers()
+            exit()
         }
+    }
+
+    /** The pump will not run again: later barriers are refused and every queued one fails. */
+    private fun exit() {
+        synchronized(pendingControl) { exited = true }
+        failBarriers()
     }
 
     /**
@@ -194,11 +202,13 @@ internal abstract class KernelTerminal(context: Context) : TerminalTransport, Te
      */
     internal fun barrier(): Deferred<Boolean>? {
         val gate = CompletableDeferred<Boolean>()
-        barriers.add(gate)
-        if (!dispatch { barriers.remove(gate); gate.complete(true) }) {
-            barriers.remove(gate)
-            return null
+        val queued = synchronized(pendingControl) {
+            if (exited) return null
+            barriers.add(gate)
+            (!closed.get() && pendingControl.isEmpty() && commands.trySend { barriers.remove(gate); gate.complete(true) }.isSuccess)
+                .also { if (!it) barriers.remove(gate) }
         }
+        if (!queued) return null
         if (closed.get()) failBarriers()
         return gate
     }

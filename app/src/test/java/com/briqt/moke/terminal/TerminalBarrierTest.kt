@@ -3,6 +3,9 @@ package com.briqt.moke.terminal
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.Admission
+import com.briqt.moke.core.uniffi.Kernel
+import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.ui.finishTerminalApplication
 import com.termux.terminal.TerminalSession
 import kotlinx.coroutines.CompletableDeferred
@@ -59,6 +62,27 @@ class TerminalBarrierTest {
             terminal.close()
             until("barrier failed") { late.isCompleted }
             assertFalse(late.await())
+            assertNull(terminal.barrier())
+        } finally {
+            terminal.close()
+            until("terminal released") { app.kernelHost.idle }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun noBarrierIsQueuedOnceThePumpCannotRunAgain(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MokeApplication>()
+        val ended = CompletableDeferred<Unit>()
+        // Its start ends by itself, before any close: the admission is refused.
+        val terminal = object : PreviewTransport(app) {
+            override suspend fun open(kernel: Kernel, op: OperationId, seed: KernelSeed) = Admission.BUSY
+            override fun failed(session: TerminalSession, failure: Throwable) = Unit
+            override fun released() { ended.complete(Unit) }
+        }
+        val session = TerminalSession(terminal, 200, TerminalController(app), terminal)
+        try {
+            session.updateSize(40, 10, 8, 16)
+            until("start ended") { ended.isCompleted }
             assertNull(terminal.barrier())
         } finally {
             terminal.close()
