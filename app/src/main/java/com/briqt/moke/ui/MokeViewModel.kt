@@ -299,12 +299,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     /** Clears only the fingerprint the dialog showed; a record changed meanwhile is left alone. */
     fun clearChangedFingerprint(request: HostKeyChangePrompt.Request) = viewModelScope.launch {
         val claimed = HostKeyChangePrompt.claim(request.id) ?: return@launch
-        when (val commit = withContext(Dispatchers.IO) { knownHosts.compareAndSet(claimed.target, claimed.saved, null) }) {
+        when (val commit = storeMutex.withLock { writes.fingerprint(claimed.target, claimed.saved) }) {
             KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone -> Unit
             // Show what is stored now; if that is already the server's current key there is nothing to clear.
             is KnownHosts.Commit.Conflict -> commit.current?.takeIf { it != claimed.current }
                 ?.let { HostKeyChangePrompt.offerIfIdle(claimed.target, it, claimed.current) }
-            KnownHosts.Commit.NotSaved, KnownHosts.Commit.Cancelled -> _networkNotice.value = str(R.string.hostkey_clear_failed)
+            KnownHosts.Commit.NotSaved, KnownHosts.Commit.Cancelled, KnownHosts.Commit.Unavailable -> _networkNotice.value = str(R.string.hostkey_clear_failed)
         }
     }
 
@@ -448,20 +448,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(host: HostSummary) = viewModelScope.launch {
-        val removed = storeMutex.withLock {
-            val res = writes.removeHost(host.id)
-            if (res is StoreResult.Saved && !host.isTelnet) {
-                // 同时忘记指纹：否则服务器换密钥后"删除重建连接"依然连不上（指纹按 host:port 存，与条目无关）。
-                val remaining = (store.summaries.first() as? ListState.Ready)?.items ?: hosts.value
-                if (remaining.none {
-                        !it.isTelnet && it.id != host.id && it.host == host.host && it.port == host.port && it.fingerprintNamespace == host.fingerprintNamespace
-                    }
-                ) {
-                    withContext(Dispatchers.IO) { knownHosts.forget(KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)) }
-                }
-            }
-            res
-        }
+        val removed = storeMutex.withLock { writes.removeHost(host.id) }
         if (removed is StoreResult.Failed) {
             _networkNotice.value = str(storeFailureMessage(removed.reason))
         }
@@ -779,7 +766,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun clearFingerprint(host: HostSummary, expected: String): Boolean {
         if (host.isTelnet) return false
         val id = KnownHosts.idOf(host.host, host.port, host.fingerprintNamespace)
-        val commit = withContext(Dispatchers.IO) { knownHosts.compareAndSet(id, expected, null) }
+        val commit = storeMutex.withLock { writes.fingerprint(id, expected) }
         return commit == KnownHosts.Commit.Written || commit == KnownHosts.Commit.AlreadyDone
     }
 

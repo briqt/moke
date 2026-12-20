@@ -838,7 +838,7 @@ async fn only_a_prewrite_conflict_preserves_the_verification() {
                         StoreStatus::Saved
                     } else {
                         answer(tx, StoreReply::Conflict);
-                        StoreStatus::Conflict
+                        StoreStatus::Unavailable
                     }
                 }
             };

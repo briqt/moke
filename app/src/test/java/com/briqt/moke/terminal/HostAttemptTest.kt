@@ -9,7 +9,6 @@ import com.briqt.moke.data.AuthType
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.Route
-import com.briqt.moke.data.RouteUnavailable
 import com.briqt.moke.data.summary
 import com.briqt.moke.net.UdpRelay
 import com.briqt.moke.ui.PreviewTestStorage
@@ -36,7 +35,7 @@ class HostAttemptTest {
     }
 
     @Test(timeout = 30_000)
-    fun verificationCommitsOnlyForTheCurrentRouteAndHop(): Unit = runBlocking {
+    fun verificationReadsTheRightHopAndCannotWriteWithoutARequest(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val network = NetworkEntry(proxyHost = "proxy.example")
         val jump = Host(host = "jump.example", port = 2222, networkId = network.id)
@@ -62,16 +61,19 @@ class HostAttemptTest {
         }
 
         try {
+            // Synthetic work has no live verification in the kernel. Seed via restore.
+            assertTrue(app.kernelStores.restoreFingerprints { mapOf(gateway to "SHA256:jump") })
             assertTrue((verify(true, "SHA256:jump", 1u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
+            assertTrue(app.kernelStores.restoreFingerprints { it + (destination to "SHA256:target") })
             assertTrue((verify(false, "SHA256:target", 2u) as HostAnswer.Verified).trusted)
             assertEquals(mapOf(gateway to "SHA256:jump", destination to "SHA256:target"), known.all())
 
-            known.forget(destination)
+            assertEquals(KnownHosts.Commit.Written, app.kernelStores.fingerprint(destination, "SHA256:target"))
             assertTrue(app.kernelStores.updateHosts { listOf(jump) })
-            val failure = runCatching { verify(false, "SHA256:late", 3u) }.exceptionOrNull()
+            val late = verify(false, "SHA256:late", 3u) as HostAnswer.Verified
             assertEquals(mapOf(gateway to "SHA256:jump"), known.all())
-            assertTrue(failure is RouteUnavailable)
+            assertFalse(late.trusted)
         } finally {
             attempt.cancel()
         }

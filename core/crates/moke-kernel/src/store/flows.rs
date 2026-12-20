@@ -25,7 +25,7 @@ type Result<T> = std::result::Result<T, StoreStatus>;
 impl StoreEdit {
     pub(super) fn flow_key(&self) -> Option<&str> {
         match self {
-            Self::KeysMigrate { .. } | Self::Maintain { .. } => Some(""),
+            Self::HostDelete { .. } | Self::KeysMigrate { .. } | Self::Maintain { .. } => Some(""),
             Self::NetworkPrepare { expected }
             | Self::NetworkLogout { expected, .. }
             | Self::NetworkDelete { expected } => Some(&expected.id),
@@ -35,6 +35,7 @@ impl StoreEdit {
     /// Every block the flow reads. Admission refuses the flow while any is pending.
     pub(super) fn flow_reads(&self) -> &'static [Block] {
         match self {
+            Self::HostDelete { .. } => &[Block::Hosts, Block::Trust],
             Self::KeysMigrate { .. } => &[Block::Hosts, Block::Keys],
             Self::Maintain { .. } => &[Block::Hosts, Block::Layout, Block::Keys],
             Self::NetworkPrepare { .. }
@@ -144,6 +145,7 @@ impl<B: Blobs> Flow<B> {
     pub async fn run(&self, edit: StoreEdit, lock: Arc<Mutex<()>>) -> StoreResult {
         let _serial = tokio::select! {biased; _=self.stopped()=>return StoreStatus::Cancelled.into(), guard=lock.lock()=>guard};
         let result = match edit {
+            StoreEdit::HostDelete { id } => self.delete_host(id).await,
             StoreEdit::KeysMigrate { now } => self.migrate(now, false).await,
             StoreEdit::Maintain { now } => self.migrate(now, true).await,
             StoreEdit::NetworkPrepare { expected } => self.network(expected, Intent::Prepare).await,
@@ -199,6 +201,43 @@ impl<B: Blobs> Flow<B> {
             status => Err(status),
         }
     }
+    async fn delete_host(&self, id: String) -> Result<StoreResult> {
+        let before = self.view(&[Block::Hosts], false).await?;
+        let key = hosts(&before)?
+            .iter()
+            .find(|h| h.record.id == id)
+            .and_then(|h| host_key(&h.record));
+        let result = self
+            .step(&before, None, Some(StoreEdit::HostRemove { id }))
+            .await?;
+        // The removal is durable. A later failure to forget must not report
+        // that the host still exists or retry against a newer fingerprint.
+        if let Some(key) = key {
+            let _ = self.forget_unused(key).await;
+        }
+        Ok(result)
+    }
+
+    async fn forget_unused(&self, key: String) -> Result<()> {
+        let live = self.view(&[Block::Hosts, Block::Trust], false).await?;
+        if hosts(&live)?
+            .iter()
+            .any(|h| host_key(&h.record).as_ref() == Some(&key))
+        {
+            return Ok(());
+        }
+        let trust = parse(live.raw(Block::Trust)).map_err(|_| StoreStatus::Unreadable)?;
+        if let Some(saved) = trust[&key].as_str() {
+            let clear = StoreEdit::TrustSet {
+                key,
+                expected: Some(saved.to_owned()),
+                waiter: None,
+            };
+            self.step(&live, None, Some(clear)).await?;
+        }
+        Ok(())
+    }
+
     async fn maintain(&self) -> Result<()> {
         let view = self.view(&[Block::Hosts, Block::Layout], false).await?;
         let layout = parse(view.raw(Block::Layout)).map_err(|_| StoreStatus::Unreadable)?;
@@ -459,6 +498,18 @@ fn matches_expected(row: &RestoreNetwork, expected: &RouteNetwork) -> bool {
                 && row.control_url == *control_url
         }
     }
+}
+
+fn host_key(h: &RestoreHost) -> Option<String> {
+    if h.host_protocol == RestoreHostProtocol::Telnet {
+        return None;
+    }
+    let namespace = moke_domain::fingerprint_namespace(false, &h.jump_host_id, &h.network_id);
+    Some(moke_domain::fingerprint_key(
+        &h.host,
+        h.port,
+        namespace.as_deref(),
+    ))
 }
 
 fn hosts(view: &StoreView) -> Result<Vec<Stored<RestoreHost>>> {

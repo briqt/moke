@@ -23,8 +23,8 @@ internal class MokeHostKeyVerifier(
     private val onMessage: (String) -> Unit,
     /** 经网络到达时的指纹命名空间（网络 id）；null = 直连，沿用旧键。 */
     private val namespace: String? = null,
-    /** Runs a fingerprint commit while the connection's route is still current (throws otherwise). */
-    private val underRoute: (() -> KnownHosts.Commit) -> KnownHosts.Commit = { it() },
+    private val read: () -> Map<String, String>?,
+    private val commit: (String, String?) -> KnownHosts.Commit,
 ) {
     fun verifyFingerprint(
         hostname: String,
@@ -40,14 +40,17 @@ internal class MokeHostKeyVerifier(
         val live = { owner?.isCancelled != true && mayCommit() }
         // A conflicting commit or a superseded prompt means another connection got there first: decide once more.
         for (attempt in 0..1) {
-            val stored = known.stored(id)
+            val records = read() ?: return SshHostKeyVerdict.REJECT
+            if (!live()) return SshHostKeyVerdict.REJECT
+            val stored = records[id]
             when (val decision = hostKeyDecision(stored, fp, key.legacySpkiSha256)) {
                 HostKeyDecision.Trust -> return SshHostKeyVerdict.TRUST
                 HostKeyDecision.MigrateLegacy -> {
-                    when (underRoute { known.compareAndSet(id, stored, fp, live) }) {
-                        KnownHosts.Commit.Cancelled -> return SshHostKeyVerdict.REJECT
+                    when (commit(id, stored)) {
+                        KnownHosts.Commit.Cancelled, KnownHosts.Commit.Unavailable -> return SshHostKeyVerdict.REJECT
                         is KnownHosts.Commit.Conflict -> Unit
-                        else -> return SshHostKeyVerdict.TRUST
+                        KnownHosts.Commit.Written, KnownHosts.Commit.AlreadyDone,
+                        KnownHosts.Commit.NotSaved -> return SshHostKeyVerdict.TRUST
                     }
                 }
                 is HostKeyDecision.Changed -> return changed(id, decision.saved, fp)
@@ -63,8 +66,8 @@ internal class MokeHostKeyVerifier(
                         }
                     }
                     try {
-                        when (val commit = underRoute { known.compareAndSet(id, null, fp, live) }) {
-                            KnownHosts.Commit.Cancelled -> return SshHostKeyVerdict.REJECT
+                        when (val commit = if (live()) commit(id, null) else KnownHosts.Commit.Cancelled) {
+                            KnownHosts.Commit.Cancelled, KnownHosts.Commit.Unavailable -> return SshHostKeyVerdict.REJECT
                             KnownHosts.Commit.AlreadyDone -> return SshHostKeyVerdict.TRUST
                             KnownHosts.Commit.Written -> {
                                 onMessage(context.localized(R.string.hostkey_first_seen, address, fp))
@@ -86,10 +89,12 @@ internal class MokeHostKeyVerifier(
                 }
             }
         }
-        return when (val latest = known.stored(id)) {
+        val latest = read() ?: return SshHostKeyVerdict.REJECT
+        if (!live()) return SshHostKeyVerdict.REJECT
+        return when (val saved = latest[id]) {
             fp -> SshHostKeyVerdict.TRUST
             null -> SshHostKeyVerdict.REJECT
-            else -> changed(id, latest, fp)
+            else -> changed(id, saved, fp)
         }
     }
 

@@ -19,7 +19,9 @@ class HostKeyFingerprintTest {
     private val host = "host.example"
     private val id = KnownHosts.idOf(host, 22)
     private val messages = mutableListOf<String>()
-    private val verifier = MokeHostKeyVerifier(known, app, { messages += it })
+    private val verifier = MokeHostKeyVerifier(known, app, { messages += it }, read = known::all) { id, old ->
+        known.compareAndSet(id, old, key.sha256)
+    }
     private val originalPolicy = HostKeyPrompt.autoTrust
     private val key = SshHostKeyInfo(
         "ssh-ed25519",

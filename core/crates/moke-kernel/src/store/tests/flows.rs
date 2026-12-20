@@ -794,3 +794,41 @@ async fn an_unresolved_fingerprint_write_refuses_flow_route_steps() {
     .await
     .unwrap()
 }
+
+#[tokio::test(start_paused = true)]
+async fn deletion_forgets_only_the_last_secure_host_in_the_same_namespace() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (store, p, root) = (Storage::default(), port(), id(1));
+        let mut rx=start(&store,&p,root);
+        for (serial,target) in [(2,"a"),(3,"b")]{
+            assert_eq!(store.submit(root,id(serial),StoreEdit::HostDelete{id:target.into()}),Admission::Accepted);
+            let mut removed=false;
+            loop{
+                tokio::select!{
+                    result=store.result(root,id(serial))=>{
+                        assert_eq!(result.unwrap().status,StoreStatus::Saved);
+                        assert!(removed);
+                        break
+                    }
+                    Some((call,tx))=rx.recv()=>{
+                        match call {
+                            StoreCall::Read{name:Block::Hosts,..}=>answer(tx,present(1,br#"[{"id":"a","host":"entry","networkId":"n"},{"id":"b","host":"entry","networkId":"n"},{"id":"c","host":"entry"}]"#)),
+                            StoreCall::Read{name:Block::Trust,..}=>answer(tx,present(1,br#"{"n/entry:22":"one","entry:22":"two"}"#)),
+                            StoreCall::Write{name:Block::Hosts,..}=>{removed=true;answer(tx,StoreReply::Durable{version:serial});}
+                            StoreCall::Write{name:Block::Trust,waiter:None,bytes:Some(doc),..}=>{
+                                assert!(removed);
+                                assert_eq!(serial,3);
+                                assert_eq!(doc.as_ref(),br#"{"entry:22":"two"}"#);
+                                answer(tx,StoreReply::Durable{version:2});
+                            }
+                            _=>panic!()
+                        }
+                    }
+                }
+            }
+        }
+        let view=store.view(root,vec![Block::Trust],false,false).await.unwrap();
+        assert_eq!(view.raw(Block::Trust),br#"{"entry:22":"two"}"#);
+        finish(&store,root,&mut rx).await;
+    }).await.unwrap()
+}

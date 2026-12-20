@@ -533,6 +533,10 @@ impl<B: Blobs> Executor<B> {
                 Err(_) => StoreStatus::Unknown,
             };
             self.cache.forget(name);
+            // Only a mismatch before claiming the proof permits another decision.
+            if change.waiter.is_some() && status == StoreStatus::Conflict {
+                return StoreStatus::Unavailable.into();
+            }
             if status == StoreStatus::Unknown {
                 self.cache.pending.insert(name);
                 self.cache.trust_reserved |= change.waiter.is_some();

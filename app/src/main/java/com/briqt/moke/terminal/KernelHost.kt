@@ -45,7 +45,6 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     @Volatile var syncRequests: com.briqt.moke.sync.SyncRequests? = null
     private val syncPermits = kotlinx.coroutines.sync.Semaphore(2)
     internal val networkActions = com.briqt.moke.data.kernel.NetworkActions(app)
-    private val trust = com.briqt.moke.data.kernel.TrustGate()
     private val permits = kotlinx.coroutines.sync.Semaphore(2)
     private val records = Dispatchers.IO.limitedParallelism(2)
     private val resolution = Dispatchers.IO.limitedParallelism(1)
@@ -123,7 +122,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 shutdown = Shutdown.UNBOUND
             }
             if (shutdown == Shutdown.UNBOUND) {
-                withTimeout(5_000) { while (work.isNotEmpty() || !reclaims.idle) yield() }
+                withTimeout(5_000) { while (!work.isEmpty() || !reclaims.idle) yield() }
                 check(owners.isEmpty() && work.isEmpty())
                 if (multiplexer != null) withTimeout(5_000) { check(kernel.tmuxFinish()) }
                 shutdown = Shutdown.DELIVERED
@@ -290,14 +289,43 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         if (kernel.dispose(root)) forget(root)
     }
 
-    private class Work(val owner: KernelOwner?) {
+    internal class Work(val owner: KernelOwner?) {
         val waiter = TailscaleSshAuth.Owner()
         @Volatile var ticket: DialTicket? = null
         @Volatile var relay: com.briqt.moke.net.UdpRelay? = null
         /** A local descriptor an answer handed over, until the kernel takes it. */
         @Volatile var handed: AutoCloseable? = null
     }
-    private val work = ConcurrentHashMap<OperationId, Work>()
+    internal class WorkTable(clock: () -> ULong = { SystemClock.elapsedRealtime().toULong() }) {
+        private val trust = com.briqt.moke.data.kernel.TrustGate(clock)
+        private val items = ConcurrentHashMap<OperationId, Work>()
+        val values get() = items.values
+        operator fun get(id: OperationId) = items[id]
+        fun isEmpty() = items.isEmpty()
+        fun begin(id: OperationId, owner: KernelOwner?): Work? =
+            Work(owner).takeIf { items.putIfAbsent(id, it) == null }
+
+        fun arm(id: OperationId, task: Work, job: HostWork) {
+            val call = (job.request as? HostRequest.Storage)?.call
+            if (job.request is HostRequest.Verify || call is StoreCall.Write && call.waiter != null) {
+                trust.register(id, job.deadlineMs, job.request is HostRequest.Verify)
+                task.waiter.onCancel { trust.close(id) }
+            }
+        }
+
+        fun claim(id: OperationId, waiter: ULong) = trust.claim(id, waiter)
+        fun close(id: OperationId) = trust.close(id)
+        fun interrupt(id: OperationId) {
+            close(id)
+            items[id]?.waiter?.cancel()
+        }
+        fun remove(id: OperationId) {
+            close(id)
+            items.remove(id)
+        }
+    }
+
+    private val work = WorkTable()
     /** Counts reclaimed requests, so a waiter rechecks [work] after each. */
     private val reclaimedWork = MutableStateFlow(0L)
     private val reclaims = Reclaims(
@@ -344,8 +372,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
 
     private fun launchWork(kernel: Kernel, item: Notice.Request) {
         val op = item.id.owner
-        val task = Work(owners[item.source])
-        if (work.putIfAbsent(op, task) != null) return
+        val task = work.begin(op, owners[item.source]) ?: return
         scope.launch {
             val owner = task.owner as? HostAttempt
             var file = false
@@ -353,10 +380,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 val job = checkNotNull(kernel.hostWork(item.id))
                 file = job.request.isFile()
                 val call = (job.request as? HostRequest.Storage)?.call
-                if (job.request is HostRequest.Verify || call is StoreCall.Write && call.waiter != null) {
-                    trust.register(op, job.deadlineMs, job.request is HostRequest.Verify)
-                    task.waiter.onCancel { trust.close(op) }
-                }
+                work.arm(op, task, job)
                 val revoked = job.request as? HostRequest.NetworkRevoked
                 if (job.request is HostRequest.Sync) {
                     syncPermits.withPermit {
@@ -387,7 +411,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                         val adapter = storeRequests ?: app.legacyBlobs
                         suspend fun respond() = adapter.answer(call) {
                             val serial = (call as? StoreCall.Write)?.waiter
-                            serial != null && trust.claim(op, serial)
+                            serial != null && work.claim(op, serial)
                         }
                         val reply = if (call is StoreCall.Resolve) respond() else permits.withPermit { respond() }
                         HostAnswer.Storage(reply)
@@ -412,7 +436,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             } catch (failure: Exception) {
                 if (file) HostAnswer.Failed else owner?.failed(failure, op.serial) ?: HostAnswer.Failed
             }
-            trust.close(op)
+            work.close(op)
             val decision = kernel.answerHost(item.id, response)
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
             if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
@@ -434,10 +458,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             for (item in batch.items) {
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
-                    is Notice.Interrupt -> {
-                        trust.close(item.id.owner)
-                        work[item.id.owner]?.waiter?.cancel()
-                    }
+                    is Notice.Interrupt -> work.interrupt(item.id.owner)
                     is Notice.Handoff -> if (!item.accepted) release(item.id)
                     is Notice.Release -> release(item.id)
                     is Notice.Terminal -> ended.add(item.op)
@@ -785,11 +806,18 @@ internal class HostAttempt(
                     val h = host(request.jump)
                     var notice: String? = null
                     val network = route.network.takeIf { request.jump || route.jump == null }
-                    val verifier = MokeHostKeyVerifier(app.knownHosts, app, { notice = it }, network?.id) { commit ->
-                        access.commitUnderRoute(binding) {
-                            if (live()) commit() else KnownHosts.Commit.Cancelled
-                        }
-                    }
+                    val root = app.kernelHost.storeRoot
+                    val verifier = MokeHostKeyVerifier(app.knownHosts, app, { notice = it }, network?.id,
+                        read = { runBlocking { app.kernelStores.fingerprints(root) } },
+                        commit = { id, expected ->
+                            runBlocking {
+                                app.storeMutex.withLock {
+                                    if (live()) app.kernelStores.fingerprint(id, expected, resource, root)
+                                    else KnownHosts.Commit.Cancelled
+                                }
+                            }
+                        },
+                    )
                     val key = SshHostKeyInfo(request.algorithm, request.fingerprint, request.legacy)
                     val verdict = verifier.verifyFingerprint(h.host, h.port, key, waiter, ::live)
                     if (verdict != SshHostKeyVerdict.TRUST) {

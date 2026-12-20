@@ -7,7 +7,6 @@ import com.briqt.moke.data.kernel.KernelStores
 import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.data.kernel.RecordUpdates
 import com.briqt.moke.ui.finishTerminalApplication
-import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.core.uniffi.RestoreOverall
@@ -82,7 +81,7 @@ class RestoreApplyTest {
         hosts = HostStore(files.getValue(Block.HOSTS)) { it }
         keys = KeyStore(files.getValue(Block.KEYS)) { it }
         settings = SettingsStore(dir, files.getValue(Block.LAYOUT))
-        trust = KnownHosts(app)
+        trust = app.knownHosts
         val ops = object : SyncController.Ops {
             override suspend fun <T> withStoreLock(block: suspend () -> T) = block()
             override suspend fun resetTailnetIdentity(entry: NetworkEntry): StoreResult<Prepared> {
@@ -135,10 +134,10 @@ class RestoreApplyTest {
         val remove = NetworkEntry(id = "remove")
         val imported = NetworkEntry(id = "new", name = "New")
         assertTrue(writes.updateNetworks { listOf(reset, remove) })
-        trust.store("old", "before")
+        check(writes.restoreFingerprints { it + ("old" to "before") })
         val bundle = emptyBundle.copy(networks = listOf(reset.copy(controlUrl = "new"), imported))
         val plan = preview(bundle, RestoreMode.REPLACE, RestoreCategory.NETWORKS, RestoreCategory.FINGERPRINTS)
-        KnownHosts(ApplicationProvider.getApplicationContext<Application>()).store("later", "after")
+        check(writes.restoreFingerprints { it + ("later" to "after") })
         assertEquals(setOf(RestoreCategory.NETWORKS), controller.apply(plan, bundle).failed)
         assertEquals(listOf(reset.id, remove.id), calls)
         assertEquals(listOf(reset, imported, remove), savedNetworks())
@@ -147,17 +146,17 @@ class RestoreApplyTest {
 
     @Test
     fun `merge writes only backup fingerprints and retains later local edits`() = bounded {
-        trust.store("changed", "original")
-        trust.store("forgotten", "original")
-        trust.store("imported", "original")
+        check(writes.restoreFingerprints {
+            mapOf("changed" to "original", "forgotten" to "original", "imported" to "original")
+        })
         val bundle = emptyBundle.copy(knownHosts = mapOf("imported" to "backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
         val fp = requireNotNull(plan.fingerprints)
         assertEquals(3, fp.result.size)
         assertEquals(bundle.knownHosts, fp.upserts)
-        trust.store("changed", "current")
-        trust.forget("forgotten")
-        trust.store("later", "new")
+        check(writes.restoreFingerprints { it + ("changed" to "current") })
+        assertEquals(KnownHosts.Commit.Written, writes.fingerprint("forgotten", "original"))
+        check(writes.restoreFingerprints { it + ("later" to "new") })
         assertTrue(controller.apply(plan, bundle).failed.isEmpty())
         assertEquals(mapOf("changed" to "current", "imported" to "backup", "later" to "new"), trust.all())
     }
@@ -326,10 +325,10 @@ class RestoreApplyTest {
 
     @Test
     fun `a fingerprint trusted again after the preview is kept`() = bounded {
-        trust.store("b", "original")
+        check(writes.restoreFingerprints { it + ("b" to "original") })
         val bundle = emptyBundle.copy(knownHosts = mapOf("b" to "backup", "c" to "backup"))
         val plan = preview(bundle, RestoreMode.MERGE, RestoreCategory.FINGERPRINTS)
-        trust.store("b", "trusted-again")
+        check(writes.restoreFingerprints { it + ("b" to "trusted-again") })
         val result = controller.apply(plan, bundle)
         assertEquals(mapOf(RestoreCategory.FINGERPRINTS to StepOutcome.Partial(StepReason.STALE)), result.outcomes)
         assertEquals(RestoreOverall.PARTLY_RESTORED, result.overall)

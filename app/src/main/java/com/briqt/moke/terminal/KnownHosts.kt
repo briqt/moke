@@ -34,6 +34,8 @@ class KnownHosts internal constructor(
         data object NotSaved : Commit
         /** [compareAndSet]'s `proceed` check failed after the locks were taken; nothing was written. */
         data object Cancelled : Commit
+        /** Authorization could not be completed against a definite store value. */
+        data object Unavailable : Commit
     }
 
     /**

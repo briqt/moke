@@ -1,6 +1,11 @@
 package com.briqt.moke.terminal
 
-import android.app.Application
+import com.briqt.moke.MokeApplication
+import com.briqt.moke.ui.finishTerminalApplication
+import com.briqt.moke.core.uniffi.FingerprintCommit
+import com.briqt.moke.core.uniffi.fingerprintCommit
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.R
 import com.briqt.moke.core.uniffi.SshHostKeyInfo
@@ -19,20 +24,46 @@ import org.robolectric.annotation.Config
 
 /** Single-connection trust decisions that must survive moving the rules into the core. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = Application::class)
+@Config(sdk = [36], application = MokeApplication::class)
 class MokeHostKeyVerifierTest {
-    private val context = ApplicationProvider.getApplicationContext<Application>()
+    private val context = ApplicationProvider.getApplicationContext<MokeApplication>()
     private val known = KnownHosts(context)
     private val notices = mutableListOf<String>()
     private val key = SshHostKeyInfo("ssh-ed25519", "SHA256:first", "SHA256:legacy")
     private val direct = KnownHosts.idOf("host.example", 22)
     private val viaNetwork = KnownHosts.idOf("host.example", 22, "net")
 
-    private fun verifier(namespace: String? = null) =
-        MokeHostKeyVerifier(known, context, { notices += it }, namespace)
+    private val stores get() = context.kernelStores
+    private fun seed(values: Map<String, String>) = runBlocking {
+        withTimeout(5000) { check(stores.restoreFingerprints { values }) }
+    }
+
+    // These prompt tests have no SSH transport. Model the peer's conditional
+    // write through a versioned restore. The transport tests supply real proofs.
+    private fun verifier(namespace: String? = null, presented: SshHostKeyInfo = key) =
+        MokeHostKeyVerifier(known, context, { notices += it }, namespace,
+            read = { runBlocking { withTimeout(5000) { stores.fingerprints(context.kernelHost.storeRoot) } } },
+        ) { id, expected ->
+            runBlocking {
+                withTimeout(5000) {
+                    var outcome: KnownHosts.Commit = KnownHosts.Commit.Unavailable
+                    check(stores.restoreFingerprints { rows ->
+                        when (val decision = fingerprintCommit(rows[id], expected, presented.sha256)) {
+                            FingerprintCommit.Write -> {
+                                outcome = KnownHosts.Commit.Written
+                                rows + (id to presented.sha256)
+                            }
+                            FingerprintCommit.AlreadyDone -> rows.also { outcome = KnownHosts.Commit.AlreadyDone }
+                            is FingerprintCommit.Conflict -> rows.also { outcome = KnownHosts.Commit.Conflict(decision.current) }
+                        }
+                    })
+                    outcome
+                }
+            }
+        }
 
     @Before fun clean() {
-        known.replaceAll(emptyMap())
+        seed(emptyMap())
         HostKeyPrompt.autoTrust = false
         HostKeyChangePrompt.dismiss()
     }
@@ -41,7 +72,7 @@ class MokeHostKeyVerifierTest {
         HostKeyPrompt.pending.value?.let { HostKeyPrompt.dismiss(it.id) }
         HostKeyPrompt.autoTrust = false
         HostKeyChangePrompt.dismiss()
-        known.replaceAll(emptyMap())
+        finishTerminalApplication()
     }
 
     private fun verifyAsync(
@@ -60,7 +91,7 @@ class MokeHostKeyVerifierTest {
         val release = java.util.concurrent.CountDownLatch(1)
         fun hold(commit: () -> KnownHosts.Commit): KnownHosts.Commit {
             entered.countDown()
-            release.await()
+            check(release.await(5, TimeUnit.SECONDS))
             return commit()
         }
         fun awaitEntered() = assertTrue(entered.await(2, TimeUnit.SECONDS))
@@ -78,7 +109,7 @@ class MokeHostKeyVerifierTest {
     }
 
     @Test fun changedKeyIsRefusedAndOffersToClearTheSavedOne() {
-        known.store(direct, "SHA256:old")
+        seed(mapOf(direct to "SHA256:old"))
         assertEquals(SshHostKeyVerdict.CHANGED, verifier().verifyFingerprint("host.example", 22, key))
         assertEquals("SHA256:old", known.stored(direct))
         val offer = HostKeyChangePrompt.pending.value!!
@@ -89,7 +120,7 @@ class MokeHostKeyVerifierTest {
     }
 
     @Test fun networkNamespaceKeepsItsOwnRecord() {
-        known.store(direct, "SHA256:other")
+        seed(mapOf(direct to "SHA256:other"))
         HostKeyPrompt.autoTrust = true
         assertEquals(SshHostKeyVerdict.TRUST, verifier("net").verifyFingerprint("host.example", 22, key))
         assertEquals(key.sha256, known.stored(viaNetwork))
@@ -100,7 +131,7 @@ class MokeHostKeyVerifierTest {
         val first = verifyAsync(verifier(), key)
         val request = awaitHostKeyPrompt()
         val other = key.copy(sha256 = "SHA256:second", legacySpkiSha256 = null)
-        val second = awaitHostKeyWait(joined = false) { verifyAsync(verifier(), other) }
+        val second = awaitHostKeyWait(joined = false) { verifyAsync(verifier(presented = other), other) }
         assertEquals(request.id, HostKeyPrompt.pending.value?.id)
 
         HostKeyPrompt.resolve(request.id, true)
@@ -117,7 +148,9 @@ class MokeHostKeyVerifierTest {
         var failures = 1
         val flaky = KnownHosts(context) { editor -> editor.commit(); failures-- <= 0 }
         HostKeyPrompt.autoTrust = true
-        val v = MokeHostKeyVerifier(flaky, context, { notices += it }, null)
+        val v = MokeHostKeyVerifier(flaky, context, { notices += it }, read = flaky::all) { id, expected ->
+            flaky.compareAndSet(id, expected, key.sha256)
+        }
         assertEquals(SshHostKeyVerdict.TRUST, v.verifyFingerprint("host.example", 22, key))
         assertNull(flaky.stored(direct))
         assertEquals(listOf(context.getString(R.string.hostkey_first_seen_unsaved, direct, key.sha256)), notices)
@@ -127,8 +160,10 @@ class MokeHostKeyVerifierTest {
     @Test fun aHandshakeCancelledWhileWaitingForTheLocksWritesNothing() {
         HostKeyPrompt.autoTrust = true
         val gate = Gate()
-        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, null, gate::hold)
         val owner = TailscaleSshAuth.Owner()
+        val waiting = MokeHostKeyVerifier(known, context, { notices += it }, read = known::all) { id, expected ->
+            gate.hold { known.compareAndSet(id, expected, key.sha256) { !owner.isCancelled } }
+        }
         val result = verifyAsync(waiting, key, owner)
         try {
             gate.awaitEntered()
@@ -147,7 +182,7 @@ class MokeHostKeyVerifierTest {
         var first = true
         val flaky = KnownHosts(context) { editor ->
             editor.commit()
-            if (first) { first = false; inWrite.countDown(); release.await(); false } else true
+            if (first) { first = false; inWrite.countDown(); check(release.await(5, TimeUnit.SECONDS)); false } else true
         }
         val writer = ArrayBlockingQueue<KnownHosts.Commit>(1)
         Thread { writer.put(flaky.compareAndSet(direct, null, key.sha256)) }.start()

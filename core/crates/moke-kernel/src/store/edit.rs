@@ -107,7 +107,12 @@ pub(super) fn canonical(name: Block, raw: &[u8], port: &Port) -> Result<Vec<u8>,
         }
     })
 }
-pub(super) fn replace(name: Block, current: &[u8], doc: &StoreBytes, port: &Port) -> Result<Vec<u8>, Error> {
+pub(super) fn replace(
+    name: Block,
+    current: &[u8],
+    doc: &StoreBytes,
+    port: &Port,
+) -> Result<Vec<u8>, Error> {
     let raw = doc.as_ref();
     macro_rules! merge {
         ($read:expr) => {{
@@ -172,7 +177,8 @@ impl StoreEdit {
         use Block::*;
         use StoreEdit::*;
         let dest = match self {
-            KeysMigrate { .. }
+            HostDelete { .. }
+            | KeysMigrate { .. }
             | Maintain { .. }
             | NetworkPrepare { .. }
             | NetworkLogout { .. }
@@ -209,7 +215,8 @@ impl StoreEdit {
         let mut value = None;
         let mut waiter = None;
         let data = match self {
-            KeysMigrate { .. }
+            HostDelete { .. }
+            | KeysMigrate { .. }
             | Maintain { .. }
             | NetworkPrepare { .. }
             | NetworkLogout { .. }

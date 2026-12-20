@@ -14,6 +14,7 @@ import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.configJson
 import com.briqt.moke.terminal.KernelHost
+import com.briqt.moke.terminal.KnownHosts
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ internal class KernelStores(
                 }
             }
         } ?: return failed(StoreStatus.BUSY)
-        val flow = edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
+        val flow = edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
             edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
         val result = try {
             if (!flow) kernel.storeResult(root, id) else {
@@ -157,7 +158,7 @@ internal class KernelStores(
     suspend fun putHost(entry: Host, editing: Boolean, original: Host? = null) =
         submit(StoreEdit.HostPut(entry.toJson().bytes(), editing, original?.toJson()?.bytes())).record(Host::fromJson)
 
-    suspend fun removeHost(id: String) = submit(StoreEdit.HostRemove(id)).done()
+    suspend fun removeHost(id: String) = submit(StoreEdit.HostDelete(id)).done()
 
     suspend fun touchHost(id: String, at: Long) = submit(StoreEdit.HostTouch(id, at)).status.saved
 
@@ -192,6 +193,42 @@ internal class KernelStores(
 
     override suspend fun mergeLayout(incoming: List<String>) =
         submit(StoreEdit.LayoutMerge(incoming)).status.saved
+
+    suspend fun fingerprints(root: OperationId): Map<String, String>? {
+        val (kernel, current) = host.storeBinding()
+        if (current != root) return null
+        val view = kernel.storeView(root, listOf(Block.TRUST), false) ?: return null
+        return view.blocks.single().fingerprints()
+    }
+
+    suspend fun fingerprint(
+        key: String, expected: String?, waiter: ULong? = null, root: OperationId? = null,
+    ): KnownHosts.Commit {
+        val result = submit(StoreEdit.TrustSet(key, expected, waiter), root)
+        return when (result.status) {
+            StoreStatus.SAVED -> KnownHosts.Commit.Written
+            StoreStatus.ALREADY_DONE -> KnownHosts.Commit.AlreadyDone
+            StoreStatus.CONFLICT -> KnownHosts.Commit.Conflict(result.value?.decodeToString(throwOnInvalidSequence = true))
+            StoreStatus.CANCELLED -> KnownHosts.Commit.Cancelled
+            StoreStatus.NOT_SAVED -> KnownHosts.Commit.NotSaved
+            else -> KnownHosts.Commit.Unavailable
+        }
+    }
+
+    suspend fun restoreFingerprints(transform: (Map<String, String>) -> Map<String, String>): Boolean {
+        val (kernel, root) = host.storeBinding()
+        repeat(3) {
+            val view = kernel.storeView(root, listOf(Block.TRUST), false) ?: return false
+            val block = view.blocks.single()
+            val before = block.fingerprints() ?: return false
+            val next = transform(before)
+            if (next == before) return true
+            val edit = StoreEdit.Replace(emptyList(), Block.TRUST, block.revision, JSONObject(next).bytes())
+            val status = submit(edit, root).status
+            if (status != StoreStatus.CONFLICT) return status.saved
+        }
+        return false
+    }
 
     suspend fun saveSync(settings: SyncSettings) =
         submit(StoreEdit.SyncPut(settings.configJson().encodeToByteArray())).status.saved
@@ -250,4 +287,13 @@ private fun <T> StoreResult.record(decode: (JSONObject) -> T): EditResult<T> {
     if (!status.saved) return status.failure()
     val bytes = value ?: return EditResult.Failed(StoreFailure.IO)
     return EditResult.Saved(decode(JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))))
+}
+
+internal fun BlockView.fingerprints(): Map<String, String>? = when (state) {
+    ReadState.MISSING -> emptyMap()
+    ReadState.VALUES -> runCatching {
+        val obj = JSONObject(requireNotNull(bytes).decodeToString(throwOnInvalidSequence = true))
+        obj.keys().asSequence().associateWith { obj.getString(it) }
+    }.getOrNull()
+    else -> null
 }

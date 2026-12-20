@@ -119,6 +119,9 @@ pub enum StoreEdit {
         editing: bool,
         base: Option<StoreBytes>,
     },
+    HostDelete {
+        id: String,
+    },
     HostRemove {
         id: String,
     },
