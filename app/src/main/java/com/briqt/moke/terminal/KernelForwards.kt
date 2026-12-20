@@ -93,34 +93,52 @@ internal class KernelForwardBackend(private val source: KernelForwardSource) : F
         }
     }
 
-    private fun publish(next: Applied) = synchronized(lock) {
-        val current = applied.value
-        if (current.closed || (!next.closed && next.revision <= current.revision)) return@synchronized
-        applied.value = next
-        shown.value = next.entries.map { entry ->
+    /** Publishes [next] to the panel before anyone waiting for its revision hears of it. */
+    private fun publish(next: Applied) {
+        val panel = next.entries.map { entry ->
             val target = PortForwards.Target(entry.target.port.toInt(), entry.target.host)
             val state = if (entry.state == ForwardState.ACTIVE) PortForwards.State.ACTIVE else PortForwards.State.FAILED
             PortForwards.Entry(target, entry.localPort.toInt(), state, entry.generation.toLong())
         }
+        synchronized(lock) {
+            val current = applied.value
+            if (current.closed || (!next.closed && next.revision <= current.revision)) return
+            shown.value = panel
+            applied.value = next
+        }
     }
 
+    /** Callers waiting for a later projection, for tests. */
+    internal val waiting: StateFlow<Int> get() = applied.subscriptionCount
+
     /** The projection at or past [revision], or `null` once closed. */
-    private suspend fun seen(revision: ULong): Applied? =
-        applied.first { it.closed || it.revision >= revision }.takeIf { !it.closed }
+    private suspend fun seen(revision: ULong): Applied? {
+        fun reached(view: Applied) = view.closed || view.revision >= revision
+        val view = applied.value.takeIf(::reached) ?: applied.first(::reached)
+        return view.takeIf { !it.closed }
+    }
+
+    /** Whether the published projection still serves the forward that [started] reported for [target]. */
+    private fun serves(target: ForwardTarget, started: ForwardConclusion.Started): Boolean = synchronized(lock) {
+        val view = applied.value
+        !view.closed && view.entries.any {
+            it.target == target && it.generation == started.generation &&
+                it.localPort == started.localPort && it.state == ForwardState.ACTIVE
+        }
+    }
 
     private suspend fun begin(target: PortForwards.Target, localPort: Int?): Int? {
         val wanted = ForwardTarget(target.host, target.port.toUShort())
-        return request({ session, number -> session.forwardStart(number, wanted, localPort?.toUShort()) }) { session, number ->
+        val started = request({ session, number -> session.forwardStart(number, wanted, localPort?.toUShort()) }) { session, number ->
             when (val conclusion = session.forwardOutcome(number)) {
-                is ForwardConclusion.Started -> seen(conclusion.revision)?.entries?.firstOrNull {
-                    it.target == wanted && it.generation == conclusion.generation &&
-                        it.localPort == conclusion.localPort && it.state == ForwardState.ACTIVE
-                }?.localPort?.toInt()
+                is ForwardConclusion.Started -> conclusion.takeIf { seen(it.revision) != null && serves(wanted, it) }
                 is ForwardConclusion.Failed -> null.also { seen(conclusion.revision) }
                 is ForwardConclusion.Removed -> null.also { seen(conclusion.revision) }
                 null -> null
             }
-        }
+        } ?: return null
+        // A stop or a newer generation may have been published while the request was forgotten.
+        return started.localPort.toInt().takeIf { serves(wanted, started) }
     }
 
     private suspend fun end(target: PortForwards.Target) {

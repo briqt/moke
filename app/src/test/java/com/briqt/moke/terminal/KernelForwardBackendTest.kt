@@ -9,6 +9,10 @@ import com.briqt.moke.core.uniffi.ForwardView
 import com.briqt.moke.core.uniffi.NoHandle
 import com.briqt.moke.core.uniffi.TerminalHandle
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
@@ -37,6 +43,8 @@ class KernelForwardBackendTest {
         val submitted = MutableStateFlow<List<ULong>>(emptyList())
         val forgotten = MutableStateFlow<List<ULong>>(emptyList())
         val closes = CopyOnWriteArrayList<Unit>()
+        /** Forgetting these requests waits until the test completes them. */
+        val held = ConcurrentHashMap<ULong, CompletableDeferred<Unit>>()
 
         override suspend fun forwardStart(request: ULong, target: ForwardTarget, local: UShort?): Admission {
             submitted.value += request
@@ -47,7 +55,10 @@ class KernelForwardBackendTest {
             return Admission.ACCEPTED
         }
         override suspend fun forwardOutcome(request: ULong): ForwardConclusion? = conclude(request)
-        override suspend fun forwardForget(request: ULong) { forgotten.value += request }
+        override suspend fun forwardForget(request: ULong) {
+            forgotten.value += request
+            held[request]?.await()
+        }
         override suspend fun forwardClose() { closes += Unit }
         override suspend fun forwards(after: ULong): ForwardView = views.receive()
     }
@@ -60,8 +71,24 @@ class KernelForwardBackendTest {
     private fun view(revision: ULong, vararg entries: ForwardEntry, closed: Boolean = false) =
         ForwardView(revision, entries.toList(), 0u, null, closed)
 
-    private fun entry(generation: ULong, port: UShort, state: ForwardState = ForwardState.ACTIVE) =
-        ForwardEntry(wanted, generation, port, state)
+    private fun entry(generation: ULong, port: UShort, state: ForwardState = ForwardState.ACTIVE, to: ForwardTarget = wanted) =
+        ForwardEntry(to, generation, port, state)
+
+    /** Entries whose first reader waits at a gate until the test opens it. */
+    private class Gated(private val items: List<ForwardEntry>) : AbstractList<ForwardEntry>() {
+        val entered = CountDownLatch(1)
+        val open = CountDownLatch(1)
+        private val first = AtomicBoolean(true)
+        override val size get() = items.size
+        override fun get(index: Int) = items[index]
+        override fun iterator(): Iterator<ForwardEntry> {
+            if (first.compareAndSet(true, false)) {
+                entered.countDown()
+                check(open.await(5, TimeUnit.SECONDS))
+            }
+            return items.iterator()
+        }
+    }
 
     private fun test(block: suspend CoroutineScope.(CoroutineScope) -> Unit) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -74,7 +101,7 @@ class KernelForwardBackendTest {
 
     @Test
     fun startReturnsOnlyAfterTheProjectionShowsTheSameGeneration() = test { scope ->
-        val session = Session { ForwardConclusion.Started(2u, 5000u, 3u) }
+        val session = Session { if (it == 1uL) ForwardConclusion.Started(2u, 5000u, 3u) else ForwardConclusion.Started(1u, 6000u, 4u) }
         val backend = KernelForwardBackend(Source(session, scope))
         val started = async { backend.start(target, null) }
         session.submitted.first { it == listOf(1uL) }
@@ -88,12 +115,36 @@ class KernelForwardBackendTest {
         assertEquals(5000, started.await())
         assertEquals(PortForwards.Entry(target, 5000, PortForwards.State.ACTIVE, 2), backend.entries.value.single())
         assertEquals(listOf(1uL), session.forgotten.value)
+
+        // The panel shows a view before a start waiting for that view returns.
+        val second = PortForwards.Target(9000)
+        val gated = Gated(listOf(entry(2u, 5000u), entry(1u, 6000u, to = ForwardTarget(second.host, 9000u))))
+        session.views.send(ForwardView(4u, gated, 0u, null, false))
+        assertTrue(withContext(Dispatchers.IO) { gated.entered.await(5, TimeUnit.SECONDS) })
+        var shownAtReturn: List<PortForwards.Entry>? = null
+        val opened = async { backend.start(second, null).also { shownAtReturn = backend.entries.value } }
+        val early = async { session.forgotten.first { 2uL in it } }
+        val parked = async { backend.waiting.first { it > 0 } }
+        select<Unit> {
+            early.onAwait { fail("a start returned before the panel showed its view") }
+            parked.onAwait {}
+        }
+        early.cancel()
+        gated.open.countDown()
+        assertEquals(6000, opened.await())
+        assertEquals(listOf(5000, 6000), shownAtReturn?.map { it.localPort })
     }
 
     @Test
     fun aSkippedSuccessThatIsAlreadyRemovedOrReplacedReturnsNothing() = test { scope ->
         val session = Session {
-            if (it == 1uL) ForwardConclusion.Started(1u, 5000u, 2u) else ForwardConclusion.Started(3u, 5001u, 5u)
+            when (it) {
+                1uL -> ForwardConclusion.Started(1u, 5000u, 2u)
+                2uL -> ForwardConclusion.Started(3u, 5001u, 5u)
+                3uL -> ForwardConclusion.Started(5u, 5002u, 7u)
+                4uL -> ForwardConclusion.Removed(8u)
+                else -> ForwardConclusion.Started(6u, 5002u, 9u)
+            }
         }
         val backend = KernelForwardBackend(Source(session, scope))
         // The success at revision 2 is never seen: the forward was already stopped.
@@ -106,6 +157,28 @@ class KernelForwardBackendTest {
         assertNull(replaced.await())
         assertEquals(4L, backend.entries.value.single().gen)
         assertEquals(listOf(1uL, 2uL), session.forgotten.value)
+
+        // A success that was seen, then stopped while its request was being forgotten, returns nothing.
+        val third = PortForwards.Target(8002)
+        val other = ForwardTarget(third.host, 8002u)
+        session.held[3u] = CompletableDeferred()
+        val stopped = async { backend.start(third, null) }
+        session.views.send(view(7u, entry(4u, 5001u), entry(5u, 5002u, to = other)))
+        session.forgotten.first { 3uL in it }
+        val stopping = async { backend.stop(third) }
+        session.views.send(view(8u, entry(4u, 5001u)))
+        stopping.await()
+        session.held.getValue(3u).complete(Unit)
+        assertNull(stopped.await())
+        // So does one whose port carries a newer generation by then.
+        session.held[5u] = CompletableDeferred()
+        val renewed = async { backend.start(third, null) }
+        session.views.send(view(9u, entry(4u, 5001u), entry(6u, 5002u, to = other)))
+        session.forgotten.first { 5uL in it }
+        session.views.send(view(10u, entry(4u, 5001u), entry(7u, 5002u, to = other)))
+        backend.entries.first { entries -> entries.any { it.gen == 7L } }
+        session.held.getValue(5u).complete(Unit)
+        assertNull(renewed.await())
     }
 
     @Test
@@ -154,5 +227,17 @@ class KernelForwardBackendTest {
         active.stopAll()
         assertTrue(active.entries.value.isEmpty())
         assertEquals(1, open.closes.size)
+
+        // A success that was seen, then closed while its request was being forgotten, returns nothing.
+        val closing = Session { ForwardConclusion.Started(1u, 5000u, 1u) }
+        closing.held[1u] = CompletableDeferred()
+        val ending = KernelForwardBackend(Source(closing, scope))
+        val late = async { ending.start(target, null) }
+        closing.views.send(view(1u, entry(1u, 5000u)))
+        closing.forgotten.first { 1uL in it }
+        closing.views.send(view(2u, closed = true))
+        ending.entries.first { it.isEmpty() }
+        closing.held.getValue(1u).complete(Unit)
+        assertNull(late.await())
     }
 }
