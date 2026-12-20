@@ -23,7 +23,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+internal val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "moke_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )

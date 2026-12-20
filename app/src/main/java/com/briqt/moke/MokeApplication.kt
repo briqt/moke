@@ -5,6 +5,8 @@ import android.os.StrictMode
 import android.util.Log
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
+import com.briqt.moke.data.kernel.KernelStores
+import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.clearDanglingJumps
@@ -55,6 +57,8 @@ class MokeApplication : Application() {
     }
     /** The private copies file owners write for their reads. */
     internal val viewerFiles by lazy { ViewerFiles(cacheDir) }
+    internal val legacyBlobs by lazy { LegacyBlobs(this, knownHosts) }
+    internal val kernelStores by lazy { KernelStores(kernelHost) }
     val storeMutex by lazy { Mutex() }
     val hostStore by lazy { HostStore(this) }
     val networkStore by lazy { NetworkStore(this) }

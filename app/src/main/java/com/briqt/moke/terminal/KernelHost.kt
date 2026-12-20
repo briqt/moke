@@ -20,18 +20,24 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 /** Maximum time a recovery waits for a retiring page. */
 internal const val FILE_RETIREMENT_MILLIS = 30_000L
 
 /** One application reader. Views may disappear while a prompt or ticket is outstanding. */
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
-    @Volatile var multiplexer: KernelTmuxBackend? = null
+    internal interface TmuxDeliveries {
+        val busy: Boolean
+        suspend fun deliver(kernel: Kernel, packet: TmuxDelivery)
+    }
+    @Volatile var multiplexer: TmuxDeliveries? = null
     internal interface StoreRequests {
-        suspend fun answer(request: StoreCall): StoreReply
-        fun interrupt(id: OperationId) {}
+        suspend fun answer(request: StoreCall, authorize: () -> Boolean = { false }): StoreReply
     }
     @Volatile var storeRequests: StoreRequests? = null
+    private val trust = com.briqt.moke.data.kernel.TrustGate()
+    private val permits = kotlinx.coroutines.sync.Semaphore(2)
     private val records = Dispatchers.IO.limitedParallelism(2)
     private val resolution = Dispatchers.IO.limitedParallelism(1)
     internal lateinit var storeRoot: OperationId
@@ -43,7 +49,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     @Volatile private var running: Kernel? = null
     private val owners = ConcurrentHashMap<ULong, KernelOwner>()
     private val network = Dispatchers.IO.limitedParallelism(4)
-    private val storage = Dispatchers.IO.limitedParallelism(4)
+    internal val storage = Dispatchers.IO.limitedParallelism(4)
     private val cleanup = Dispatchers.IO.limitedParallelism(2)
     private val local = Dispatchers.IO.limitedParallelism(4)
     /** Answers the file requests of file owners; without it they fail. */
@@ -293,13 +299,21 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 val job = checkNotNull(kernel.hostWork(item.id))
                 file = job.request.isFile()
                 val call = (job.request as? HostRequest.Storage)?.call
+                if (job.request is HostRequest.Verify || call is StoreCall.Write && call.waiter != null) {
+                    trust.register(op, job.deadlineMs, job.request is HostRequest.Verify)
+                    task.waiter.onCancel { trust.close(op) }
+                }
                 if (file) withContext(local) {
                     val files = fileRequests ?: return@withContext HostAnswer.Failed
                     files.answer(item.source, op.serial, job) { task.handed = it }
                 } else if (call != null) {
                     withContext(if (call is StoreCall.Resolve) resolution else records) {
-                        val reply = storeRequests?.answer(call)
-                            ?: if (call is StoreCall.Seal) StoreReply.Sealed else StoreReply.Refused
+                        val adapter = storeRequests ?: app.legacyBlobs
+                        suspend fun respond() = adapter.answer(call) {
+                            val serial = (call as? StoreCall.Write)?.waiter
+                            serial != null && trust.claim(op, serial)
+                        }
+                        val reply = if (call is StoreCall.Resolve) respond() else permits.withPermit { respond() }
                         HostAnswer.Storage(reply)
                     }
                 } else {
@@ -322,6 +336,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             } catch (failure: Exception) {
                 if (file) HostAnswer.Failed else owner?.failed(failure, op.serial) ?: HostAnswer.Failed
             }
+            trust.close(op)
             val decision = kernel.answerHost(item.id, response)
             // A prompt whose answer came too late for the kernel is over: no dial will name it.
             if (response is HostAnswer.Approval && decision != Decision.ACCEPTED) owner?.withdraw(op.serial)
@@ -342,7 +357,7 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
                     is Notice.Interrupt -> {
-                        storeRequests?.interrupt(item.id.owner)
+                        trust.close(item.id.owner)
                         work[item.id.owner]?.waiter?.cancel()
                     }
                     is Notice.Handoff -> if (!item.accepted) release(item.id)

@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
-private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(
+internal val Context.syncDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "moke_sync",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )

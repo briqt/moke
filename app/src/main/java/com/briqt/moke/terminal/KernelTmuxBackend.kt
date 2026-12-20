@@ -19,12 +19,12 @@ internal class KernelTmuxBackend(
     keys: KeyStore,
     settings: SettingsStore,
     storeMutex: Mutex,
-) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex) {
+) : TmuxBackend(sessions, context, hosts, networks, keys, settings, storeMutex), KernelHost.TmuxDeliveries {
     private val host get() = (context.applicationContext as MokeApplication).kernelHost
     private val ingress = Mutex()
     private val workers = AtomicInteger()
     private lateinit var authorization: TmuxAuthorization
-    internal val busy get() = workers.get() != 0 || ingress.isLocked || links.isNotEmpty()
+    override val busy get() = workers.get() != 0 || ingress.isLocked || links.isNotEmpty()
 
     private suspend fun start(): Kernel {
         val kernel = host.start()
@@ -70,7 +70,7 @@ internal class KernelTmuxBackend(
     }
 
     private var position = 0
-    suspend fun deliver(kernel: Kernel, packet: TmuxDelivery) {
+    override suspend fun deliver(kernel: Kernel, packet: TmuxDelivery) {
         var index = 0
         suspend fun item(body: suspend () -> Unit) {
             if (index++ < position) return

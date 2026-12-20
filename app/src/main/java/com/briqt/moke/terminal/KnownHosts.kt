@@ -93,6 +93,25 @@ class KnownHosts internal constructor(
         }
     }
 
+    /** Readers see either the old table or its committed replacement. */
+    internal fun <T> withRecords(
+        block: (Map<String, String>, (Map<String, String>) -> Boolean) -> T,
+    ): T = synchronized(lock) {
+        val before = all()
+        fun applyChanges(from: Map<String, String>, to: Map<String, String>): Boolean {
+            val editor = prefs.edit()
+            for (k in from.keys - to.keys) editor.remove(k)
+            for ((k, v) in to) if (from[k] != v) editor.putString(k, v)
+            return persist(editor)
+        }
+        block(before) { next ->
+            if (applyChanges(before, next)) true else {
+                if (!applyChanges(next, before)) Log.w(TAG, "fingerprint rollback failed")
+                false
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "KnownHosts"
         private val lock = Any()

@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_hosts")
+internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_hosts")
 
 /**
  * 加密列表的一次读取结论。三态必须分开：冷启动还没读完（[Loading]）不能当成「没有」，

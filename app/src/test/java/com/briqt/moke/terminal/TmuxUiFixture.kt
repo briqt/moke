@@ -17,9 +17,22 @@ internal fun attachedFrame(request: String, panes: Int = 1) = """
 """.trimIndent() + "\n"
 
 /** Keep the fixture synchronous up to the test's explicit reply barrier. */
-internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null) : AutoCloseable {
+internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
+    private val bridge: KernelHost? = null,
+) : AutoCloseable, KernelHost.TmuxDeliveries {
+    private val packets = kotlinx.coroutines.channels.Channel<TmuxDelivery>(8)
+    override val busy get() = false
+    override suspend fun deliver(kernel: Kernel, packet: TmuxDelivery) {
+        check(packets.trySend(packet).isSuccess)
+    }
     private fun <T> turn(action: suspend () -> T): T = runBlocking { withTimeout(5_000) { action() } }
-    private val kernel = turn { applicationKernel() }
+    private val kernel = turn {
+        if (bridge == null) applicationKernel() else {
+            check(bridge.multiplexer == null)
+            bridge.multiplexer = this@TmuxUiFixture
+            bridge.start()
+        }
+    }
     private val auth = turn { kernel.tmuxStart() }
     private val key = scope.core()
     private var serial = 0uL
@@ -36,6 +49,11 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null)
     }
 
     private suspend fun receive(): TmuxTask? {
+        if (bridge != null) {
+            val packet = packets.receive()
+            packet.views.lastOrNull()?.let { state = it }
+            return packet.tasks.singleOrNull()
+        }
         val batch = kernel.nextControl()
         check(kernel.nextControl() == batch)
         val sequence = (batch.items.single() as Notice.Tmux).sequence
@@ -82,6 +100,9 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null)
         fact(TmuxInput.Close(key))
         turn { check(kernel.tmuxFinish()) }
         auth.close()
-        kernel.close()
+        if (bridge == null) kernel.close() else {
+            bridge.multiplexer = null
+            turn { bridge.finishApplication() }
+        }
     }
 }

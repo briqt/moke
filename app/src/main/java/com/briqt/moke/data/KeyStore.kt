@@ -69,7 +69,7 @@ data class KeyEntry(
     }
 }
 
-private val Context.keyDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_keys")
+internal val Context.keyDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_keys")
 
 /** Encrypted SSH key store. Unreadable storage and encryption failures never overwrite stored data. */
 @OptIn(ExperimentalCoroutinesApi::class)

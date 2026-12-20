@@ -255,7 +255,7 @@ class AttachmentInsertionTest {
         assertTrue(returned > first)
         tracker.observe(null)
         assertTrue(tracker.observe(pane) > returned)
-        TmuxUiFixture(ts.scopeKey).use { terminal ->
+        TmuxUiFixture(ts.scopeKey, bridge = (app as MokeApplication).kernelHost).use { terminal ->
             terminal.refresh()
             terminal.end()
             ts.tmux.publish(terminal.state)

@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-private val Context.networkDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_networks")
+internal val Context.networkDataStore: DataStore<Preferences> by preferencesDataStore(name = "moke_networks")
 
 /** Encrypted network settings. Failed reads and failed encryption never replace the stored data. */
 @OptIn(ExperimentalCoroutinesApi::class)

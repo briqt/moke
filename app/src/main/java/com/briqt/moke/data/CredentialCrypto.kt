@@ -21,9 +21,13 @@ object CredentialCrypto {
     private const val IV_LEN = 12
     private const val TAG_BITS = 128
 
-    private fun secretKey(): SecretKey {
+    @Synchronized private fun existing(): SecretKey? {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        return (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
+    @Synchronized private fun forSeal(): SecretKey {
+        existing()?.let { return it }
         val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         kg.init(
             KeyGenParameterSpec.Builder(
@@ -41,7 +45,7 @@ object CredentialCrypto {
     /** 明文 → base64(iv‖密文+tag)。 */
     fun encrypt(plain: String): String {
         val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, forSeal())
         val iv = cipher.iv
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val out = ByteArray(iv.size + ct.size)
@@ -56,7 +60,7 @@ object CredentialCrypto {
         val iv = data.copyOfRange(0, IV_LEN)
         val ct = data.copyOfRange(IV_LEN, data.size)
         val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
+        cipher.init(Cipher.DECRYPT_MODE, checkNotNull(existing()), GCMParameterSpec(TAG_BITS, iv))
         return String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 }
