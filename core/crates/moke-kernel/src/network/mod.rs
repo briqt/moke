@@ -449,8 +449,7 @@ impl Network {
             && let Ok(actor) = rt.actor(id)
         {
             actor.gates.ended.fetch_max(attempt, Ordering::SeqCst);
-            rt.table.lock().unwrap().cancel_blocked();
-            let _ = actor.now.send(Now::LoginEnd { attempt });
+            let _ = actor.now.send(Now::LoginEnd);
         }
     }
 
@@ -475,7 +474,6 @@ impl Network {
         let gates = self.runtime().and_then(|rt| {
             let actor = rt.actor(id).ok()?;
             actor.gates.fences.fetch_add(1, Ordering::SeqCst);
-            rt.table.lock().unwrap().cancel_blocked();
             let _ = actor.now.send(Now::Fence);
             Some(actor.gates)
         });
@@ -528,10 +526,9 @@ impl Network {
         let (tx, rx) = oneshot::channel();
         let rt = relay.runtime().ok_or(NetCode::Cancelled)?;
         let actor = rt.actor(&relay.network)?;
-        let caller = rt.caller(&actor, Some(relay.root()), None)?;
+        let caller = rt.caller(&actor, Some(relay.root()))?;
         actor
-            .ops
-            .try_send(Op::StartRelay {
+            .post(Op::StartRelay {
                 work: caller.work.clone(),
                 due: relay.due,
                 port,
@@ -539,8 +536,7 @@ impl Network {
                 reply: tx,
             })
             .map_err(|_| NetCode::Busy)?;
-        rx.await.unwrap_or(Err(NetCode::Cancelled))?;
-        caller.check()
+        rx.await.unwrap_or(Err(NetCode::Cancelled))
     }
 
     /// The literal address of `host` inside the network of `grant`.
@@ -575,19 +571,16 @@ impl Network {
         let rt = self.runtime()?;
         let actor = rt.actor(&lease.network).ok()?;
         let (tx, rx) = oneshot::channel();
-        let caller = rt.caller(&actor, Some(lease.root()), None).ok()?;
+        let caller = rt.caller(&actor, Some(lease.root())).ok()?;
         actor
-            .ops
-            .try_send(Op::DialError {
+            .post(Op::DialError {
                 work: caller.work.clone(),
                 username: lease.username.clone(),
                 generation: lease.generation,
                 reply: tx,
             })
             .ok()?;
-        let result = rx.await.ok().flatten();
-        caller.check().ok()?;
-        result
+        rx.await.ok().flatten()
     }
 
     /// `root` registers no new record from now on; its registered records
@@ -656,6 +649,13 @@ use due::{Gates, Table, Work};
 
 impl Runtime {
     fn start(bind: Bind, hold: ScopeHold) -> Arc<Self> {
+        let (rt, hub_rx) = Self::build(bind, hold);
+        let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
+        rt.tasks.lock().unwrap().push(task);
+        rt
+    }
+
+    fn build(bind: Bind, hold: ScopeHold) -> (Arc<Self>, mpsc::UnboundedReceiver<reap::HubMsg>) {
         let (hub, hub_rx) = mpsc::unbounded_channel();
         let rt = Arc::new(Self {
             root: bind.root,
@@ -680,9 +680,7 @@ impl Runtime {
             scope: Mutex::new(Some(hold)),
             tasks: Mutex::new(Vec::new()),
         });
-        let task = rt.handle.spawn(reap::hub(rt.clone(), hub_rx));
-        rt.tasks.lock().unwrap().push(task);
-        rt
+        (rt, hub_rx)
     }
 
     pub(crate) fn next_due(&self) -> u64 {
@@ -711,6 +709,9 @@ impl Runtime {
 
     fn seal(&self) {
         self.sealed.store(true, Ordering::SeqCst);
+        for actor in self.actors() {
+            let _ = actor.now.send(Now::Fence);
+        }
     }
 
     fn release(&self) {
@@ -760,7 +761,6 @@ impl Runtime {
 
     async fn finish(self: &Arc<Self>) -> bool {
         self.closing.store(true, Ordering::SeqCst);
-        self.table.lock().unwrap().close();
         self.rounds.lock().unwrap().close();
         let deadline = tokio::time::Instant::now() + FINISH_BUDGET;
         let mut pause = Duration::from_millis(50);
@@ -869,62 +869,60 @@ impl Runtime {
         prepared: Prepared,
         auth_key: Secret,
     ) -> Result<String, NetCode> {
-        if !self.admitting() {
-            return Err(NetCode::Busy);
-        }
-        let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
-        moke_domain::network::machine::check_prepared(&prepared, &config.prepared())?;
         let actor = self.actor(id)?;
-        if !self.admitting() {
-            return Err(NetCode::Busy);
-        }
-        let caller = self.caller(&actor, None, Some(attempt))?;
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        actor
-            .ops
-            .try_send(Op::Login(login::LoginOp {
-                work: caller.work.clone(),
-                attempt,
-                prepared: prepared.clone(),
-                auth_key,
-                config,
-                lineage,
-                reply: tx,
-            }))
-            .map_err(|_| NetCode::Busy)?;
+        let caller = self.caller(&actor, None)?;
         let mut reviews = 0;
-        while let Some(reply) = rx.recv().await {
-            match reply {
-                login::LoginReply::Reclaim => {
-                    reap::reclaim(self, id).await;
-                    let _ = actor.now.send(Now::LoginReviewed {
-                        attempt,
-                        fresh: Ok(lineage),
-                    });
-                }
-                login::LoginReply::Review => {
-                    reviews += 1;
-                    let fresh = match self.catalog.read(id).await {
-                        Some((config, lineage)) if reviews <= REVIEWS => {
-                            moke_domain::network::machine::check_prepared(
-                                &prepared,
-                                &config.prepared(),
-                            )
-                            .map(|_| lineage)
+        loop {
+            let (config, lineage) = self.catalog.read(id).await.ok_or(NetCode::RouteChanged)?;
+            moke_domain::network::machine::check_prepared(&prepared, &config.prepared())?;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            actor
+                .post(Op::Login(login::LoginOp {
+                    work: caller.work.clone(),
+                    attempt,
+                    prepared: prepared.clone(),
+                    auth_key: auth_key.clone(),
+                    config,
+                    lineage,
+                    reply: tx,
+                }))
+                .map_err(|_| NetCode::Busy)?;
+
+            loop {
+                match rx.recv().await.ok_or(NetCode::Cancelled)? {
+                    login::LoginReply::Retry => {
+                        reviews += 1;
+                        if reviews > REVIEWS {
+                            return Err(NetCode::Busy);
                         }
-                        Some(_) => Err(NetCode::Busy),
-                        None => Err(NetCode::RouteChanged),
-                    };
-                    let _ = actor.now.send(Now::LoginReviewed { attempt, fresh });
-                }
-                login::LoginReply::Done(result) => {
-                    let url = result?;
-                    caller.check()?;
-                    return Ok(url);
+                        break;
+                    }
+                    login::LoginReply::Reclaim => {
+                        reap::reclaim(self, id).await;
+                        let _ = actor.now.send(Now::LoginReviewed {
+                            attempt,
+                            fresh: Ok(lineage),
+                        });
+                    }
+                    login::LoginReply::Review => {
+                        reviews += 1;
+                        let fresh = match self.catalog.read(id).await {
+                            Some((config, lineage)) if reviews <= REVIEWS => {
+                                moke_domain::network::machine::check_prepared(
+                                    &prepared,
+                                    &config.prepared(),
+                                )
+                                .map(|_| lineage)
+                            }
+                            Some(_) => Err(NetCode::Busy),
+                            None => Err(NetCode::RouteChanged),
+                        };
+                        let _ = actor.now.send(Now::LoginReviewed { attempt, fresh });
+                    }
+                    login::LoginReply::Done(result) => return result,
                 }
             }
         }
-        Err(NetCode::Cancelled)
     }
 
     async fn retire(
@@ -937,8 +935,13 @@ impl Runtime {
         let Ok(actor) = self.actor(id) else {
             return Retired::Unfinished;
         };
+        let Ok(slot) = actor.control_slots.clone().try_acquire_owned() else {
+            actor.overflow(config, epoch, local_only);
+            return Retired::Unfinished;
+        };
         let (tx, rx) = oneshot::channel();
         let _ = actor.now.send(Now::Retire {
+            _slot: slot,
             config,
             epoch,
             local_only,
@@ -956,11 +959,8 @@ impl Runtime {
         grant: Grant,
         review: &mut dyn Review,
     ) -> Result<UseReply, NetCode> {
-        if !self.admitting() {
-            return Err(NetCode::Busy);
-        }
         let actor = self.actor(&grant.network)?;
-        let mut caller = self.caller(&actor, holder.as_ref().map(|h| h.root), None)?;
+        let caller = self.caller(&actor, holder.as_ref().map(|h| h.root))?;
         let op = caller.work.id;
         let mut grant = grant;
         let mut reviews = 0;
@@ -985,13 +985,9 @@ impl Runtime {
                 stale(&mut grant, review, &mut reviews).await?;
                 continue;
             }
-            if !self.admitting() {
-                return Err(NetCode::Busy);
-            }
             let (tx, mut rx) = mpsc::unbounded_channel();
             actor
-                .ops
-                .try_send(Op::Use(UseOp {
+                .post(Op::Use(UseOp {
                     work: caller.work.clone(),
                     op,
                     what: what.clone(),
@@ -1029,8 +1025,6 @@ impl Runtime {
                     }
                     UseReply::Failed(code) => return Err(code),
                     done => {
-                        caller.check()?;
-                        caller.delivered = true;
                         return Ok(done);
                     }
                 }
@@ -1040,85 +1034,35 @@ impl Runtime {
     }
 }
 
-/// A cancelled caller invalidates queued work before notifying its executor.
-/// The executor still owns the result of every submitted call.
-struct Caller<'a> {
-    rt: &'a Runtime,
+/// Dropping a waiting future publishes one fact. Only the executor can
+/// withdraw work or act on a lease that has not yet been handed off.
+struct Caller {
     work: Arc<Work>,
     to: mpsc::UnboundedSender<Now>,
-    delivered: bool,
 }
 
 impl Runtime {
-    fn caller(
-        &self,
-        actor: &ActorRef,
-        root: Option<OperationId>,
-        attempt: Option<u64>,
-    ) -> Result<Caller<'_>, NetCode> {
-        if self.closing() || actor.gates.fenced() {
-            return Err(NetCode::Busy);
-        }
+    fn caller(&self, actor: &ActorRef, root: Option<OperationId>) -> Result<Caller, NetCode> {
         let permit = actor
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| NetCode::Busy)?;
-        let work = Arc::new(Work {
-            id: self.op.fetch_add(1, Ordering::Relaxed),
-            root,
-            attempt,
-            gates: actor.gates.clone(),
-            cancelled: AtomicBool::new(false),
-            candidate: AtomicU64::new(0),
-            _permit: permit,
-        });
         Ok(Caller {
-            rt: self,
-            work,
+            work: Arc::new(Work {
+                id: self.op.fetch_add(1, Ordering::Relaxed),
+                root,
+                cancelled: AtomicBool::new(false),
+                _permit: permit,
+            }),
             to: actor.now.clone(),
-            delivered: false,
         })
     }
-
-    fn cancel(&self, work: &Work) {
-        work.cancelled.store(true, Ordering::SeqCst);
-        let removed = {
-            let mut table = self.table.lock().unwrap();
-            table.cancel_blocked();
-            work.root
-                .and_then(|root| table.disconnected(root, work.candidate.load(Ordering::SeqCst)))
-        };
-        drop(removed);
-    }
 }
-
-impl Caller<'_> {
-    // A reply may sit in the channel while its recipient is suspended.
-    fn check(&self) -> Result<(), NetCode> {
-        if let Some(root) = self.work.root {
-            let table = self.rt.table.lock().unwrap();
-            let due = self.work.candidate.load(Ordering::SeqCst);
-            if table.sealed(root) || (due != 0 && !table.linked(root, due)) {
-                return Err(NetCode::Cancelled);
-            }
-        }
-        if self.work.gates.fenced() {
-            return Err(NetCode::Busy);
-        }
-        if self.rt.closing() || self.work.blocked() {
-            return Err(NetCode::Cancelled);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Caller<'_> {
+impl Drop for Caller {
     fn drop(&mut self) {
-        if !self.delivered {
-            self.rt.cancel(&self.work);
-            let _ = self.to.send(Now::Left { op: self.work.id });
-        }
+        self.work.cancelled.store(true, Ordering::SeqCst);
+        let _ = self.to.send(Now::Left { op: self.work.id });
     }
 }
 

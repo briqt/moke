@@ -134,7 +134,7 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
         tokio::select! {
             biased;
             Some(mut msg) = settle.recv() => {
-                rt.table.lock().unwrap().account(&*rt.bridge, &mut msg);
+                rt.table.lock().unwrap().account(&mut msg);
                 if !msg.settle.final_for_request() {
                     continue;
                 }
@@ -178,9 +178,24 @@ pub(crate) async fn hub(rt: Arc<Runtime>, mut rx: mpsc::UnboundedReceiver<HubMsg
 
 fn send(rt: &Runtime, call: NetCall, settle: &mpsc::UnboundedSender<Settled>) -> u64 {
     let due = rt.next_due();
-    let mut table = rt.table.lock().unwrap();
-    if !rt.closing() {
-        table.send(&*rt.bridge, due, call, settle, None);
+    let admitted = {
+        let mut table = rt.table.lock().unwrap();
+        if rt.closing() {
+            return due;
+        }
+        if table.try_take(call.channel()) {
+            table.register(due, &call);
+            true
+        } else {
+            false
+        }
+    };
+    if !admitted || rt.bridge.submit(due, call, settle.clone()).is_err() {
+        let _ = settle.send(Settled {
+            due,
+            serial: 0,
+            settle: Settle::Refused,
+        });
     }
     due
 }

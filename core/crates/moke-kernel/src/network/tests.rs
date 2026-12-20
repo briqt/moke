@@ -635,10 +635,7 @@ impl Rig {
 
 async fn probe(actor: &super::actor::ActorRef) -> usize {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    within(actor.ops.send(super::actor::Op::Probe(tx)))
-        .await
-        .ok()
-        .unwrap();
+    actor.post(super::actor::Op::Probe(tx)).unwrap();
     within(rx).await.unwrap()
 }
 
@@ -2004,3 +2001,5 @@ async fn retiring_revokes_the_holders_connected_through_it() {
 }
 
 mod races;
+
+mod model;

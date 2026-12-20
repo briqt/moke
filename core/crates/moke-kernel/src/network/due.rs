@@ -1,7 +1,7 @@
 // Copyright (C) 2026 briqt
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the networks share: call slots per channel and the calls waiting for
+//! What the networks share: call slots per channel and the executors waiting for
 //! one, the holders of tickets and relays, and the two lease objects that
 //! carry a delivered resource. Each record itself lives in the executor of
 //! its network, which alone applies its transitions; a lease reports
@@ -10,13 +10,13 @@
 
 use super::actor::Now;
 use super::bridge::{Expected, NetAnswer};
-use super::bridge::{NetBridge, NetCall, Secret, Settle, Settled};
+use super::bridge::{NetCall, Secret, Settle, Settled};
 use crate::control::OperationId;
 use moke_domain::network::due::{Channel, Quota};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use tokio::sync::{OwnedSemaphorePermit, mpsc::UnboundedSender, watch};
 
 #[derive(Default)]
@@ -25,32 +25,13 @@ pub(super) struct Gates {
     pub ended: AtomicU64,
 }
 
-impl Gates {
-    pub fn fenced(&self) -> bool {
-        self.fences.load(Ordering::SeqCst) > 0
-    }
-}
-
 /// The caller, mailbox and any unsubmitted bridge call share one permit.
 /// None of these fields owns a callback or a runtime.
 pub(crate) struct Work {
     pub id: u64,
     pub root: Option<OperationId>,
-    pub attempt: Option<u64>,
-    pub(super) gates: Arc<Gates>,
     pub cancelled: AtomicBool,
-    pub candidate: AtomicU64,
     pub _permit: OwnedSemaphorePermit,
-}
-
-impl Work {
-    pub fn blocked(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-            || self.gates.fenced()
-            || self
-                .attempt
-                .is_some_and(|a| a <= self.gates.ended.load(Ordering::SeqCst))
-    }
 }
 
 /// What a holder of tickets or relays is.
@@ -93,19 +74,17 @@ struct Association {
 
 type Submission = (Channel, Expected);
 
-struct Queued {
-    work: Option<Arc<Work>>,
-    due: u64,
-    call: NetCall,
-    settle: UnboundedSender<Settled>,
+/// A channel grant is a reservation, not an instruction to run a call.
+/// Only the receiving executor knows what is still wanted.
+struct Waiting {
+    id: u64,
+    to: UnboundedSender<Now>,
 }
 
-/// Slots, the calls waiting for one, and holders. Every call goes through
-/// [Table::send]; every message about it passes [Table::account] once.
 pub(crate) struct Table {
     quota: Quota,
-    closed: bool,
-    queue: [VecDeque<Queued>; 3],
+    queue: [VecDeque<Waiting>; 3],
+    granted: HashMap<u64, Channel>,
     /// Channels of submissions not yet admitted or refused, per record, in
     /// submission order.
     admitting: HashMap<u64, VecDeque<Submission>>,
@@ -119,7 +98,7 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             quota: Quota::default(),
-            closed: false,
+            granted: HashMap::new(),
             queue: Default::default(),
             admitting: HashMap::new(),
             inflight: HashMap::new(),
@@ -130,118 +109,67 @@ impl Default for Table {
 }
 
 impl Table {
-    /// Sends `call` for record `due` when its channel has a free slot and no
-    /// earlier call waits; otherwise queues it.
-    pub(crate) fn send(
-        &mut self,
-        bridge: &dyn NetBridge,
-        due: u64,
-        call: NetCall,
-        settle: &UnboundedSender<Settled>,
-        work: Option<Arc<Work>>,
-    ) {
-        let channel = call.channel();
-        let q = Queued {
-            due,
-            call,
-            settle: settle.clone(),
-            work,
-        };
-        if self.blocked(&q) {
-            Self::reject(&q);
-        } else if self.queue[channel as usize].is_empty() && self.quota.take(channel) {
-            self.submit(bridge, q, channel);
+    #[cfg(test)]
+    pub(super) fn audit(&self) {
+        for ch in [Channel::Normal, Channel::Release, Channel::File] {
+            let count = self
+                .admitting
+                .values()
+                .flatten()
+                .chain(self.inflight.values())
+                .filter(|(c, _)| *c == ch)
+                .count()
+                + self.granted.values().filter(|c| **c == ch).count();
+            assert_eq!(count, self.quota.used(ch) as usize);
+            assert!(count <= ch.limit() as usize);
+        }
+    }
+
+    pub(super) fn request(&mut self, channel: Channel, id: u64, to: &UnboundedSender<Now>) -> bool {
+        if self.quota.take(channel) {
+            return true;
+        }
+        self.queue[channel as usize].push_back(Waiting { id, to: to.clone() });
+        false
+    }
+
+    pub(super) fn claim(&mut self, id: u64) -> Option<Channel> {
+        self.granted.remove(&id)
+    }
+
+    pub(super) fn withdraw(&mut self, id: u64) {
+        if let Some(channel) = self.claim(id) {
+            self.give(channel);
         } else {
-            // Background calls have no caller permit. Bound their waiting
-            // room separately per executor and lane, including retries.
-            let queue = &mut self.queue[channel as usize];
-            if q.work.is_none()
-                && queue
-                    .iter()
-                    .filter(|e| e.work.is_none() && e.settle.same_channel(&q.settle))
-                    .count()
-                    >= super::actor::MAILBOX
-            {
-                Self::reject(&q);
-            } else {
-                queue.push_back(q);
+            for queue in &mut self.queue {
+                queue.retain(|w| w.id != id);
             }
         }
     }
 
-    fn blocked(&self, q: &Queued) -> bool {
-        q.work.as_ref().is_some_and(|w| {
-            self.closed || w.blocked() || w.root.is_some_and(|root| self.sealed(root))
-        })
-    }
-
-    fn reject(q: &Queued) {
-        let _ = q.settle.send(Settled {
-            due: q.due,
-            serial: 0,
-            settle: Settle::Refused,
-        });
-    }
-
-    pub(super) fn close(&mut self) {
-        self.closed = true;
-        self.cancel_blocked();
-    }
-
-    /// Retirement has taken ownership of this network. Leave the submitted
-    /// calls alone and reject only the caller work still waiting for a slot.
-    pub(super) fn cancel_network(&mut self, gates: &Arc<Gates>) {
-        for q in self.queue.iter().flatten() {
-            if let Some(work) = &q.work
-                && Arc::ptr_eq(&work.gates, gates)
-            {
-                work.cancelled.store(true, Ordering::SeqCst);
+    pub(super) fn give(&mut self, channel: Channel) {
+        while let Some(w) = self.queue[channel as usize].pop_front() {
+            if w.to.send(Now::Granted(w.id)).is_ok() {
+                self.granted.insert(w.id, channel);
+                return;
             }
         }
-        self.cancel_blocked();
+        self.quota.give(channel);
     }
 
-    pub(super) fn cancel_blocked(&mut self) {
-        for i in 0..self.queue.len() {
-            let mut queue = std::mem::take(&mut self.queue[i]);
-            queue.retain(|q| {
-                if self.blocked(q) {
-                    Self::reject(q);
-                    false
-                } else {
-                    true
-                }
-            });
-            self.queue[i] = queue;
-        }
+    pub(super) fn try_take(&mut self, channel: Channel) -> bool {
+        self.quota.take(channel)
     }
 
-    fn submit(&mut self, bridge: &dyn NetBridge, q: Queued, channel: Channel) {
-        // A different network can be the one returning this slot.
-        if self.blocked(&q) {
-            self.quota.give(channel);
-            return Self::reject(&q);
-        }
-        let Queued {
-            due, call, settle, ..
-        } = q;
+    pub(super) fn register(&mut self, due: u64, call: &NetCall) {
         self.admitting
             .entry(due)
             .or_default()
-            .push_back((channel, Expected::for_call(&call)));
-        if bridge.submit(due, call, settle.clone()).is_err() {
-            let _ = settle.send(Settled {
-                due,
-                serial: 0,
-                settle: Settle::Refused,
-            });
-        }
+            .push_back((call.channel(), Expected::for_call(call)));
     }
 
-    /// Frees the slot of a request at its final message and sends the next
-    /// call waiting for that channel. A superseded request frees only its
-    /// own slot.
-    pub(crate) fn account(&mut self, bridge: &dyn NetBridge, msg: &mut Settled) {
+    /// The final receipt returns the slot even after an overdue notification.
+    pub(crate) fn account(&mut self, msg: &mut Settled) {
         let channel = match msg.settle {
             Settle::Admitted => {
                 if let Some(channel) = self.pop_admitting(msg.due) {
@@ -253,18 +181,13 @@ impl Table {
             Settle::Refused => self.pop_admitting(msg.due),
             Settle::Undelivered | Settle::Answer(_) => self.inflight.remove(&msg.serial),
         };
-        let Some((channel, expected)) = channel else {
-            return;
-        };
-        if let Settle::Answer(NetAnswer::Reply(reply)) = &msg.settle
-            && !expected.accepts(reply)
-        {
-            msg.settle = Settle::Answer(NetAnswer::Failed);
-        }
-        self.quota.give(channel);
-        while !self.queue[channel as usize].is_empty() && self.quota.take(channel) {
-            let q = self.queue[channel as usize].pop_front().unwrap();
-            self.submit(bridge, q, channel);
+        if let Some((channel, expected)) = channel {
+            if let Settle::Answer(NetAnswer::Reply(reply)) = &msg.settle
+                && !expected.accepts(reply)
+            {
+                msg.settle = Settle::Answer(NetAnswer::Failed);
+            }
+            self.give(channel);
         }
     }
 
@@ -284,7 +207,8 @@ impl Table {
 
     /// No call in flight or waiting for a slot.
     pub(crate) fn idle(&self) -> bool {
-        self.admitting.is_empty()
+        self.granted.is_empty()
+            && self.admitting.is_empty()
             && self.inflight.is_empty()
             && self.queue.iter().all(VecDeque::is_empty)
     }
@@ -310,12 +234,6 @@ impl Table {
 
     pub(crate) fn sealed(&self, root: OperationId) -> bool {
         self.holders.get(&root).is_some_and(|h| h.sealed)
-    }
-
-    pub(super) fn linked(&self, root: OperationId, due: u64) -> bool {
-        self.holders
-            .get(&root)
-            .is_some_and(|h| h.links.contains_key(&due))
     }
 
     fn connected(&mut self, root: OperationId, due: u64) {
@@ -361,7 +279,6 @@ impl Table {
         let held = self.holders.entry(root).or_default();
         held.sealed = true;
         let removed = held.links.drain().map(|(_, link)| link.holder).collect();
-        self.cancel_blocked();
         self.changed.send_modify(|v| *v += 1);
         removed
     }
@@ -438,7 +355,7 @@ impl Drop for Connection {
 
 // A callback can own a connection whose destructor takes the table lock.
 impl super::Runtime {
-    fn disconnect(&self, root: OperationId, due: u64) {
+    pub(super) fn disconnect(&self, root: OperationId, due: u64) {
         let removed = self.table.lock().unwrap().disconnected(root, due);
         drop(removed);
     }

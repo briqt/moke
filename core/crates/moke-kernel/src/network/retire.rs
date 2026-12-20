@@ -69,16 +69,20 @@ impl Actor {
         config: Option<Config>,
         epoch: u64,
         local_only: bool,
-        reply: oneshot::Sender<Retired>,
+        reply: Option<oneshot::Sender<Retired>>,
     ) {
         if !self.rt.listed() || self.rt.closing() {
-            let _ = reply.send(Retired::Unfinished);
+            if let Some(reply) = reply {
+                let _ = reply.send(Retired::Unfinished);
+            }
             return;
         }
-        if self.retire.waiters.len() >= super::actor::MAILBOX {
-            let _ = reply.send(Retired::Unfinished);
-        } else {
-            self.wait_retire(Waiter::Caller(reply));
+        if let Some(reply) = reply.filter(|tx| !tx.is_closed()) {
+            if self.retire.waiters.len() >= super::actor::MAILBOX {
+                let _ = reply.send(Retired::Unfinished);
+            } else {
+                self.wait_retire(Waiter::Caller(reply));
+            }
         }
         if let Some(config) = config {
             if self.m.kind != config.kind()
@@ -93,24 +97,26 @@ impl Actor {
         if let Some(probe) = self.retire.probe.as_mut() {
             probe.local_only &= local_only;
             probe.epoch = probe.epoch.max(epoch);
+            self.revoke_local(local_only);
             return;
         }
         let fresh = self.m.instances.is_empty() && self.m.retire.is_none() && !self.m.fault;
         if fresh && self.m.kind == NetKind::Proxy {
-            self.m.revoke(local_only);
+            self.revoke_local(local_only);
             self.m.retire = None;
-            self.recheck_waiting();
             return self.retire_reply(Retired::Absent);
         }
         if fresh && self.m.marker != Marker::Present {
-            let mut probe = Probe {
-                pending: 1,
+            let unread = self.m.marker == Marker::Unread;
+            self.retire.probe = Some(Probe {
+                pending: 1 + usize::from(unread),
                 state: false,
                 marker: false,
                 failed: false,
                 local_only,
                 epoch,
-            };
+            });
+            self.revoke_local(local_only);
             let network = self.id.clone();
             self.call(
                 Purpose::Retire(Call::ProbeState),
@@ -118,26 +124,31 @@ impl Actor {
                     network: network.clone(),
                 },
             );
-            if self.m.marker == Marker::Unread {
-                probe.pending += 1;
+            if unread {
                 self.call(
                     Purpose::Retire(Call::ProbeMarker),
                     NetCall::MarkerRead { network },
                 );
             }
-            self.retire.probe = Some(probe);
+
             return;
         }
-        self.revoke(local_only, epoch);
+        let retired = self.revoke_local(local_only);
+        self.notify_revoke(retired, epoch);
     }
 
     /// R0: revoke at once, ask every holder to finish, return what no
     /// holder holds, and tell the host which sessions to put away.
-    fn revoke(&mut self, local_only: bool, epoch: u64) {
+    fn revoke_local(&mut self, local_only: bool) -> u64 {
         let retired = self.m.generation;
         self.m.revoke(local_only);
         self.recheck_waiting();
         self.login_revoked();
+        self.recheck_pending();
+        retired
+    }
+
+    fn notify_revoke(&mut self, retired: u64, epoch: u64) {
         // Records no holder answers for are revoked here; every holder that
         // used the network is asked to finish, and returns what it holds.
         let orphans: Vec<u64> = self
@@ -154,9 +165,9 @@ impl Actor {
         for due in orphans {
             self.step(due, Event::Revoke { waiter_left: false }, None, None);
         }
+        self.detach_departed();
         let revokers = {
             let mut table = self.rt.table.lock().unwrap();
-            table.cancel_network(&self.gates);
             table.revoke_network(&self.id)
         };
         for (_, revoke) in revokers {
@@ -293,13 +304,14 @@ impl Actor {
                     self.m
                         .temp_start_sent(&id, config.revision, config.control(), now);
                     let call = self.start_call(&id, &config, Secret::default());
-                    self.call(
+                    let birth = self.call(
                         Purpose::Start {
-                            instance: id,
+                            instance: id.clone(),
                             retried: false,
                         },
                         call,
                     );
+                    self.births.insert(id, birth);
                 }
                 Step::Logout(id) => {
                     self.m.logout_sent(&id);
@@ -502,17 +514,17 @@ impl Actor {
                 return;
             }
             let probe = self.retire.probe.take().unwrap();
+            let mut record = self.m.retire.take().expect("probe owns retirement");
             if !probe.failed && !self.writing_marker() && self.m.absent(probe.state, probe.marker) {
-                self.m.revoke(probe.local_only);
-                self.m.retire = None;
-                self.recheck_waiting();
-                self.login_revoked();
+                self.m.control = None;
                 return self.retire_reply(Retired::Absent);
             }
+            record.merge(self.m.kind, probe.local_only);
+            self.m.retire = Some(record);
             if !probe.failed {
                 self.retire.state = Some(probe.state);
             }
-            return self.revoke(probe.local_only, probe.epoch);
+            return self.notify_revoke(record.retired, probe.epoch);
         }
         if self.retire.inflight != Some(due) {
             return;
