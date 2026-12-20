@@ -52,6 +52,8 @@ case "$cmd" in
       long-garbage) echo "Error: unknown user"; prefix_records ;;
       stderr-error) echo "Error: unknown user" >&2 ;;
       blank-line) echo "" ;;
+      bad-dots) echo "package:com.example.app..bad" ;;
+      trailing-blank) echo "rc=0"; echo ""; exit 0 ;;
       other-user) [[ $cmd == *"--user all"* ]] && echo "package:com.example.app" ;;
       retained) [[ $cmd == *" -u "* ]] && echo "package:com.example.app" ;;
       prefix) echo "package:com.example.app.extra" ;;
@@ -66,6 +68,10 @@ case "$cmd" in
       raced) [[ $cmd == *" -R "* ]] && { echo "Failure [INSTALL_FAILED_ALREADY_EXISTS]"; exit 1; }; echo "Success" ;;
       silent) echo "Failure [INSTALL_FAILED_INTERNAL_ERROR]" ;;
       mixed) echo "Success"; echo "Failure [INSTALL_FAILED_INTERNAL_ERROR]" ;;
+      cr-inside) printf 'Suc\rcess\n' ;;
+      extra-cr) printf 'Success\r\r\n' ;;
+      crlf) printf 'Success\r\n' ;;
+      trailing-blank) printf 'Success\n\n' ;;
       *) echo "Success" ;;
     esac ;;
   *"pm install"*to.apk*) [ "${FAKE_CANDIDATE:-ok}" = fail ] && { echo "Failure"; exit 1; }; echo "Success" ;;
@@ -122,10 +128,14 @@ run() {
   case "$phase" in
     pre) if grep -Evq '^(STATE|S[HU] pm list packages .*)$' "$log"; then fail "wrote to the device before refusing"; fi ;;
     install)
-      grep -q "^SH pm install -R .*from.apk" "$log" || fail "never tried the no-replace first install"
-      if grep -Evq "^(STATE|SH pm list packages .*|SH mkdir -p '/data/local/tmp/moke-upgrade-smoke-[0-9]+'|push|SH pm install -R '/data/local/tmp/moke-upgrade-smoke-[0-9]+/from\.apk'|SH rm -rf '/data/local/tmp/moke-upgrade-smoke-[0-9]+')$" "$log"; then
-        fail "did more than clean up after the first install failed"
-      fi ;;
+      # In order: the queries, this run's temp dir, three pushes, one no-replace first install,
+      # then exactly one removal of that same temp dir and nothing else.
+      local dir expected
+      dir=$(sed -n "s/^SH mkdir -p '\(\/data\/local\/tmp\/moke-upgrade-smoke-[0-9]*\)'$/\1/p" "$log")
+      [ -n "$dir" ] || fail "no temp dir was made before the first install"
+      expected=$(printf '%s\n' STATE "$(grep '^SH pm list packages ' "$log")" "SH mkdir -p '$dir'" push push push \
+        "SH pm install -R '$dir/from.apk'" "SH rm -rf '$dir'")
+      [ "$(cat "$log")" = "$expected" ] || fail "did more than clean up its own temp dir after the first install failed" ;;
     root)
       grep -q '^SU pm list packages -u --user all .*; echo rc=\$?$' "$log" || fail "query did not go through su"
       grep -q '^SU pm install -R .*from.apk' "$log" || fail "first install did not go through su"
@@ -152,11 +162,17 @@ run long-list-hit      fail 0 pre EXPECT='设备上已有' FAKE_LIST=long-hit --
 run long-list-garbage  fail 0 pre EXPECT='回答异常' FAKE_LIST=long-garbage --
 run query-stderr       fail 0 pre EXPECT='回答异常' FAKE_LIST=stderr-error --
 run query-blank-line   fail 0 pre EXPECT='回答异常' FAKE_LIST=blank-line --
+run query-trailing-blank fail 0 pre EXPECT='回答异常' FAKE_LIST=trailing-blank --
+run package-bad-dots   fail 0 pre EXPECT='回答异常' FAKE_LIST=bad-dots --
 run package-empty-dup  fail 0 pre EXPECT='无法解析旧版 APK 的包名' FAKE_AAPT_DUP=1 --
 run first-install-fails  fail 0 install EXPECT='旧版安装失败' FAKE_FIRST=fail --
 run first-install-raced  fail 0 install EXPECT='旧版安装失败' FAKE_FIRST=raced --
 run first-install-silent fail 0 install EXPECT='不是唯一的 Success' FAKE_FIRST=silent --
 run first-install-mixed  fail 0 install EXPECT='不是唯一的 Success' FAKE_FIRST=mixed --
+run first-install-cr-inside fail 0 install EXPECT='不是唯一的 Success' FAKE_FIRST=cr-inside --
+run first-install-extra-cr  fail 0 install EXPECT='不是唯一的 Success' FAKE_FIRST=extra-cr --
+run first-install-trailing  fail 0 install EXPECT='不是唯一的 Success' FAKE_FIRST=trailing-blank --
+run first-install-crlf      0    1 any FAKE_FIRST=crlf --
 run same-prefix-package  0    1 any FAKE_LIST=prefix --
 run candidate-fails      fail 1 any FAKE_CANDIDATE=fail --
 run candidate-fails-kept fail 0 any FAKE_CANDIDATE=fail -- --keep-installed

@@ -62,6 +62,8 @@ AAPT2="${AAPT2:-$(build_tool aapt2)}"
 APKSIGNER="${APKSIGNER:-$(build_tool apksigner)}"
 [ -n "$AAPT2" ] && [ -n "$APKSIGNER" ] || { echo "❌ 找不到 aapt2 或 apksigner，无法在写设备前核对两个 APK" >&2; exit 1; }
 
+valid_package() { [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]; }
+
 # Each reader takes a tool's whole output only when the tool succeeded and walks it line by line
 # (no pipe that a matching grep could close early under pipefail), failing on an empty or
 # ambiguous answer instead of guessing.
@@ -73,7 +75,7 @@ apk_package() {
       "package: "*) count=$((count + 1)); [[ $line =~ ^package:\ name=\'([^\']*)\' ]] && name=${BASH_REMATCH[1]} || name="" ;;
     esac
   done <<<"$out"
-  [ "$count" = 1 ] && [[ $name =~ ^[A-Za-z0-9._]+$ ]] || return 1
+  [ "$count" = 1 ] && valid_package "$name" || return 1
   printf '%s\n' "$name"
 }
 apk_signers() {
@@ -101,7 +103,7 @@ if [ "$PKG_GIVEN" = true ] && [ "$PKG" != "$TO_PKG" ]; then
   exit 1
 fi
 PKG="$TO_PKG"
-[[ "$PKG" =~ ^[A-Za-z0-9._]+$ ]] || { echo "❌ 非法包名：$PKG" >&2; exit 1; }
+valid_package "$PKG" || { echo "❌ 非法包名：$PKG" >&2; exit 1; }
 
 FROM_CERTS="$(apk_signers "$FROM_APK")" || { echo "❌ 无法读取旧版 APK 的签名证书" >&2; exit 1; }
 TO_CERTS="$(apk_signers "$TO_APK")" || { echo "❌ 无法读取候选 APK 的签名证书" >&2; exit 1; }
@@ -122,10 +124,23 @@ sh_priv() {
 # The device must be reachable and must not know the package for any user, installed or kept
 # after an uninstall: this script never touches an installation or data it did not create, so a
 # known package or an answer that is not clean stops the run before the first write.
+# Sets ANSWER to a device command's whole answer, stdout and stderr, keeping every line it sent:
+# command substitution would drop trailing blank lines, so a sentinel holds them, and only one
+# final line ending (LF or CRLF) is removed. Returns the command's failure.
+ANSWER=""
+device_answer() {
+  local status=0
+  ANSWER="$(sh_priv "$1" 2>&1; status=$?; printf .; exit "$status")" || status=$?
+  ANSWER=${ANSWER%.}
+  ANSWER=${ANSWER%$'\n'}
+  ANSWER=${ANSWER%$'\r'}
+  return "$status"
+}
 refuse_unknown() { echo "❌ 无法确认设备上是否已有 $PKG（$1），未做任何改动" >&2; exit 1; }
 STATE="$(adb_cmd get-state 2>/dev/null)" || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
 [ "$(printf '%s' "$STATE" | tr -d '\r\n')" = "device" ] || { echo "❌ 设备 $SERIAL 不可用" >&2; exit 1; }
-PM_LIST="$(sh_priv "pm list packages -u --user all '$PKG'; echo rc=\$?" 2>&1)" || refuse_unknown "查询未完成"
+device_answer "pm list packages -u --user all '$PKG'; echo rc=\$?" || refuse_unknown "查询未完成"
+PM_LIST=$ANSWER
 # A clean answer is zero or more package records followed by exactly one final rc=0; anything
 # else, including the target itself, stops here.
 PM_RC_SEEN=false
@@ -137,7 +152,7 @@ while IFS= read -r line; do
     "package:$PKG")
       echo "❌ 设备上已有 $PKG（某个用户已安装或卸载后保留了数据）。脚本不会动既有安装，请换一台没有该包的隔离设备" >&2
       exit 1 ;;
-    package:*) [[ ${line#package:} =~ ^[A-Za-z0-9._]+$ ]] || refuse_unknown "回答异常" ;;
+    package:*) valid_package "${line#package:}" || refuse_unknown "回答异常" ;;
     *) refuse_unknown "回答异常" ;;
   esac
 done <<<"$PM_LIST"
@@ -209,9 +224,10 @@ adb_cmd push "$TO_APK" "$REMOTE_TMP/to.apk" >/dev/null
 adb_cmd push "$SEED_PB" "$REMOTE_TMP/moke_settings.preferences_pb" >/dev/null
 # -R refuses to replace: if the package appeared since the check, the install fails and nothing
 # is claimed. Only an explicit Success makes the package ours to remove later.
-FIRST_INSTALL="$(sh_priv "pm install -R '$REMOTE_TMP/from.apk'" 2>&1)" || {
-  echo "❌ 旧版安装失败，未改动设备上的既有安装：$FIRST_INSTALL" >&2; exit 1; }
-[ "${FIRST_INSTALL//$'\r'/}" = "Success" ] || {
+device_answer "pm install -R '$REMOTE_TMP/from.apk'" || {
+  echo "❌ 旧版安装失败，未改动设备上的既有安装：$ANSWER" >&2; exit 1; }
+FIRST_INSTALL=$ANSWER
+[ "$FIRST_INSTALL" = "Success" ] || {
   echo "❌ 旧版安装的回执不是唯一的 Success：$FIRST_INSTALL" >&2; exit 1; }
 INSTALLED_BY_SCRIPT=true
 
