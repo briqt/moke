@@ -165,7 +165,7 @@ impl Fixture {
         Self {
             flow,
             session: Session {
-                file: Some((1, bundle)),
+                file: Some((1, Opened::protect(bundle))),
                 preview: None,
             },
             calls: requests,
@@ -830,6 +830,66 @@ async fn a_lost_create_receipt_is_a_network_failure_without_a_second_request() {
         );
         assert!(f.calls.try_recv().is_err());
         assert!(f.flow.backend.disk.lock().unwrap().writes.is_empty());
+        f.finish().await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_guards_clear_credentials_and_share_the_expected_write_buffer() {
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+    fn guarded<T: ZeroizeOnDrop>(_: &T) {}
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut f = Fixture::new(
+            [(Block::Hosts, json!([{"id":"old","password":"local"}]))],
+            json!({
+                "hosts":{"items":[{"id":"a","password":"secret","loginCommand":"login"}]},
+                "networks":[{"name":"N","id":"net","password":"proxy"}],
+                "keys":[{"id":"k","name":"K","privateKeyPem":"material","passphrase":"pass"}],
+                "settings":{"extra":{"t":"s","v":"text"}}
+            }),
+        );
+        f.preview().await;
+        let view = f.flow.read_backup(&[Block::Keys], false).await.unwrap();
+        let (expected, change) = f
+            .flow
+            .prepare_restore(
+                &view,
+                Block::Keys,
+                json!([{"id":"k","privateKeyPem":"material"}]),
+            )
+            .unwrap();
+        let Some(StoreEdit::Replace { doc: Some(doc), .. }) = change else {
+            panic!()
+        };
+        assert!(std::ptr::eq(expected.as_ref(), doc.as_ref()));
+
+        let file = &mut f.session.file.as_mut().unwrap().1;
+        let plan = &mut f.session.preview.as_mut().unwrap().1;
+        guarded(file);
+        guarded(plan);
+        file.zeroize();
+        plan.zeroize();
+        assert!(file.snapshot.hosts[0].password.is_empty());
+        assert!(file.snapshot.hosts[0].login_command.is_empty());
+        assert!(file.snapshot.networks[0].password.is_empty());
+        assert!(file.snapshot.keys[0].passphrase.is_empty());
+        assert!(file.settings["extra"]["v"].as_str().unwrap().is_empty());
+        assert!(plan.local.hosts[0].password.is_empty());
+        let hosts = plan.changes.hosts.as_ref().unwrap();
+        assert!(hosts.removed[0].password.is_empty());
+        assert!(hosts.added[0].login_command.is_empty());
+        assert!(
+            plan.changes.networks.as_ref().unwrap().result[0]
+                .password
+                .is_empty()
+        );
+        assert!(
+            plan.changes.keys.as_ref().unwrap().added[0]
+                .private_key_pem
+                .is_empty()
+        );
         f.finish().await;
     })
     .await

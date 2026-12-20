@@ -18,6 +18,9 @@ use moke_sync::{
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
 
+mod sensitive;
+use sensitive::Opened;
+
 const LIMIT: usize = 32 * 1024 * 1024;
 const ALL: &[Block] = &[
     Block::Hosts,
@@ -142,8 +145,8 @@ impl SyncCall {
 
 #[derive(Default)]
 pub(super) struct Session {
-    file: Option<(u64, Bundle)>,
-    preview: Option<(u64, Preview)>,
+    file: Option<(u64, Zeroizing<Opened>)>,
+    preview: Option<(u64, Zeroizing<Preview>)>,
 }
 struct Preview {
     local: RestoreSnapshot,
@@ -302,6 +305,7 @@ impl<B: Blobs> Flow<B> {
                             flows::describe,
                             with_comment_if_blank,
                         )
+                        .map(Opened::protect)
                         .map_err(|e| match e {
                             BundleError::Newer => "NEWER_FORMAT",
                             BundleError::Corrupt => "CORRUPT",
@@ -339,17 +343,18 @@ impl<B: Blobs> Flow<B> {
                     .filter(|(id, _)| *id == file)
                     .ok_or(StoreStatus::Conflict)?;
                 session.preview = None;
-                let local = self.snapshot(&self.read_backup(ALL, false).await?)?;
+                let view = self.read_backup(ALL, false).await?;
                 let (prefs, language) = self.preferences().await?;
+                let local = self.snapshot(&view)?;
                 let changes = restore_plan(&bundle.snapshot, &local, &options);
-                let plan = self::Preview {
+                let plan = Zeroizing::new(self::Preview {
                     local,
                     options,
                     changes,
                     settings,
                     prefs,
                     language,
-                };
+                });
                 let info = plan.summary(self.operation, &bundle.snapshot);
                 session.preview = Some((self.operation, plan));
                 Ok(output(info))
@@ -360,7 +365,7 @@ impl<B: Blobs> Flow<B> {
                     .take_if(|(id, _)| *id == preview)
                     .ok_or(StoreStatus::Conflict)?;
                 let (_, file) = session.file.as_ref().ok_or(StoreStatus::Conflict)?;
-                self.restore(file, plan, gates).await
+                self.restore(file, &plan, gates).await
             }
             Configure {
                 settings,
@@ -441,12 +446,12 @@ impl<B: Blobs> Flow<B> {
         };
         let stamp = local_stamp(&created_at).ok_or(StoreStatus::Invalid)?;
         let meta = json!({"app":"moke","version":version,"platform":platform,"device":device,"createdAt":created_at});
-        let bundle = Bundle {
+        let bundle = Opened::protect(Bundle {
             snapshot,
             meta,
             settings,
             language: Some(language),
-        };
+        });
         let password = Zeroizing::new(cfg["syncPassword"].as_str().unwrap_or_default().to_owned());
         let blob = self
             .port
@@ -609,13 +614,13 @@ fn trust(s: &RestoreSnapshot) -> HashMap<String, String> {
 }
 
 impl<B: Blobs> Flow<B> {
-    async fn restore(&self, file: &Bundle, plan: Preview, gates: Serial) -> Result<StoreResult> {
+    async fn restore(&self, file: &Bundle, plan: &Preview, gates: Serial) -> Result<StoreResult> {
         let mut progress = RestoreProgress {
             steps: json!({}),
             at: "preflight",
             language_changed: false,
         };
-        let stale = match self.apply_steps(file, &plan, gates, &mut progress).await {
+        let stale = match self.apply_steps(file, plan, gates, &mut progress).await {
             Err(StoreStatus::Busy) => return Ok(progress.busy()),
             other => other?,
         };
@@ -706,6 +711,20 @@ impl<B: Blobs> Flow<B> {
         Ok(stale)
     }
 
+    fn prepare_restore(
+        &self,
+        view: &StoreView,
+        name: Block,
+        next: Value,
+    ) -> Result<(StoreBytes, Option<StoreEdit>)> {
+        let expected = StoreBytes::from(
+            edit::replace(name, view.raw(name), &bytes(next), &self.port)
+                .map_err(|_| StoreStatus::Invalid)?,
+        );
+        let change = view.replace(name, expected.clone());
+        Ok((expected, change))
+    }
+
     // The decision covers every dependency in the same view. On a lost
     // receipt, wait outside the transaction and compare the actual record.
     async fn write_restore(
@@ -715,10 +734,7 @@ impl<B: Blobs> Flow<B> {
         next: Value,
         proofs: Vec<Prepared>,
     ) -> Result<bool> {
-        let doc = bytes(next);
-        let expected =
-            edit::replace(name, v.raw(name), &doc, &self.port).map_err(|_| StoreStatus::Invalid)?;
-        let mut change = v.replace(name, expected.clone());
+        let (expected, mut change) = self.prepare_restore(v, name, next)?;
         if let Some(StoreEdit::Replace { cleaned, .. }) = &mut change {
             *cleaned = proofs
         }
@@ -735,7 +751,7 @@ impl<B: Blobs> Flow<B> {
                 } else {
                     self.read_backup(&[name], true).await?
                 };
-                if actual.raw(name) == expected {
+                if actual.raw(name) == expected.as_ref() {
                     Ok(changed)
                 } else {
                     Err(e)

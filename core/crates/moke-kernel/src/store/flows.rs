@@ -98,13 +98,14 @@ impl StoreView {
             .as_ref()
             .map_or(if name.route() { b"[]" } else { b"{}" }, StoreBytes::as_ref)
     }
-    pub(super) fn replace(&self, name: Block, doc: Vec<u8>) -> Option<StoreEdit> {
-        (doc != self.raw(name)).then(|| StoreEdit::Replace {
+    pub(super) fn replace(&self, name: Block, doc: impl Into<StoreBytes>) -> Option<StoreEdit> {
+        let doc = doc.into();
+        (doc.as_ref() != self.raw(name)).then(|| StoreEdit::Replace {
             networks_revision: (name == Block::Trust).then(|| self.block(Block::Networks).revision),
             cleaned: Vec::new(),
             name,
             expected: self.block(name).revision,
-            doc: Some(doc.into()),
+            doc: Some(doc),
         })
     }
     pub(super) fn epoch(&self, id: &str) -> u64 {
