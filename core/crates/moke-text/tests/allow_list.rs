@@ -181,10 +181,10 @@ fn an_address_inside_another_is_never_cut_after_an_open_bracket() {
             let wraps: Vec<usize> = (0..rows.len() - 1).collect();
             let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
             lines.push("$ ");
+            let mut scr = Screen::new(&lines, &wraps, width as i32);
             for i in 0..glued.len() {
                 let touch = ((i / width) as i32, (i % width) as i32);
-                let hit =
-                    recognize_selection(&screen(&lines, &wraps, width as i32, touch), ALL).unwrap();
+                let hit = recognize_selection(scr.at(touch), ALL).unwrap();
                 assert_eq!(
                     hit.url.as_deref(),
                     Some(glued),
@@ -303,10 +303,10 @@ fn ambiguous_multi_query_or_bracket_plus_query_withholds_external_actions() {
             let wraps: Vec<usize> = (0..rows.len() - 1).collect();
             let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
             lines.push("$ ");
+            let mut scr = Screen::new(&lines, &wraps, width as i32);
             for i in 0..line.len() {
                 let touch = ((i / width) as i32, (i % width) as i32);
-                let hit =
-                    recognize_selection(&screen(&lines, &wraps, width as i32, touch), ALL).unwrap();
+                let hit = recognize_selection(scr.at(touch), ALL).unwrap();
                 assert!(
                     !direct(&hit),
                     "{line} width={width} touch={touch:?}: {hit:?}"
@@ -352,11 +352,10 @@ fn common_links_open_directly_at_every_width() {
                 let wraps: Vec<usize> = (0..rows.len() - 1).collect();
                 let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
                 lines.push("$ ");
+                let mut scr = Screen::new(&lines, &wraps, width as i32);
                 for i in offset..offset + url.len() {
                     let touch = ((i / width) as i32, (i % width) as i32);
-                    let hit =
-                        recognize_selection(&screen(&lines, &wraps, width as i32, touch), ALL)
-                            .unwrap();
+                    let hit = recognize_selection(scr.at(touch), ALL).unwrap();
                     assert_eq!(hit.url.as_deref(), Some(url), "{line:?} {width} {touch:?}");
                     assert!(direct(&hit), "{line:?} {width} {touch:?}: {hit:?}");
                     touches += 1;
@@ -559,183 +558,198 @@ fn every_direct_address_meets_the_allow_list() {
     let pad = ["", " ", "  ", "   "];
     let below = ["", "$ ", "x", "~", "https://other.test/"];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut directs = 0;
-    for _ in 0..3000 {
-        let core = rng.pick(&cores);
-        let row = format!(
-            "{}{}{}{}{}",
-            rng.pick(&lead),
-            rng.pick(&before),
-            core,
-            rng.pick(&after),
-            rng.pick(&pad)
-        );
-        let shown: usize = row.chars().map(width_of).sum();
-        let width = (shown + (rng.next() % 3) as usize) as i32;
-        let lines = [row.as_str(), rng.pick(&below), ""];
-        for col in 0..shown as i32 {
-            let hit = at(&lines, width, (0, col));
-            // Every URL hit offering Open, ForwardOpen, or Share (even when needs_confirm,
-            // may_be_cut, or inferred) must obey the multi-scheme and authority-cut rules.
-            if hit.entity == TextEntity::Url && has_external_action(&hit) {
-                let url = hit.url.as_deref().unwrap();
-                if hit.may_be_cut {
-                    assert!(
-                        url.split_once("://").unwrap().1.contains(['/', '?', '#']),
-                        "{row:?} at {col}: cut URL {url} must have terminated authority"
-                    );
-                }
-                let schemes = all_scheme_offsets(url);
-                assert!(schemes.len() <= 2, "{row:?} at {col}: {url}");
-                if schemes.len() == 2 {
-                    assert!(balanced(url), "{row:?} at {col}: {url}");
-                    let head = &url[..schemes[1]];
-                    let depth = bracket_depth(head);
-                    assert!(
-                        (depth == Some(0) && is_top_level_query_param_prefix(head))
-                            || (depth == Some(1)
-                                && head.matches("://").count() == 1
-                                && head.ends_with([
-                                    '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}',
-                                    '\u{ff08}',
-                                ])),
-                        "{row:?} at {col}: {url} (head={head:?}, depth={depth:?})"
-                    );
-                }
-            }
-            if hit.entity == TextEntity::Url && has_external_action(&hit) && hit.spans.len() == 1 {
-                let url = hit.url.as_deref().unwrap();
-                let start = offset_at(&row, hit.spans[0].start_col);
-                let end = start + url.len();
-                assert_eq!(row.get(start..end), Some(url), "{row:?}");
-                let token_start = row[..start].rfind(' ').map_or(0, |i| i + 1);
-                let token_end = row[end..].find(' ').map_or(row.len(), |i| end + i);
-                let sub_start = row[token_start..start]
-                    .rfind('|')
-                    .map_or(token_start, |i| token_start + i + 1);
-                let sub_end = row[end..token_end].find('|').map_or(token_end, |i| end + i);
-                let subtoken = &row[sub_start..sub_end];
-                let what = format!("{row:?} at {col}: {url}");
-                if hit.may_be_cut {
-                    assert!(
-                        url.split_once("://").unwrap().1.contains(['/', '?', '#']),
-                        "{what}: cut URL with external action must have terminated authority"
-                    );
-                }
-                let before_sub = &row[sub_start..start];
-                let after_sub = &row[end..sub_end];
-                let wrapped_sub = [
-                    ('(', ')'),
-                    ('[', ']'),
-                    ('{', '}'),
-                    ('<', '>'),
-                    ('\u{ff08}', '\u{ff09}'),
-                    ('\u{300c}', '\u{300d}'),
-                ]
-                .iter()
-                .any(|(o, c)| {
-                    before_sub.ends_with(*o) && after_sub.starts_with(*c) && balanced(subtoken)
-                }) || ["\"", "'", "`"].iter().any(|q| {
-                    before_sub.ends_with(q)
-                        && after_sub.starts_with(q)
-                        && before_sub.matches(q).count() % 2 == 1
-                        && after_sub.matches(q).count() % 2 == 1
-                });
-                let addr_rel = (start - sub_start)..(end - sub_start);
-                let mut embedded = 0usize;
-                for pos in all_scheme_offsets(subtoken) {
-                    if pos == addr_rel.start {
-                        continue;
-                    }
-                    if addr_rel.contains(&pos) {
-                        embedded += 1;
-                        assert_eq!(embedded, 1, "{what}: multiple embedded schemes");
-                        assert!(balanced(url), "{what}: unbalanced url with embedded scheme");
-                        let head = &url[..pos - addr_rel.start];
-                        let depth = bracket_depth(head);
-                        let top_query = depth == Some(0) && is_top_level_query_param_prefix(head);
-                        let in_brackets = depth == Some(1)
-                            && balanced(subtoken)
-                            && head.matches("://").count() == 1
-                            && head.ends_with([
-                                '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}', '\u{ff08}',
-                            ]);
+    let cases: Vec<(String, &str, usize, i32)> = (0..3000)
+        .map(|_| {
+            let core = rng.pick(&cores);
+            let row = format!(
+                "{}{}{}{}{}",
+                rng.pick(&lead),
+                rng.pick(&before),
+                core,
+                rng.pick(&after),
+                rng.pick(&pad)
+            );
+            let shown: usize = row.chars().map(width_of).sum();
+            let width = (shown + (rng.next() % 3) as usize) as i32;
+            let below_line = rng.pick(&below);
+            (row, below_line, shown, width)
+        })
+        .collect();
+    let directs = par_fold(
+        &cases,
+        || 0usize,
+        |directs, (row, below_line, shown, width)| {
+            let lines = [row.as_str(), *below_line, ""];
+            let mut scr = Screen::new(&lines, &[], *width);
+            for col in 0..*shown as i32 {
+                let hit = recognize_selection(scr.at((0, col)), ALL).unwrap();
+                // Every URL hit offering Open, ForwardOpen, or Share (even when needs_confirm,
+                // may_be_cut, or inferred) must obey the multi-scheme and authority-cut rules.
+                if hit.entity == TextEntity::Url && has_external_action(&hit) {
+                    let url = hit.url.as_deref().unwrap();
+                    if hit.may_be_cut {
                         assert!(
-                            top_query || in_brackets,
-                            "{what} embedded scheme at {pos} (head={head:?}, depth={depth:?})"
+                            url.split_once("://").unwrap().1.contains(['/', '?', '#']),
+                            "{row:?} at {col}: cut URL {url} must have terminated authority"
                         );
-                    } else {
-                        assert!(wrapped_sub, "{what} outside scheme at {pos}");
                     }
-                }
-            }
-            for cand in &hit.candidates {
-                let cand_ext = cand
-                    .actions
-                    .iter()
-                    .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen));
-                if cand_ext {
-                    let schemes = all_scheme_offsets(&cand.url);
-                    assert!(schemes.len() <= 2, "{row:?}: {cand:?}");
+                    let schemes = all_scheme_offsets(url);
+                    assert!(schemes.len() <= 2, "{row:?} at {col}: {url}");
                     if schemes.len() == 2 {
-                        assert!(balanced(&cand.url), "{row:?}: {cand:?}");
-                        let head = &cand.url[..schemes[1]];
+                        assert!(balanced(url), "{row:?} at {col}: {url}");
+                        let head = &url[..schemes[1]];
                         let depth = bracket_depth(head);
                         assert!(
                             (depth == Some(0) && is_top_level_query_param_prefix(head))
                                 || (depth == Some(1)
                                     && head.matches("://").count() == 1
-                                    && head.ends_with(['(', '[', '{', '<'])),
-                            "{row:?}: {cand:?}"
+                                    && head.ends_with([
+                                        '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}',
+                                        '\u{ff08}',
+                                    ])),
+                            "{row:?} at {col}: {url} (head={head:?}, depth={depth:?})"
                         );
                     }
                 }
+                if hit.entity == TextEntity::Url && has_external_action(&hit) && hit.spans.len() == 1
+                {
+                    let url = hit.url.as_deref().unwrap();
+                    let start = offset_at(row, hit.spans[0].start_col);
+                    let end = start + url.len();
+                    assert_eq!(row.get(start..end), Some(url), "{row:?}");
+                    let token_start = row[..start].rfind(' ').map_or(0, |i| i + 1);
+                    let token_end = row[end..].find(' ').map_or(row.len(), |i| end + i);
+                    let sub_start = row[token_start..start]
+                        .rfind('|')
+                        .map_or(token_start, |i| token_start + i + 1);
+                    let sub_end = row[end..token_end].find('|').map_or(token_end, |i| end + i);
+                    let subtoken = &row[sub_start..sub_end];
+                    let what = format!("{row:?} at {col}: {url}");
+                    if hit.may_be_cut {
+                        assert!(
+                            url.split_once("://").unwrap().1.contains(['/', '?', '#']),
+                            "{what}: cut URL with external action must have terminated authority"
+                        );
+                    }
+                    let before_sub = &row[sub_start..start];
+                    let after_sub = &row[end..sub_end];
+                    let wrapped_sub = [
+                        ('(', ')'),
+                        ('[', ']'),
+                        ('{', '}'),
+                        ('<', '>'),
+                        ('\u{ff08}', '\u{ff09}'),
+                        ('\u{300c}', '\u{300d}'),
+                    ]
+                    .iter()
+                    .any(|(o, c)| {
+                        before_sub.ends_with(*o) && after_sub.starts_with(*c) && balanced(subtoken)
+                    }) || ["\"", "'", "`"].iter().any(|q| {
+                        before_sub.ends_with(q)
+                            && after_sub.starts_with(q)
+                            && before_sub.matches(q).count() % 2 == 1
+                            && after_sub.matches(q).count() % 2 == 1
+                    });
+                    let addr_rel = (start - sub_start)..(end - sub_start);
+                    let mut embedded = 0usize;
+                    for pos in all_scheme_offsets(subtoken) {
+                        if pos == addr_rel.start {
+                            continue;
+                        }
+                        if addr_rel.contains(&pos) {
+                            embedded += 1;
+                            assert_eq!(embedded, 1, "{what}: multiple embedded schemes");
+                            assert!(balanced(url), "{what}: unbalanced url with embedded scheme");
+                            let head = &url[..pos - addr_rel.start];
+                            let depth = bracket_depth(head);
+                            let top_query =
+                                depth == Some(0) && is_top_level_query_param_prefix(head);
+                            let in_brackets = depth == Some(1)
+                                && balanced(subtoken)
+                                && head.matches("://").count() == 1
+                                && head.ends_with([
+                                    '(', '[', '{', '<', '\u{300c}', '\u{300a}', '\u{3010}',
+                                    '\u{ff08}',
+                                ]);
+                            assert!(
+                                top_query || in_brackets,
+                                "{what} embedded scheme at {pos} (head={head:?}, depth={depth:?})"
+                            );
+                        } else {
+                            assert!(wrapped_sub, "{what} outside scheme at {pos}");
+                        }
+                    }
+                }
+                for cand in &hit.candidates {
+                    let cand_ext = cand
+                        .actions
+                        .iter()
+                        .any(|a| matches!(a, TextAction::Open | TextAction::ForwardOpen));
+                    if cand_ext {
+                        let schemes = all_scheme_offsets(&cand.url);
+                        assert!(schemes.len() <= 2, "{row:?}: {cand:?}");
+                        if schemes.len() == 2 {
+                            assert!(balanced(&cand.url), "{row:?}: {cand:?}");
+                            let head = &cand.url[..schemes[1]];
+                            let depth = bracket_depth(head);
+                            assert!(
+                                (depth == Some(0) && is_top_level_query_param_prefix(head))
+                                    || (depth == Some(1)
+                                        && head.matches("://").count() == 1
+                                        && head.ends_with(['(', '[', '{', '<'])),
+                                "{row:?}: {cand:?}"
+                            );
+                        }
+                    }
+                }
+                if !direct(&hit) {
+                    continue;
+                }
+                *directs += 1;
+                let url = hit.url.as_deref().unwrap();
+                assert_eq!(hit.spans.len(), 1);
+                let start = offset_at(row, hit.spans[0].start_col);
+                let end = start + url.len();
+                assert_eq!(row.get(start..end), Some(url), "{row:?}");
+                // The unbroken token around it.
+                let token_start = row[..start].rfind(' ').map_or(0, |i| i + 1);
+                let token_end = row[end..].find(' ').map_or(row.len(), |i| end + i);
+                let token = &row[token_start..token_end];
+                let what = format!("{row:?} at {col}: {url}");
+                assert!(!token.contains('|'), "{what}");
+                assert!(balanced(token), "{what}");
+                assert!(
+                    !token.ends_with("..") && !token.ends_with('\u{2026}') && !token.ends_with('~'),
+                    "{what}"
+                );
+                // It ends before a blank, not at the edge, and no border follows closely.
+                let tail = &row[token_end..];
+                assert!(
+                    row[..token_end].chars().map(width_of).sum::<usize>() < *width as usize,
+                    "{what}"
+                );
+                let next = tail.trim_start_matches(' ');
+                if tail.len() - next.len() <= 1 {
+                    assert!(!next.starts_with(['|', '\u{2502}']), "{what}");
+                }
+                // The host is plain ASCII and round-trips.
+                let host = url.split_once("://").unwrap().1;
+                let host = host.split(['/', '?', '#']).next().unwrap();
+                assert!(
+                    host.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')
+                    }),
+                    "{what}"
+                );
+                // A bare colon glued right after a host without port is never opened directly.
+                let after_scheme = url.split_once("://").unwrap().1;
+                if !after_scheme.contains(['/', '?', '#', ':']) {
+                    assert!(!row[end..].starts_with(':'), "{what}");
+                }
             }
-            if !direct(&hit) {
-                continue;
-            }
-            directs += 1;
-            let url = hit.url.as_deref().unwrap();
-            assert_eq!(hit.spans.len(), 1);
-            let start = offset_at(&row, hit.spans[0].start_col);
-            let end = start + url.len();
-            assert_eq!(row.get(start..end), Some(url), "{row:?}");
-            // The unbroken token around it.
-            let token_start = row[..start].rfind(' ').map_or(0, |i| i + 1);
-            let token_end = row[end..].find(' ').map_or(row.len(), |i| end + i);
-            let token = &row[token_start..token_end];
-            let what = format!("{row:?} at {col}: {url}");
-            assert!(!token.contains('|'), "{what}");
-            assert!(balanced(token), "{what}");
-            assert!(
-                !token.ends_with("..") && !token.ends_with('\u{2026}') && !token.ends_with('~'),
-                "{what}"
-            );
-            // It ends before a blank, not at the edge, and no border follows closely.
-            let tail = &row[token_end..];
-            assert!(
-                row[..token_end].chars().map(width_of).sum::<usize>() < width as usize,
-                "{what}"
-            );
-            let next = tail.trim_start_matches(' ');
-            if tail.len() - next.len() <= 1 {
-                assert!(!next.starts_with(['|', '\u{2502}']), "{what}");
-            }
-            // The host is plain ASCII and round-trips.
-            let host = url.split_once("://").unwrap().1;
-            let host = host.split(['/', '?', '#']).next().unwrap();
-            assert!(
-                host.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')),
-                "{what}"
-            );
-            // A bare colon glued right after a host without port is never opened directly.
-            let after_scheme = url.split_once("://").unwrap().1;
-            if !after_scheme.contains(['/', '?', '#', ':']) {
-                assert!(!row[end..].starts_with(':'), "{what}");
-            }
-        }
-    }
+        },
+        |total, part| *total += part,
+    );
     assert!(directs > 1000, "{directs}");
 }
 

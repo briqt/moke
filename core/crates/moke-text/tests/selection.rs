@@ -57,142 +57,160 @@ fn snapshot(lines: &[&str], columns: i32) -> TextSnapshot {
 fn annotated_actions_and_spans() {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smart-selection");
-    let mut opened = 0;
-    let mut forwarded = 0;
-    for file in std::fs::read_dir(dir).unwrap() {
-        let file = file.unwrap().path();
-        let f: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        let lines = f["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s.as_str().unwrap())
-            .collect::<Vec<_>>();
-        let cols = f["columns"].as_i64().unwrap() as i32;
-        // The replayed screen has two empty rows below the annotated line.
-        let mut screen_lines = lines.clone();
-        screen_lines.extend(["", ""]);
-        let wraps: Vec<usize> = (0..lines.len() - 1).collect();
-        let start = f["start"].as_i64().unwrap_or(-1) as i32;
-        let end = f["end"].as_i64().unwrap_or(-1) as i32;
-        let url = f["target"].as_str();
-        for point in 0..cols * lines.len() as i32 {
-            let s = common::screen(&screen_lines, &wraps, cols, (point / cols, point % cols));
-            let hit = recognize_selection(
-                &s,
-                SelectionCaps {
-                    can_open: true,
-                    can_forward: true,
-                    can_sftp: true,
-                },
-            )
-            .unwrap();
-            let expected = url.filter(|_| (start..end).contains(&point));
-            assert_eq!(hit.url.as_deref(), expected, "{file:?} at {point}");
-            if let Some(uri) = expected {
-                assert_eq!(hit.copy_text, uri);
-                assert_eq!(
-                    hit.may_be_cut,
-                    f["may_be_cut"].as_bool().unwrap_or(false),
-                    "{file:?} at {point}"
-                );
-                assert_eq!(
-                    hit.needs_confirm,
-                    f["needs_confirm"].as_bool().unwrap_or(false),
-                    "{file:?} at {point}"
-                );
-                let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
-                    .map(|row| GridSpan {
-                        row,
-                        start_col: (start - row * cols).max(0),
-                        end_col: (end - row * cols).min(cols),
-                    })
-                    .collect();
-                assert_eq!(spans, hit.spans);
-                if f["action"] == "copy" {
-                    // The host may be cut: copy only.
-                    assert!(hit.may_be_cut);
-                    assert_eq!(hit.actions, [TextAction::CopyLink]);
-                    continue;
-                }
-                let action = if f["action"] == "forward" {
-                    forwarded += 1;
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let len = entry.metadata().unwrap().len();
+            (std::cmp::Reverse(len), entry.path())
+        })
+        .collect();
+    files.sort();
+    let files: Vec<_> = files.into_iter().map(|(_, path)| path).collect();
+    let (opened, forwarded) = common::par_fold(
+        &files,
+        || (0usize, 0usize),
+        |(opened, forwarded), file| {
+            let f: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let lines = f["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap())
+                .collect::<Vec<_>>();
+            let cols = f["columns"].as_i64().unwrap() as i32;
+            // The replayed screen has two empty rows below the annotated line.
+            let mut screen_lines = lines.clone();
+            screen_lines.extend(["", ""]);
+            let wraps: Vec<usize> = (0..lines.len() - 1).collect();
+            let start = f["start"].as_i64().unwrap_or(-1) as i32;
+            let end = f["end"].as_i64().unwrap_or(-1) as i32;
+            let url = f["target"].as_str();
+            let mut scr = common::Screen::new(&screen_lines, &wraps, cols);
+            for point in 0..cols * lines.len() as i32 {
+                let s = scr.at((point / cols, point % cols));
+                let hit = recognize_selection(
+                    s,
+                    SelectionCaps {
+                        can_open: true,
+                        can_forward: true,
+                        can_sftp: true,
+                    },
+                )
+                .unwrap();
+                let expected = url.filter(|_| (start..end).contains(&point));
+                assert_eq!(hit.url.as_deref(), expected, "{file:?} at {point}");
+                if let Some(uri) = expected {
+                    assert_eq!(hit.copy_text, uri);
                     assert_eq!(
-                        hit.forward,
-                        Some(ForwardEndpoint {
-                            host: "localhost".into(),
-                            port: 5173
+                        hit.may_be_cut,
+                        f["may_be_cut"].as_bool().unwrap_or(false),
+                        "{file:?} at {point}"
+                    );
+                    assert_eq!(
+                        hit.needs_confirm,
+                        f["needs_confirm"].as_bool().unwrap_or(false),
+                        "{file:?} at {point}"
+                    );
+                    let spans: Vec<GridSpan> = (start / cols..=(end - 1) / cols)
+                        .map(|row| GridSpan {
+                            row,
+                            start_col: (start - row * cols).max(0),
+                            end_col: (end - row * cols).min(cols),
+                        })
+                        .collect();
+                    assert_eq!(spans, hit.spans);
+                    if f["action"] == "copy" {
+                        // The host may be cut: copy only.
+                        assert!(hit.may_be_cut);
+                        assert_eq!(hit.actions, [TextAction::CopyLink]);
+                        continue;
+                    }
+                    let action = if f["action"] == "forward" {
+                        *forwarded += 1;
+                        assert_eq!(
+                            hit.forward,
+                            Some(ForwardEndpoint {
+                                host: "localhost".into(),
+                                port: 5173
+                            })
+                        );
+                        TextAction::ForwardOpen
+                    } else {
+                        *opened += 1;
+                        TextAction::Open
+                    };
+                    assert_eq!(hit.actions, [action, TextAction::CopyLink]);
+                } else if let Some(path) =
+                    f["path"].as_str().filter(|_| (start..end).contains(&point))
+                {
+                    let abs = path.starts_with('/');
+                    assert_eq!(
+                        hit.entity,
+                        if abs {
+                            TextEntity::AbsolutePath
+                        } else {
+                            TextEntity::RelativePath
+                        }
+                    );
+                    assert_eq!(hit.copy_text, f["copy"].as_str().unwrap_or(path));
+                    assert_eq!(
+                        hit.path,
+                        Some(PathTarget {
+                            spelling: path.into(),
+                            line: f["line"].as_u64().map(|n| n as u32),
+                            column: f["column"].as_u64().map(|n| n as u32),
+                            resolved: abs.then(|| path.into()),
                         })
                     );
-                    TextAction::ForwardOpen
-                } else {
-                    opened += 1;
-                    TextAction::Open
-                };
-                assert_eq!(hit.actions, [action, TextAction::CopyLink]);
-            } else if let Some(path) = f["path"].as_str().filter(|_| (start..end).contains(&point))
-            {
-                let abs = path.starts_with('/');
-                assert_eq!(
-                    hit.entity,
+                    let first = hit.spans.first().unwrap();
+                    let last = hit.spans.last().unwrap();
+                    assert_eq!(
+                        (
+                            first.row * cols + first.start_col,
+                            last.row * cols + last.end_col
+                        ),
+                        (start, end)
+                    );
+                    let copy = [TextAction::Copy];
                     if abs {
-                        TextEntity::AbsolutePath
+                        assert_eq!(hit.actions, [TextAction::Preview, TextAction::Copy]);
                     } else {
-                        TextEntity::RelativePath
+                        assert_eq!(hit.actions, copy);
                     }
-                );
-                assert_eq!(hit.copy_text, f["copy"].as_str().unwrap_or(path));
-                assert_eq!(
-                    hit.path,
-                    Some(PathTarget {
-                        spelling: path.into(),
-                        line: f["line"].as_u64().map(|n| n as u32),
-                        column: f["column"].as_u64().map(|n| n as u32),
-                        resolved: abs.then(|| path.into()),
-                    })
-                );
-                let first = hit.spans.first().unwrap();
-                let last = hit.spans.last().unwrap();
-                assert_eq!(
-                    (
-                        first.row * cols + first.start_col,
-                        last.row * cols + last.end_col
-                    ),
-                    (start, end)
-                );
-                let copy = [TextAction::Copy];
-                if abs {
-                    assert_eq!(hit.actions, [TextAction::Preview, TextAction::Copy]);
+                    assert_eq!(
+                        recognize_selection(
+                            s,
+                            SelectionCaps {
+                                can_open: true,
+                                can_forward: true,
+                                can_sftp: false
+                            }
+                        )
+                        .unwrap()
+                        .actions,
+                        copy
+                    );
                 } else {
-                    assert_eq!(hit.actions, copy);
+                    assert_eq!(hit.entity, TextEntity::Text);
+                    let expected: &[TextAction] =
+                        if hit.copy_text.chars().all(char::is_whitespace) {
+                            &[TextAction::Paste]
+                        } else {
+                            &[TextAction::Copy, TextAction::Paste]
+                        };
+                    assert_eq!(
+                        hit.actions, expected,
+                        "unexpected action at {point} in {file:?}"
+                    );
                 }
-                assert_eq!(
-                    recognize_selection(
-                        &s,
-                        SelectionCaps {
-                            can_open: true,
-                            can_forward: true,
-                            can_sftp: false
-                        }
-                    )
-                    .unwrap()
-                    .actions,
-                    copy
-                );
-            } else {
-                assert_eq!(hit.entity, TextEntity::Text);
-                let expected: &[TextAction] = if hit.copy_text.chars().all(char::is_whitespace) {
-                    &[TextAction::Paste]
-                } else {
-                    &[TextAction::Copy, TextAction::Paste]
-                };
-                assert_eq!(
-                    hit.actions, expected,
-                    "unexpected action at {point} in {file:?}"
-                );
             }
-        }
-    }
+        },
+        |total, part| {
+            total.0 += part.0;
+            total.1 += part.1;
+        },
+    );
     assert!(opened > 0 && forwarded > 0);
 }
 
