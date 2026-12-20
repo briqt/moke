@@ -30,6 +30,10 @@ pub struct Chunk {
     pub size_due: bool,
 }
 pub enum Received {
+    /// Ordered presentation, independent of link replies and view frames.
+    Paint(crate::udp::Offer),
+    /// No further writes. The reader still owns the tail of the screen.
+    Draining,
     Output(Chunk),
     /// `exit` is the exit status of the remote command. `client` is the exit
     /// status of a local client that drew the output, negative for a signal.
@@ -63,6 +67,9 @@ pub trait Link: Send + Sync + 'static {
     /// Minimum spacing within a run of ordinary window changes.
     fn resize_interval(&self) -> Duration {
         Duration::from_millis(100)
+    }
+    fn presentation(&self) -> Option<crate::udp::Control> {
+        None
     }
     fn close(&self);
 }

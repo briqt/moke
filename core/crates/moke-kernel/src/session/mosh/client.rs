@@ -9,12 +9,10 @@ use crate::session::Io;
 use moke_ssh::Pty;
 use std::sync::Arc;
 
-pub(crate) struct Endpoint {
-    pub(crate) host: String,
-    pub(crate) port: u16,
-}
+pub(crate) type Endpoint = std::net::SocketAddr;
 pub(crate) struct Launch {
     pub(crate) endpoint: Endpoint,
+    pub(super) setup: Option<super::native::Setup>,
     pub(crate) key: MoshKey,
     pub(crate) size: Pty,
 }
@@ -22,6 +20,7 @@ pub(crate) struct Launch {
 pub(crate) enum ClientEvent {
     /// What the client drew.
     Output(Vec<u8>),
+    Presentation(crate::udp::Event),
     /// Exactly once and last, after all output. Negative values are signals.
     Exited(i32),
 }
@@ -63,7 +62,10 @@ impl Drop for Reclaim {
 pub(crate) trait Client: Send + Sync + 'static {
     fn next(self: Arc<Self>) -> Io<Result<ClientEvent, ClientError>>;
     fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>>;
-    fn resize(&self, size: Pty) -> Result<(), ClientError>;
+    fn resize(self: Arc<Self>, size: Pty) -> Io<Result<(), ClientError>>;
+    fn presentation(&self) -> Option<crate::udp::Control> {
+        None
+    }
     fn quit(&self);
 }
 
@@ -71,5 +73,8 @@ pub(crate) trait Client: Send + Sync + 'static {
 /// Dropping the future abandons the launch; resources it produced are still
 /// reclaimed before `reclaim` is released.
 pub(crate) trait Launcher: Send + Sync + 'static {
+    fn in_process(&self) -> bool {
+        false
+    }
     fn launch(&self, launch: Launch, reclaim: Reclaim) -> Io<Result<Arc<dyn Client>, ClientError>>;
 }

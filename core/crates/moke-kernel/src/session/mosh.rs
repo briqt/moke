@@ -7,6 +7,8 @@ mod client;
 mod guard;
 #[cfg(all(test, unix))]
 mod it;
+#[cfg_attr(not(test), allow(dead_code))]
+mod native;
 #[cfg(unix)]
 mod pty;
 mod remote;
@@ -16,7 +18,7 @@ mod tests;
 
 use super::*;
 use crate::platform::{Child, DialApproval, Progress};
-use client::{ClientEvent, Endpoint, Launch, Launcher, Lifecycle, Reclaim};
+use client::{ClientEvent, Launch, Launcher, Lifecycle, Reclaim};
 use guard::{Effect, Event, Guard};
 use moke_domain::{RouteNetworkConfig, tmux_capability, tmux_machine::TmuxReady, tmux_plan};
 use moke_ssh::{ConnectOptions, ExecOutcome, IoKind, SshConnect};
@@ -61,6 +63,14 @@ const OPENINGS: usize = 8;
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Hooks {
+    pub(crate) trace: Arc<crate::udp::Trace>,
+    pub(crate) draining: std::sync::atomic::AtomicBool,
+    pub(crate) tail: Option<Gate>,
+    pub(crate) late: Option<watch::Sender<bool>>,
+    pub(crate) fail_after_open: bool,
+    pub(crate) spawned: std::sync::atomic::AtomicUsize,
+    pub(crate) exited: std::sync::atomic::AtomicUsize,
+    pub(crate) reclaimed: std::sync::atomic::AtomicUsize,
     pub(crate) before_commit: Option<Gate>,
     pub(crate) after_commit: Option<Gate>,
     /// Runs before the bootstrap command, like a slow login shell.
@@ -100,6 +110,10 @@ struct Cell {
     guard: Mutex<Guard>,
     work: mpsc::UnboundedSender<Effect>,
     relay: Mutex<Option<Child>>,
+    local_relay: Mutex<Option<Arc<crate::network::RelayLease>>>,
+    guard_root: OperationId,
+    #[cfg(test)]
+    hooks: Arc<Hooks>,
     /// Where the background budget of the bootstrap ends.
     budget: Mutex<Option<tokio::time::Instant>>,
 }
@@ -112,11 +126,18 @@ impl Cell {
     }
 }
 impl Lifecycle for Cell {
-    fn spawned(&self) {}
+    fn spawned(&self) {
+        #[cfg(test)]
+        Hooks::count(&self.hooks.spawned);
+    }
     fn exited(&self, status: i32) {
+        #[cfg(test)]
+        Hooks::count(&self.hooks.exited);
         self.report(Event::Exited(status));
     }
     fn reclaimed(&self) {
+        #[cfg(test)]
+        Hooks::count(&self.hooks.reclaimed);
         self.report(Event::Reclaimed);
     }
 }
@@ -265,6 +286,10 @@ impl Port {
             guard: Mutex::default(),
             work,
             relay: Mutex::new(None),
+            local_relay: Mutex::new(None),
+            guard_root: guard,
+            #[cfg(test)]
+            hooks: hooks.clone(),
             budget: Mutex::new(None),
         });
         let dialer = |root| Dialer {
@@ -364,6 +389,12 @@ async fn settle(
     slot.close();
     // The relay request keeps its own slot until the host confirms closing it.
     drop(cell.relay.lock().unwrap().take());
+    let lease = cell.local_relay.lock().unwrap().take();
+    if lease.is_some() {
+        drop(lease);
+        port.network.seal_holder(op);
+        while !port.network.settled(op, Duration::from_secs(30)).await {}
+    }
     let _ = port
         .dispatch(move |l, _| l.close(op, Outcome::Succeeded))
         .await;
@@ -415,6 +446,7 @@ async fn conclude<R, C>(
     capture: impl FnOnce(String, tokio::time::Instant) -> C,
     instance: &str,
     waiting: &mut Option<oneshot::Sender<Booted>>,
+    #[cfg(test)] late: Option<&watch::Sender<bool>>,
 ) -> (Booted, Option<remote::Identity>, tokio::time::Instant)
 where
     R: Future<Output = Result<Option<(Booted, Option<i32>)>, SshError>>,
@@ -429,6 +461,8 @@ where
             if let Some(reply) = waiting.take() {
                 let _ = reply.send(Booted::Timeout);
             }
+            #[cfg(test)]
+            if let Some(signal) = late {signal.send_replace(true);}
             run.await
         }
     };
@@ -512,32 +546,44 @@ impl Start {
         let target = platform.target.clone();
         let mut address = ssh::address(&target.host)?;
         // Through a network without a jump host, datagrams take a relay.
+        let mut setup = if launcher.in_process() {
+            Some(native::Setup::new(platform.clone(), self.hooks.clone()).await?)
+        } else {
+            None
+        };
         let mut relay = None;
         if let (Some(network), None) = (&target.network, &target.jump) {
             notice(text.via_network.clone()).await?;
-            let mut destination = address.host.clone();
-            if matches!(network.config, RouteNetworkConfig::Tailscale { .. }) {
-                // The server binds to the address the bootstrap reached, so
-                // the relay and every later connection use the same one.
-                let HostAnswer::Resolved { address: literal } =
-                    platform.ask(HostRequest::Resolve).await?
-                else {
+            if let Some(setup) = &mut setup {
+                if let Some(literal) = setup.open(&self.cell, &address.host, address.port).await? {
+                    address.host = literal.clone();
+                    *self.dial.lock().unwrap() = Some(literal);
+                }
+            } else {
+                let mut destination = address.host.clone();
+                if matches!(network.config, RouteNetworkConfig::Tailscale { .. }) {
+                    // The server binds to the address the bootstrap reached, so
+                    // the relay and every later connection use the same one.
+                    let HostAnswer::Resolved { address: literal } =
+                        platform.ask(HostRequest::Resolve).await?
+                    else {
+                        return Err(SshError::Callback.into());
+                    };
+                    address.host = literal.clone();
+                    destination = literal.clone();
+                    *self.dial.lock().unwrap() = Some(literal);
+                }
+                let (answer, child) = platform
+                    .exchange(HostRequest::RelayOpen {
+                        target: destination,
+                    })
+                    .await?;
+                let HostAnswer::Relay { resource, port } = answer else {
                     return Err(SshError::Callback.into());
                 };
-                address.host = literal.clone();
-                destination = literal.clone();
-                *self.dial.lock().unwrap() = Some(literal);
+                *self.cell.relay.lock().unwrap() = Some(child);
+                relay = Some((resource, port));
             }
-            let (answer, child) = platform
-                .exchange(HostRequest::RelayOpen {
-                    target: destination,
-                })
-                .await?;
-            let HostAnswer::Relay { resource, port } = answer else {
-                return Err(SshError::Callback.into());
-            };
-            *self.cell.relay.lock().unwrap() = Some(child);
-            relay = Some((resource, port));
         }
         notice(text.bootstrapping.clone()).await?;
         let connect = SshConnect::with_provider(
@@ -554,10 +600,14 @@ impl Start {
         // The client takes only a numeric address. Directly, it is the one
         // this connection reached, which the server binds to; through a jump
         // host, the target as this device resolves it, before anything runs.
-        let datagrams = match (&relay, route.direct_peer()) {
-            (Some(_), _) => None,
-            (None, Some(peer)) => Some(numeric(peer)),
-            (None, None) => Some(resolve(&address.host, address.port).await?),
+        let datagrams = if let Some((_, port)) = relay {
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
+        } else if let Some(port) = setup.as_ref().and_then(native::Setup::port) {
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
+        } else if let Some(peer) = route.direct_peer() {
+            peer
+        } else {
+            resolve(&address.host, address.port).await?
         };
         let override_command = self.options.startup.as_ref().filter(|s| !s.trim().is_empty());
         let original = override_command.cloned().or(startup);
@@ -626,6 +676,8 @@ impl Start {
             }
             let mut waiting = Some(reply);
             let on = &route;
+            #[cfg(test)]
+            let late = hooks.late.clone();
             let (result, identity, budget) = conclude(
                 |limit| channel.run_sensitive(&script, limit, finished),
                 move |capture, by| async move {
@@ -635,6 +687,8 @@ impl Start {
                 },
                 &instance,
                 &mut waiting,
+                #[cfg(test)]
+                late.as_ref(),
             )
             .await;
             *cell.budget.lock().unwrap() = Some(budget);
@@ -660,7 +714,9 @@ impl Start {
                 return Err(failed("MoshUnparsed", text.unparsed("", status)).await);
             }
         };
-        if let Some((resource, _)) = relay {
+        if let Some(setup) = &mut setup {
+            setup.start(server.port).await?;
+        } else if let Some((resource, _)) = relay {
             platform
                 .ask(HostRequest::RelayStart {
                     resource,
@@ -669,20 +725,19 @@ impl Start {
                 })
                 .await?;
         }
-        notice(text.client_starting.replace("{port}", &server.port.to_string())).await?;
-        let endpoint = match relay {
-            Some((_, port)) => Endpoint {
-                host: "127.0.0.1".into(),
-                port,
-            },
-            None => Endpoint {
-                host: datagrams.ok_or(SshError::Callback)?,
-                port: server.port,
-            },
-        };
+        notice(
+            text.client_starting
+                .replace("{port}", &server.port.to_string()),
+        )
+        .await?;
+        let mut endpoint = datagrams;
+        if relay.is_none() && setup.as_ref().and_then(native::Setup::port).is_none() {
+            endpoint.set_port(server.port);
+        }
         self.cell.report(Event::Launching);
         let launch = Launch {
             endpoint,
+            setup,
             key: server.key,
             size: pty(*size.borrow()),
         };
@@ -731,7 +786,7 @@ fn numeric(addr: SocketAddr) -> String {
 
 /// An address this device resolves `host` to, as the client takes it. IPv4
 /// comes first, as mosh itself prefers by default.
-async fn resolve(host: &str, port: u16) -> Result<String, SshError> {
+async fn resolve(host: &str, port: u16) -> Result<SocketAddr, SshError> {
     let unknown = SshError::Io {
         kind: IoKind::UnknownHost,
     };
@@ -741,7 +796,7 @@ async fn resolve(host: &str, port: u16) -> Result<String, SshError> {
     };
     let addrs: Vec<SocketAddr> = addrs.collect();
     let first = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first());
-    first.copied().map(numeric).ok_or(unknown)
+    first.copied().ok_or(unknown)
 }
 
 /// The link the session sees: drawn output, input, sizes and one exit.
@@ -749,9 +804,26 @@ struct Mosh {
     client: Arc<dyn client::Client>,
 }
 impl Link for Mosh {
+    fn presentation(&self) -> Option<crate::udp::Control> {
+        self.client.presentation()
+    }
     fn read(self: Arc<Self>) -> Io<Result<Received, SshError>> {
         Box::pin(async move {
             match self.client.clone().next().await {
+                Ok(ClientEvent::Presentation(crate::udp::Event::Draining)) => {
+                    Ok(Received::Draining)
+                }
+                Ok(ClientEvent::Presentation(crate::udp::Event::Paint(offer))) => {
+                    Ok(Received::Paint(offer))
+                }
+                Ok(ClientEvent::Presentation(crate::udp::Event::Ended(result))) => result
+                    .map(|_| Received::Ended {
+                        exit: None,
+                        client: Some(0),
+                    })
+                    .map_err(|_| SshError::Io {
+                        kind: IoKind::Other,
+                    }),
                 Ok(ClientEvent::Output(display)) => Ok(Received::Output(Chunk {
                     display,
                     ..Chunk::default()
@@ -772,6 +844,9 @@ impl Link for Mosh {
     fn write(self: Arc<Self>, item: Write) -> Io<Result<(), WriteError>> {
         Box::pin(async move {
             match item {
+                Write::Wire(_) if self.client.presentation().is_some() => {
+                    Err(WriteError::Recoverable)
+                }
                 Write::Data(bytes, _) | Write::Wire(bytes) => {
                     self.client.clone().send(bytes).await.map_err(|_| {
                         WriteError::Fatal(SshError::Io {
@@ -782,7 +857,9 @@ impl Link for Mosh {
                 // A size the client could not apply does not stop input.
                 Write::Resize { size, .. } => self
                     .client
+                    .clone()
                     .resize(size)
+                    .await
                     .map_err(|_| WriteError::Recoverable),
             }
         })

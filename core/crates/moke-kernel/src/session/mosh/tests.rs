@@ -126,11 +126,20 @@ fn the_client_gets_a_numeric_address_it_accepts() {
 
 #[tokio::test]
 async fn a_target_behind_a_jump_host_resolves_on_this_device() {
-    use super::resolve;
-    assert_eq!(resolve("192.0.2.7", 22).await.unwrap(), "192.0.2.7");
-    assert_eq!(resolve("2001:db8::1", 22).await.unwrap(), "2001:db8::1");
+    use super::{numeric, resolve};
+    assert_eq!(
+        numeric(resolve("192.0.2.7", 22).await.unwrap()),
+        "192.0.2.7"
+    );
+    assert_eq!(
+        numeric(resolve("2001:db8::1", 22).await.unwrap()),
+        "2001:db8::1"
+    );
     // IPv4, also where the system lists IPv6 first.
-    assert_eq!(resolve("localhost", 22).await.unwrap(), "127.0.0.1");
+    assert_eq!(
+        numeric(resolve("localhost", 22).await.unwrap()),
+        "127.0.0.1"
+    );
 }
 
 #[test]
@@ -483,8 +492,14 @@ mod bootstrap {
                 "__MOKE_MOSH_INSTANCE_V1__|{PID}|1000|{BOOT}|4567|{NONCE}\n"
             ))
         };
-        let (result, identity, budget) =
-            conclude(|limit| channel(start, limit), capture, NONCE, &mut waiting).await;
+        let (result, identity, budget) = conclude(
+            |limit| channel(start, limit),
+            capture,
+            NONCE,
+            &mut waiting,
+            None,
+        )
+        .await;
         let ended = begin.elapsed();
         // A reply left to the caller goes after the proof; here nobody sends it.
         drop(waiting);
@@ -688,10 +703,8 @@ mod process {
     }
     fn launch() -> Launch {
         Launch {
-            endpoint: Endpoint {
-                host: "127.0.0.1".into(),
-                port: 1,
-            },
+            endpoint: "127.0.0.1:1".parse::<Endpoint>().unwrap(),
+            setup: None,
             key: super::super::remote::parse_connect("MOSH CONNECT 1 AAAAAAAAAAAAAAAAAAAAAA")
                 .unwrap()
                 .key,
@@ -746,6 +759,7 @@ mod process {
         let mut outputs = 0;
         loop {
             match output(status.subscribe(), always()).await.unwrap() {
+                ClientEvent::Presentation(_) => unreachable!(),
                 ClientEvent::Output(_) => {
                     outputs += 1;
                     assert!(outputs <= 8, "the exit never came");
@@ -789,6 +803,7 @@ mod process {
         let code = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 match client.clone().next().await.unwrap() {
+                    ClientEvent::Presentation(_) => unreachable!(),
                     ClientEvent::Output(bytes) => {
                         assert!(bytes.iter().all(|b| *b == b'x'));
                         total += bytes.len();
@@ -847,6 +862,7 @@ mod process {
         let mut shown = Vec::new();
         while !shown.contains(&b'R') {
             match client.clone().next().await.unwrap() {
+                ClientEvent::Presentation(_) => unreachable!(),
                 ClientEvent::Output(bytes) => shown.extend(bytes),
                 ClientEvent::Exited(code) => panic!("the child exited with {code}"),
             }
@@ -863,7 +879,7 @@ mod process {
             px: 800,
             py: 480,
         };
-        assert!(client.resize(size).is_err());
+        assert!(client.clone().resize(size).await.is_err());
         client.quit();
         client.quit();
         // Nobody reads, yet the exit still reaches the owner.
@@ -1333,9 +1349,10 @@ mod approval {
                         continue;
                     };
                     let (seen_as, answer) = match request {
-                        HostRequest::Authenticate { .. } => {
-                            (("authenticate", Some(id.owner.serial)), HostAnswer::Approval)
-                        }
+                        HostRequest::Authenticate { .. } => (
+                            ("authenticate", Some(id.owner.serial)),
+                            HostAnswer::Approval,
+                        ),
                         HostRequest::Authenticated { approval } => {
                             (("authenticated", approval), HostAnswer::Done)
                         }
@@ -1531,7 +1548,12 @@ mod approval {
             });
             let waiting = next_turn();
             record
-                .wait_for(|r| r.iter().filter(|s| *s == &("authenticated", Some(b))).count() == 2)
+                .wait_for(|r| {
+                    r.iter()
+                        .filter(|s| *s == &("authenticated", Some(b)))
+                        .count()
+                        == 2
+                })
                 .await
                 .unwrap();
             hold.send_replace(false);

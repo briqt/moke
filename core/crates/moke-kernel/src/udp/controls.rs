@@ -97,6 +97,10 @@ pub struct Refresh {
 }
 
 impl Refresh {
+    pub(crate) async fn cancelled(&mut self) {
+        self.reply.closed().await;
+    }
+
     pub fn finish(self, usable: bool) {
         let _ = self.reply.send(usable);
     }

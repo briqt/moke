@@ -200,8 +200,12 @@ finally:
 
 /// Prints one identity record for a verified server. Never signals it.
 pub(crate) fn capture_command(pid: i32, nonce: &str) -> Option<String> {
-    (pid > 1 && hex(nonce, 32))
-        .then(|| python(&format!("{WITNESS}\n{CAPTURE}"), &[pid.to_string(), nonce.into()]))
+    (pid > 1 && hex(nonce, 32)).then(|| {
+        python(
+            &format!("{WITNESS}\n{CAPTURE}"),
+            &[pid.to_string(), nonce.into()],
+        )
+    })
 }
 
 /// Terminates only the exact server the identity names.

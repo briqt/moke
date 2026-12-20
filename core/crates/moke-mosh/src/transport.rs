@@ -69,7 +69,7 @@ pub struct Transport {
     cipher: Ocb3<Aes128>,
     next: u64,
     blocks: u64,
-    group: u64,
+    pub(crate) group: u64,
     mtu: usize,
     replay: Window,
     groups: VecDeque<Group>,

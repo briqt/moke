@@ -1390,3 +1390,44 @@ async fn an_attachment_insert_is_decided_once_at_the_ordered_entry() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn draining_stops_a_held_writer_and_rejects_the_queued_insert() {
+    bounded(async {
+        let port = port();
+        let fake = Fake::new();
+        fake.hold(true);
+        let session = open(&port, op(1), fake.connector()).await;
+        until(&port, op(1), ready(op(1))).await;
+        fake.wait_writes(1).await;
+        let (tx, rx) = oneshot::channel();
+        session
+            .turn(move |d| {
+                d.insert = Some(tx);
+                assert_eq!(
+                    d.input(Input::Bytes(vec![30, b'.']), Source::Submit),
+                    InputResult::Accepted
+                );
+            })
+            .await
+            .unwrap();
+        fake.push(Ok(Received::Draining));
+        assert_eq!(rx.await.unwrap(), InputResult::Closed);
+        session
+            .turn(|d| {
+                assert_eq!(d.stage, Stage::Draining);
+                assert_eq!(
+                    d.input(Input::Bytes(vec![1]), Source::User),
+                    InputResult::Closed
+                );
+                assert!(d.access.is_none() && d.ready.is_none());
+            })
+            .await
+            .unwrap();
+        fake.end(None);
+        until(&port, op(1), terminal(op(1))).await;
+        assert_eq!(fake.writes().len(), 1);
+        finish(&port, op(1), &session).await;
+    })
+    .await;
+}

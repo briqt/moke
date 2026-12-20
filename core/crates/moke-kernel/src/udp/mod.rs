@@ -82,7 +82,17 @@ struct Display {
     retry: Option<(u64, u64)>,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Trace {
+    pub sent: std::sync::atomic::AtomicUsize,
+    pub received: std::sync::atomic::AtomicUsize,
+    pub group: std::sync::Mutex<Option<(u64, Vec<u64>)>>,
+}
+
 pub struct Driver {
+    #[cfg(test)]
+    trace: Option<Arc<Trace>>,
     ports: Ports,
     clock: Arc<dyn Clock>,
     peer: Peer,
@@ -102,6 +112,11 @@ pub struct Driver {
 }
 
 impl Driver {
+    #[cfg(test)]
+    pub(crate) fn observed(mut self, trace: Arc<Trace>) -> Self {
+        self.trace = Some(trace);
+        self
+    }
     pub async fn open(config: Config, pools: &Pools) -> Result<(Self, Client), Error> {
         let owner = Owner::default();
         let permit = tokio::time::timeout(Duration::from_secs(10), cpu::acquire(pools, &owner))
@@ -136,6 +151,8 @@ impl Driver {
         Ok((
             Self {
                 ports,
+                #[cfg(test)]
+                trace: None,
                 clock: config.clock,
                 peer,
                 sockets: Some(sockets),
@@ -296,6 +313,20 @@ impl Driver {
             getrandom::getrandom(&mut padding).map_err(|_| Error::Closed)?;
             let len = usize::from(padding[16]) % 17;
             if let Some(packets) = self.peer.poll(now, &padding[..len])? {
+                #[cfg(test)]
+                if let Some(trace) = &self.trace
+                    && packets.len() > 1
+                {
+                    let ids = packets
+                        .iter()
+                        .map(|p| u64::from_be_bytes(p[..8].try_into().unwrap()))
+                        .collect();
+                    trace
+                        .group
+                        .lock()
+                        .unwrap()
+                        .get_or_insert((self.peer.last_group(), ids));
+                }
                 self.batch = Some(Batch {
                     packets: packets.into(),
                     until: now.runnable.saturating_add(100),
@@ -325,6 +356,12 @@ impl Driver {
             };
             let result = match sockets.current.try_send_to(wire, sockets.target) {
                 Ok(n) if n == wire.len() => {
+                    #[cfg(test)]
+                    if let Some(trace) = &self.trace {
+                        trace
+                            .sent
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     batch.packets.pop_front();
                     if !batch.packets.is_empty() {
                         continue;
@@ -474,6 +511,12 @@ impl Driver {
             self.peer
                 .collect(now, current && !self.blocked(), visibility, &buf[..len])
         {
+            #[cfg(test)]
+            if let Some(trace) = &self.trace {
+                trace
+                    .received
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             self.assembly = Some((group, sockets.generation));
         }
     }
@@ -541,6 +584,9 @@ impl Driver {
             if self.peer.phase() != Phase::Active && self.ports.draining.is_some() {
                 self.abandon_batch(now);
                 self.write = None;
+                if let Some(backend) = &mut self.backend {
+                    backend.pending = None;
+                }
                 self.ports.drain();
             }
             let status = self.peer.status(now);

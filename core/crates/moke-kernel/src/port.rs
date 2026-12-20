@@ -33,6 +33,8 @@ pub struct Port {
     #[cfg(feature = "vt")]
     pub(crate) effects: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "vt")]
+    pub(crate) screen_budget: moke_vt::replica::Budget,
+    #[cfg(feature = "vt")]
     pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
     pub(crate) default_control: Arc<std::sync::OnceLock<String>>,
     pub(crate) store_hub: Arc<std::sync::Mutex<std::sync::Weak<std::sync::Mutex<moke_domain::tmux_machine::TmuxHub>>>>,
@@ -87,6 +89,8 @@ impl Port {
             handle: handle.clone(),
             #[cfg(feature = "vt")]
             effects: Arc::new(tokio::sync::Semaphore::new(256 << 10)),
+            #[cfg(feature = "vt")]
+            screen_budget: Default::default(),
             #[cfg(feature = "vt")]
             frame_budget: Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET)),
             default_control: Default::default(),

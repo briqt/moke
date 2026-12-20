@@ -269,6 +269,11 @@ impl Peer {
         })
     }
 
+    /// Identifier of the most recently sealed datagram group.
+    pub fn last_group(&self) -> u64 {
+        self.transport.group
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }

@@ -202,13 +202,14 @@ impl Launcher for PtyLauncher {
     fn launch(&self, launch: Launch, reclaim: Reclaim) -> Io<Result<Arc<dyn Client>, ClientError>> {
         let Launch {
             endpoint,
+            setup: _,
             key,
             size,
         } = launch;
         let args = vec![
             "mosh-client".to_string(),
-            endpoint.host,
-            endpoint.port.to_string(),
+            super::numeric(endpoint),
+            endpoint.port().to_string(),
         ];
         #[cfg(test)]
         let args = match &self.hooks.script {
@@ -360,7 +361,11 @@ pub(crate) async fn output(
     let expired = async move {
         let exit = match known {
             Some(exit) => Some(exit),
-            None => waiting.wait_for(Option::is_some).await.ok().and_then(|v| *v),
+            None => waiting
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|v| *v),
         };
         match exit {
             Some(exit) => tokio::time::sleep_until(exit.drained).await,
@@ -392,20 +397,22 @@ impl Client for PtyClient {
     fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>> {
         Box::pin(async move { write(&self.master, &bytes).await })
     }
-    fn resize(&self, size: Pty) -> Result<(), ClientError> {
-        #[cfg(test)]
-        if self.hooks.fail_resize.swap(false, Ordering::AcqRel) {
-            return Err(ClientError("injected".into()));
-        }
-        let cell = |total: u32, count: u32| (total / count.max(1)) as i32;
-        moke_pty::set_window_size(
-            self.master.fd.get_ref().as_raw_fd(),
-            size.rows as i32,
-            size.cols as i32,
-            cell(size.px, size.cols),
-            cell(size.py, size.rows),
-        )
-        .map_err(|e| ClientError(e.to_string()))
+    fn resize(self: Arc<Self>, size: Pty) -> Io<Result<(), ClientError>> {
+        Box::pin(async move {
+            #[cfg(test)]
+            if self.hooks.fail_resize.swap(false, Ordering::AcqRel) {
+                return Err(ClientError("injected".into()));
+            }
+            let cell = |total: u32, count: u32| (total / count.max(1)) as i32;
+            moke_pty::set_window_size(
+                self.master.fd.get_ref().as_raw_fd(),
+                size.rows as i32,
+                size.cols as i32,
+                cell(size.px, size.cols),
+                cell(size.py, size.rows),
+            )
+            .map_err(|e| ClientError(e.to_string()))
+        })
     }
     fn quit(&self) {
         if self.quitting.swap(true, Ordering::AcqRel) {

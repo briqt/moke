@@ -156,6 +156,9 @@ pub struct Display {
     #[cfg(test)]
     pub(super) before_claim: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub(super) established: bool,
+    pub(super) presentation: Option<crate::udp::Control>,
+    layout_epoch: u64,
+    deferred_size: Option<Size>,
     pub(super) access: Option<super::borrow::Access>,
     pub(super) extension: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pub(crate) terminal: Terminal,
@@ -204,6 +207,9 @@ impl Display {
             #[cfg(test)]
             before_claim: None,
             established: false,
+            presentation: None,
+            layout_epoch: 1,
+            deferred_size: None,
             access: None,
             extension: None,
             root: spec.id.clone(),
@@ -296,9 +302,15 @@ impl Display {
         }
     }
     pub(super) fn apply(&mut self, m: Mutation) -> moke_vt::Result<()> {
+        self.mutate(m, true)
+    }
+
+    fn mutate(&mut self, m: Mutation, replies: bool) -> moke_vt::Result<()> {
         let mut update = self.terminal.apply_mutation(self.root.clone(), m)?;
         for event in update.events.drain(..) {
-            self.event(event);
+            if replies || !matches!(event.effect, EngineEffect::Reply(_)) {
+                self.event(event);
+            }
         }
         self.queue
             .invalidate_scroll(self.token, update.input_generation);
@@ -313,6 +325,64 @@ impl Display {
             visibility_epoch: self.context.epoch,
         })
     }
+    fn layout(&self) -> moke_vt::replica::Layout {
+        moke_vt::replica::Layout {
+            cols: self.size.cols,
+            rows: self.size.rows,
+            epoch: self.layout_epoch,
+        }
+    }
+
+    fn visible(&self) -> Option<u64> {
+        self.context.visible.then_some(self.context.epoch as u64)
+    }
+
+    pub(super) fn publish_view(&self) {
+        if let Some(control) = &self.presentation {
+            control.view(self.layout(), self.visible());
+        }
+    }
+
+    /// A rendered batch is local display output, never a source of wire replies.
+    fn render(&mut self, bytes: Vec<u8>, visible: Option<u64>) -> moke_vt::Result<()> {
+        self.mutate(
+            Mutation::Feed {
+                bytes,
+                visible: visible.is_some(),
+                visibility_epoch: self.context.epoch,
+            },
+            false,
+        )
+    }
+
+    pub(super) fn paint(&mut self, offer: crate::udp::Offer) -> moke_vt::Result<()> {
+        offer.present(self.layout(), self.visible(), |delivery| {
+            if let Some(title) = delivery.title {
+                self.title = title.text.chars().take(1024).collect();
+            }
+            if delivery.missed.is_some() {
+                self.effects.miss(*self.changed.borrow() + 1);
+            }
+            self.render(delivery.bytes, delivery.visibility)
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn enter_drawn_mode(&mut self) -> moke_vt::Result<()> {
+        self.publish_view();
+        self.render(b"\x1b[?1h".to_vec(), None)
+    }
+
+    pub(super) fn leave_drawn_mode(&mut self) -> moke_vt::Result<()> {
+        // Resetting the scrolling region homes the cursor. Save it first,
+        // then clear the restored pen without clearing text or history.
+        self.render(b"\x1b7\x1b[r\x1b8\x1b[0m\x1b[?9;1000;1002;1003;1005;1006;1015;1016l\x1b[?1;66;1004;2004;5l\x1b>\x1b[?25h".to_vec(), None)?;
+        if let Some(size) = self.deferred_size.take() {
+            self.control(Mutation::Resize { size, anchor: None })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn local(&mut self, text: &str) -> moke_vt::Result<()> {
         if !text.is_empty() {
             self.feed(format!("\r\n{text}\r\n").into_bytes())?;
@@ -332,6 +402,9 @@ impl Display {
             let _ = receipt.send(InputResult::Stale);
         }
         self.context = context;
+        if visibility {
+            self.publish_view();
+        }
         self.token = token;
         self.queue
             .invalidate_scroll(token, self.update.input_generation);
@@ -342,6 +415,12 @@ impl Display {
     }
     pub fn control(&mut self, m: Mutation) -> moke_vt::Result<Option<moke_vt::Point>> {
         match m {
+            Mutation::Resize { size, .. }
+                if self.stage == Stage::Draining && self.presentation.is_some() =>
+            {
+                self.deferred_size = Some(size);
+                return Ok(None);
+            }
             Mutation::Resize { size, anchor } => {
                 let anchor = anchor.filter(|p| {
                     p.col < self.size.cols
@@ -349,11 +428,18 @@ impl Display {
                 });
                 self.apply(Mutation::Resize { size, anchor })?;
                 self.size = size;
+                self.layout_epoch += 1;
+                self.publish_view();
                 if self.stage == Stage::Ready {
                     self.queue.resize(pty(size), false);
                 }
             }
-            Mutation::Reset | Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,
+            Mutation::Reset => {
+                self.apply(m)?;
+                self.layout_epoch += 1;
+                self.publish_view();
+            }
+            Mutation::Palette(_) | Mutation::CursorStyle(_) => self.apply(m)?,
             _ => return Err(moke_vt::Error::Bounds),
         }
         Ok(self.update.anchor)
@@ -399,7 +485,7 @@ impl Display {
     }
     pub fn input(&mut self, input: Input, source: Source) -> InputResult {
         if self.stage != Stage::Ready {
-            return if self.stage.terminal() {
+            return if self.stage.terminal() || self.stage == Stage::Draining {
                 InputResult::Closed
             } else {
                 InputResult::NotReady

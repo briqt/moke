@@ -122,6 +122,7 @@ pub enum Rejection {
 pub const ACQUIRE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One pool and the owners of the workers that hold its permits.
+#[derive(Clone)]
 struct Pool {
     permits: Arc<Semaphore>,
     capacity: usize,
@@ -204,6 +205,7 @@ impl Cleanup {
     }
 }
 
+#[derive(Clone)]
 pub struct Pools {
     handle: Handle,
     cpu: Pool,

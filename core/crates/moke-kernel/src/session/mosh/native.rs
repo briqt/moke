@@ -1,0 +1,383 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Datagram client and lease owner. No display operation owns the driver.
+use super::{
+    Cell, Hooks, HostAnswer, HostRequest, Platform, Session, SshError,
+    client::{Client, ClientError, ClientEvent, Launch, Launcher, Reclaim},
+};
+use crate::{
+    executor::Pools,
+    identity::{SessionNetworkEpoch, current_route},
+    network::{Binding, Boxed, Grant, Holder, HolderKind, RelayLease, Review, bridge::RelayAuth},
+    session::Io,
+    udp,
+};
+use moke_domain::{RouteNetworkConfig, network::codes::NetCode};
+use moke_ssh::Pty;
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use zeroize::Zeroizing;
+
+struct Route(Arc<Platform>);
+
+impl Review for Route {
+    fn review(&mut self) -> Boxed<'_, Result<Grant, NetCode>> {
+        Box::pin(async move {
+            let p = &self.0;
+            let lineage = p.port.lineage.load(Ordering::SeqCst);
+            let request = HostRequest::Route {
+                jump: false,
+                approval: None,
+            };
+            let Ok((HostAnswer::Route { target, epoch }, _)) = p.exchange(request).await else {
+                return Err(NetCode::RouteChanged);
+            };
+            if !current_route(&p.target, p.epoch, &target, SessionNetworkEpoch(epoch)) {
+                return Err(NetCode::RouteChanged);
+            }
+            let network = target.network.ok_or(NetCode::RouteChanged)?;
+            let binding = match network.config {
+                RouteNetworkConfig::Proxy {
+                    proxy_type,
+                    host,
+                    port,
+                } => {
+                    if !proxy_type.eq_ignore_ascii_case("SOCKS5") {
+                        return Err(NetCode::ProxyNoUdp);
+                    }
+                    Binding::Proxy {
+                        kind: proxy_type.to_ascii_lowercase(),
+                        host,
+                        port: port.try_into().map_err(|_| NetCode::InvalidArgument)?,
+                    }
+                }
+                RouteNetworkConfig::Tailscale { control_url } => Binding::Tailnet {
+                    control: control_url,
+                },
+                RouteNetworkConfig::InvalidControl => return Err(NetCode::InvalidArgument),
+            };
+            Ok(Grant {
+                network: network.id,
+                revision: network.revision,
+                binding,
+                epoch,
+                lineage,
+            })
+        })
+    }
+}
+
+fn dial(code: NetCode) -> SshError {
+    SshError::Dial {
+        code: code.as_str().into(),
+    }
+}
+
+pub(super) struct Setup {
+    session: Session,
+    route: Route,
+    relay: Option<Arc<RelayLease>>,
+    auth: Option<udp::LocalAuth>,
+    #[cfg(test)]
+    pub(super) hooks: Arc<Hooks>,
+}
+
+impl Setup {
+    pub(super) async fn new(platform: Arc<Platform>, _hooks: Arc<Hooks>) -> Result<Self, SshError> {
+        let session = platform
+            .port
+            .session(platform.root)
+            .await
+            .ok()
+            .flatten()
+            .ok_or(SshError::Cancelled)?;
+        Ok(Self {
+            session,
+            route: Route(platform),
+            relay: None,
+            auth: None,
+            #[cfg(test)]
+            hooks: _hooks,
+        })
+    }
+
+    pub(super) fn port(&self) -> Option<u16> {
+        self.relay.as_ref().map(|lease| lease.port)
+    }
+
+    pub(super) async fn open(
+        &mut self,
+        cell: &Cell,
+        host: &str,
+        port: u16,
+    ) -> Result<Option<String>, SshError> {
+        let net = self.route.0.port.network.clone();
+        let mut grant = self.route.review().await.map_err(dial)?;
+        let literal = if matches!(grant.binding, Binding::Tailnet { .. }) {
+            let ip = net
+                .resolve(grant, host, port, &mut self.route)
+                .await
+                .map_err(dial)?;
+            grant = self.route.review().await.map_err(dial)?;
+            Some(ip)
+        } else {
+            None
+        };
+        let session = self.session.clone();
+        let holder = Holder {
+            root: cell.guard_root,
+            kind: HolderKind::Guard,
+            revoke: Arc::new(move || {
+                if let Some(control) = session.driver.get() {
+                    control.revoke();
+                } else {
+                    session.stop();
+                }
+            }),
+        };
+        let target = literal.as_deref().unwrap_or(host);
+        let lease = Arc::new(
+            net.open_relay(holder, grant, target.to_owned(), &mut self.route)
+                .await
+                .map_err(dial)?,
+        );
+        *cell.local_relay.lock().unwrap() = Some(lease.clone());
+        self.relay = Some(lease);
+        Ok(literal)
+    }
+
+    pub(super) async fn start(&mut self, port: u16) -> Result<(), SshError> {
+        let Some(lease) = &self.relay else {
+            return Ok(());
+        };
+        let auth = udp::LocalAuth::generate().map_err(|_| SshError::Callback)?;
+        let grant = self.route.review().await.map_err(dial)?;
+        lease
+            .start_local(port, RelayAuth::new(auth.expose().to_vec()), grant.lineage)
+            .await
+            .map_err(dial)?;
+        self.auth = Some(auth);
+        Ok(())
+    }
+
+    async fn refresh(&mut self, mut requests: mpsc::Receiver<udp::Refresh>, control: udp::Control) {
+        let Some(lease) = &self.relay else { return };
+        let mut backend = 1;
+        while let Some(mut pending) = requests.recv().await {
+            let request = pending.request.id;
+            let work = async {
+                loop {
+                    let grant = self.route.review().await?;
+                    match lease.refresh_local(backend, request, grant.lineage).await {
+                        Ok(0) | Err(NetCode::Timeout | NetCode::Busy) => {
+                            // Replacement still in progress or its receipt was lost.
+                            // Only this same request may find out what happened.
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        result => break result,
+                    }
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _=pending.cancelled()=>return,
+                result=work=>result,
+            };
+            match result {
+                Ok(next) if next > backend => {
+                    backend = next;
+                    pending.finish(true);
+                }
+                Err(NetCode::RouteChanged | NetCode::Cancelled | NetCode::InvalidArgument) => {
+                    control.revoke();
+                    return;
+                }
+                _ => pending.finish(false),
+            }
+        }
+    }
+}
+
+pub(super) struct Native {
+    pub pools: Pools,
+}
+
+fn grid(size: Pty) -> moke_mosh::Grid {
+    moke_mosh::Grid {
+        cols: size.cols as u16,
+        rows: size.rows as u16,
+    }
+}
+fn unavailable() -> ClientError {
+    ClientError("datagram link unavailable".into())
+}
+
+struct Running {
+    reader: Mutex<udp::Reader>,
+    writer: Mutex<udp::Writer>,
+    control: udp::Control,
+    #[cfg(test)]
+    pub(super) hooks: Arc<Hooks>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.control.close();
+    }
+}
+
+impl Client for Running {
+    fn presentation(&self) -> Option<udp::Control> {
+        Some(self.control.clone())
+    }
+    fn next(self: Arc<Self>) -> Io<Result<ClientEvent, ClientError>> {
+        Box::pin(async move {
+            let event = self.reader.lock().await.next().await;
+            #[cfg(test)]
+            match &event {
+                udp::Event::Draining => self.hooks.draining.store(true, Ordering::Release),
+                udp::Event::Paint(_) if self.hooks.draining.load(Ordering::Acquire) => {
+                    if let Some(gate) = &self.hooks.tail {
+                        gate.pass().await;
+                    }
+                }
+                _ => {}
+            };
+            Ok(ClientEvent::Presentation(event))
+        })
+    }
+    fn send(self: Arc<Self>, bytes: Vec<u8>) -> Io<Result<(), ClientError>> {
+        Box::pin(async move {
+            self.writer
+                .lock()
+                .await
+                .send(udp::Write::Keys(Zeroizing::new(bytes)))
+                .await
+                .map_err(|_| unavailable())
+        })
+    }
+    fn resize(self: Arc<Self>, size: Pty) -> Io<Result<(), ClientError>> {
+        Box::pin(async move {
+            self.writer
+                .lock()
+                .await
+                .send(udp::Write::Resize(grid(size)))
+                .await
+                .map_err(|_| unavailable())
+        })
+    }
+    fn quit(&self) {
+        self.control.close();
+    }
+}
+
+// If the independent worker unwinds the guard still observes one abnormal exit.
+struct Exit(Option<Reclaim>);
+impl Drop for Exit {
+    fn drop(&mut self) {
+        if let Some(reclaim) = &self.0 {
+            reclaim.exited(1);
+        }
+    }
+}
+
+impl Launcher for Native {
+    fn in_process(&self) -> bool {
+        true
+    }
+    fn launch(&self, launch: Launch, reclaim: Reclaim) -> Io<Result<Arc<dyn Client>, ClientError>> {
+        let pools = self.pools.clone();
+        let (tx, rx) = oneshot::channel();
+        // Even cancellation during CPU admission must not strand an open job.
+        tokio::spawn(async move {
+            let Some(mut setup) = launch.setup else {
+                return;
+            };
+            let mut paths = setup.route.0.port.network.paths();
+            let (refresh, requests) = mpsc::channel(1);
+            let route = match (&setup.relay, setup.auth.take()) {
+                (None, None) => udp::Route::Direct(launch.endpoint),
+                (Some(lease), Some(auth)) => udp::Route::Relay {
+                    port: lease.port,
+                    auth,
+                    refresh,
+                },
+                _ => return,
+            };
+            let size = grid(launch.size);
+            let config = udp::Config {
+                route,
+                key: launch.key.0,
+                layout: moke_vt::replica::Layout {
+                    cols: size.cols,
+                    rows: size.rows,
+                    epoch: 1,
+                },
+                clock: setup.route.0.port.clock.clone(),
+                budget: setup.route.0.port.screen_budget.clone(),
+            };
+            let Ok((driver, client)) = udp::Driver::open(config, &pools).await else {
+                return;
+            };
+            let control = client.control;
+            {
+                let review = setup.session.resume.borrow();
+                if setup.session.driver.set(control.clone()).is_err() {
+                    return;
+                }
+                match review.1 {
+                    None => control.suspend(),
+                    Some(false) => control.revoke(),
+                    _ => {}
+                }
+            }
+            if setup.session.stopped() || tx.is_closed() {
+                control.revoke();
+            }
+            #[cfg(test)]
+            let driver = driver.observed(setup.hooks.trace.clone());
+            let link: Arc<dyn Client> = Arc::new(Running {
+                reader: Mutex::new(client.reader),
+                writer: Mutex::new(client.writer),
+                control: control.clone(),
+                #[cfg(test)]
+                hooks: setup.hooks.clone(),
+            });
+            reclaim.spawned();
+            let mut exit = Exit(Some(reclaim));
+            #[cfg(test)]
+            let fail = setup.hooks.fail_after_open;
+            #[cfg(not(test))]
+            let fail = false;
+            if !fail {
+                let _ = tx.send(link);
+            } else {
+                drop(link);
+                drop(tx);
+            }
+            let result = {
+                let refresh = setup.refresh(requests, control.clone());
+                let drive = driver.run(&pools);
+                tokio::pin!(drive, refresh);
+                let mut refreshing = true;
+                loop {
+                    tokio::select! {
+                        result=&mut drive=>break result,
+                        _=&mut refresh, if refreshing=>refreshing=false,
+                        changed=async{paths.as_mut().unwrap().changed().await},if paths.is_some()=>{
+                            if changed.is_err() {paths=None} else {control.path_changed()}
+                        }
+                    }
+                }
+            };
+            drop(setup);
+            let reclaim = exit.0.take().unwrap();
+            reclaim.exited(if result.is_ok() { 0 } else { 1 });
+        });
+        Box::pin(async move { rx.await.map_err(|_| unavailable()) })
+    }
+}

@@ -93,6 +93,7 @@ pub struct Session {
     stop: watch::Sender<bool>,
     updates: watch::Receiver<u64>,
     resume: watch::Sender<(u64, Option<bool>)>,
+    driver: Arc<std::sync::OnceLock<crate::udp::Control>>,
     settings: watch::Sender<Option<Setting>>,
     pub(crate) forwards: Arc<crate::forward::Registry>,
 }
@@ -105,6 +106,9 @@ impl Session {
             if epoch <= s.0 {
                 return false;
             }
+            if let Some(control) = self.driver.get() {
+                control.suspend();
+            }
             *s = (epoch, None);
             true
         });
@@ -113,6 +117,13 @@ impl Session {
         self.resume.send_if_modified(|s| {
             if s.0 != epoch || s.1.is_some() {
                 return false;
+            }
+            if let Some(control) = self.driver.get() {
+                if authorized {
+                    control.resume();
+                } else {
+                    control.revoke();
+                }
             }
             s.1 = Some(authorized);
             true
@@ -141,6 +152,9 @@ impl Session {
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
+        if let Some(control) = self.driver.get() {
+            control.close();
+        }
         // Forwards lose admission with the session, whoever stops it.
         self.forwards.close();
     }
@@ -320,6 +334,7 @@ impl Port {
                     stop,
                     updates,
                     resume,
+                    driver: Arc::default(),
                     settings,
                     forwards: forwards.clone(),
                 },
@@ -466,6 +481,9 @@ async fn operate(
     let exit_notice = result?;
     if d.stage != Stage::Closing {
         d.stage = Stage::Draining;
+        if d.presentation.take().is_some() {
+            d.leave_drawn_mode()?;
+        }
         if let (Some(command), Some(code)) = (exit_notice, d.exit)
             && code != 0
         {
@@ -480,12 +498,9 @@ async fn operate(
         match d.client {
             // A local client's status ends the session whatever it means remotely.
             Some(0) => d.local(&seed.text.normal)?,
-            Some(code) if code > 0 => d.local(
-                &seed
-                    .text
-                    .ended_code
-                    .replace("{code}", &code.to_string()),
-            )?,
+            Some(code) if code > 0 => {
+                d.local(&seed.text.ended_code.replace("{code}", &code.to_string()))?
+            }
             Some(signal) => d.local(
                 &seed
                     .text
@@ -617,6 +632,10 @@ async fn serve(
         // A drawn screen settles into local history instead of an alternate screen.
         d.apply(Mutation::PrimaryOnly(true))?;
     }
+    d.presentation = live.link.presentation();
+    if d.presentation.is_some() {
+        d.enter_drawn_mode()?;
+    }
     d.nonce = ready.as_ref().and_then(|r| r.nonce.clone());
     d.capability = ready.as_ref().and_then(|r| r.capability);
     d.ready = ready.clone();
@@ -645,6 +664,7 @@ async fn serve(
     .map_err(|_| moke_vt::Error::Closed)?;
     let mut writing: Option<Io<Result<(), WriteError>>> = None;
     let mut reading: Option<Io<Result<Received, SshError>>> = None;
+    let mut draining = false;
     let mut broken = false;
     let mut initial_size = true;
     let mut next_resize = Duration::ZERO;
@@ -743,6 +763,27 @@ async fn serve(
             result=read=>{
                 reading=None;
                 match result {
+                    Ok(Received::Draining) => {
+                        if !draining {
+                            draining = true;
+                            broken = true;
+                            writing = None;
+                            live.login = Login::default();
+                            d.stage = Stage::Draining;
+                            d.queue = Writes::default();
+                            d.claim.take();
+                            if let Some(insert) = d.insert.take() {
+                                let _ = insert.send(InputResult::Closed);
+                            }
+                            d.ready = None;
+                            d.access = None;
+                            d.extension = None;
+                            inbox.forwards.close();
+                            d.dirty();
+                            end_observation(port, op).await?;
+                        }
+                    }
+                    Ok(Received::Paint(offer)) => d.paint(offer)?,
                     Ok(Received::Output(chunk))=>{
                         if !absorb(d,live.origin,&mut live.login,chunk)? {break;}
                         tokio::task::yield_now().await;
@@ -759,14 +800,20 @@ async fn serve(
             }
         }
     }
+    if !draining {
+        end_observation(port, op).await?;
+    }
+    Ok(live.exit_notice.take())
+}
+
+async fn end_observation(port: &Port, op: OperationId) -> moke_vt::Result<()> {
     port.dispatch(move |l, _| {
         if let Some(t) = &mut l.tmux {
             t.lifecycle(op, None);
         }
     })
     .await
-    .map_err(|_| moke_vt::Error::Closed)?;
-    Ok(live.exit_notice.take())
+    .map_err(|_| moke_vt::Error::Closed)
 }
 
 #[cfg(test)]
