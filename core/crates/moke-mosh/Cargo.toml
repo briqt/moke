@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+aes = { version = "=0.9.4", features = ["zeroize"] }
+base64ct = "=1.8.3"
+flate2 = "=1.1.11"
+ocb3 = { version = "=0.2.0", default-features = false, features = ["alloc"] }
+prost = { version = "=0.14.6", default-features = false, features = ["std"] }
+zeroize.workspace = true

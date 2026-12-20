@@ -154,9 +154,11 @@ with open(sys.argv[1], encoding="utf-8") as f:
 
 pkgs = {p["id"]: p for p in meta["packages"]}
 resolve = {n["id"]: n["deps"] for n in meta["resolve"]["nodes"]}
-root = next(pid for pid, p in pkgs.items() if p["name"] == "moke-ffi")
+roots = {"moke-ffi", "moke-mosh"}
 
-seen, stack = set(), [root]
+seen, stack = set(), [pid for pid in meta["workspace_members"] if pkgs[pid]["name"] in roots]
+if {pkgs[pid]["name"] for pid in stack} != roots:
+    sys.exit("Missing core license check root")
 while stack:
     cur = stack.pop()
     if cur in seen:

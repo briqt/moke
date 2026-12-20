@@ -70,6 +70,9 @@
 | [UniFFI](https://github.com/mozilla/uniffi-rs)（`uniffi`） | MPL-2.0 | Rust 与 Kotlin 跨语言绑定 |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs) | Apache-2.0 / MIT 与 BSD-3-Clause | Telnet 字符编码流式转换 |
 | [RustCrypto](https://github.com/RustCrypto)（`argon2`、`aes-gcm`、`zeroize`） | MIT / Apache-2.0 | 备份快照密钥派生与认证加密 |
+| `ocb3`、`dbl`、`aes` | MIT / Apache-2.0 | 数据报认证加密 |
+| `prost` | Apache-2.0 | 状态同步消息编解码 |
+| `flate2`、`miniz_oxide` | MIT / Apache-2.0 | 状态差量压缩 |
 | [russh](https://github.com/warp-tech/russh) | Apache-2.0 | SSH 协议客户端 |
 | [russh-sftp](https://github.com/AspectUnk/russh-sftp) | Apache-2.0 | SFTP 客户端 |
 | [Tokio](https://github.com/tokio-rs/tokio) | MIT | 异步运行时 |

@@ -59,3 +59,23 @@ pub enum Receipt {
     Full,
     Invalid,
 }
+
+mod codec;
+mod transport;
+
+pub use codec::Instruction;
+pub use transport::{Reception, Transport};
+
+/// Errors carry no peer-supplied bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Key,
+    Limit,
+    Exhausted,
+    Malformed,
+    Version,
+    Closed,
+    Busy,
+}
+
+type Result<T> = std::result::Result<T, Error>;
