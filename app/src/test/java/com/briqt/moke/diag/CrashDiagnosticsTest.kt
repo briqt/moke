@@ -14,7 +14,8 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlin.system.measureTimeMillis
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 
 class CrashDiagnosticsTest {
 
@@ -99,7 +100,7 @@ class CrashDiagnosticsTest {
     }
 
     // 线性实现处理每项输入只需毫秒级；灾难性回溯在 64 KiB 上慢出数量级：单个二次回溯模式即需十秒上下，
-    // 指数回溯不会结束。逐项 5 秒上限对两侧都留足余量，慢机不误报；用例超时让卡死直接失败而非无限等待。
+    // 指数回溯不会结束。逐项计时给慢机留出余量，整例超时限制等待时间。
     @Test(timeout = 30_000)
     fun `sanitizer is immune to ReDoS on 64 KiB adversarial inputs`() {
         val inputs = mapOf(
@@ -110,8 +111,8 @@ class CrashDiagnosticsTest {
             "advHostSpaces" to "host" + " ".repeat(60_000) + "!",
         )
         for ((name, input) in inputs) {
-            val elapsedMs = measureTimeMillis { CrashSanitizer.sanitize(input, maxChars = 32 * 1024) }
-            assertTrue("Sanitizer took ${elapsedMs}ms on $name", elapsedMs < 5_000L)
+            val elapsed = measureTime { CrashSanitizer.sanitize(input, maxChars = 32 * 1024) }
+            assertTrue("Sanitizer took ${elapsed.inWholeMilliseconds}ms on $name", elapsed < 5.seconds)
         }
     }
 
