@@ -65,16 +65,18 @@ impl Lane {
             .map_err(|_| FileError::Busy)?;
         let guard = owner.reserve_resource().ok_or(FileError::Gone)?;
         Ok(Reservation {
-            _guard: guard,
             _slot: slot,
+            _guard: guard,
         })
     }
 }
 
 /// A root's resource and a budget slot, held by one descriptor until closed.
 pub struct Reservation {
-    _guard: Guard,
+    // Fields drop in declaration order. Return the slot before the last
+    // resource guard wakes anyone waiting for the root to drain.
     _slot: OwnedSemaphorePermit,
+    _guard: Guard,
 }
 
 /// The descriptor a file answer hands over. It cannot be copied, and safe
@@ -774,8 +776,20 @@ mod tests {
         assert!(closes.try_recv().is_err());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_root_keeps_its_quota_until_its_descriptor_is_closed() {
+        use std::time::Duration;
+        const LIMIT: Duration = Duration::from_secs(10);
+
+        // Sample the budget synchronously at the wake. By the time the
+        // draining task runs again the close could have returned its slot.
+        struct OnReclaim(Arc<Semaphore>, mpsc::UnboundedSender<usize>);
+        impl std::task::Wake for OnReclaim {
+            fn wake(self: Arc<Self>) {
+                self.1.send(self.0.available_permits()).unwrap();
+            }
+        }
+
         let pools = Pools::new(Handle::current(), 1, 1, 1);
         let (lane, mut closes) = recording(&pools, 1);
         let files = Registry::default();
@@ -788,20 +802,29 @@ mod tests {
         assert_eq!(lane.reserve(&Owner::default()).err(), Some(FileError::Busy));
         // A stuck close holds the lane.
         let (open, gate) = std::sync::mpsc::channel::<()>();
-        pools.cleanup().run(move || gate.recv().unwrap());
+        pools.cleanup().run(move || {
+            gate.recv_timeout(LIMIT).expect("close gate never opened");
+        });
         drop(descriptor);
         files.cancel(ROOT);
         assert_eq!(owner.phase(), Phase::WorkersExited);
+        let (send, mut observed) = mpsc::unbounded_channel();
+        let wake = Waker::from(Arc::new(OnReclaim(lane.budget.clone(), send)));
         let draining = files.drain(ROOT);
         tokio::pin!(draining);
         assert!(
             draining
                 .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
+                .poll(&mut Context::from_waker(&wake))
                 .is_pending()
         );
         open.send(()).unwrap();
-        assert!(draining.await);
+        tokio::time::timeout(LIMIT, async {
+            assert_eq!(observed.recv().await, Some(1));
+            assert!(draining.await);
+        })
+        .await
+        .expect("descriptor did not release its root");
         assert_eq!(closes.try_recv().ok(), Some(fd));
         assert!(closes.try_recv().is_err());
         assert!(lane.reserve(&Owner::default()).is_ok());
