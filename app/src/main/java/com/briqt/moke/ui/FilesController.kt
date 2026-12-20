@@ -49,6 +49,7 @@ import com.briqt.moke.terminal.sftp.isLiveServerSftpStatus
 import com.briqt.moke.terminal.sftp.isMissingSftpPath
 import com.briqt.moke.terminal.sftp.isValidEntryName
 import com.briqt.moke.terminal.sftp.validateEntryRename
+import com.briqt.moke.MokeApplication
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -142,6 +143,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private val _viewerState = MutableStateFlow(FileViewerUiState())
     val viewerState: StateFlow<FileViewerUiState> = _viewerState.asStateFlow()
     private val work = FilesWork<KernelFiles>()
+    /** Copies handed to other applications, each with the page that made it; deleted when this page closes. */
+    private val sharedCopies = mutableListOf<Pair<KernelFiles, File>>()
     private var job: Job? = null
     private var viewerJob: Job? = null
     private data class Configuration(
@@ -814,12 +817,18 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         job = null
         val ticket = work.begin() ?: return null
         _viewerState.update { if (it.active) it.copy(sharingExternal = true) else it }
+        // Until it is returned the copy is still deleted on any failure, cancellation included.
+        val accepted = AtomicReference<Pair<KernelFiles, File>?>(null)
         return try {
             // The private copy keeps the file's name in a directory of its own.
-            withContext(Dispatchers.IO) { work.execute(ticket) { s -> s.exportShared(remotePath, fileName) } }
+            withContext(Dispatchers.IO) {
+                work.execute(ticket) { s -> s.exportShared(remotePath, fileName).also { accepted.set(s to it) } }
+            }.also { synchronized(sharedCopies) { accepted.getAndSet(null)?.let(sharedCopies::add) } }
         } catch (t: CancellationException) {
+            accepted.getAndSet(null)?.let { (page, file) -> page.discard(file) }
             throw t
         } catch (t: Throwable) {
+            accepted.getAndSet(null)?.let { (page, file) -> page.discard(file) }
             if (_viewerState.value.active) {
                 val base = t.connectFailureText(appContext).ifBlank { t.javaClass.simpleName }
                 _viewerState.update { it.copy(saveError = base) }
@@ -859,13 +868,14 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun cleanupViewerContent(content: RemoteFileContent?) {
-        when (content) {
-            is RemoteFileContent.BitmapImage -> runCatching { content.localCacheFile.delete() }
-            is RemoteFileContent.PdfDocument -> runCatching { content.localCacheFile.delete() }
-            is RemoteFileContent.SvgImage -> runCatching { content.localCacheFile.delete() }
-            is RemoteFileContent.LargeText -> runCatching { content.localCacheFile.delete() }
-            else -> Unit
+        val file = when (content) {
+            is RemoteFileContent.BitmapImage -> content.localCacheFile
+            is RemoteFileContent.PdfDocument -> content.localCacheFile
+            is RemoteFileContent.SvgImage -> content.localCacheFile
+            is RemoteFileContent.LargeText -> content.localCacheFile
+            else -> return
         }
+        runCatching { (appContext as? MokeApplication)?.viewerFiles?.discard(file) ?: file.delete() }
     }
 
     /** Canonicalize and list in one operation; failure leaves both the directory and prompt intact. */
@@ -969,19 +979,28 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         _viewerState.update {
             it.copy(pendingSave = null, savingId = null, reviewRequired = it.reviewRequired || it.saving)
         }
-        return work.detachPage()?.also { it.connection.cancelAuthentication() }
+        // Closing never blocks and runs on without this controller's scope, which may be gone already; its
+        // prompts end here.
+        return work.detachPage()?.also { it.connection.close() }
     }
     private fun disconnect() {
-        detach()?.let { retired -> scope.launch(Dispatchers.IO) { runCatching { retired.connection.close() } } }
+        detach()
     }
 
-    /** Await the browsing lease's retirement, including resources installed by late blocking IO. */
+    /**
+     * Await the browsing page's retirement, including resources installed by late blocking IO: its root is
+     * reclaimed and the host closed what its requests held, such as a network dial, before a recovery goes on.
+     */
     suspend fun pauseForRecovery() {
         val retired = detach()
         _state.update { it.copy(loading = false, browsingActive = false) }
-        if (retired != null) withContext(NonCancellable + Dispatchers.IO) { work.closeAndDrain(retired) }
+        if (retired != null) withContext(NonCancellable + Dispatchers.IO) {
+            work.closeAndDrain(retired)
+            retired.connection.retired.await()
+        }
     }
 
+    /** Ends the page; safe to call when its scope is already cancelled. */
     fun close() {
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState()
@@ -990,7 +1009,8 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         terminalPreviewSessionId = null
         cwdSource = null
         _state.value = FilesUiState()
-        scope.launch(Dispatchers.IO) { cleanupSharedViewerCaches(appContext.cacheDir) }
+        val copies = synchronized(sharedCopies) { sharedCopies.toList().also { sharedCopies.clear() } }
+        copies.forEach { (page, file) -> page.discard(file) }
     }
 
     fun sorted(entries: List<RemoteEntry>, sort: FilesSort, showHidden: Boolean): List<RemoteEntry> {

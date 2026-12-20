@@ -126,7 +126,11 @@ class AuthenticationOwnerTest {
         pool.execute { occupied.countDown(); releaseIo.await(10, TimeUnit.SECONDS) }
         try {
             assertTrue(occupied.await(3, TimeUnit.SECONDS))
-            withApproval(browser.authenticationOwner) { approval ->
+            // The prompt the page's own dial shows, not a listener of this test's.
+            val prompt = browser.authentication.prompt(1uL, host.summary().displayName) {
+                error("Unexpected dialog cancellation")
+            }
+            checkNotNull(prompt).use { approval ->
                 approval.banner("Check")
                 assertEquals(1, TailscaleSshAuth.pending.value.size)
                 inst.runOnMainSync { controller.close() }

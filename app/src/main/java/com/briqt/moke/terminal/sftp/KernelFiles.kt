@@ -29,8 +29,14 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,7 +44,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * A file page the kernel runs: one lazily dialed connection and serial jobs, each with the retry rule of the
- * operation it replaces. Closing revokes the page at once and forgets its root once the kernel reclaimed it.
+ * operation it replaces. Each admission of its root has a host attempt of its own. Closing revokes the page and
+ * its prompts at once and forgets its root once the kernel reclaimed it.
  */
 internal class KernelFiles(
     host: HostSummary,
@@ -50,7 +57,9 @@ internal class KernelFiles(
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
     private val binding = access.bind(Route.Ok(host, jumpHost, network), expectedEpoch)
-    private val attempt = HostAttempt(app, access, binding) {}
+    /** The attempt of the admitted root, or the one the next admission uses. */
+    @Volatile private var attempt = HostAttempt(app, access, binding) {}
+    internal val authentication: HostAttempt get() = attempt
     internal val authenticationOwner get() = attempt.owner
     private val target = EffectiveTarget(host.routeSpec(), jumpHost?.routeSpec(), network?.routeSpec())
     private val opening = Mutex()
@@ -59,13 +68,26 @@ internal class KernelFiles(
     @Volatile private var closed = false
     private val serials = AtomicLong()
     private val reads = AtomicLong()
+    private val retirement = CompletableDeferred<Unit>()
+
+    /** Completes once a closed page's root was reclaimed and the host closed what its requests held. */
+    internal val retired: Deferred<Unit> get() = retirement
 
     private suspend fun page(): FilePage = opening.withLock {
         if (closed) throw IOException("session closed")
-        page ?: app.kernelHost.submitOwned(attempt) { _, op ->
-            root = op
-            openFilePage(op, target, binding.networkEpoch.toULong())
-        }.also { page = it }
+        page?.let { return@withLock it }
+        val admitting = attempt
+        val (op, opened) = try {
+            app.kernelHost.submitOwned(admitting) { _, op -> op to openFilePage(op, target, binding.networkEpoch.toULong()) }
+        } catch (failure: Throwable) {
+            // The refused admission forgot its root and retired its attempt; the next one starts afresh.
+            if (!closed) attempt = HostAttempt(app, access, binding) {}
+            throw failure
+        }
+        // Published together, under the lock a close waits for.
+        root = op
+        page = opened
+        opened
     }
 
     private suspend fun <T> call(block: suspend (FilePage) -> T): T = try {
@@ -175,15 +197,23 @@ internal class KernelFiles(
                 )
                 is PagePreview.Stored -> {
                     val file = checkNotNull(viewer.accept(checkNotNull(root).serial, read, preview.token))
-                    val sized = preview.snapshot.remote().copy(size = preview.size)
-                    when (preview.format) {
-                        PreviewFormat.PDF -> RemoteFileContent.PdfDocument(sized, file)
-                        PreviewFormat.SVG -> RemoteFileContent.SvgImage(sized, file)
-                        PreviewFormat.BITMAP_IMAGE -> RemoteFileContent.BitmapImage(sized, file)
-                        else -> {
-                            val charset = TextCodec.detectFileEncoding(file) { false }
-                            RemoteFileContent.LargeText(sized, preview.format, file, charset, TextCodec.sampleLineEnding(file, charset))
+                    // Until the content is returned the copy is still this read's to delete.
+                    try {
+                        val sized = preview.snapshot.remote().copy(size = preview.size)
+                        when (preview.format) {
+                            PreviewFormat.PDF -> RemoteFileContent.PdfDocument(sized, file)
+                            PreviewFormat.SVG -> RemoteFileContent.SvgImage(sized, file)
+                            PreviewFormat.BITMAP_IMAGE -> RemoteFileContent.BitmapImage(sized, file)
+                            else -> {
+                                val job = currentCoroutineContext()[Job]
+                                val charset = TextCodec.detectFileEncoding(file) { job?.isActive == false }
+                                currentCoroutineContext().ensureActive()
+                                RemoteFileContent.LargeText(sized, preview.format, file, charset, TextCodec.sampleLineEnding(file, charset))
+                            }
                         }
+                    } catch (failure: Throwable) {
+                        viewer.discard(file)
+                        throw failure
                     }
                 }
             }
@@ -214,7 +244,7 @@ internal class KernelFiles(
         )
     }
 
-    /** A private copy of a file another application may read, named [name]. */
+    /** A private copy of a file another application may read, named [name]; the caller [discard]s it. */
     suspend fun exportShared(path: String, name: String): File {
         val read = reads.incrementAndGet().toULong()
         val viewer = app.viewerFiles
@@ -239,18 +269,28 @@ internal class KernelFiles(
         return TmuxRemote.parseShellCwd(output, nonce, expectedOwner)
     }
 
-    /** Stops a pending approval or authentication prompt of this page's dial. */
-    internal fun cancelAuthentication() = attempt.owner.cancel()
+    /** Deletes a private copy this page handed out, off the caller. */
+    fun discard(file: File) {
+        app.kernelHost.scope.launch(Dispatchers.IO) { app.viewerFiles.discard(file) }
+    }
 
+    /**
+     * Revokes the page and closes its prompts at once; it never blocks, and the rest runs in the application's
+     * scope. A close after the first does nothing.
+     */
     override fun close() {
         if (closed) return
         closed = true
         attempt.cancel()
         val host = app.kernelHost
         host.scope.launch {
-            val owned = opening.withLock { root } ?: return@launch
-            host.closeOwned(owned)
-            app.viewerFiles.close(owned.serial)
+            try {
+                val owned = opening.withLock { root } ?: return@launch
+                host.closeOwned(owned)
+                app.viewerFiles.close(owned.serial)
+            } finally {
+                retirement.complete(Unit)
+            }
         }
     }
 }

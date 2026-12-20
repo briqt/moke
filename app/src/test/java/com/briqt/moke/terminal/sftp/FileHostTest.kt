@@ -56,7 +56,7 @@ class FileHostTest {
         assertEquals(listOf(101, 102), listOf(first.fd, second.fd))
         assertEquals(9uL, second.resource)
         assertTrue(first.token != second.token && second.syncable && !second.adapted)
-        assertEquals("pdf_viewer", descriptors.opened[0].parentFile!!.name)
+        assertEquals("pdf_viewer/7", descriptors.opened[0].parentFile!!.relativeTo(cache).path)
         // Each handed descriptor is closed by the host only if the kernel never takes it.
         assertEquals(2, handed.size)
         handed[0].close()
@@ -86,5 +86,56 @@ class FileHostTest {
         alive = true
         assertEquals(HostAnswer.Refused(LocalRefusal.OTHER), ask(HostWork(HostRequest.FileOpen("u", OpenMode.READ), 0uL)))
         assertEquals(3, descriptors.opened.size)
+    }
+
+    @Test
+    fun aCopyReleasedWhileItOpensIsDeletedAndRefused() = runBlocking {
+        val viewer = ViewerFiles(cache)
+        val opened = mutableListOf<File>()
+        val closed = mutableListOf<Int>()
+        // The read is released after its copy was named and before the file exists.
+        val racing = object : Descriptors {
+            override fun create(file: File): Int {
+                viewer.release(7uL, 1uL)
+                file.parentFile!!.mkdirs()
+                file.writeText("")
+                opened += file
+                return 42
+            }
+            override fun close(fd: Int) {
+                closed += fd
+            }
+        }
+        val host = FileHost(viewer, live = { true }, descriptors = racing)
+        val handed = mutableListOf<AutoCloseable>()
+        val answer = host.answer(7uL, 9uL, create(CreateKind.Shared("a"), 1uL)) { handed += it }
+        assertEquals(HostAnswer.Refused(LocalRefusal.OTHER), answer)
+        assertEquals(listOf(42), closed)
+        assertTrue(handed.isEmpty())
+        assertFalse(opened.single().exists() || opened.single().parentFile!!.exists())
+    }
+
+    @Test
+    fun eachRootKeepsItsCopiesApartAndEarlierProcessesLeaveNothing() {
+        val stale = File(cache, "viewer_cache/1/old.txt").apply { parentFile!!.mkdirs(); writeText("") }
+        val viewer = ViewerFiles(cache)
+        val (_, a) = checkNotNull(viewer.create(1uL, 1uL, CreateKind.Cache(PreviewFormat.CODE_OR_TEXT)))
+        a.writeText("a")
+        // What an earlier process left went before this process wrote its first copy, and only then.
+        assertFalse(stale.exists())
+        val (_, b) = checkNotNull(viewer.create(2uL, 1uL, CreateKind.Cache(PreviewFormat.CODE_OR_TEXT)))
+        b.writeText("b")
+        assertTrue(a.exists())
+        // Closing one root leaves another root's copies and a copy its receiver took.
+        val (token, shared) = checkNotNull(viewer.create(1uL, 2uL, CreateKind.Shared("s")))
+        shared.writeText("s")
+        val taken = checkNotNull(viewer.accept(1uL, 2uL, token))
+        viewer.close(1uL)
+        assertFalse(a.exists())
+        assertTrue(b.exists() && taken.exists())
+        // The receiver deletes it with the directories only it kept.
+        viewer.discard(taken)
+        assertFalse(taken.parentFile!!.exists() || File(cache, "shared_readonly/1").exists())
+        assertTrue(File(cache, "shared_readonly").exists() && b.exists())
     }
 }

@@ -45,6 +45,12 @@ internal class FileHost(
         } catch (_: IOException) {
             return refused(LocalRefusal.OTHER)
         }
+        // A read released while this copy was being opened no longer names it, and never will.
+        if (!viewer.holds(source, request.read, token)) {
+            descriptors.close(fd)
+            viewer.discard(file)
+            return refused(LocalRefusal.OTHER)
+        }
         // The last step: from here the host closes it unless the kernel takes it over.
         hand(AutoCloseable { descriptors.close(fd) })
         return HostAnswer.File(

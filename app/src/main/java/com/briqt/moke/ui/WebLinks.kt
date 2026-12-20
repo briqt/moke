@@ -60,9 +60,3 @@ fun openReadOnlyExternalFile(context: Context, localFile: File, displayName: Str
         Toast.makeText(context, context.getString(R.string.files_open_external_failed), Toast.LENGTH_SHORT).show()
     }
 }
-
-internal fun cleanupSharedViewerCaches(cacheDir: File) {
-    listOf("shared_readonly", "pdf_viewer", "viewer_cache").forEach { sub ->
-        runCatching { File(cacheDir, sub).takeIf { it.exists() }?.deleteRecursively() }
-    }
-}

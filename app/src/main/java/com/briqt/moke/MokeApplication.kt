@@ -153,9 +153,7 @@ class MokeApplication : Application() {
             try {
                 dir.listFiles { f -> f.isFile && f.name.startsWith("moke_key_") && f.name.endsWith(".pem") }
                     ?.forEach { f -> try { f.delete() } catch (_: Exception) {} }
-                listOf("shared_readonly", "pdf_viewer", "viewer_cache").forEach { sub ->
-                    File(dir, sub).takeIf { it.exists() }?.deleteRecursively()
-                }
+                // Private file copies of earlier processes go before this process writes its first one.
             } catch (_: Exception) {
             }
         }

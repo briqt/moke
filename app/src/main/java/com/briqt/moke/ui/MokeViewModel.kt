@@ -1017,7 +1017,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 文件（SFTP） ----------
 
-    private val filesController = FilesController(app, viewModelScope)
+    // A page left open when this model goes still gives its root and quota back.
+    private val filesController = FilesController(app, viewModelScope).also { files -> addCloseable { files.close() } }
     val filesState: StateFlow<FilesUiState> = filesController.state
     val fileViewerState: StateFlow<FileViewerUiState> = filesController.viewerState
 
