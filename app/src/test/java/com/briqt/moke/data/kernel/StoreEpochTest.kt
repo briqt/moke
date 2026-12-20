@@ -186,7 +186,9 @@ class StoreEpochTest {
                     try {
                         delivered.await()
                         closed = tmux.fact(TmuxInput.Close(key)).accepted
-                        assertTrue(closed && bridge.idle)
+                        assertTrue(closed)
+                        // Close can return before the reader acknowledges the last delivery.
+                        while (!bridge.idle) yield()
                         assertTrue(runCatching { bridge.finishApplication() }.exceptionOrNull() is IllegalStateException)
                         assertTrue(runCatching { bridge.start() }.isFailure)
                     } finally {
