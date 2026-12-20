@@ -2,34 +2,25 @@ package com.briqt.moke
 
 import com.briqt.moke.core.uniffi.RustBuffer
 import com.briqt.moke.core.uniffi.applicationKernel
-import com.briqt.moke.core.uniffi.danglingJumpRows
-import com.sun.jna.NativeLibrary
 import com.sun.jna.Structure
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Field
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 
 /**
  * A program for a fresh JVM that makes the two kinds of first call into the native binding
- * from two threads at once:
+ * from two threads at once, in the order that deadlocks without [CoreBinding.prepare]:
  *
  * - starting the application kernel, which loads and registers the library;
- * - a plain call, which first builds the reusable call status, a structure holding a buffer.
+ * - a structure of the same shape as the binding's call status, which pauses inside JNA's field
+ *   check, with the structure cache lock held, until the kernel start waits for that lock.
  *
- * Arguments: a mode, optionally `prepared` to run [CoreBinding.prepare] first as the
- * application does, and optionally `deadline=<ms>`.
- *
- * - `cold`: both calls start together from a barrier.
- * - `aligned`: as `cold`, after loading the library and the coroutine runtime, so that both calls
- *   reach the JNA type setup at about the same time.
- * - `forced`: the plain call is replaced by a structure of the same shape that pauses inside
- *   JNA's field check, with the cache lock held, until the kernel start waits for that lock.
- *   This fixes the order in which the two threads take the lock and the type setup.
+ * Arguments: optionally `prepared` to run [CoreBinding.prepare] first as the application does,
+ * and optionally `deadline=<ms>`.
  */
 internal object CoreBindingRace {
     const val FINISHED = 0
@@ -41,39 +32,20 @@ internal object CoreBindingRace {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        val mode = args.first()
         val deadline = args.firstNotNullOfOrNull { it.removePrefix("deadline=").takeIf { v -> v != it }?.toLong() } ?: 5_000L
         if ("prepared" in args) CoreBinding.prepare()
-        if (mode == "aligned") {
-            NativeLibrary.getInstance("moke_core")
-            runBlocking { }
-        }
         val failure = AtomicReference<Throwable>()
         fun racer(name: String, body: () -> Unit) = Thread({
             try { body() } catch (t: Throwable) { failure.compareAndSet(null, t) }
         }, name).apply { isDaemon = true }
 
-        val kernel: Thread
-        val call: Thread
-        when (mode) {
-            "cold", "aligned" -> {
-                val start = CyclicBarrier(2)
-                kernel = racer("kernel-start") { start.await(deadline, TimeUnit.MILLISECONDS); runBlocking { applicationKernel() } }
-                call = racer("first-call") { start.await(deadline, TimeUnit.MILLISECONDS); danglingJumpRows(emptyList()) }
-                kernel.start()
-                call.start()
-            }
-            "forced" -> {
-                kernel = racer("kernel-start") { runBlocking { applicationKernel() } }
-                call = racer("first-call") { StatusProbe() }
-                ForcedOrder.peer = kernel
-                ForcedOrder.deadline = deadline
-                call.start()
-                if (!ForcedOrder.holding.await(deadline, TimeUnit.MILLISECONDS)) finish(UNORDERED, "the field check never paused", kernel, call)
-                kernel.start()
-            }
-            else -> error("unknown mode $mode")
-        }
+        val kernel = racer("kernel-start") { runBlocking { applicationKernel() } }
+        val call = racer("first-call") { StatusProbe() }
+        ForcedOrder.peer = kernel
+        ForcedOrder.deadline = deadline
+        call.start()
+        if (!ForcedOrder.holding.await(deadline, TimeUnit.MILLISECONDS)) finish(UNORDERED, "the field check never paused", kernel, call)
+        kernel.start()
 
         val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadline)
         for (thread in listOf(kernel, call)) {
@@ -85,7 +57,7 @@ internal object CoreBindingRace {
                 failure.get().printStackTrace(System.out)
                 finish(FAILED, "a call failed", kernel, call)
             }
-            mode == "forced" && !ForcedOrder.ordered -> finish(UNORDERED, "the kernel start never waited on the held lock", kernel, call)
+            !ForcedOrder.ordered -> finish(UNORDERED, "the kernel start never waited on the held lock", kernel, call)
             else -> finish(FINISHED, "both calls finished", kernel, call)
         }
     }
@@ -118,7 +90,7 @@ internal object CoreBindingRace {
     }
 }
 
-/** Coordinates [StatusProbe] with the kernel start in `forced` mode. */
+/** Coordinates [StatusProbe] with the kernel start. */
 internal object ForcedOrder {
     val holding = CountDownLatch(1)
     @Volatile var peer: Thread? = null
