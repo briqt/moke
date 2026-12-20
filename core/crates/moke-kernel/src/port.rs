@@ -34,7 +34,8 @@ pub struct Port {
     pub(crate) effects: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "vt")]
     pub(crate) frame_budget: Arc<tokio::sync::Semaphore>,
-    #[cfg(feature = "vt")]
+    pub(crate) gates: crate::store::TrustGates,
+    pub(crate) lineage: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) approvals: crate::platform::Approvals,
     id: u64,
@@ -67,13 +68,10 @@ impl Port {
         let (ordinary, rx) = mpsc::channel(QUEUE);
         let (reserved, urgent) = mpsc::channel(QUEUE);
         let (changed, changes) = watch::channel(());
-        let writer = handle.spawn(run(
-            Ledger::new(id, SLOTS),
-            rx,
-            urgent,
-            clock.clone(),
-            changed,
-        ));
+        let mut ledger = Ledger::new(id, SLOTS);
+        let gates = crate::store::TrustGates::default();
+        ledger.gates = gates.clone();
+        let writer = handle.spawn(run(ledger, rx, urgent, clock.clone(), changed));
         // A panicked writer may have partially committed a transition. Normal
         // channel closure and runtime shutdown do not indicate corruption.
         handle.spawn(async move {
@@ -87,7 +85,8 @@ impl Port {
             effects: Arc::new(tokio::sync::Semaphore::new(256 << 10)),
             #[cfg(feature = "vt")]
             frame_budget: Arc::new(tokio::sync::Semaphore::new(FRAME_BUDGET)),
-            #[cfg(feature = "vt")]
+            gates,
+            lineage: Default::default(),
             clock,
             approvals: Default::default(),
             id,
@@ -173,7 +172,7 @@ impl Port {
     ) -> Result<(HostAnswer, Child), moke_ssh::SshError> {
         use moke_ssh::SshError;
         let (answer, owner) = self
-            .try_ask_noting(root, request, admitted)
+            .ask_with_proof(root, request, None, admitted)
             .await
             .map_err(|e| match e {
                 Unanswered::Refused => SshError::Callback,
@@ -190,18 +189,32 @@ impl Port {
         root: OperationId,
         request: HostRequest,
     ) -> Result<(HostAnswer, Child), Unanswered> {
-        self.try_ask_noting(root, request, |_| {}).await
+        self.ask_with_proof(root, request, None, |_| {}).await
     }
-    /// As [Self::try_ask]; `admitted` learns the request's operation as soon
-    /// as the ledger admitted it, before any answer.
-    pub(crate) async fn try_ask_noting(
+    pub(crate) async fn ask_with_proof(
         &self,
         root: OperationId,
         request: HostRequest,
+        target: Option<(Arc<moke_domain::EffectiveTarget>, u64)>,
         admitted: impl FnOnce(OperationId),
     ) -> Result<(HostAnswer, Child), Unanswered> {
         let (sink, rx) = oneshot::channel();
         let port = self.clone();
+        let proof = match (&request, target) {
+            (
+                HostRequest::Verify {
+                    jump, fingerprint, ..
+                },
+                Some((target, epoch)),
+            ) => Some(crate::store::Proof {
+                target,
+                epoch,
+                jump: *jump,
+                fingerprint: fingerprint.clone(),
+                deadline: request.timeout(),
+            }),
+            _ => None,
+        };
         let owner = self
             .dispatch(move |l, now| {
                 let op = l.request(
@@ -212,6 +225,10 @@ impl Port {
                     },
                     now,
                 )?;
+                if let Some(mut proof) = proof {
+                    proof.deadline = now.saturating_add(proof.deadline);
+                    port.gates.register(op, proof);
+                }
                 Some(Child {
                     op,
                     handle: port.handle.clone(),

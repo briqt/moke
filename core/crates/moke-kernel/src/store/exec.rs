@@ -1,0 +1,361 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{host::Blobs, *};
+use crate::{control::OperationId, port::Port};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
+};
+
+pub(super) enum Message {
+    Submit(OperationId, StoreEdit),
+    View {
+        names: Vec<Block>,
+        wait: bool,
+        refresh: bool,
+        tx: oneshot::Sender<StoreView>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    pub blocks: HashMap<Block, BlockView>,
+    pub epochs: HashMap<String, u64>,
+    pub physical: HashMap<Block, u64>,
+    pub pending: HashSet<Block>,
+    pub trust_reserved: bool,
+    revision: u64,
+}
+
+impl Block {
+    pub(super) fn route(self) -> bool {
+        matches!(self, Self::Hosts | Self::Networks | Self::Keys)
+    }
+}
+
+impl Cache {
+    fn snapshot(&self, name: Block) -> BlockView {
+        self.blocks.get(&name).cloned().unwrap_or(BlockView {
+            name,
+            state: if self.pending.contains(&name) {
+                ReadState::Pending
+            } else {
+                ReadState::Failed
+            },
+            revision: 0,
+            bytes: None,
+        })
+    }
+    fn set(&mut self, name: Block, version: u64, bytes: Option<StoreBytes>) {
+        self.revision += 1;
+        self.physical.insert(name, version);
+        self.blocks.insert(
+            name,
+            BlockView {
+                name,
+                state: if bytes.is_some() {
+                    ReadState::Values
+                } else {
+                    ReadState::Missing
+                },
+                revision: self.revision,
+                bytes,
+            },
+        );
+    }
+    fn forget(&mut self, name: Block) {
+        self.blocks.remove(&name);
+        self.physical.remove(&name);
+    }
+}
+
+pub(super) struct Executor<B> {
+    port: Port,
+    registry: Storage,
+    root: OperationId,
+    backend: Arc<B>,
+    cache: Cache,
+    commit: u64,
+    resolving: JoinSet<(Block, StoreReply)>,
+    parked: Vec<Message>,
+}
+
+impl<B: Blobs> Executor<B> {
+    pub(super) fn new(port: Port, registry: Storage, root: OperationId, backend: B) -> Self {
+        Self {
+            port,
+            registry,
+            root,
+            backend: Arc::new(backend),
+            cache: Cache::default(),
+            commit: 0,
+            resolving: JoinSet::new(),
+            parked: vec![],
+        }
+    }
+    pub(super) async fn run(
+        mut self,
+        mut rx: mpsc::Receiver<Message>,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        loop {
+            let expiry = self.registry.expire(self.port.clock.sample().elapsed);
+            tokio::select! {
+                biased;
+                _=stop.changed()=>break,
+                Some(done)=self.resolving.join_next(), if !self.resolving.is_empty()=>{
+                    let (name,reply)=done.expect("store resolution");
+                    self.install(name,reply);
+                    self.cache.pending.remove(&name);
+                    if name==Block::Trust{self.cache.trust_reserved=false;}
+                    for msg in std::mem::take(&mut self.parked){self.receive(msg).await}
+                }
+                _=tokio::time::sleep(expiry.unwrap_or_default()), if expiry.is_some()=>{},
+                event=rx.recv()=>match event{Some(msg)=>self.receive(msg).await,None=>break}
+            }
+        }
+        rx.close();
+        self.parked.clear();
+        while let Ok(msg) = rx.try_recv() {
+            if let Message::Submit(id, _) = msg {
+                self.registry.publish(
+                    id,
+                    StoreStatus::Cancelled.into(),
+                    self.port.clock.sample().elapsed,
+                );
+            }
+        }
+        self.resolving.shutdown().await;
+        // The platform serializes sealing with every actual edit, including a
+        // detached one whose reply was lost. No new root until it acknowledges.
+        loop {
+            match self
+                .backend
+                .request(StoreCall::Seal {
+                    round: self.root.serial,
+                })
+                .await
+            {
+                Ok(StoreReply::Sealed) => break,
+                _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+    }
+    async fn receive(&mut self, msg: Message) {
+        match msg {
+            Message::Submit(id, edit) => {
+                let result = self.apply(edit).await;
+                self.registry
+                    .publish(id, result, self.port.clock.sample().elapsed);
+            }
+            Message::View {
+                names,
+                wait,
+                refresh,
+                tx,
+            } => {
+                if tx.is_closed() {
+                    return;
+                }
+                if wait && names.iter().any(|n| self.cache.pending.contains(n)) {
+                    self.parked
+                        .retain(|m| matches!(m,Message::View{tx,..} if !tx.is_closed()));
+                    if self.parked.len() < 64 {
+                        self.parked.push(Message::View {
+                            names,
+                            wait,
+                            refresh,
+                            tx,
+                        });
+                    }
+                    return;
+                }
+                for name in &names {
+                    if !self.cache.pending.contains(name)
+                        && (refresh || !self.cache.blocks.contains_key(name))
+                    {
+                        let _ = self.load(*name).await;
+                    }
+                }
+                let _ = tx.send(StoreView {
+                    blocks: names.into_iter().map(|n| self.cache.snapshot(n)).collect(),
+                    epochs: self.cache.epochs.clone(),
+                    lineage: self.port.lineage.load(Ordering::SeqCst),
+                });
+            }
+        }
+    }
+    fn advance(&self) {
+        self.port.lineage.fetch_add(1, Ordering::SeqCst);
+    }
+    fn install(&mut self, name: Block, reply: StoreReply) {
+        let before = self.cache.physical.get(&name).copied();
+        match reply {
+            StoreReply::Present { version, bytes } => self.cache.set(name, version, Some(bytes)),
+            StoreReply::Missing { version } => self.cache.set(name, version, None),
+            StoreReply::Unreadable => {
+                self.cache.forget(name);
+                self.cache.blocks.insert(
+                    name,
+                    BlockView {
+                        name,
+                        state: ReadState::Unreadable,
+                        revision: 0,
+                        bytes: None,
+                    },
+                );
+            }
+            _ => self.cache.forget(name),
+        }
+        if before.is_some() && before != self.cache.physical.get(&name).copied() && name.route() {
+            self.advance();
+        }
+    }
+    async fn load(&mut self, name: Block) -> Result<(), StoreStatus> {
+        let result = self
+            .backend
+            .request(StoreCall::Read {
+                name,
+                round: self.root.serial,
+            })
+            .await;
+        let error = result.as_ref().err().copied().unwrap_or(StoreStatus::Io);
+        self.install(name, result.unwrap_or(StoreReply::Io));
+        match self.cache.snapshot(name).state {
+            ReadState::Missing | ReadState::Values => Ok(()),
+            ReadState::Unreadable => Err(StoreStatus::Unreadable),
+            _ => Err(error),
+        }
+    }
+    async fn apply(&mut self, edit: StoreEdit) -> StoreResult {
+        let (reads, write) = edit.blocks();
+        if self.cache.trust_reserved && write.is_none_or(Block::route) {
+            return StoreStatus::Busy.into();
+        }
+        if reads.iter().any(|n| self.cache.pending.contains(n)) {
+            return StoreStatus::Unknown.into();
+        }
+        for attempt in 0..2 {
+            for &name in &reads {
+                if !self.cache.physical.contains_key(&name)
+                    && let Err(reason) = self.load(name).await
+                {
+                    return reason.into();
+                }
+            }
+            if let StoreEdit::EpochAdvance { network } = &edit {
+                if network.is_empty() {
+                    return StoreStatus::Invalid.into();
+                }
+                self.advance();
+                let epoch = self.cache.epochs.entry(network.clone()).or_default();
+                *epoch += 1;
+                return StoreResult {
+                    epoch: Some(*epoch),
+                    ..StoreStatus::Saved.into()
+                };
+            }
+            let name = write.expect("write target");
+            let change = match edit.evaluate(&self.cache, &self.port) {
+                Ok(change) => change,
+                Err(result) => return result,
+            };
+            if name.route() {
+                self.advance()
+            }
+            self.commit += 1;
+            let round = self.root.serial;
+            let commit = self.commit;
+            let request = StoreCall::Write {
+                name,
+                round,
+                commit,
+                expected: self.cache.physical[&name],
+                bytes: change.bytes.clone(),
+                waiter: change.waiter,
+            };
+            let reply = self.backend.request(request).await;
+            let status = match reply {
+                Ok(StoreReply::Durable { version }) => {
+                    self.cache.set(name, version, change.bytes);
+                    return change.result;
+                }
+                Err(StoreStatus::Busy) => return StoreStatus::Busy.into(),
+                Ok(StoreReply::Conflict) => StoreStatus::Conflict,
+                Ok(StoreReply::Unreadable) => StoreStatus::Unreadable,
+                Ok(StoreReply::Refused) => StoreStatus::Cancelled,
+                Ok(StoreReply::SealFailed) => StoreStatus::Encryption,
+                Ok(StoreReply::Io) => StoreStatus::Io,
+                _ => StoreStatus::Unknown,
+            };
+            self.cache.forget(name);
+            if status == StoreStatus::Unknown {
+                self.cache.pending.insert(name);
+                self.cache.trust_reserved |= change.waiter.is_some();
+                self.resolving.spawn(resolve(
+                    self.backend.clone(),
+                    self.port.clone(),
+                    name,
+                    round,
+                    commit,
+                ));
+            }
+            if status == StoreStatus::Conflict && attempt == 0 && edit.retryable() {
+                continue;
+            }
+            return status.into();
+        }
+        unreachable!()
+    }
+}
+
+async fn resolve(
+    backend: Arc<impl Blobs>,
+    port: Port,
+    name: Block,
+    round: u64,
+    commit: u64,
+) -> (Block, StoreReply) {
+    let mut delay = Duration::from_millis(500);
+    let mut resolved = false;
+    loop {
+        if !resolved {
+            resolved = matches!(
+                backend
+                    .request(StoreCall::Resolve {
+                        name,
+                        round,
+                        commit
+                    })
+                    .await,
+                Ok(StoreReply::Durable { .. }
+                    | StoreReply::Conflict
+                    | StoreReply::NotApplied
+                    | StoreReply::Unreadable
+                    | StoreReply::SealFailed
+                    | StoreReply::Refused
+                    | StoreReply::Io)
+            );
+        }
+        if resolved
+            && let Ok(reply @ (StoreReply::Present { .. } | StoreReply::Missing { .. })) =
+                backend.request(StoreCall::Read { name, round }).await
+        {
+            return (name, reply);
+        }
+        let until = port.clock.sample().elapsed + delay;
+        while let Some(left) = until
+            .checked_sub(port.clock.sample().elapsed)
+            .filter(|d| !d.is_zero())
+        {
+            tokio::time::sleep(left.min(Duration::from_secs(2))).await;
+        }
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}

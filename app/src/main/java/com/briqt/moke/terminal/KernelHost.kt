@@ -27,6 +27,15 @@ internal const val FILE_RETIREMENT_MILLIS = 30_000L
 /** One application reader. Views may disappear while a prompt or ticket is outstanding. */
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
     @Volatile var multiplexer: KernelTmuxBackend? = null
+    internal interface StoreRequests {
+        suspend fun answer(request: StoreCall): StoreReply
+        fun interrupt(id: OperationId) {}
+    }
+    @Volatile var storeRequests: StoreRequests? = null
+    private val records = Dispatchers.IO.limitedParallelism(2)
+    private val resolution = Dispatchers.IO.limitedParallelism(1)
+    internal lateinit var storeRoot: OperationId
+        private set
     private val startup = Mutex()
     private val producer = Mutex()
     private var serial = System.nanoTime().toULong() and Long.MAX_VALUE.toULong()
@@ -41,7 +50,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     @Volatile var fileRequests: FileRequests? = null
 
     suspend fun start(): Kernel = startup.withLock {
-        running ?: applicationKernel().also { kernel ->
+        running ?: withContext(NonCancellable) {
+            val kernel = applicationKernel()
+            storeRoot = OperationId(kernel.instance(), ++serial)
+            check(kernel.storeOpen(storeRoot) == Admission.ACCEPTED)
             running = kernel
             reader = scope.launch {
                 try {
@@ -54,12 +66,17 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
                     Handler(Looper.getMainLooper()).post { throw fatal }
                 }
             }
+            kernel
         }
     }
 
     /** A test application can end while the process and its native runtime survive. */
     internal suspend fun finishApplication() {
         startup.withLock {
+            running?.let { kernel ->
+                check(withTimeout(65_000) { kernel.storeFinish(storeRoot) })
+                withTimeout(5_000) { while (work.isNotEmpty() || !reclaims.idle) yield() }
+            }
             check(owners.isEmpty() && work.isEmpty())
             if (multiplexer != null) withTimeout(5_000) {
                 check(running?.tmuxFinish() != false)
@@ -275,21 +292,31 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             val response = try {
                 val job = checkNotNull(kernel.hostWork(item.id))
                 file = job.request.isFile()
+                val call = (job.request as? HostRequest.Storage)?.call
                 if (file) withContext(local) {
                     val files = fileRequests ?: return@withContext HostAnswer.Failed
                     files.answer(item.source, op.serial, job) { task.handed = it }
-                } else withContext(when (job.request) {
-                    is HostRequest.Verify -> Dispatchers.IO
-                    is HostRequest.Gateway, HostRequest.Diagnostic, HostRequest.Resolve,
-                    is HostRequest.RelayOpen, is HostRequest.RelayStart -> network
-                    else -> storage
-                }) {
-                    val relays = object : RelayBook {
-                        override fun keep(relay: com.briqt.moke.net.UdpRelay) { task.relay = relay }
-                        override fun find(resource: ULong) = work[OperationId(op.instance, resource)]?.relay
+                } else if (call != null) {
+                    withContext(if (call is StoreCall.Resolve) resolution else records) {
+                        val reply = storeRequests?.answer(call)
+                            ?: if (call is StoreCall.Seal) StoreReply.Sealed else StoreReply.Refused
+                        HostAnswer.Storage(reply)
                     }
-                    checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }, relays) {
-                        scope.launch { runCatching { kernel.dismissApproval(op) } }
+                } else {
+                    val pool = when (job.request) {
+                        is HostRequest.Verify -> Dispatchers.IO
+                        is HostRequest.Gateway, HostRequest.Diagnostic, HostRequest.Resolve,
+                        is HostRequest.RelayOpen, is HostRequest.RelayStart -> network
+                        else -> storage
+                    }
+                    withContext(pool) {
+                        val relays = object : RelayBook {
+                            override fun keep(relay: com.briqt.moke.net.UdpRelay) { task.relay = relay }
+                            override fun find(resource: ULong) = work[OperationId(op.instance, resource)]?.relay
+                        }
+                        checkNotNull(owner).answer(job, task.waiter, op.serial, { task.ticket = it }, relays) {
+                            scope.launch { runCatching { kernel.dismissApproval(op) } }
+                        }
                     }
                 }
             } catch (failure: Exception) {
@@ -314,7 +341,10 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
             for (item in batch.items) {
                 when (item) {
                     is Notice.Request -> launchWork(kernel, item)
-                    is Notice.Interrupt -> work[item.id.owner]?.waiter?.cancel()
+                    is Notice.Interrupt -> {
+                        storeRequests?.interrupt(item.id.owner)
+                        work[item.id.owner]?.waiter?.cancel()
+                    }
                     is Notice.Handoff -> if (!item.accepted) release(item.id)
                     is Notice.Release -> release(item.id)
                     is Notice.Terminal -> ended.add(item.op)
@@ -596,6 +626,7 @@ internal class HostAttempt(
                 else -> true
             })
             return when (request) {
+                is HostRequest.Storage -> HostAnswer.Failed
                 HostRequest.Prepare -> if (route.host.isTelnet) {
                     val jump = route.jump
                     check(jump == null || validTailscaleSshRoute(jump, null, route.network))

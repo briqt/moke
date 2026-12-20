@@ -9,6 +9,7 @@ publish.workspace = true
 vt = ["dep:moke-vt"]
 
 [dependencies]
+zeroize.workspace = true
 moke-vt = { path = "../moke-vt", optional = true }
 getrandom.workspace = true
 moke-domain.workspace = true

@@ -1428,6 +1428,7 @@ dependencies = [
  "moke-vt",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

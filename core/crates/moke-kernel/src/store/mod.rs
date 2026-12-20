@@ -52,18 +52,13 @@ pub fn check<T>(
     Ok(())
 }
 
-/// Implementations serialize edits, preserve unrelated keys and only return
-/// Durable after persistence. A cancelled observer cannot revoke a submitted edit.
-pub trait Store {
-    type Key;
-    type Values;
-    type Edits;
-    fn read_batch(&self, keys: &[Self::Key]) -> Snapshot<Self::Values>;
-    fn commit(
-        &mut self,
-        change: Commit<Self::Edits>,
-        authorize: impl FnOnce(&Snapshot<Self::Values>) -> bool,
-    ) -> Outcome;
-    /// Resolve only after the old write has stopped or a version fence excludes it.
-    fn resolve_unknown(&mut self, id: CommitId) -> Outcome;
-}
+mod edit;
+mod exec;
+mod host;
+mod registry;
+mod types;
+pub use host::{Proof, TrustGates};
+pub use registry::Storage;
+pub use types::*;
+#[cfg(test)]
+mod tests;

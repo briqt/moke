@@ -1,0 +1,214 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{
+    exec::{Executor, Message},
+    host::{Blobs, Host},
+    *,
+};
+use crate::{
+    control::{Admission, OperationId},
+    port::Port,
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+const LIMIT: usize = 64;
+type Receipt = watch::Sender<Option<StoreResult>>;
+struct Slot {
+    result: Receipt,
+    expires: Option<Duration>,
+}
+struct Binding {
+    root: OperationId,
+    high: u64,
+    tx: mpsc::Sender<Message>,
+    stop: watch::Sender<bool>,
+    done: watch::Receiver<bool>,
+    slots: HashMap<u64, Slot>,
+}
+#[derive(Default)]
+struct State {
+    binding: Option<Binding>,
+    last_root: u64,
+}
+#[derive(Default, Clone)]
+pub struct Storage(Arc<Mutex<State>>);
+
+impl Storage {
+    pub fn open(&self, port: &Port, root: OperationId) -> Admission {
+        self.bind(
+            port,
+            root,
+            Host {
+                port: port.clone(),
+                root,
+            },
+        )
+    }
+    pub(super) fn bind(&self, port: &Port, root: OperationId, backend: impl Blobs) -> Admission {
+        let mut state = self.0.lock().unwrap();
+        if root.instance != port.instance() || root.serial == 0 || root.serial >= 1 << 63 {
+            return Admission::Invalid;
+        }
+        if state.binding.is_some() {
+            return Admission::Busy;
+        }
+        if root.serial <= state.last_root {
+            return Admission::Retired;
+        }
+        state.last_root = root.serial;
+        let (tx, rx) = mpsc::channel(LIMIT);
+        let (stop, shutdown) = watch::channel(false);
+        let (end, done) = watch::channel(false);
+        state.binding = Some(Binding {
+            root,
+            high: root.serial,
+            tx,
+            stop,
+            done,
+            slots: HashMap::new(),
+        });
+        let worker = Executor::new(port.clone(), self.clone(), root, backend);
+        port.handle.spawn(async move {
+            worker.run(rx, shutdown).await;
+            end.send_replace(true);
+        });
+        Admission::Accepted
+    }
+    pub async fn finish(&self, root: OperationId) -> bool {
+        let (stop, mut done) = {
+            let state = self.0.lock().unwrap();
+            let Some(b) = state.binding.as_ref().filter(|b| b.root == root) else {
+                return false;
+            };
+            (b.stop.clone(), b.done.clone())
+        };
+        stop.send_replace(true);
+        if done.wait_for(|v| *v).await.is_err() {
+            return false;
+        }
+        let mut state = self.0.lock().unwrap();
+        let retired = state.binding.take_if(|b| b.root == root);
+        drop(state);
+        drop(retired);
+        true
+    }
+    pub fn submit(&self, root: OperationId, id: OperationId, edit: StoreEdit) -> Admission {
+        let mut state = self.0.lock().unwrap();
+        let Some(b) = state
+            .binding
+            .as_mut()
+            .filter(|b| b.root == root && !*b.stop.borrow())
+        else {
+            return Admission::Retired;
+        };
+        if id.instance != root.instance || id.serial == 0 || id.serial >= 1 << 63 {
+            return Admission::Invalid;
+        }
+        if b.slots.contains_key(&id.serial) {
+            return Admission::Duplicate;
+        }
+        if id.serial <= b.high {
+            return Admission::Retired;
+        }
+        if b.slots.len() >= LIMIT {
+            return Admission::Busy;
+        }
+        let Ok(permit) = b.tx.try_reserve() else {
+            return Admission::Busy;
+        };
+        b.high = id.serial;
+        b.slots.insert(
+            id.serial,
+            Slot {
+                result: watch::channel(None).0,
+                expires: None,
+            },
+        );
+        permit.send(Message::Submit(id, edit));
+        Admission::Accepted
+    }
+    pub(super) fn publish(&self, id: OperationId, value: StoreResult, now: Duration) {
+        let tx = {
+            let mut state = self.0.lock().unwrap();
+            let Some(slot) = state
+                .binding
+                .as_mut()
+                .and_then(|b| b.slots.get_mut(&id.serial))
+            else {
+                return;
+            };
+            slot.expires = Some(now + Duration::from_secs(60));
+            slot.result.clone()
+        };
+        tx.send_replace(Some(value));
+    }
+    pub(super) fn expire(&self, now: Duration) -> Option<Duration> {
+        let mut state = self.0.lock().unwrap();
+        let b = state.binding.as_mut()?;
+        let expired: Vec<_> = b
+            .slots
+            .extract_if(|_, slot| slot.expires.is_some_and(|t| t <= now))
+            .collect();
+        let next = b.slots.values().filter_map(|slot| slot.expires).min();
+        drop(state);
+        drop(expired);
+        next.map(|t| t.saturating_sub(now).min(Duration::from_secs(2)))
+    }
+    pub async fn result(&self, root: OperationId, id: OperationId) -> Option<StoreResult> {
+        let mut rx = {
+            let state = self.0.lock().unwrap();
+            let b = state
+                .binding
+                .as_ref()
+                .filter(|b| b.root == root && id.instance == root.instance)?;
+            b.slots.get(&id.serial)?.result.subscribe()
+        };
+        let value = rx.wait_for(Option::is_some).await.ok()?.clone();
+        self.retire(root, id);
+        value
+    }
+    pub fn retire(&self, root: OperationId, id: OperationId) {
+        let removed = self
+            .0
+            .lock()
+            .unwrap()
+            .binding
+            .as_mut()
+            .filter(|b| b.root == root && id.instance == root.instance)
+            .and_then(|b| b.slots.remove(&id.serial));
+        drop(removed);
+    }
+    pub async fn view(
+        &self,
+        root: OperationId,
+        names: Vec<Block>,
+        wait: bool,
+        refresh: bool,
+    ) -> Option<StoreView> {
+        if names.len() > 6 {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let state = self.0.lock().unwrap();
+            let b = state
+                .binding
+                .as_ref()
+                .filter(|b| b.root == root && !*b.stop.borrow())?;
+            b.tx.try_send(Message::View {
+                names,
+                wait,
+                refresh,
+                tx,
+            })
+            .ok()?;
+        }
+        rx.await.ok()
+    }
+}

@@ -167,6 +167,7 @@ impl Entry {
 }
 
 pub(crate) struct Ledger {
+    pub(crate) gates: crate::store::TrustGates,
     pub(crate) tmux: Option<crate::tmux::Driver>,
     instance: u64,
     high: u64,
@@ -190,6 +191,7 @@ impl Ledger {
     pub(crate) fn new(instance: u64, slots: usize) -> Self {
         Self {
             instance,
+            gates: Default::default(),
             high: 0,
             tmux: None,
             generation: 0,
@@ -462,6 +464,7 @@ impl Ledger {
         if e.closed {
             return;
         }
+        self.gates.close(op);
         e.closed = true;
         if let Some(call) = &mut e.call {
             call.sink.take();

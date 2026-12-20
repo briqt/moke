@@ -30,6 +30,7 @@ pub fn runtime() -> Runtime {
 }
 
 pub struct Kernel {
+    pub store: store::Storage,
     pub port: port::Port,
     pub pools: executor::Pools,
     pub ssh: moke_ssh::runtime::SshExecutor,
@@ -52,6 +53,7 @@ impl Kernel {
         );
         let lane = files::local::Lane::new(pools.cleanup().clone());
         Self {
+            store: store::Storage::default(),
             port,
             runtime,
             pools,

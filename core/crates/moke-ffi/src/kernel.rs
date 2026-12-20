@@ -8,6 +8,7 @@ use moke_kernel::files::{
     local::{CreateKind, HostFd, OpenMode},
 };
 use moke_kernel::platform::{self, HostRequest};
+use moke_kernel::store::{StoreCall, StoreReply};
 use moke_kernel::{
     control::*,
     executor::Phase,
@@ -17,6 +18,9 @@ use moke_kernel::{
 use std::sync::Arc;
 #[uniffi::remote(Enum)]
 pub enum HostRequest {
+    Storage {
+        call: StoreCall,
+    },
     Prepare,
     Route {
         jump: bool,
@@ -99,6 +103,9 @@ pub enum LocalRefusal {
     reason = "The host exchanges one owned route by value per hop."
 )]
 pub enum HostAnswer {
+    Storage {
+        reply: StoreReply,
+    },
     Commands {
         startup: Option<String>,
         login: String,
@@ -174,6 +181,7 @@ impl HostAnswer {
     unsafe fn into_kernel(self) -> platform::HostAnswer {
         use platform::HostAnswer as K;
         match self {
+            Self::Storage { reply } => K::Storage { reply },
             Self::Commands {
                 startup,
                 login,

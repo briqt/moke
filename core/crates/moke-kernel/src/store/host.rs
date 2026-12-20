@@ -1,0 +1,62 @@
+// Copyright (C) 2026 briqt
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{
+    control::OperationId,
+    platform::{HostAnswer, HostRequest},
+    port::{Port, Unanswered},
+};
+use std::sync::Arc;
+
+pub(super) trait Blobs: Send + Sync + 'static {
+    fn request(
+        &self,
+        call: StoreCall,
+    ) -> impl Future<Output = Result<StoreReply, StoreStatus>> + Send;
+}
+
+pub(super) struct Host {
+    pub port: Port,
+    pub root: OperationId,
+}
+impl Blobs for Host {
+    async fn request(&self, call: StoreCall) -> Result<StoreReply, StoreStatus> {
+        match self
+            .port
+            .try_ask(self.root, HostRequest::Storage { call })
+            .await
+        {
+            Ok((HostAnswer::Storage { reply }, _)) => Ok(reply),
+            Err(Unanswered::Refused) => Err(StoreStatus::Busy),
+            _ => Err(StoreStatus::Unknown),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TrustGates(Arc<std::sync::Mutex<std::collections::HashMap<OperationId, Proof>>>);
+pub struct Proof {
+    pub target: Arc<moke_domain::EffectiveTarget>,
+    pub epoch: u64,
+    pub jump: bool,
+    pub fingerprint: String,
+    pub deadline: std::time::Duration,
+}
+impl TrustGates {
+    pub(crate) fn register(&self, id: OperationId, proof: Proof) {
+        self.0.lock().unwrap().insert(id, proof);
+    }
+    pub(crate) fn close(&self, id: OperationId) {
+        self.0.lock().unwrap().remove(&id);
+    }
+    /// The request owner and the store compete for the same single-use proof.
+    pub fn claim(
+        &self,
+        id: OperationId,
+        now: impl FnOnce() -> std::time::Duration,
+    ) -> Option<Proof> {
+        let mut entries = self.0.lock().unwrap();
+        entries.remove(&id).filter(|p| now() < p.deadline)
+    }
+}

@@ -3,6 +3,7 @@
 
 //! A request has one receiver. Secrets move into that receiver and never into
 //! the replayable control batch.
+use crate::store::{StoreCall, StoreReply};
 use crate::{
     control::*,
     files::{
@@ -31,6 +32,9 @@ use tokio::sync::{oneshot, watch};
 /// File requests serve the local files of a file owner.
 #[derive(Clone)]
 pub enum HostRequest {
+    Storage {
+        call: StoreCall,
+    },
     Prepare,
     /// A hop starts. `approval` names the prompt this dial showed on an
     /// earlier hop, which ends with it; a late copy ends no other prompt.
@@ -103,6 +107,9 @@ pub enum HostRequest {
     reason = "The host exchanges one owned route by value per hop."
 )]
 pub enum HostAnswer {
+    Storage {
+        reply: StoreReply,
+    },
     Commands {
         startup: Option<String>,
         login: String,
@@ -178,6 +185,9 @@ pub enum HostAnswer {
 impl HostRequest {
     pub(crate) fn accepts(&self, answer: &HostAnswer) -> bool {
         use HostAnswer as A;
+        if let (Self::Storage { call }, A::Storage { reply }) = (self, answer) {
+            return call.accepts(reply);
+        }
         matches!(
             (self, answer),
             (_, A::Failed | A::Failure { .. })
@@ -206,6 +216,7 @@ impl HostRequest {
     }
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
+            Self::Storage { .. } => 60,
             Self::Verify { .. } => 150,
             Self::Gateway { .. } | Self::RelayOpen { .. } | Self::Resolve => 60,
             // A provider may need the user or a slow network.
@@ -264,6 +275,7 @@ pub(crate) struct Child {
 }
 impl Drop for Child {
     fn drop(&mut self) {
+        self.port.gates.close(self.op);
         if self.armed {
             let port = self.port.clone();
             let op = self.op;
@@ -427,7 +439,22 @@ impl Platform {
         request: HostRequest,
         admitted: impl FnOnce(OperationId),
     ) -> Result<(HostAnswer, Child), SshError> {
-        let (answer, child) = self.port.ask_noting(self.root, request, admitted).await?;
+        let (answer, child) = if matches!(request, HostRequest::Verify { .. }) {
+            self.port
+                .ask_with_proof(
+                    self.root,
+                    request,
+                    Some((self.target.clone(), self.epoch.0)),
+                    admitted,
+                )
+                .await
+                .map_err(|err| match err {
+                    Unanswered::Refused => SshError::Callback,
+                    _ => SshError::Cancelled,
+                })?
+        } else {
+            self.port.ask_noting(self.root, request, admitted).await?
+        };
         if let HostAnswer::Failure { message, code } = answer {
             self.notices
                 .send(Progress::Failure(message))
