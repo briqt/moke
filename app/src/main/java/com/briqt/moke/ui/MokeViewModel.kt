@@ -101,7 +101,6 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = application.settingsStore
     private val networkStore = application.networkStore
     private val keyStore = application.keyStore
-    private val syncConfigStore = application.syncConfigStore
     private val knownHosts = application.knownHosts
     val sessions = application.sessions
     internal val transfers = application.transfers
@@ -493,7 +492,11 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
             is NetworkException -> t.describe(getApplication())
             else -> str(R.string.store_failure_io)
         } }.also { controller ->
-            application.kernelHost.networkActions.register(viewModelScope) { id -> controller.cancel(id) }
+            application.kernelHost.networkActions.register(viewModelScope, offline = { id ->
+                networks.value.firstOrNull { it.id == id }?.let {
+                    _networkNotice.value = str(R.string.network_logout_offline, it.name)
+                }
+            }) { id -> controller.cancel(id) }
         }
     }
     val loginFlows: StateFlow<Map<String, LoginFlow>> get() = networkLogins.flows
@@ -638,20 +641,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 同步（WebDAV 配置网盘） ----------
 
-    val sync: com.briqt.moke.sync.SyncController by lazy {
-        com.briqt.moke.sync.SyncController(
-            getApplication(), syncConfigStore, store, keyStore, networkStore, settings, knownHosts, writes,
-            object : com.briqt.moke.sync.SyncController.Ops {
-                override suspend fun <T> withStoreLock(block: suspend () -> T): T = storeMutex.withLock { block() }
-                // Restore commits the removal after the runtime cleanup succeeds.
-                override suspend fun deleteNetwork(entry: NetworkEntry) = retireNetwork(entry, delete = false, restoring = true)
-                override suspend fun resetTailnetIdentity(entry: NetworkEntry) = retireNetwork(entry, delete = false, restoring = true)
-                override suspend fun hasLoggedIn(entry: NetworkEntry): Boolean = withContext(Dispatchers.IO) { networkManager.hasLoggedIn(entry.summary()) }
-                override fun refreshNetworks() { refreshNetworksOnce() }
-                override fun defaultDeviceName(): String = NetworkManager.defaultDeviceName()
-            },
-        )
-    }
+    val sync = com.briqt.moke.sync.KernelSync(application)
 
     /** 同步设置：null = 还在读；Ready(null) = 未配置。 */
     val syncSettings: StateFlow<SyncSettingsState> = sync.settings
@@ -674,22 +664,25 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     private val _restoreRun = MutableStateFlow<RestoreRun?>(null)
     val restoreRun: StateFlow<RestoreRun?> = _restoreRun.asStateFlow()
 
-    /** 恢复与删除互斥，同一时间只允许一个。 */
+    /** Display state for the current visit. The kernel owns admission. */
     private val _backupOp = MutableStateFlow<BackupOp?>(null)
     val backupOp: StateFlow<BackupOp?> = _backupOp.asStateFlow()
 
-    fun startRestore(visit: String, plan: com.briqt.moke.sync.RestorePlan, bundle: com.briqt.moke.sync.SyncBundle): Boolean {
-        if (!_backupOp.compareAndSet(null, BackupOp.RESTORE)) return false
+    fun startRestore(visit: String, plan: com.briqt.moke.sync.BackupPreview): Boolean {
+        if (_backupOp.value != null) return false
+        _backupOp.value = BackupOp.RESTORE
         _restoreRun.value = RestoreRun(visit, null)
         viewModelScope.launch {
             var result: com.briqt.moke.sync.ApplyResult? = null
             try {
-                result = sync.apply(plan, bundle)
+                result = sync.apply(plan)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // Reported below as failed.
             } finally {
+                sync.close(plan.file)
+                refreshNetworksOnce()
                 // Never leave the page on "restoring": an interrupted run is reported as failed.
                 _restoreRun.value = RestoreRun(visit, result
                     ?: com.briqt.moke.sync.ApplyResult(plan.categories.associateWith { com.briqt.moke.sync.StepOutcome.Failed }, emptyList(), false))
@@ -702,7 +695,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** null：另一项恢复或删除正在进行。 */
     suspend fun deleteBackup(name: String): com.briqt.moke.sync.SyncOutcome<Unit>? {
-        if (!_backupOp.compareAndSet(null, BackupOp.DELETE)) return null
+        if (_backupOp.value != null) return null
+        _backupOp.value = BackupOp.DELETE
         return viewModelScope.async {
             try { sync.delete(name) } finally { _backupOp.value = null }
         }.await()

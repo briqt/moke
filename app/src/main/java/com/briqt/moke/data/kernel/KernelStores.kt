@@ -17,6 +17,8 @@ import com.briqt.moke.terminal.KernelHost
 import com.briqt.moke.terminal.KnownHosts
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -31,22 +33,37 @@ internal class KernelStores(
     private fun failed(status: StoreStatus) = StoreResult(null, null, emptyList(), status, null, null)
 
     suspend fun submit(edit: StoreEdit, expectedRoot: OperationId? = null): StoreResult {
+        val flow = edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
+            edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
+        return execute(expectedRoot, flow, edit) { kernel, root, id -> kernel.storeSubmit(root, id, edit) }
+    }
+
+    suspend fun backup(
+        command: BackupCommand, root: OperationId, admitted: (ULong) -> Unit = {},
+    ): StoreResult = execute(root, true, null) { kernel, binding, id ->
+        if (command is BackupCommand.Apply) host.networkActions.beginRestore(id.serial)
+        kernel.storeBackup(binding, id, command).also { if (it == Admission.ACCEPTED) admitted(id.serial) }
+    }
+
+    private suspend fun execute(
+        expectedRoot: OperationId?, flow: Boolean, edit: StoreEdit?,
+        send: suspend (Kernel, OperationId, OperationId) -> Admission,
+    ): StoreResult {
+        currentCoroutineContext().ensureActive()
         val (kernel, root, id) = withContext(NonCancellable) {
             host.admission { kernel, id ->
                 val root = host.storeRoot
                 if (expectedRoot != null && root != expectedRoot) return@admission null
-                host.networkActions.begin(id.serial, edit)
+                if (edit != null) host.networkActions.begin(id.serial, edit)
                 var accepted = false
                 try {
-                    accepted = kernel.storeSubmit(root, id, edit) == Admission.ACCEPTED
+                    accepted = send(kernel, root, id) == Admission.ACCEPTED
                     if (accepted) Triple(kernel, root, id) else null
                 } finally {
                     if (!accepted) host.networkActions.end(id.serial)
                 }
             }
         } ?: return failed(StoreStatus.BUSY)
-        val flow = edit is StoreEdit.HostDelete || edit is StoreEdit.KeysMigrate || edit is StoreEdit.Maintain ||
-            edit is StoreEdit.NetworkPrepare || edit is StoreEdit.NetworkLogout || edit is StoreEdit.NetworkDelete
         val result = try {
             if (!flow) kernel.storeResult(root, id) else {
                 // The observer may leave while a physical write still owns its result.
@@ -69,6 +86,11 @@ internal class KernelStores(
         } finally {
             if (flow) withContext(NonCancellable) { host.networkActions.end(id.serial) }
         } ?: return failed(StoreStatus.UNKNOWN)
+        if (edit == null) {
+            var current = false
+            host.withStoreRoot(root) { current = it === kernel }
+            return if (current) result else failed(StoreStatus.CANCELLED)
+        }
         val network = (edit as? StoreEdit.EpochAdvance)?.network ?: result.prepared?.id
         val epoch = result.epoch
         return if (network != null && epoch != null && !updateEpoch(root, network, epoch.toLong())) {

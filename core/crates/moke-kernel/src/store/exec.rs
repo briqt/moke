@@ -230,7 +230,11 @@ impl<B: Blobs> Executor<B> {
         match msg {
             Message::Cancelled => {}
             Message::Backup(id, command, cancel) => {
-                let Ok(mut session) = self.session.clone().try_lock_owned() else {
+                let session = self.session.clone();
+                let available = session.clone().try_lock_owned().ok();
+                // A page can leave while its preview is being cancelled. Only
+                // release waits its turn, then checks the original file ID.
+                if available.is_none() && !matches!(command, BackupCommand::Close { .. }) {
                     self.registry.publish(
                         id,
                         StoreStatus::Busy.into(),
@@ -248,6 +252,10 @@ impl<B: Blobs> Executor<B> {
                 );
                 let gates = self.serial.clone();
                 self.tasks.spawn(async move {
+                    let mut session = match available {
+                        Some(guard) => guard,
+                        None => session.lock_owned().await,
+                    };
                     let result = flow.backup(command, &mut session, gates).await;
                     (id, result.unwrap_or_else(StoreResult::from))
                 });

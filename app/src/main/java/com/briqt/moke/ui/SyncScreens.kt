@@ -69,14 +69,12 @@ import com.briqt.moke.sync.ApplyResult
 import com.briqt.moke.sync.StepOutcome
 import com.briqt.moke.sync.StepReason
 import com.briqt.moke.sync.BackupName
-import com.briqt.moke.sync.DecryptOutcome
-import com.briqt.moke.sync.LocalState
+import com.briqt.moke.sync.OpenOutcome
 import com.briqt.moke.sync.RemoteBackup
 import com.briqt.moke.sync.RestoreCategory
 import com.briqt.moke.sync.RestoreMode
-import com.briqt.moke.sync.RestorePlan
-import com.briqt.moke.sync.RestorePlanner
-import com.briqt.moke.sync.SyncBundle
+import com.briqt.moke.sync.BackupPreview
+import com.briqt.moke.sync.BackupFile
 import com.briqt.moke.sync.SyncError
 import com.briqt.moke.sync.SyncOutcome
 import com.briqt.moke.sync.SyncSettings
@@ -95,6 +93,7 @@ import java.time.format.FormatStyle
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.LocalUnreadable -> stringResource(R.string.sync_err_local_unreadable)
     SyncError.NotConfigured -> stringResource(R.string.sync_err_not_configured)
+    SyncError.Unavailable -> stringResource(R.string.store_failure_io)
     SyncError.Storage -> stringResource(R.string.sync_err_storage)
     is SyncError.WebDav -> when (error.failure) {
         WebDavFailure.INVALID_URL -> stringResource(R.string.sync_err_invalid_url)
@@ -199,7 +198,7 @@ fun SyncScreen(
 
     Scaffold(topBar = {
         SyncTopBar(stringResource(R.string.menu_sync), onBack) {
-            if (settings != null) IconButton(onClick = { reload++ }, enabled = listing !is Listing.Loading) {
+            if (settings != null) IconButton(onClick = { reload++ }, enabled = !uploading && listing !is Listing.Loading) {
                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
             }
         }
@@ -227,7 +226,7 @@ fun SyncScreen(
                             uploading = false
                         }
                     },
-                    enabled = !uploading,
+                    enabled = !uploading && listing !is Listing.Loading,
                     modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
                 ) {
                     if (uploading) {
@@ -419,7 +418,7 @@ private sealed interface Detail {
     data class NeedsPassword(val blob: ByteArray, val wrong: Boolean) : Detail
     data object Newer : Detail
     data object Corrupt : Detail
-    data class Ready(val bundle: SyncBundle, val local: LocalState?) : Detail
+    data class Ready(val bundle: BackupFile) : Detail
 }
 
 /** 一个备份的详情：下载解密 → 勾选类别与方式 → 差异预览 → 恢复；删除是这里的上下文动作。 */
@@ -427,12 +426,12 @@ private sealed interface Detail {
 fun BackupScreen(
     backup: RemoteBackup,
     onDownload: suspend (String) -> SyncOutcome<ByteArray>,
-    onDecrypt: suspend (ByteArray, String?) -> DecryptOutcome,
-    onLocalState: suspend () -> LocalState?,
-    onPlan: (SyncBundle, LocalState, Set<RestoreCategory>, RestoreMode) -> RestorePlan,
+    onDecrypt: suspend (ByteArray, String?) -> OpenOutcome,
+    onRelease: (BackupFile) -> Unit,
+    onPlan: suspend (BackupFile, Set<RestoreCategory>, RestoreMode) -> SyncOutcome<BackupPreview>,
     run: MokeViewModel.RestoreRun?,
     busy: MokeViewModel.BackupOp?,
-    onStartRestore: (RestorePlan, SyncBundle) -> Unit,
+    onStartRestore: (BackupPreview) -> Boolean,
     onClearRun: () -> Unit,
     /** null：另一项恢复或删除正在进行。 */
     onDelete: suspend (String) -> SyncOutcome<Unit>?,
@@ -450,13 +449,16 @@ fun BackupScreen(
     var deleteError by remember { mutableStateOf<SyncError?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { (detail as? Detail.Ready)?.let { onRelease(it.bundle) } }
+    }
     LaunchedEffect(attempt) {
         // Back from signing in to a network: this visit's result is still shown, nothing is downloaded again.
         if (run != null) return@LaunchedEffect
         detail = Detail.Loading
         detail = when (val r = onDownload(backup.name)) {
             is SyncOutcome.Failed -> Detail.Failed(r.error)
-            is SyncOutcome.Ok -> decryptToDetail(r.value, null, onDecrypt, onLocalState)
+            is SyncOutcome.Ok -> decryptToDetail(r.value, null, onDecrypt)
         }
     }
 
@@ -498,13 +500,16 @@ fun BackupScreen(
                 Detail.Corrupt -> InfoNote(stringResource(R.string.sync_backup_corrupt), error = true)
                 is Detail.NeedsPassword -> PasswordPrompt(d.wrong) { entered ->
                     detail = Detail.Loading
-                    scope.launch { detail = decryptToDetail(d.blob, entered, onDecrypt, onLocalState) }
+                    scope.launch { detail = decryptToDetail(d.blob, entered, onDecrypt) }
                 }
-                is Detail.Ready -> RestoreForm(d.bundle, d.local, onPlan, busy = busy != null,
-                    onApply = { plan -> onStartRestore(plan, d.bundle) })
+                is Detail.Ready -> RestoreForm(d.bundle, onPlan, busy = busy != null || deleting,
+                    onApply = { plan ->
+                        // The surviving restore job now owns the open file.
+                        if (onStartRestore(plan)) detail = Detail.Loading
+                    })
             }
             deleteError?.let { InfoNote(syncErrorText(it), error = true) }
-            TextButton(onClick = { confirmDelete = true }, enabled = !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
+            TextButton(onClick = { confirmDelete = true }, enabled = detail !is Detail.Loading && !deleting && busy == null, modifier = Modifier.padding(top = 12.dp).sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(if (deleting) R.string.sync_deleting else R.string.sync_delete_backup), color = MaterialTheme.colorScheme.error)
             }
         }
@@ -536,13 +541,13 @@ fun BackupScreen(
 private suspend fun decryptToDetail(
     blob: ByteArray,
     password: String?,
-    onDecrypt: suspend (ByteArray, String?) -> DecryptOutcome,
-    onLocalState: suspend () -> LocalState?,
+    onDecrypt: suspend (ByteArray, String?) -> OpenOutcome,
 ): Detail = when (val r = onDecrypt(blob, password)) {
-    is DecryptOutcome.Ok -> Detail.Ready(r.bundle, onLocalState())
-    DecryptOutcome.WrongPassword -> Detail.NeedsPassword(blob, wrong = password != null)
-    DecryptOutcome.NewerFormat -> Detail.Newer
-    DecryptOutcome.Corrupt -> Detail.Corrupt
+    is OpenOutcome.Ready -> Detail.Ready(r.file)
+    is OpenOutcome.Failed -> Detail.Failed(r.error)
+    OpenOutcome.WrongPassword -> Detail.NeedsPassword(blob, wrong = password != null)
+    OpenOutcome.NewerFormat -> Detail.Newer
+    OpenOutcome.Corrupt -> Detail.Corrupt
 }
 
 @Composable
@@ -561,34 +566,43 @@ private fun PasswordPrompt(wrong: Boolean, onUnlock: (String) -> Unit) {
 
 @Composable
 private fun RestoreForm(
-    bundle: SyncBundle,
-    local: LocalState?,
-    onPlan: (SyncBundle, LocalState, Set<RestoreCategory>, RestoreMode) -> RestorePlan,
+    bundle: BackupFile,
+    onPlan: suspend (BackupFile, Set<RestoreCategory>, RestoreMode) -> SyncOutcome<BackupPreview>,
     busy: Boolean,
-    onApply: (RestorePlan) -> Unit,
+    onApply: (BackupPreview) -> Unit,
 ) {
-    if (local == null) {
-        InfoNote(stringResource(R.string.sync_err_local_unreadable), error = true)
-        return
-    }
     var categories by remember { mutableStateOf(RestoreCategory.entries.toSet()) }
     var mode by remember { mutableStateOf(RestoreMode.MERGE) }
     var autoKeys by remember { mutableStateOf(false) }
     var autoNetworks by remember { mutableStateOf(false) }
     val applying = busy
     var confirm by remember { mutableStateOf(false) }
-    val plan = remember(categories, mode) { onPlan(bundle, local, categories, mode) }
+    var retry by remember { mutableIntStateOf(0) }
+    var response by remember(bundle, categories, mode, retry) { mutableStateOf<SyncOutcome<BackupPreview>?>(null) }
+    LaunchedEffect(bundle, categories, mode, retry) { response = onPlan(bundle, categories, mode) }
+    val plan = when (val result = response) {
+        null -> {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            return
+        }
+        is SyncOutcome.Failed -> {
+            InfoNote(syncErrorText(result.error), error = true)
+            TextButton(onClick = { retry++ }) { Text(stringResource(R.string.action_retry)) }
+            return
+        }
+        is SyncOutcome.Ok -> result.value
+    }
 
     fun toggle(c: RestoreCategory, on: Boolean) {
         var next = if (on) categories + c else categories - c
         autoKeys = false
         autoNetworks = false
         if (on && c == RestoreCategory.HOSTS) {
-            if (RestoreCategory.KEYS !in next && RestorePlanner.keysRequiredByHosts(bundle, local)) {
+            if (RestoreCategory.KEYS !in next && plan.keysRequired) {
                 next = next + RestoreCategory.KEYS
                 autoKeys = true
             }
-            if (RestoreCategory.NETWORKS !in next && RestorePlanner.networksRequiredByHosts(bundle, local)) {
+            if (RestoreCategory.NETWORKS !in next && plan.networksRequired) {
                 next = next + RestoreCategory.NETWORKS
                 autoNetworks = true
             }
@@ -598,15 +612,15 @@ private fun RestoreForm(
 
     SectionHeader(stringResource(R.string.sync_restore_what))
     SettingsGroup {
-        CategoryRow(stringResource(R.string.sync_cat_hosts), pluralStringResource(R.plurals.sync_items, bundle.hosts.size, bundle.hosts.size),
+        CategoryRow(stringResource(R.string.sync_cat_hosts), pluralStringResource(R.plurals.sync_items, bundle.hosts, bundle.hosts),
             RestoreCategory.HOSTS in categories, !applying) { toggle(RestoreCategory.HOSTS, it) }
-        CategoryRow(stringResource(R.string.sync_cat_keys), pluralStringResource(R.plurals.sync_items, bundle.keys.size, bundle.keys.size),
+        CategoryRow(stringResource(R.string.sync_cat_keys), pluralStringResource(R.plurals.sync_items, bundle.keys, bundle.keys),
             RestoreCategory.KEYS in categories, !applying) { toggle(RestoreCategory.KEYS, it) }
-        CategoryRow(stringResource(R.string.sync_cat_networks), pluralStringResource(R.plurals.sync_items, bundle.networks.size, bundle.networks.size),
+        CategoryRow(stringResource(R.string.sync_cat_networks), pluralStringResource(R.plurals.sync_items, bundle.networks, bundle.networks),
             RestoreCategory.NETWORKS in categories, !applying) { toggle(RestoreCategory.NETWORKS, it) }
-        CategoryRow(stringResource(R.string.sync_cat_fingerprints), pluralStringResource(R.plurals.sync_items, bundle.knownHosts.size, bundle.knownHosts.size),
+        CategoryRow(stringResource(R.string.sync_cat_fingerprints), pluralStringResource(R.plurals.sync_items, bundle.fingerprints, bundle.fingerprints),
             RestoreCategory.FINGERPRINTS in categories, !applying) { toggle(RestoreCategory.FINGERPRINTS, it) }
-        CategoryRow(stringResource(R.string.sync_cat_settings), pluralStringResource(R.plurals.sync_items, bundle.settings.size, bundle.settings.size),
+        CategoryRow(stringResource(R.string.sync_cat_settings), pluralStringResource(R.plurals.sync_items, bundle.settings, bundle.settings),
             RestoreCategory.SETTINGS in categories, !applying) { toggle(RestoreCategory.SETTINGS, it) }
     }
     if (autoKeys) InfoNote(stringResource(R.string.sync_auto_keys))
@@ -633,9 +647,7 @@ private fun RestoreForm(
     }
 
     if (confirm) {
-        val removedNames = plan.hosts?.diff?.removed.orEmpty().map { it.displayName } +
-            plan.keys?.diff?.removed.orEmpty().map { it.name } +
-            plan.networks?.diff?.removed.orEmpty().map { it.name }
+        val removedNames = plan.removedNames
         val fpRemoved = plan.fingerprints?.removed ?: 0
         val removalText = (removedNames + if (fpRemoved > 0) listOf(pluralStringResource(R.plurals.sync_fingerprints, fpRemoved, fpRemoved)) else emptyList())
             .joinToString(stringResource(R.string.sync_list_separator))
@@ -679,7 +691,7 @@ private fun CategoryRow(title: String, detail: String, checked: Boolean, enabled
 }
 
 @Composable
-private fun PlanPreview(plan: RestorePlan) {
+private fun PlanPreview(plan: BackupPreview) {
     val sep = stringResource(R.string.sync_list_separator)
     @Composable
     fun names(list: List<String>): String =
@@ -691,23 +703,23 @@ private fun PlanPreview(plan: RestorePlan) {
         if (added == 0 && updated == 0 && removed == 0) stringResource(R.string.sync_preview_unchanged, stringResource(category))
         else stringResource(R.string.sync_preview_counts, stringResource(category), added, updated, removed)
     plan.keys?.let { kp ->
-        lines += counts(R.string.sync_cat_keys, kp.diff.added.size, kp.diff.updated.size, kp.diff.removed.size) to false
-        if (kp.diff.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(kp.diff.added.map { it.name })) to false
-        if (kp.diff.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(kp.diff.removed.map { it.name })) to true
+        lines += counts(R.string.sync_cat_keys, kp.added.size, kp.updated, kp.removed.size) to false
+        if (kp.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(kp.added)) to false
+        if (kp.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(kp.removed)) to true
     }
     plan.networks?.let { np ->
-        lines += counts(R.string.sync_cat_networks, np.diff.added.size, np.diff.updated.size, np.diff.removed.size) to false
-        if (np.diff.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(np.diff.added.map { it.name })) to false
-        if (np.diff.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(np.diff.removed.map { it.name })) to true
-        np.identityReset.forEach { lines += stringResource(R.string.sync_preview_relogin, it.name) to true }
-        if (np.skipped.isNotEmpty()) lines += stringResource(R.string.sync_preview_skipped, names(np.skipped.map { it.name })) to true
+        lines += counts(R.string.sync_cat_networks, np.added.size, np.updated, np.removed.size) to false
+        if (np.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(np.added)) to false
+        if (np.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(np.removed)) to true
+        np.identityReset.forEach { lines += stringResource(R.string.sync_preview_relogin, it) to true }
+        if (np.skipped.isNotEmpty()) lines += stringResource(R.string.sync_preview_skipped, names(np.skipped)) to true
     }
     plan.hosts?.let { hp ->
-        val summary = if (hp.diff.isEmpty && hp.layoutChanged) stringResource(R.string.sync_preview_host_layout)
-            else counts(R.string.sync_cat_hosts, hp.diff.added.size, hp.diff.updated.size, hp.diff.removed.size)
+        val summary = if (hp.isEmpty && hp.layoutChanged) stringResource(R.string.sync_preview_host_layout)
+            else counts(R.string.sync_cat_hosts, hp.added.size, hp.updated, hp.removed.size)
         lines += summary to false
-        if (hp.diff.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(hp.diff.added.map { it.displayName })) to false
-        if (hp.diff.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(hp.diff.removed.map { it.displayName })) to true
+        if (hp.added.isNotEmpty()) lines += stringResource(R.string.sync_preview_added, names(hp.added)) to false
+        if (hp.removed.isNotEmpty()) lines += stringResource(R.string.sync_preview_removed, names(hp.removed)) to true
     }
     plan.fingerprints?.let { fp ->
         lines += counts(R.string.sync_cat_fingerprints, fp.added, fp.updated, fp.removed) to false
@@ -717,7 +729,7 @@ private fun PlanPreview(plan: RestorePlan) {
     if (plan.danglingNetworkRefs > 0) lines += pluralStringResource(R.plurals.sync_preview_dangling, plan.danglingNetworkRefs, plan.danglingNetworkRefs) to true
     // Without other changes, keep only the note about networks the limit kept out.
     val skippedNote = plan.networks?.skipped?.takeIf { it.isNotEmpty() }
-        ?.let { stringResource(R.string.sync_preview_skipped, names(it.map { n -> n.name })) }
+        ?.let { stringResource(R.string.sync_preview_skipped, names(it)) }
     if (!plan.hasChanges) lines.retainAll { it.first == skippedNote }
     if (lines.isEmpty()) {
         Text(stringResource(R.string.sync_preview_none), style = MaterialTheme.typography.bodyMedium,
@@ -762,7 +774,7 @@ private fun RestoreResultView(
             StepReason.STALE -> R.string.sync_reason_stale
             StepReason.DEPENDENCY -> R.string.sync_reason_dependency
             StepReason.CAPACITY -> R.string.sync_reason_capacity
-            StepReason.CLEANUP -> R.string.sync_reason_cleanup
+            StepReason.CLEANUP -> if (result.abortedAt == "networks") R.string.store_failure_io else R.string.sync_reason_cleanup
             StepReason.LAYOUT -> R.string.sync_reason_layout
         })
         when (outcome) {
@@ -772,7 +784,7 @@ private fun RestoreResultView(
             StepOutcome.Failed -> InfoNote(stringResource(R.string.sync_result_line_failed, name), error = true)
         }
     }
-    if (result.stale) {
+    if (result.stale || result.abortedAt != null) {
         OutlinedButton(onClick = onRepreview, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.sync_result_repreview))
         }

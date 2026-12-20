@@ -33,6 +33,7 @@ type Result<T> = std::result::Result<T, StoreStatus>;
 
 #[derive(Clone)]
 pub enum BackupCommand {
+    Clear,
     Configure {
         settings: StoreBytes,
         reuse_password: bool,
@@ -388,6 +389,10 @@ impl<B: Blobs> Flow<B> {
                     }),
                 )
                 .await
+            }
+            Clear => {
+                self.step(&empty_view(), None, Some(StoreEdit::SyncClear))
+                    .await
             }
             Upload => self.upload().await,
             List | Download { .. } | Delete { .. } => {

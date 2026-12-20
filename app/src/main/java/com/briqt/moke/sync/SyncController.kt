@@ -53,6 +53,7 @@ sealed interface SyncError {
     /** 本机主机、密钥或网络库解不开 / 还没读到。 */
     data object LocalUnreadable : SyncError
     data object NotConfigured : SyncError
+    data object Unavailable : SyncError
     data object Storage : SyncError
 }
 
@@ -96,6 +97,8 @@ data class ApplyResult(
     /** 恢复后需要在本机登录的 tailnet。 */
     val needsLogin: List<NetworkEntry>,
     val languageChanged: Boolean,
+    val abortedAt: String? = null,
+    val clearedIdentities: List<String> = emptyList(),
 ) {
     /** Categories that did not fully complete. */
     val failed: Set<RestoreCategory> get() =

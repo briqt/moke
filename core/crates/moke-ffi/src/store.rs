@@ -230,6 +230,7 @@ pub struct StoreView {
 
 #[uniffi::remote(Enum)]
 pub enum BackupCommand {
+    Clear,
     Configure {
         settings: StoreBytes,
         reuse_password: bool,

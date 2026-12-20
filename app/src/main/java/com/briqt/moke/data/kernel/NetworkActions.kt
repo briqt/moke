@@ -16,16 +16,23 @@ import kotlinx.coroutines.withContext
 
 /** An admitted command owns its callbacks until the executor reports its final result. */
 internal class NetworkActions(private val app: MokeApplication) {
-    private class Action(val id: String) {
+    private class Action(val id: String?) {
+        var pending: String? = null
         val lock = Mutex()
         var paused = false
     }
     private val active = ConcurrentHashMap<ULong, Action>()
     private val listeners = CopyOnWriteArraySet<(String) -> Unit>()
 
-    fun register(scope: CoroutineScope, cancel: (String) -> Unit) {
+    private val offlineListeners = CopyOnWriteArraySet<(String) -> Unit>()
+
+    fun register(scope: CoroutineScope, offline: (String) -> Unit = {}, cancel: (String) -> Unit) {
         listeners.add(cancel)
-        scope.coroutineContext[Job]?.invokeOnCompletion { listeners.remove(cancel) }
+        offlineListeners.add(offline)
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            listeners.remove(cancel)
+            offlineListeners.remove(offline)
+        }
     }
 
     fun begin(serial: ULong, edit: StoreEdit) {
@@ -37,17 +44,23 @@ internal class NetworkActions(private val app: MokeApplication) {
         active[serial] = Action(id)
     }
 
+    // A single restore may retire several networks, one at a time.
+    fun beginRestore(serial: ULong) {
+        active[serial] = Action(null)
+    }
+
     suspend fun end(serial: ULong) {
         val action = active.remove(serial) ?: return
         action.lock.withLock {
-            if (action.paused) app.networks.resumeAfterRemoval(action.id, serial)
+            if (action.paused) app.networks.resumeAfterRemoval(checkNotNull(action.id), serial)
         }
     }
 
     suspend fun cancel(request: HostRequest.NetworkCancelLogin): HostAnswer {
         val action = active[request.operation] ?: return HostAnswer.Failed
         return action.lock.withLock {
-            if (active[request.operation] !== action || request.id != action.id) return@withLock HostAnswer.Failed
+            if (active[request.operation] !== action || (action.id != null && request.id != action.id)) return@withLock HostAnswer.Failed
+            action.pending = request.id
             listeners.forEach { it(request.id) }
             HostAnswer.Done
         }
@@ -58,7 +71,9 @@ internal class NetworkActions(private val app: MokeApplication) {
         val action = active[serial] ?: return HostAnswer.Failed
         val prepared = request.prepared
         return action.lock.withLock {
-            if (active[serial] !== action || prepared.id != action.id) return@withLock HostAnswer.Failed
+            if (active[serial] !== action || prepared.id != action.pending ||
+                (request.deleting && action.id == null)) return@withLock HostAnswer.Failed
+            action.pending = null
             val entry = NetworkEntry(id = prepared.id, revision = prepared.revision,
                 kind = if (prepared.tailnet) NetworkKind.TAILSCALE else NetworkKind.PROXY,
                 controlUrl = prepared.controlUrl, deviceName = request.deviceName)
@@ -86,6 +101,8 @@ internal class NetworkActions(private val app: MokeApplication) {
             } catch (_: Exception) {
                 NetworkCleanupResult.Failed
             }
+            if (action.id == null && result is NetworkCleanupResult.Cleared && !result.loggedOut &&
+                active[serial] === action) offlineListeners.forEach { it(entry.id) }
             HostAnswer.NetworkCleaned(result)
         }
     }
