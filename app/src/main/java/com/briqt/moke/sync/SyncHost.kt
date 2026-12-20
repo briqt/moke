@@ -7,6 +7,7 @@ import com.briqt.moke.LocaleManager
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.summary
 import com.briqt.moke.terminal.TailscaleSshAuth
 import java.time.OffsetDateTime
@@ -20,8 +21,10 @@ internal fun interface SyncRequests {
     suspend fun answer(call: SyncCall, waiter: TailscaleSshAuth.Owner): SyncReply
 }
 
-internal class SyncHost(private val app: MokeApplication) : SyncRequests {
-    private val settings get() = app.settingsStore
+internal class SyncHost(
+    private val app: MokeApplication,
+    private val settings: SettingsStore = app.settingsStore,
+) : SyncRequests {
 
     override suspend fun answer(call: SyncCall, waiter: TailscaleSshAuth.Owner): SyncReply =
         withContext(Dispatchers.IO) {
@@ -52,10 +55,9 @@ internal class SyncHost(private val app: MokeApplication) : SyncRequests {
         val expected = decodePrefs(call.expected.obj())
         var preferences = StoreStatus.IO
         return try {
-            if (!settings.importChecked(decodePrefs(call.values.obj()), expected)) {
-                return SyncReply.Imported(StoreStatus.CONFLICT, StoreStatus.UNCHANGED)
-            }
-            preferences = if (settings.exportChecked() == expected) StoreStatus.UNCHANGED else StoreStatus.SAVED
+            val committed = settings.importChecked(decodePrefs(call.values.obj()), expected)
+                ?: return SyncReply.Imported(StoreStatus.CONFLICT, StoreStatus.UNCHANGED)
+            preferences = if (committed == expected) StoreStatus.UNCHANGED else StoreStatus.SAVED
             val language = when (LocaleManager.restore(app, call.language, call.expectedLanguage)) {
                 LanguageWrite.CHANGED -> StoreStatus.SAVED
                 LanguageWrite.SAME -> StoreStatus.UNCHANGED

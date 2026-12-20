@@ -3,6 +3,7 @@ package com.briqt.moke.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -149,18 +150,20 @@ class SettingsStore internal constructor(
         FontCatalog.fallbackId(prefs[fallbackFontKey], ::localFontExists)
     }
 
+    private fun normalizeFonts(prefs: MutablePreferences) {
+        prefs[primaryFontKey]?.let { stored ->
+            val effective = FontCatalog.primaryId(stored, ::localFontExists)
+            if (stored != effective) prefs[primaryFontKey] = effective
+        }
+        prefs[fallbackFontKey]?.let { stored ->
+            val effective = FontCatalog.fallbackId(stored, ::localFontExists)
+            if (stored != effective) prefs[fallbackFontKey] = effective
+        }
+    }
+
     /** 只修正失效的显式字体选择，不触碰本地文件、其他偏好或尚未设置的默认键。 */
     suspend fun repairUnavailableFontSelections(): Preferences = try {
-        preferencesStore.edit { prefs ->
-            prefs[primaryFontKey]?.let { stored ->
-                val effective = FontCatalog.primaryId(stored, ::localFontExists)
-                if (stored != effective) prefs[primaryFontKey] = effective
-            }
-            prefs[fallbackFontKey]?.let { stored ->
-                val effective = FontCatalog.fallbackId(stored, ::localFontExists)
-                if (stored != effective) prefs[fallbackFontKey] = effective
-            }
-        }
+        preferencesStore.edit(::normalizeFonts)
     } catch (e: CancellationException) {
         throw e
     } catch (_: IOException) {
@@ -484,7 +487,7 @@ class SettingsStore internal constructor(
 
     /**
      * 按备份恢复偏好（单次事务）：文件里有的写入；文件里没有的（来源设备没设过）移除，回到默认；
-     * 类型对不上的视为损坏，保留本机值。字体选择指向本机不存在的字体时由 [repairUnavailableFontSelections] 修正。
+     * 类型对不上的视为损坏，保留本机值。字体选择指向本机不存在的字体时在同一事务内修正。
      */
     suspend fun importSyncable(values: Map<String, com.briqt.moke.sync.PrefValue>) {
         importChecked(values, null)
@@ -493,9 +496,9 @@ class SettingsStore internal constructor(
     internal suspend fun importChecked(
         values: Map<String, com.briqt.moke.sync.PrefValue>,
         expected: Map<String, com.briqt.moke.sync.PrefValue>?,
-    ): Boolean {
+    ): Map<String, com.briqt.moke.sync.PrefValue>? {
         var accepted = false
-        preferencesStore.edit { prefs ->
+        val committed = preferencesStore.edit { prefs ->
             if (expected != null && syncable(prefs) != expected) return@edit
             accepted = true
             val prereleaseBefore = prefs[includePrereleaseKey]
@@ -534,9 +537,9 @@ class SettingsStore internal constructor(
                 prefs[latestSeenUrlKey] = ""
                 prefs[lastUpdateCheckKey] = 0L
             }
+            normalizeFonts(prefs)
         }
-        if (accepted) repairUnavailableFontSelections()
-        return accepted
+        return if (accepted) syncable(committed) else null
     }
 
     /** 用户上传字体清单。 */
