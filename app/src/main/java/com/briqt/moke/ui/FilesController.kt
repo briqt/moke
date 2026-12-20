@@ -21,6 +21,7 @@ import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.net.connectFailureText
 import com.briqt.moke.net.networkRecovery
+import com.briqt.moke.terminal.FILE_RETIREMENT_MILLIS
 import com.briqt.moke.terminal.TermSession
 import com.briqt.moke.terminal.binding
 import com.briqt.moke.terminal.core
@@ -65,6 +66,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Captured before the document picker opens. No generated toString may expose connection secrets. */
 class UploadTarget internal constructor(
@@ -143,6 +145,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
     private val _viewerState = MutableStateFlow(FileViewerUiState())
     val viewerState: StateFlow<FileViewerUiState> = _viewerState.asStateFlow()
     private val work = FilesWork<KernelFiles>()
+    private val pendingRecovery = mutableSetOf<FilesWork.Page<KernelFiles>>()
     /** Copies handed to other applications, each with the page that made it; deleted when this page closes. */
     private val sharedCopies = mutableListOf<Pair<KernelFiles, File>>()
     private var job: Job? = null
@@ -995,17 +998,20 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         detach()
     }
 
-    /**
-     * Await the browsing page's retirement, including resources installed by late blocking IO: its root is
-     * reclaimed and the host closed what its requests held, such as a network dial, before a recovery goes on.
-     */
-    suspend fun pauseForRecovery() {
-        val retired = detach()
+    /** A timeout leaves the page available to the next recovery request. Its cleanup keeps running. */
+    suspend fun pauseForRecovery(timeoutMillis: Long = FILE_RETIREMENT_MILLIS): Boolean {
+        val detached = detach()
+        if (detached != null) pendingRecovery.add(detached)
         _state.update { it.copy(loading = false, browsingActive = false) }
-        if (retired != null) withContext(NonCancellable + Dispatchers.IO) {
-            work.closeAndDrain(retired)
-            retired.connection.retired.await()
-        }
+        val pending = pendingRecovery.toList()
+        val complete = withTimeoutOrNull(timeoutMillis) {
+            pending.all { old ->
+                work.closeAndDrain(old)
+                old.connection.awaitRetirement(retry = old !== detached)
+            }
+        } == true
+        if (complete) pendingRecovery.removeAll(pending.toSet())
+        return complete && !work.isAttached()
     }
 
     /** Ends the page; safe to call when its scope is already cancelled. */
@@ -1013,6 +1019,7 @@ class FilesController(context: Context, private val scope: CoroutineScope) {
         cleanupViewerContent(_viewerState.value.content)
         _viewerState.value = FileViewerUiState()
         disconnect()
+        pendingRecovery.clear()
         configuration = null
         terminalPreviewSessionId = null
         cwdSource = null

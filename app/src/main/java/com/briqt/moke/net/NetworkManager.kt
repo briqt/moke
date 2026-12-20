@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Includes connections that already consumed their ticket. */
+internal fun fileDialsDrained(root: String): Boolean = Netbridge.fileDialsDrained(root)
+
 /** 一次连接的一次性 SOCKS 凭据（同时是该网络上的一份租约，见 netbridge）。 */
 data class DialTicket(val host: String, val port: Int, val username: String, val password: String)
 
@@ -168,9 +171,10 @@ class NetworkManager(context: Context) {
     fun refreshLeases(e: NetworkSummary): Int = guard(e) { runtime.refreshLeases(ref(e)) }
 
     /** 启动与取票共用同一网络的 IO gate，空闲回收不能插到二者之间。 */
-    fun openDial(e: NetworkSummary): DialTicket = guard(e) {
+    fun openDial(e: NetworkSummary, fileRoot: String? = null): DialTicket = guard(e) {
         runtime.withStarted(configured(e), discard = { cancelDial(it) }) {
-            val o = JSONObject(Netbridge.openDial(instanceId(e)))
+            val id = instanceId(e)
+            val o = JSONObject(if (fileRoot == null) Netbridge.openDial(id) else Netbridge.openFileDial(id, fileRoot))
             val (h, p) = o.getString("addr").split(":")
             DialTicket(h, p.toInt(), o.getString("username"), o.getString("password"))
         }

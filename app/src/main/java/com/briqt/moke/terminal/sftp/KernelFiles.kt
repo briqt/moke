@@ -20,6 +20,8 @@ import com.briqt.moke.data.NetworkSummary
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.routeSpec
 import com.briqt.moke.localized
+import com.briqt.moke.net.fileDialsDrained
+import com.briqt.moke.terminal.FILE_RETIREMENT_MILLIS
 import com.briqt.moke.terminal.HostAttempt
 import com.briqt.moke.terminal.RustSshHooks
 import com.briqt.moke.terminal.TmuxOwnerProof
@@ -28,6 +30,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -36,11 +39,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /**
  * A file page the kernel runs: one lazily dialed connection and serial jobs, each with the retry rule of the
@@ -53,6 +58,7 @@ internal class KernelFiles(
     context: Context,
     network: NetworkSummary? = null,
     expectedEpoch: Long? = null,
+    private val dialsDrained: suspend (String) -> Boolean = { network == null || fileDialsDrained(it) },
 ) : Closeable {
     private val app = context.applicationContext as MokeApplication
     private val access = app.connectionAccess
@@ -65,13 +71,13 @@ internal class KernelFiles(
     private val opening = Mutex()
     @Volatile private var page: FilePage? = null
     @Volatile private var root: com.briqt.moke.core.uniffi.OperationId? = null
-    @Volatile private var closed = false
+    private val closed get() = retirement.get() != null
     private val serials = AtomicLong()
     private val reads = AtomicLong()
-    private val retirement = CompletableDeferred<Unit>()
+    private val retirement = AtomicReference<CompletableDeferred<Boolean>?>()
 
-    /** Completes once a closed page's root was reclaimed and the host closed what its requests held. */
-    internal val retired: Deferred<Unit> get() = retirement
+    /** The shared result of the current close, including consumed dial leases. */
+    internal val retired: Deferred<Boolean> get() = checkNotNull(retirement.get())
 
     private suspend fun page(): FilePage = opening.withLock {
         if (closed) throw IOException("session closed")
@@ -274,24 +280,42 @@ internal class KernelFiles(
         app.kernelHost.scope.launch(Dispatchers.IO) { app.viewerFiles.discard(file) }
     }
 
-    /**
-     * Revokes the page and closes its prompts at once; it never blocks, and the rest runs in the application's
-     * scope. A close after the first does nothing.
-     */
-    override fun close() {
-        if (closed) return
-        closed = true
-        attempt.cancel()
+    /** Only the first close cancels prompts and starts cleanup, even when IO and the UI leave together. */
+    override fun close() = retire(null)
+
+    /** Only an explicit retry can replace a failed result. Never start a second cleanup while one runs. */
+    internal suspend fun awaitRetirement(retry: Boolean): Boolean {
+        val previous = checkNotNull(retirement.get())
+        if (retry && previous.isCompleted && !previous.await()) retire(previous)
+        return retired.await()
+    }
+
+    private fun retire(previous: CompletableDeferred<Boolean>?) {
+        val result = CompletableDeferred<Boolean>()
+        if (!retirement.compareAndSet(previous, result)) return
+        if (previous == null) attempt.cancel()
         val host = app.kernelHost
         host.scope.launch {
-            try {
-                val owned = opening.withLock { root } ?: return@launch
-                host.closeOwned(owned)
-                app.viewerFiles.close(owned.serial)
-            } finally {
-                retirement.complete(Unit)
+            val success = try {
+                val owned = opening.withLock { root }
+                if (owned != null) {
+                    try {
+                        host.closeOwned(owned, attempt)
+                    } finally {
+                        app.viewerFiles.close(owned.serial)
+                    }
+                    // A consumed ticket no longer has host work. Its connection can still be closing.
+                    val key = checkNotNull(attempt.fileRoot)
+                    withTimeout(FILE_RETIREMENT_MILLIS) {
+                        while (!dialsDrained(key)) delay(50)
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
             }
-        }
+            result.complete(success)
+        }.invokeOnCompletion { if (it != null) result.complete(false) }
     }
 }
 

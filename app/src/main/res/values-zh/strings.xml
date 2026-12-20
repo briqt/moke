@@ -346,6 +346,7 @@
     <string name="sftp_permission_denied">服务器拒绝访问。</string>
     <string name="sftp_unsupported">服务器不支持此文件操作。</string>
     <string name="viewer_is_directory">这是目录，无法预览</string>
+    <string name="files_recovery_pending">上一个文件连接尚未关闭，请重试。</string>
     <string name="sftp_operation_failed">远端文件操作失败。</string>
     <string name="ssh_auth_failed">SSH 认证失败，请检查登录凭据。</string>
     <string name="ssh_unknown_host">无法解析主机名。</string>

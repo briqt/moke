@@ -903,8 +903,7 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     filesScope.launch {
                         try {
                             // Release the old SFTP lease before login can start a replacement identity.
-                            vm.filesPauseForRecovery()
-                            if (screen != s) return@launch
+                            if (!vm.filesPauseForRecovery() || screen != s) return@launch
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK -> openNetworkRecovery(recovery, s)
                                 RecoveryKind.EDIT_HOST -> filesState.host?.let { editHost(resolveRecoveryHost(it, recovery), s) }
@@ -1019,9 +1018,8 @@ fun MokeApp(vm: MokeViewModel = viewModel()) {
                     recovering = true
                     viewerScope.launch {
                         try {
+                            if (!vm.filesPauseForRecovery() || screen != s) return@launch
                             if (direct == null) vm.closeFileViewer()
-                            vm.filesPauseForRecovery()
-                            if (screen != s) return@launch
                             when (recovery.kind) {
                                 RecoveryKind.LOGIN_NETWORK, RecoveryKind.VIEW_NETWORK, RecoveryKind.EDIT_NETWORK ->
                                     openNetworkRecovery(recovery, recoveryReturn)

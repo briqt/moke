@@ -9,13 +9,20 @@ import com.briqt.moke.localized
 import com.briqt.moke.ui.FilesController
 import com.briqt.moke.ui.FilesWork
 import com.briqt.moke.ui.finishTerminalApplication
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -62,18 +69,101 @@ class KernelFilesLifecycleTest {
 
     @Test(timeout = 60_000)
     fun aControllerWhoseScopeIsGoneStillGivesAnIdlePageBack(): Unit = runBlocking {
-        val gone = CoroutineScope(Job().apply { cancel() })
-        val controller = FilesController(app, gone)
         val idle = page()
         assertTrue(admits(idle))
-        val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        (field.get(controller) as FilesWork<KernelFiles>).attach(idle)
-        controller.close()
+        controller(idle).close()
         withTimeout(20_000) { idle.retired.await() }
         // Its root is gone: the whole quota is free again.
         val next = List(4) { page() }
         next.forEach { assertTrue(admits(it)) }
         assertEquals(5, pages.size)
+    }
+
+    private fun controller(page: KernelFiles): FilesController {
+        val controller = FilesController(app, CoroutineScope(Job().apply { cancel() }))
+        val field = FilesController::class.java.getDeclaredField("work").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(controller) as FilesWork<KernelFiles>).attach(page)
+        return controller
+    }
+
+    @Test(timeout = 60_000)
+    fun recoveryWaitsPastWorkReclamationAndCanRetryAfterTimeout(): Unit = runBlocking {
+        val checked = CompletableDeferred<String>()
+        val done = CompletableDeferred<Unit>()
+        val page = KernelFiles(host, null, app, dialsDrained = { root ->
+            if (checked.complete(root)) false else {
+                withTimeout(10_000) { done.await() }
+                true
+            }
+        }).also { pages += it }
+        assertTrue(admits(page))
+        val controller = controller(page)
+        try {
+            val recovering = async(start = CoroutineStart.UNDISPATCHED) { controller.pauseForRecovery() }
+            val root = withTimeout(5_000) { checked.await() }
+            assertEquals(page.authentication.fileRoot, root)
+            assertTrue(app.kernelHost.idle)
+            assertFalse(recovering.isCompleted)
+            // A caller that times out cannot enter login or lose the pending page.
+            assertFalse(controller.pauseForRecovery(50))
+            assertFalse(page.retired.isCompleted)
+            done.complete(Unit)
+            assertTrue(withTimeout(5_000) { recovering.await() })
+            assertTrue(controller.pauseForRecovery())
+        } finally {
+            done.complete(Unit)
+            controller.close()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun aFailedRetirementBlocksRecoveryUntilTheSameRootIsCheckedAgain(): Unit = runBlocking {
+        val checks = mutableListOf<String>()
+        val page = KernelFiles(host, null, app, dialsDrained = { root ->
+            checks.add(root)
+            if (checks.size == 1) throw java.io.IOException("cleanup failed")
+            true
+        }).also { pages += it }
+        assertTrue(admits(page))
+        val controller = controller(page)
+        try {
+            page.authentication.cleanupFailed.set(true)
+            assertFalse(controller.pauseForRecovery())
+            assertTrue(checks.isEmpty())
+            assertFalse(controller.pauseForRecovery())
+            assertFalse(page.retired.await())
+            assertTrue(controller.pauseForRecovery())
+            assertTrue(page.retired.await())
+            assertEquals(listOf(page.authentication.fileRoot, page.authentication.fileRoot), checks)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun concurrentCloseUsesOneRetirementEvenDuringPromptCancellation(): Unit = runBlocking {
+        val page = page()
+        assertTrue(admits(page))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        page.authenticationOwner.onCancel {
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        val first = async(Dispatchers.IO) { page.close() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val result = page.retired
+            page.close()
+            assertSame(result, page.retired)
+            assertFalse(result.isCompleted)
+        } finally {
+            release.countDown()
+        }
+        withTimeout(10_000) {
+            first.await()
+            assertTrue(page.retired.await())
+        }
     }
 }

@@ -352,6 +352,7 @@
     <string name="sftp_permission_denied">Permission denied by the server.</string>
     <string name="sftp_unsupported">The server does not support this file operation.</string>
     <string name="viewer_is_directory">Can\'t preview a directory.</string>
+    <string name="files_recovery_pending">The previous file connection hasn’t closed yet. Try again.</string>
     <string name="sftp_operation_failed">The remote file operation failed.</string>
     <string name="ssh_auth_failed">SSH authentication failed. Check your credentials.</string>
     <string name="ssh_unknown_host">Could not resolve the host name.</string>

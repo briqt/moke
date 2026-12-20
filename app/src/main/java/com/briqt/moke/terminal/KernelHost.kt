@@ -13,6 +13,7 @@ import com.briqt.moke.net.routeUnavailable
 import com.termux.terminal.TerminalSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -20,10 +21,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** One application reader. Views may disappear while a prompt or ticket is outstanding. */
-/** How long closing a file owner waits for the host to close what its requests held. */
-private const val SETTLE_MILLIS = 30_000L
+/** Maximum time a recovery waits for a retiring page. */
+internal const val FILE_RETIREMENT_MILLIS = 30_000L
 
+/** One application reader. Views may disappear while a prompt or ticket is outstanding. */
 internal class KernelHost(private val app: MokeApplication, val scope: CoroutineScope) {
     @Volatile var multiplexer: KernelTmuxBackend? = null
     private val startup = Mutex()
@@ -157,10 +158,11 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
      * taken over through the root: an owner the kernel admitted is revoked and drained before the root is
      * forgotten.
      */
-    suspend fun <T> submitOwned(owner: KernelOwner, block: suspend (Kernel, OperationId) -> T): T {
+    suspend fun <T> submitOwned(owner: HostAttempt, block: suspend (Kernel, OperationId) -> T): T {
         val kernel = start()
         return producer.withLock {
             val op = OperationId(kernel.instance(), ++serial)
+            owner.fileRoot = "${op.instance}:${op.serial}"
             owners[op.serial] = owner
             try {
                 block(kernel, op)
@@ -180,20 +182,16 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
         }
     }
 
-    /**
-     * Revokes the file owner of [root], waits until it reclaimed everything, then forgets the root. It returns once
-     * the host also closed what that owner's requests held, such as a network dial, or after [settle] at most.
-     */
-    suspend fun closeOwned(root: OperationId, settle: Long = SETTLE_MILLIS) {
+    /** A retry may find the root already drained. It still waits for the original attempt's work.
+     * After this point no request can open another dial for the root. */
+    suspend fun closeOwned(root: OperationId, owner: HostAttempt) {
         val kernel = start()
-        val owner = owners[root.serial]
-        try {
-            kernel.filesCancel(root)
-            kernel.filesDrain(root)
-        } finally {
-            forget(root)
+        if (kernel.filesCancel(root) != null) check(kernel.filesDrain(root))
+        forget(root)
+        withTimeout(FILE_RETIREMENT_MILLIS) {
+            reclaimedWork.first { work.values.none { it.owner === owner } }
         }
-        if (owner != null) withTimeoutOrNull(settle) { reclaimedWork.first { work.values.none { it.owner === owner } } }
+        check(!owner.cleanupFailed.getAndSet(false))
     }
 
     /** Waits until a guard has ended by itself, then releases it. */
@@ -235,13 +233,20 @@ internal class KernelHost(private val app: MokeApplication, val scope: Coroutine
     /** Returns what a request holds off the control reader; its disposal waits for that. */
     private fun release(id: RequestId) {
         val item = work[id.owner] ?: return
-        reclaims.close(id.owner) { release(item) }
+        reclaims.close(id.owner) {
+            try {
+                release(item)
+            } catch (failure: Throwable) {
+                (item.owner as? HostAttempt)?.cleanupFailed?.set(true)
+                throw failure
+            }
+        }
     }
 
     private suspend fun release(item: Work) {
         item.handed?.let { handed ->
             item.handed = null
-            withContext(cleanup) { runCatching { handed.close() } }
+            withContext(cleanup) { handed.close() }
         }
         item.relay?.let { relay ->
             item.relay = null
@@ -476,6 +481,9 @@ internal class HostAttempt(
     private val cancelApproval: () -> Unit,
 ) : KernelOwner() {
     private val route = binding.route
+    /** Set before publishing a file owner. Terminal dials have no file root. */
+    internal var fileRoot: String? = null
+    internal val cleanupFailed = AtomicBoolean()
     val owner = TailscaleSshAuth.Owner()
     @Volatile var failure: Throwable? = null
     /** The prompt on show and the request whose answer showed it. */
@@ -610,7 +618,7 @@ internal class HostAttempt(
                 is HostRequest.Gateway -> {
                     access.check(binding)
                     check(live())
-                    val opened = app.networks.openDial(requireNotNull(route.network))
+                    val opened = app.networks.openDial(requireNotNull(route.network), fileRoot)
                     offer(opened)
                     ticket = opened
                     HostAnswer.Ticket(resource, opened.host, opened.port.toUShort(), opened.username, opened.password)
