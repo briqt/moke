@@ -29,14 +29,11 @@ import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.IdentityHashMap;
 
 import com.termux.terminal.DrawSource;
 import com.termux.terminal.TerminalEngine;
 import com.termux.terminal.TerminalEngine.Screen;
-import com.termux.terminal.TerminalScrollToken;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -93,8 +90,9 @@ public final class TerminalView extends View {
     private Screen mViewportBuffer;
     private final ScrollMotion mMotion = new ScrollMotion();
     private ScrollGesture mScrollGesture;
-    // A replacement View for the same session must never recycle the old binding.
+    // A replacement View for the same session must never recycle the old binding or scroll gesture ID.
     private static final java.util.concurrent.atomic.AtomicLong NEXT_BINDING = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_SCROLL_GESTURE = new java.util.concurrent.atomic.AtomicLong();
     private boolean mDetached;
     private long mBindingGeneration, mGeometryGeneration;
     private long mObservedInputGeneration = -1;
@@ -109,8 +107,6 @@ public final class TerminalView extends View {
     private int mUserInputDepth;
     private boolean mScrollFramePosted, mPreserveScaleOnCancel;
     private double mPendingScrollPixels;
-    private final ByteArrayOutputStream mPhysicalWheelBatch = new ByteArrayOutputStream();
-    private int mPhysicalWheelBatchUnits;
 
     private void postScrollFrame() {
         if (!mScrollFramePosted) {
@@ -126,14 +122,7 @@ public final class TerminalView extends View {
             if (gesture == null || !isScrollValid(gesture)) { cancelScrollMotion(); checkInputContext(); return; }
             double pixels = mPendingScrollPixels + mMotion.step(SystemClock.uptimeMillis());
             mPendingScrollPixels = 0;
-            if (gesture.physical && mPhysicalWheelBatch.size() > 0) {
-                byte[] bytes = mPhysicalWheelBatch.toByteArray();
-                mPhysicalWheelBatch.reset();
-                mPhysicalWheelBatchUnits = 0;
-                gesture.session.writeScroll(bytes, 0, bytes.length, gesture.token);
-            } else {
-                dispatchScrollPixels(gesture, pixels);
-            }
+            dispatchScrollPixels(gesture, pixels);
             if (mMotion.isRunning() && isScrollValid(gesture)) postScrollFrame();
         }
     };
@@ -771,11 +760,9 @@ public final class TerminalView extends View {
         removeCallbacks(mScrollFrame);
         mScrollFramePosted = false;
         mPendingScrollPixels = 0;
-        mPhysicalWheelBatch.reset();
-        mPhysicalWheelBatchUnits = 0;
         if (mScrollGesture != null) {
-            mScrollGesture.token.cancel();
-            mScrollGesture.emulator.cancelScroll(mScrollGesture.token);
+            mScrollGesture.cancelled = true;
+            mScrollGesture.emulator.cancelScroll(mScrollGesture.id);
         }
         mScrollGesture = null;
         mPhysicalWheel.clear();
@@ -912,7 +899,8 @@ public final class TerminalView extends View {
         final int x, y;
         final double unitPixels;
         final boolean physical;
-        final TerminalScrollToken token = new TerminalScrollToken();
+        final long id = NEXT_SCROLL_GESTURE.incrementAndGet();
+        boolean cancelled;
         final ScrollMotion.Quantizer quantizer = new ScrollMotion.Quantizer();
 
         ScrollGesture(float px, float py, boolean selection) { this(px, py, selection, false); }
@@ -930,7 +918,7 @@ public final class TerminalView extends View {
     }
 
     private boolean isScrollValid(ScrollGesture gesture) {
-        return gesture.token.isValid() && gesture.session == mTermSession && gesture.emulator == mEmulator
+        return !gesture.cancelled && gesture.session == mTermSession && gesture.emulator == mEmulator
             && gesture.binding == mBindingGeneration && gesture.geometry == mGeometryGeneration
             && gesture.running == gesture.session.isRunning()
             && gesture.mode == mokeScrollMode && gesture.screen == mEmulator.getScreen()
@@ -966,26 +954,8 @@ public final class TerminalView extends View {
 
     private void dispatchRemoteUnits(ScrollGesture gesture, int units, int x, int y) {
         if (units == 0 || !isScrollValid(gesture)) return;
-        if (gesture.emulator.sendScrollIntent(gesture.action == MokeScroll.ACTION_ARROWS,
-            Integer.signum(units) * Math.min(Math.abs(units), ScrollMotion.MAX_UNITS_PER_FRAME), x, y, gesture.token)) return;
-        byte[] unit = encodeScrollUnit(gesture, units, x, y);
-        if (unit == null || unit.length == 0) return;
-        ByteArrayOutputStream batch = new ByteArrayOutputStream();
-        for (int i = 0; i < Math.min(Math.abs(units), ScrollMotion.MAX_UNITS_PER_FRAME); i++) {
-            if (batch.size() + unit.length > 1024) break;
-            batch.write(unit, 0, unit.length);
-        }
-        byte[] bytes = batch.toByteArray();
-        if (bytes.length > 0 && isScrollValid(gesture)) gesture.session.writeScroll(bytes, 0, bytes.length, gesture.token);
-    }
-
-    private byte[] encodeScrollUnit(ScrollGesture gesture, int units, int x, int y) {
-        if (gesture.action == MokeScroll.ACTION_ARROWS) {
-            String code = gesture.emulator.encodeKey(units < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, 0);
-            return code == null ? null : code.getBytes(StandardCharsets.UTF_8);
-        }
-        return gesture.emulator.encodeMouseEvent(units < 0 ? TerminalEngine.MOUSE_WHEELUP_BUTTON
-            : TerminalEngine.MOUSE_WHEELDOWN_BUTTON, x, y, true);
+        gesture.emulator.sendScrollIntent(gesture.action == MokeScroll.ACTION_ARROWS,
+            Integer.signum(units) * Math.min(Math.abs(units), ScrollMotion.MAX_UNITS_PER_FRAME), x, y, gesture.id);
     }
 
     /** Row adapter retained for callers/tests; asynchronous work keeps only the frozen snapshot. */
@@ -1010,21 +980,12 @@ public final class TerminalView extends View {
         if (mScrollGesture.action == MokeScroll.ACTION_LOCAL) {
             dispatchScrollPixels(mScrollGesture, -axis * 3.0 * mRenderer.mFontLineSpacing);
         } else if (mScrollGesture.action != MokeScroll.ACTION_NONE) {
-            int limit = ScrollMotion.MAX_UNITS_PER_FRAME - mPhysicalWheelBatchUnits;
-            int units = mPhysicalWheel.add(-axis, limit);
+            int units = mPhysicalWheel.add(-axis, ScrollMotion.MAX_UNITS_PER_FRAME);
             if (units != 0) {
                 // Each physical event targets its own cell, never the previous touch's starting pane.
                 int x = Math.max(1, Math.min(mEmulator.getColumns(), getCursorX(event.getX()) + 1));
                 int y = Math.max(1, Math.min(mEmulator.getRows(), currentScreenRow(event.getY()) + 1));
-                if (mEmulator.sendScrollIntent(mScrollGesture.action == MokeScroll.ACTION_ARROWS, units, x, y, mScrollGesture.token)) return true;
-                byte[] unit = encodeScrollUnit(mScrollGesture, units, x, y);
-                if (unit != null) {
-                    for (int i = 0; i < Math.abs(units) && mPhysicalWheelBatch.size() + unit.length <= 1024; i++) {
-                        mPhysicalWheelBatch.write(unit, 0, unit.length);
-                        mPhysicalWheelBatchUnits++;
-                    }
-                    postScrollFrame();
-                }
+                mEmulator.sendScrollIntent(mScrollGesture.action == MokeScroll.ACTION_ARROWS, units, x, y, mScrollGesture.id);
             }
         }
         return true;

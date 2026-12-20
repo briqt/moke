@@ -43,7 +43,7 @@ internal class KernelScreen(
     private var epoch = 0L
     private var inputs = 0uL
     private var pane = 0uL
-    private var scroll: TerminalScrollToken? = null
+    private var scroll = 0L
     private var token = 0uL
     private val screens = arrayOf(History(), History())
 
@@ -682,16 +682,15 @@ internal class KernelScreen(
             else -> TerminalEngine.ACTION_NONE
         }
     }
-    override fun sendScrollIntent(arrows: Boolean, units: Int, x: Int, y: Int, gesture: TerminalScrollToken): Boolean {
-        if (!gesture.isValid) return true
-        if (scroll !== gesture) { scroll = gesture; token++; publishContext() }
+    override fun sendScrollIntent(arrows: Boolean, units: Int, x: Int, y: Int, gesture: Long) {
+        if (gesture == 0L) return
+        if (scroll != gesture) { scroll = gesture; token++; publishContext() }
         val intent = if (arrows) VtInput.Physical(if (units < 0) "DPAD_UP" else "DPAD_DOWN", 0u)
             else VtInput.Mouse(if (units < 0) 64u else 65u,x,y,true)
         transport.send(intent,kotlin.math.abs(units),token,inputModeGeneration)
-        return true
     }
-    override fun cancelScroll(gesture: TerminalScrollToken) {
-        if (scroll === gesture) { scroll = null; token++; publishContext() }
+    override fun cancelScroll(gesture: Long) {
+        if (gesture != 0L && scroll == gesture) { scroll = 0L; token++; publishContext() }
     }
     override fun sendKeyIntent(keyCode: Int, modifiers: Int): Boolean {
         val key = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")

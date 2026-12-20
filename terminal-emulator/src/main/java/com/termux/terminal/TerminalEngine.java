@@ -2,7 +2,7 @@ package com.termux.terminal;
 
 /** One main-thread terminal per session. Feed delivers ordered effects synchronously via
  * the factory's TerminalOutput (including replies, title, clipboard, directory and bell).
- * Transport writes and their cancellation tokens stay with the session. */
+ * Transport writes stay with the session. */
 public interface TerminalEngine {
     /** Creates a session on the first resize. */
     interface Factory {
@@ -49,8 +49,8 @@ public interface TerminalEngine {
     enum Control { MODE, SAVE_MODE, RESTORE_MODE, SAVE_CURSOR, RESTORE_CURSOR, SCREEN, RESET }
     default void displayed(DrawSource frame) {}
     default boolean sendKeyIntent(int keyCode, int modifiers) { return false; }
-    default boolean sendScrollIntent(boolean arrows, int units, int x, int y, TerminalScrollToken token) { return false; }
-    default void cancelScroll(TerminalScrollToken token) {}
+    default void sendScrollIntent(boolean arrows, int units, int x, int y, long gesture) {}
+    default void cancelScroll(long gesture) {}
     default void transportStarted() {}
     default void visibilityChanged() {}
     default void viewport(long binding, int top, float fraction) {}

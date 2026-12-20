@@ -1,6 +1,5 @@
 package com.termux.terminal;
 
-import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
@@ -155,23 +154,6 @@ public class TerminalSession extends TerminalOutput {
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport write error", e);
         }
-    }
-
-    /** Scroll-only input: retain its cancellation identity all the way to the transport writer. */
-    public void writeScroll(byte[] data, int offset, int count, TerminalScrollToken token) {
-        if (mFinished || !token.isValid()) return;
-        try {
-            mTransport.writeScroll(data, offset, count, token);
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(mClient, LOG_TAG, "transport scroll write error", e);
-        }
-    }
-
-    /** Write one complete UTF-8 scroll batch without passing through ordinary input. */
-    public void writeScroll(String data, TerminalScrollToken token) {
-        if (data == null || mFinished || !token.isValid()) return;
-        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
-        writeScroll(bytes, 0, bytes.length, token);
     }
 
     /** Input events may arrive between attaching a session and its first size; those are dropped. */
