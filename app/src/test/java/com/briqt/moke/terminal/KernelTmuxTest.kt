@@ -1,13 +1,13 @@
 package com.briqt.moke.terminal
 
-import com.briqt.moke.data.SessionPersistence
-import com.briqt.moke.data.TmuxTargetStamp
-import com.briqt.moke.core.uniffi.Block
-import com.briqt.moke.data.kernel.records
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
+import com.briqt.moke.core.uniffi.Block
 import com.briqt.moke.data.Host
+import com.briqt.moke.data.SessionPersistence
+import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.data.kernel.records
 import com.briqt.moke.data.summary
 import com.briqt.moke.ui.PreviewTestStorage
 import kotlinx.coroutines.*
@@ -60,7 +60,7 @@ class KernelTmuxTest {
                     }
                 }
             }
-            val source = sessions.open(host.summary(), rememberEpoch = sessions.nextTmuxChoice(host.id), startupCommand = "exit 0", ephemeral = true)
+            val source = sessions.open(host.summary(), rememberEpoch = sessions.nextTmuxChoice(host.id), startupCommand = "exit 0", networkEpoch = 0, ephemeral = true)
             source.session.updateSize(80, 24, 8, 16)
             until("source ended") { !source.alive.value && source.tmuxState.value.presence is TmuxPresence.Ended }
             val id = action("create") { sessions.tmux.create(source, name) }

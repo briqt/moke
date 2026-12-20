@@ -54,7 +54,7 @@ class KernelTerminalTest {
         assertTrue(app.kernelHost.idle)
         assertTrue(attempt.owner.isCancelled)
 
-        val ts = app.sessions.open(host, ephemeral = true)
+        val ts = app.sessions.open(host, networkEpoch = 0, ephemeral = true)
         try {
             ts.session.writeCharacter(65, true, false, false)
             ts.session.updateSize(160, 12, 8, 16)
@@ -99,7 +99,7 @@ class KernelTerminalTest {
                 printf '\r\n\007\033[5n'
                 python3 -c 'import sys; assert sys.stdin.buffer.read(4)==b"\x1b[0n"; print("\033]2;ask\007",flush=True); assert sys.stdin.buffer.read(3)==b"go\r"; print("\r\nTAIL\r\n")'
             """.trimIndent()
-            return app.sessions.open(host.summary(), startupCommand = script, ephemeral = true).also {
+            return app.sessions.open(host.summary(), startupCommand = script, networkEpoch = 0, ephemeral = true).also {
                 sessions.add(it)
                 it.controller.onAlert = { _, _ -> bells++ }
                 it.session.updateSize(80,24,8,16)
@@ -311,7 +311,7 @@ class KernelTerminalTest {
             assertEquals(1,bells)
 
             val remote = checkNotNull(System.getenv("MOKE_SSH_IT_TUNNEL")).substringAfterLast(':')
-            val observed = app.sessions.open(host.copy(forwardPorts = remote).summary(), observeTmux = true,
+            val observed = app.sessions.open(host.copy(forwardPorts = remote).summary(), networkEpoch = 0, observeTmux = true,
                 suppressLogin = true, ephemeral = true)
             sessions.add(observed)
             observed.session.updateSize(80,24,8,16)

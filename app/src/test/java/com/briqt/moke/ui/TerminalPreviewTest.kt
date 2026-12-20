@@ -141,8 +141,9 @@ class TerminalPreviewTest {
         val host = Host(id = "target", host = "target.example", useMosh = true, networkId = network.id)
         assertTrue(app.kernelStores.updateNetworks { listOf(network) })
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
-        val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
-        val ts = vm.sessions.open(route.host, route.jump, route.network, sshInsteadOfMosh = true, ephemeral = true)
+        val saved = vm.sessions.storedRouteOf(host.id)
+        val route = saved.route as Route.Ok
+        val ts = vm.sessions.open(route.host, route.jump, route.network, networkEpoch = saved.epoch, sshInsteadOfMosh = true, ephemeral = true)
         val ops = PreviewTestSftp.operations
         ops.clear()
         PreviewTestSftp.connections.set(0)
@@ -181,9 +182,9 @@ class TerminalPreviewTest {
             awaitState { vm.fileViewerState.value.content != null && !vm.fileViewerState.value.loading }
             assertEquals(listOf("/work/a", "/work/a"), ops.toList())
             assertEquals(1, PreviewTestSftp.connections.get())
-            val refused = vm.sessions.open(route.host, network = route.network, refusal = "unavailable", ephemeral = true)
+            val refused = vm.sessions.open(route.host, network = route.network, refusal = "unavailable", networkEpoch = saved.epoch, ephemeral = true)
             val telnet = host.copy(hostProtocol = HostProtocol.TELNET).summary()
-            val plain = vm.sessions.open(telnet, network = route.network, ephemeral = true)
+            val plain = vm.sessions.open(telnet, network = route.network, networkEpoch = saved.epoch, ephemeral = true)
             try {
                 assertNull(vm.sessions.previewRoute(refused, route))
                 assertNull(vm.sessions.previewRoute(plain, Route.Ok(telnet, null, route.network)))
@@ -230,8 +231,9 @@ class TerminalPreviewTest {
         val vm = MokeViewModel(app)
         val host = Host(id = "rel-target", host = "target.example")
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
-        val route = vm.sessions.storedRouteOf(host.id) as Route.Ok
-        val ts = vm.sessions.open(route.host, route.jump, route.network, ephemeral = true)
+        val saved = vm.sessions.storedRouteOf(host.id)
+        val route = saved.route as Route.Ok
+        val ts = vm.sessions.open(route.host, route.jump, route.network, networkEpoch = saved.epoch, ephemeral = true)
         val ops = PreviewTestSftp.operations
         ops.clear()
         PreviewTestSftp.connections.set(0)

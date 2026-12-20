@@ -270,7 +270,11 @@ impl<B: Blobs> Executor<B> {
             }
             other => other,
         };
-        let before = self.cache.physical.get(&name).copied();
+        let before = self
+            .cache
+            .blocks
+            .get(&name)
+            .map(|block| (block.state, self.cache.physical.get(&name).copied()));
         match reply {
             StoreReply::Present { version, bytes } => self.cache.set(name, version, Some(bytes)),
             StoreReply::Missing { version } => self.cache.set(name, version, None),
@@ -288,7 +292,12 @@ impl<B: Blobs> Executor<B> {
             }
             _ => self.cache.forget(name),
         }
-        if before.is_some() && before != self.cache.physical.get(&name).copied() && name.route() {
+        let after = self
+            .cache
+            .blocks
+            .get(&name)
+            .map(|block| (block.state, self.cache.physical.get(&name).copied()));
+        if before.is_some() && before != after && name.route() {
             self.advance();
         }
     }

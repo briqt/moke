@@ -1,25 +1,25 @@
 package com.briqt.moke.data.kernel
 
-import com.briqt.moke.data.KeyEntry
-import com.briqt.moke.data.NetworkEntry
-import com.briqt.moke.data.StoreResult as EditResult
-import com.briqt.moke.sync.SyncSettings
-import com.briqt.moke.sync.WebDavConfig
 import androidx.datastore.preferences.core.*
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.HostStore
+import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.ListState
+import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
+import com.briqt.moke.data.StoreResult as EditResult
 import com.briqt.moke.data.dataStore
+import com.briqt.moke.data.keyDataStore
 import com.briqt.moke.data.legacy.fixture
 import com.briqt.moke.data.networkDataStore
-import com.briqt.moke.data.keyDataStore
 import com.briqt.moke.data.settingsDataStore
 import com.briqt.moke.sync.SyncConfigStore
+import com.briqt.moke.sync.SyncSettings
+import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.syncDataStore
 import com.briqt.moke.terminal.KnownHosts
 import java.io.File
@@ -180,8 +180,26 @@ class LegacyBlobsTest {
                     val key = KeyEntry(id = "other", name = "other", privateKeyPem = "sample")
                     assertEquals(EditResult.Saved(key), stores.putKey(key, false, null))
                     assertTrue(stores.updateKeys { it.reversed() })
-                    assertTrue(stores.touchHost("a", 42))
-                    assertTrue(stores.updateHosts { rows -> rows.map { it.copy(label = "updated") } })
+                    val read = CompletableDeferred<Unit>()
+                    val release = CountDownLatch(1)
+                    var attempts = 0
+                    val replacement = async(Dispatchers.Default) {
+                        stores.updateHosts { rows ->
+                            if (++attempts == 1) {
+                                read.complete(Unit)
+                                check(release.await(5, TimeUnit.SECONDS))
+                            }
+                            rows.map { it.copy(label = "updated") }
+                        }
+                    }
+                    try {
+                        read.await()
+                        assertTrue(stores.touchHost("a", 42))
+                    } finally {
+                        release.countDown()
+                    }
+                    assertTrue(replacement.await())
+                    assertEquals(2, attempts)
                     val edits = listOf(
                         StoreEdit.LayoutSet(listOf("new"), emptyList(), true),
                         StoreEdit.TrustSet("record", "sample", null))

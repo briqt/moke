@@ -13,6 +13,7 @@ use crate::{
 use TmuxEffect as E;
 use TmuxInput as I;
 use moke_domain::{TmuxBinding, TmuxIntent, TmuxScope, tmux_machine::*};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -22,6 +23,26 @@ use tokio::sync::watch;
 
 const REQUESTS: usize = 64;
 const BACKLOG: usize = 128;
+
+#[derive(Clone, Debug)]
+pub struct TmuxClaimRoute {
+    pub target: TmuxRoute,
+    pub lineage: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmuxClaim {
+    Claimed { execution: u64 },
+    Rejected,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmuxWrite {
+    Accepted,
+    Rejected,
+    Stale,
+}
 
 #[derive(Clone, Debug)]
 pub struct TmuxTask {
@@ -460,7 +481,27 @@ impl Driver {
     fn lookup(&self, id: OperationId) -> Option<&Pending> {
         self.pending.get(&id.serial).filter(|p| p.task.id == id)
     }
-    fn claim(&mut self, id: OperationId, route: Option<TmuxRoute>) -> Option<u64> {
+    // The final comparison runs on the ledger, after any preparation and
+    // before changing the job. A stale attempt leaves the step claimable.
+    fn claim(
+        &mut self,
+        id: OperationId,
+        route: Option<TmuxClaimRoute>,
+        lineage: &AtomicU64,
+    ) -> TmuxClaim {
+        if route
+            .as_ref()
+            .is_some_and(|v| v.lineage != lineage.load(Ordering::SeqCst))
+        {
+            return TmuxClaim::Stale;
+        }
+        match self.claim_current(id, route.map(|v| v.target)) {
+            Some(execution) => TmuxClaim::Claimed { execution },
+            None => TmuxClaim::Rejected,
+        }
+    }
+
+    fn claim_current(&mut self, id: OperationId, route: Option<TmuxRoute>) -> Option<u64> {
         self.tick();
         let pending = self.lookup(id)?;
         if pending.execution.is_some() {
@@ -582,6 +623,42 @@ impl Driver {
 #[cfg(test)]
 mod traces {
     include!("../../../moke-domain/tests/support/traces.rs");
+
+    #[test]
+    fn stale_reuse_does_not_transfer_the_ticket() {
+        let trace = include_str!("../../../moke-domain/tests/fixtures/tmux-traces/07-choice.jsonl");
+        let mut replay = Replay::default();
+        replay.send(I::Tick { now_ns: 10 });
+        for line in trace.lines().take(30) {
+            replay.line(&serde_json::from_str(line).unwrap());
+        }
+        let effect = replay.pop();
+        let E::Reuse { ref step, .. } = effect else {
+            panic!("expected reuse")
+        };
+        let candidate = step.scope.clone();
+        let mut driver = replay.audit.0.unwrap();
+        driver.hub = super::Arc::new(super::Mutex::new(replay.hub));
+        let mut delivery = super::TmuxDelivery::default();
+        driver.queue(&mut delivery, step.clone(), effect);
+        let id = delivery.tasks[0].id;
+        let checked = super::TmuxClaimRoute {
+            target: TmuxRoute {
+                stamp: "route".into(),
+                epoch: 4,
+            },
+            lineage: 1,
+        };
+        let current = super::AtomicU64::new(2);
+        assert_eq!(
+            driver.claim(id, Some(checked), &current),
+            super::TmuxClaim::Stale
+        );
+        assert_eq!(driver.hub.lock().unwrap().assigned(&candidate), Some(0));
+        assert!(driver.lookup(id).unwrap().execution.is_none());
+        assert!(driver.answer(id, None, super::TmuxAnswer::Failed, None));
+        assert!(driver.pending.is_empty());
+    }
 
     #[derive(Default)]
     struct BatchAudit(Option<super::Driver>);

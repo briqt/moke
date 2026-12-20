@@ -1,10 +1,9 @@
 package com.briqt.moke.sync
 
-import com.briqt.moke.data.LocalUpdates
 import android.app.Application
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.core.uniffi.RestoreOverall
 import com.briqt.moke.data.Host
@@ -12,6 +11,7 @@ import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.KeyStore
 import com.briqt.moke.data.ListState
+import com.briqt.moke.data.LocalUpdates
 import com.briqt.moke.data.NetworkEntry
 import com.briqt.moke.data.NetworkKind
 import com.briqt.moke.data.NetworkStore
@@ -21,19 +21,19 @@ import com.briqt.moke.data.StoreResult
 import com.briqt.moke.terminal.KnownHosts
 import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Before
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner

@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.briqt.moke.data.Host
-import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.core.uniffi.Admission
 import com.briqt.moke.core.uniffi.Kernel
@@ -19,7 +18,6 @@ import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.KernelScreen
 import com.briqt.moke.terminal.KernelSeed
 import com.briqt.moke.terminal.RefusedTransport
-import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.TerminalController
 import com.briqt.moke.ui.finishTerminalApplication
 import com.termux.terminal.TerminalSession
@@ -226,11 +224,11 @@ class AppLaunchSmokeTest {
     fun `a refused terminal shows its reason with the way out and cannot create a session after route recovery or close`(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MokeApplication>()
         val host = Host(id = "retired", host = "host.example")
-        val file = File(app.cacheDir, "refused.preferences_pb")
-        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val store = HostStore(PreferenceDataStoreFactory.create(scope = io) { file }, { it }, { it })
-        val sessions = SessionManager(app, store, app.networkStore, app.keyStore, app.settingsStore, app.storeMutex)
-        val source = sessions.open(host.summary(), refusal = "unavailable", ephemeral = true)
+        val sessions = app.sessions
+        app.kernelHost.storeRequests = com.briqt.moke.data.kernel.LegacyBlobs(
+            app.legacyBlobs.stores, app.knownHosts, { it }, { it },
+        )
+        val source = sessions.open(host.summary(), refusal = "unavailable", networkEpoch = 0, ephemeral = true)
         try {
             source.session.updateSize(80, 24, 8, 16)
             val screen = source.session.emulator as KernelScreen
@@ -249,7 +247,7 @@ class AppLaunchSmokeTest {
             assertFalse(source.controller.engineFailed.value)
             assertNull(source.controller.staticNotice.value)
             assertTrue(source.tmuxState.value.presence is TmuxPresence.Ended)
-            assertTrue(store.save(listOf(host)))
+            assertTrue(app.kernelStores.updateHosts { listOf(host) })
             assertTrue(sessions.routeMatches(source, sessions.storedRouteOf(host.id)))
             assertNull(source.tmux.tracker)
             assertFalse(canCreateTmuxFromEndNotice(source.tmuxState.value))
@@ -259,8 +257,7 @@ class AppLaunchSmokeTest {
         } finally {
             sessions.close(source.id)
             until("refused terminal reclaimed") { app.kernelHost.idle }
-            io.cancel()
-            file.delete()
+            app.kernelHost.storeRequests = null
         }
     }
 

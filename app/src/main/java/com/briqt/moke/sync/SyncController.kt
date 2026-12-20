@@ -1,11 +1,10 @@
 package com.briqt.moke.sync
 
-import com.briqt.moke.data.kernel.RecordUpdates
-import com.briqt.moke.MokeApplication
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import com.briqt.moke.LocaleManager
+import com.briqt.moke.MokeApplication
 import com.briqt.moke.core.uniffi.RestoreFingerprintApply
 import com.briqt.moke.core.uniffi.RestoreHost
 import com.briqt.moke.core.uniffi.RestoreKey
@@ -29,6 +28,7 @@ import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult
+import com.briqt.moke.data.kernel.RecordUpdates
 import com.briqt.moke.terminal.KnownHosts
 import java.time.LocalDateTime
 import java.time.OffsetDateTime

@@ -1,24 +1,24 @@
 package com.briqt.moke.data.kernel
 
+import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.data.Host
 import com.briqt.moke.data.HostSummary
-import com.briqt.moke.data.NetworkSummary
-import com.briqt.moke.data.SessionPersistence
-import com.briqt.moke.data.routeSpec
 import com.briqt.moke.data.KeyEntry
 import com.briqt.moke.data.NetworkEntry
+import com.briqt.moke.data.NetworkSummary
+import com.briqt.moke.data.SessionPersistence
 import com.briqt.moke.data.StoreFailure
 import com.briqt.moke.data.StoreResult as EditResult
+import com.briqt.moke.data.routeSpec
 import com.briqt.moke.sync.SyncSettings
 import com.briqt.moke.sync.WebDavConfig
 import com.briqt.moke.sync.configJson
-import com.briqt.moke.core.uniffi.*
 import com.briqt.moke.terminal.KernelHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlinx.coroutines.withContext
 
 /** Captures the binding together with the operation so a late observer cannot cross a rebind. */
 internal class KernelStores(
@@ -132,6 +132,10 @@ internal class KernelStores(
             StoreStatus.INVALID -> TmuxRememberFailure.INVALID
             else -> TmuxRememberFailure.IO
         }
+    }
+
+    suspend fun refreshRoutes() {
+        for (name in listOf(Block.HOSTS, Block.NETWORKS, Block.KEYS)) refresh(name)
     }
 
     suspend fun saveSync(settings: SyncSettings) =

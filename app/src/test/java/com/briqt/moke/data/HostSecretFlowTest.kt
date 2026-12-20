@@ -72,7 +72,7 @@ class HostSecretFlowTest : PreferencesStoreFixture() {
         safe(Screen.Edit(host.id))
         val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         val files = FilesController(app, scope)
-        val session = app.sessions.open(route.host, route.jump, route.network, refusal = "unavailable", ephemeral = true)
+        val session = app.sessions.open(route.host, route.jump, route.network, refusal = "unavailable", networkEpoch = 0, ephemeral = true)
         try {
             files.open(route.host, route.jump, route.network, session, refusal = "unavailable")
             safe(files.state.value)

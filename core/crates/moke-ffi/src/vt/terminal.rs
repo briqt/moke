@@ -352,8 +352,8 @@ impl Kernel {
         &self,
         id: OperationId,
         root: OperationId,
-        route: Option<moke_domain::tmux_machine::TmuxRoute>,
-    ) -> Result<bool, KernelError> {
+        route: Option<moke_kernel::tmux::TmuxClaimRoute>,
+    ) -> Result<moke_kernel::tmux::TmuxWrite, KernelError> {
         Ok(self.0.tmux_write(id, root, route).await?)
     }
 }

@@ -2,6 +2,7 @@ package com.briqt.moke.terminal
 
 import android.content.Context
 import com.briqt.moke.core.uniffi.TmuxAction
+import com.briqt.moke.core.uniffi.TmuxClaimRoute
 import com.briqt.moke.core.uniffi.TmuxInput
 import com.briqt.moke.core.uniffi.TmuxOutcome
 import com.briqt.moke.core.uniffi.TmuxReceipt
@@ -13,6 +14,7 @@ import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.Route
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.TmuxTargetStamp
+import com.briqt.moke.data.kernel.StoredRoute
 import com.briqt.moke.data.resolveRouteSummaries
 import com.briqt.moke.data.summaries
 import com.briqt.moke.net.refusalText
@@ -22,12 +24,16 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -50,7 +56,6 @@ internal abstract class TmuxBackend(
 ) : TmuxCommands {
     protected val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     protected val links = ConcurrentHashMap<CoreScope, RustTmuxSession>()
-    protected val memory by lazy { TmuxMemory(hosts, networks, keys, storeMutex, sessions::networkEpoch) }
     private val sharing = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
     private val configs = combine(hosts.summaries, networks.summaries, keys.summaries, ::Triple)
         .shareIn(scope, sharing, replay = 1)
@@ -76,24 +81,52 @@ internal abstract class TmuxBackend(
                 configs.map { (hosts, networks, keys) ->
                     resolveRouteSummaries(ts.host.id, hosts, networks, keys)
                 }.distinctUntilChanged().collect {
-                    storeMutex.withLock { updateRoute(link) }
+                    updateRoute(link)
                 }
             }
             scroll.collect { fact(TmuxInput.Request(link.key, TmuxAction.Track(it))) }
         }
     }
 
-    protected fun Route.Ok.checkedRoute() = TmuxRoute(
-        TmuxTargetStamp.of(host, jump, network), sessions.networkEpoch(network?.id),
-    )
+    internal suspend fun updateRoute(
+        link: RustTmuxSession,
+        read: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
+    ): Route.Ok? = withRoute(link, read) { route, _ -> route }
 
-    protected suspend fun updateRoute(link: RustTmuxSession): Route.Ok? {
-        val route = sessions.storedRouteOf(link.session.host.id)
-        val ok = route as? Route.Ok
-        val current = ok?.checkedRoute()
-        link.refusal = route.refusalText(context)
-        fact(TmuxInput.RouteChanged(link.key, current?.stamp, current?.epoch ?: 0L))
-        return ok
+    /** Never invalidate a route on an indeterminate read. Wait without the application
+     * mutex, then recheck both the link and the snapshot under it before publishing. */
+    protected suspend fun <T> withRoute(
+        link: RustTmuxSession,
+        read: suspend (String, Boolean) -> StoredRoute = sessions::storedRouteOf,
+        afterStale: Boolean = false,
+        action: suspend (Route.Ok, TmuxClaimRoute) -> T,
+    ): T? {
+        val id = link.session.host.id
+        fun live() = links[link.key] === link && !link.session.isClosedByUser
+        suspend fun awaitSnapshot() = coroutineScope {
+            val ready = async { read(id, true) }
+            select {
+                link.session.onUserClose { ready.cancel() }
+                ready.onAwait { if (it.route == Route.Loading) delay(100) }
+            }
+        }
+        if (afterStale && live()) awaitSnapshot()
+        while (live()) {
+            storeMutex.withLock {
+                val saved = read(id, false)
+                if (!live()) return null
+                if (saved.route != Route.Loading) {
+                    val route = saved.route as? Route.Ok
+                    val stamp = route?.let { TmuxTargetStamp.of(it.host, it.jump, it.network) }
+                    link.refusal = saved.route.refusalText(context)
+                    fact(TmuxInput.RouteChanged(link.key, stamp, saved.epoch))
+                    if (route == null || stamp == null || !live()) return null
+                    return action(route, TmuxClaimRoute(TmuxRoute(stamp, saved.epoch), saved.lineage))
+                }
+            }
+            awaitSnapshot()
+        }
+        return null
     }
 
     fun orderChanged(ids: List<String>) {
@@ -120,7 +153,7 @@ internal abstract class TmuxBackend(
         if (sessions.get(ts.id) !== ts || !ts.dataReady.value) return
         val link = links[ts.scopeKey.core()] ?: return
         if (!link.supported) return
-        storeMutex.withLock { updateRoute(link) }
+        updateRoute(link)
         request(link.key, TmuxAction.Refresh, waiterOnly = true)
     }
 
@@ -130,7 +163,7 @@ internal abstract class TmuxBackend(
         // A request on a connecting source can otherwise wait for a terminal
         // that cannot come up. Live choices take their ticket before any I/O.
         if (action is TmuxAction.Create && ts.alive.value && !ts.dataReady.value) {
-            val route = storeMutex.withLock { updateRoute(link) }
+            val route = updateRoute(link)
             if (route == null && !link.state.value.targetChanged) return TmuxOutcome.Rejected
         }
         return request(link.key, action)

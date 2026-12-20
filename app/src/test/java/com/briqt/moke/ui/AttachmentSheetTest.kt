@@ -74,7 +74,7 @@ class AttachmentSheetTest {
 
     @Test fun onlyTheSessionsScrollAndLabelsStayBounded() {
         val sessions = List(12) { i ->
-            manager.open(Host(label = "title-$i-" + "x".repeat(200), username = "user", host = "example.org").summary())
+            manager.open(Host(label = "title-$i-" + "x".repeat(200), username = "user", host = "example.org").summary(), networkEpoch = 0)
                 .apply { dataReady.value = true }
         }
         val request = ShareUpload(listOf(Uri.parse("content://missing.example.org/file")))
@@ -112,7 +112,7 @@ class AttachmentSheetTest {
     }
 
     @Test fun oneConnectingTargetBecomesReadyWithoutASecondSelection() {
-        val ts = manager.open(Host(username = "u").summary())
+        val ts = manager.open(Host(username = "u").summary(), networkEpoch = 0)
         val request = ShareUpload(listOf(Uri.EMPTY))
         sheet({
             ShareTargetSheet(request, listOf(ts), manager, { true }, {}, {}, {})
@@ -126,7 +126,7 @@ class AttachmentSheetTest {
     }
 
     @Test fun losingAnExplicitChoiceRequiresSelectingTheRemainingCard() {
-        val sessions = List(2) { manager.open(Host(username = "u").summary()).apply { dataReady.value = true } }
+        val sessions = List(2) { manager.open(Host(username = "u").summary(), networkEpoch = 0).apply { dataReady.value = true } }
         val request = ShareUpload(listOf(Uri.EMPTY))
         sheet({
             ShareTargetSheet(request, sessions, manager, { true }, {}, {}, {})
@@ -146,7 +146,7 @@ class AttachmentSheetTest {
     }
 
     @Test fun sourceShowsOnlyItsTitleTargetAndPickersEvenWithAManualReceipt() {
-        val ts = manager.open(Host(username = "user", host = "example.org").summary())
+        val ts = manager.open(Host(username = "user", host = "example.org").summary(), networkEpoch = 0)
         ts.dataReady.value = true
         ts.attachments.value = AttachmentStatus.Uploaded(listOf("/tmp/file"), "/tmp", false)
         val target = "x".repeat(500)

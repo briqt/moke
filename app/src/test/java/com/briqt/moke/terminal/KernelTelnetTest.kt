@@ -60,7 +60,7 @@ class KernelTelnetTest {
         val sessions = mutableListOf<TermSession>()
         val size = "printf 'S%sZ\\n' \"\$(stty size)\"\r"
         try {
-            val viaJump = app.sessions.open(behind.summary(), jumpHost = jump.summary(), ephemeral = true)
+            val viaJump = app.sessions.open(behind.summary(), jumpHost = jump.summary(), networkEpoch = 0, ephemeral = true)
             sessions.add(viaJump)
             assertTrue(viaJump.transport is KernelTelnetTransport)
             viaJump.session.updateSize(80, 24, 8, 16)
@@ -85,7 +85,7 @@ class KernelTelnetTest {
             shows(viaJump, TerminalSession.statusText.sessionEnded(0))
 
             // A character set chosen before the first byte decodes the greeting.
-            val plain = app.sessions.open(direct.summary(), ephemeral = true)
+            val plain = app.sessions.open(direct.summary(), networkEpoch = 0, ephemeral = true)
             sessions.add(plain)
             plain.setTelnetCharset(TelnetCharset.GB18030)
             plain.session.updateSize(80, 24, 8, 16)

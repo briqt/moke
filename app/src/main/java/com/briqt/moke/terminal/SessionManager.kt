@@ -19,8 +19,8 @@ import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.TelnetBackspace
 import com.briqt.moke.data.TelnetCharset
 import com.briqt.moke.data.TmuxTargetStamp
-import com.briqt.moke.data.summaries
-import com.briqt.moke.data.resolveRouteSummaries
+import com.briqt.moke.data.kernel.StoredRoute
+import com.briqt.moke.data.kernel.routeOf
 import com.briqt.moke.net.NetworkRecovery
 import com.briqt.moke.net.RecoveryKind
 import com.briqt.moke.terminal.attach.AttachmentInputTracker
@@ -31,6 +31,7 @@ import com.termux.terminal.TerminalTransport
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,7 +40,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -108,14 +108,10 @@ class TermSession internal constructor(
     @Volatile internal var dataReadyAtElapsedMs: Long = -1L
     val connectFailed = MutableStateFlow(false)
     val endedInBackground = MutableStateFlow(false)
-    @Volatile private var closedByUser = false
-    internal val isClosedByUser: Boolean get() = closedByUser
-    @Synchronized
-    internal fun markUserClosed(): Boolean {
-        if (closedByUser) return false
-        closedByUser = true
-        return true
-    }
+    private val closedByUser = CompletableDeferred<Unit>()
+    internal val isClosedByUser: Boolean get() = closedByUser.isCompleted
+    internal val onUserClose get() = closedByUser.onAwait
+    internal fun markUserClosed(): Boolean = closedByUser.complete(Unit)
     val recovery = MutableStateFlow<NetworkRecovery?>(null)
     val loginNetwork = MutableStateFlow<NetworkSummary?>(null)
     private val telnetCharsetState = MutableStateFlow(host.telnetCharset)
@@ -192,6 +188,7 @@ class SessionManager internal constructor(
         host: HostSummary,
         jumpHost: HostSummary? = null,
         network: NetworkSummary? = null,
+        networkEpoch: Long,
         refusal: String? = null,
         carryFrom: TermSession? = null,
         startupCommand: String? = null,
@@ -214,7 +211,7 @@ class SessionManager internal constructor(
             is TmuxIntent.Restore -> TmuxRemote.restore(actualIntent.name, socketPath = actualIntent.socketPath, clipboardOverride = mosh)
             TmuxIntent.None -> null
         }
-        val scopeKey = TmuxScope(TmuxTargetStamp.of(host, jumpHost, network), id, networkEpoch(network?.id))
+        val scopeKey = TmuxScope(TmuxTargetStamp.of(host, jumpHost, network), id, networkEpoch)
         val sameTarget = SessionTitlePolicy.sameTarget(carryFrom?.scopeKey, scopeKey,
             sourceTargetChanged = carryFrom?.tmuxState?.value?.targetChanged == true)
         val overrides = SessionTitlePolicy.inherit(carryFrom?.let {
@@ -344,22 +341,21 @@ class SessionManager internal constructor(
         observerNonce = observer, observeDefaultShell = observeTmux, autoForward = autoForward,
     )
 
-    internal fun routeMatches(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.matches(
-        ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
-    )
+    internal fun routeMatches(ts: TermSession, saved: StoredRoute): Boolean =
+        TmuxLaunchPolicy.matches(ts.scopeKey, saved.route, saved.epoch)
 
-    internal fun keepsSshFallback(ts: TermSession, route: Route): Boolean = TmuxLaunchPolicy.keepsSshFallback(
-        ts.sshInsteadOfMosh, ts.scopeKey, route, networkEpoch((route as? Route.Ok)?.network?.id),
-    )
+    internal fun keepsSshFallback(ts: TermSession, saved: StoredRoute): Boolean =
+        TmuxLaunchPolicy.keepsSshFallback(ts.sshInsteadOfMosh, ts.scopeKey, saved.route, saved.epoch)
 
-    internal fun previewRoute(ts: TermSession, route: Route): Route.Ok? =
-        (route as? Route.Ok)?.takeIf {
-            get(ts.id) === ts && !ts.host.isTelnet && ts.transport !is RefusedTransport && routeMatches(ts, it)
-        }
-
-    internal suspend fun storedRouteOf(hostId: String): Route = withContext(Dispatchers.IO) {
-        resolveRouteSummaries(hostId, hostStore.summaries.first(), networkStore.summaries.first(), keyStore.summaries.first())
+    internal fun previewRoute(
+        ts: TermSession, route: Route, epoch: Long = networkEpoch((route as? Route.Ok)?.network?.id),
+    ): Route.Ok? = (route as? Route.Ok)?.takeIf {
+        get(ts.id) === ts && !ts.host.isTelnet && ts.transport !is RefusedTransport &&
+            TmuxLaunchPolicy.matches(ts.scopeKey, it, epoch)
     }
+
+    internal suspend fun storedRouteOf(hostId: String, wait: Boolean = false): StoredRoute =
+        (appContext as MokeApplication).kernelStores.routeOf(hostId, wait)
 
     suspend fun nextTmuxChoice(hostId: String): Long = tmux.issue(hostId)
 

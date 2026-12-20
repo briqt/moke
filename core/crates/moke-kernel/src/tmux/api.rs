@@ -186,18 +186,23 @@ impl Port {
     pub async fn tmux_claim(
         &self,
         id: OperationId,
-        route: Option<TmuxRoute>,
-    ) -> Result<Option<u64>, Closed> {
+        route: Option<TmuxClaimRoute>,
+    ) -> Result<TmuxClaim, Closed> {
+        let lineage = self.lineage.clone();
         self.dispatch(move |l, _| {
-            let t = l.tmux.as_mut()?;
-            let pending = t.lookup(id)?;
+            let Some(t) = l.tmux.as_mut() else {
+                return TmuxClaim::Rejected;
+            };
+            let Some(pending) = t.lookup(id) else {
+                return TmuxClaim::Rejected;
+            };
             // Reads and writes on a connection the kernel serves stay with the kernel.
             if matches!(pending.task.effect, E::Observe { .. } | E::Operate { .. })
                 && t.served(&pending.step.scope)
             {
-                return None;
+                return TmuxClaim::Rejected;
             }
-            t.claim(id, route)
+            t.claim(id, route, &lineage)
         })
         .await
     }

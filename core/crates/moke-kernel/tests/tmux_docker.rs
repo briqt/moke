@@ -39,7 +39,10 @@ fn borrowed_observation_and_independent_mutations() {
                 target_stamp: stamp.clone(),
                 network_epoch: 0,
             };
-            let route = TmuxRoute { stamp, epoch: 0 };
+            let route = TmuxClaimRoute {
+                target: TmuxRoute { stamp, epoch: 0 },
+                lineage: 0,
+            };
             port.tmux_start().await.unwrap();
             assert!(
                 port.tmux_fact(TmuxInput::Register {
@@ -157,24 +160,37 @@ fn borrowed_observation_and_independent_mutations() {
                                 match task.effect {
                                     TmuxEffect::Operate { .. } => {
                                         writes += 1;
-                                        assert!(
+                                        let stale = TmuxClaimRoute {
+                                            lineage: 1,
+                                            ..route.clone()
+                                        };
+                                        assert_eq!(
+                                            port.tmux_write(task.id, op(30 + writes), Some(stale))
+                                                .await
+                                                .unwrap(),
+                                            TmuxWrite::Stale
+                                        );
+                                        assert_eq!(
                                             port.tmux_write(
                                                 task.id,
                                                 op(10 + writes),
                                                 Some(route.clone())
                                             )
                                             .await
-                                            .unwrap()
+                                            .unwrap(),
+                                            TmuxWrite::Accepted
                                         );
                                     }
                                     TmuxEffect::OpenSession { target, .. } => {
                                         assert_eq!(target.name, name);
                                         created = Some(target);
-                                        let execution = port
+                                        let TmuxClaim::Claimed { execution } = port
                                             .tmux_claim(task.id, Some(route.clone()))
                                             .await
                                             .unwrap()
-                                            .unwrap();
+                                        else {
+                                            panic!("opening refused")
+                                        };
                                         assert!(
                                             port.tmux_answer(
                                                 task.id,

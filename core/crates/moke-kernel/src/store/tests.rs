@@ -604,3 +604,152 @@ async fn refreshing_unchanged_records_keeps_their_revision_and_generated_identit
     .await
     .unwrap()
 }
+
+#[tokio::test(start_paused = true)]
+async fn route_lineage_advances_before_write_and_survives_a_lost_receipt() {
+    use std::sync::atomic::Ordering;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (store, port, root) = (Storage::default(), port(), id(1));
+        let mut rx = start(&store, &port, root);
+        let name = Block::Hosts;
+        let old = br#"[{"id":"a","host":"old"}]"#;
+        let (view, ()) = tokio::join!(store.view(root, vec![name], false, false), async {
+            let (_, tx) = next(&mut rx).await;
+            answer(
+                tx,
+                StoreReply::Present {
+                    version: 1,
+                    bytes: old.to_vec().into(),
+                },
+            )
+        });
+        let initial = view.unwrap();
+        let edit = StoreEdit::HostPut {
+            entry: br#"{"id":"a","host":"new"}"#.to_vec().into(),
+            editing: true,
+            base: None,
+        };
+        assert_eq!(store.submit(root, id(2), edit), Admission::Accepted);
+        let (call, tx) = next(&mut rx).await;
+        assert!(matches!(
+            call,
+            StoreCall::Write {
+                name: Block::Hosts,
+                ..
+            }
+        ));
+        let writing = port.lineage.load(Ordering::SeqCst);
+        assert!(writing > initial.lineage);
+        answer(tx, StoreReply::Durable { version: 2 });
+        assert_eq!(
+            store.result(root, id(2)).await.unwrap().status,
+            StoreStatus::Saved
+        );
+        assert_eq!(
+            store
+                .view(root, vec![], false, false)
+                .await
+                .unwrap()
+                .lineage,
+            writing
+        );
+        for (n, edit) in [
+            (3, StoreEdit::SyncClear),
+            (
+                4,
+                StoreEdit::LayoutMerge {
+                    incoming: vec!["g".into()],
+                },
+            ),
+            (
+                5,
+                StoreEdit::TrustSet {
+                    key: "a".into(),
+                    expected: Some("x".into()),
+                    waiter: None,
+                },
+            ),
+        ] {
+            assert_eq!(store.submit(root, id(n), edit), Admission::Accepted);
+            let (read, tx) = next(&mut rx).await;
+            answer(
+                tx,
+                if matches!(
+                    read,
+                    StoreCall::Read {
+                        name: Block::Trust,
+                        ..
+                    }
+                ) {
+                    StoreReply::Present {
+                        version: 1,
+                        bytes: br#"{"a":"x"}"#.to_vec().into(),
+                    }
+                } else {
+                    StoreReply::Missing { version: 1 }
+                },
+            );
+            let (_, tx) = next(&mut rx).await;
+            answer(tx, StoreReply::Durable { version: 2 });
+            assert_eq!(
+                store.result(root, id(n)).await.unwrap().status,
+                StoreStatus::Saved
+            );
+            assert_eq!(port.lineage.load(Ordering::SeqCst), writing);
+        }
+        assert_eq!(
+            store.submit(
+                root,
+                id(6),
+                StoreEdit::EpochAdvance {
+                    network: "n".into()
+                }
+            ),
+            Admission::Accepted
+        );
+        assert_eq!(store.result(root, id(6)).await.unwrap().epoch, Some(1));
+        let epoch = port.lineage.load(Ordering::SeqCst);
+        assert!(epoch > writing);
+        assert_eq!(
+            store.submit(
+                root,
+                id(7),
+                StoreEdit::HostTouch {
+                    id: "a".into(),
+                    at: 42
+                }
+            ),
+            Admission::Accepted
+        );
+        let (_, tx) = next(&mut rx).await;
+        drop(tx);
+        let (_, resolve) = next(&mut rx).await;
+        let pending = store.view(root, vec![name], false, false).await.unwrap();
+        assert_eq!(pending.blocks[0].state, ReadState::Pending);
+        assert!(pending.lineage > epoch);
+        let waiting = store.view(root, vec![name], true, false);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("view escaped the pending write"),
+            _ = tokio::task::yield_now() => {}
+        }
+        answer(resolve, StoreReply::NotApplied);
+        let (_, reload) = next(&mut rx).await;
+        answer(
+            reload,
+            StoreReply::Present {
+                version: 2,
+                bytes: br#"[{"id":"a","host":"new"}]"#.to_vec().into(),
+            },
+        );
+        let block = &waiting.await.unwrap().blocks[0];
+        let value: serde_json::Value =
+            serde_json::from_slice(block.bytes.as_ref().unwrap().as_ref()).unwrap();
+        assert_eq!(value[0]["host"], "new");
+        assert_eq!(value[0]["lastConnectedAt"], 0);
+        finish(&store, root, &mut rx).await;
+    })
+    .await
+    .unwrap()
+}

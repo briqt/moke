@@ -121,7 +121,7 @@ class StoreEpochTest {
                 assertTrue(sessions.applyNetworkEpoch(root, "n", 2))
                 bridge.finishApplication()
                 bridge.start()
-                val link = sessions.open(Host().summary(), network = NetworkEntry(id = "n").summary(),
+                val link = sessions.open(Host().summary(), networkEpoch = sessions.networkEpoch("n"), network = NetworkEntry(id = "n").summary(),
                     ephemeral = true, observeTmux = true, suppressLogin = true, temporaryObserver = true)
                 try {
                     tmux.beforePublish(link)

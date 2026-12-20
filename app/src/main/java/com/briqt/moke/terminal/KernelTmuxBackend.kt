@@ -116,7 +116,7 @@ internal class KernelTmuxBackend(
             when (resource) {
                 is TmuxResource.CheckRoute -> links[resource.scope]?.let { link ->
                     link.tracker?.let { parent ->
-                        scope.launch(parent) { storeMutex.withLock { updateRoute(link) } }
+                        scope.launch(parent) { updateRoute(link) }
                     }
                 }
                 is TmuxResource.Finished -> host.forget(resource.root)
@@ -146,18 +146,24 @@ internal class KernelTmuxBackend(
         sessions.dispose(link.session)
     }
 
-    private suspend fun route(source: CoreScope): Route.Ok? {
-        val link = links[source]?.takeUnless { it.session.isClosedByUser } ?: return null
-        return updateRoute(link)
+    /** A stale claim did not consume the step. Leave final failure to the task owner. */
+    private suspend fun retryRoute(
+        key: CoreScope, attempt: suspend (Route.Ok, TmuxClaimRoute) -> Boolean,
+    ) {
+        val link = links[key] ?: return
+        repeat(3) { index ->
+            if (withRoute(link, afterStale = index > 0, action = attempt) != true) return
+        }
     }
 
     private suspend fun execute(kernel: Kernel, task: TmuxTask) {
         val id = task.id
         var execution: ULong? = null
         var transferred = false
-        suspend fun claim(route: Route.Ok? = null): Boolean {
-            execution = kernel.tmuxClaim(id, route?.checkedRoute())
-            return execution != null
+        suspend fun claim(route: TmuxClaimRoute? = null): TmuxClaim {
+            val result = kernel.tmuxClaim(id, route)
+            execution = (result as? TmuxClaim.Claimed)?.execution
+            return result
         }
         suspend fun finish(reply: TmuxAnswer) {
             kernel.tmuxAnswer(id, execution, reply)
@@ -166,7 +172,7 @@ internal class KernelTmuxBackend(
         try {
             when (val effect = task.effect) {
                 is TmuxEffect.RememberPrepare -> {
-                    if (!claim()) return
+                    if (claim() !is TmuxClaim.Claimed) return
                     val evidence = effect.evidence
                     val session = links[evidence.step.scope]?.session
                     val failure = session?.let {
@@ -176,18 +182,23 @@ internal class KernelTmuxBackend(
                     }
                     finish(TmuxAnswer.Stored(failure))
                 }
-                is TmuxEffect.Reuse -> storeMutex.withLock {
-                    claim(route(effect.source))
-                    transferred = true
+                is TmuxEffect.Reuse -> retryRoute(effect.source) { _, saved ->
+                    val result = claim(saved)
+                    transferred = result is TmuxClaim.Claimed
+                    result == TmuxClaim.Stale
                 }
                 is TmuxEffect.OpenTemp, is TmuxEffect.OpenSession -> withContext(Dispatchers.Main.immediate) {
-                    storeMutex.withLock {
-                        val key = if (effect is TmuxEffect.OpenTemp) effect.step.scope
-                            else (effect as TmuxEffect.OpenSession).step.scope
-                        val route = route(key)
-                        if (!claim(route) || route == null) return@withLock
+                    val key = if (effect is TmuxEffect.OpenTemp) effect.step.scope
+                        else (effect as TmuxEffect.OpenSession).step.scope
+                    retryRoute(key) { route, saved ->
+                        when (claim(saved)) {
+                            TmuxClaim.Stale -> return@retryRoute true
+                            TmuxClaim.Rejected -> return@retryRoute false
+                            is TmuxClaim.Claimed -> Unit
+                        }
                         if (effect is TmuxEffect.OpenTemp) {
                             val temporary = sessions.open(
+                                networkEpoch = saved.target.epoch,
                                 host = route.host.copy(persistence = SessionPersistence.NONE, forwardPorts = ""),
                                 jumpHost = route.jump, network = route.network, observeTmux = true,
                                 sshInsteadOfMosh = effect.sshFallback, ephemeral = true, suppressLogin = true,
@@ -203,12 +214,14 @@ internal class KernelTmuxBackend(
                             }
                         } else if (effect is TmuxEffect.OpenSession) {
                             val destination = sessions.open(
+                                networkEpoch = saved.target.epoch,
                                 host = route.host, jumpHost = route.jump, network = route.network,
                                 tmuxIntent = TmuxIntent.Open(effect.target.ref(), effect.takeOver),
                                 rememberEpoch = effect.ticket.toLong(), sshInsteadOfMosh = effect.sshFallback,
                             )
                             finish(TmuxAnswer.Opened(destination.id))
                         }
+                        false
                     }
                 }
                 is TmuxEffect.Observe, is TmuxEffect.Operate -> {
@@ -217,12 +230,16 @@ internal class KernelTmuxBackend(
                     val transport = links[key]?.session?.transport ?: return
                     val create = effect is TmuxEffect.Operate && effect.plan.mutation is TmuxMutation.Create
                     if (transport is KernelTransport && effect is TmuxEffect.Operate) {
-                        val owner = transport.operationAttempt { scope.launch { kernel.tmuxCancelApproval(id) } }
-                        suspend fun submit(saved: Route.Ok?) = host.submit(owner) { _, root ->
-                            transferred = kernel.tmuxWrite(id, root, saved?.checkedRoute())
-                            if (!transferred) host.forget(root)
+                        suspend fun submit(saved: TmuxClaimRoute?): Boolean {
+                            val owner = transport.operationAttempt { scope.launch { kernel.tmuxCancelApproval(id) } }
+                            return host.submit(owner) { _, root ->
+                                val result = kernel.tmuxWrite(id, root, saved)
+                                transferred = result == TmuxWrite.ACCEPTED
+                                if (!transferred) host.forget(root)
+                                result == TmuxWrite.STALE
+                            }
                         }
-                        if (create) storeMutex.withLock { submit(route(key)) } else submit(null)
+                        if (create) retryRoute(key) { _, saved -> submit(saved) } else submit(null)
                     }
                 }
                 else -> error("Unexpected terminal task")

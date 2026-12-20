@@ -109,7 +109,7 @@ impl Native {
                         t.answer(id, None, TmuxAnswer::Failed, None);
                         return None;
                     }
-                    t.claim(id, None)
+                    t.claim_current(id, None)
                 })
                 .await
                 .ok()
@@ -210,10 +210,10 @@ impl Port {
         &self,
         id: OperationId,
         root: OperationId,
-        route: Option<TmuxRoute>,
-    ) -> Result<bool, Closed> {
+        route: Option<TmuxClaimRoute>,
+    ) -> Result<TmuxWrite, Closed> {
         if root.instance != self.instance() || root.serial == 0 || root.serial >= 1 << 63 {
-            return Ok(false);
+            return Ok(TmuxWrite::Rejected);
         }
         let work = self
             .dispatch(move |l, _| {
@@ -226,21 +226,23 @@ impl Port {
             })
             .await?;
         let Some((native, plan)) = work else {
-            return Ok(false);
+            return Ok(TmuxWrite::Rejected);
         };
         let Some(script) = plan.command() else {
-            return Ok(false);
+            return Ok(TmuxWrite::Rejected);
         };
         let port = self.clone();
         self.dispatch(move |l, _| {
             let Some(t) = l.tmux.as_mut() else {
-                return false;
+                return TmuxWrite::Rejected;
             };
             if !native.session.approved() {
-                return false;
+                return TmuxWrite::Rejected;
             }
-            let Some(execution) = t.claim(id, route) else {
-                return false;
+            let execution = match t.claim(id, route, &port.lineage) {
+                TmuxClaim::Claimed { execution } => execution,
+                TmuxClaim::Rejected => return TmuxWrite::Rejected,
+                TmuxClaim::Stale => return TmuxWrite::Stale,
             };
             let handle = port.handle.clone();
             let (cancel, rx) = watch::channel(false);
@@ -255,7 +257,7 @@ impl Port {
                     .tmux_answer(id, Some(execution), TmuxAnswer::Output { text })
                     .await;
             });
-            true
+            TmuxWrite::Accepted
         })
         .await
     }

@@ -1,16 +1,16 @@
 package com.briqt.moke
 
-import com.briqt.moke.data.ListState
 import android.app.Application
 import android.os.StrictMode
 import android.util.Log
 import com.briqt.moke.data.HostStore
 import com.briqt.moke.data.KeyStore
-import com.briqt.moke.data.kernel.KernelStores
-import com.briqt.moke.data.kernel.LegacyBlobs
+import com.briqt.moke.data.ListState
 import com.briqt.moke.data.NetworkStore
 import com.briqt.moke.data.SettingsStore
 import com.briqt.moke.data.clearDanglingJumps
+import com.briqt.moke.data.kernel.KernelStores
+import com.briqt.moke.data.kernel.LegacyBlobs
 import com.briqt.moke.data.migrateInlineKeysIfNeeded
 import com.briqt.moke.core.uniffi.OperationId
 import com.briqt.moke.core.uniffi.Phase
@@ -19,8 +19,8 @@ import com.briqt.moke.diag.CrashBreadcrumbs
 import com.briqt.moke.diag.CrashHandler
 import com.briqt.moke.sync.SyncConfigStore
 import com.briqt.moke.terminal.HostKeyPrompt
-import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.KernelHost
+import com.briqt.moke.terminal.KnownHosts
 import com.briqt.moke.terminal.SessionManager
 import com.briqt.moke.terminal.Tmux
 import com.briqt.moke.terminal.sftp.FileHost

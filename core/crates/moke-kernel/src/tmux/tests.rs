@@ -95,7 +95,7 @@ fn end_on_either_side_of_the_write_claim() {
                 Admission::Accepted
             );
             let read = task(&t);
-            let execution = t.claim(read, None).unwrap();
+            let execution = t.claim_current(read, None).unwrap();
             assert!(complete(&mut t, read, execution, 6));
             let write = task(&t);
             let stop = if close {
@@ -106,9 +106,9 @@ fn end_on_either_side_of_the_write_claim() {
             if before {
                 t.input(stop.clone());
             }
-            let claim = t.claim(write, None);
+            let claim = t.claim_current(write, None);
             assert_eq!(claim.is_none(), before);
-            assert_eq!(t.claim(write, None), None);
+            assert_eq!(t.claim_current(write, None), None);
             if let Some(execution) = claim {
                 #[cfg(feature = "vt")]
                 {
@@ -159,7 +159,7 @@ fn temporary_handoff_rejects_a_late_offer_and_releases_an_accepted_one_once() {
             TmuxAction::Create { name: "x".into() },
         );
         let id = task(&t);
-        let execution = t.claim(id, route()).unwrap();
+        let execution = t.claim_current(id, route()).unwrap();
         if late {
             t.input(I::Close {
                 scope: scope.clone(),
@@ -239,9 +239,14 @@ async fn a_control_replay_does_not_duplicate_work_or_consume_screen_slots() {
         .unwrap();
     let packet = port.tmux_delivery(sequence).await.unwrap().unwrap();
     let id = packet.tasks[0].id;
-    let execution = port.tmux_claim(id, None).await.unwrap().unwrap();
+    let TmuxClaim::Claimed { execution } = port.tmux_claim(id, None).await.unwrap() else {
+        panic!("claim refused")
+    };
     assert_eq!(port.tmux_execution(id).await.unwrap(), Some(execution));
-    assert_eq!(port.tmux_claim(id, None).await.unwrap(), None);
+    assert_eq!(
+        port.tmux_claim(id, None).await.unwrap(),
+        TmuxClaim::Rejected
+    );
     assert_eq!(port.next_control().await.unwrap(), b);
     port.ack(1, b.sequence).await.unwrap();
     port.tmux_fact(I::Close { scope }).await.unwrap();
@@ -308,14 +313,75 @@ fn saturation_preserves_one_scroll_attempt_until_capacity_returns() {
             .id
     };
     let read = request(&t);
-    let execution = t.claim(read, None).unwrap();
+    let execution = t.claim_current(read, None).unwrap();
     assert!(complete(&mut t, read, execution, 6));
     let write = request(&t);
     assert!(
         matches!(&t.lookup(write).unwrap().task.effect,E::Operate{plan,..} if matches!(plan.mutation,TmuxMutation::Scroll{..}))
     );
-    let execution = t.claim(write, None).unwrap();
+    let execution = t.claim_current(write, None).unwrap();
     assert!(complete(&mut t, write, execution, 20));
     assert_eq!(t.pending.len(), REQUESTS - 1);
     assert!(t.deferred_tracks.is_empty());
+}
+
+#[test]
+fn stale_route_preserves_the_step_until_retried_or_failed() {
+    for exhaust in [false, true] {
+        let mut t = Driver::new(1);
+        let scope = reg("a").scope;
+        t.register(reg("a"));
+        t.input(I::Eof {
+            scope: scope.clone(),
+        });
+        t.submit(op(1), scope, TmuxAction::Create { name: "x".into() });
+        let id = task(&t);
+        let checked = |lineage| {
+            Some(TmuxClaimRoute {
+                target: route().unwrap(),
+                lineage,
+            })
+        };
+        let current = AtomicU64::new(3);
+        for _ in 0..3 {
+            assert_eq!(t.claim(id, checked(2), &current), TmuxClaim::Stale);
+            assert!(t.lookup(id).unwrap().execution.is_none());
+        }
+        let execution = if exhaust {
+            None
+        } else {
+            let TmuxClaim::Claimed { execution } = t.claim(id, checked(3), &current) else {
+                panic!("fresh claim refused")
+            };
+            Some(execution)
+        };
+        assert!(t.answer(id, execution, TmuxAnswer::Failed, None));
+        assert!(t.pending.is_empty());
+        while let Some(n) = t.front() {
+            t.ack(n);
+        }
+        assert!(t.waiters[&op(1)].result.borrow().is_some());
+    }
+}
+
+#[test]
+fn delayed_revocation_skips_connections_at_the_boundary() {
+    let mut t = Driver::new(1);
+    let mut old = reg("old");
+    old.network_id = Some("n".into());
+    let mut current = old.clone();
+    current.scope.connection_id = "new".into();
+    current.scope.network_epoch += 1;
+    current.ready = None;
+    t.register(old.clone());
+    t.register(current.clone());
+    for _ in 0..2 {
+        t.input(I::NetworkInvalidated {
+            network_id: "n".into(),
+            before_epoch: Some(current.scope.network_epoch),
+        });
+    }
+    let hub = t.hub.lock().unwrap();
+    assert!(hub.snapshot(&old.scope).unwrap().1.target_changed);
+    assert!(!hub.snapshot(&current.scope).unwrap().1.target_changed);
 }

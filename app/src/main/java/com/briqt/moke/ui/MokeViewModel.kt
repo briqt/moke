@@ -543,10 +543,13 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshNetworksOnce() = viewModelScope.launch(Dispatchers.IO) { refreshNetworkLive() }
 
     fun retryNetworkReads() {
-        networkStore.refresh()
-        keyStore.refresh()
-        store.refresh()
-        launchStartupTask { migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes) }
+        launchStartupTask {
+            writes.refreshRoutes()
+            networkStore.refresh()
+            keyStore.refresh()
+            store.refresh()
+            migrateInlineKeysIfNeeded(store, keyStore, storeMutex, writes)
+        }
         refreshNetworksOnce()
     }
 
@@ -913,14 +916,16 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         tmuxSheets.invalidate(source.scopeKey)
         val epoch = sessions.nextTmuxChoice(source.host.id)
         return storeMutex.withLock {
-            val route = sessions.storedRouteOf(source.host.id)
+            val saved = sessions.storedRouteOf(source.host.id)
+            val route = saved.route
             val ok = route as? Route.Ok
-            if (ok != null && !sessions.routeMatches(source, ok)) return@withLock openSessionLocked(ok.host, epoch)
+            if (ok != null && !sessions.routeMatches(source, saved)) return@withLock openSessionLocked(ok.host, epoch)
             touchHost(source.host)
             val intent = source.tmux.reconnectIntent()
             val picker = intent == TmuxIntent.None && ok?.host?.persistence == SessionPersistence.TMUX
             val host = ok?.host ?: source.host
             val session = sessions.open(
+                networkEpoch = saved.epoch,
                 host = host, suppressLogin = picker,
                 jumpHost = ok?.jump, network = ok?.network,
                 refusal = route.refusalText(getApplication()),
@@ -946,7 +951,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun openSessionLocked(host: HostSummary, epoch: Long): String {
-        val route = sessions.storedRouteOf(host.id)
+        val saved = sessions.storedRouteOf(host.id)
+        val route = saved.route
         val ok = route as? Route.Ok
         val current = ok?.host ?: host
         touchHost(current)
@@ -954,6 +960,7 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val intent = TmuxIntent.None
         val picker = TmuxLaunchPolicy.requestsPicker(route)
         val ts = sessions.open(
+            networkEpoch = saved.epoch,
             host = current, suppressLogin = picker,
             jumpHost = ok?.jump, network = ok?.network, refusal = route.refusalText(getApplication()),
             tmuxIntent = intent,
@@ -988,13 +995,15 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun duplicateSession(id: String): String? = storeMutex.withLock {
         val source = sessions.get(id) ?: return@withLock null
-        val route = sessions.storedRouteOf(source.host.id)
+        val saved = sessions.storedRouteOf(source.host.id)
+        val route = saved.route
         val ok = route as? Route.Ok
         touchHost(source.host)
         val ts = sessions.open(
+            networkEpoch = saved.epoch,
             host = ok?.host ?: source.host, jumpHost = ok?.jump, network = ok?.network,
-            refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, route) },
-            sshInsteadOfMosh = sessions.keepsSshFallback(source, route),
+            refusal = route.refusalText(getApplication()), carryFrom = source.takeIf { sessions.routeMatches(it, saved) },
+            sshInsteadOfMosh = sessions.keepsSshFallback(source, saved),
         ).also { it.recovery.value = route.recovery }
         ts.id
     }
@@ -1080,7 +1089,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         ts: TermSession, path: String, retry: Boolean = false, stillVisible: () -> Boolean,
     ): Boolean {
         if (!path.startsWith('/') || path.startsWith("//")) return false
-        val route = sessions.previewRoute(ts, sessions.storedRouteOf(ts.host.id)) ?: return false
+        val saved = sessions.storedRouteOf(ts.host.id)
+        val route = sessions.previewRoute(ts, saved.route, saved.epoch) ?: return false
         if (!stillVisible()) return false
         if (retry) {
             val viewer = fileViewerState.value
@@ -1129,11 +1139,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         val host = before.host ?: return@launch
         if (auto && !filesController.canAutoRefresh) return@launch
         val target = if (auto) filesController.captureUploadTarget() else null
-        val route = sessions.storedRouteOf(host.id)
+        val saved = sessions.storedRouteOf(host.id)
+        val route = saved.route
         if (filesState.value !== before) return@launch
         if (auto && (target == null || route !is Route.Ok || !target.destination.matches(route))) return@launch
         val ok = route as? Route.Ok
-        val epoch = sessions.networkEpoch(ok?.network?.id)
+        val epoch = saved.epoch
         filesController.retry(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
     }
 
@@ -1141,11 +1152,12 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
         if (filesController.terminalPreviewSessionId != null) return false
         val before = filesState.value
         val host = before.host?.takeIf { it.id == hostId } ?: return false
-        val route = sessions.storedRouteOf(hostId)
+        val saved = sessions.storedRouteOf(hostId)
+        val route = saved.route
         currentCoroutineContext().ensureActive()
         if (filesState.value !== before) return false
         val ok = route as? Route.Ok
-        val epoch = sessions.networkEpoch(ok?.network?.id)
+        val epoch = saved.epoch
         filesController.resume(ok?.host ?: host, ok?.jump, ok?.network, route.refusalText(getApplication()), route.recovery, epoch)
         return true
     }
@@ -1239,7 +1251,8 @@ class MokeViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun startUpload(uris: List<android.net.Uri>, inspection: UploadInspection, confirmed: Boolean) {
         val target = inspection.target
-        val route = sessions.storedRouteOf(target.hostId)
+        val saved = sessions.storedRouteOf(target.hostId)
+        val route = saved.route
         if (route is Route.InvalidNetwork) {
             if (filesState.value.host?.id == target.hostId) refreshFiles(auto = false)
             return

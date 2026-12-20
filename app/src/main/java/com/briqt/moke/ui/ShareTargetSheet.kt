@@ -184,8 +184,8 @@ internal fun observeAttachmentBlocker(ts: TermSession, uploads: AttachmentUpload
 }
 
 internal suspend fun SessionManager.checkAttachmentTarget(ts: TermSession): Int? {
-    val route = storedRouteOf(ts.host.id)
-    if (!routeMatches(ts, route) || get(ts.id) !== ts || ts.tmuxState.value.targetChanged) return R.string.attach_changed
+    val saved = storedRouteOf(ts.host.id)
+    if (!routeMatches(ts, saved) || get(ts.id) !== ts || ts.tmuxState.value.targetChanged) return R.string.attach_changed
     return attachmentUploads.blocker(ts)
 }
 

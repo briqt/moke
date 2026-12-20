@@ -78,7 +78,7 @@ internal class LoopbackTelnet private constructor(private val app: MokeApplicati
         saved = stored && added
         check(saved) { "The loopback host was not saved" }
         ts = onMain {
-            app.sessions.open(host.summary(), ephemeral = true, suppressLogin = true).also {
+            app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true, suppressLogin = true).also {
                 it.session.updateSize(columns, rows, 8, 16)
             }
         }

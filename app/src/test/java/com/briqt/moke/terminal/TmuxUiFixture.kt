@@ -72,7 +72,7 @@ internal class TmuxUiFixture(scope: TmuxScope, private val host: String? = null,
         val op = turn { OperationId(kernel.instance(), ++serial) }
         val pending = turn {
             check(kernel.tmuxSubmit(op, key, action) == Admission.ACCEPTED)
-            receive()?.let { it to checkNotNull(kernel.tmuxClaim(it.id, null)) }
+            receive()?.let { it to (kernel.tmuxClaim(it.id, null) as TmuxClaim.Claimed).execution }
         }
         if (pending != null) {
             val (task, execution) = pending

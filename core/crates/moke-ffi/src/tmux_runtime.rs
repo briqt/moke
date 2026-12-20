@@ -9,6 +9,23 @@ use moke_kernel::{
 };
 use std::sync::{Arc, Mutex, Weak};
 #[uniffi::remote(Record)]
+pub struct TmuxClaimRoute {
+    pub target: TmuxRoute,
+    pub lineage: u64,
+}
+#[uniffi::remote(Enum)]
+pub enum TmuxClaim {
+    Claimed { execution: u64 },
+    Rejected,
+    Stale,
+}
+#[uniffi::remote(Enum)]
+pub enum TmuxWrite {
+    Accepted,
+    Rejected,
+    Stale,
+}
+#[uniffi::remote(Record)]
 pub struct TmuxTask {
     pub id: OperationId,
     pub effect: TmuxEffect,
@@ -122,8 +139,8 @@ impl Kernel {
     pub async fn tmux_claim(
         &self,
         id: OperationId,
-        route: Option<TmuxRoute>,
-    ) -> Result<Option<u64>, KernelError> {
+        route: Option<TmuxClaimRoute>,
+    ) -> Result<TmuxClaim, KernelError> {
         Ok(self.0.tmux_claim(id, route).await?)
     }
     pub async fn tmux_execution(&self, id: OperationId) -> Result<Option<u64>, KernelError> {

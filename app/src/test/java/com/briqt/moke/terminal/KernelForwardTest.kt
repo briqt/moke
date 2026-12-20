@@ -59,7 +59,7 @@ class KernelForwardTest {
         assertTrue(app.kernelStores.updateHosts { listOf(host) })
         val old = HostKeyPrompt.autoTrust
         HostKeyPrompt.autoTrust = true
-        val ts = app.sessions.open(host.summary(), ephemeral = true)
+        val ts = app.sessions.open(host.summary(), networkEpoch = 0, ephemeral = true)
         try {
             ts.session.updateSize(80, 24, 8, 16)
             val forwards = checkNotNull(ts.forwards)
