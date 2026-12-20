@@ -61,17 +61,17 @@ pub(super) async fn acquire(pools: &Pools, owner: &Owner) -> Result<Permit, Erro
     }
 }
 
-pub(super) fn start(permit: Permit, owner: Owner, job: Job) -> Task {
-    Box::pin(async move {
-        // A detached worker's output may still own screen allocations
-        // after its CPU permit is released. Count that output as well.
-        let guard = owner.reserve_resource().ok_or(Error::Closed)?;
-        let (result, _guard) = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            (job.run(), guard)
-        })
-        .await
-        .map_err(|_| Error::Closed)?;
+// Dispatch before yielding. A suspended driver may not poll the handle,
+// but only the running worker needs to hold the shared slot.
+pub(super) fn start(permit: Permit, owner: &Owner, job: Job) -> Result<Task, Error> {
+    let guard = owner.reserve_resource().ok_or(Error::Closed)?;
+    let worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        (job.run(), guard)
+    });
+    Ok(Box::pin(async move {
+        // Keep detached output accounted for after the worker exits.
+        let (result, _guard) = worker.await.map_err(|_| Error::Closed)?;
         Ok(result)
-    })
+    }))
 }

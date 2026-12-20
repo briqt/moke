@@ -73,6 +73,106 @@ async fn packet(socket: &UdpSocket, expected: u64) -> SocketAddr {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_unpolled_task_releases_the_cpu_slot_but_keeps_its_output() {
+    bounded(async {
+        let pools = Pools::new(Handle::current(), 1, 1, 1);
+        let a = Owner::default();
+        let b = Owner::default();
+        let budget = Budget::default();
+        let permit = cpu::acquire(&pools, &a).await.unwrap();
+        let task = cpu::start(permit, &a, Job::Open(budget.clone())).unwrap();
+
+        // A is suspended before the driver can poll the task even once.
+        let _other = cpu::acquire(&pools, &b).await.unwrap();
+        a.revoke();
+        // The slot can wake B before the worker guard finishes dropping.
+        while a.phase() == crate::executor::Phase::Revoked {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(a.phase(), crate::executor::Phase::WorkersExited);
+        let Output::Open(Ok(surface)) = task.await.unwrap() else {
+            panic!("missing screen")
+        };
+        drop(surface);
+        assert_eq!(a.phase(), crate::executor::Phase::Reclaimed);
+        assert_eq!(budget.used(), 0);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_and_resume_in_either_order_send_one_immediate_probe() {
+    enum Order {
+        ResumeFirst,
+        ResultFirst,
+        WhilePaused,
+    }
+    for order in [Order::ResumeFirst, Order::ResultFirst, Order::WhilePaused] {
+        bounded(async {
+            let (tx, mut rx) = mpsc::channel(1);
+            let (pools, socket, mut driver, client, _) = setup(Some(tx)).await;
+            driver
+                .sockets
+                .as_ref()
+                .unwrap()
+                .current
+                .writable()
+                .await
+                .unwrap();
+            let facts = *driver.ports.facts.borrow_and_update();
+            driver.transmit(Time::default(), facts).unwrap();
+            let addr = packet(&socket, 0).await;
+            advance(Duration::from_secs(10)).await;
+            let now = sample(&*driver.clock);
+            driver.route(now, facts).unwrap();
+            let refresh = rx.try_recv().unwrap();
+            driver.transmit(now, facts).unwrap();
+            assert_eq!(packet(&socket, 1).await, addr);
+            assert_ne!(driver.peer.delay_ms(now), Some(0));
+
+            // Dispatch the two ready branches explicitly, without relying
+            // on select order. No first screen or round trip has arrived.
+            client.control.suspend();
+            if !matches!(order, Order::WhilePaused) {
+                client.control.resume();
+            }
+            refresh.finish(true);
+            if matches!(order, Order::ResumeFirst) {
+                let resumed = *driver.ports.facts.borrow_and_update();
+                driver.route(now, resumed).unwrap();
+                assert!(driver.blocked());
+            }
+            let backend = driver.backend.as_mut().unwrap();
+            let result = (&mut backend.pending.as_mut().unwrap().1).await;
+            driver.refresh_result(result);
+            if matches!(order, Order::WhilePaused) {
+                tokio::select! {
+                    biased;
+                    _ = driver.drive(&pools) => panic!("driver exited while paused"),
+                    _ = std::future::ready(()) => (),
+                }
+                assert_ne!(driver.peer.delay_ms(now), Some(0));
+                client.control.resume();
+            }
+            let resumed = *driver.ports.facts.borrow_and_update();
+            driver.route(now, resumed).unwrap();
+            assert!(!driver.blocked(), "successful refresh still blocked");
+            assert_eq!(driver.peer.delay_ms(now), Some(0));
+            driver.transmit(now, resumed).unwrap();
+            assert_eq!(packet(&socket, 2).await, addr);
+            driver.route(now, resumed).unwrap();
+            assert_ne!(driver.peer.delay_ms(now), Some(0));
+            assert_eq!(
+                socket.try_recv(&mut [0; 2049]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert!(rx.try_recv().is_err());
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn loss_rebind_and_reordered_screen_keep_one_owner_through_shutdown() {
     bounded(async {
         let (pools, socket, mut driver, mut client, budget) = setup(None).await;

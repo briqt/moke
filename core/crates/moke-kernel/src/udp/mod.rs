@@ -55,6 +55,7 @@ struct Backend {
     schedule: path::Refresh,
     blocked: bool,
     pending: Option<(Request, oneshot::Receiver<bool>)>,
+    completed: Option<(Request, Result<bool, Error>)>,
 }
 
 struct Display {
@@ -88,8 +89,7 @@ impl Driver {
         let permit = tokio::time::timeout(Duration::from_secs(10), cpu::acquire(pools, &owner))
             .await
             .map_err(|_| Error::Limit)??;
-        let Output::Open(result) =
-            cpu::start(permit, owner.clone(), Job::Open(config.budget)).await?
+        let Output::Open(result) = cpu::start(permit, &owner, Job::Open(config.budget))?.await?
         else {
             unreachable!()
         };
@@ -118,6 +118,7 @@ impl Driver {
                     schedule: Default::default(),
                     blocked: false,
                     pending: None,
+                    completed: None,
                 }),
                 view: Display {
                     surface: Some(surface),
@@ -178,6 +179,20 @@ impl Driver {
         }
         let reply = self.peer.last_reply();
         if let Some(backend) = &mut self.backend {
+            // Reconcile the wake and the reply against one observation.
+            // A successful refresh settles the outstanding wake as well.
+            backend.blocked |= changed
+                || resumed
+                    && backend
+                        .schedule
+                        .blocks_resume(now.elapsed, self.path, reply);
+            let refreshed = match backend.completed.take() {
+                Some((request, result)) => backend.schedule.finish(request, self.path, result?),
+                None => false,
+            };
+            if refreshed {
+                backend.blocked = false;
+            }
             if let Some(request) = backend.schedule.start(now.elapsed, self.path, reply) {
                 let (tx, rx) = oneshot::channel();
                 backend
@@ -189,18 +204,13 @@ impl Driver {
             if let Some(at) = backend.schedule.due(self.path, reply) {
                 delay = delay.min(at.saturating_sub(now.elapsed));
             }
-            if changed
-                || resumed
-                    && backend
-                        .schedule
-                        .blocks_resume(now.elapsed, self.path, reply)
-            {
-                backend.blocked = true;
+            if changed || resumed || refreshed {
                 sockets.generation += 1;
-                self.abandon_batch(now);
-            } else if resumed && !backend.blocked {
-                sockets.generation += 1;
-                self.probe(now);
+                if backend.blocked {
+                    self.abandon_batch(now);
+                } else {
+                    self.probe(now);
+                }
             }
         } else {
             let at = reply.max(sockets.changed).saturating_add(INTERVAL);
@@ -217,6 +227,14 @@ impl Driver {
             }
         }
         Ok(delay)
+    }
+
+    fn refresh_result(&mut self, result: Result<bool, oneshot::error::RecvError>) {
+        let backend = self.backend.as_mut().unwrap();
+        let (request, _) = backend.pending.take().unwrap();
+        // Leave the request outstanding in the schedule until route
+        // observes the current path and the session is runnable again.
+        backend.completed = Some((request, result.map_err(|_| Error::Closed)));
     }
 
     fn blocked(&self) -> bool {
@@ -620,7 +638,7 @@ impl Driver {
                         let (group, origin) = decode.take().unwrap();
                         Job::Decode(group, origin)
                     };
-                    task = Some(cpu::start(permit, owner.clone(), job));
+                    task = Some(cpu::start(permit, &owner, job)?);
                 }
                 result = async { task.as_mut().unwrap().await }, if task.is_some() => {
                     task = None;
@@ -636,22 +654,7 @@ impl Driver {
                     }
                 }
                 result = async { (&mut self.backend.as_mut().unwrap().pending.as_mut().unwrap().1).await }, if refreshing => {
-                    let backend = self.backend.as_mut().unwrap();
-                    let (request, _) = backend.pending.take().unwrap();
-                    let live = *self.ports.facts.borrow();
-                    if self.peer.phase() == Phase::Active {
-                        let Ok(usable) = result else {
-                            self.peer.interrupt(Error::Closed);
-                            continue;
-                        };
-                        if backend.schedule.finish(request, live.path, usable) && !live.revoked && !live.closed {
-                            backend.blocked = false;
-                            if !live.paused {
-                                self.sockets.as_mut().unwrap().generation += 1;
-                                self.probe(sample(&*self.clock));
-                            }
-                        }
-                    }
+                    self.refresh_result(result);
                 }
                 _ = async {
                     if delay == u64::MAX { pending::<()>().await; }
