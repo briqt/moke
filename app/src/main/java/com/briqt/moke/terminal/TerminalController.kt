@@ -82,12 +82,14 @@ class TerminalController(
         val ctxClipboard = runCatching {
             context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         }.getOrNull()
-        contextClipListener = if (ctxClipboard != null && ctxClipboard !== clipboard) {
+        // Both handles observe the same clipboard. A duplicate callback
+        // after the menu opens would revoke consent for an unchanged clip.
+        contextClipListener = if (!ok && ctxClipboard != null && ctxClipboard !== clipboard) {
             WeakClipListener(ctxClipboard, this).also { listener ->
                 ok = runCatching {
                     ctxClipboard.addPrimaryClipChangedListener(listener)
                     true
-                }.getOrDefault(false) || ok
+                }.getOrDefault(false)
             }
         } else null
         clipListenerRegistered = ok

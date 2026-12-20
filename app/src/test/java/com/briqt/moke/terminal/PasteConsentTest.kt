@@ -87,6 +87,28 @@ class PasteConsentTest {
             uris.drop(1).forEach { c.addItem(ClipData.Item(it)) }
         }
 
+    @Test fun oneClipboardWriteAdvancesConsentOnceAcrossContexts() {
+        // Distinct service handles observe the same clipboard. A second
+        // callback could otherwise invalidate a menu opened after the first.
+        val context = view.context.createConfigurationContext(android.content.res.Configuration())
+        val source = context.getSystemService(ClipboardManager::class.java)
+        assertNotSame(context.applicationContext.getSystemService(ClipboardManager::class.java), source)
+        val owner = TerminalController(context).apply { canUploadAttachments = { true } }
+        val clip = imageClip(registerExternalGalleryProvider().first)
+        val before = owner.clipboardVersion.value
+        source.setPrimaryClip(clip)
+        assertEquals(before + 1, owner.clipboardVersion.value)
+
+        val menu = owner.createBoundPasteSession(bound = true, awaitPopupFocus = true)
+        menu.onHostFocusChanged(false)
+        menu.onPopupFocusChanged(true)
+        assertNotNull(menu.activeToken(popupFocused = true))
+        // A real second write, even of identical data, must revoke consent.
+        source.setPrimaryClip(clip)
+        assertEquals(before + 2, owner.clipboardVersion.value)
+        assertNull(menu.activeToken(popupFocused = true))
+    }
+
     @Test fun uploadPasteConsentBindsToExactClipboardGenerationAndOverflowFocusHandoff() {
         val (imageA, imageB) = registerExternalGalleryProvider()
         val uploads = mutableListOf<Pair<List<Uri>, Boolean>>()
