@@ -10,7 +10,7 @@ use super::Retired;
 use super::actor::{Actor, Purpose, Timer};
 use super::bridge::{NetCall, NetReply, Secret};
 use super::{Config, Setup};
-use moke_domain::network::due::{Event, Settlement, Stage};
+use moke_domain::network::due::{Event, Settlement};
 use moke_domain::network::machine::{Marker, NetKind, Phase};
 use moke_domain::network::retire::{DRAIN_BUDGET, LOGOUT_SETTLE, Outcome, Stage as RStage, Step};
 use std::time::Duration;
@@ -495,15 +495,5 @@ impl Actor {
             self.m.retire_apply(outcome);
         }
         self.drive_retire();
-    }
-
-    /// Records still waiting for this retirement's own call, if any.
-    #[allow(dead_code)]
-    pub(super) fn retire_inflight(&self) -> bool {
-        self.retire.inflight.is_some_and(|due| {
-            self.records
-                .get(&due)
-                .is_some_and(|r| r.r.stage != Stage::Settled)
-        })
     }
 }
